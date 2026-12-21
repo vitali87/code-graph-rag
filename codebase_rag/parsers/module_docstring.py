@@ -295,6 +295,13 @@ MODULE_DOC_SPECS: dict[SupportedLanguage, ModuleDocSpec] = {
     SupportedLanguage.TSX: _JS_STYLE,
     SupportedLanguage.C: _C_STYLE,
     SupportedLanguage.CPP: _C_STYLE,
+    SupportedLanguage.SYSTEMVERILOG: ModuleDocSpec(
+        line_types=frozenset({"one_line_comment"}),
+        line_markers=_DOC_LINE_MARKERS,
+        block_types=frozenset({"block_comment"}),
+        block_markers=_DOC_BLOCK_MARKERS,
+        declaration_types=frozenset((*cs.SV_CONTAINERS, *cs.SV_ROUTINES)),
+    ),
     SupportedLanguage.CSHARP: _C_STYLE._replace(declaration_types=_CSHARP_DECLS),
     SupportedLanguage.DART: ModuleDocSpec(
         line_types=frozenset({"documentation_comment", "comment"}),

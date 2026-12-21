@@ -101,6 +101,35 @@ def test_systemverilog_extensions(suffix: str) -> None:
     assert get_language_for_extension(suffix) == "systemverilog"
 
 
+def test_file_docs_stay_separate_from_design_unit_docs(tmp_path: Path) -> None:
+    sink = _index(
+        tmp_path,
+        {
+            "bus.sv": "/// Bus protocol.\n\n/** Bus ports. */\ninterface bus; endinterface\n",
+            "top.sv": "/** Board wiring. */\n\nmodule top; endmodule\n",
+            "fifo.sv": "/// FIFO controller.\nmodule fifo; endmodule\n",
+            "test.v": "// Copyright 2025\n\nmodule test; endmodule\n",
+        },
+    )
+    docs = {
+        call.args[1][cs.KEY_NAME]: call.args[1].get(cs.KEY_DOCSTRING)
+        for call in sink.ensure_node_batch.call_args_list
+        if call.args[0] == cs.NodeLabel.MODULE
+    }
+    assert docs == {
+        "bus.sv": "Bus protocol.",
+        "top.sv": "Board wiring.",
+        "fifo.sv": None,
+        "test.v": None,
+    }
+    assert any(
+        call.args[0] == cs.NodeLabel.CLASS
+        and call.args[1][cs.KEY_NAME] == "fifo"
+        and call.args[1].get(cs.KEY_DOCSTRING) == "FIFO controller."
+        for call in sink.ensure_node_batch.call_args_list
+    )
+
+
 def test_design_unit_and_subroutine_ownership(design: MagicMock) -> None:
     assert _nodes(design, cs.NodeLabel.CLASS) == {
         "hdl.rtl.logic_pkg.logic_pkg",
