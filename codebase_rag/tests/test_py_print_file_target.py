@@ -194,3 +194,58 @@ def test_print_target_respects_flow_rebinds_and_never_leaks_to_stdout(
     assert _STDOUT in _writes(edges, "cleared"), edges
     assert ("resource::ENV::SHADOWED", "resource::FILE::/tmp/log.txt") in rebound_flows
     assert _STDERR not in _writes(edges, "shadowed"), edges
+
+
+def test_print_preserves_all_inherited_and_branched_destinations(
+    tmp_path: Path,
+) -> None:
+    # CodeRabbit Minor, PR #4045: inherited module-level and conditionally
+    # rebound stream handles must retain every possible destination.
+    source = """\
+import os
+
+flag = False
+f = open("/tmp/old", "w")
+if flag:
+    f = open("/tmp/new", "w")
+
+
+def nested_print():
+    print(os.getenv("INHERITED_SECRET"), file=f)
+
+
+def local_branch_print(cond):
+    out = open("/tmp/local_old", "w")
+    if cond:
+        out = open("/tmp/local_new", "w")
+    print(os.getenv("LOCAL_SECRET"), file=out)
+
+
+def inside_branch_print(cond):
+    out = open("/tmp/branch_old", "w")
+    if cond:
+        out = open("/tmp/branch_new", "w")
+        print(os.getenv("INSIDE_SECRET"), file=out)
+"""
+    edges = _edges(tmp_path, source)
+    flows = {(src, dst) for src, rel, dst in edges if rel == "FLOWS_TO"}
+
+    assert _writes(edges, "nested_print") == {
+        "resource::FILE::/tmp/old",
+        "resource::FILE::/tmp/new",
+    }, edges
+    assert ("resource::ENV::INHERITED_SECRET", "resource::FILE::/tmp/old") in flows
+    assert ("resource::ENV::INHERITED_SECRET", "resource::FILE::/tmp/new") in flows
+
+    assert _writes(edges, "local_branch_print") == {
+        "resource::FILE::/tmp/local_old",
+        "resource::FILE::/tmp/local_new",
+    }, edges
+    assert ("resource::ENV::LOCAL_SECRET", "resource::FILE::/tmp/local_old") in flows
+    assert ("resource::ENV::LOCAL_SECRET", "resource::FILE::/tmp/local_new") in flows
+
+    assert ("resource::ENV::INSIDE_SECRET", "resource::FILE::/tmp/branch_new") in flows
+    assert (
+        "resource::ENV::INSIDE_SECRET",
+        "resource::FILE::/tmp/branch_old",
+    ) not in flows

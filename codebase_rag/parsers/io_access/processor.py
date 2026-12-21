@@ -77,7 +77,7 @@ from .py_handles import (
     inherited_python_handle_sets,
     inline_python_handle,
     python_bindings_from_node,
-    python_stream_target,
+    python_stream_targets,
     python_walrus_may_not_run,
     sql_direction,
 )
@@ -1619,8 +1619,7 @@ class IOAccessProcessor:
         if sink is None:
             return
         if sink.stream_kw is not None:
-            stream = python_stream_target(node, sink, import_map, ctor_by_name)
-            if stream is not None:
+            for stream in python_stream_targets(node, sink, import_map, ctor_by_name):
                 self._emit(caller_spec, sink.direction, *stream)
             return
         mode = (

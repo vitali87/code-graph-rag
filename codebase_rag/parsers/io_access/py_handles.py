@@ -412,35 +412,67 @@ def _python_scope(node: Node) -> Node | None:
     return scope
 
 
+def _common_ancestor(first: Node, second: Node, limit: Node) -> Node:
+    ancestor = first.parent
+    while ancestor is not None and ancestor != limit:
+        if (
+            ancestor.start_byte <= second.start_byte
+            and second.end_byte <= ancestor.end_byte
+        ):
+            return ancestor
+        ancestor = ancestor.parent
+    return limit
+
+
+def _apply_stream_rebind(
+    rebound: tuple[str, bool],
+    conditional: bool,
+    handles: dict[str, frozenset[HandleBinding]],
+    unset: set[str],
+) -> None:
+    name, to_none = rebound
+    if conditional:
+        if to_none:
+            unset.add(name)
+        return
+    handles.pop(name, None)
+    if to_none:
+        unset.add(name)
+    else:
+        unset.discard(name)
+
+
 def _python_handles_before(
     scope: Node,
     node: Node,
     import_map: dict[str, str],
     ctor_by_name: dict[str, HandleConstructor],
-) -> tuple[dict[str, HandleBinding], set[str]]:
+) -> tuple[dict[str, frozenset[HandleBinding]], set[str]]:
     # The handle bindings visible at `node`: the scope's own bindings that end
-    # before `node`, in source order (a rebind wins), over the inherited ones,
-    # plus the names last rebound to `None`. A plain name assigned anywhere in
-    # the scope is local to all of it, so its inherited binding is dropped, as
-    # in the I/O walk. Rebinding a name to anything but a handle drops its
-    # handle (`f = None` after `f = open(...)`).
-    handles = inherited_python_handles(scope, import_map, ctor_by_name)
+    # before `node`, in source order (unconditional rebinds replace, conditional
+    # ones union), over the inherited ones, plus names rebound to `None`. A plain
+    # name assigned anywhere in the scope is local to all of it, so its inherited
+    # binding is dropped, as in the I/O walk. Rebinding a name unconditionally to
+    # anything but a handle drops its handle (`f = None` after `f = open(...)`).
+    handles = inherited_python_handle_sets(scope, import_map, ctor_by_name)
     for name in python_locally_assigned_names(scope):
         if cs.SEPARATOR_DOT not in name:
             handles.pop(name, None)
     unset: set[str] = set()
     for current in _python_nodes_before(scope, node):
-        bound = python_binding_from_node(current, import_map, ctor_by_name, handles)
+        conditional = python_binding_is_conditional(
+            current, _common_ancestor(current, node, scope)
+        )
+        bound = python_bindings_from_node(current, import_map, ctor_by_name, handles)
         if bound is not None:
-            handles[bound[0]] = bound[1]
-            unset.discard(bound[0])
-        elif (rebound := _rebound_name(current)) is not None:
-            name, to_none = rebound
-            handles.pop(name, None)
-            if to_none:
-                unset.add(name)
+            name, bindings = bound
+            if conditional:
+                handles[name] = handles.get(name, frozenset()) | bindings
             else:
+                handles[name] = bindings
                 unset.discard(name)
+        elif (rebound := _rebound_name(current)) is not None:
+            _apply_stream_rebind(rebound, conditional, handles, unset)
     return handles, unset
 
 
@@ -507,16 +539,16 @@ def _rebound_name(node: Node) -> tuple[str, bool] | None:
     return target.text.decode(cs.ENCODING_UTF8), to_none
 
 
-def python_stream_target(
+def python_stream_targets(
     call_node: Node,
     sink: IOSink,
     import_map: dict[str, str],
     ctor_by_name: dict[str, HandleConstructor],
-) -> tuple[ResourceKind, str] | None:
+) -> tuple[tuple[ResourceKind, str], ...]:
     # Where a stream-parameterised sink writes (issue #2776): `print(x)` and
     # `print(x, file=None)` go to the sink's own stream, `file=sys.stderr` to
-    # stderr, and `file=f` to whatever `f` was opened on. A stream the walk
-    # cannot name (a parameter, an attribute of an unknown object) is None:
+    # stderr, and `file=f` to every handle `f` may hold. A stream the walk
+    # cannot name (a parameter, an attribute of an unknown object) yields ():
     # the write is real, but claiming stdout for it would be wrong. The
     # bindings are read only when the stream is not a standard one.
     default = sink.kind, literal_target(call_node, sink.target_arg, sink.target_kw)
@@ -527,10 +559,10 @@ def python_stream_target(
         else keyword_value(args, sink.stream_kw)
     )
     if stream is None or stream.type == cs.TS_PY_NONE:
-        return default
+        return (default,)
     scope = _python_scope(call_node)
     if stream.text is None or scope is None:
-        return None
+        return ()
     name = stream.text.decode(cs.ENCODING_UTF8)
     # A local of the same name (`err = open(...)` after `from sys import
     # stderr as err`) is not the standard stream.
@@ -539,11 +571,28 @@ def python_stream_target(
     if std is not None and not python_name_shadowed_at(
         scope, head, call_node.start_byte
     ):
-        return std, DYNAMIC_TARGET
+        return ((std, DYNAMIC_TARGET),)
     handles, unset = _python_handles_before(scope, call_node, import_map, ctor_by_name)
-    if (binding := handles.get(name)) is not None:
-        return binding.kind, binding.identity
-    return default if name in unset else None
+    targets = [
+        (b.kind, b.identity)
+        for b in sorted(
+            handles.get(name, frozenset()),
+            key=lambda b: (b.kind.value, b.identity),
+        )
+    ]
+    if name in unset and default not in targets:
+        targets.append(default)
+    return tuple(targets)
+
+
+def python_stream_target(
+    call_node: Node,
+    sink: IOSink,
+    import_map: dict[str, str],
+    ctor_by_name: dict[str, HandleConstructor],
+) -> tuple[ResourceKind, str] | None:
+    targets = python_stream_targets(call_node, sink, import_map, ctor_by_name)
+    return targets[0] if targets else None
 
 
 def python_handle_access(

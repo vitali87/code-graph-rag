@@ -56,7 +56,7 @@ from ..io_access import (
     python_locally_assigned_names,
     python_name_binding_sites,
     python_name_shadowed_at,
-    python_stream_target,
+    python_stream_targets,
     registry_match,
     scope_seed_nodes,
     string_literal,
@@ -3789,19 +3789,7 @@ class FlowProcessor:
             return
         sink = registry_match(ctx.write_sinks, raw, ctx.import_map)
         if sink is not None:
-            dst = self._write_sink_target(node, sink, ctx)
-            if dst is None:
-                return
-            kind, dst_identity = dst
-            # The stream argument is where the data goes, not data itself.
-            stream_via = (
-                None
-                if sink.stream_kw is None
-                else VIA_KW_FORMAT.format(name=sink.stream_kw)
-            )
-            for taint, via in arg_taints:
-                if via != stream_via:
-                    self._emit_taint_to_sink(taint, kind, dst_identity, ctx.caller_qn)
+            self._emit_write_sink(node, sink, arg_taints, ctx)
             return
         if self._flow_into_py_handles(node, tainted, arg_taints, ctx):
             return
@@ -3904,18 +3892,39 @@ class FlowProcessor:
             for i in range(width)
         ]
 
+    def _emit_write_sink(
+        self,
+        node: Node,
+        sink: IOSink,
+        arg_taints: list[tuple[Taint, str]],
+        ctx: _FlowCtx,
+    ) -> None:
+        targets = self._write_sink_targets(node, sink, ctx)
+        if not targets:
+            return
+        # The stream argument is where the data goes, not data itself.
+        stream_via = (
+            None
+            if sink.stream_kw is None
+            else VIA_KW_FORMAT.format(name=sink.stream_kw)
+        )
+        data_taints = [taint for taint, via in arg_taints if via != stream_via]
+        for kind, dst_identity in targets:
+            for taint in data_taints:
+                self._emit_taint_to_sink(taint, kind, dst_identity, ctx.caller_qn)
+
     @staticmethod
-    def _write_sink_target(
+    def _write_sink_targets(
         node: Node, sink: IOSink, ctx: _FlowCtx
-    ) -> tuple[ResourceKind, str] | None:
+    ) -> tuple[tuple[ResourceKind, str], ...]:
         if sink.stream_kw is None:
-            return sink.kind, literal_target(node, sink.target_arg, sink.target_kw)
+            return ((sink.kind, literal_target(node, sink.target_arg, sink.target_kw)),)
         # `print(x, file=...)` writes where `file=` says (issue #2776); a
         # named stream's binding is looked up in the enclosing scope.
         ctor_by_name = {
             c.callee: c for c in IO_HANDLE_CONSTRUCTORS.get(ctx.language, ())
         }
-        return python_stream_target(node, sink, ctx.import_map, ctor_by_name)
+        return python_stream_targets(node, sink, ctx.import_map, ctor_by_name)
 
     def _flow_arg_into_callee(
         self,
