@@ -228,7 +228,7 @@ class _Search:
             )
             if constrained:
                 hits = [h for h in hits if any(_matches(h, p) for p in constrained)]
-            if len(hits) >= self.limit or len(raw) < window or window >= max_window:
+            if len(hits) >= self.limit or window >= max_window:
                 return hits
             window = min(window * 2, max_window)
 

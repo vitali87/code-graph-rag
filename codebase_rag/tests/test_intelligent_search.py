@@ -449,3 +449,62 @@ async def test_first_semantic_step_skips_child_project_hits_with_small_top_k(
         cs.RETRIEVAL_SEMANTIC_WINDOW,
         cs.RETRIEVAL_SEMANTIC_WINDOW * 2,
     ]
+
+
+async def test_semantic_expands_past_deleted_ids_when_raw_count_is_short(
+    registry: MCPToolsRegistry,
+    store: MemgraphIngestor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Codex P2, PR #4229: when deleted graph IDs drop entries inside
+    # `semantic_code_search`, `len(raw) < window` does not imply vector
+    # exhaustion; bounded expansion must still reach an owned match past rank 100.
+    from codebase_rag.tools import intelligent_retrieval
+
+    rows = store.fetch_all(
+        "MATCH (n:Function) RETURN n.qualified_name AS qn, id(n) AS node_id"
+    )
+    ids = {row["qn"]: row["node_id"] for row in rows}
+    deleted_slot = {"deleted": True}
+    ranked: list[dict[str, object]] = (
+        [deleted_slot]
+        + [
+            {
+                "qualified_name": f"shop.private.card.extra_{i}",
+                "score": 0.99 - i * 0.001,
+                "node_id": 20_000 + i,
+            }
+            for i in range(cs.RETRIEVAL_SEMANTIC_WINDOW - 1)
+        ]
+        + [{"qualified_name": _PAY, "score": 0.5, "node_id": ids[_PAY]}]
+    )
+    seen_limits: list[int] = []
+
+    def search_dropping_deleted(
+        _store: object, _query: str, *, top_k: int = 5, project: str | None = None
+    ) -> list[dict[str, object]]:
+        assert project == "shop"
+        seen_limits.append(top_k)
+        return [entry for entry in ranked[:top_k] if "deleted" not in entry]
+
+    monkeypatch.setattr(
+        intelligent_retrieval, "has_semantic_dependencies", lambda: True
+    )
+    monkeypatch.setattr(
+        intelligent_retrieval, "semantic_code_search", search_dropping_deleted
+    )
+
+    result = SearchResult.model_validate(
+        await registry.intelligent_code_search(
+            "payment",
+            project="shop",
+            top_k=1,
+            plan=[{"step": 1, "type": "semantic", "query": "charge"}],
+        )
+    )
+    assert result.status == "complete"
+    assert [h.qualified_name for h in result.final] == [_PAY]
+    assert seen_limits == [
+        cs.RETRIEVAL_SEMANTIC_WINDOW,
+        cs.RETRIEVAL_SEMANTIC_WINDOW * 2,
+    ]
