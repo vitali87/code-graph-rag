@@ -6173,12 +6173,18 @@ class GraphUpdater:
         ):
             self.function_registry.mark_setter(qn)
         self._rehydrate_js_ts_modifiers(qn, row)
+        decorators = _stored_strings(row.get(cs.KEY_DECORATORS))
+        if (
+            decorators
+            and _stored_language(row.get(cs.KEY_PATH)) == cs.SupportedLanguage.PYTHON
+        ):
+            self.function_registry.mark_python_accessor(qn, decorators)
         # Restore the abstract mark of a member that never runs (a TS
         # `abstract` member, an @abstractmethod stub): without it, an untyped
         # call that sees it beside its one override reads as ambiguous after a
         # caller-only sync and loses the edge a fresh index gives it (#2524).
         if parser_utils.is_stored_abstract_member(
-            _stored_strings(row.get(cs.KEY_DECORATORS)),
+            decorators,
             _stored_strings(row.get(cs.KEY_MODIFIERS)),
             _stored_language(row.get(cs.KEY_PATH), self.repo_path),
         ):

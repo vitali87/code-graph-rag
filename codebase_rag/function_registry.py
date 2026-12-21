@@ -61,6 +61,7 @@ class FunctionRegistryTrie:
         "_type_twins",
         "_properties",
         "_property_names",
+        "_python_accessors",
         "_setters",
         "_setter_names",
         "_statics",
@@ -110,6 +111,7 @@ class FunctionRegistryTrie:
         self._type_twins: dict[QualifiedName, NodeType] = {}
         self._properties: set[QualifiedName] = set()
         self._property_names: set[str] = set()
+        self._python_accessors: dict[QualifiedName, str] = {}
         self._setters: set[QualifiedName] = set()
         self._setter_names: set[str] = set()
         self._statics: set[QualifiedName] = set()
@@ -254,6 +256,39 @@ class FunctionRegistryTrie:
 
     def property_names(self) -> set[str]:
         return self._property_names
+
+    def mark_python_accessor(
+        self, qualified_name: QualifiedName, decorators: Iterable[str]
+    ) -> None:
+        # A property's variants have the same name. The decorator, not
+        # the order the graph restores the definitions in, names the role.
+        for decorator in decorators:
+            owner, _, role = decorator.removeprefix(cs.DECORATOR_AT).rpartition(
+                cs.SEPARATOR_DOT
+            )
+            if role in cs.PY_PROPERTY_ACCESSOR_ATTRS and owner.rsplit(
+                cs.SEPARATOR_DOT, 1
+            )[-1] == self._natural_leaf(qualified_name):
+                self.mark_property(qualified_name)
+                self._python_accessors[qualified_name] = role
+                return
+
+    def python_property_target(
+        self, qualified_name: QualifiedName, role: str
+    ) -> QualifiedName | None:
+        # @x.getter replaces the getter but leaves its setter intact.
+        # Definitions can arrive out of source order during rehydration.
+        targets = [
+            variant
+            for variant in self.variants(qualified_name)
+            if self.is_property(variant)
+            and self._python_accessors.get(variant, cs.PY_PROPERTY_GETTER) == role
+        ]
+        if not targets:
+            return None
+        if len(targets) == 1:
+            return targets[0]
+        return max(targets, key=lambda name: qn_markers.marker_position(name) or (0, 0))
 
     def mark_setter(self, qualified_name: QualifiedName) -> None:
         self._setters.add(qualified_name)
@@ -827,6 +862,7 @@ class FunctionRegistryTrie:
         self._drop_indexed_mark(
             qualified_name, natural_simple, self._properties, self._property_names
         )
+        self._python_accessors.pop(qualified_name, None)
         self._statics.discard(qualified_name)
         self._drop_indexed_mark(
             qualified_name, natural_simple, self._setters, self._setter_names

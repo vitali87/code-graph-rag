@@ -1012,13 +1012,9 @@ def _dart_is_bare_read(node: Node) -> bool:
     return True
 
 
-_PY_DESTRUCTURING_TARGET_TYPES = frozenset(
-    {
-        cs.TS_PY_PATTERN_LIST,
-        cs.TS_PY_TUPLE_PATTERN,
-        cs.TS_PY_LIST_PATTERN,
-        cs.TS_PY_LIST_SPLAT_PATTERN,
-    }
+_PY_PROPERTY_TARGETS = cs.PY_ATTRIBUTE_TARGET_CONTAINERS | cs.PY_UNPACKING_VALUE_TYPES
+_PY_SETTER_STATEMENTS = frozenset(
+    {cs.TS_PY_ASSIGNMENT, cs.TS_PY_FOR_STATEMENT, cs.TS_PY_FOR_IN_CLAUSE}
 )
 # Python nested-scope boundaries and sequence-literal node types used when
 # scanning a scope for dispatch tables of function references.
@@ -16006,11 +16002,8 @@ class CallProcessor:
         lang_config: LanguageSpec,
         prop_names: set[str],
     ) -> None:
-        # Accessing an @property getter invokes the getter method at runtime, but
-        # tree-sitter sees a plain attribute, not a call. Resolve attribute
-        # accesses whose tail names a known property and emit a CALLS edge to the
-        # getter (skipping the attribute that is itself a call's function, already
-        # resolved by the call path above).
+        # Python invokes a descriptor at an attribute site, which is
+        # absent from the grammar's call captures.
         attr_type = cs.TS_PY_ATTRIBUTE
         function_types = lang_config.function_node_types
         class_types = lang_config.class_node_types
@@ -16050,11 +16043,7 @@ class CallProcessor:
         local_var_types: dict[str, str] | None,
         class_context: str | None,
     ) -> None:
-        # One property-named attribute access: a CALLS edge to the getter it
-        # invokes, unless the attribute is itself a call's function.
         registry = self._resolver.function_registry
-        if self._python_attribute_is_write_target(node):
-            return
         parent = node.parent
         is_call_target = (
             parent is not None
@@ -16069,7 +16058,7 @@ class CallProcessor:
         if is_call_target:
             return
 
-        callee_info = self._resolve_property_getter(
+        callee_info = self._resolve_python_property(
             caller_node,
             node,
             attr_text,
@@ -16081,21 +16070,17 @@ class CallProcessor:
         if callee_info is None:
             return
         callee_qn = callee_info[1]
-        if registry.is_property(callee_qn) and callee_qn != caller_qn:
-            targets = registry.variants(callee_qn)
-            self._resolution = (
-                cs.EdgeResolution.OVERLOAD
-                if len(targets) > 1
-                else self._resolver.last_resolution
-            )
-            for target_qn in targets:
+        self._resolution = self._resolver.last_resolution
+        for role in self._python_property_roles(node):
+            target_qn = registry.python_property_target(callee_qn, role)
+            if target_qn is not None and target_qn != caller_qn:
                 self._emit_rel(
                     caller_spec,
                     cs.RelationshipType.CALLS,
                     (cs.NodeLabel.METHOD, cs.KEY_QUALIFIED_NAME, target_qn),
                 )
 
-    def _resolve_property_getter(
+    def _resolve_python_property(
         self,
         caller_node: Node,
         node: Node,
@@ -16152,18 +16137,29 @@ class CallProcessor:
         return False
 
     @staticmethod
-    def _python_attribute_is_write_target(node: Node) -> bool:
-        # Only the attribute that IS the target, or one element of a
-        # destructuring target, is written. Anything else under the left side
-        # (a receiver, a subscript index or slice bound) is evaluated as a read.
+    def _python_property_roles(node: Node) -> tuple[str, ...]:
+        # Ascend only target wrappers. In x.p[i] = v or del x.p.y the
+        # receiver x.p is a read; x.p += v reads and then writes (#2476).
         current = node
         while (parent := current.parent) is not None:
-            if parent.type == cs.TS_PY_ASSIGNMENT:
-                return parent.child_by_field_name(cs.TS_FIELD_LEFT) == current
-            if parent.type not in _PY_DESTRUCTURING_TARGET_TYPES:
-                return False
+            if parent.type == cs.TS_PY_DELETE_STATEMENT:
+                return (cs.PY_PROPERTY_DELETER,)
+            if parent.type == cs.TS_PY_AS_PATTERN_TARGET:
+                return (cs.PY_PROPERTY_SETTER,)
+            if parent.child_by_field_name(cs.TS_FIELD_LEFT) == current:
+                if parent.type == cs.TS_PY_AUGMENTED_ASSIGNMENT:
+                    return (cs.PY_PROPERTY_GETTER, cs.PY_PROPERTY_SETTER)
+                if parent.type in _PY_SETTER_STATEMENTS:
+                    if (
+                        parent.type == cs.TS_PY_ASSIGNMENT
+                        and parent.child_by_field_name(cs.TS_FIELD_RIGHT) is None
+                    ):
+                        return ()
+                    return (cs.PY_PROPERTY_SETTER,)
+            if parent.type not in _PY_PROPERTY_TARGETS:
+                break
             current = parent
-        return False
+        return (cs.PY_PROPERTY_GETTER,)
 
     @_site_scoped
     def _ingest_dart_accesses(
