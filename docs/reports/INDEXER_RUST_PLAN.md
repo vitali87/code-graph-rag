@@ -537,12 +537,10 @@ Python.
 
 ## Beyond the indexer
 
-- **Embeddings** are a third or more of a default run and already native.
-  Rust would not make torch faster. What a Rust embedder (UniXcoder through
-  `candle` or ONNX Runtime) inside `cgr-graph-rs` could do is remove torch
-  from the `semantic` extra, which is most of its install size and of its
-  import time. That is worth measuring on its own, against ONNX Runtime from
-  Python, before any port.
+- **Embeddings** account for a third or more of a default run. The
+  [UniXcoder runtime comparison](UNIXCODER_RUNTIMES.md) measures the
+  install size, start time, throughput and retrieval results of PyTorch
+  and two ONNX Runtime alternatives.
 - **Queries** already run their hot paths in Rust (see
   [Graph Backends](../architecture/embedded-graph.md)).
 

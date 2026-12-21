@@ -193,8 +193,3 @@ async def test_mcp_ask_agent_text_answer_is_returned_as_before() -> None:
     result = await _registry(_text_agent()).ask_agent("what does the parser do?")
 
     assert result == {"output": "The parser builds a graph."}
-
-
-@pytest.fixture
-def anyio_backend() -> str:
-    return "asyncio"

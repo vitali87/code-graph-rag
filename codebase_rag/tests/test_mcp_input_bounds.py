@@ -27,11 +27,6 @@ A_TS = (
 )
 
 
-@pytest.fixture(params=["asyncio"])
-def anyio_backend(request: pytest.FixtureRequest) -> str:
-    return str(request.param)
-
-
 def _registry(root: Path) -> MCPToolsRegistry:
     (root / "web").mkdir(parents=True, exist_ok=True)
     (root / "web/a.ts").write_text(A_TS, encoding="utf-8")

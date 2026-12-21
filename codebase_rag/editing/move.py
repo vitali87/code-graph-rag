@@ -25,27 +25,30 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
-from loguru import logger
 from tree_sitter import Node
 
 from .. import constants as cs
 from .. import cypher_queries as cq
 from .. import graph_query
 from ..graph_query import QueryFn
-from ..graph_updater import ReingestAborted
 from ..language_spec import get_language_for_extension
 from ..parser_loader import load_parsers
 from ..structural_delta import _longer_project_prefixes, import_cycles, snapshot
 from ..types_defs import ResultRow
 from ..utils.path_utils import base_module_qn
 from .contract import (
+    PostconditionContext,
+    PostconditionHooks,
+    PostconditionMessages,
+    PostconditionOutcome,
     Reingest,
     Verdict,
+    enforce_postcondition,
     measure,
-    measuring_transaction,
     move_expectation,
     verify,
 )
+from .import_paths import rebase_py_relative as _rebase_py_relative
 from .imports import (
     _JS_KEYWORD,
     _JS_NAMED,
@@ -66,11 +69,11 @@ from .patcher import (
     line_col_to_byte,
 )
 from .rename import _name_token
+from .sites import node_text as _text
 from .transaction import (
     EditTransaction,
     StagedFile,
     StagedTree,
-    TransactionConflict,
     VerificationResult,
     load_history,
     undo_transaction,
@@ -207,12 +210,6 @@ class _NeededImport(NamedTuple):
     target_qn: str
     # The one name the statement binds at the destination.
     local: str
-
-
-def _text(node: Node | None) -> str:
-    if node is None or node.text is None:
-        return ""
-    return node.text.decode(cs.ENCODING_UTF8, errors="replace")
 
 
 def _module_bound(text: str, module: str) -> bool:
@@ -1317,7 +1314,7 @@ class Mover:
         language = get_language_for_extension(Path(path).suffix)
         parser = self._parsers.get(language) if language is not None else None
         if parser is None:
-            raise MoveRefused(cs.MOVE_NO_GRAMMAR.format(path=path))
+            raise MoveRefused(f"No grammar for {path}; the definition cannot be moved")
         return language, parser.parse(source).root_node
 
     def _target_path(self, target: str, old_path: str) -> str:
@@ -1335,7 +1332,7 @@ class Mover:
         old_path, name, start_line, end_line = self._definition(qn)
         new_path = self._target_path(target, old_path)
         if new_path == old_path:
-            raise MoveRefused(cs.MOVE_SAME_MODULE.format(path=old_path))
+            raise MoveRefused(f"{old_path} already holds the definition")
         old_module = base_module_qn(Path(old_path), self.project)
         new_module = base_module_qn(Path(new_path), self.project)
         patcher = Patcher(self.repo_root)
@@ -1509,7 +1506,7 @@ class Mover:
         if not definition["found"] or not definition["path"]:
             raise MoveRefused(cs.MOVE_UNKNOWN.format(qn=qn))
         if definition["label"] == cs.NodeLabel.METHOD.value:
-            raise MoveRefused(cs.MOVE_METHOD.format(qn=qn))
+            raise MoveRefused(f"{qn} is a method; move its class instead")
         return (
             definition["path"],
             definition["name"] or qn.rsplit(cs.SEPARATOR_DOT, 1)[-1],
@@ -1593,11 +1590,7 @@ class Mover:
         starred, modules = _star_provided(source, moved, name)
         if starred:
             raise MoveRefused(
-                cs.MOVE_STAR_PROVIDED.format(
-                    names=cs.SEPARATOR_COMMA_SPACE.join(starred),
-                    modules=cs.SEPARATOR_COMMA_SPACE.join(modules),
-                    path=old_path,
-                )
+                f"{cs.SEPARATOR_COMMA_SPACE.join(starred)} reaches {old_path} only through a star import from {cs.SEPARATOR_COMMA_SPACE.join(modules)}; the destination would not bind it, so the moved definition would raise NameError; import it by name in {old_path} first"
             )
         reads = _global_references(moved)
         unbound = sorted(
@@ -1608,18 +1601,14 @@ class Mover:
         split = _split_globals(moved, remainder, name)
         if split:
             raise MoveRefused(
-                cs.MOVE_SPLIT_GLOBAL.format(
-                    names=cs.SEPARATOR_COMMA_SPACE.join(split), path=old_path
-                )
+                f"{cs.SEPARATOR_COMMA_SPACE.join(split)} is a variable of {old_path} rebound through a global statement; the destination would import it as a separate copy, so the moved definition and {old_path} would stop seeing each other's updates"
             )
         typed = _type_checking_imports(source, old_path, new_path)
         guarded = {n: typed[n] for n in unbound if n in typed}
         unbound = [n for n in unbound if n not in guarded]
         if unbound:
             raise MoveRefused(
-                cs.MOVE_MAYBE_UNBOUND.format(
-                    names=cs.SEPARATOR_COMMA_SPACE.join(unbound), path=old_path
-                )
+                f"{cs.SEPARATOR_COMMA_SPACE.join(unbound)} may be unbound in {old_path}: it is set under a module-level if, try or loop that does not bind it on every path, so the moved definition cannot import it safely"
             )
         return {**dict.fromkeys(carried, False), **bindings}, guarded
 
@@ -1641,9 +1630,7 @@ class Mover:
         assigned = sorted(_js_assigned(top) & set(from_old))
         if assigned:
             raise MoveRefused(
-                cs.MOVE_ASSIGNS_IMPORT.format(
-                    names=cs.SEPARATOR_COMMA_SPACE.join(assigned), path=old_path
-                )
+                f"{cs.SEPARATOR_COMMA_SPACE.join(assigned)} is a variable of {old_path} that the moved definition assigns; imported into the destination it is a read-only binding, so the assignment would throw"
             )
         # `import { X }` of a name the module never exported is a load
         # error in ESM and a compile error in TypeScript.
@@ -1776,11 +1763,7 @@ class Mover:
             return
         enabled, disabled = (old_path, new_path) if old_has else (new_path, old_path)
         raise MoveRefused(
-            cs.MOVE_FUTURE_ANNOTATIONS.format(
-                enabled=enabled,
-                disabled=disabled,
-                changed=new_path if old_has else name,
-            )
+            f"{enabled} enables from __future__ import annotations and {disabled} does not; the move would change how the annotations in {new_path if old_has else name} evaluate"
         )
 
     @staticmethod
@@ -1852,9 +1835,7 @@ class Mover:
             # destination could spell.
             if level - 1 >= len(Path(old_path).parent.parts):
                 raise MoveRefused(
-                    cs.MOVE_RELATIVE_IMPORT_ESCAPES.format(
-                        statement=_text(current), qn=qn, path=old_path
-                    )
+                    f"{_text(current)} in {qn} climbs above the top-level package of {old_path}, so the move cannot respell it for the destination"
                 )
             rebased = _rebase_py_relative(spelled, old_path, new_path)
             if rebased != spelled:
@@ -2176,11 +2157,7 @@ class Mover:
         )
         if importers:
             raise MoveRefused(
-                cs.MOVE_WILDCARD_IMPORTER.format(
-                    importers=cs.SEPARATOR_COMMA_SPACE.join(importers),
-                    name=name,
-                    path=old_path,
-                )
+                f"{cs.SEPARATOR_COMMA_SPACE.join(importers)} import(s) everything from {old_path} with *, and would no longer get {name} from it; pass keep_alias to keep {old_path} exporting it"
             )
 
     def _refuse_cycles(
@@ -2232,7 +2209,12 @@ class Mover:
         )
         if fresh:
             cycle = fresh[0]
-            raise MoveRefused(cs.MOVE_CYCLE.format(cycle=" -> ".join(cycle)), cycle)
+            raise MoveRefused(
+                "Refusing to move: it would create the import cycle {cycle}".format(
+                    cycle=" -> ".join(cycle)
+                ),
+                cycle,
+            )
 
     def _rewired_importers(
         self,
@@ -2449,7 +2431,7 @@ class Mover:
                 )
             ):
                 raise MoveRefused(
-                    cs.MOVE_IMPORT_COLLISION.format(path=new_path, name=local)
+                    f"{new_path} already binds {local}; the import the moved definition needs would rebind it"
                 )
 
     def _retarget_importers(
@@ -2679,9 +2661,7 @@ class Mover:
         if changed:
             tx.rollback()
             raise MoveRefused(
-                cs.MOVE_SOURCE_CHANGED.format(
-                    files=cs.SEPARATOR_COMMA_SPACE.join(changed)
-                )
+                f"Cannot stage the move: {cs.SEPARATOR_COMMA_SPACE.join(changed)} changed on disk after the move was planned; retry once the tree is settled"
             )
         if broken:
             tx.rollback()
@@ -2689,10 +2669,7 @@ class Mover:
                 message=cs.MOVE_PARSE_FAILED.format(files=", ".join(broken))
             )
 
-        def verifier(tree: StagedTree) -> VerificationResult | bool | None:
-            return self.verify(tree) if self.verify is not None else True
-
-        outcome = tx.commit(verifier)
+        outcome = tx.commit(self.verify)
         report = report._replace(
             applied=outcome.applied,
             transaction_id=outcome.transaction_id,
@@ -2725,64 +2702,54 @@ class Mover:
             if self._reshaped
             else ()
         )
-        try:
-            with measuring_transaction(report.transaction_id):
-                delta = measure(
-                    self.fetch_all,
-                    self.project,
-                    self.repo_root,
-                    report.files,
-                    self.reingest,
-                    # An empty class has no fingerprint and no members to match
-                    # the two sides by, so the delta cannot infer this rename;
-                    # without it the move of one reads as a removal plus an
-                    # addition.
-                    declared_renames=(renamed,),
-                    reshaped_renames=reshaped,
-                )
-        # The move has landed; a graph that cannot be measured is reported,
-        # never raised past the committed edit (as for change_signature).
-        except Exception as error:  # noqa: BLE001
-            logger.warning(cs.MOVE_CONTRACT_UNMEASURED.format(error=error))
-            return report._replace(
-                verdict=None,
-                # `ValueError` and `ReingestAborted` are raised before the
-                # re-ingest writes anything, so the graph is still whole.
-                graph_incomplete=not isinstance(error, ValueError | ReingestAborted),
-                message=cs.MOVE_CONTRACT_UNMEASURED.format(error=error),
-            )
-        verdict = verify(move_expectation(*renamed), delta)
-        if verdict.ok:
-            return report._replace(verdict=verdict)
-        reasons = "; ".join(verdict.failures)
-        report = report._replace(verdict=verdict)
-        try:
-            # This move's own transaction, not whatever is newest: the lock
-            # is released before the re-ingest, so another edit can land in
-            # between, and `undo_last` reversed THAT edit and kept the move.
-            outcome = undo_transaction(self.repo_root, report.transaction_id)
-        except TransactionConflict as conflict:
-            return self._not_rolled_back(report, reasons, str(conflict))
-        if not outcome.applied:
-            return self._not_rolled_back(report, reasons, outcome.message)
-        try:
-            self.reingest(list(report.files))
-        # The files are restored; the graph may have lost the subtree the
-        # re-ingest deleted before failing. Say so, never raise.
-        except Exception as error:  # noqa: BLE001
-            message = cs.MOVE_ROLLBACK_UNMEASURED.format(reasons=reasons, error=error)
-            logger.warning(message)
-            return report._replace(
-                applied=False, graph_incomplete=True, message=message
-            )
+        outcome = enforce_postcondition(
+            PostconditionContext(
+                files=report.files,
+                transaction_id=report.transaction_id,
+                message=report.message,
+                fetch_all=self.fetch_all,
+                project=self.project,
+                repo_root=self.repo_root,
+                reingest=self.reingest,
+                messages=PostconditionMessages(
+                    contract_failed=cs.MOVE_CONTRACT_FAILED,
+                    contract_unmeasured=cs.MOVE_CONTRACT_UNMEASURED,
+                    rollback_unmeasured=(
+                        "Move rolled back after its postcondition failed ({reasons}), "
+                        "but the graph could not be re-ingested afterwards ({error}); "
+                        "rebuild the graph before the next graph-backed operation"
+                    ),
+                ),
+                expectation=move_expectation(*renamed),
+                # An empty class has no fingerprint and no members to match
+                # the two sides by, so the delta cannot infer this rename;
+                # without it the move of one reads as a removal plus an
+                # addition.
+                declared_renames=(renamed,),
+                reshaped_renames=reshaped,
+            ),
+            PostconditionHooks(
+                on_rollback_refused=lambda reasons, error, _conflict, verdict: (
+                    self._not_rolled_back(
+                        report.transaction_id, reasons, error, verdict
+                    )
+                ),
+                measure_fn=measure,
+                verify_fn=verify,
+                undo_fn=undo_transaction,
+            ),
+        )
         return report._replace(
-            applied=False, message=cs.MOVE_CONTRACT_FAILED.format(reasons=reasons)
+            applied=outcome.applied,
+            verdict=outcome.verdict,
+            graph_incomplete=outcome.graph_incomplete,
+            message=outcome.message,
         )
 
     def _not_rolled_back(
-        self, report: MoveReport, reasons: str, error: str
-    ) -> MoveReport:
-        """The report for a failed move this op could not reverse.
+        self, transaction_id: str, reasons: str, error: str, verdict: Verdict
+    ) -> PostconditionOutcome:
+        """The outcome for a failed move this op could not reverse.
 
         `applied` stays True while the history still records the move: a
         later edit stacked on it, or a file changed since, keeps it on disk.
@@ -2790,12 +2757,14 @@ class Mover:
         this op cannot tell from the history, so it claims nothing then.
         """
         recorded = any(
-            entry.get(cs.EDIT_KEY_ID) == report.transaction_id
+            entry.get(cs.EDIT_KEY_ID) == transaction_id
             for entry in load_history(self.repo_root)
         )
-        return report._replace(
+        return PostconditionOutcome(
             applied=recorded,
             message=self._ROLLBACK_REFUSED.format(reasons=reasons, error=error),
+            verdict=verdict,
+            undone=False,
         )
 
 
@@ -2926,41 +2895,6 @@ def _from_key(node: ast.ImportFrom, local: str) -> tuple[str, ...] | None:
         if (alias.asname or alias.name) == local:
             return (module, alias.name, local)
     return None
-
-
-def _rebase_py_relative(module: str, old_path: str, new_path: str) -> str:
-    """`module` as `new_path` must spell it to reach what `old_path` meant.
-
-    A relative import counts its dots from the importing file's package,
-    so copying `from .deps import X` from `pkg/sub/util.py` into
-    `pkg/core.py` would silently switch it from `pkg.sub.deps` to
-    `pkg.deps` -- the wrong module, or none. The target is resolved from
-    the old file's directory and re-expressed from the new one's; both
-    are directories, which is also right for `__init__.py`, whose `.` is
-    its own package.
-    """
-    level = len(module) - len(module.lstrip(cs.SEPARATOR_DOT))
-    if level == 0:
-        return module
-    rest = [p for p in module[level:].split(cs.SEPARATOR_DOT) if p]
-    old_package = list(Path(old_path).parent.parts)
-    ups = level - 1
-    if ups > len(old_package):
-        # Already escapes the tree it was written in; nothing to rebase.
-        return module
-    target = old_package[: len(old_package) - ups] + rest
-    new_package = list(Path(new_path).parent.parts)
-    common = 0
-    while (
-        common < min(len(target), len(new_package))
-        and target[common] == new_package[common]
-    ):
-        common += 1
-    if common == 0:
-        # No shared package: a relative import cannot climb there.
-        return cs.SEPARATOR_DOT.join(target)
-    dots = cs.SEPARATOR_DOT * (len(new_package) - common + 1)
-    return dots + cs.SEPARATOR_DOT.join(target[common:])
 
 
 def _narrow_py_import(statement: str, alias: str) -> str:

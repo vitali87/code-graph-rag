@@ -37,7 +37,6 @@ from urllib.parse import unquote
 from loguru import logger
 
 from .. import constants as cs
-from .. import logs as ls
 from ..types_defs import PropertyDict
 from ..utils.path_utils import cached_relative_path, cached_resolve_posix
 from .flat_module import emit_flat_module, flat_module_qn
@@ -1255,7 +1254,7 @@ class DocumentTier:
             )
         if self._broken_links:
             logger.info(
-                ls.MARKDOWN_BROKEN_LINKS,
+                "{count} relative Markdown link(s) in {documents} document(s) point at files that do not exist; each document lists them in its Module's broken_links",
                 count=self._broken_links,
                 documents=self._broken_documents,
             )

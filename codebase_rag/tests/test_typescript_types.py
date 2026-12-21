@@ -1,5 +1,4 @@
 from pathlib import Path
-from typing import cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -980,15 +979,8 @@ addEventListener('click', (event) => {
 
     run_updater(typescript_types_project, mock_ingestor)
 
-    all_relationships = cast(
-        MagicMock, mock_ingestor.ensure_relationship_batch
-    ).call_args_list
-
     call_relationships = get_relationships(mock_ingestor, "CALLS")
     defines_relationships = get_relationships(mock_ingestor, "DEFINES")
-    implements_relationships = [
-        c for c in all_relationships if c.args[1] == "IMPLEMENTS"
-    ]
 
     comprehensive_calls = [
         call for call in call_relationships if "comprehensive_types" in call.args[0][2]
@@ -997,12 +989,6 @@ addEventListener('click', (event) => {
     assert len(comprehensive_calls) >= 5, (
         f"Expected at least 5 comprehensive type calls, found {len(comprehensive_calls)}"
     )
-
-    [
-        call
-        for call in implements_relationships
-        if "comprehensive_types" in call.args[0][2]
-    ]
 
     for relationship in comprehensive_calls:
         assert len(relationship.args) == 3, "Call relationship should have 3 args"
