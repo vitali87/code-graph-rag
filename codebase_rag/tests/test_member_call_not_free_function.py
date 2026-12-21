@@ -148,6 +148,73 @@ def test_a_rust_method_call_skips_free_functions(rust: _Calls) -> None:
     assert not callees & {"tests.basic.is_none", "tests.basic.len"}, rust
 
 
+def test_compound_cpp_calls_do_not_resolve_as_bare_names(tmp_path: Path) -> None:
+    calls = _calls(
+        tmp_path / "compound",
+        {
+            "site.cpp": """#include <string>
+void swap(std::string&, std::string&) {}
+int data() { return 1; }
+int read() { return 0; }
+struct Channel { int read() { return 2; } };
+struct Info { std::string socket; Channel channel; };
+void send(Info* info, std::string other) {
+    info->socket.swap(other);
+    (info->socket).data();
+    info->channel.read();
+}
+auto make() { return std::string(); }
+void chained() { make().data(); }
+void direct(std::string& a, std::string& b) { swap(a, b); data(); }
+struct Derived: std::string { void check() { this->data(); } };
+struct Device: Channel { int parse() { return this->read(); } };
+int run() { return 1; }
+struct Callback { int (*run)(); };
+struct App { Callback cb; };
+int invoke(App* app) { return app->cb.run(); }
+void clear() {}
+struct A { void clear() {} };
+struct B { void clear() {} };
+void reset(Info* info) { info->socket.clear(); }
+"""
+        },
+        "cpp",
+    )
+    for source in ("send", "chained", "Derived.check"):
+        for name in ("swap", "data", "read"):
+            assert (f"site.{source}", f"site.{name}") not in calls, calls
+    assert calls[("site.send", "site.Channel.read")] == "heuristic"
+    assert calls[("site.Device.parse", "site.Channel.read")] == "exact"
+    assert ("site.invoke", "site.run") in calls
+    assert not [to for src, to in calls if src == "site.reset"]
+    assert ("site.chained", "site.make") in calls
+    assert calls[("site.direct", "site.swap")] == "exact"
+    assert calls[("site.direct", "site.data")] == "exact"
+
+
+def test_rust_generic_and_chained_member_calls_skip_free_functions(
+    tmp_path: Path,
+) -> None:
+    calls = _calls(
+        tmp_path / "rust",
+        {
+            "Cargo.toml": _RUST["Cargo.toml"],
+            "src/lib.rs": """fn parse() {}
+fn is_none() {}
+pub fn check(digits: &str) -> bool {
+    let _ = digits.parse::<u64>();
+    digits.chars().next().is_none()
+}
+""",
+            "examples/run.rs": "struct Local; impl Local { fn chars(&self) {} }",
+            "tests/check.rs": "struct Local; impl Local { fn parse(&self) {} }",
+            "benches/run.rs": "struct Local; impl Local { fn next(&self) {} }",
+        },
+        "rust",
+    )
+    assert not [to for src, to in calls if src == "src.lib.check"], calls
+
+
 def test_a_cpp_member_call_skips_free_functions(cpp: _Calls) -> None:
     callees = {to for (src, to) in cpp if src == "a.use"}
     assert "a.data" not in callees, cpp
