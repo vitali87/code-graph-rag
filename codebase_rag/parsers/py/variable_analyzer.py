@@ -83,6 +83,7 @@ _TARGET_WRAPPERS = frozenset(
 class _MethodWriteContext(NamedTuple):
     parameters: dict[str, str]
     param_rebinds: dict[str, list[tuple[int, frozenset[int]]]]
+    shadowed: frozenset[str]
     body: ASTNode
     module_qn: str
     rebound: set[str]
@@ -378,6 +379,14 @@ if TYPE_CHECKING:
 
         @classmethod
         def receiver_is_the_class(cls, caller_node: ASTNode) -> bool: ...
+
+        def shadowed_import_names(
+            self, caller: ASTNode, module_qn: str
+        ) -> frozenset[str]: ...
+
+        def own_class_rebinds_import(
+            self, module_qn: str, name: str, scope: ASTNode | None = None
+        ) -> bool: ...
 
         def _infer_type_from_expression(
             self, node: ASTNode, module_qn: str, scope: ASTNode | None = None
@@ -1086,6 +1095,7 @@ class PythonVariableAnalyzerMixin(_VarBase):
         ctx = _MethodWriteContext(
             parameters=parameters,
             param_rebinds=_collect_parameter_rebinds(body, parameters),
+            shadowed=self.shadowed_import_names(method, module_qn),
             body=body,
             module_qn=module_qn,
             rebound=_attributes_bound_to_non_literals(assignments),
@@ -1119,25 +1129,41 @@ class PythonVariableAnalyzerMixin(_VarBase):
         else:
             ctx.types.setdefault(member, set()).add(assigned)
 
-    def _normalize_member_type(self, type_name: str, module_qn: str) -> str:
+    def _normalize_member_type(
+        self,
+        type_name: str,
+        ctx: _MethodWriteContext,
+        assignment: ASTNode,
+        local: dict[str, str],
+    ) -> str:
         # Resolve equivalent spellings (`Store`, `models.Store`, alias imports)
-        # to one canonical class QN so sibling writes agree (Codex P2, #4128).
+        # to one canonical class QN so sibling writes agree (Codex P2, #4128),
+        # while honoring method-scoped import shadows (Greptile P1, #4128).
         if not type_name or type_name in self.function_registry:
             return type_name
+        head = type_name.partition(cs.SEPARATOR_DOT)[0]
+        if head in ctx.shadowed:
+            return _UNKNOWN_MEMBER_TYPE
         if cs.SEPARATOR_DOT in type_name:
-            return (
-                resolve_dotted_class(
-                    type_name,
-                    module_qn,
-                    self.import_processor,
-                    self.function_registry,
-                )
-                or type_name
+            if head in local:
+                return _UNKNOWN_MEMBER_TYPE
+            rebinds = self.own_class_rebinds_import(ctx.module_qn, head, assignment)
+            resolved = resolve_dotted_class(
+                type_name,
+                ctx.module_qn,
+                self.import_processor,
+                self.function_registry,
+                rebinds,
             )
+            if resolved is not None:
+                return resolved
+            if rebinds:
+                return _UNKNOWN_MEMBER_TYPE
+            return type_name
         return (
             resolve_class_name(
                 type_name,
-                module_qn,
+                ctx.module_qn,
                 self.import_processor,
                 self.function_registry,
             )
@@ -1159,7 +1185,9 @@ class PythonVariableAnalyzerMixin(_VarBase):
             assignment, local, ctx.module_qn, ctx.rebound, ctx.prefix
         )
         if attr_name in local:
-            return member, self._normalize_member_type(local[attr_name], ctx.module_qn)
+            return member, self._normalize_member_type(
+                local[attr_name], ctx, assignment, local
+            )
         # Untyped writes (other than unannotated `self.x = None` placeholders)
         # record an unknown sentinel so an earlier or sibling method's type
         # cannot look certain (Greptile P1, #4128).

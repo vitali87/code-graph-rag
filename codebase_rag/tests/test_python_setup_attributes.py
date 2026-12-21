@@ -293,3 +293,43 @@ def use_before(obj: BoundBeforeRebind):
         ("cases.BoundBeforeRebind.read", "models.Store.get"): "exact",
         ("cases.use_before", "models.Store.get"): "exact",
     }
+
+
+def test_shadowed_import_in_setup_method_does_not_bind_shared_attribute(
+    tmp_path: Path,
+) -> None:
+    # Greptile P1, PR #4128: a parameter or local hiding an imported module or
+    # class (`def setup(self, models): self.store = models.Store()`) must not
+    # be re-normalized onto the imported class for sibling methods or callers.
+    calls = _calls(
+        tmp_path,
+        """import models
+class ParamShadowsModule:
+    def setup(self, models):
+        self.store = models.Store()
+    def read(self):
+        return self.store.get()
+class LocalShadowsModule:
+    def setup(self, factory):
+        models = factory
+        self.store = models.Store()
+    def read(self):
+        return self.store.get()
+class ParamShadowsClass:
+    def setup(self, Store):
+        self.store = Store()
+    def read(self):
+        return self.store.get()
+def use_param_mod(obj: ParamShadowsModule):
+    return obj.store.get()
+def use_local_mod(obj: LocalShadowsModule):
+    return obj.store.get()
+def use_param_cls(obj: ParamShadowsClass):
+    return obj.store.get()
+""",
+    )
+    assert not [
+        (src, dst)
+        for (src, dst), res in calls.items()
+        if dst.endswith(".get") and res == "exact"
+    ], calls
