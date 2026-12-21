@@ -71,6 +71,8 @@ class PlacedDefinition(NamedTuple):
     parent_label: cs.NodeLabel
     parent_qn: str
     relationship: cs.RelationshipType
+    start_index: int = 0
+    endpoints: tuple[str, ...] = ()
 
 
 class _Scope(NamedTuple):
@@ -215,6 +217,7 @@ def place_declarations(
                 parent_label,
                 parent_qn,
                 relationship,
+                decl.start,
             )
         )
         open_scopes.append((decl, _Scope(qualified_name, label)))

@@ -28,6 +28,8 @@ from .ast_grep_scope import (
     place_flat,
     type_path,
 )
+from .controller_routes import kotlin_routes
+from .endpoints import _emit_endpoint
 from .flat_module import emit_flat_module
 
 if TYPE_CHECKING:
@@ -409,6 +411,27 @@ class AstGrepTier:
             languages=languages,
         )
 
+    def _controller_actions(
+        self, root: SgNode, language: str, path: str, placed: list[PlacedDefinition]
+    ) -> list[PlacedDefinition]:
+        from ..constants.controller_routes import KOTLIN
+        from ..path_filters import matches_test_path
+
+        if language != KOTLIN or not placed or matches_test_path(path):
+            return placed
+        gate = getattr(self._ingestor, "rel_enabled", None)
+        if callable(gate) and not gate(cs.RelationshipType.EXPOSES):
+            return placed
+        routes: dict[int, list[str]] = {}
+        for offset, identity in kotlin_routes(root):
+            routes.setdefault(offset, []).append(identity)
+        return [
+            d._replace(endpoints=tuple(routes[d.start_index]))
+            if d.label == cs.NodeLabel.METHOD and d.start_index in routes
+            else d
+            for d in placed
+        ]
+
     def process_file(
         self, file_path: Path, structural_elements: dict[Path, str | None]
     ) -> None:
@@ -437,6 +460,9 @@ class AstGrepTier:
             place_declarations(declarations, module_qn)
             if config.scoped_names
             else place_flat(declarations, module_qn)
+        )
+        placed = self._controller_actions(
+            root, config.ast_grep_id, relative_path, placed
         )
         for definition in placed:
             self._emit_definition(definition, relative_path, absolute_path)
@@ -626,6 +652,10 @@ class AstGrepTier:
                 # skipped rather than analyzed.
             },
         )
+        for identity in definition.endpoints:
+            _emit_endpoint(
+                self._ingestor, definition.label, definition.qualified_name, identity
+            )
         self._ingestor.ensure_relationship_batch(
             (definition.parent_label, cs.KEY_QUALIFIED_NAME, definition.parent_qn),
             definition.relationship,

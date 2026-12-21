@@ -65,6 +65,12 @@ ROUTE_CALL_LANGUAGES = frozenset(
 # is filtered out at the query so a large polyglot project stays cheap.
 ROUTE_MODULE_EXTENSIONS = tuple(cs.JS_TS_ALL_EXTENSIONS) + tuple(cs.GO_EXTENSIONS)
 
+# Java and C# share the registration pass for controller annotations.
+CONTROLLER_LANGUAGES = frozenset(
+    {cs.SupportedLanguage.JAVA, cs.SupportedLanguage.CSHARP}
+)
+ROUTE_MODULE_EXTENSIONS += (*cs.JAVA_EXTENSIONS, *cs.CS_EXTENSIONS)
+
 CYPHER_PROJECT_MODULES = (
     "MATCH (m:Module) WHERE m.qualified_name STARTS WITH $project_prefix "
     "AND any(ext IN $extensions WHERE m.path ENDS WITH ext) "
@@ -931,7 +937,11 @@ def _child_scope(scope: str, node: Node) -> str:
 def collect_route_registrations(
     root: Node, language: cs.SupportedLanguage
 ) -> list[RouteRegistration]:
-    """All call-registered routes in one module AST."""
+    """Collect call registrations and controller actions in one module AST."""
+    from .controller_routes import controller_routes, nest_routes
+
+    if language in CONTROLLER_LANGUAGES:
+        return list(controller_routes(root, language))
     evidence = _collect_evidence(root, language)
     if language is cs.SupportedLanguage.GO:
         scope_types = _GO_SCOPE_TYPES
@@ -951,5 +961,7 @@ def collect_route_registrations(
             continue
         if node.type == call_type:
             out.extend(extract(node, scope, evidence))
+        elif node.type == cs.TS_CLASS_DECLARATION and language in cs.JS_TS_LANGUAGES:
+            out.extend(nest_routes(node))
         stack.extend((child, scope) for child in node.named_children)
     return out

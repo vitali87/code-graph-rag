@@ -10,6 +10,7 @@ from tree_sitter import Language, Node, Query, QueryCursor
 
 from .. import constants as cs
 from .. import logs
+from ..constants.controller_routes import NEST_DECORATORS
 from ..language_spec import decode_node_text
 from ..query_predicates import compile_query, query_captures
 from ..types_defs import (
@@ -2172,11 +2173,19 @@ def ingest_method(
         method_props,
         has_receiver=not _is_static_decorator(decorators),
     )
+    route_decorators = method_props.get(cs.KEY_DECORATORS)
+    if language in cs.JS_TS_LANGUAGES and isinstance(route_decorators, list):
+        # NestJS decorators need the class prefix, applied by controller_routes.
+        route_decorators = [
+            d
+            for d in route_decorators
+            if not (isinstance(d, str) and d.startswith(NEST_DECORATORS))
+        ]
     _ingest_method_endpoints(
         ingestor,
         pending_endpoints,
         method_qn,
-        method_props.get(cs.KEY_DECORATORS),
+        route_decorators,
         module_qn,
     )
     function_registry[method_qn] = NodeType.METHOD
