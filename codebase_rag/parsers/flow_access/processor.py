@@ -272,7 +272,7 @@ def _scala_body_value(func_node: Node) -> Node | None:
     if body is None:
         return None
     # Scala 3 significant indentation spells the same block `indented_block`.
-    if body.type not in (cs.TS_SCALA_BLOCK, "indented_block"):
+    if body.type not in (cs.TS_SCALA_BLOCK, cs.TS_SCALA_INDENTED_BLOCK):
         return body
     children = [c for c in body.named_children if c.type != cs.TS_COMMENT]
     if not children:
