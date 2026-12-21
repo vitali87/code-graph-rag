@@ -1865,7 +1865,7 @@ def diff_index_command(
             Path(old_dir), Path(new_dir), allow_capture_mismatch=allow_capture_mismatch
         )
     except DiffError as error:
-        app_context.console.print(style(str(error), cs.Color.RED))
+        app_context.console.print(style(escape(str(error)), cs.Color.RED))
         raise typer.Exit(2) from error
     rendered = json.dumps(diff, indent=2, sort_keys=True)
     if json_out is not None:
@@ -1879,8 +1879,13 @@ def diff_index_command(
     if diff_is_empty(diff):
         # Without --json-out, stdout is the JSON and nothing else: a status
         # line after it would stop `json.loads(stdout)` from parsing it.
+        msg = (
+            cs.CLI_MSG_DIFF_EMPTY_SHARED
+            if cs.KEY_CAPTURE in diff
+            else cs.CLI_MSG_DIFF_EMPTY
+        )
         with _console_on_stderr() if json_out is None else nullcontext():
-            _info(style(cs.CLI_MSG_DIFF_EMPTY, cs.Color.GREEN))
+            _info(style(msg, cs.Color.GREEN))
 
 
 @app.command(

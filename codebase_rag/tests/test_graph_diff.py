@@ -330,3 +330,83 @@ def test_diff_excludes_relationships_touching_excluded_node_labels(
         "Item.count" in edge
         for edge in [*of_type.get("added", []), *of_type.get("removed", [])]
     ), changed
+
+
+def test_diff_excludes_nodes_produced_only_by_unshared_relationships(
+    tmp_path: Path,
+) -> None:
+    # Codex P2, PR #4105: comparing `none,READS_FROM,WRITES_TO` against
+    # `none,WRITES_TO` enables Resource on both sides, but read-only resources
+    # are not created on the write-only side and must not appear as removed.
+    repo = tmp_path / "proj"
+    base_src = (
+        'import os\n\ndef read(): return os.environ["REGION"]\n'
+        'def write(): open("/tmp/out.txt", "w")\n'
+    )
+    changed_src = base_src + 'def extra(): open("/tmp/new.txt", "w")\n'
+    _write(repo, base_src)
+    old, new = tmp_path / "old", tmp_path / "new"
+    _export(repo, old, capture=resolve_capture(["none", "READS_FROM", "WRITES_TO"]))
+    _export(repo, new, capture=resolve_capture(["none", "WRITES_TO"]))
+
+    same = diff_indexes(old, new, allow_capture_mismatch=True)
+    assert diff_is_empty(same), same
+
+    _write(repo, changed_src)
+    changed_new = tmp_path / "changed_new"
+    _export(repo, changed_new, capture=resolve_capture(["none", "WRITES_TO"]))
+    changed = diff_indexes(old, changed_new, allow_capture_mismatch=True)
+    assert any("/tmp/new.txt" in node for node in changed["nodes"]["added"]), changed
+    assert not any("REGION" in node for node in changed["nodes"]["removed"]), changed
+    assert any(
+        "/tmp/new.txt" in edge
+        for edge in changed["relationships"].get("WRITES_TO", {}).get("added", [])
+    ), changed
+
+
+def test_diff_excludes_parameter_nodes_when_has_parameter_is_unshared(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "proj"
+    _write(repo, "class Item:\n    pass\n\ndef work(x: Item) -> None:\n    pass\n")
+    old, new = tmp_path / "old", tmp_path / "new"
+    _export(repo, old, capture=resolve_capture(["none", "HAS_PARAMETER", "OF_TYPE"]))
+    _export(repo, new, capture=resolve_capture(["none", "OF_TYPE"]))
+    diff = diff_indexes(old, new, allow_capture_mismatch=True)
+    assert diff_is_empty(diff), diff
+
+
+def test_diff_cli_qualifies_partial_equivalence_and_escapes_manifest_errors(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "proj"
+    _write(repo, 'import os\n\ndef read(): return os.environ["REGION"]\n')
+    old, new = tmp_path / "old", tmp_path / "new"
+    _export(repo, old, capture=resolve_capture(["io"]))
+    _export(repo, new, capture=resolve_capture([]))
+    runner = CliRunner()
+    out_file = tmp_path / "delta.json"
+    res = runner.invoke(
+        app,
+        [
+            "diff-index",
+            "--old",
+            str(old),
+            "--new",
+            str(new),
+            "--json-out",
+            str(out_file),
+            "--allow-capture-mismatch",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert "shared capture categories" in res.output
+    assert "snapshots are equivalent" not in res.output
+
+    manifest_path = old / MANIFEST_FILE
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["capture"]["relationships"].append("[red]FAKE[/red]")
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    refused = runner.invoke(app, ["diff-index", "--old", str(old), "--new", str(new)])
+    assert refused.exit_code == 2
+    assert "[red]FAKE[/red]" in refused.output

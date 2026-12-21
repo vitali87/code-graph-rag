@@ -153,14 +153,79 @@ def _node_key(node: pb.Node) -> NodeKey | None:
     return NodeKey(kind, identity, path)
 
 
+_REL_GATED_LABELS: dict[str, str] = {
+    cs.NodeLabel.PARAMETER: cs.RelationshipType.HAS_PARAMETER,
+    cs.NodeLabel.FIELD: cs.RelationshipType.HAS_FIELD,
+    cs.NodeLabel.ENUM_VARIANT: cs.RelationshipType.HAS_VARIANT,
+    cs.NodeLabel.CONSTANT: cs.RelationshipType.DEFINES_CONSTANT,
+    cs.NodeLabel.PATTERN: cs.RelationshipType.IMPLEMENTS_PATTERN,
+    cs.NodeLabel.CODE_SMELL: cs.RelationshipType.HAS_SMELL,
+    cs.NodeLabel.SECURITY_ISSUE: cs.RelationshipType.HAS_VULNERABILITY,
+}
+
+_EDGE_PRODUCED_LABELS: dict[str, frozenset[str]] = {
+    cs.NodeLabel.RESOURCE: frozenset(
+        {
+            cs.RelationshipType.READS_FROM,
+            cs.RelationshipType.WRITES_TO,
+            cs.RelationshipType.FLOWS_TO,
+            cs.RelationshipType.EXPOSES,
+        }
+    ),
+    cs.NodeLabel.GLOSS: frozenset(
+        {
+            cs.RelationshipType.ANNOTATES,
+            cs.RelationshipType.MENTIONS,
+        }
+    ),
+}
+
+
+def _anchored_identities(
+    indexes: list[pb.GraphCodeIndex],
+    excluded: _Capture,
+    partial_labels: dict[str, frozenset[str]],
+) -> dict[str, set[str]]:
+    anchored: dict[str, set[str]] = {label: set() for label in partial_labels}
+    for index in indexes:
+        for rel in index.relationships:
+            rel_type = pb.Relationship.RelationshipType.Name(rel.type)
+            if (
+                rel_type in excluded.relationships
+                or rel.source_label in excluded.labels
+                or rel.target_label in excluded.labels
+            ):
+                continue
+            if (
+                rel.source_label in partial_labels
+                and rel_type in partial_labels[rel.source_label]
+            ):
+                anchored[rel.source_label].add(rel.source_id)
+            if (
+                rel.target_label in partial_labels
+                and rel_type in partial_labels[rel.target_label]
+            ):
+                anchored[rel.target_label].add(rel.target_id)
+    return anchored
+
+
 def _node_map(
-    indexes: list[pb.GraphCodeIndex], excluded: _Capture = _EMPTY_CAPTURE
+    indexes: list[pb.GraphCodeIndex],
+    excluded: _Capture = _EMPTY_CAPTURE,
+    anchored: dict[str, set[str]] | None = None,
 ) -> dict[NodeKey, JsonDict]:
     nodes: dict[NodeKey, JsonDict] = {}
     for index in indexes:
         for node in index.nodes:
             key = _node_key(node)
-            if key is None or ONEOF_FIELD_TO_LABEL.get(key.kind) in excluded.labels:
+            if key is None:
+                continue
+            label = ONEOF_FIELD_TO_LABEL.get(key.kind)
+            if label in excluded.labels or (
+                anchored is not None
+                and label in anchored
+                and key.identity not in anchored[label]
+            ):
                 continue
             fields = _payload_fields(getattr(node, key.kind))
             if key.kind == cs.ONEOF_MODULE and excluded.excludes_flow:
@@ -195,23 +260,39 @@ _SITE_PROPS = frozenset(
 )
 
 
+def _rel_excluded(
+    rel: pb.Relationship,
+    rel_type: str,
+    excluded: _Capture,
+    anchored: dict[str, set[str]] | None,
+) -> bool:
+    if (
+        rel_type in excluded.relationships
+        or rel.source_label in excluded.labels
+        or rel.target_label in excluded.labels
+    ):
+        return True
+    if anchored is None:
+        return False
+    if rel.source_label in anchored and rel.source_id not in anchored[rel.source_label]:
+        return True
+    return (
+        rel.target_label in anchored and rel.target_id not in anchored[rel.target_label]
+    )
+
+
 def _rel_map(
-    indexes: list[pb.GraphCodeIndex], excluded: _Capture = _EMPTY_CAPTURE
+    indexes: list[pb.GraphCodeIndex],
+    excluded: _Capture = _EMPTY_CAPTURE,
+    anchored: dict[str, set[str]] | None = None,
 ) -> dict[tuple[str, str, str], JsonDict]:
     rels: dict[tuple[str, str, str], JsonDict] = {}
     for index in indexes:
         for rel in index.relationships:
-            key = (
-                rel.source_id,
-                pb.Relationship.RelationshipType.Name(rel.type),
-                rel.target_id,
-            )
-            if (
-                key[1] in excluded.relationships
-                or rel.source_label in excluded.labels
-                or rel.target_label in excluded.labels
-            ):
+            rel_type = pb.Relationship.RelationshipType.Name(rel.type)
+            if _rel_excluded(rel, rel_type, excluded, anchored):
                 continue
+            key = (rel.source_id, rel_type, rel.target_id)
             props = {k: v for k, v in rel.properties.items() if k not in _SITE_PROPS}
             rels.setdefault(key, {}).update(props)
     return rels
@@ -332,15 +413,37 @@ def diff_indexes(
                 "Use the same capture selection or pass --allow-capture-mismatch to compare shared facts"
             )
         result[cs.KEY_CAPTURE] = {"old_only": old_only, "new_only": new_only}
-    excluded = _Capture(old.labels ^ new.labels, old.relationships ^ new.relationships)
+    excluded_rels = old.relationships ^ new.relationships
+    gated_labels = frozenset(
+        label for label, rel in _REL_GATED_LABELS.items() if rel in excluded_rels
+    )
+    excluded = _Capture((old.labels ^ new.labels) | gated_labels, excluded_rels)
     old_nodes = _load_indexes(old_dir, _NODE_FILES)
     new_nodes = _load_indexes(new_dir, _NODE_FILES)
+    old_rel_indexes = _load_indexes(old_dir, _REL_FILES)
+    new_rel_indexes = _load_indexes(new_dir, _REL_FILES)
+    partial_labels = {
+        label: producer_rels
+        for label, producer_rels in _EDGE_PRODUCED_LABELS.items()
+        if label not in excluded.labels and (producer_rels & excluded.relationships)
+    }
+    old_anchored = (
+        _anchored_identities(old_rel_indexes, excluded, partial_labels)
+        if partial_labels
+        else None
+    )
+    new_anchored = (
+        _anchored_identities(new_rel_indexes, excluded, partial_labels)
+        if partial_labels
+        else None
+    )
     result["nodes"] = _node_delta(
-        _node_map(old_nodes, excluded), _node_map(new_nodes, excluded)
+        _node_map(old_nodes, excluded, old_anchored),
+        _node_map(new_nodes, excluded, new_anchored),
     )
     result["relationships"] = _rel_delta(
-        _rel_map(_load_indexes(old_dir, _REL_FILES), excluded),
-        _rel_map(_load_indexes(new_dir, _REL_FILES), excluded),
+        _rel_map(old_rel_indexes, excluded, old_anchored),
+        _rel_map(new_rel_indexes, excluded, new_anchored),
     )
     result["coverage"] = _coverage_delta(old_nodes, new_nodes, excluded)
     return result
