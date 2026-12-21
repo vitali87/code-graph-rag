@@ -5353,6 +5353,11 @@ E	IMPORTS	Module	"zustand.tests.devtools.test"	ExternalModule	"vitest"	{"alias":
 E	IMPORTS	Module	"zustand.tests.devtools.test"	Module	"zustand.src.middleware"	{"alias":"devtools","col":0,"end_col":61,"end_line":3,"imported_name":"devtools","line":3}
 E	IMPORTS	Module	"zustand.tests.devtools.test"	Module	"zustand.src.middleware"	{"alias":"persist","col":0,"end_col":61,"end_line":3,"imported_name":"persist","line":3}
 E	IMPORTS	Module	"zustand.tests.devtools.test"	Module	"zustand.src.middleware"	{"alias":"redux","col":0,"end_col":61,"end_line":3,"imported_name":"redux","line":3}
+E	IMPORTS	Module	"zustand.tests.devtools.test"	Module	"zustand.src.middleware"	{"col":46,"end_col":74,"end_line":1051,"line":1051}
+E	IMPORTS	Module	"zustand.tests.devtools.test"	Module	"zustand.src.middleware"	{"col":46,"end_col":74,"end_line":1072,"line":1072}
+E	IMPORTS	Module	"zustand.tests.devtools.test"	Module	"zustand.src.middleware"	{"col":46,"end_col":74,"end_line":1166,"line":1166}
+E	IMPORTS	Module	"zustand.tests.devtools.test"	Module	"zustand.src.middleware"	{"col":50,"end_col":78,"end_line":2665,"line":2665}
+E	IMPORTS	Module	"zustand.tests.devtools.test"	Module	"zustand.src.middleware"	{"col":50,"end_col":78,"end_line":2713,"line":2713}
 E	IMPORTS	Module	"zustand.tests.devtools.test"	Module	"zustand.src.vanilla"	{"alias":"StoreApi","col":0,"end_col":47,"end_line":5,"imported_name":"StoreApi","line":5}
 E	IMPORTS	Module	"zustand.tests.devtools.test"	Module	"zustand.src.vanilla"	{"alias":"createStore","col":0,"end_col":45,"end_line":4,"imported_name":"createStore","line":4}
 E	IMPORTS	Module	"zustand.tests.immer.test"	ExternalModule	"vitest"	{"alias":"describe","col":0,"end_col":45,"end_line":1,"imported_name":"describe","line":1}
@@ -5431,6 +5436,8 @@ E	IMPORTS	Module	"zustand.tests.ssr.test"	ExternalModule	"@testing-library.react
 E	IMPORTS	Module	"zustand.tests.ssr.test"	ExternalModule	"@testing-library.react"	{"alias":"screen","col":0,"end_col":52,"end_line":2,"imported_name":"screen","line":2}
 E	IMPORTS	Module	"zustand.tests.ssr.test"	ExternalModule	"react"	{"alias":"React","col":0,"end_col":40,"end_line":1,"imported_name":"default","line":1}
 E	IMPORTS	Module	"zustand.tests.ssr.test"	ExternalModule	"react"	{"alias":"useEffect","col":0,"end_col":40,"end_line":1,"imported_name":"useEffect","line":1}
+E	IMPORTS	Module	"zustand.tests.ssr.test"	ExternalModule	"react-dom.client"	{"col":35,"end_col":61,"end_line":37,"line":37}
+E	IMPORTS	Module	"zustand.tests.ssr.test"	ExternalModule	"react-dom.client"	{"col":35,"end_col":61,"end_line":71,"line":71}
 E	IMPORTS	Module	"zustand.tests.ssr.test"	ExternalModule	"react-dom.server"	{"alias":"renderToString","col":0,"end_col":49,"end_line":3,"imported_name":"renderToString","line":3}
 E	IMPORTS	Module	"zustand.tests.ssr.test"	ExternalModule	"vitest"	{"alias":"describe","col":0,"end_col":49,"end_line":4,"imported_name":"describe","line":4}
 E	IMPORTS	Module	"zustand.tests.ssr.test"	ExternalModule	"vitest"	{"alias":"expect","col":0,"end_col":49,"end_line":4,"imported_name":"expect","line":4}
@@ -11282,7 +11289,7 @@ N	ExternalModule	"postprocessing"	{"name":"postprocessing","path":"postprocessin
 N	ExternalModule	"prism-react-renderer"	{"name":"prism-react-renderer","path":"prism-react-renderer.Highlight"}
 N	ExternalModule	"react"	{"name":"react","path":"react.useEffect"}
 N	ExternalModule	"react-dom"	{"name":"react-dom","path":"react-dom.default"}
-N	ExternalModule	"react-dom.client"	{"name":"client","path":"react-dom.client.createRoot"}
+N	ExternalModule	"react-dom.client"	{"name":"client","path":"react-dom.client"}
 N	ExternalModule	"react-dom.server"	{"name":"server","path":"react-dom.server.renderToString"}
 N	ExternalModule	"react.Component"	{"name":"Component","path":"react.Component"}
 N	ExternalModule	"rollup-plugin-esbuild"	{"name":"rollup-plugin-esbuild","path":"rollup-plugin-esbuild.default"}
