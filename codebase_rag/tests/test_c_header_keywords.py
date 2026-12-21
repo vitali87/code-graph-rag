@@ -196,3 +196,34 @@ void outside(int *xs, int n) {
     assert ("proj.local.inner", "proj.local.cmp") not in calls
     assert ("proj.local.invoke_shadowed", "proj.local.cmp") not in calls
     assert ("proj.local.invoke", "proj.local.cmp") in calls
+
+
+def test_c_local_function_prototype_preserves_callback_edge(tmp_path: Path) -> None:
+    # Greptile P1, PR #4207: a block-scope function prototype (`void target(void);`)
+    # declares a function, not a local object, so passing `target` to a callback
+    # invoker must keep the `invoke -> target` edge while a local function pointer
+    # variable of the same name still shadows it.
+    calls = _index(
+        tmp_path,
+        {
+            "proto.c": """
+void target(void) {}
+static void invoke(void (*cb)(void)) { cb(); }
+static void invoke_inner(void (*cb)(void)) { cb(); }
+void run(void) {
+    void target(void);
+    invoke(target);
+}
+void nested_proto(void) {
+    int target = 0;
+    (void)target;
+    {
+        void target(void);
+        invoke_inner(target);
+    }
+}
+"""
+        },
+    )
+    assert ("proj.proto.invoke", "proj.proto.target") in calls
+    assert ("proj.proto.invoke_inner", "proj.proto.target") in calls

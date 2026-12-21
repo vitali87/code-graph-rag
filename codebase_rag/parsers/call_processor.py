@@ -12270,7 +12270,10 @@ class CallProcessor:
             # hides the function.
             if (
                 not targets
-                or name in cpp_utils.cpp_enclosing_function_value_names(ident)
+                or name
+                in cpp_utils.cpp_enclosing_function_value_names(
+                    ident, exclude_functions=True
+                )
                 or name in local_enumerator_names(ident)
             ):
                 continue
@@ -14166,7 +14169,7 @@ class CallProcessor:
         if not name:
             return False
         if name in cpp_utils.cpp_enclosing_function_value_names(
-            ident
+            ident, exclude_functions=True
         ) or name in local_enumerator_names(ident):
             return True
         own_qn = f"{module_qn}{cs.SEPARATOR_DOT}{name}"
