@@ -1598,6 +1598,14 @@ CYPHER_FLOW_CALLBACK_RECEIVERS = (
     "RETURN DISTINCT receiver.path AS caller_path, "
     "callback.path AS target_path, callback.name AS target_name"
 )
+CYPHER_FLOW_GO_IMPORTS = (
+    "MATCH (m:Module)-[imp:IMPORTS]->(target:Module) "
+    "WHERE m.path IN $paths AND target.path IS NOT NULL "
+    "AND m.qualified_name STARTS WITH $project_prefix "
+    "AND target.qualified_name STARTS WITH $project_prefix "
+    "RETURN DISTINCT m.path AS path, imp.alias AS alias, "
+    "target.path AS target_path"
+)
 # The file and name of every function or method: a call names its receiver
 # or factory by text, which the closure reads before any file is parsed, so
 # the file is found by the name (issue #3781).

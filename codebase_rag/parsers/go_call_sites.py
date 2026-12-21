@@ -81,10 +81,11 @@ class ChangedFunction(NamedTuple):
 class GoFileEdit(NamedTuple):
     # The anchor hashes of the edited file's top-level functions and
     # methods, those whose hash the graph did not hold, and, by its hash,
-    # each whose hash it did.
+    # each whose hash it did, plus the file's project import bindings.
     hashes: frozenset[str]
     changed: tuple[ChangedFunction, ...]
     held: tuple[tuple[str, ChangedFunction], ...] = ()
+    imports: frozenset[tuple[str | None, str]] = frozenset()
 
     def functions(self) -> Iterator[ChangedFunction]:
         """Every function of the file, changed or held."""
@@ -121,7 +122,9 @@ def read_go_edit(
             held.append((digest, function))
         else:
             changed.append(function)
-    return GoFileEdit(frozenset(hashes), tuple(changed), tuple(held))
+    return GoFileEdit(
+        frozenset(hashes), tuple(changed), tuple(held), imports.bindings()
+    )
 
 
 class _Imports:
@@ -154,6 +157,20 @@ class _Imports:
             if name:
                 self.named[name] = package_of(path)
         self.dotted = tuple(dict.fromkeys(dotted))
+
+    def bindings(self) -> frozenset[tuple[str | None, str]]:
+        """Each project import binding as (alias, package), with None for a
+        dot import and blank `_` imports omitted."""
+        return frozenset(
+            {
+                *(
+                    (alias, pkg)
+                    for alias, pkg in self.named.items()
+                    if pkg is not None and alias != "_"
+                ),
+                *((None, pkg) for pkg in self.dotted),
+            }
+        )
 
 
 class _Reader:
@@ -275,29 +292,58 @@ def handed_functions(
     ]
 
 
+def _function_rebound(
+    function: ChangedFunction,
+    old_named: Collection[tuple[str, str]],
+    defined: Collection[tuple[str, str]],
+    changed_packages: frozenset[str] | None,
+) -> bool:
+    handed_defined = {
+        (value.package, value.name)
+        for value in function.handed
+        if (value.package, value.name) in defined
+    }
+    if any(pair not in old_named for pair in handed_defined):
+        return True
+    if changed_packages is not None:
+        return any(pkg in changed_packages for pkg, _name in handed_defined) or any(
+            pkg in changed_packages for pkg, _name in old_named
+        )
+    return bool(handed_defined) and (
+        len(handed_defined) > 1 or any(pair not in handed_defined for pair in old_named)
+    )
+
+
 def rebound(
     edit: GoFileEdit,
     before: Iterable[GoFunctionBefore],
     defined: Collection[tuple[str, str]],
+    before_imports: Collection[tuple[str | None, str]] | None = None,
 ) -> GoFileEdit:
-    """`edit` with each function whose code held counted as changed when it
-    hands on a function of the project (`defined`, as (package, name)) that
-    it named before the edit as none of its values: the same code binds
-    another package, as an import alias it reads names another one now
-    (CodeRabbit on PR #3986). The others keep their fast path."""
+    """`edit` with each function whose code held counted as changed when its
+    calls may hand on another function of the project (`defined`, as
+    (package, name)) than before: it now hands on one it never named, or an
+    import binding of a package it touches changed (so swapping aliases
+    re-walks receivers even when the new callback was already referenced by
+    an assignment, CodeRabbit on PR #3986). When `before_imports` is absent,
+    falls back conservatively if stored references cannot distinguish a
+    handoff from an assignment. The others keep their fast path."""
     named: dict[str, set[tuple[str, str]]] = {}
     for function in before:
         named.setdefault(function.anchor_hash, set()).update(
             (package_dir(path), name) for path, name in function.values
         )
+    changed_packages: frozenset[str] | None = (
+        None
+        if before_imports is None
+        else frozenset(
+            pkg for _alias, pkg in (edit.imports ^ frozenset(before_imports))
+        )
+    )
     moved = {
         digest
         for digest, function in edit.held
-        if any(
-            (value.package, value.name) in defined
-            and (value.package, value.name) not in named.get(digest, ())
-            for value in function.handed
-        )
+        if _function_rebound(function, named.get(digest, ()), defined, changed_packages)
     }
     if not moved:
         return edit
@@ -308,6 +354,7 @@ def rebound(
             *(function for digest, function in edit.held if digest in moved),
         ),
         tuple(held for held in edit.held if held[0] not in moved),
+        edit.imports,
     )
 
 

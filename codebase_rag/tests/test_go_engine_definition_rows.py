@@ -1486,10 +1486,86 @@ class TestTheGate:
             ("DEFINES", "m.a.F"),
             ("DEFINES", "m.b.F"),
         ]
-        # a.go is handed on as refused, so what Python held back for it stays.
-        assert released == [
-            (frozenset({(cs.NodeLabel.FUNCTION, "m.b.F")}), frozenset({"a.go"}))
-        ]
+        # Any node-phase failure marks every file in the batch as refused so
+        # Python's fallback rows stay when an earlier buffered file failed to flush.
+        assert released == [(frozenset(), frozenset({"a.go", "b.go"}))]
+
+    def test_a_buffered_flush_failure_on_a_later_file_retains_earlier_files_fallback(
+        self,
+    ) -> None:
+        # CodeRabbit Major on PR #3986: a buffered sink (like MemgraphIngestor)
+        # can accept a.go's Function into its buffer and only fail when b.go's
+        # Module triggers a flush. Retaining fallback rows for all files in the
+        # batch ensures a.go's held Python definition row is still emitted.
+        class BufferedRefusing(_Calls):
+            def __init__(self) -> None:
+                super().__init__()
+                self._buf: list[tuple[str, PropertyDict]] = []
+                self._failed_once = False
+
+            def ensure_node_batch(self, label: str, properties: PropertyDict) -> None:
+                self._buf.append((label, properties))
+                if len(self._buf) < 3:
+                    return
+                batch, self._buf = self._buf, []
+                failed = False
+                for lbl, props in batch:
+                    if (
+                        not self._failed_once
+                        and props[cs.KEY_QUALIFIED_NAME] == "m.a.F"
+                    ):
+                        self._failed_once = True
+                        failed = True
+                        continue
+                    super().ensure_node_batch(lbl, props)
+                if failed:
+                    raise RuntimeError("flush failed on earlier Function batch")
+
+            def flush(self) -> None:
+                batch, self._buf = self._buf, []
+                for lbl, props in batch:
+                    super().ensure_node_batch(lbl, props)
+
+        def rows(name: str) -> GoDefinitionRows:
+            module = ("Module", cs.KEY_QUALIFIED_NAME, f"m.{name}")
+            function = ("Function", cs.KEY_QUALIFIED_NAME, f"m.{name}.F")
+            return GoDefinitionRows(
+                f"{name}.go",
+                [
+                    GoDefinitionRow(
+                        cs.NodeLabel.MODULE,
+                        f"m.{name}",
+                        {cs.KEY_QUALIFIED_NAME: f"m.{name}"},
+                    ),
+                    GoDefinitionRow(
+                        cs.NodeLabel.FUNCTION,
+                        f"m.{name}.F",
+                        {cs.KEY_QUALIFIED_NAME: f"m.{name}.F"},
+                    ),
+                ],
+                [GoDefinitionLink(module, cs.RelationshipType.DEFINES, function)],
+                "digest",
+            )
+
+        inner = BufferedRefusing()
+        gate = go_engine.GoRowsGate(inner, ALL_ENABLED)
+        with gate.holding(path="a.go"):
+            gate.ensure_node_batch("Function", {cs.KEY_QUALIFIED_NAME: "m.a.F"})
+        with gate.holding(path="b.go"):
+            gate.ensure_node_batch("Function", {cs.KEY_QUALIFIED_NAME: "m.b.F"})
+
+        files = [rows("a"), rows("b")]
+        with pytest.raises(RuntimeError, match="flush failed"):
+            go_engine.write_definition_rows(
+                files,
+                {},
+                gate,
+                then=lambda written, refused: gate.release(
+                    files={"a.go", "b.go"} - refused, written=written
+                ),
+            )
+        inner.flush()
+        assert ("Function", "m.a.F") in inner.rows
 
     def test_what_python_still_writes_is_written_before_the_engines_edges(
         self,

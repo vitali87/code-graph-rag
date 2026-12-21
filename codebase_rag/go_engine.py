@@ -957,7 +957,7 @@ def write_definition_rows(
     find their targets (CodeRabbit on PR #3986)."""
     attempts = _Attempts()
     written: set[tuple[str, str]] = set()
-    refused: set[str] = set()
+    refused = False
     for file in found:
         props = file_props.get(file.path, GoFileProps({}, {}))
         for row in file.nodes:
@@ -965,11 +965,18 @@ def write_definition_rows(
             module = row.label == cs.NodeLabel.MODULE
             properties.update(props.module if module else props.definition)
             if not attempts.run(sink.ensure_node_batch, row.label, properties):
-                refused.add(file.path)
+                refused = True
             elif not module:
                 written.add((row.label, row.qualified_name))
     if then is not None:
-        attempts.run(then, frozenset(written), frozenset(refused))
+        # A buffered sink can fail while flushing an earlier file's label group
+        # during a later file's ensure_node_batch call; when any node write
+        # raises, keep every file's Python fallback rows rather than discarding
+        # rows whose flush could not be confirmed (CodeRabbit on PR #3986).
+        if refused:
+            attempts.run(then, frozenset(), frozenset(file.path for file in found))
+        else:
+            attempts.run(then, frozenset(written), frozenset())
     relationships = sum(
         attempts.run(_write_link, sink, link)
         for file in found

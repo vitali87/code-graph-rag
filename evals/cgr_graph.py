@@ -1830,6 +1830,8 @@ class _StatefulIngestor:
                 return self._flow_go_function_value_rows(params or {})
             case cs.CYPHER_FLOW_CALLBACK_RECEIVERS:
                 return self._flow_callback_receiver_rows(params or {})
+            case cs.CYPHER_FLOW_GO_IMPORTS:
+                return self._flow_go_import_rows(params or {})
             case cs.CYPHER_FLOW_DEFINITIONS:
                 return self._flow_definition_rows(
                     _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
@@ -3393,6 +3395,49 @@ class _StatefulIngestor:
                 cs.KEY_TARGET_NAME: target_name,
             }
             for caller, target_path, target_name in sorted(found)
+        ]
+
+    def _flow_go_import_rows(self, params: PropertyDict) -> list[ResultRow]:
+        """CYPHER_FLOW_GO_IMPORTS: each IMPORTS edge from a Module at `$paths`
+        to a project Module, by importer path, alias and target path."""
+        raw_paths = params.get(cs.CYPHER_PARAM_PATHS)
+        paths = set(raw_paths) if isinstance(raw_paths, list) else set()
+        prefix = _str(params.get(cs.KEY_PROJECT_PREFIX))
+        module_label = cs.NodeLabel.MODULE.value
+        imports_rel = cs.RelationshipType.IMPORTS.value
+        found: set[tuple[str, str | None, str]] = set()
+        for (from_label, from_val), edges in self._out.items():
+            importer = self.nodes.get((from_label, from_val), {})
+            path = importer.get(cs.KEY_PATH)
+            if (
+                from_label != module_label
+                or not isinstance(path, str)
+                or path not in paths
+                or not str(_text(from_val)).startswith(prefix)
+            ):
+                continue
+            for edge in edges:
+                _fl, _fv, rel_type, to_label, to_val, _site = edge
+                target = self.nodes.get((to_label, to_val), {})
+                target_path = target.get(cs.KEY_PATH)
+                if (
+                    rel_type == imports_rel
+                    and to_label == module_label
+                    and isinstance(target_path, str)
+                    and str(_text(to_val)).startswith(prefix)
+                ):
+                    raw_alias = self.edge_props.get(edge, {}).get(cs.KEY_ALIAS)
+                    alias = raw_alias if isinstance(raw_alias, str) else None
+                    found.add((path, alias, target_path))
+        return [
+            {
+                cs.KEY_PATH: path,
+                cs.KEY_ALIAS: alias,
+                cs.KEY_TARGET_PATH: target_path,
+            }
+            for path, alias, target_path in sorted(
+                found, key=lambda item: (item[0], item[1] or "", item[2])
+            )
         ]
 
     def _flow_definition_rows(self, prefix: str) -> list[ResultRow]:

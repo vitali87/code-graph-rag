@@ -364,3 +364,56 @@ def test_code_that_binds_as_before_keeps_its_fast_path(after: str) -> None:
 )
 def test_a_files_package_is_its_dotted_directory(path: str, package: str) -> None:
     assert package_dir(path) == package
+
+
+_SWAP_WITH_ASSIGNMENT = (
+    'package q\n\nimport (\n\th "example.com/m/a"\n\tother "example.com/m/b"\n'
+    '\t"example.com/m/p"\n)\n\n'
+    "var Saved func() int\n\n"
+    "func Use() int {\n\tSaved = other.Callback\n\treturn p.Apply(h.Callback)\n}\n"
+)
+
+
+def test_swapped_import_aliases_rebound_even_when_target_already_referenced() -> None:
+    # CodeRabbit Major on PR #3986: Use already referenced b.Callback via
+    # `Saved = other.Callback`, so swapping `h` and `other` keeps every
+    # callback in Use's old REFERENCES set. Comparing import bindings (or
+    # falling back conservatively when absent) still marks Use as changed,
+    # while a comment-only edit with unchanged imports keeps the fast path.
+    digest = next(iter(_ordered_hashes(_SWAP_WITH_ASSIGNMENT)))
+    before = [
+        GoFunctionBefore(
+            "Use",
+            digest,
+            frozenset({("a/a.go", "Callback"), ("b/b.go", "Callback")}),
+        )
+    ]
+    defined = {("a", "Callback"), ("b", "Callback")}
+    prior_imports = frozenset({("h", "a"), ("other", "b"), ("p", "p")})
+
+    swapped = _SWAP_WITH_ASSIGNMENT.replace(
+        'h "example.com/m/a"', 'h "example.com/m/b"'
+    ).replace('other "example.com/m/b"', 'other "example.com/m/a"')
+    edit_with_imports = rebound(
+        _edit(_SWAP_WITH_ASSIGNMENT, swapped),
+        before,
+        defined,
+        before_imports=prior_imports,
+    )
+    assert [fn.name for fn in edit_with_imports.changed] == ["Use"]
+    assert dropped_values("q/q.go", edit_with_imports, before) == {
+        ("a/a.go", "Callback")
+    }
+
+    edit_without_imports = rebound(
+        _edit(_SWAP_WITH_ASSIGNMENT, swapped), before, defined
+    )
+    assert [fn.name for fn in edit_without_imports.changed] == ["Use"]
+
+    comment_only = rebound(
+        _edit(_SWAP_WITH_ASSIGNMENT, _SWAP_WITH_ASSIGNMENT + "\n// note\n"),
+        before,
+        defined,
+        before_imports=prior_imports,
+    )
+    assert comment_only.changed == ()

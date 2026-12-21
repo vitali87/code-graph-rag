@@ -11367,6 +11367,7 @@ class GraphUpdater:
             return _GoCallSiteEdits({}, frozenset())
         try:
             before = self._go_functions_before(self.ingestor, keys)
+            before_imports = self._go_imports_before(self.ingestor, keys)
             handed: dict[str, tuple[HandedValue, ...]] = {}
             dropped: set[tuple[str, str]] = set()
             for key in keys:
@@ -11375,7 +11376,14 @@ class GraphUpdater:
                 ) is None:
                     continue
                 defined = self._go_defined_functions(edit, files)
-                edit = rebound(edit, before[key], defined)
+                edit = rebound(
+                    edit,
+                    before[key],
+                    defined,
+                    before_imports=(
+                        None if before_imports is None else before_imports[key]
+                    ),
+                )
                 handed[key] = tuple(handed_functions(edit, defined))
                 dropped |= dropped_values(key, edit, before[key])
             receivers = self._flow_callback_receivers(self.ingestor, dropped)
@@ -11385,6 +11393,32 @@ class GraphUpdater:
             logger.warning(ls.PRUNE_QUERY_FAILED, label="callable-flow call sites")
             return _GoCallSiteEdits({}, frozenset())
         return _GoCallSiteEdits(handed, receivers)
+
+    def _go_imports_before(
+        self, ingestor: QueryProtocol, keys: list[str]
+    ) -> dict[str, frozenset[tuple[str | None, str]]] | None:
+        """Each project import binding the graph held at each of `keys` as
+        (alias, package), with None for a dot import, or None when IMPORTS
+        edges are not captured."""
+        if not self.capture.rel_enabled(cs.RelationshipType.IMPORTS):
+            return None
+        params: PropertyDict = {
+            cs.CYPHER_PARAM_PATHS: keys,
+            cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
+        }
+        grouped: dict[str, set[tuple[str | None, str]]] = {key: set() for key in keys}
+        for row in ingestor.fetch_all(cs.CYPHER_FLOW_GO_IMPORTS, params):
+            path = row.get(cs.KEY_PATH)
+            target_path = row.get(cs.KEY_TARGET_PATH)
+            alias = row.get(cs.KEY_ALIAS)
+            if (
+                isinstance(path, str)
+                and path in grouped
+                and isinstance(target_path, str)
+                and (alias is None or (isinstance(alias, str) and alias != "_"))
+            ):
+                grouped[path].add((alias, package_dir(target_path)))
+        return {key: frozenset(bindings) for key, bindings in grouped.items()}
 
     def _read_go_edit(
         self, key: str, data: bytes, before: Collection[GoFunctionBefore]
