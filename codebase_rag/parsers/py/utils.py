@@ -454,25 +454,43 @@ def class_object_target(
     is_defined: Callable[[str], bool] | None = None,
 ) -> str | None:
     """The class held by a `type[T]` parameter, resolving typing aliases."""
+    return factory_result(annotation, imports, class_only=True, is_defined=is_defined)
+
+
+def factory_result(
+    annotation: str,
+    imports: Mapping[str, str],
+    *,
+    class_only: bool = False,
+    is_defined: Callable[[str], bool] | None = None,
+) -> str | None:
+    """The named result of a class or callable factory, without guessing unions."""
     wrapper, _, args = annotation.partition("[")
     if not args.endswith("]"):
         return None
     head, dot, tail = wrapper.strip().partition(SEPARATOR_DOT)
     if is_defined is not None and is_defined(head):
         return None
-    resolved = imports.get(head, head) + dot + tail
-    if resolved == "Type" and not any(
-        target in cs.PY_OVERLOAD_MODULES
-        for key, target in imports.items()
-        if key.startswith("*")
+    qualified = imports.get(head, head) + dot + tail
+    # Bare Type and Callable need a matching star import. A module-local
+    # wrapper of the same name does not say what its instances return.
+    if (modules := cs.PY_FACTORY_STAR_MODULES.get(qualified)) and not any(
+        target in modules for key, target in imports.items() if key.startswith("*")
     ):
         return None
-    if resolved not in cs.PY_CLASS_OBJECT_QNS:
+    if qualified in cs.PY_CLASS_OBJECT_QNS:
+        result = args[:-1].strip()
+    elif not class_only and qualified in cs.PY_CALLABLE_QNS:
+        parts = split_top_level(args[:-1])
+        if len(parts) != 2:
+            return None
+        result = parts[1]
+    else:
         return None
-    target = args[:-1].strip().strip(cs.PY_ANNOTATION_QUOTES)
+    result = result.strip(cs.PY_ANNOTATION_QUOTES)
     return (
-        target
-        if all(part.isidentifier() for part in target.split(SEPARATOR_DOT))
+        result
+        if all(part.isidentifier() for part in result.split(SEPARATOR_DOT))
         else None
     )
 
