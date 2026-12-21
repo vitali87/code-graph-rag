@@ -6,7 +6,6 @@ from loguru import logger
 
 from . import constants as cs
 from . import exceptions as ex
-from . import logs as ls
 from .decorators import ensure_loaded
 from .models import GraphNode, GraphRelationship
 from .types_defs import (
@@ -67,12 +66,12 @@ class GraphLoader:
         if not self.file_path.exists():
             raise FileNotFoundError(ex.GRAPH_FILE_NOT_FOUND.format(path=self.file_path))
 
-        logger.info(ls.LOADING_GRAPH.format(path=self.file_path))
+        logger.info(f"Loading graph from {self.file_path}")
         with open(self.file_path, encoding=cs.ENCODING_UTF8) as f:
             raw = json.load(f)
 
         if raw is None:
-            raise RuntimeError(ex.FAILED_TO_LOAD_DATA)
+            raise RuntimeError("Failed to load data from file")
         self._check_shape(raw)
         metadata = raw.get(cs.KEY_METADATA)
         if not _is_complete_metadata(metadata):
@@ -114,27 +113,27 @@ class GraphLoader:
             self._incoming_rels[rel.to_id].append(rel)
 
         logger.info(
-            ls.LOADED_GRAPH.format(
-                nodes=len(self._nodes), relationships=len(self._relationships)
-            )
+            f"Loaded {len(self._nodes)} nodes and {len(self._relationships)} relationships with indexes"
         )
 
     def _not_an_export(self, reason: str) -> GraphFileFormatError:
         return GraphFileFormatError(
-            ex.GRAPH_FILE_NOT_AN_EXPORT.format(name=self.file_path.name, reason=reason)
+            f"{self.file_path.name} is not a cgr graph export: {reason}"
         )
 
     def _check_shape(self, raw: JsonValue) -> None:
         if not isinstance(raw, dict):
             raise self._not_an_export(
-                ex.GRAPH_FILE_NOT_AN_OBJECT.format(found=type(raw).__name__)
+                f'expected a JSON object with "nodes" and "relationships" arrays, found a JSON {type(raw).__name__}'
             )
         missing = [
             key for key in (cs.KEY_NODES, cs.KEY_RELATIONSHIPS) if key not in raw
         ]
         if missing:
             raise self._not_an_export(
-                ex.GRAPH_FILE_MISSING_KEYS.format(missing=", ".join(missing))
+                'expected a JSON object with "nodes" and "relationships" arrays (missing: {missing})'.format(
+                    missing=", ".join(missing)
+                )
             )
         self._check_items(raw[cs.KEY_NODES], cs.KEY_NODES, _NODE_KEYS)
         self._check_items(
@@ -145,17 +144,15 @@ class GraphLoader:
         self, items: JsonValue, key: str, required: tuple[str, ...]
     ) -> None:
         if not isinstance(items, list):
-            raise self._not_an_export(ex.GRAPH_FILE_NOT_AN_ARRAY.format(key=key))
+            raise self._not_an_export(f'"{key}" is not an array')
         kind = ex.GRAPH_FILE_ITEM_KINDS[key]
         for index, item in enumerate(items):
             if not isinstance(item, dict):
-                raise self._not_an_export(
-                    ex.GRAPH_FILE_ITEM_NOT_AN_OBJECT.format(kind=kind, index=index)
-                )
+                raise self._not_an_export(f"{kind} {index} is not an object")
             absent = [name for name in required if name not in item]
             if absent:
                 raise self._not_an_export(
-                    ex.GRAPH_FILE_ITEM_MISSING.format(
+                    "{kind} {index} is missing {missing}".format(
                         kind=kind,
                         index=index,
                         missing=", ".join(f'"{name}"' for name in absent),
@@ -176,19 +173,19 @@ class GraphLoader:
     @property
     @ensure_loaded
     def nodes(self) -> list[GraphNode]:
-        assert self._nodes is not None, ex.NODES_NOT_LOADED
+        assert self._nodes is not None, "Nodes should be loaded"
         return self._nodes
 
     @property
     @ensure_loaded
     def relationships(self) -> list[GraphRelationship]:
-        assert self._relationships is not None, ex.RELATIONSHIPS_NOT_LOADED
+        assert self._relationships is not None, "Relationships should be loaded"
         return self._relationships
 
     @property
     @ensure_loaded
     def metadata(self) -> GraphMetadata:
-        assert self._data is not None, ex.DATA_NOT_LOADED
+        assert self._data is not None, "Data should be loaded"
         return self._data[cs.KEY_METADATA]
 
     @ensure_loaded
@@ -254,11 +251,7 @@ def _filled_metadata(
             if isinstance(total_relationships, int)
             else relationship_count
         ),
-        exported_at=(
-            exported_at
-            if isinstance(exported_at, str)
-            else cs.GRAPH_EXPORTED_AT_UNKNOWN
-        ),
+        exported_at=(exported_at if isinstance(exported_at, str) else "unknown"),
     )
 
 

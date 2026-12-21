@@ -9,11 +9,6 @@ from codebase_rag.mcp.tools import MCPToolsRegistry
 pytestmark = [pytest.mark.anyio]
 
 
-@pytest.fixture(params=["asyncio"])
-def anyio_backend(request: pytest.FixtureRequest) -> str:
-    return str(request.param)
-
-
 @pytest.fixture
 def mcp_registry(tmp_path: Path) -> MCPToolsRegistry:
     return MCPToolsRegistry(

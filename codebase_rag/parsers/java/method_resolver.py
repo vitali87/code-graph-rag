@@ -17,7 +17,12 @@ from ...types_defs import (
     JavaSupertypes,
     NodeType,
 )
-from ..utils import method_signature_arity, module_qn_for_entity, safe_decode_text
+from ..utils import (
+    method_signature_arity,
+    module_qn_for_entity,
+    safe_decode_text,
+    strip_angle_type_arguments,
+)
 from .type_resolver import JAVA_TYPE_DECL_NODE_TYPES, JavaCallScope
 from .utils import (
     enum_constants,
@@ -118,16 +123,7 @@ def _simple_type_name(type_text: str) -> str:
 
 
 def _erase_type_arguments(type_text: str) -> str:
-    depth = 0
-    kept: list[str] = []
-    for ch in type_text:
-        if ch == cs.CHAR_ANGLE_OPEN:
-            depth += 1
-        elif ch == cs.CHAR_ANGLE_CLOSE:
-            depth -= 1
-        elif depth == 0 and not ch.isspace():
-            kept.append(ch)
-    return "".join(kept)
+    return strip_angle_type_arguments(type_text, strip_whitespace=True)
 
 
 def _element_type_text(type_text: str) -> str:
@@ -566,11 +562,11 @@ def _pick_overload(
 def _java_getter_return_type(method_lower: str) -> str | None:
     # A getter's likely type from its name: getName -> String, getId -> long,
     # getSize/getLength -> int.
-    if cs.JAVA_NAME_PATTERN in method_lower:
-        return cs.JAVA_TYPE_STRING_FQN
-    if cs.JAVA_ID_PATTERN in method_lower:
-        return cs.JAVA_TYPE_LONG
-    if cs.JAVA_SIZE_PATTERN in method_lower or cs.JAVA_LENGTH_PATTERN in method_lower:
+    if "name" in method_lower:
+        return "java.lang.String"
+    if "id" in method_lower:
+        return "java.lang.Long"
+    if "size" in method_lower or "length" in method_lower:
         return cs.JAVA_TYPE_INT
     return None
 
@@ -581,10 +577,10 @@ def _java_factory_return_type(method_call: str) -> str | None:
     if len(parts) < 2:
         return None
     method_name_lower = parts[-1].lower()
-    if cs.JAVA_USER_PATTERN in method_name_lower:
-        return cs.JAVA_HEURISTIC_USER
-    if cs.JAVA_ORDER_PATTERN in method_name_lower:
-        return cs.JAVA_HEURISTIC_ORDER
+    if "user" in method_name_lower:
+        return "User"
+    if "order" in method_name_lower:
+        return "Order"
     return None
 
 
@@ -922,7 +918,7 @@ class JavaMethodResolverMixin:
         arg_types: tuple[str | None, ...],
         caller_qn: str | None,
     ) -> tuple[str, str] | None:
-        logger.debug(ls.JAVA_RESOLVING_STATIC, method=method_name)
+        logger.debug("Resolving static/local method: {method}", method=method_name)
         # An unqualified call `m(...)` is `this.m(...)`. Inside a method-body
         # anonymous class (`new Base(){ read(){ m(); } }`), `this` is the anon,
         # so bind against the anon's base type FIRST: `_lexical_class_qn` only
@@ -955,7 +951,7 @@ class JavaMethodResolverMixin:
         if result:
             logger.debug(ls.JAVA_FOUND_STATIC, result=result)
         else:
-            logger.debug(ls.JAVA_STATIC_NOT_FOUND, method=method_name)
+            logger.debug("Static/local method not found: {method}", method=method_name)
         return result
 
     def _resolve_static_import_call(
@@ -987,7 +983,7 @@ class JavaMethodResolverMixin:
         if result := self._resolve_static_imported_method(
             named or on_demand, method_name, module_qn, arg_count, arg_types
         ):
-            logger.debug(ls.JAVA_FOUND_STATIC_IMPORT, result=result)
+            logger.debug("Found statically imported method: {result}", result=result)
             return True, result
         if named:
             # The import names this very member, so the call means it even
@@ -995,7 +991,9 @@ class JavaMethodResolverMixin:
             # assertEquals); the scan would bind a same-named method of an
             # unrelated class in this file instead.
             logger.debug(
-                ls.JAVA_STATIC_IMPORT_EXTERNAL, method=method_name, classes=named
+                "Statically imported {method} from {classes} is not in the repo: no edge",
+                method=method_name,
+                classes=named,
             )
             return True, None
         return False, None
@@ -1785,7 +1783,7 @@ class JavaMethodResolverMixin:
 
     @recursion_guard(
         key_func=lambda self, class_qn, *_, **__: class_qn,
-        guard_name=cs.GUARD_INHERITED_METHOD,
+        guard_name="_inherited_method_guard",
     )
     def _find_inherited_method(
         self,
@@ -1928,18 +1926,17 @@ class JavaMethodResolverMixin:
 
     def _heuristic_method_return_type(self, method_call: str) -> str | None:
         method_lower = method_call.lower()
-        if cs.JAVA_GETTER_PATTERN in method_lower and (
+        if "get" in method_lower and (
             getter_type := _java_getter_return_type(method_lower)
         ):
             return getter_type
 
-        if (
-            cs.JAVA_CREATE_PATTERN in method_lower
-            or cs.JAVA_NEW_PATTERN in method_lower
-        ) and (factory_type := _java_factory_return_type(method_call)):
+        if ("create" in method_lower or "new" in method_lower) and (
+            factory_type := _java_factory_return_type(method_call)
+        ):
             return factory_type
 
-        if cs.JAVA_IS_PATTERN in method_lower or cs.JAVA_HAS_PATTERN in method_lower:
+        if "is" in method_lower or "has" in method_lower:
             return cs.JAVA_TYPE_BOOLEAN
 
         return None
@@ -2137,10 +2134,14 @@ class JavaMethodResolverMixin:
         arg_types = self._infer_arg_types(call_node, local_var_types, module_qn)
 
         if not method_name:
-            logger.debug(ls.JAVA_NO_METHOD_NAME)
+            logger.debug("No method name found in call node")
             return None
 
-        logger.debug(ls.JAVA_RESOLVING_CALL, method=method_name, object=object_ref)
+        logger.debug(
+            "Resolving Java method call: method={method}, object={object}",
+            method=method_name,
+            object=object_ref,
+        )
 
         # A chained step (`from(..).where(..)`) has a method_invocation receiver,
         # which carries no name to look up. Typing it means resolving the inner
@@ -2177,7 +2178,7 @@ class JavaMethodResolverMixin:
                 call_node, str(method_name), module_qn, arg_count, arg_types, caller_qn
             )
 
-        logger.debug(ls.JAVA_RESOLVING_OBJ_TYPE, object=object_ref)
+        logger.debug("Resolving object type for: {object}", object=object_ref)
         if not (
             object_type := self._resolve_java_object_type(
                 str(object_ref), local_var_types, module_qn, call_node
@@ -2191,9 +2192,11 @@ class JavaMethodResolverMixin:
             object_type, str(method_name), module_qn, arg_count, arg_types
         )
         if result:
-            logger.debug(ls.JAVA_FOUND_INSTANCE, result=result)
+            logger.debug("Found instance method: {result}", result=result)
         else:
             logger.debug(
-                ls.JAVA_INSTANCE_NOT_FOUND, type=object_type, method=method_name
+                "Instance method not found: {type}.{method}",
+                type=object_type,
+                method=method_name,
             )
         return result

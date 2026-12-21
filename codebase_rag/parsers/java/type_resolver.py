@@ -268,7 +268,7 @@ class JavaTypeResolverMixin:
             # or not; the scan below stays only for registries without it.
             return finder(prefix)
 
-        items = getattr(self.function_registry, cs.METHOD_ITEMS, None)
+        items = getattr(self.function_registry, "items", None)
         if callable(items):
             prefix_with_dot = f"{prefix}{cs.SEPARATOR_DOT}"
             return [
@@ -408,7 +408,7 @@ class JavaTypeResolverMixin:
         self, type_name: str, module_qn: str, scope: ASTNode | None = None
     ) -> str:
         if not type_name:
-            return cs.JAVA_TYPE_OBJECT
+            return "Object"
 
         if cs.SEPARATOR_DOT in type_name:
             return type_name

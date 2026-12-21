@@ -222,7 +222,7 @@ def run_java_frontend(
     out_dir = _build_tool(javac)
     if out_dir is None:
         return _empty_facts()
-    logger.info(ls.JAVA_FRONTEND_RUNNING)
+    logger.info("javac frontend: attributing Java sources")
     extra = sorted(rel for rel in rescued_files if rel.endswith(cs.EXT_JAVA))
     env = {**os.environ, "CGR_IGNORE_DIRS": ",".join(sorted(cs.IGNORE_PATTERNS))}
     try:

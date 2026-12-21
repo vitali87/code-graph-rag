@@ -21,11 +21,8 @@ from dataclasses import dataclass, field
 
 from ..constants.embedded_graph import (
     EG_AGGREGATES,
-    EG_ERR_UNBOUND,
-    EG_ERR_UNKNOWN_FUNCTION,
     EG_ERR_UNSUPPORTED,
     EG_VOLATILE_FUNCTIONS,
-    EG_WHAT_PATH_FUNCTIONS,
     EgBinary,
     EgFn,
     EgParamMode,
@@ -74,7 +71,7 @@ class Scope:
     def get(self, name: str) -> CE:
         bind = self.binds.get(name)
         if bind is None:
-            raise CompileError(EG_ERR_UNBOUND.format(name=name))
+            raise CompileError(f"variable `{name}` is not defined")
         return bind.ce
 
     def has(self, name: str) -> bool:
@@ -552,7 +549,7 @@ class ExprCompiler:
             return self.aggregate(e, scope)
         handler = _FUNCTIONS.get(e.name)
         if handler is None:
-            raise CompileError(EG_ERR_UNKNOWN_FUNCTION.format(name=e.name))
+            raise CompileError(f"unknown function {e.name}()")
         args = [self.compile(x, scope) for x in e.args]
         return handler(self, args)
 
@@ -759,7 +756,7 @@ def _f_rand(_c: ExprCompiler, _args: list[CE]) -> CE:
 
 
 def _f_nodes_unsupported(_c: ExprCompiler, _args: list[CE]) -> CE:
-    raise CompileError(EG_ERR_UNSUPPORTED.format(what=EG_WHAT_PATH_FUNCTIONS))
+    raise CompileError(EG_ERR_UNSUPPORTED.format(what="path functions"))
 
 
 _FUNCTIONS: dict[str, Callable[[ExprCompiler, list[CE]], CE]] = {
