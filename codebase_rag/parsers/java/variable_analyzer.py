@@ -18,6 +18,7 @@ from .utils import (
     extract_field_info,
     extract_method_call_info,
     find_package_start_index,
+    formal_parameter_type,
     get_root_node_from_module_qn,
     spread_element_type_node,
 )
@@ -625,15 +626,8 @@ class JavaVariableAnalyzerMixin:
     def _process_formal_parameter(
         self, param_node: ASTNode, local_var_types: dict[str, str], module_qn: str
     ) -> None:
-        param_name_node = param_node.child_by_field_name(cs.FIELD_NAME)
-        param_type_node = param_node.child_by_field_name(cs.FIELD_TYPE)
-
-        if not param_name_node or not param_type_node:
-            return
-
-        param_name = safe_decode_text(param_name_node)
-        param_type = safe_decode_text(param_type_node)
-
+        param_name = safe_decode_text(param_node.child_by_field_name(cs.FIELD_NAME))
+        param_type = formal_parameter_type(param_node)
         if param_name and param_type:
             resolved_type = self._resolve_java_type_name(
                 param_type, module_qn, param_node

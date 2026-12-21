@@ -17,6 +17,7 @@ from ..import_processor import ImportProcessor
 from .ast_analyzer import PythonAstAnalyzerMixin, scope_facts
 from .definition_index import PythonDefinitionIndexes
 from .expression_analyzer import PythonExpressionAnalyzerMixin
+from .type_bounds import inline_bounds, typevar_bound
 from .utils import factory_result
 from .variable_analyzer import PythonVariableAnalyzerMixin
 from .with_analyzer import PythonWithBindingMixin
@@ -478,6 +479,51 @@ class PythonTypeInferenceEngine(
             logger.debug(lg.PY_BUILD_VAR_MAP_FAILED, error=e)
 
         return local_var_types
+
+    def _apply_parameter_bounds(
+        self, caller: Node, module_qn: str, types: dict[str, str]
+    ) -> None:
+        if not types:
+            return
+        root, inline = inline_bounds(caller)
+        imports = self.import_processor.import_mapping
+        local = imports.get(module_qn, {})
+        for name, annotation in tuple(types.items()):
+            if not annotation.isidentifier():
+                continue
+            owner = module_qn
+            if annotation in inline:
+                bound = inline[annotation]
+            else:
+                tree = root
+                if mapped := local.get(annotation):
+                    if mapped in self.function_registry:
+                        continue
+                    owner, _, annotation = mapped.rpartition(cs.SEPARATOR_DOT)
+                    path = self.module_qn_to_file_path.get(owner)
+                    if not path or not (entry := self.ast_cache.load(path)):
+                        continue
+                    tree = entry[0]
+                value = self._definition_indexes(tree).assigned_value(annotation)
+                if not value or value.type != cs.TS_PY_CALL:
+                    continue
+                bound = typevar_bound(value, imports.get(owner, {}))
+                if bound is None:
+                    continue
+            # Resolve the bound where the TypeVar was declared, even for a
+            # caller that has another class with the same name.
+            if bound:
+                bound = bound.strip(cs.PY_ANNOTATION_QUOTES).partition(
+                    cs.PY_ANNOTATION_ARGS_OPEN
+                )[0]
+                if bound.isidentifier():
+                    bound = imports.get(owner, {}).get(
+                        bound, f"{owner}{cs.SEPARATOR_DOT}{bound}"
+                    )
+            if bound and (target := self._indexed_class_qn(bound, owner)):
+                types[name] = target
+            else:
+                del types[name]
 
     def _parameter_call_type(
         self, call: Node, callee: str, module_qn: str

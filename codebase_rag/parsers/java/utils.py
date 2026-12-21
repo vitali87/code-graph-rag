@@ -15,6 +15,7 @@ from ...types_defs import (
     JavaMethodInfo,
     JavaMethodReferenceParts,
 )
+from ..type_bounds import extends_bound
 from ..utils import safe_decode_text
 
 if TYPE_CHECKING:
@@ -286,6 +287,12 @@ _JAVA_NOT_ELEMENT_TYPES = frozenset(
         cs.TS_BLOCK_COMMENT,
     }
 )
+
+
+def formal_parameter_type(parameter: ASTNode) -> str | None:
+    """The type used for instance lookup, leaving the declared signature intact."""
+    name = safe_decode_text(parameter.child_by_field_name(cs.FIELD_TYPE))
+    return extends_bound(parameter, name) if name else None
 
 
 def spread_element_type_node(spread_node: ASTNode) -> ASTNode | None:

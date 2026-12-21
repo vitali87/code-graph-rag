@@ -259,6 +259,10 @@ if TYPE_CHECKING:
 
         def _get_method_return_type_from_ast(self, method_qn: str) -> str | None: ...
 
+        def _apply_parameter_bounds(
+            self, caller: ASTNode, module_qn: str, types: dict[str, str]
+        ) -> None: ...
+
         def name_typed_parameters(
             self, caller_node: ASTNode, module_qn: str
         ) -> dict[str, str]: ...
@@ -485,6 +489,7 @@ class PythonVariableAnalyzerMixin(_VarBase):
 
         for param in params_node.children:
             self._process_parameter(param, local_var_types)
+        self._apply_parameter_bounds(caller_node, module_qn, local_var_types)
         # An untyped parameter's name guess comes from the one list the call
         # resolver labels heuristic, so no guess binds a call exactly (#2608).
         guessed = self.name_typed_parameters(caller_node, module_qn)

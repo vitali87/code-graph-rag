@@ -72,7 +72,7 @@ class PythonDefinitionIndex:
 
     def __init__(self, root: Node) -> None:
         self._root = root
-        self._aliases: dict[str, str | None] | None = None
+        self._aliases: dict[str, Node | None] | None = None
         self._classes: dict[str, list[Node]] | None = None
         self._functions: dict[str, list[Node]] | None = None
         self._top_level: dict[str, Node | None] = {}
@@ -82,6 +82,15 @@ class PythonDefinitionIndex:
 
     def annotation_alias(self, name: str) -> str | None:
         """A single module-level assignment such as `Build = Callable[..., T]`."""
+        value = self.assigned_value(name)
+        return (
+            safe_decode_text(value)
+            if value is not None and value.type == cs.TS_PY_SUBSCRIPT
+            else None
+        )
+
+    def assigned_value(self, name: str) -> Node | None:
+        """The right side of a unique assignment in this module."""
         if self._aliases is None:
             self._aliases = {}
             for statement in self._root.named_children:
@@ -97,13 +106,7 @@ class PythonDefinitionIndex:
                 if not target:
                     continue
                 right = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
-                self._aliases[target] = (
-                    safe_decode_text(right)
-                    if target not in self._aliases
-                    and right is not None
-                    and right.type == cs.TS_PY_SUBSCRIPT
-                    else None
-                )
+                self._aliases[target] = right if target not in self._aliases else None
         return self._aliases.get(name)
 
     def _classes_named(self, name: str, class_query: Query) -> list[Node]:
