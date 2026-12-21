@@ -384,3 +384,40 @@ pub mod inner {
     )
     edges = _hit_edges(mock_ingestor, f"{base}.inner.run")
     assert (f"{base.removesuffix('.lib')}.left.Left.hit", _EXACT) not in edges.values()
+
+
+def test_parent_inline_mod_variant_import_does_not_cross_nested_mod_boundary(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # Codex P2 / Greptile P1, PR #4048: a `use` inside `mod outer` must not
+    # leak into nested `mod inner`, whose own tuple struct `Literal` is matched.
+    source = """\
+pub mod left;
+
+pub mod outer {
+    use crate::left::Strategy::Literal;
+
+    pub mod inner {
+        pub struct Literal(pub crate::Exact);
+        pub fn run(a: Literal) -> bool {
+            match a { Literal(s) => s.hit() }
+        }
+    }
+
+    pub fn run_outer(b: crate::left::Strategy) -> bool {
+        match b { Literal(s) => s.hit() }
+    }
+}
+"""
+    base = _index(
+        temp_repo,
+        mock_ingestor,
+        "rs_nested_no_leak",
+        source,
+        {"left": _strategy_module("Left")},
+    )
+    package = base.removesuffix(".lib")
+    inner_edges = _hit_edges(mock_ingestor, f"{base}.outer.inner.run")
+    assert (f"{package}.left.Left.hit", _EXACT) not in inner_edges.values()
+    outer_edges = _hit_edges(mock_ingestor, f"{base}.outer.run_outer")
+    assert list(outer_edges.values()) == [(f"{package}.left.Left.hit", _EXACT)]

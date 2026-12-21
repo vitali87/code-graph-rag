@@ -1075,14 +1075,12 @@ class TypeInferenceEngine:
         self, name: str, scope: _RustPathScope, arm_start: int
     ) -> str | None:
         # A bare variant needs a `use`. Search the arm's blocks and bodies
-        # before its inline modules. A file's own imports are only in scope
-        # outside inline modules (#3660).
+        # before its immediate module: Rust `use` bindings never cross a
+        # `mod` boundary (#3660).
         local = scope.calls.local_uses(arm_start)
-        owners = scope.calls.scopes or (scope.module_qn,)
-        modules = (
-            self.import_processor.import_mapping.get(owner, {}) for owner in owners
-        )
-        for uses in itertools.chain(local, modules):
+        owner = scope.calls.scopes[0] if scope.calls.scopes else scope.module_qn
+        module_uses = self.import_processor.import_mapping.get(owner, {})
+        for uses in itertools.chain(local, (module_uses,)):
             # A direct import wins over globs in the same scope. Ambiguous
             # globs shadow outer imports too.
             if (target := uses.get(name)) is not None:
