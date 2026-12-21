@@ -1998,6 +1998,10 @@ RETURN a.qualified_name AS from_qn, a.path AS from_path, type(r) AS rel_type,
        r.star_args AS star_args, r.star_kwargs AS star_kwargs"""
 # One hop of the backward test-reach walk: the callers of a frontier of
 # qualified names, with the properties the test classifier reads.
+# The local routes that survive a check, including handlers with no callers.
+CYPHER_DELTA_HTTP_ROUTES = """MATCH (h)-[:EXPOSES]->(e:Resource {kind: 'ENDPOINT'})
+WHERE h.qualified_name STARTS WITH $project_prefix
+RETURN DISTINCT h.qualified_name AS handler, e.name AS endpoint"""
 # The blast radius of a signature change crosses services (issue #1603): a
 # changed handler's endpoint is reached by call sites in OTHER projects,
 # through a NETWORK resource that RESOLVES_TO it, or directly for the RPC and
@@ -2009,7 +2013,7 @@ MATCH (c)-[r:READS_FROM|WRITES_TO]->(n:Resource {kind: 'NETWORK'})-[:RESOLVES_TO
 WHERE NOT c.qualified_name STARTS WITH $project_prefix
 RETURN DISTINCT h.qualified_name AS handler, e.name AS endpoint,
        labels(c)[0] AS label, c.qualified_name AS qualified_name, c.path AS path,
-       n.name AS url"""
+       n.name AS url, type(r) AS direction"""
 CYPHER_DELTA_REMOTE_DIRECT_CALLERS_OF = """MATCH (h)-[:EXPOSES]->(e:Resource)
 WHERE h.qualified_name IN $qns AND e.kind IN ['RPC', 'DISPATCH']
 MATCH (c)-[r:READS_FROM|WRITES_TO]->(e)

@@ -673,7 +673,15 @@ MCP_TOOLS: dict[MCPToolName, str] = {
     MCPToolName.GLOSSES: MCP_GLOSSES,
     MCPToolName.DELETE_GLOSS: "Delete one agent-authored Gloss note from the graph by its `qualified_name` (as returned by `annotate` or `glosses`), scoped to the selected project. Never modifies source files.",
     MCPToolName.DEAD_CODE: MCP_DEAD_CODE,
-    MCPToolName.CHECK: "Report the structural delta of the working tree against a git ref (`base`, default `HEAD`): symbols added/removed/renamed, dangling callers and importers, call-site arity findings, new duplicates, new import cycles, and tests reaching the edited symbols. With `isolated=true` (default), restores the graph and hash cache after measuring so repeated checks compare against the same baseline; classified as a writer because measuring re-ingests changed files against the shared store.",
+    MCPToolName.CHECK: (
+        "Compare the working tree with a git ref (`base`, default `HEAD`). "
+        "Report added, removed and renamed symbols, dangling callers and importers, "
+        "HTTP endpoint changes and affected remote callers, call-site arity findings, "
+        "new duplicates, new import cycles and tests that reach edited symbols. "
+        "This tool writes to the shared store to re-index changed files. "
+        "With `isolated=true` (the default), it restores the graph and hash cache "
+        "afterward so repeated checks use the same baseline."
+    ),
     MCPToolName.GRAPH_STATS: MCP_GRAPH_STATS,
     MCPToolName.FIND_PATH: MCP_FIND_PATH,
     MCPToolName.RUN_CYPHER: "Execute a read-only, project-scoped Cypher query directly against the graph with no LLM required. Enforces read-only keyword/procedure validation, rejects unbounded variable-length paths (`[*]`), checks the engine EXPLAIN plan before executing, requires project-attributable projections (or project-restricted aggregates) and filters returned rows to the active `project`, runs read-only on SQLite, and caps returned rows at `limit` (1 to 1000; default 200). Disabled under `--workspace`.",
