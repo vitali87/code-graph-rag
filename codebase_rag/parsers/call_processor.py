@@ -283,6 +283,7 @@ class _CallScanContext:
     ensure_rel: Callable[..., None]
     arg_ref_rel: cs.RelationshipType
     scala_bindings: dict[str, list[ScalaBinding]] | None = None
+    callback_spans: dict[str, list[tuple[int, int]]] | None = None
     alias_map: dict[str, str] | None = None
     # local -> (factory qn, whether the factory resolved exactly)
     factory_aliases: dict[str, tuple[str, bool]] | None = None
@@ -9001,6 +9002,8 @@ class CallProcessor:
             )
         ):
             return None
+        if self._is_callback_value(ctx, call_node, call_name):
+            return None
         if (
             ctx.language == cs.SupportedLanguage.SCALA
             and (scala := self._resolve_scala_callee(ctx, call_node, call_name)).decided
@@ -10241,6 +10244,53 @@ class CallProcessor:
                     )
         finally:
             self._resolution = prev_resolution
+
+    def _is_callback_value(self, ctx: _CallScanContext, call: Node, name: str) -> bool:
+        if ctx.language == cs.SupportedLanguage.LUA:
+            ident = call.child_by_field_name(cs.FIELD_NAME)
+            return (
+                call.type == cs.TS_LUA_FUNCTION_CALL
+                and ident is not None
+                and ident.type == cs.TS_LUA_IDENTIFIER
+                and lua_utils.is_callback_value(ident)
+            )
+        if ctx.is_cpp and _has_no_receiver(call, ctx.language):
+            if ctx.callback_spans is None:
+                ctx.callback_spans = CppTypeInferenceEngine().value_binding_spans(
+                    ctx.caller_node
+                )
+            return any(
+                start <= call.start_byte < end
+                for start, end in ctx.callback_spans.get(name, ())
+            )
+        if not (
+            (ctx.is_csharp and call.type == cs.TS_CSHARP_INVOCATION_EXPRESSION)
+            or (
+                ctx.language == cs.SupportedLanguage.RUST
+                and call.type == cs.TS_RS_CALL_EXPRESSION
+            )
+        ):
+            return False
+        func = call.child_by_field_name(cs.TS_FIELD_FUNCTION)
+        if func is None or func.type != cs.TS_IDENTIFIER:
+            return False
+        if ctx.callback_spans is None:
+            if ctx.is_csharp:
+                # A local function can capture its declaring method's delegate.
+                root = ctx.caller_node
+                if root.type in cs.TS_CSHARP_NESTED_SCOPE_TYPES:
+                    current = root.parent
+                    while current is not None:
+                        if current.type in cs.CSHARP_LOCAL_FN_HOST_TYPES:
+                            root = current
+                        current = current.parent
+                ctx.callback_spans = self._csharp_shadow_spans(root, (), ())
+            else:
+                ctx.callback_spans = rs_utils.callback_binding_spans(ctx.caller_node)
+        return any(
+            start <= call.start_byte < end
+            for start, end in ctx.callback_spans.get(name, ())
+        )
 
     def _resolve_csharp_callee(
         self,
@@ -16306,7 +16356,10 @@ class CallProcessor:
         def scope_span(decl: Node) -> tuple[int, int]:
             anc = decl.parent
             while anc is not None and anc != caller_node:
-                if anc.type in (cs.TS_CSHARP_BLOCK, cs.TS_CSHARP_LAMBDA_EXPRESSION):
+                if (
+                    anc.type == cs.TS_CSHARP_BLOCK
+                    or anc.type in cs.TS_CSHARP_NESTED_SCOPE_TYPES
+                ):
                     return (anc.start_byte, anc.end_byte)
                 anc = anc.parent
             return (caller_node.start_byte, caller_node.end_byte)

@@ -10,6 +10,7 @@ from ..cpp.receiver_types import element_type, expression_type
 from ..cpp.utils import std_receiver_type
 from ..utils import safe_decode_text
 from . import local_types
+from .utils import cpp_enclosing_function_value_names
 
 # Declarations whose `type` field names the type of the names they declare.
 _QUALIFIABLE_DECLARATION_TYPES = frozenset(
@@ -494,6 +495,32 @@ class CppTypeInferenceEngine:
             for declarator in declaration.children_by_field_name(cs.FIELD_DECLARATOR):
                 if (name := self._declarator_name(declarator)) is not None:
                     yield declaration.end_byte, block_end, name, qualified
+
+    def value_binding_spans(self, caller: Node) -> dict[str, list[tuple[int, int]]]:
+        body = caller.child_by_field_name(cs.FIELD_BODY)
+        if body is None:
+            return {}
+        result = {
+            name: [(body.start_byte, body.end_byte)]
+            for name in cpp_enclosing_function_value_names(body)
+        }
+        # A block-scope function prototype names the real function. A
+        # pointer declarator and a lambda initializer both bind values.
+        for node, end in _scope_declarations(body):
+            if node.type != cs.CppNodeType.DECLARATION:
+                continue
+            for decl in node.children_by_field_name(cs.FIELD_DECLARATOR):
+                inner = decl.child_by_field_name(cs.FIELD_DECLARATOR)
+                if (
+                    decl.type == cs.CppNodeType.FUNCTION_DECLARATOR
+                    and inner is not None
+                    and inner.type == cs.TS_IDENTIFIER
+                ):
+                    continue
+                if name := self._declarator_name(decl):
+                    start = inner.end_byte if inner is not None else decl.end_byte
+                    result.setdefault(name, []).append((start, end))
+        return result
 
     def _record_declaration(self, node: Node, decls: list[tuple[str, str]]) -> None:
         type_node = node.child_by_field_name(cs.FIELD_TYPE)
