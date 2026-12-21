@@ -17692,8 +17692,9 @@ class CallProcessor:
     def _js_function_return_class(
         self, fn_node: Node, fn_qn: str, factory_module: str
     ) -> str | None:
-        if ctor := self._js_direct_return_ctor(fn_node):
-            return self._js_registered_class(ctor, factory_module)
+        decided, direct = self._js_direct_return_class(fn_node, factory_module)
+        if decided:
+            return direct
         js = self._resolver.type_inference.js_type_inference
         returned = js._analyze_return_statements(fn_node, fn_qn)
         if returned is None:
@@ -17774,7 +17775,11 @@ class CallProcessor:
         return objects
 
     @staticmethod
-    def _js_direct_return_ctor(fn_node: Node) -> str | None:
+    def _js_own_return_expressions(fn_node: Node) -> list[Node]:
+        body = fn_node.child_by_field_name(cs.FIELD_BODY)
+        if body is not None and body.type == cs.TS_NEW_EXPRESSION:
+            return [body]
+        returns: list[Node] = []
         stack: list[Node] = list(fn_node.children)
         while stack:
             node = stack.pop()
@@ -17782,11 +17787,45 @@ class CallProcessor:
                 # A nested callable's returns are its own.
                 continue
             if node.type == cs.TS_RETURN_STATEMENT:
-                for child in node.named_children:
-                    if child.type == cs.TS_NEW_EXPRESSION:
-                        return js_ts_utils.extract_constructor_name(child)
+                returns.extend(node.named_children)
             stack.extend(node.children)
-        return None
+        return returns
+
+    def _js_new_expr_class(self, expr: Node, factory_module: str) -> str | None:
+        ctor_node = expr.child_by_field_name(cs.FIELD_CONSTRUCTOR)
+        ctor_name = js_ts_utils.extract_constructor_name(expr)
+        if not ctor_name:
+            return None
+        if (
+            ctor_node is not None
+            and ctor_node.type == cs.TS_IDENTIFIER
+            and self._js_factory_is_shadowed(ctor_node, ctor_name)
+        ):
+            return None
+        return self._js_registered_class(ctor_name, factory_module)
+
+    def _js_direct_return_class(
+        self, fn_node: Node, factory_module: str
+    ) -> tuple[bool, str | None]:
+        classes: set[str] = set()
+        saw_new = False
+        has_other = False
+        for expr in self._js_own_return_expressions(fn_node):
+            if expr.type in (cs.TS_JS_NULL, cs.TS_JS_UNDEFINED):
+                continue
+            if expr.type != cs.TS_NEW_EXPRESSION:
+                has_other = True
+                continue
+            saw_new = True
+            resolved = self._js_new_expr_class(expr, factory_module)
+            if resolved is None:
+                return True, None
+            classes.add(resolved)
+        if not saw_new:
+            return False, None
+        if has_other or len(classes) != 1:
+            return True, None
+        return True, next(iter(classes))
 
     def _js_function_node_by_qn(self, fn_qn: str) -> Node | None:
         # Locate a top-level FUNCTION's definition node from its qn (the

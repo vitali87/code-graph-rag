@@ -806,3 +806,73 @@ export function unshadowedDestructured() {
         ("proj.lib.worker.makePair", EXACT),
         ("proj.lib.worker.Worker.run", EXACT),
     }
+
+
+def test_barrel_factory_divergent_or_shadowed_returns_do_not_guess(
+    tmp_path: Path,
+) -> None:
+    # CodeRabbit, PR #4172: a barrel-exported factory returning two different
+    # classes across branches (`return new A()` / `return new B()` or local
+    # variables) or constructing a parameter-shadowed class (`make(Worker)`)
+    # must not emit an exact edge to a single class's method.
+    store = _index(
+        tmp_path / "proj",
+        {
+            "lib/impl.js": """export class Alpha {
+    run() { return 1 }
+}
+export class Beta {
+    run() { return 2 }
+}
+export function makeEither(flag) {
+    if (flag) return new Alpha()
+    return new Beta()
+}
+export function makeEitherLocal(flag) {
+    if (flag) {
+        const a = new Alpha()
+        return a
+    }
+    const b = new Beta()
+    return b
+}
+export function makeShadowed(Alpha) {
+    return new Alpha()
+}
+export function makeNullable(flag) {
+    if (!flag) return null
+    return new Alpha()
+}
+""",
+            "lib/index.js": (
+                "export { makeEither, makeEitherLocal, makeShadowed, makeNullable } from './impl'"
+            ),
+            "app.js": """import { makeEither, makeEitherLocal, makeShadowed, makeNullable } from './lib'
+export function useEither(flag) {
+    const h = makeEither(flag)
+    return h.run()
+}
+export function useEitherLocal(flag) {
+    const h = makeEitherLocal(flag)
+    return h.run()
+}
+export function useShadowed(ctor) {
+    const h = makeShadowed(ctor)
+    return h.run()
+}
+export function useNullable(flag) {
+    const h = makeNullable(flag)
+    return h.run()
+}
+""",
+        },
+    )
+    for caller in ("useEither", "useEitherLocal", "useShadowed"):
+        assert not any(
+            target.endswith(".run") and res == EXACT
+            for target, res in _calls(store, f"proj.app.{caller}").values()
+        ), (caller, _calls(store, f"proj.app.{caller}"))
+    assert set(_calls(store, "proj.app.useNullable").values()) == {
+        ("proj.lib.impl.makeNullable", EXACT),
+        ("proj.lib.impl.Alpha.run", EXACT),
+    }
