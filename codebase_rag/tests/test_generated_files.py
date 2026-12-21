@@ -155,3 +155,65 @@ def test_generated_symbols_do_not_consume_the_report_or_break_reachability(
         assert [peer["original"]["qualified_name"] for peer in peers] == [
             "proj.hand._second"
         ]
+
+
+def test_generated_root_init_module_filtered_in_reports(tmp_path: Path) -> None:
+    # Greptile P1, PR #4103: a repo-root `__init__.py` (or `__init__.pyi` /
+    # `mod.rs`) has `Module.qualified_name == project_name` without a dot; both
+    # report queries must still return that generated module so its functions
+    # are excluded by default.
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    (repo / "__init__.py").write_text(
+        "# @generated\n"
+        + _BODY.format(name="_root_copy")
+        + _BODY.format(name="_root_other"),
+        encoding="utf-8",
+    )
+    (repo / "hand.py").write_text(
+        _BODY.format(name="_hand_a") + _BODY.format(name="_hand_b"),
+        encoding="utf-8",
+    )
+    parsers, queries = load_parsers()
+    with MemgraphIngestor(
+        host="unused",
+        port=0,
+        dialect=get_dialect(DIALECT_SQLITE),
+        sqlite_path=str(tmp_path / "db.sqlite"),
+    ) as graph:
+        graph.ensure_constraints()
+        GraphUpdater(
+            ingestor=graph, repo_path=repo, parsers=parsers, queries=queries
+        ).run()
+        graph.flush_all()
+
+        config = default_duplicates_config(exact_only=True)
+        report = collect_duplicates_with_coverage(graph, "proj", config)
+        assert len(report.groups) == 1
+        assert {m["name"] for m in report.groups[0]["members"]} == {
+            "_hand_a",
+            "_hand_b",
+        }
+        assert report.generated_symbols == 2
+
+        full = collect_duplicates_with_coverage(
+            graph, "proj", config._replace(include_generated=True)
+        )
+        assert len(full.groups[0]["members"]) == 4
+
+        dead = default_dead_code_config(False, False)
+        assert {r["name"] for r in collect_dead_code(graph, "proj", dead)} == {
+            "_hand_a",
+            "_hand_b",
+        }
+        assert {
+            r["name"]
+            for r in collect_dead_code(
+                graph, "proj", dead._replace(include_generated=True)
+            )
+        } == {"_hand_a", "_hand_b", "_root_copy", "_root_other"}
+
+        assert not _new_duplicates(graph.fetch_all, "proj", ["proj._root_copy"])
+        assert _new_duplicates(
+            graph.fetch_all, "proj", ["proj._root_copy"], include_generated=True
+        )

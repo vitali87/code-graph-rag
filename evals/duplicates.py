@@ -73,6 +73,7 @@ class _GraphRows:
     ) -> list[ResultRow]:
         prefix = str((params or {}).get(cs.KEY_PROJECT_PREFIX) or "")
         if query == cq.CYPHER_DUPLICATE_FINGERPRINTS:
+            project_root = prefix.removesuffix(cs.SEPARATOR_DOT)
             return [
                 _row(label, props)
                 for (label, _uid), props in self._nodes.items()
@@ -83,7 +84,10 @@ class _GraphRows:
                 or (
                     label == cs.NodeLabel.MODULE
                     and props.get(cs.KEY_GENERATED)
-                    and str(props.get(cs.KEY_QUALIFIED_NAME) or "").startswith(prefix)
+                    and (
+                        str(props.get(cs.KEY_QUALIFIED_NAME) or "").startswith(prefix)
+                        or str(props.get(cs.KEY_QUALIFIED_NAME) or "") == project_root
+                    )
                 )
             ]
         if query == cq.CYPHER_DUPLICATE_SKIPPED_COUNT:
