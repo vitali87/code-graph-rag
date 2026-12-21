@@ -16,12 +16,13 @@ use crate::engine::go::syntax::{
     EXPRESSION_SWITCH_STATEMENT, FIELD_ALIAS, FIELD_BODY, FIELD_ELEMENT, FIELD_FIELD,
     FIELD_FUNCTION, FIELD_IDENTIFIER, FIELD_INITIALIZER, FIELD_KEY, FIELD_LEFT, FIELD_NAME,
     FIELD_OPERAND, FIELD_PACKAGE, FIELD_PARAMETERS, FIELD_RECEIVER, FIELD_RESULT, FIELD_RIGHT,
-    FIELD_TYPE, FIELD_VALUE, FOR_CLAUSE, FOR_STATEMENT, FUNCTION_DECLARATION, FUNCTION_TYPE,
-    FUNC_LITERAL, IDENTIFIER, IF_STATEMENT, MAP_TYPE, METHOD_DECLARATION, PARAMETER_DECLARATION,
-    PARAMETER_LIST, PARENTHESIZED_EXPRESSION, POINTER_TYPE, QUALIFIED_TYPE, RANGE_CLAUSE,
-    RECEIVE_STATEMENT, SELECTOR_EXPRESSION, SELECT_STATEMENT, SHORT_VAR_DECLARATION, SLICE_TYPE,
-    SOURCE_FILE, TYPE_ASSERTION_EXPRESSION, TYPE_CASE, TYPE_IDENTIFIER, TYPE_SWITCH_STATEMENT,
-    UNARY_EXPRESSION, VARIADIC_PARAMETER_DECLARATION, VAR_DECLARATION, VAR_SPEC, VAR_SPEC_LIST,
+    FIELD_TYPE, FIELD_TYPE_ARGUMENTS, FIELD_VALUE, FOR_CLAUSE, FOR_STATEMENT, FUNCTION_DECLARATION,
+    FUNCTION_TYPE, FUNC_LITERAL, GENERIC_TYPE, IDENTIFIER, IF_STATEMENT, MAP_TYPE,
+    METHOD_DECLARATION, PARAMETER_DECLARATION, PARAMETER_LIST, PARENTHESIZED_EXPRESSION,
+    POINTER_TYPE, QUALIFIED_TYPE, RANGE_CLAUSE, RECEIVE_STATEMENT, SELECTOR_EXPRESSION,
+    SELECT_STATEMENT, SHORT_VAR_DECLARATION, SLICE_TYPE, SOURCE_FILE, TYPE_ASSERTION_EXPRESSION,
+    TYPE_CASE, TYPE_ELEM, TYPE_IDENTIFIER, TYPE_SWITCH_STATEMENT, UNARY_EXPRESSION,
+    VARIADIC_PARAMETER_DECLARATION, VAR_DECLARATION, VAR_SPEC, VAR_SPEC_LIST,
 };
 
 /// A span-scoped binding: from byte `start` to `end`, `name` has the type
@@ -467,6 +468,41 @@ fn element_name(type_node: Option<Node<'_>>, source: &[u8]) -> Option<String> {
         return None;
     }
     written_type_text(type_node, source)
+}
+
+/// Type arguments of explicitly specialized parameters, in declaration order.
+pub fn type_arguments(caller: Node<'_>, source: &[u8]) -> HashMap<String, Vec<String>> {
+    let mut result = HashMap::new();
+    let Some(params) = field(caller, FIELD_PARAMETERS) else {
+        return result;
+    };
+    for param in named_children(params) {
+        let Some(mut ty) = field(param, FIELD_TYPE) else {
+            continue;
+        };
+        if ty.kind() == POINTER_TYPE {
+            let Some(inner) = ty.named_child(0) else {
+                continue;
+            };
+            ty = inner;
+        }
+        if ty.kind() != GENERIC_TYPE {
+            continue;
+        }
+        let Some(args) = field(ty, FIELD_TYPE_ARGUMENTS) else {
+            continue;
+        };
+        let names: Vec<_> = named_children(args)
+            .into_iter()
+            .filter(|node| node.kind() == TYPE_ELEM)
+            .map(|node| text(node, source))
+            .collect();
+        let mut cursor = param.walk();
+        for name in param.children_by_field_name(FIELD_NAME, &mut cursor) {
+            result.insert(text(name, source), names.clone());
+        }
+    }
+    result
 }
 
 fn range_slots(type_node: Node<'_>, source: &[u8]) -> Option<Slots> {

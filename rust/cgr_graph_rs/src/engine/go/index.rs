@@ -48,6 +48,7 @@ const TYPE_LABELS: [Label; 3] = [Label::Class, Label::Type, Label::Interface];
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MethodSpec {
     pub signature: Signature,
+    pub result_parameter: Option<usize>,
     pub package: String,
     pub file: String,
 }
@@ -216,6 +217,7 @@ impl GoIndex {
                     method_qn.clone(),
                     MethodSpec {
                         signature,
+                        result_parameter: None,
                         package: package.clone(),
                         file: path.to_owned(),
                     },
@@ -454,6 +456,7 @@ pub fn place_receivers(index: &mut ProjectIndex) {
             method_qn,
             MethodSpec {
                 signature: entry.receiver.signature,
+                result_parameter: entry.receiver.result_parameter,
                 package: package_key(&entry.path, clause),
                 file: entry.path,
             },
