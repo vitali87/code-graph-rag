@@ -681,7 +681,7 @@ class JavaMethodResolverMixin:
     ) -> str | None: ...
 
     @abstractmethod
-    def _imported_class_qn(self, target: str, type_name: str) -> str: ...
+    def _imported_class_qn(self, target: str, module_qn: str) -> str: ...
 
     @abstractmethod
     def _rank_module_candidates(
@@ -787,9 +787,14 @@ class JavaMethodResolverMixin:
                 qualifier, module_qn, context_node
             ) or self._resolve_java_object_type(qualifier, {}, module_qn, context_node)
 
+        if dot:
+            return self._resolve_field_access_chain_type(
+                object_ref, local_var_types, module_qn, context_node
+            )
+
         import_map = self.import_processor.import_mapping.get(module_qn)
         if import_map is not None and object_ref in import_map:
-            return self._imported_class_qn(import_map[object_ref], object_ref)
+            return self._imported_class_qn(import_map[object_ref], module_qn)
 
         simple_class_qn = f"{module_qn}{cs.SEPARATOR_DOT}{object_ref}"
         if (
@@ -815,14 +820,6 @@ class JavaMethodResolverMixin:
         # remaining unqualified case is a same-package class.
         if sibling_class_qn := self._resolve_sibling_class_qn(object_ref, module_qn):
             return sibling_class_qn
-
-        # A receiver like `obj.engine` (field access on a typed variable) is not a
-        # single name: resolve the base, then walk each field's declared type across
-        # classes so `obj.engine.start()` and deeper chains resolve to a method.
-        if cs.SEPARATOR_DOT in object_ref:
-            return self._resolve_field_access_chain_type(
-                object_ref, local_var_types, module_qn, context_node
-            )
 
         return None
 
@@ -916,15 +913,27 @@ class JavaMethodResolverMixin:
             parts[0], local_var_types, module_qn, context_node
         )
         if not current_type:
-            return None
+            return self._static_import_class_qn(object_ref, module_qn)
 
+        # Only a type can qualify another type. An expression name wins
+        # over a same-named type, including a static field of the owner.
+        type_path = parts[0] not in local_var_types and parts[0] not in (
+            cs.JAVA_KEYWORD_THIS,
+            cs.JAVA_KEYWORD_SUPER,
+        )
         for field_name in parts[1:]:
             next_type = self._lookup_java_field_type(
                 current_type, field_name, module_qn
             ) or self._enum_constant_type(current_type, field_name)
-            if not next_type:
+            if next_type:
+                current_type = next_type
+                type_path = False
+            elif type_path and (
+                nested := self._inherited_member_type(current_type, field_name)
+            ):
+                current_type = nested
+            else:
                 return None
-            current_type = next_type
 
         return current_type
 

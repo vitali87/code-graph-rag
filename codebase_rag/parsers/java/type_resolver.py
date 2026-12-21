@@ -166,6 +166,8 @@ class JavaTypeResolverMixin:
     # in the MRO, so a stub here would shadow the real implementation.
     _java_direct_supertypes: Callable[..., tuple[list[str], bool]]
     _java_type_declaration: Callable[..., ASTNode | None]
+    _instance_type_ref: Callable[..., str]
+    _static_import_class_qn: Callable[..., str | None]
 
     def _module_qn_to_java_fqn(self, module_qn: str) -> str | None:
         parts = module_qn.split(cs.SEPARATOR_DOT)
@@ -242,26 +244,13 @@ class JavaTypeResolverMixin:
 
         return []
 
-    def _imported_class_qn(self, target: str, type_name: str) -> str:
-        # A LOCAL Java import is recorded as the imported file's MODULE qn
-        # (repo.com.foo.util.Helper), but the registered class qn duplicates the
-        # class segment (repo.com.foo.util.Helper.Helper); the raw target then
-        # dead-ends because the project prefix also disables the fqn-map fallback.
-        # Append the imported simple name when THAT is the registered class.
-        # Registry-guarded, so targets already class qns and external fqns pass
-        # through unchanged.
-        if (
-            target in self.function_registry
-            and self.function_registry[target] in JAVA_TYPE_DECL_NODE_TYPES
-        ):
+    def _imported_class_qn(self, target: str, module_qn: str) -> str:
+        # A normal import and the class part of a static import name the
+        # same type. Find the file boundary before appending the enclosing
+        # type and its entire member path (Input.Tok -> Input.Input.Tok).
+        if self.function_registry.get(target) in JAVA_TYPE_DECL_NODE_TYPES:
             return target
-        class_qn = f"{target}{cs.SEPARATOR_DOT}{type_name}"
-        if (
-            class_qn in self.function_registry
-            and self.function_registry[class_qn] in JAVA_TYPE_DECL_NODE_TYPES
-        ):
-            return class_qn
-        return target
+        return self._static_import_class_qn(target, module_qn) or target
 
     def _enclosing_type_qns(self, scope: ASTNode, module_qn: str) -> list[str]:
         """The qualified names of the named types enclosing `scope`,
@@ -374,6 +363,15 @@ class JavaTypeResolverMixin:
             return "Object"
 
         if cs.SEPARATOR_DOT in type_name:
+            # A receiver can be read in another file (holder.token). Bind
+            # the enclosing type where the declaration's imports are visible.
+            if self.function_registry.get(type_name) in JAVA_TYPE_DECL_NODE_TYPES:
+                return type_name
+            outer, _, member = type_name.partition(cs.SEPARATOR_DOT)
+            owner = self._instance_type_ref(outer, module_qn)
+            nested = f"{owner}{cs.SEPARATOR_DOT}{member}"
+            if self.function_registry.get(nested) in JAVA_TYPE_DECL_NODE_TYPES:
+                return nested
             return type_name
 
         if type_name in cs.JAVA_PRIMITIVE_TYPES:
@@ -399,7 +397,7 @@ class JavaTypeResolverMixin:
         if module_qn in self.import_processor.import_mapping:
             import_map = self.import_processor.import_mapping[module_qn]
             if type_name in import_map:
-                return self._imported_class_qn(import_map[type_name], type_name)
+                return self._imported_class_qn(import_map[type_name], module_qn)
 
         return self._module_local_type(type_name, module_qn) or type_name
 
