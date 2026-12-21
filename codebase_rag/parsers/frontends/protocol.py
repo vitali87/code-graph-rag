@@ -12,6 +12,7 @@ from typing import Protocol, runtime_checkable
 from ...constants.languages import SupportedLanguage
 from ...services import IngestorProtocol
 from ...types_defs import FunctionRegistryTrieProtocol, SimpleNameLookup
+from ..emissions import FrontendEmitResult
 
 # Call-site join key: (rel_file, name_token_line, name_token_byte_col, simple_name).
 # The NAME token, not the expression start: nested invocations (`Make().Handle(x)`)
@@ -175,33 +176,22 @@ class FrontendPhase(StrEnum):
 
 @dataclass
 class FrontendEmitContext:
-    """What an emitting frontend needs to write graph elements directly (the C++
-    libclang integration): the ingestor plus the graph's already-computed
-    registries and file-selection state (issue #1178)."""
+    """The builder's file selection and module names for an emitting pass.
+
+    Existing adapters can still use the sink. New ones return ordered facts
+    so publication and source tracking happen together in the builder.
+    """
 
     ingestor: IngestorProtocol
     repo_path: Path
     project_name: str
     compdb_dir: Path
+    module_names: dict[str, str]
     function_registry: FunctionRegistryTrieProtocol | None = None
     simple_name_lookup: SimpleNameLookup | None = None
     structural_elements: dict[Path, str | None] | None = None
     exclude_paths: frozenset[str] | None = None
     unignore_paths: frozenset[str] | None = None
-    owned_qns: dict[str, set[str]] | None = None
-
-
-@dataclass
-class FrontendEmitResult:
-    """What an emitting frontend returns to the graph builder: the set of files it
-    fully covered (so the definition pass skips them, LIBCLANG mode) and any calls
-    to be joined to tree-sitter spans in a later phase (HYBRID mode). The pending
-    lists stay untyped here to avoid importing the cpp_frontend internals; the C++
-    frontend adapter narrows them."""
-
-    covered_files: frozenset[str] = frozenset()
-    pending_macro_calls: list[object] = field(default_factory=list)
-    pending_expansion_calls: list[object] = field(default_factory=list)
 
 
 @runtime_checkable

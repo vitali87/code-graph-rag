@@ -116,7 +116,8 @@ def test_an_added_same_stem_sibling_keeps_the_libclang_registrations(
     monkeypatch.setattr(settings, "CPP_FRONTEND", cs.CppFrontend.LIBCLANG)
     root = tmp_path / "proj"
     _write(root, _CPP)
-    updater = _make_updater(root, InMemoryGraph())
+    graph = InMemoryGraph()
+    updater = _make_updater(root, graph)
     updater.run(force=True)
     module_map = updater.factory.definition_processor.module_qn_to_file_path
     assert root / "shape.h" in module_map.values(), "the header holds no claim"
@@ -125,7 +126,14 @@ def test_an_added_same_stem_sibling_keeps_the_libclang_registrations(
     _compile_commands(root, ["use.cpp", _CPP_ADDED[0]])
     updater.run(force=False)
 
-    owned = updater._frontend_owned_qns.get("shape.h", set())
+    # Independent oracle: all definitions the graph retained for the header
+    # must still resolve, even if the registry dropped their origins too.
+    owned = {
+        str(uid)
+        for (label, uid), props in graph.nodes.items()
+        if props.get(cs.KEY_PATH) == "shape.h"
+        and label in (cs.NodeLabel.FUNCTION, cs.NodeLabel.METHOD, cs.NodeLabel.CLASS)
+    }
     assert "shape.h" in updater._cpp_frontend_covered, "the header is not covered"
     assert owned, "the frontend registered nothing for the header"
     registry = updater.factory.function_registry

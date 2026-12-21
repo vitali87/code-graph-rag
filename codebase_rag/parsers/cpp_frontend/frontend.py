@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from loguru import logger
 
@@ -21,8 +21,10 @@ from ...types_defs import (
 from ...utils.path_utils import cached_resolve_posix, is_regular_file
 from ..cpp.utils import cpp_include_local_name
 from ..definition_docstring import libclang_docstring
+from ..emissions import EdgeFact, FrontendEmitResult, NodeFact
+from ..module_names import build_module_qn_map
 from . import constants as fc
-from .qn import CppQnResolver
+from .cursors import CppQnResolver
 
 if TYPE_CHECKING:
     from clang.cindex import Cursor, Token
@@ -164,21 +166,21 @@ def _macro_parameter_list(tokens: list[Token]) -> tuple[int, set[str]]:
     return len(tokens), params
 
 
+class _TypeLookup(Protocol):
+    """Hybrid passes can consult tree-sitter tags without publishing definitions."""
+
+    def type_kind(self, qualified_name: str) -> NodeType | None: ...
+
+
 class _Collector:
     def __init__(
         self,
         resolver: CppQnResolver,
-        function_registry: FunctionRegistryTrieProtocol | None = None,
-        simple_name_lookup: SimpleNameLookup | None = None,
+        function_registry: _TypeLookup | None = None,
         structural_elements: dict[Path, str | None] | None = None,
         hybrid: bool = False,
-        owned_qns: dict[str, set[str]] | None = None,
     ) -> None:
         self.resolver = resolver
-        # Per-file ownership of every registered qn: frontend registrations
-        # have no tree-sitter span records, so the watch prefix sweep needs
-        # its own record of which FILE registered each qn (issue #1025).
-        self.owned_qns = owned_qns
         # Hybrid mode: tree-sitter remains the backbone (its definitions and
         # CALLS stand), so collect ONLY the facts libclang is uniquely right
         # about: macro definitions/uses and includes. Definition qns diverge
@@ -187,7 +189,6 @@ class _Collector:
         # safe.
         self.hybrid = hybrid
         self.function_registry = function_registry
-        self.simple_name_lookup = simple_name_lookup
         self.structural_elements = structural_elements
         self.nodes: dict[_NodeKey, tuple[str, PropertyDict, bool]] = {}
         self.modules: dict[str, PropertyDict] = {}
@@ -782,27 +783,6 @@ class _Collector:
             )
         return (cs.NodeLabel.PROJECT, cs.KEY_NAME, self.resolver.project_name)
 
-    def _register(self, label: str, props: PropertyDict) -> None:
-        if self.function_registry is None:
-            return
-        qn = props[cs.KEY_QUALIFIED_NAME]
-        if not isinstance(qn, str):
-            return
-        self.function_registry[qn] = NodeType(label)
-        path = props.get(cs.KEY_PATH)
-        # The pass runs outside any file's own, so the language is recorded
-        # here: a call fans out only over its own family's variants (#3954).
-        self.function_registry.mark_language(
-            qn,
-            (isinstance(path, str) and get_language_for_extension(Path(path).suffix))
-            or cs.SupportedLanguage.CPP,
-        )
-        if self.owned_qns is not None and isinstance(path, str):
-            self.owned_qns.setdefault(path, set()).add(qn)
-        name = props[cs.KEY_NAME]
-        if self.simple_name_lookup is not None and isinstance(name, str):
-            self.simple_name_lookup[name].add(qn)
-
     def _resolve_macro_body_refs(self) -> None:
         # Macros share one global, unscoped namespace, so match body
         # identifiers by simple name; a name defined in several files gets
@@ -866,48 +846,69 @@ class _Collector:
             pending.append(PendingMacroCall(rel, *site, callee_qn, module_qn))
         return pending
 
-    def flush(self, ingestor: IngestorProtocol) -> None:
+    def facts(self) -> FrontendEmitResult:
+        result = FrontendEmitResult()
+        if self.hybrid:
+            result.pending_macro_calls = self.pending_macro_calls()
+            result.pending_expansion_calls = self.pending_expansion_calls()
+        else:
+            result.covered_files = frozenset(self.covered)
         self._resolve_macro_body_refs()
         if not self.hybrid:
             self._resolve_macro_calls()
         for module_qn, props in self.modules.items():
-            ingestor.ensure_node_batch(fc.LABEL_MODULE, props)
+            result.facts.append(NodeFact(fc.LABEL_MODULE, props))
             path = props[cs.KEY_PATH]
             if self.structural_elements is not None and isinstance(path, str):
-                ingestor.ensure_relationship_batch(
-                    self._contains_module_parent(path),
-                    cs.RelationshipType.CONTAINS_MODULE,
-                    (fc.LABEL_MODULE, cs.KEY_QUALIFIED_NAME, module_qn),
+                result.facts.append(
+                    EdgeFact(
+                        self._contains_module_parent(path),
+                        cs.RelationshipType.CONTAINS_MODULE,
+                        (fc.LABEL_MODULE, cs.KEY_QUALIFIED_NAME, module_qn),
+                    )
                 )
         dropped = self._duplicate_prototype_keys()
         for key, (label, props, _) in self.nodes.items():
             if key in dropped:
                 continue
-            ingestor.ensure_node_batch(label, props)
-            self._register(label, props)
+            path = props.get(cs.KEY_PATH)
+            language = (
+                get_language_for_extension(Path(path).suffix)
+                if isinstance(path, str)
+                else None
+            )
+            result.facts.append(
+                NodeFact(label, props, language or cs.SupportedLanguage.CPP)
+            )
         for rel_type, from_label, from_qn, to_label, to_qn in self.edges:
             if (from_label, from_qn) in dropped or (to_label, to_qn) in dropped:
                 continue
-            ingestor.ensure_relationship_batch(
-                (from_label, cs.KEY_QUALIFIED_NAME, from_qn),
-                rel_type,
-                (to_label, cs.KEY_QUALIFIED_NAME, to_qn),
+            result.facts.append(
+                EdgeFact(
+                    (from_label, cs.KEY_QUALIFIED_NAME, from_qn),
+                    rel_type,
+                    (to_label, cs.KEY_QUALIFIED_NAME, to_qn),
+                )
             )
         # Same site props as tree-sitter's IMPORTS for this `#include`
         # (line, `#` column, alias): where both passes see the include, the
         # two MERGE into one edge instead of a located and a site-less one.
         for src_qn, inc_qn, line, col, alias, written in sorted(self._include_sites):
-            ingestor.ensure_relationship_batch(
-                (fc.LABEL_MODULE, cs.KEY_QUALIFIED_NAME, src_qn),
-                cs.RelationshipType.IMPORTS,
-                (fc.LABEL_MODULE, cs.KEY_QUALIFIED_NAME, inc_qn),
-                {
-                    cs.KEY_LINE: line,
-                    cs.KEY_COL: col,
-                    cs.KEY_ALIAS: alias,
-                    cs.KEY_IMPORTED_NAME: written,
-                },
+            result.facts.append(
+                EdgeFact(
+                    (fc.LABEL_MODULE, cs.KEY_QUALIFIED_NAME, src_qn),
+                    cs.RelationshipType.IMPORTS,
+                    (fc.LABEL_MODULE, cs.KEY_QUALIFIED_NAME, inc_qn),
+                    {
+                        cs.KEY_LINE: line,
+                        cs.KEY_COL: col,
+                        cs.KEY_ALIAS: alias,
+                        cs.KEY_IMPORTED_NAME: written,
+                    },
+                )
             )
+
+        return result
 
     def _duplicate_prototype_keys(self) -> set[_NodeKey]:
         # A free-function PROTOTYPE node duplicating a bodied definition in
@@ -945,6 +946,27 @@ def _walk(cursor: Cursor, collector: _Collector, enclosing: _Scope = None) -> No
         _walk(child, collector, produced or enclosing)
 
 
+def collect_cpp_facts(
+    repo_path: Path,
+    project_name: str,
+    compdb_dir: Path,
+    structural_elements: dict[Path, str | None] | None,
+    modules: dict[str, str],
+    *,
+    hybrid: bool,
+    function_registry: _TypeLookup | None = None,
+) -> FrontendEmitResult:
+    """Parse the compilation database without publishing or mutating registries."""
+    collector = _Collector(
+        CppQnResolver(repo_path, project_name, modules=modules),
+        function_registry=function_registry,
+        structural_elements=structural_elements,
+        hybrid=hybrid,
+    )
+    _parse_and_collect(collector, compdb_dir)
+    return collector.facts()
+
+
 def run_cpp_frontend(
     ingestor: IngestorProtocol,
     repo_path: Path,
@@ -955,7 +977,6 @@ def run_cpp_frontend(
     structural_elements: dict[Path, str | None] | None = None,
     exclude_paths: frozenset[str] | None = None,
     unignore_paths: frozenset[str] | None = None,
-    owned_qns: dict[str, set[str]] | None = None,
 ) -> frozenset[str]:
     """Index C/C++ via libclang + a compile_commands.json (macro-accurate).
 
@@ -973,16 +994,18 @@ def run_cpp_frontend(
     ``structural_elements`` is supplied, each Module is linked to its parent via
     CONTAINS_MODULE (the full-replace path used by GraphUpdater).
     """
-    collector = _Collector(
-        CppQnResolver(repo_path, project_name, exclude_paths, unignore_paths),
-        function_registry,
-        simple_name_lookup,
+    result = collect_cpp_facts(
+        repo_path,
+        project_name,
+        compdb_dir,
         structural_elements,
-        owned_qns=owned_qns,
+        build_module_qn_map(
+            repo_path.resolve(), project_name, exclude_paths, unignore_paths
+        ),
+        hybrid=False,
     )
-    _parse_and_collect(collector, compdb_dir)
-    collector.flush(ingestor)
-    return frozenset(collector.covered)
+    result.publish(ingestor, function_registry, simple_name_lookup)
+    return result.covered_files
 
 
 def run_cpp_frontend_hybrid(
@@ -995,7 +1018,6 @@ def run_cpp_frontend_hybrid(
     structural_elements: dict[Path, str | None] | None = None,
     exclude_paths: frozenset[str] | None = None,
     unignore_paths: frozenset[str] | None = None,
-    owned_qns: dict[str, set[str]] | None = None,
 ) -> tuple[list[PendingMacroCall], list[PendingExpansionCall]]:
     """Layer libclang's macro, alias, and include facts onto a tree-sitter index.
 
@@ -1008,17 +1030,19 @@ def run_cpp_frontend_hybrid(
     skipped. Returns the macro uses and the expansion-produced calls it saw;
     the caller joins each to tree-sitter definition spans after Pass 2.
     """
-    collector = _Collector(
-        CppQnResolver(repo_path, project_name, exclude_paths, unignore_paths),
-        function_registry,
-        simple_name_lookup,
+    result = collect_cpp_facts(
+        repo_path,
+        project_name,
+        compdb_dir,
         structural_elements,
+        build_module_qn_map(
+            repo_path.resolve(), project_name, exclude_paths, unignore_paths
+        ),
         hybrid=True,
-        owned_qns=owned_qns,
+        function_registry=function_registry,
     )
-    _parse_and_collect(collector, compdb_dir)
-    collector.flush(ingestor)
-    return collector.pending_macro_calls(), collector.pending_expansion_calls()
+    result.publish(ingestor, function_registry, simple_name_lookup)
+    return result.pending_macro_calls, result.pending_expansion_calls
 
 
 def _parse_and_collect(collector: _Collector, compdb_dir: Path) -> None:

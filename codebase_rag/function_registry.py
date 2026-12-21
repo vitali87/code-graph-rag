@@ -84,6 +84,8 @@ class FunctionRegistryTrie:
         "_internal_linkage",
         "_same_definition",
         "_languages",
+        "_sources",
+        "_by_source",
         "_language",
         "_family",
     )
@@ -162,6 +164,11 @@ class FunctionRegistryTrie:
         # languages: a Python method under a Go module's name takes `@line`
         # beside Go's function, but it is no duplicate of it (issue #3954).
         self._languages: dict[QualifiedName, cs.SupportedLanguage] = {}
+        # Direct registrations do not have tree-sitter spans. Keep their
+        # source beside the registry entry so a watch sweep consults only the
+        # names it might remove, including names held by several files.
+        self._sources: dict[QualifiedName, set[str]] = {}
+        self._by_source: dict[str, set[QualifiedName]] = {}
         # The language whose definitions are being registered and whose
         # calls resolved, with its family, while `in_language` holds.
         self._language: cs.SupportedLanguage | None = None
@@ -193,6 +200,32 @@ class FunctionRegistryTrie:
             return
         with self.in_language(language):
             yield
+
+    def register_source(self, qualified_name: QualifiedName, path: str) -> None:
+        self._sources.setdefault(qualified_name, set()).add(path)
+        self._by_source.setdefault(path, set()).add(qualified_name)
+
+    def sources(self, qualified_name: QualifiedName) -> frozenset[str]:
+        return frozenset(self._sources.get(qualified_name, ()))
+
+    def sourced_names(self) -> KeysView[QualifiedName]:
+        """Names that still have at least one direct registration."""
+        return self._sources.keys()
+
+    def withdraw_source(self, path: str) -> set[QualifiedName]:
+        """Withdraw only this file's claims, including out-of-line definitions."""
+        names = self._by_source.pop(path, set())
+        for name in names:
+            paths = self._sources[name]
+            paths.discard(path)
+            if not paths:
+                del self._sources[name]
+        return names
+
+    def clear_sources(self) -> None:
+        """Start a new definition pass. A watch event keeps the last pass."""
+        self._sources.clear()
+        self._by_source.clear()
 
     def mark_language(
         self, qualified_name: QualifiedName, language: cs.SupportedLanguage
@@ -876,6 +909,12 @@ class FunctionRegistryTrie:
         self._internal_linkage.pop(qualified_name, None)
         self._callable_params.pop(qualified_name, None)
         self._languages.pop(qualified_name, None)
+        if paths := self._sources.pop(qualified_name, None):
+            for path in paths:
+                names = self._by_source[path]
+                names.discard(qualified_name)
+                if not names:
+                    del self._by_source[path]
         self._forget_same_definition(qualified_name)
 
         self._invalidate_ending_with_cache(simple_name)

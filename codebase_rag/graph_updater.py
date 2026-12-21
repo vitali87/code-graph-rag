@@ -139,7 +139,9 @@ from .parsers.flow_access import PriorResourceFlow
 from .parsers.frontends import (
     EMITTING_FRONTENDS,
     FRONTENDS,
+    EmittingFrontend,
     FrontendEmitContext,
+    FrontendEmitResult,
     FrontendPhase,
     SemanticFacts,
 )
@@ -165,6 +167,7 @@ from .parsers.java_lombok import (
 )
 from .parsers.js_ts.reexports import js_ts_module_qn
 from .parsers.lean import utils as lean_utils
+from .parsers.module_names import build_module_qn_map
 from .parsers.notebook import (
     NotebookSkipped,
     NotebookSource,
@@ -1978,22 +1981,22 @@ def _absent_character(texts: Iterable[str]) -> str:
 class _ForeignQns:
     """The qns a re-parsed file's sweep leaves to others: each a span of a
     module it does not touch records, read off the span map's index when
-    asked, and those a frontend registered for another file."""
+    asked, and those a direct registration still holds."""
 
-    __slots__ = ("_locations", "_touched", "_frontend")
+    __slots__ = ("_locations", "_touched", "_registered")
 
     def __init__(
         self,
         locations: FunctionLocations,
         touched: Collection[str],
-        frontend: Collection[str],
+        registered: Collection[str],
     ) -> None:
         self._locations = locations
         self._touched = touched
-        self._frontend = frontend
+        self._registered = registered
 
     def __contains__(self, qualified_name: object) -> bool:
-        return qualified_name in self._frontend or (
+        return qualified_name in self._registered or (
             isinstance(qualified_name, str)
             and self._locations.recorded_outside(qualified_name, self._touched)
         )
@@ -2282,10 +2285,6 @@ class GraphUpdater:
         # Per run: files of a supported language whose grammar is not
         # installed, reported once the run has seen every file (#2905).
         self._missing_grammar_files: Counter[cs.SupportedLanguage] = Counter()
-        # Rel-path -> registered qns for FRONTEND registrations, which have
-        # no tree-sitter span records; the watch prefix sweep reads this to
-        # spare foreign files' entries (issue #1025).
-        self._frontend_owned_qns: dict[str, set[str]] = {}
         self.unignore_paths = unignore_paths
         self._configured_unignore_paths = unignore_paths
         self._delombok_overlay: dict[str, bytes] = {}
@@ -2547,6 +2546,34 @@ class GraphUpdater:
         replica._single_file = self._single_file
         return replica
 
+    def _emit_frontend(
+        self,
+        frontend: EmittingFrontend,
+        compdb_dir: Path,
+    ) -> FrontendEmitResult:
+        modules = build_module_qn_map(
+            self.repo_path,
+            self.project_name,
+            self.exclude_paths,
+            self.unignore_paths,
+        )
+        result = frontend.emit(
+            FrontendEmitContext(
+                ingestor=self._sink,
+                repo_path=self.repo_path,
+                project_name=self.project_name,
+                compdb_dir=compdb_dir,
+                function_registry=self.function_registry,
+                simple_name_lookup=self.simple_name_lookup,
+                structural_elements=self.factory.structure_processor.structural_elements,
+                exclude_paths=self.exclude_paths,
+                unignore_paths=self.unignore_paths,
+                module_names=modules,
+            )
+        )
+        result.publish(self._sink, self.function_registry, self.simple_name_lookup)
+        return result
+
     def _run_emitting_frontends(self, phase: FrontendPhase) -> None:
         """Run every registered emitting frontend declaring this phase.
 
@@ -2571,22 +2598,7 @@ class GraphUpdater:
                     f"Emitting frontend for {language} raised while probing availability; skipping it and falling back to tree-sitter for that language."
                 )
                 continue
-            result = frontend.emit(
-                FrontendEmitContext(
-                    ingestor=self._sink,
-                    repo_path=self.repo_path,
-                    project_name=self.project_name,
-                    compdb_dir=self.repo_path,
-                    function_registry=self.function_registry,
-                    simple_name_lookup=self.simple_name_lookup,
-                    structural_elements=(
-                        self.factory.structure_processor.structural_elements
-                    ),
-                    exclude_paths=self.exclude_paths,
-                    unignore_paths=self.unignore_paths,
-                    owned_qns=self._frontend_owned_qns,
-                )
-            )
+            result = self._emit_frontend(frontend, self.repo_path)
             # Covered files union across frontends: each one reports the files
             # it fully owns, and the definition pass must skip all of them.
             if result.covered_files:
@@ -2637,32 +2649,10 @@ class GraphUpdater:
         frontend = EMITTING_FRONTENDS.get(cs.SupportedLanguage.CPP)
         if frontend is None:
             return
-        result = frontend.emit(
-            FrontendEmitContext(
-                ingestor=self._sink,
-                repo_path=self.repo_path,
-                project_name=self.project_name,
-                compdb_dir=compdb_dir,
-                function_registry=self.function_registry,
-                simple_name_lookup=self.simple_name_lookup,
-                structural_elements=(
-                    self.factory.structure_processor.structural_elements
-                ),
-                exclude_paths=self.exclude_paths,
-                unignore_paths=self.unignore_paths,
-                owned_qns=self._frontend_owned_qns,
-            )
-        )
+        result = self._emit_frontend(frontend, compdb_dir)
         if settings.CPP_FRONTEND == cs.CppFrontend.HYBRID:
-            # FrontendEmitResult keeps these as list[object] so the protocol
-            # need not import cpp_frontend internals; narrowing here is the
-            # "the C++ frontend adapter narrows them" its docstring describes.
-            self._pending_cpp_macro_calls = cast(
-                "list[PendingMacroCall]", result.pending_macro_calls
-            )
-            self._pending_cpp_expansion_calls = cast(
-                "list[PendingExpansionCall]", result.pending_expansion_calls
-            )
+            self._pending_cpp_macro_calls = result.pending_macro_calls
+            self._pending_cpp_expansion_calls = result.pending_expansion_calls
             logger.info(
                 "C/C++ hybrid frontend queued {count} macro use(s) for span attribution".format(
                     count=len(self._pending_cpp_macro_calls)
@@ -4522,7 +4512,7 @@ class GraphUpdater:
         # Cleared only when a REAL indexing run begins: an in-sync no-op above
         # must keep the last run's ownership map, which a later watch-event
         # prefix sweep still reads (issue #1025 review).
-        self._frontend_owned_qns.clear()
+        self.function_registry.clear_sources()
 
         logger.info(ls.PASS_1_STRUCTURE)
         # Read BEFORE Pass 1: identify_structure emits this run's Package
@@ -9193,29 +9183,21 @@ class GraphUpdater:
         # `...T.M@3` (issue #1659). The span records already name the
         # registering module, which is exactly the ownership this needs.
         locations = self.factory.definition_processor.function_locations
-        touched_rel = relative_path.as_posix()
-        # Frontend registrations (libclang C/C++) have no span records; their
-        # ownership is tracked per rel path at registration time.
-        frontend: set[str] = set()
-        for owner_rel, owner_qns in self._frontend_owned_qns.items():
-            if owner_rel != touched_rel:
-                frontend |= owner_qns
-        if frontend_current:
-            # Incremental full run in LIBCLANG mode: the frontend ALREADY
-            # re-registered this file's current state before this cleanup,
-            # and the tree-sitter pass will skip it as covered — sweeping
-            # here would wipe registrations nothing restores (issue #1025
-            # review). Watch events keep the default: the frontend does not
-            # rerun there, so its stale entries must go.
-            frontend |= self._frontend_owned_qns.get(touched_rel, set())
+        # A before-definitions pass has already registered the current
+        # versions of covered files, which the parser skips (#1025). On a
+        # watch event no compiler ran: only other files protect a name.
+        registry = self.function_registry
+        direct = (
+            set()
+            if frontend_current
+            else registry.withdraw_source(relative_path.as_posix())
+        )
         if isinstance(locations, FunctionLocations):
-            # Read off the map's indexes: the sweep asks of a few qns, where
-            # each file read every span the project recorded (issue #3781).
-            return locations.recorded_by(touched_modules), _ForeignQns(
-                locations, touched_modules, frontend
+            return locations.recorded_by(touched_modules) | direct, _ForeignQns(
+                locations, touched_modules, registry.sourced_names()
             )
-        owned_qns, foreign_qns = _scanned_span_ownership(locations, touched_modules)
-        return owned_qns, foreign_qns | frontend
+        owned, foreign = _scanned_span_ownership(locations, touched_modules)
+        return owned | direct, foreign | registry.sourced_names()
 
     def _sweep_function_registry(
         self,

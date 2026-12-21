@@ -5,14 +5,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ... import constants as cs
-from ...language_spec import has_other_language_sibling, own_extension_module_qn
-from ...utils.path_utils import (
-    base_module_qn,
-    declaration_extension,
-    has_implementation_sibling,
-    walk_eligible_files,
-)
 from ..cpp.utils import convert_operator_symbol_to_name
+from ..module_names import build_module_qn_map
 from . import constants as fc
 
 if TYPE_CHECKING:
@@ -22,71 +16,8 @@ if TYPE_CHECKING:
 _MEMBER_KIND_NAMES = fc.METHOD_KIND_NAMES | fc.FUNCTION_KIND_NAMES
 
 
-def _eligible_rel_files(
-    repo_path: Path,
-    exclude_paths: frozenset[str] | None = None,
-    unignore_paths: frozenset[str] | None = None,
-) -> list[str]:
-    # Delegates to the one shared walk so this path cannot drift from
-    # GraphUpdater._collect_eligible_files. The module-qn disambiguation below
-    # depends on walk ORDER (the file processed LATER in a basename collision
-    # gets its extension appended), so a divergence in ordering -- not just in
-    # which files are eligible -- silently reassigns qualified names across the
-    # graph (issues #1025, #1099).
-    return [
-        rel
-        for _dirpath, _fname, rel in walk_eligible_files(
-            repo_path, exclude_paths, unignore_paths
-        )
-    ]
-
-
-def build_module_qn_map(
-    repo_path: Path,
-    project_name: str,
-    exclude_paths: frozenset[str] | None = None,
-    unignore_paths: frozenset[str] | None = None,
-) -> dict[str, str]:
-    # Mirror DefinitionProcessor._disambiguate_module_qn: a base qn is claimed
-    # by the first file (in walk order); a later file colliding on that base qn
-    # gets its extension appended (foo.cpp -> proj.foo, foo.h -> proj.foo.h).
-    #
-    # The one tie NOT broken by walk order is a TypeScript declaration beside
-    # its implementation (#1720): the declaration yields, decided on the
-    # filesystem. This walk covers every eligible file rather than only C++
-    # ones, so a `.d.ts` is in this map and would otherwise claim `proj.foo`
-    # here while the indexer gave it to `foo.ts` -- one module under two names,
-    # which is the #1025 failure the mirror exists to prevent.
-    #
-    # Nor is a stem shared across language families: every file on it takes
-    # its extension, decided on the filesystem the same way (issue #2586).
-    claimed: dict[str, str] = {}
-    result: dict[str, str] = {}
-    for rel in _eligible_rel_files(repo_path, exclude_paths, unignore_paths):
-        base = base_module_qn(Path(rel), project_name)
-        if has_other_language_sibling(
-            repo_path / rel, repo_path, exclude_paths, unignore_paths
-        ):
-            base = own_extension_module_qn(base, Path(rel).name)
-        elif (declaration := declaration_extension(Path(rel).name)) and (
-            has_implementation_sibling(
-                repo_path / rel, repo_path, exclude_paths, unignore_paths
-            )
-        ):
-            base = f"{base}{cs.SEPARATOR_DOT}{declaration.lstrip(cs.SEPARATOR_DOT)}"
-        existing = claimed.get(base)
-        if existing is None or existing == rel:
-            final = base
-        else:
-            suffix = Path(rel).suffix.lstrip(cs.SEPARATOR_DOT)
-            final = f"{base}{cs.SEPARATOR_DOT}{suffix}"
-        claimed.setdefault(final, rel)
-        result[rel] = final
-    return result
-
-
 class CppQnResolver:
-    """Synthesizes cgr-correct qualified names for libclang cursors.
+    """Translate cursor spellings, scopes and overloads under builder-assigned modules.
 
     The qns must be byte-identical to what the tree-sitter C++ path produces
     (parsers/cpp/utils.build_qualified_name + the deferred out-of-class method
@@ -99,11 +30,17 @@ class CppQnResolver:
         project_name: str,
         exclude_paths: frozenset[str] | None = None,
         unignore_paths: frozenset[str] | None = None,
+        *,
+        modules: dict[str, str] | None = None,
     ) -> None:
         self.repo_path = repo_path.resolve()
         self.project_name = project_name
-        self._module_qn = build_module_qn_map(
-            self.repo_path, project_name, exclude_paths, unignore_paths
+        self._module_qn = (
+            modules
+            if modules is not None
+            else build_module_qn_map(
+                self.repo_path, project_name, exclude_paths, unignore_paths
+            )
         )
         # The `directory` of the compile command being parsed: libclang
         # reports a file under the name it was reached by, which for a
