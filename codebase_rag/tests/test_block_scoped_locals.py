@@ -1635,3 +1635,47 @@ export function loops(flag: boolean, items: number[]) {
         assert not any(
             r == cs.EdgeResolution.EXACT.value for _, r in edges.get(line, ())
         ), (line, edges.get(line))
+
+
+def test_switch_fallthrough_keeps_following_cases_uncertain(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # Greptile P1, PR #4057: a case without `break` can fall through into the
+    # next case, so `x.m()` there must be uncertain rather than exact `A.m`,
+    # whereas a `break`-terminated case still keeps `A.m` in the sibling case.
+    source = """class A { m() {} }
+class B { m() {} }
+function makeB() { return new B(); }
+export function fallthrough(kind: number) {
+  let x = new A();
+  switch (kind) {
+    case 0:
+      x = makeB();
+      x.m();
+    case 1:
+      x.m();
+      break;
+  }
+  x.m();
+}
+export function disjoint(kind: number) {
+  let x = new A();
+  switch (kind) {
+    case 0:
+      x = makeB();
+      x.m();
+      break;
+    case 1:
+      x.m();
+      break;
+  }
+  x.m();
+}
+"""
+    edges = _index(temp_repo, {"switch_flow.ts": source}, mock_ingestor)
+    assert edges[9] == _exact("B.m")
+    assert not any(r == cs.EdgeResolution.EXACT.value for _, r in edges.get(11, ()))
+    assert not any(r == cs.EdgeResolution.EXACT.value for _, r in edges.get(14, ()))
+    assert edges[21] == _exact("B.m")
+    assert edges[24] == _exact("A.m")
+    assert not any(r == cs.EdgeResolution.EXACT.value for _, r in edges.get(27, ()))

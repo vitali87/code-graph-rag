@@ -546,6 +546,35 @@ _ZERO_OR_MORE_LOOP_TYPES = frozenset(
     }
 )
 _SWITCH_BODY_TYPES = frozenset({cs.TS_JS_SWITCH_BODY, cs.TS_JAVA_SWITCH_BLOCK})
+_CASE_TERMINATORS = frozenset(
+    {
+        "break_statement",
+        "return_statement",
+        "throw_statement",
+        "continue_statement",
+    }
+)
+_BLOCK_TYPES = frozenset({"statement_block", "block"})
+
+
+def _switch_case_falls_through(case_node: ASTNode) -> bool:
+    """Whether execution can fall through the end of `case_node` into the next case."""
+    if case_node.type == "switch_rule":
+        return False
+    current = case_node
+    while True:
+        statements = [
+            child
+            for child in current.named_children
+            if child.type not in ("comment", "line_comment", "block_comment")
+        ]
+        if not statements:
+            return True
+        last = statements[-1]
+        if last.type in _BLOCK_TYPES:
+            current = last
+            continue
+        return last.type not in _CASE_TERMINATORS
 
 
 def _is_short_circuit_right(current: ASTNode, parent: ASTNode) -> bool:
@@ -569,7 +598,11 @@ def _skipped_write_join(current: ASTNode, parent: ASTNode) -> int | None:
         cs.TS_JS_TERNARY_EXPRESSION,
     ) and current != parent.child_by_field_name(cs.TS_FIELD_CONDITION):
         return parent.end_byte
-    if ptype in _SWITCH_BODY_TYPES or _is_short_circuit_right(current, parent):
+    if ptype in _SWITCH_BODY_TYPES:
+        return (
+            current.end_byte if _switch_case_falls_through(current) else parent.end_byte
+        )
+    if _is_short_circuit_right(current, parent):
         return parent.end_byte
     if ptype in _ZERO_OR_MORE_LOOP_TYPES and current == parent.child_by_field_name(
         cs.FIELD_BODY
