@@ -2652,39 +2652,55 @@ class CSharpTypeInferenceEngine:
         scope = caller_qn
         while len(scope) > len(module_qn):
             stripped = scope.split(cs.CHAR_PAREN_OPEN, 1)[0]
-            compatible = None
-            for probe_scope in dict.fromkeys((scope, stripped)):
-                candidate = f"{probe_scope}{cs.SEPARATOR_DOT}{name}"
-                # Same-name local fns in SIBLING BLOCKS flatten to one scope
-                # qn; later declarations carry an `@line` duplicate suffix,
-                # so probe every registered variant, not just the natural qn
-                # (else an arity-matched later declaration is missed and the
-                # arity-blind fallback's duplicate fan-out fabricates a
-                # phantom edge onto the uncalled sibling).
-                for variant in self.function_registry.variants(candidate):
-                    entry = self.csharp_local_functions.get(variant)
-                    if entry is None or not self._caller_within_host(
-                        caller_qn, entry[0]
-                    ):
-                        continue
-                    if entry[1] == arg_count:
-                        return variant
-                    # Local names carry no signature. Check the parsed bounds
-                    # and keep looking for an exact-arity sibling in this scope.
-                    shape = self.csharp_call_shapes.get(variant)
-                    if (
-                        compatible is None
-                        and shape is not None
-                        and shape.required <= arg_count
-                        and (arg_count < entry[1] or shape.variadic)
-                    ):
-                        compatible = variant
-            if compatible is not None:
-                return compatible
+            if match := self._local_function_at_scope(
+                name, arg_count, caller_qn, scope, stripped
+            ):
+                return match
             if cs.SEPARATOR_DOT not in stripped:
                 return None
             scope = stripped.rsplit(cs.SEPARATOR_DOT, 1)[0]
         return None
+
+    def _local_function_at_scope(
+        self,
+        name: str,
+        arg_count: int,
+        caller_qn: str,
+        scope: str,
+        stripped: str,
+    ) -> str | None:
+        compatible: str | None = None
+        for probe_scope in dict.fromkeys((scope, stripped)):
+            candidate = f"{probe_scope}{cs.SEPARATOR_DOT}{name}"
+            # Same-name local fns in SIBLING BLOCKS flatten to one scope
+            # qn; later declarations carry an `@line` duplicate suffix,
+            # so probe every registered variant, not just the natural qn
+            # (else an arity-matched later declaration is missed and the
+            # arity-blind fallback's duplicate fan-out fabricates a
+            # phantom edge onto the uncalled sibling).
+            for variant in self.function_registry.variants(candidate):
+                entry = self.csharp_local_functions.get(variant)
+                if entry is None or not self._caller_within_host(caller_qn, entry[0]):
+                    continue
+                if entry[1] == arg_count:
+                    return variant
+                if compatible is None and self._local_function_accepts_arity(
+                    variant, entry[1], arg_count
+                ):
+                    compatible = variant
+        return compatible
+
+    def _local_function_accepts_arity(
+        self, variant: str, declared: int, arg_count: int
+    ) -> bool:
+        # Local names carry no signature. Check the parsed bounds
+        # and keep looking for an exact-arity sibling in this scope.
+        shape = self.csharp_call_shapes.get(variant)
+        return (
+            shape is not None
+            and shape.required <= arg_count
+            and (arg_count < declared or shape.variadic)
+        )
 
     def csharp_local_function_group(
         self, name: str, caller_qn: str | None, module_qn: str
