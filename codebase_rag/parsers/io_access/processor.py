@@ -76,6 +76,7 @@ from .py_handles import (
     inherited_python_handles,
     inline_python_handle,
     python_binding_from_node,
+    python_in_lambda_body,
     python_stream_target,
     sql_direction,
 )
@@ -405,7 +406,12 @@ class IOAccessProcessor:
             if node.type in PY_SCOPE_BOUNDARIES:
                 stack.extend(reversed(definition_header_nodes(node)))
                 continue
-            bound = python_binding_from_node(node, import_map, ctor_by_name, handles)
+            bound = (
+                None
+                if node.type == cs.TS_PY_NAMED_EXPRESSION
+                and python_in_lambda_body(node)
+                else python_binding_from_node(node, import_map, ctor_by_name, handles)
+            )
             if bound is not None:
                 var, binding = bound
                 handles[var] = binding

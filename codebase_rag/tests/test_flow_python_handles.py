@@ -414,3 +414,107 @@ def read_once():
 """,
     )
     assert ("resource::FILE::/tmp/input", STDOUT) in flows
+
+
+def test_enclosing_skipped_walrus_preserves_handle(temp_repo: Path) -> None:
+    flows = _flows(
+        temp_repo,
+        """\
+import os
+
+flag = os.getenv("FLAG")
+
+kept = open("/tmp/kept", "w")
+flag and (kept := None)
+
+kept_cond = open("/tmp/kept_cond", "w")
+0 if flag else (kept_cond := None)
+
+cleared = open("/tmp/cleared", "w")
+(cleared := None)
+
+
+def emit():
+    kept.write(os.getenv("KEPT_TOKEN"))
+    kept_cond.write(os.getenv("COND_TOKEN"))
+    cleared.write(os.getenv("CLEARED_TOKEN"))
+""",
+    )
+    assert ("resource::ENV::KEPT_TOKEN", "resource::FILE::/tmp/kept") in flows
+    assert ("resource::ENV::COND_TOKEN", "resource::FILE::/tmp/kept_cond") in flows
+    assert ("resource::ENV::CLEARED_TOKEN", "resource::FILE::/tmp/cleared") not in flows
+
+
+def test_enclosing_lambda_body_walrus_does_not_replace_module_handle(
+    temp_repo: Path,
+) -> None:
+    source = """\
+import os
+
+flag = os.getenv("FLAG")
+
+real = open("/tmp/real", "w")
+factory = lambda: (real := open("/tmp/other", "w"))
+
+defaulted = open("/tmp/before_default", "w")
+maker = lambda x=(defaulted := open("/tmp/from_default", "w")): x
+
+skipped_default = open("/tmp/skipped_default", "w")
+maybe = flag and (lambda x=(skipped_default := None): x)
+
+cleared_default = open("/tmp/cleared_default", "w")
+clearer = lambda x=(cleared_default := None): x
+
+
+def emit():
+    real.write(os.getenv("REAL_TOKEN"))
+    defaulted.write(os.getenv("DEFAULT_TOKEN"))
+    skipped_default.write(os.getenv("SKIPPED_DEFAULT_TOKEN"))
+    cleared_default.write(os.getenv("CLEARED_DEFAULT_TOKEN"))
+"""
+    (temp_repo / "app.py").write_text(source, encoding="utf-8")
+    parsers, queries = load_parsers()
+    mock = MagicMock()
+    GraphUpdater(
+        ingestor=mock,
+        repo_path=temp_repo,
+        parsers=parsers,
+        queries=queries,
+        capture=_CAPTURE_IO,
+    ).run()
+    flows = {
+        (str(c.args[0][2]), str(c.args[2][2]))
+        for c in mock.ensure_relationship_batch.call_args_list
+        if str(c.args[1]) == FLOWS_TO
+    }
+    writes = {
+        (str(c.args[0][2]), str(c.args[2][2]))
+        for c in mock.ensure_relationship_batch.call_args_list
+        if str(c.args[1]) == cs.RelationshipType.WRITES_TO.value
+    }
+    assert ("resource::ENV::REAL_TOKEN", "resource::FILE::/tmp/real") in flows
+    assert ("resource::ENV::REAL_TOKEN", "resource::FILE::/tmp/other") not in flows
+    assert any(
+        caller.endswith(".emit") and target == "resource::FILE::/tmp/real"
+        for caller, target in writes
+    )
+    assert not any(
+        caller.endswith(".emit") and target == "resource::FILE::/tmp/other"
+        for caller, target in writes
+    )
+    assert (
+        "resource::ENV::DEFAULT_TOKEN",
+        "resource::FILE::/tmp/from_default",
+    ) in flows
+    assert (
+        "resource::ENV::DEFAULT_TOKEN",
+        "resource::FILE::/tmp/before_default",
+    ) not in flows
+    assert (
+        "resource::ENV::SKIPPED_DEFAULT_TOKEN",
+        "resource::FILE::/tmp/skipped_default",
+    ) in flows
+    assert (
+        "resource::ENV::CLEARED_DEFAULT_TOKEN",
+        "resource::FILE::/tmp/cleared_default",
+    ) not in flows

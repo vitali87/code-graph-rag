@@ -77,10 +77,22 @@ from ..io_access.handles import (
     type_decl_handle_bindings,
 )
 from ..io_access.py_handles import (
+    PY_COMPREHENSIONS as _PY_COMPREHENSIONS,
+)
+from ..io_access.py_handles import (
+    PY_WALRUS_SCOPE_STOPS as _PY_WALRUS_SCOPE_STOPS,
+)
+from ..io_access.py_handles import (
     inherited_python_handles,
     python_binding_from_node,
     python_bound_target,
     python_handle_access,
+)
+from ..io_access.py_handles import (
+    python_in_lambda_body as _py_in_lambda_body,
+)
+from ..io_access.py_handles import (
+    python_walrus_may_not_run as _py_walrus_may_not_run,
 )
 from ..io_access.registry import LIBC_STD_STREAMS
 from ..io_access.resource_names import resource_qn
@@ -571,38 +583,6 @@ def _py_bind_names(state: _TaintMap, bindings: list[tuple[str, Taint | None]]) -
             state.pop(name, None)
 
 
-def _py_walrus_may_not_run(node: Node) -> bool:
-    # A walrus in the right operand of `and`/`or`, an arm of `x if c else
-    # y`, a comprehension, a chained comparison past its first link or an
-    # assert runs only on some paths of its statement.
-    child, parent = node, node.parent
-    while parent is not None and parent.type not in _PY_WALRUS_SCOPE_STOPS:
-        if _py_may_skip_operand(parent, child):
-            return True
-        child, parent = parent, parent.parent
-    return False
-
-
-def _py_may_skip_operand(parent: Node, child: Node) -> bool:
-    if parent.type in _PY_COMPREHENSIONS or parent.type == cs.TS_PY_ASSERT_STATEMENT:
-        # An assert's message runs only when its test fails, and `python -O`
-        # drops the whole statement.
-        return True
-    if parent.type == cs.TS_PY_BOOLEAN_OPERATOR:
-        right = parent.child_by_field_name(cs.TS_FIELD_RIGHT)
-        return right is not None and right.id == child.id
-    if parent.type == cs.TS_PY_CONDITIONAL_EXPRESSION:
-        # Named children are [consequence, condition, alternative].
-        values = parent.named_children
-        return len(values) > 1 and values[1].id != child.id
-    if parent.type == cs.TS_PY_COMPARISON_OPERATOR:
-        # `a < b < (t := c)` stops at the first false link, so only the
-        # first two operands always run.
-        links = parent.children_by_field_name(cs.TS_FIELD_OPERATORS)
-        return sum(op.start_byte < child.start_byte for op in links) > 1
-    return False
-
-
 def _py_annotation_runs(annotation: Node, deferred: bool) -> bool:
     # Annotations never evaluate at runtime under PEP 563, `if TYPE_CHECKING:`,
     # PEP 695 type aliases, or function-body variable annotations (PEP 526).
@@ -664,19 +644,6 @@ def _py_future_features(statement: Node) -> list[str]:
     return features
 
 
-def _py_in_lambda_body(node: Node) -> bool:
-    # A lambda's body runs, with names of its own, only when the lambda is
-    # called; its defaults run where it is defined.
-    child, parent = node, node.parent
-    while parent is not None and parent.type not in _PY_WALRUS_SCOPE_STOPS:
-        if parent.type == cs.TS_PY_LAMBDA:
-            body = parent.child_by_field_name(cs.FIELD_BODY)
-            if body is not None and body.id == child.id:
-                return True
-        child, parent = parent, parent.parent
-    return False
-
-
 # Python values built out of every element they hold (issue #2588): string
 # pieces, container elements and dict keys and values, splats, the awaited
 # value. The result carries the union of their taints.
@@ -705,27 +672,6 @@ _PY_FIELD_TRANSFORMS: dict[str, tuple[str, ...]] = {
     cs.TS_PY_ATTRIBUTE: (cs.FIELD_OBJECT,),
     cs.TS_PY_SUBSCRIPT: (cs.FIELD_VALUE,),
 }
-_PY_COMPREHENSIONS = frozenset(
-    {
-        cs.TS_PY_LIST_COMPREHENSION,
-        cs.TS_PY_SET_COMPREHENSION,
-        cs.TS_PY_DICTIONARY_COMPREHENSION,
-        cs.TS_PY_GENERATOR_EXPRESSION,
-    }
-)
-# Where the expression a walrus sits in ends: a statement, or a body.
-_PY_WALRUS_SCOPE_STOPS = frozenset(
-    {
-        cs.TS_PY_EXPRESSION_STATEMENT,
-        cs.TS_PY_IF_STATEMENT,
-        cs.TS_PY_ELIF_CLAUSE,
-        cs.TS_PY_WHILE_STATEMENT,
-        cs.TS_PY_FOR_STATEMENT,
-        cs.TS_PY_RETURN_STATEMENT,
-        cs.TS_PY_BLOCK,
-        cs.TS_PY_MODULE,
-    }
-)
 # What uses its operands' values only after every operand ran.
 _PY_USES_AFTER_OPERANDS = frozenset(
     {cs.TS_PY_CALL, cs.TS_PY_RETURN_STATEMENT, cs.TS_PY_AUGMENTED_ASSIGNMENT}

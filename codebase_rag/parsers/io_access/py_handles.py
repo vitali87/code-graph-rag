@@ -48,6 +48,74 @@ _PY_BRANCHING = frozenset(
         cs.TS_PY_MATCH_STATEMENT,
     }
 )
+PY_COMPREHENSIONS = frozenset(
+    {
+        cs.TS_PY_LIST_COMPREHENSION,
+        cs.TS_PY_SET_COMPREHENSION,
+        cs.TS_PY_DICTIONARY_COMPREHENSION,
+        cs.TS_PY_GENERATOR_EXPRESSION,
+    }
+)
+# Where the expression a walrus sits in ends: a statement, or a body.
+PY_WALRUS_SCOPE_STOPS = frozenset(
+    {
+        cs.TS_PY_EXPRESSION_STATEMENT,
+        cs.TS_PY_IF_STATEMENT,
+        cs.TS_PY_ELIF_CLAUSE,
+        cs.TS_PY_WHILE_STATEMENT,
+        cs.TS_PY_FOR_STATEMENT,
+        cs.TS_PY_RETURN_STATEMENT,
+        cs.TS_PY_BLOCK,
+        cs.TS_PY_MODULE,
+    }
+)
+
+
+def python_walrus_may_not_run(node: Node) -> bool:
+    """Whether a walrus expression sits inside an operand that may be skipped."""
+    # A walrus in the right operand of `and`/`or`, an arm of `x if c else
+    # y`, a comprehension, a chained comparison past its first link or an
+    # assert runs only on some paths of its statement.
+    child, parent = node, node.parent
+    while parent is not None and parent.type not in PY_WALRUS_SCOPE_STOPS:
+        if _py_may_skip_operand(parent, child):
+            return True
+        child, parent = parent, parent.parent
+    return False
+
+
+def _py_may_skip_operand(parent: Node, child: Node) -> bool:
+    if parent.type in PY_COMPREHENSIONS or parent.type == cs.TS_PY_ASSERT_STATEMENT:
+        # An assert's message runs only when its test fails, and `python -O`
+        # drops the whole statement.
+        return True
+    if parent.type == cs.TS_PY_BOOLEAN_OPERATOR:
+        right = parent.child_by_field_name(cs.TS_FIELD_RIGHT)
+        return right is not None and right.id == child.id
+    if parent.type == cs.TS_PY_CONDITIONAL_EXPRESSION:
+        # Named children are [consequence, condition, alternative].
+        values = parent.named_children
+        return len(values) > 1 and values[1].id != child.id
+    if parent.type == cs.TS_PY_COMPARISON_OPERATOR:
+        # `a < b < (t := c)` stops at the first false link, so only the
+        # first two operands always run.
+        links = parent.children_by_field_name(cs.TS_FIELD_OPERATORS)
+        return sum(op.start_byte < child.start_byte for op in links) > 1
+    return False
+
+
+def python_in_lambda_body(node: Node) -> bool:
+    """Whether `node` sits inside a lambda body (its own scope) rather than defaults."""
+    # A lambda's body runs, with names of its own, only when the lambda is
+    # called; its defaults run where it is defined.
+    child, parent = node, node.parent
+    while parent is not None and parent.type not in PY_WALRUS_SCOPE_STOPS:
+        if parent.type == cs.TS_PY_LAMBDA:
+            body = parent.child_by_field_name(cs.FIELD_BODY)
+            if body is not None and body.id == child.id:
+                return True
+        child, parent = parent, parent.parent
+    return False
 
 
 def python_bound_target(node: Node) -> Node | None:
@@ -185,6 +253,10 @@ def _collect_scope_var_handles(
         node = stack.pop()
         if node.type in PY_SCOPE_BOUNDARIES:
             continue
+        if node.type == cs.TS_PY_LAMBDA:
+            if (params := node.child_by_field_name(cs.FIELD_PARAMETERS)) is not None:
+                stack.append(params)
+            continue
         stack.extend(node.children)
         target = python_bound_target(node)
         if target is None or target.text is None or _annotates_only(node):
@@ -209,6 +281,8 @@ def _annotates_only(node: Node) -> bool:
 
 
 def _under_branch(node: Node, scope_node: Node) -> bool:
+    if node.type == cs.TS_PY_NAMED_EXPRESSION and python_walrus_may_not_run(node):
+        return True
     parent = node.parent
     while parent is not None and parent != scope_node:
         if parent.type in _PY_BRANCHING:
@@ -288,6 +362,10 @@ def _python_nodes_before(scope: Node, node: Node) -> Iterator[Node]:
     while stack:
         current = stack.pop()
         if current.type in PY_SCOPE_BOUNDARIES or current.start_byte >= node.start_byte:
+            continue
+        if current.type == cs.TS_PY_LAMBDA and current.end_byte <= node.start_byte:
+            if (params := current.child_by_field_name(cs.FIELD_PARAMETERS)) is not None:
+                stack.append(params)
             continue
         children = current.children
         if current.end_byte <= node.start_byte:

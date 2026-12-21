@@ -194,6 +194,10 @@ def python_locally_assigned_names(scope_node: Node) -> set[str]:
         node = stack.pop()
         if node.type in PY_SCOPE_BOUNDARIES:
             continue
+        if node.type == cs.TS_PY_LAMBDA:
+            if (params := node.child_by_field_name(cs.FIELD_PARAMETERS)) is not None:
+                stack.append(params)
+            continue
         if (target := _binding_target(node)) is not None:
             names |= _binding_identifiers(target)
         stack.extend(node.children)
