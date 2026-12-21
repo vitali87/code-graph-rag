@@ -78,6 +78,12 @@ _NESTING = {
 }
 
 
+def cpp_parameter_list(node: Node) -> Node | None:
+    """The outer function's parameters, skipping wrappers on the return type."""
+    declarator = _function_declarator(node)
+    return declarator.child_by_field_name(cs.FIELD_PARAMETERS) if declarator else None
+
+
 def cpp_overload_signature(method_node: Node) -> OverloadSignature | None:
     """`(int,const std::string&) const` for `f(int a, const std::string &s) const`.
 
