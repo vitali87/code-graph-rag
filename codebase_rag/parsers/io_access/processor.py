@@ -126,6 +126,20 @@ _DART_BINDING_TYPES = frozenset(
 _PY_BINDING_NODES = frozenset(
     {cs.TS_PY_ASSIGNMENT, cs.TS_PY_NAMED_EXPRESSION, cs.TS_PY_AS_PATTERN}
 )
+_PY_BRANCH_HEADER_FIELDS: dict[str, str] = {
+    cs.TS_PY_WHILE_STATEMENT: cs.TS_FIELD_CONDITION,
+    cs.TS_PY_FOR_STATEMENT: cs.TS_FIELD_RIGHT,
+    cs.TS_PY_MATCH_STATEMENT: cs.FIELD_SUBJECT,
+}
+_PY_BRANCHING_STMTS = frozenset(
+    {
+        cs.TS_PY_IF_STATEMENT,
+        cs.TS_PY_FOR_STATEMENT,
+        cs.TS_PY_WHILE_STATEMENT,
+        cs.TS_PY_TRY_STATEMENT,
+        cs.TS_PY_MATCH_STATEMENT,
+    }
+)
 
 # The call hop `dart_call_name` keeps in a receiver (`File().read`).
 _DART_CALL_HOP = "()"
@@ -445,6 +459,9 @@ class IOAccessProcessor:
             if node.type == cs.TS_PY_LAMBDA:
                 self._walk_py_lambda(node, ctx, handles, locally_assigned)
                 continue
+            if node.type in _PY_BRANCHING_STMTS:
+                self._walk_py_branch(node, ctx, handles, locally_assigned)
+                continue
             if node.type in _PY_BINDING_NODES:
                 stack.append((True, node))
             elif node.type == cs.TS_PY_CALL:
@@ -465,6 +482,77 @@ class IOAccessProcessor:
                     locally_assigned,
                 )
             stack.extend((False, child) for child in reversed(node.children))
+
+    @staticmethod
+    def _merge_py_handles(
+        target: dict[str, frozenset[HandleBinding]],
+        branches: list[dict[str, frozenset[HandleBinding]]],
+    ) -> None:
+        keys = {name for branch in branches for name in branch}
+        target.clear()
+        for name in keys:
+            merged = frozenset[HandleBinding]().union(
+                *(branch.get(name, frozenset()) for branch in branches)
+            )
+            if merged:
+                target[name] = merged
+
+    def _walk_py_if(
+        self,
+        if_node: Node,
+        ctx: _PyScopeCtx,
+        handles: dict[str, frozenset[HandleBinding]],
+        locally_assigned: set[str],
+    ) -> None:
+        if (cond := if_node.child_by_field_name(cs.TS_FIELD_CONDITION)) is not None:
+            self._walk_py_nodes([cond], ctx, handles, locally_assigned)
+        fallthrough = dict(handles)
+        arms: list[dict[str, frozenset[HandleBinding]]] = []
+        if (body := if_node.child_by_field_name(cs.TS_FIELD_CONSEQUENCE)) is not None:
+            arm = dict(fallthrough)
+            self._walk_py_nodes([body], ctx, arm, locally_assigned)
+            arms.append(arm)
+        has_else = False
+        for child in if_node.named_children:
+            if child.type == cs.TS_PY_ELIF_CLAUSE:
+                if (ec := child.child_by_field_name(cs.TS_FIELD_CONDITION)) is not None:
+                    self._walk_py_nodes([ec], ctx, fallthrough, locally_assigned)
+                arm = dict(fallthrough)
+                if (
+                    eb := child.child_by_field_name(cs.TS_FIELD_CONSEQUENCE)
+                ) is not None:
+                    self._walk_py_nodes([eb], ctx, arm, locally_assigned)
+                arms.append(arm)
+            elif child.type == cs.TS_PY_ELSE_CLAUSE:
+                has_else = True
+                arm = dict(fallthrough)
+                self._walk_py_nodes([child], ctx, arm, locally_assigned)
+                arms.append(arm)
+        if not has_else:
+            arms.append(fallthrough)
+        self._merge_py_handles(handles, arms)
+
+    def _walk_py_branch(
+        self,
+        node: Node,
+        ctx: _PyScopeCtx,
+        handles: dict[str, frozenset[HandleBinding]],
+        locally_assigned: set[str],
+    ) -> None:
+        if node.type == cs.TS_PY_IF_STATEMENT:
+            self._walk_py_if(node, ctx, handles, locally_assigned)
+            return
+        header_field = _PY_BRANCH_HEADER_FIELDS.get(node.type)
+        header = (
+            node.child_by_field_name(header_field) if header_field is not None else None
+        )
+        if header is not None:
+            self._walk_py_nodes([header], ctx, handles, locally_assigned)
+        before = dict(handles)
+        arm = dict(before)
+        rest = [c for c in node.children if header is None or c.id != header.id]
+        self._walk_py_nodes(rest, ctx, arm, locally_assigned)
+        self._merge_py_handles(handles, [before, arm])
 
     @staticmethod
     def _apply_py_binding(

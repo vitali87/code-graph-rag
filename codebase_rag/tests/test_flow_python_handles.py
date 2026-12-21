@@ -742,3 +742,80 @@ def skipped_same_scope(flag):
         caller.endswith(".emit_m") and target == "resource::FILE::/tmp/old_m"
         for caller, target in writes
     ), writes
+
+
+def test_branch_rebind_replaces_inside_branch_and_merges_after_branch(
+    temp_repo: Path,
+) -> None:
+    # Greptile P1, PR #4045: inside `if flag: p = Path("/tmp/new")`, `p` is
+    # replaced to `/tmp/new`, while after the `if` both `/tmp/old` and
+    # `/tmp/new` reach `p.write_text(...)`; when both `if` and `else` rebind
+    # `p`, `/tmp/old` does not survive past the `if/else`.
+    source = """\
+from pathlib import Path
+
+
+def one_sided(flag):
+    p = Path("/tmp/old")
+    if flag:
+        p = Path("/tmp/new")
+        p.read_text()
+    p.write_text("x")
+
+
+def two_sided(flag):
+    p = Path("/tmp/stale")
+    if flag:
+        p = Path("/tmp/a")
+    else:
+        p = Path("/tmp/b")
+    p.write_text("x")
+"""
+    (temp_repo / "app.py").write_text(source, encoding="utf-8")
+    parsers, queries = load_parsers()
+    mock = MagicMock()
+    GraphUpdater(
+        ingestor=mock,
+        repo_path=temp_repo,
+        parsers=parsers,
+        queries=queries,
+        capture=_CAPTURE_IO,
+    ).run()
+    reads = {
+        (str(c.args[0][2]), str(c.args[2][2]))
+        for c in mock.ensure_relationship_batch.call_args_list
+        if str(c.args[1]) == cs.RelationshipType.READS_FROM.value
+    }
+    writes = {
+        (str(c.args[0][2]), str(c.args[2][2]))
+        for c in mock.ensure_relationship_batch.call_args_list
+        if str(c.args[1]) == cs.RelationshipType.WRITES_TO.value
+    }
+    assert any(
+        caller.endswith(".one_sided") and target == "resource::FILE::/tmp/new"
+        for caller, target in reads
+    ), reads
+    assert not any(
+        caller.endswith(".one_sided") and target == "resource::FILE::/tmp/old"
+        for caller, target in reads
+    ), reads
+    assert any(
+        caller.endswith(".one_sided") and target == "resource::FILE::/tmp/old"
+        for caller, target in writes
+    ), writes
+    assert any(
+        caller.endswith(".one_sided") and target == "resource::FILE::/tmp/new"
+        for caller, target in writes
+    ), writes
+    assert any(
+        caller.endswith(".two_sided") and target == "resource::FILE::/tmp/a"
+        for caller, target in writes
+    ), writes
+    assert any(
+        caller.endswith(".two_sided") and target == "resource::FILE::/tmp/b"
+        for caller, target in writes
+    ), writes
+    assert not any(
+        caller.endswith(".two_sided") and target == "resource::FILE::/tmp/stale"
+        for caller, target in writes
+    ), writes
