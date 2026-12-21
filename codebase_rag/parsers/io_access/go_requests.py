@@ -11,9 +11,7 @@ from .constants import (
     GO_HTTP_METHOD_PREFIX,
     GO_HTTP_REQUESTS,
     GO_HTTP_SEND,
-    HTTP_READ_VERBS,
-    HTTP_WRITE_VERBS,
-    IODirection,
+    HTTP_VERB_DIRECTIONS,
 )
 from .extract import call_name, normalise, target_arg_node
 
@@ -67,7 +65,7 @@ def _rewritten(scope: Node, declaration: Node, call: Node, name: str) -> bool:
 
 def sent_request(
     node: Node, raw: str, imports: dict[str, str]
-) -> tuple[IODirection, Node] | None:
+) -> tuple[str | None, Node] | None:
     client, _, method = raw.rpartition(cs.SEPARATOR_DOT)
     if method != GO_HTTP_SEND or not client:
         return None
@@ -101,16 +99,12 @@ def sent_request(
     url = target_arg_node(call, index)
     if not url:
         return None
-    verb = safe_decode_text(target_arg_node(call, index - 1)) or ""
-    verb = (
-        (normalise(verb, imports) or "")
-        .removeprefix(GO_HTTP_METHOD_PREFIX)
-        .strip('"')
-        .upper()
-    )
-    direction = IODirection.READ_WRITE
-    if verb in HTTP_READ_VERBS:
-        direction = IODirection.READ
-    elif verb in HTTP_WRITE_VERBS:
-        direction = IODirection.WRITE
-    return direction, url
+    raw_verb = safe_decode_text(target_arg_node(call, index - 1)) or ""
+    resolved = normalise(raw_verb, imports) or ""
+    if resolved.startswith(GO_HTTP_METHOD_PREFIX):
+        verb = resolved.removeprefix(GO_HTTP_METHOD_PREFIX).upper()
+    elif raw_verb.startswith(('"', "`")):
+        verb = raw_verb[1:-1].upper()
+    else:
+        verb = ""
+    return (verb if verb in HTTP_VERB_DIRECTIONS else None), url

@@ -1,17 +1,8 @@
 from __future__ import annotations
 
 from ... import constants as cs
-from .constants import IODirection, ResourceKind
+from .constants import HTTP_VERB_DIRECTIONS, IODirection, ResourceKind
 from .models import ArgHandleSink, HandleConstructor, IOSink
-
-_HTTP_VERB_DIRECTIONS: tuple[tuple[str, IODirection], ...] = (
-    ("get", IODirection.READ),
-    ("head", IODirection.READ),
-    ("post", IODirection.WRITE),
-    ("put", IODirection.WRITE),
-    ("patch", IODirection.WRITE),
-    ("delete", IODirection.WRITE),
-)
 
 
 def _http_verb_sinks(
@@ -19,13 +10,13 @@ def _http_verb_sinks(
 ) -> tuple[IOSink, ...]:
     return tuple(
         IOSink(
-            f"{prefix}.{verb}",
+            f"{prefix}.{verb.lower()}",
             ResourceKind.NETWORK,
             direction,
             target_arg=0,
             target_kw=target_kw,
         )
-        for verb, direction in _HTTP_VERB_DIRECTIONS
+        for verb, direction in sorted(HTTP_VERB_DIRECTIONS.items())
     )
 
 
@@ -102,13 +93,16 @@ _PYTHON_SINKS: tuple[IOSink, ...] = (
         target_kw="url",
     ),
     *_http_verb_sinks("httpx", target_kw="url"),
-    # aiohttp.request(method, url): verb is arg 0, so READ_WRITE is the conservative label.
-    IOSink(
-        "aiohttp.request",
-        ResourceKind.NETWORK,
-        IODirection.READ_WRITE,
-        target_arg=1,
-        target_kw="url",
+    # request(method, url) can only pick one direction for a known verb.
+    *(
+        IOSink(
+            f"{module}.request",
+            ResourceKind.NETWORK,
+            IODirection.READ_WRITE,
+            target_arg=1,
+            target_kw="url",
+        )
+        for module in ("requests", "httpx", "aiohttp")
     ),
 )
 
@@ -644,6 +638,8 @@ _PYTHON_HANDLE_CONSTRUCTORS: tuple[HandleConstructor, ...] = (
     HandleConstructor("pathlib.Path", ResourceKind.FILE, target_arg=0),
     # The method supplies the URL. An HTTPX constructor can also supply
     # the base for a relative path, even across a scope boundary.
+    HandleConstructor("requests.Session", ResourceKind.NETWORK),
+    HandleConstructor("requests.session", ResourceKind.NETWORK),
     HandleConstructor("httpx.Client", ResourceKind.NETWORK),
     HandleConstructor("httpx.AsyncClient", ResourceKind.NETWORK),
     HandleConstructor("aiohttp.ClientSession", ResourceKind.NETWORK),

@@ -62,6 +62,7 @@ from ..io_access import (
     string_literal,
     unwrap_argument,
 )
+from ..io_access.constants import HTTP_VERB_DIRECTIONS
 from ..io_access.env_bindings import (
     EnvAliases,
     destructured_pattern,
@@ -82,6 +83,7 @@ from ..io_access.py_handles import (
     python_binding_from_node,
     python_bound_target,
     python_handle_access,
+    python_http_method,
 )
 from ..io_access.registry import LIBC_STD_STREAMS
 from ..io_access.resource_names import resource_qn
@@ -2072,7 +2074,7 @@ class FlowProcessor:
         if request := self._urls.client_request(
             node, raw, jc.descriptor.url_grammar, jc.flow.import_map
         ):
-            direction, identity = request
+            direction, identity, _ = request
             if direction != IODirection.READ:
                 for _, taint in args:
                     if taint:
@@ -3004,7 +3006,7 @@ class FlowProcessor:
         if request := self._urls.client_request(
             node, raw, jc.descriptor.url_grammar, jc.flow.import_map
         ):
-            direction, identity = request
+            direction, identity, _ = request
             return (
                 HandleBinding(ResourceKind.NETWORK, identity)
                 if direction != IODirection.WRITE
@@ -3853,6 +3855,9 @@ class FlowProcessor:
             return
         sink = registry_match(ctx.write_sinks, raw, ctx.import_map)
         if sink is not None:
+            verb = python_http_method(node, sink.kind, sink.callee)
+            if verb and HTTP_VERB_DIRECTIONS[verb] == IODirection.READ:
+                return
             dst = self._write_sink_target(node, sink, ctx)
             if dst is None:
                 return
@@ -4719,6 +4724,9 @@ class FlowProcessor:
     ) -> HandleBinding | None:
         sink = registry_match(read_sinks, raw_name, import_map)
         if sink is None:
+            return None
+        verb = python_http_method(call_node, sink.kind, sink.callee)
+        if verb and HTTP_VERB_DIRECTIONS[verb] == IODirection.WRITE:
             return None
         identity = self._urls.network_identity(
             call_node, sink, PYTHON_URL_GRAMMAR, import_map

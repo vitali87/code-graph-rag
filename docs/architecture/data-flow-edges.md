@@ -50,7 +50,7 @@ qualified name has the form `resource::<KIND>::<identity>`:
 |--------|------------|------------------------|-----------|
 | `FILE` | A file on disk | `open(...)` and `pathlib.Path(...)`, and their handle methods (`.read`, `.write`, `.read_text`, …), bound (`p = Path(x); p.read_text()`) or inline (`Path(x).read_text()`); `json.load` / `json.dump` | read + write |
 | `ENV` | An environment variable | `os.getenv(...)`, `os.environ.get(...)`, `os.environ["K"]` (read); `os.environ["K"] = v` (write); `os.environ.setdefault(...)` (read + write) | read + write |
-| `NETWORK` | A network endpoint / URL | `requests.get` / `.head`, `urllib.request.urlopen`, `httpx.get` (read); `requests.post` / `.put` / `.patch` / `.delete`, `httpx.post` (write); `httpx.Client` / `AsyncClient` and `aiohttp.ClientSession` handle methods | read + write |
+| `NETWORK` | A network endpoint / URL | `requests.get` / `.head`, `urllib.request.urlopen`, `httpx.get` (read); `requests.post` / `.put` / `.patch` / `.delete`, `httpx.post` (write); `requests.Session`, `httpx.Client` / `AsyncClient` and `aiohttp.ClientSession` handle methods | read + write |
 | `DATABASE` | A database connection | `sqlite3.connect(...)` handle methods (`.execute`, `.fetchone`, `.commit`, …) | read + write |
 | `SOCKET` | A network socket | `socket.socket(...)` handle methods (`.recv`, `.send`, …) | read + write |
 | `STDOUT` | Standard output | `print(...)`, `print(..., file=sys.stdout)`, `sys.stdout.write` / `.writelines` | write |
@@ -102,6 +102,13 @@ by the call and (for file handles) its mode:
 | `print(x, file=sys.stderr)` | `Function -WRITES_TO-> Resource(STDERR::<dynamic>)` |
 | `open("out.txt", "w")` | `Function -WRITES_TO-> Resource(FILE::out.txt)` |
 | `open("cfg.yaml")` | `Function -READS_FROM-> Resource(FILE::cfg.yaml)` |
+
+For HTTP calls, an optional `method` property on each access holds the
+uppercase verb. For example, `requests.request("delete", url)` creates a
+`WRITES_TO` edge with `method = "DELETE"`. A PUT from the same caller to
+the same URL has its own edge. With a computed verb such as
+`requests.request(verb, url)`, the graph records both directions and
+leaves `method` unset.
 
 The source of the edge is the **immediate** enclosing scope of the call — the
 `Function`, `Method`, or `Module` that directly contains it. A read or write

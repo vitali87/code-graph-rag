@@ -23,8 +23,7 @@ from .constants import (
     DYNAMIC_TARGET,
     HTTP_METHOD_OPTION_KEY,
     HTTP_METHOD_OPTION_KEY_URL,
-    HTTP_READ_VERBS,
-    HTTP_WRITE_VERBS,
+    HTTP_VERB_DIRECTIONS,
     KEY_KIND,
     PY_SCOPE_BOUNDARIES,
     WRITABLE_MEMBER_KINDS,
@@ -74,6 +73,7 @@ from .py_handles import (
     inherited_python_handles,
     inline_python_handle,
     python_binding_from_node,
+    python_http_method,
     python_request_binding,
     python_stream_target,
     sql_direction,
@@ -196,15 +196,23 @@ _RPC_CLIENT_RE = re.compile(r"^New([A-Z]\w*)Client$")
 _RPC_CLIENT_TYPE_RE = re.compile(r"^([A-Z]\w*)Client$")
 _RPC_PACKAGE_SUFFIX = "connect"
 
-# Options-object HTTP client verbs (`client.get({url})`, HeyApi SDK shape).
-_HTTP_VERB_DIRECTIONS: dict[str, IODirection] = {
-    "get": IODirection.READ,
-    "head": IODirection.READ,
-    "post": IODirection.WRITE,
-    "put": IODirection.WRITE,
-    "patch": IODirection.WRITE,
-    "delete": IODirection.WRITE,
+_HTTP_METHOD_ALIASES = {
+    "PostForm": "POST",
+    "GetStringAsync": "GET",
+    "GetByteArrayAsync": "GET",
+    "GetStreamAsync": "GET",
 }
+
+
+def _http_method(kind: ResourceKind, callee: str) -> str | None:
+    """Read the verb only from a registered NETWORK sink or client method."""
+    if kind != ResourceKind.NETWORK:
+        return None
+    name = callee.rpartition(cs.SEPARATOR_DOT)[2]
+    verb = _HTTP_METHOD_ALIASES.get(name, name.removesuffix("Async").upper())
+    return verb if verb in HTTP_VERB_DIRECTIONS else None
+
+
 _CLIENT_RECEIVER_NAME = "client"
 
 
@@ -827,8 +835,8 @@ class IOAccessProcessor:
         if request := self.urls.client_request(
             node, raw, descriptor.url_grammar, ctx.import_map
         ):
-            direction, url = request
-            self._emit(ctx.caller_spec, direction, ResourceKind.NETWORK, url)
+            direction, url, verb = request
+            self._emit(ctx.caller_spec, direction, ResourceKind.NETWORK, url, verb)
             return
         if ctx.lean_handles is not None and (
             self._emit_lean_handle_method(node, raw, ctx)
@@ -839,8 +847,8 @@ class IOAccessProcessor:
         if sink is None:
             return
         identity = self._direct_call_identity(node, sink, ctx)
-        direction = self._direct_call_direction(node, sink, descriptor)
-        self._emit(ctx.caller_spec, direction, sink.kind, identity)
+        direction, method = self._direct_call_direction(node, sink, descriptor)
+        self._emit(ctx.caller_spec, direction, sink.kind, identity, method)
 
     def _direct_call_identity(self, node: Node, sink: IOSink, ctx: _WalkCtx) -> str:
         descriptor = ctx.descriptor
@@ -863,13 +871,17 @@ class IOAccessProcessor:
 
     def _direct_call_direction(
         self, node: Node, sink: IOSink, descriptor: LanguageDescriptor
-    ) -> IODirection:
+    ) -> tuple[IODirection, str | None]:
+        method = _http_method(sink.kind, sink.callee)
         direction = sink.direction
         if sink.mode_arg is not None:
             direction = mode_direction(node, sink, descriptor)
         if sink.method_options_arg is not None:
-            direction = self._method_options_direction(node, sink, descriptor)
-        return direction
+            method = self._options_method(node, sink, descriptor)
+            direction = (
+                HTTP_VERB_DIRECTIONS[method] if method else IODirection.READ_WRITE
+            )
+        return direction, method
 
     def _emit_dart_call(
         self, node: Node, in_scope: frozenset[str], ctx: _WalkCtx
@@ -892,7 +904,13 @@ class IOAccessProcessor:
             if sink.target_arg == 0
             else DYNAMIC_TARGET
         )
-        self._emit(ctx.caller_spec, sink.direction, sink.kind, identity)
+        self._emit(
+            ctx.caller_spec,
+            sink.direction,
+            sink.kind,
+            identity,
+            _http_method(sink.kind, sink.callee),
+        )
 
     def _emit_dart_inline_handle(
         self, node: Node, raw: str, in_scope: frozenset[str], ctx: _WalkCtx
@@ -929,7 +947,7 @@ class IOAccessProcessor:
         if func is None or func.type != descriptor.member_expression_type:
             return False
         verb = safe_decode_text(func.child_by_field_name(descriptor.property_field))
-        direction = _HTTP_VERB_DIRECTIONS.get(verb or "")
+        direction = HTTP_VERB_DIRECTIONS.get((verb or "").upper())
         receiver = func.child_by_field_name(descriptor.object_field)
         if (
             direction is None
@@ -948,7 +966,13 @@ class IOAccessProcessor:
         url = self._object_pair_string(first, descriptor)
         if url is None:
             return False
-        self._emit(ctx.caller_spec, direction, ResourceKind.NETWORK, url)
+        self._emit(
+            ctx.caller_spec,
+            direction,
+            ResourceKind.NETWORK,
+            url,
+            verb.upper() if verb else None,
+        )
         return True
 
     @classmethod
@@ -1002,38 +1026,37 @@ class IOAccessProcessor:
             )
         return None
 
-    def _method_options_direction(
-        self, call_node: Node, sink: IOSink, descriptor: LanguageDescriptor
-    ) -> IODirection:
-        # Refine fetch(url, {method: 'POST'}); non-literal or spread options -> READ_WRITE.
+    @staticmethod
+    def _options_method(
+        call_node: Node, sink: IOSink, descriptor: LanguageDescriptor
+    ) -> str | None:
+        # fetch defaults to GET. A spread or computed property can override
+        # an earlier method, and a later literal can in turn override it.
         options = positional_arg_node(
             call_node, sink.method_options_arg or 0, descriptor.argument_wrapper_type
         )
         if options is None:
-            return sink.direction
+            return "GET"
         if options.type != cs.TS_OBJECT:
-            return IODirection.READ_WRITE
-        method_pair = None
-        saw_non_pair = False
+            return None
+        method: str | None = "GET"
         for child in options.named_children:
+            if child.type == cs.TS_COMMENT:
+                continue
             if child.type != cs.TS_PAIR:
-                saw_non_pair = True
+                method = None
                 continue
             key = safe_decode_text(child.child_by_field_name(cs.FIELD_KEY))
-            if key is not None and key.strip("'\"") == HTTP_METHOD_OPTION_KEY:
-                method_pair = child
-        if method_pair is None:
-            return IODirection.READ_WRITE if saw_non_pair else sink.direction
-        verb = string_literal(
-            method_pair.child_by_field_name(cs.FIELD_VALUE),
-            descriptor.string_type,
-            descriptor.string_content_type,
-        ).upper()
-        if verb in HTTP_WRITE_VERBS:
-            return IODirection.WRITE
-        if verb in HTTP_READ_VERBS:
-            return IODirection.READ
-        return IODirection.READ_WRITE
+            if key is None or key.startswith("["):
+                method = None
+            elif key.strip("'\"") == HTTP_METHOD_OPTION_KEY:
+                verb = string_literal(
+                    child.child_by_field_name(cs.FIELD_VALUE),
+                    descriptor.string_type,
+                    descriptor.string_content_type,
+                ).upper()
+                method = verb if verb in HTTP_VERB_DIRECTIONS else None
+        return method
 
     def _emit_arg_handle_sink(
         self, call_node: Node, raw_name: str, ctx: _WalkCtx
@@ -1234,7 +1257,13 @@ class IOAccessProcessor:
         ):
             direction = sql_direction(call_node, direction, ctx.descriptor)
         identity = self.urls.handle_identity(call_node, binding, ctx.descriptor, method)
-        self._emit(ctx.caller_spec, direction, binding.kind, identity)
+        self._emit(
+            ctx.caller_spec,
+            direction,
+            binding.kind,
+            identity,
+            _http_method(binding.kind, method),
+        )
         return True
 
     def _maybe_bind_lean_handle(
@@ -1407,6 +1436,9 @@ class IOAccessProcessor:
         )
         mode_literal = None if mode == DYNAMIC_TARGET else mode
         direction = sink.effective_direction(mode_literal)
+        method = python_http_method(node, sink.kind, sink.callee)
+        if method:
+            direction = HTTP_VERB_DIRECTIONS[method]
         identity = self.urls.network_identity(
             node,
             sink,
@@ -1417,7 +1449,7 @@ class IOAccessProcessor:
         )
         if identity is None:
             identity = literal_target(node, sink.target_arg, sink.target_kw)
-        self._emit(caller_spec, direction, sink.kind, identity)
+        self._emit(caller_spec, direction, sink.kind, identity, method)
 
     def _emit_py_env_subscript(
         self,
@@ -1496,7 +1528,10 @@ class IOAccessProcessor:
         if binding.kind == ResourceKind.NETWORK:
             constants = self.urls.constants(call_node, PYTHON_URL_GRAMMAR, import_map)
             binding = python_request_binding(call_node, method, binding, constants)
-        self._emit(caller_spec, direction, binding.kind, binding.identity)
+        verb = python_http_method(call_node, binding.kind, method)
+        if verb:
+            direction = HTTP_VERB_DIRECTIONS[verb]
+        self._emit(caller_spec, direction, binding.kind, binding.identity, verb)
         return True
 
     def _emit(
@@ -1505,6 +1540,7 @@ class IOAccessProcessor:
         direction: IODirection,
         kind: ResourceKind,
         identity: str,
+        method: str | None = None,
     ) -> None:
         # Skip the Resource node when no edge is enabled so selective capture leaves
         # no orphaned nodes.
@@ -1525,6 +1561,7 @@ class IOAccessProcessor:
                 caller_spec,
                 rel,
                 (cs.NodeLabel.RESOURCE, cs.KEY_QUALIFIED_NAME, qualified_name),
+                properties={cs.KEY_HTTP_METHOD: method} if method else None,
             )
 
     @staticmethod

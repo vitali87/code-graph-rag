@@ -14,8 +14,10 @@ from tree_sitter import Node
 from ... import constants as cs
 from .constants import (
     DYNAMIC_TARGET,
+    HTTP_METHOD_OPTION_KEY,
     HTTP_METHOD_OPTION_KEY_URL,
     HTTP_REQUEST_METHOD,
+    HTTP_VERB_DIRECTIONS,
     HTTPX_CLIENTS,
     PY_BASE_URL,
     PY_SCOPE_BOUNDARIES,
@@ -118,6 +120,17 @@ def _constructor_binding(call: Node, ctor: HandleConstructor) -> HandleBinding:
     return HandleBinding(
         ctor.kind, literal_target(call, ctor.target_arg, ctor.target_kw)
     )
+
+
+def python_http_method(call: Node, kind: ResourceKind, callee: str) -> str | None:
+    """Recognised direct and bound HTTP calls use the same method syntax."""
+    if kind != ResourceKind.NETWORK:
+        return None
+    name = callee.rpartition(cs.SEPARATOR_DOT)[2]
+    if name == HTTP_REQUEST_METHOD:
+        name = literal_target(call, 0, HTTP_METHOD_OPTION_KEY)
+    verb = name.upper()
+    return verb if verb in HTTP_VERB_DIRECTIONS else None
 
 
 def python_request_binding(
@@ -431,6 +444,8 @@ def python_handle_access(
             call_node, PYTHON_URL_GRAMMAR, import_map
         )
         binding = python_request_binding(call_node, method, binding, constants)
+        if verb := python_http_method(call_node, binding.kind, method):
+            direction = HTTP_VERB_DIRECTIONS[verb]
     return binding, direction
 
 

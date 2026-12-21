@@ -12,8 +12,7 @@ from ...types_defs import ASTCacheProtocol
 from .constants import (
     CSHARP_REQUEST_URI,
     CSHARP_SEND_ASYNC,
-    HTTP_READ_VERBS,
-    HTTP_WRITE_VERBS,
+    HTTP_VERB_DIRECTIONS,
     IODirection,
     ResourceKind,
 )
@@ -58,15 +57,18 @@ class RequestUrls:
         raw: str,
         grammar: UrlGrammar | None,
         import_map: dict[str, str],
-    ) -> tuple[IODirection, str] | None:
+    ) -> tuple[IODirection, str, str | None] | None:
         if grammar is JS_TS_URL_GRAMMAR:
             return self._axios_request(node, raw, import_map)
         if grammar is GO_URL_GRAMMAR and (
             request := sent_request(node, raw, import_map)
         ):
-            direction, target = request
+            method, target = request
+            direction = (
+                HTTP_VERB_DIRECTIONS[method] if method else IODirection.READ_WRITE
+            )
             constants = self.constants(node, grammar, import_map)
-            return direction, url_target(target, grammar, constants)
+            return direction, url_target(target, grammar, constants), method
         return None
 
     def handle_identity(
@@ -98,13 +100,9 @@ class RequestUrls:
         node: Node,
         raw: str,
         import_map: dict[str, str],
-    ) -> tuple[IODirection, str] | None:
+    ) -> tuple[IODirection, str, str | None] | None:
         client, sep, verb = raw.partition(cs.SEPARATOR_DOT)
-        if (
-            not sep
-            or not verb.islower()
-            or verb.upper() not in HTTP_READ_VERBS | HTTP_WRITE_VERBS
-        ):
+        if not sep or not verb.islower() or verb.upper() not in HTTP_VERB_DIRECTIONS:
             return None
         root = node
         while root.parent is not None:
@@ -121,10 +119,7 @@ class RequestUrls:
         identity = client_url(
             target_arg_node(node, 0), base, JS_TS_URL_GRAMMAR, constants
         )
-        direction = (
-            IODirection.READ if verb.upper() in HTTP_READ_VERBS else IODirection.WRITE
-        )
-        return direction, identity
+        return HTTP_VERB_DIRECTIONS[verb.upper()], identity, verb.upper()
 
     def target_identity(
         self,
