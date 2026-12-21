@@ -1,5 +1,6 @@
 """A shared base must not be linearised once per path to it."""
 
+from codebase_rag.parsers.class_ingest.utils import bfs_mro
 from codebase_rag.parsers.py.variable_analyzer import PythonVariableAnalyzerMixin
 
 
@@ -34,7 +35,7 @@ def test_inference_reuses_shared_bases_without_reusing_a_stale_order() -> None:
     parents["C8"] = ["NewBase"]
     assert inference._get_mro("C0") == [*order, "C8", "NewBase"]
     parents["C8"].append("C0")
-    assert inference._get_mro("C0") == inference._get_bfs_mro("C0")
+    assert inference._get_mro("C0") == bfs_mro("C0", parents)
 
 
 def test_a_short_path_cannot_hide_an_over_depth_path_to_the_same_base() -> None:
@@ -42,4 +43,4 @@ def test_a_short_path_cannot_hide_an_over_depth_path_to_the_same_base() -> None:
     parents["Root"] = ["B", "C0"]
     parents["B"] = ["C31"]
     inference = _Analyzer(parents)
-    assert inference._get_mro("Root") == inference._get_bfs_mro("Root")
+    assert inference._get_mro("Root") == bfs_mro("Root", parents)

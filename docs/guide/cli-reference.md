@@ -198,6 +198,8 @@ AI-powered codebase optimisation.
 cgr optimize <language> --repo-path /path/to/repo [OPTIONS]
 ```
 
+![cgr optimize starts a Python review with guidelines.md and edit confirmation enabled](../assets/demos/code-optimization.gif)
+
 <!-- SECTION:cli_options_optimize -->
 | Option | Description |
 |------|-----------|
@@ -374,6 +376,8 @@ cgr graph tests-reaching pkg/util.py:12 --project myrepo__1a2b3c4d
 cgr graph callers myrepo__1a2b3c4d.pkg.util.helper
 ```
 
+![cgr graph resolves helper, follows its callers through greet and welcome, then finds test_welcome three calls away](../assets/demos/graph-callers.gif)
+
 `callers`, `callees`, `implementors`, `overrides`, `importers` and
 `tests-reaching` take a qualified name, or anything `resolve` takes that names
 exactly one definition: a bare name, a dotted suffix of a qualified name, or
@@ -416,6 +420,8 @@ cgr port check src/legacy src/rewrite
 cgr port check codebase_rag/embedded_graph rust/cgr_graph_rs/src --fail-on-found
 cgr port check py rs --pair py.jobs.nightly.run=rs.jobs.run
 ```
+
+![cgr port check py rs pairs five Python and Rust definitions and flags two differences](../assets/demos/port-check.gif)
 
 `--new-project` names the project holding `NEW_SCOPE` when the new
 implementation was indexed on its own, `--pair OLD=NEW` (repeatable) pairs two

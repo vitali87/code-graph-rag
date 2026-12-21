@@ -12,6 +12,12 @@ Code-Graph-RAG lets you ask questions about your codebase in plain English. The 
 cgr start --repo-path /path/to/your/repo
 ```
 
+Press **Ctrl+J** or **Ctrl+E** to submit a question. **Enter** adds a line.
+This example asks the assistant to read a specific file so you can check its
+answer against the source.
+
+![A local model reads user.py and identifies User.rename as the method that changes a name](../assets/demos/interactive-querying.gif)
+
 ## Example Queries
 
 ### Finding Code Elements

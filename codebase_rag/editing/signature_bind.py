@@ -208,8 +208,8 @@ def _body_references(
     assert body is not None
     wanted = old.encode(cs.ENCODING_UTF8)
     taken = None if new in renamed_away else new.encode(cs.ENCODING_UTF8)
-    rebinds = cs.SIGNATURE_BODY_REBINDS.format(old=old, qn=header.qn, new=new)
-    shadows = cs.SIGNATURE_BODY_NAME_TAKEN.format(old=old, qn=header.qn, new=new)
+    rebinds = f"Cannot rename parameter {old} of {header.qn} to {new}: `{old}` is used inside a nested scope, or re-bound by a global, nonlocal or import statement, in its body; rename it by hand first"
+    shadows = f"Cannot rename parameter {old} of {header.qn} to {new}: `{new}` is already used in its body"
     spans: list[tuple[int, int]] = []
     stack: list[Node] = [body]
     while stack:
@@ -410,7 +410,7 @@ def _fold(
         folded[index] = binding._replace(text=new_text, inert=_is_inert_text(new_text))
         consumed.extend(nested)
     if len(consumed) != len(inside):
-        raise _Unmapped(cs.SIGNATURE_SITE_OVERLAPS)
+        raise _Unmapped("its arguments overlap another edit of this change")
     return folded, consumed
 
 
@@ -612,12 +612,7 @@ def _check_hierarchy(
         theirs = [p.name for p in header.params]
         if theirs != list(old_names):
             raise SignatureRefused(
-                cs.SIGNATURE_HIERARCHY_MISMATCH.format(
-                    qn=qn,
-                    member=header.qn,
-                    theirs=cs.SEPARATOR_COMMA_SPACE.join(theirs),
-                    ours=cs.SEPARATOR_COMMA_SPACE.join(old_names),
-                )
+                f"Cannot change the signature of {qn}: its override {header.qn} declares ({cs.SEPARATOR_COMMA_SPACE.join(theirs)}) where {qn} declares ({cs.SEPARATOR_COMMA_SPACE.join(old_names)}); make the hierarchy agree first"
             )
 
 
@@ -646,7 +641,7 @@ def _refuse_body_conflicts(
     for header, name in product(headers, dropped):
         if _body_reads(header, name):
             raise SignatureRefused(
-                cs.SIGNATURE_DROPPED_STILL_READ.format(name=name, qn=header.qn)
+                f"Cannot drop parameter {name} of {header.qn}: its body still reads `{name}`, which would raise NameError when called; remove that use by hand first"
             )
     for header, name in product(headers, added):
         if _body_reads(header, name):
@@ -1016,9 +1011,7 @@ def _refuse_invalid_header(header: _Header, params: str) -> None:
         symtable.symtable(f"def _{params}: pass", header.path, "exec")
     except SyntaxError as error:
         raise SignatureRefused(
-            cs.SIGNATURE_INVALID_HEADER.format(
-                qn=header.qn, error=error.msg, text=params
-            )
+            f"The new parameter list of {header.qn} is not valid Python ({error.msg}): `{params}`"
         ) from error
 
 
@@ -1032,9 +1025,7 @@ def _refuse_default_reading(
         if not sep or not pattern.search(default):
             continue
         raise SignatureRefused(
-            cs.SIGNATURE_DEFAULT_REFERENCES_RENAMED.format(
-                old=old, qn=header.qn, new=new, param=name.strip()
-            )
+            f"Cannot rename parameter {old} of {header.qn} to {new}: the default of `{name.strip()}` reads `{old}`, which is evaluated at definition time and would raise NameError; rewrite that default by hand first"
         )
 
 
@@ -1049,7 +1040,7 @@ def _params_of(params: Node, source: bytes, qn: str) -> list[ParamSpec]:
         spec = _param_spec(child, source)
         if spec is None:
             raise SignatureRefused(
-                cs.SIGNATURE_UNSUPPORTED_PARAMS.format(qn=qn, text=_text(child, source))
+                f"Cannot change the signature of {qn}: `{_text(child, source)}` is not a plain positional-or-keyword parameter, and only those can be remapped"
             )
         specs.append(spec._replace(keyword_only=True) if keyword_only else spec)
     return specs
@@ -1076,7 +1067,7 @@ def _take_receiver(
     if not specs[0].keyword_only and specs[0].name in cs.PY_RECEIVER_NAMES:
         return specs.pop(0).text
     raise SignatureRefused(
-        cs.SIGNATURE_UNUSUAL_RECEIVER.format(qn=qn, name=specs[0].name)
+        f"Cannot change the signature of {qn}: its first parameter `{specs[0].name}` is not self or cls, so the receiver cannot be told from the parameters; rename it to self or cls first"
     )
 
 

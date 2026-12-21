@@ -26,11 +26,6 @@ from codebase_rag.utils.path_utils import derive_project_name
 pytestmark = [pytest.mark.anyio]
 
 
-@pytest.fixture(params=["asyncio"])
-def anyio_backend(request: pytest.FixtureRequest) -> str:
-    return str(request.param)
-
-
 def _registry(
     tmp_path: Path, remote: list[tuple[str, str]] | None = None
 ) -> MCPToolsRegistry:
