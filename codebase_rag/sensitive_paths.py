@@ -39,8 +39,8 @@ def _is_sensitive_name(path: Path) -> bool:
         return False
     return (
         name in cs.SENSITIVE_FILE_NAMES
-        or name.startswith(cs.SENSITIVE_ENV_PREFIX)
-        or cs.SENSITIVE_NAME_INFIX in name
+        or name.startswith(".env.")
+        or ".tfstate." in name
         or any(name.endswith(suffix) for suffix in cs.SENSITIVE_FILE_SUFFIXES)
     )
 
@@ -113,9 +113,9 @@ def _git_reported_dirs(path: Path, root: Path) -> list[Path]:
         if not name.upper().startswith(cs.GIT_ENV_PREFIX)
     }
     environment |= {
-        cs.GIT_CEILING_DIRECTORIES_ENV: str(root.parent),
-        cs.GIT_CONFIG_NOSYSTEM_ENV: cs.GIT_ENV_ON,
-        cs.GIT_CONFIG_GLOBAL_ENV: os.devnull,
+        "GIT_CEILING_DIRECTORIES": str(root.parent),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
     }
     try:
         answer = subprocess.run(

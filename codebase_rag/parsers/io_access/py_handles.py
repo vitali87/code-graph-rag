@@ -65,12 +65,7 @@ def python_bound_target(node: Node) -> Node | None:
     return None
 
 
-def python_binding_from_node(
-    node: Node,
-    import_map: dict[str, str],
-    ctor_by_name: dict[str, HandleConstructor],
-    handles: dict[str, HandleBinding],
-) -> tuple[str, HandleBinding] | None:
+def _py_binding_pair(node: Node) -> tuple[str, Node] | None:
     if node.type == cs.TS_PY_ASSIGNMENT:
         call = node.child_by_field_name(cs.TS_FIELD_RIGHT)
     elif node.type == cs.TS_PY_NAMED_EXPRESSION:
@@ -80,9 +75,6 @@ def python_binding_from_node(
     else:
         return None
     target = python_bound_target(node)
-    # `f = open(...)` binds a plain name; `self.f = open(...)` binds an
-    # attribute: keep the full dotted text ("self.f") as the handle key so a
-    # later `self.f.write(...)` resolves against it.
     if (
         target is None
         or call is None
@@ -91,13 +83,24 @@ def python_binding_from_node(
         or target.text is None
     ):
         return None
+    return target.text.decode(cs.ENCODING_UTF8), call
+
+
+def python_binding_from_node(
+    node: Node,
+    import_map: dict[str, str],
+    ctor_by_name: dict[str, HandleConstructor],
+    handles: dict[str, HandleBinding],
+) -> tuple[str, HandleBinding] | None:
+    # Bind both `f = open(...)` and `with open(...) as f:`; attribute targets
+    # keep their dotted key (`self.f`) so `self.f.write(...)` resolves.
+    pair = _py_binding_pair(node)
+    if pair is None:
+        return None
+    target_name, call = pair
     raw = call_name(call)
-    target_name = target.text.decode(cs.ENCODING_UTF8)
     ctor = registry_match(ctor_by_name, raw, import_map)
     if ctor is None:
-        # Derive (`cur = conn.cursor()`, issue #714): a method on a bound
-        # handle that yields a same-resource sub-handle binds the target
-        # to the parent's resource.
         derived = _derived_python_binding(raw, handles)
         return None if derived is None else (target_name, derived)
     identity = literal_target(call, ctor.target_arg, ctor.target_kw)
@@ -144,13 +147,9 @@ def inherited_python_handles(
     import_map: dict[str, str],
     ctor_by_name: dict[str, HandleConstructor],
 ) -> dict[str, HandleBinding]:
-    # Handle bindings visible from ENCLOSING scopes, walked innermost-first so
-    # a nearer scope shadows a farther one: a name an enclosing function binds
-    # at all is that function's, handle or not (bot review on PR #2770). An
-    # enclosing class contributes its `self.<attr>` handles (set in any
-    # method); an enclosing function/module contributes the handles its own
-    # body leaves its names holding. Nested scopes are pruned; their locals
-    # are not visible.
+    # Walk enclosing scopes innermost-first so nearer bindings shadow outer ones.
+    # Nearest class contributes `self.<attr>` handles; enclosing functions/module
+    # contribute own-body bindings (nested scopes pruned).
     handles: dict[str, HandleBinding] = {}
     shadowed: set[str] = set()
     class_scanned = False
@@ -177,13 +176,9 @@ def _collect_scope_var_handles(
     handles: dict[str, HandleBinding],
     shadowed: set[str],
 ) -> None:
-    # The handle each name of one scope's OWN body is left holding; nested
-    # defs/classes are pruned (their locals belong to their own scope, not
-    # this one), and a name a nearer scope binds is skipped. The walk runs in
-    # reverse source order, so the first binding met is a name's last: a
-    # handle there decides it, and so does an unconditional rebinding to
-    # anything else (`f = None` after `f = open(p)`, bot review on PR #2770).
-    # A rebinding under a branch may not run, so an earlier handle may hold.
+    # Reverse source-order own-body walk so the last binding decides each name:
+    # an unconditional non-handle rebind (`f = None`) kills an earlier handle,
+    # whereas a branched rebind may not run.
     decided: set[str] = set()
     stack = list(scope_seed_nodes(scope_node))
     while stack:
@@ -206,8 +201,7 @@ def _collect_scope_var_handles(
 
 
 def _annotates_only(node: Node) -> bool:
-    # `f: TextIO` binds nothing, so the handle `f` held stays (Greptile, PR
-    # #2770), as in the flow walk.
+    # Bare annotations (`f: TextIO`) bind nothing, leaving any held handle intact.
     return (
         node.type == cs.TS_PY_ASSIGNMENT
         and node.child_by_field_name(cs.TS_FIELD_RIGHT) is None
@@ -420,16 +414,7 @@ def sql_direction(
     """The direction an `execute(sql)` call implies from its SQL verb."""
     # ponytail: first-keyword heuristic only; a full SQL parse is the
     # upgrade path if execute() direction precision ever matters.
-    if descriptor is not None:
-        sql = literal_target(
-            call_node,
-            0,
-            string_type=descriptor.string_type,
-            content_type=descriptor.string_content_type,
-            keyword_arg_type=descriptor.keyword_arg_type,
-        )
-    else:
-        sql = literal_target(call_node, 0)
+    sql = literal_target(call_node, 0, descriptor=descriptor)
     if sql == DYNAMIC_TARGET:
         return fallback
     head = sql.strip().split(maxsplit=1)[0].upper() if sql.strip() else ""

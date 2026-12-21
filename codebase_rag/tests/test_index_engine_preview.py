@@ -61,11 +61,6 @@ _CHILD_TIMEOUT_SECONDS = 120
 
 
 @pytest.fixture
-def go_previewed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(index_engine, "PREVIEW", frozenset({L.GO}))
-
-
-@pytest.fixture
 def warnings(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     # Each test starts with no language warned about yet, as a new process does.
     monkeypatch.setattr(index_engine, "_warned", set())

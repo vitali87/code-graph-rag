@@ -18,7 +18,7 @@ def strip_v1_suffix(endpoint: str) -> str:
     """
     return (
         endpoint.rstrip(cs.SEPARATOR_SLASH)
-        .removesuffix(cs.V1_PATH)
+        .removesuffix("/v1")
         .rstrip(cs.SEPARATOR_SLASH)
     )
 

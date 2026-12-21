@@ -11,7 +11,6 @@ from loguru import logger
 from tree_sitter import Language, Parser, Query
 
 from . import constants as cs
-from . import exceptions as ex
 from . import logs as ls
 from .crate_grammars import (
     bounded_scanner_loader,
@@ -37,11 +36,11 @@ def _submodule_path(lang_name: str) -> Path | None:
     root = source_checkout_root(_package_dir())
     if root is None:
         return None
-    return root / cs.GRAMMARS_DIR / f"{cs.TREE_SITTER_PREFIX}{lang_name}"
+    return root / "grammars" / f"{cs.TREE_SITTER_PREFIX}{lang_name}"
 
 
 def _bindings_path(submodule_path: Path) -> Path:
-    return submodule_path / cs.BINDINGS_DIR / cs.SupportedLanguage.PYTHON
+    return submodule_path / "bindings" / cs.SupportedLanguage.PYTHON
 
 
 def _try_load_from_submodule(lang_name: cs.SupportedLanguage) -> LanguageLoader:
@@ -64,9 +63,9 @@ def _build_submodule(lang_name: str, submodule_path: Path) -> bool:
     """Build the submodule's binding in place; False when the build fails."""
     if not (submodule_path / cs.SETUP_PY).exists():
         return True
-    logger.debug(ls.BUILDING_BINDINGS, lang=lang_name)
+    logger.debug("Building Python bindings for {lang}...", lang=lang_name)
     result = subprocess.run(
-        [sys.executable, cs.SETUP_PY, cs.BUILD_EXT_CMD, cs.INPLACE_FLAG],
+        [sys.executable, cs.SETUP_PY, "build_ext", "--inplace"],
         check=False,
         cwd=str(submodule_path),
         capture_output=True,
@@ -93,7 +92,7 @@ def _import_submodule(lang_name: str, bindings_path: Path) -> LanguageLoader:
             sys.path.insert(0, python_bindings_str)
         try:
             module_name = f"{cs.TREE_SITTER_MODULE_PREFIX}{lang_name.replace('-', '_')}"
-            logger.debug(ls.IMPORTING_MODULE, module=module_name)
+            logger.debug("Attempting to import module: {module}", module=module_name)
             module = importlib.import_module(module_name)
 
             language_attrs: list[str] = [
@@ -105,12 +104,18 @@ def _import_submodule(lang_name: str, bindings_path: Path) -> LanguageLoader:
             for attr_name in language_attrs:
                 if hasattr(module, attr_name):
                     logger.debug(
-                        ls.LOADED_FROM_SUBMODULE, lang=lang_name, attr=attr_name
+                        "Successfully loaded {lang} from submodule bindings using {attr}",
+                        lang=lang_name,
+                        attr=attr_name,
                     )
                     loader: LanguageLoader = getattr(module, attr_name)
                     return loader
 
-            logger.debug(ls.NO_LANG_ATTR, module=module_name, available=dir(module))
+            logger.debug(
+                "Module {module} imported but has no language attribute. Available: {available}",
+                module=module_name,
+                available=dir(module),
+            )
 
         finally:
             if python_bindings_str in sys.path:
@@ -205,7 +210,7 @@ def _language_imports() -> list[LanguageImport]:
         LanguageImport(
             cs.SupportedLanguage.PHP,
             cs.TreeSitterModule.PHP,
-            cs.LANG_ATTR_PHP,
+            "language_php",
             cs.SupportedLanguage.PHP,
         ),
         LanguageImport(
@@ -330,7 +335,7 @@ def _build_query_pattern(node_types: tuple[str, ...], capture_name: str) -> str:
 def _get_locals_pattern(lang_name: cs.SupportedLanguage) -> str | None:
     match lang_name:
         case cs.SupportedLanguage.JS:
-            return cs.JS_LOCALS_PATTERN
+            return "\n; Variable definitions\n(variable_declarator name: (identifier) @local.definition)\n(function_declaration name: (identifier) @local.definition)\n(class_declaration name: (identifier) @local.definition)\n\n; Variable references\n(identifier) @local.reference\n"
         case cs.SupportedLanguage.TS | cs.SupportedLanguage.TSX:
             return cs.TS_LOCALS_PATTERN
         case _:
@@ -366,7 +371,9 @@ def _create_locals_query(
     try:
         return compile_query(language, locals_pattern)
     except Exception as e:
-        logger.debug(ls.LOCALS_QUERY_FAILED, lang=lang_name, error=e)
+        logger.debug(
+            "Failed to create locals query for {lang}: {error}", lang=lang_name, error=e
+        )
         return None
 
 
@@ -524,7 +531,7 @@ def _process_language(
 ) -> bool:
     lang_lib = _get_language_library(lang_name)
     if not lang_lib:
-        logger.debug(ls.LIB_NOT_AVAILABLE, lang=lang_name)
+        logger.debug("Tree-sitter library for {lang} not available.", lang=lang_name)
         return False
 
     try:
@@ -534,13 +541,13 @@ def _process_language(
         queries[lang_name] = _create_language_queries(
             language, parser, lang_config, lang_name
         )
-        logger.success(ls.GRAMMAR_LOADED.format(lang=lang_name))
+        logger.success(f"Successfully loaded {lang_name} grammar.")
         return True
     except Exception as e:
         # query compilation can fail AFTER the parser insert; drop the orphan
         # so the store never exposes a parser without its queries
         parsers.pop(lang_name, None)
-        logger.warning(ls.GRAMMAR_LOAD_FAILED.format(lang=lang_name, error=e))
+        logger.warning(f"Failed to load {lang_name} grammar: {e}")
         return False
 
 
@@ -684,7 +691,7 @@ class _LazyGrammarStore:
         for lang_key in LANGUAGE_SPECS:
             self._ensure(lang_key)
         if not self._parser_data:
-            raise RuntimeError(ex.NO_LANGUAGES)
+            raise RuntimeError("No Tree-sitter languages available.")
 
 
 _store: _LazyGrammarStore | None = None
@@ -709,6 +716,6 @@ def load_parsers() -> tuple[
         with _store_lock:
             if _store is None:
                 _store = _LazyGrammarStore()
-                logger.info(ls.PARSERS_LAZY_READY)
+                logger.info("Parser registry ready; grammars load on first use.")
             store = _store
     return store.parsers, store.queries

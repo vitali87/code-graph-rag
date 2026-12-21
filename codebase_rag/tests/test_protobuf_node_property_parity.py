@@ -91,6 +91,10 @@ _NOT_EXPORTED: dict[str, frozenset[str]] = {
     # `php_namespace` (issue #3277) is read back only by an incremental run's
     # rehydration; absent reads as "no namespace recorded", as every run did
     # before #3277, until the file is next parsed.
+    # `python_runtime_reexports` records only shadowed/aliased Python runtime
+    # module-namespace dependencies that have no matching runtime IMPORTS edge,
+    # read back only by incremental invalidation; absent degrades to walking
+    # IMPORTS edges alone until the file is next parsed.
     "Module": frozenset(
         {
             "absolute_path",
@@ -98,6 +102,7 @@ _NOT_EXPORTED: dict[str, frozenset[str]] = {
             "go_package",
             "interface_fingerprint",
             "php_namespace",
+            "python_runtime_reexports",
         }
     ),
     # `type_parameters`, `type_constraints`, `generic_bases`, `base_types`,
