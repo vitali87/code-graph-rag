@@ -4979,7 +4979,7 @@ class GraphUpdater:
         if (
             only is not None
             and not previous
-            and not any(django_routes.candidate(root) for root in loaded.values())
+            and not self._has_django_candidate(known, loaded)
         ):
             return []
         asts = dict(loaded)
@@ -4997,6 +4997,23 @@ class GraphUpdater:
             },
             _package_modules(known),
         )
+
+    def _has_django_candidate(
+        self, known: Mapping[str, Path], loaded: Mapping[str, Node]
+    ) -> bool:
+        if any(django_routes.candidate(root) for root in loaded.values()):
+            return True
+        for qn, path in known.items():
+            if qn in loaded or self._is_test_module(path):
+                continue
+            if (entry := self.ast_cache.peek(path)) is not None:
+                if django_routes.candidate(entry[0]):
+                    return True
+                continue
+            raw = _read_bytes_or_none(path)
+            if raw is not None and django_routes.has_candidate_bytes(raw):
+                return True
+        return False
 
     def _scoped_module_closure(
         self, only: set[str], known: Mapping[str, Path]
