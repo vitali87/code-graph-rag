@@ -408,3 +408,34 @@ build(Cache)
         for (src, dst), res in calls.items()
         if dst.endswith(".get") and res == "exact"
     ], calls
+
+
+def test_factory_return_type_not_blocked_by_enclosing_function_shadow(
+    tmp_path: Path,
+) -> None:
+    # Greptile P1, PR #4128: a module-level factory's return annotation
+    # (`def make_store() -> models.Store`) belongs to the module, so an
+    # enclosing `def build(models)` must not drop `self.store`'s type.
+    calls = _calls(
+        tmp_path,
+        """import models
+def make_store() -> models.Store:
+    return models.Store()
+def build(models):
+    class Client:
+        def setup(self):
+            self.store = make_store()
+        def read(self):
+            return self.store.get()
+    return Client
+""",
+    )
+    assert {
+        (caller, callee): resolution
+        for (caller, callee), resolution in calls.items()
+        if caller.endswith(".read")
+        and callee.endswith(".get")
+        and resolution == "exact"
+    } == {
+        ("cases.build.Client.read", "models.Store.get"): "exact",
+    }

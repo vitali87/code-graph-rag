@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Iterator, Mapping
+from enum import Enum, auto
 from typing import TYPE_CHECKING, NamedTuple
 
 from loguru import logger
@@ -123,16 +124,25 @@ def _body_statement_for(node: ASTNode, body: ASTNode) -> ASTNode | None:
     return current
 
 
-def _is_constructor_type(assignment: ASTNode, type_name: str) -> bool:
+class _TypeOrigin(Enum):
+    METHOD = auto()
+    ENCLOSING = auto()
+    EXTERNAL = auto()
+
+
+def _member_type_origin(assignment: ASTNode, type_name: str) -> _TypeOrigin:
     if assignment.child_by_field_name(cs.TS_FIELD_TYPE) is not None:
-        return False
+        return _TypeOrigin.ENCLOSING
     value = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
+    if value is not None and value.type == cs.TS_PY_IDENTIFIER:
+        return _TypeOrigin.ENCLOSING
     while value is not None and value.type == cs.TS_PY_LIST_COMPREHENSION:
         value = value.child_by_field_name(cs.TS_FIELD_BODY)
-    if value is None or value.type != cs.TS_PY_CALL:
-        return False
-    func = value.child_by_field_name(cs.TS_FIELD_FUNCTION)
-    return func is not None and safe_decode_text(func) == type_name
+    if value is not None and value.type == cs.TS_PY_CALL:
+        func = value.child_by_field_name(cs.TS_FIELD_FUNCTION)
+        if func is not None and safe_decode_text(func) == type_name:
+            return _TypeOrigin.METHOD
+    return _TypeOrigin.EXTERNAL
 
 
 def _bound_target_names(node: ASTNode | None) -> Iterator[str]:
@@ -1195,14 +1205,23 @@ class PythonVariableAnalyzerMixin(_VarBase):
         if not type_name or type_name in self.function_registry:
             return type_name
         head = type_name.partition(cs.SEPARATOR_DOT)[0]
-        from_ctor = _is_constructor_type(assignment, type_name)
-        shadowed = ctx.shadowed if from_ctor else ctx.enclosing_shadowed
+        origin = _member_type_origin(assignment, type_name)
+        if origin is _TypeOrigin.METHOD:
+            shadowed = ctx.shadowed
+            scope: ASTNode | None = assignment
+        elif origin is _TypeOrigin.ENCLOSING:
+            shadowed = ctx.enclosing_shadowed
+            scope = ctx.enclosing_func
+        else:
+            shadowed = frozenset()
+            scope = None
         if head in shadowed or (
-            from_ctor and cs.SEPARATOR_DOT in type_name and head in local
+            origin is _TypeOrigin.METHOD
+            and cs.SEPARATOR_DOT in type_name
+            and head in local
         ):
             return _UNKNOWN_MEMBER_TYPE
         if cs.SEPARATOR_DOT in type_name:
-            scope = assignment if from_ctor else ctx.enclosing_func
             return self._normalize_dotted_member_type(type_name, head, ctx, scope)
         return (
             resolve_class_name(
