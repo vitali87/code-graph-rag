@@ -2099,6 +2099,33 @@ class JavaMethodResolverMixin:
             return None
         return self._declared_return_type_of(resolved[1])
 
+    def _value_field_type(
+        self, receiver: ASTNode, local_var_types: dict[str, str], module_qn: str
+    ) -> str | None:
+        # The dots inside the call's arguments do not separate fields.
+        fields: list[str] = []
+        while receiver.type == cs.TS_FIELD_ACCESS:
+            name = safe_decode_text(receiver.child_by_field_name(cs.FIELD_FIELD))
+            owner = receiver.child_by_field_name(cs.FIELD_OBJECT)
+            if owner is None or not name:
+                return None
+            fields.append(name)
+            receiver = owner
+        if receiver.type == cs.TS_OBJECT_CREATION_EXPRESSION:
+            current = self._created_type_qn(receiver, module_qn, local_var_types)
+        elif receiver.type == cs.TS_METHOD_INVOCATION:
+            call = self._do_resolve_java_method_call(
+                receiver, local_var_types, module_qn
+            )
+            current = self._declared_return_type_of(call[1]) if call else None
+        else:
+            return None
+        for field in reversed(fields):
+            if not current:
+                return None
+            current = self._lookup_java_field_type(current, field, module_qn)
+        return current
+
     @staticmethod
     def _created_receiver(call_node: ASTNode) -> ASTNode | None:
         # The `new X(...)` a call is made on, through any parentheses.
@@ -2276,6 +2303,20 @@ class JavaMethodResolverMixin:
             return self._resolve_instance_method(
                 created_type, str(method_name), module_qn, arg_count, arg_types
             )
+
+        if (
+            object_ref
+            and cs.CHAR_PAREN_OPEN in str(object_ref)
+            and (receiver := call_node.child_by_field_name(cs.FIELD_OBJECT)) is not None
+            and receiver.type == cs.TS_FIELD_ACCESS
+        ):
+            if field_type := self._value_field_type(
+                receiver, local_var_types, module_qn
+            ):
+                return self._resolve_instance_method(
+                    field_type, str(method_name), module_qn, arg_count, arg_types
+                )
+            return None
 
         if not object_ref:
             return self._resolve_unqualified_java_call(
