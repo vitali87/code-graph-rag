@@ -87,7 +87,7 @@ def _write(repo: Path, files: dict[str, str]) -> None:
 
 def _run(
     repo: Path, files: dict[str, str]
-) -> tuple[dict[str, set[tuple[str, str]]], object]:
+) -> tuple[dict[str, set[tuple[str, str]]], GraphUpdater]:
     _write(repo, files)
     mock = MagicMock()
     updater = create_and_run_updater(repo, mock)
