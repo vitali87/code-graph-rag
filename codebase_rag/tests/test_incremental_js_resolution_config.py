@@ -898,16 +898,18 @@ def test_unreadable_extends_directory_marks_extending_config_for_retry(
 def test_shared_extends_chain_caches_reads_and_bounds_total_visits(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Greptile P2, PR #3983: many sibling configs sharing one deep `extends`
+    # Greptile P1/P2, PR #3983: many sibling configs sharing one deep `extends`
     # chain must read each file at most once per `_load_tsconfig_index` and
-    # enforce `TSCONFIG_EXTENDS_VISIT_BUDGET` across all walks combined.
+    # reuse the cached base subchain without re-charging the visit budget.
     root = temp_repo / "proj"
     depth = 10
     files: dict[str, str] = {
         f"shared/c{i}.json": _json({"extends": f"./c{i + 1}.json"})
         for i in range(depth - 1)
     }
-    files[f"shared/c{depth - 1}.json"] = _json({"compilerOptions": {"baseUrl": "src"}})
+    files[f"shared/c{depth - 1}.json"] = _json(
+        {"compilerOptions": {"baseUrl": "src", "customConditions": ["shared"]}}
+    )
     siblings = 12
     for idx in range(siblings):
         files[f"pkg{idx}/tsconfig.json"] = _json({"extends": "../shared/c0.json"})
@@ -925,6 +927,50 @@ def test_shared_extends_chain_caches_reads_and_bounds_total_visits(
 
     index = ip._load_tsconfig_index(root)
 
-    assert index.extends_cut
+    assert not index.extends_cut
     assert len(reads) == len(set(reads))
     assert len(reads) <= len(files)
+    base_urls = dict(index.base_urls)
+    conditions = dict(index.custom_conditions)
+    for idx in range(siblings):
+        assert base_urls[f"pkg{idx}."] == "shared/src/"
+        assert conditions[f"pkg{idx}/"] == frozenset({"shared"})
+
+
+def test_exhausted_extends_budget_keeps_later_configs_own_settings(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Greptile P1, PR #3983: even when an earlier config's `extends` walk
+    # exhausts `TSCONFIG_EXTENDS_VISIT_BUDGET`, later configs must still read
+    # and keep settings written directly in their own files.
+    root = temp_repo / "proj"
+    depth = 12
+    files: dict[str, str] = {
+        f"deep/b{i}.json": _json({"extends": f"./b{i + 1}.json"})
+        for i in range(depth - 1)
+    }
+    files[f"deep/b{depth - 1}.json"] = _json({"compilerOptions": {"baseUrl": "far"}})
+    files["aaa/tsconfig.json"] = _json({"extends": "../deep/b0.json"})
+    files["zzy/base.json"] = _json({"compilerOptions": {"baseUrl": "ignored"}})
+    files["zzy/tsconfig.json"] = _json(
+        {
+            "extends": "./base.json",
+            "compilerOptions": {"baseUrl": "own", "customConditions": ["own-cond"]},
+        }
+    )
+    files["zzz/tsconfig.json"] = _json(
+        {"compilerOptions": {"baseUrl": "src", "customConditions": ["local"]}}
+    )
+    _materialise(root, files)
+
+    monkeypatch.setattr(cs, "TSCONFIG_EXTENDS_VISIT_BUDGET", 5)
+
+    index = ip._load_tsconfig_index(root)
+
+    assert index.extends_cut
+    base_urls = dict(index.base_urls)
+    conditions = dict(index.custom_conditions)
+    assert base_urls["zzz."] == "zzz/src/"
+    assert conditions["zzz/"] == frozenset({"local"})
+    assert base_urls["zzy."] == "zzy/own/"
+    assert conditions["zzy/"] == frozenset({"own-cond"})
