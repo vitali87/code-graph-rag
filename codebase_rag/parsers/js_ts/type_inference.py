@@ -118,9 +118,13 @@ class _ScopedNames:
             return self.local_var_types.get(name)
         return min(held, key=lambda span: span[1] - span[0])[2]
 
-    def binding(self, name: str, site: int) -> ASTNode | None:
+    def binding_span(self, name: str, site: int) -> tuple[int, int, ASTNode] | None:
         held = [span for span in self.found.get(name, ()) if span[0] <= site < span[1]]
-        return min(held, key=lambda span: span[1] - span[0])[2] if held else None
+        return min(held, key=lambda span: span[1] - span[0]) if held else None
+
+    def binding(self, name: str, site: int) -> ASTNode | None:
+        span = self.binding_span(name, site)
+        return span[2] if span is not None else None
 
 
 if TYPE_CHECKING:
@@ -1054,27 +1058,39 @@ class JsTypeInferenceEngine:
                 )
         return None
 
+    def _scoped_method_target(
+        self, receiver: ASTNode, name: str, names: _ScopedNames
+    ) -> tuple[str | None, bool]:
+        declared = ut.enclosing_value_declaration(receiver, name)
+        binding = names.binding_span(name, receiver.start_byte)
+        if declared is not None and declared.type in _JS_CLASS_NODE_TYPES:
+            limit = ut.declaring_block(declared)
+            shadowed = self._js_bound_by_enclosing_callable(
+                receiver, name, names.language, limit
+            ) or (
+                binding is not None
+                and limit is not None
+                and limit.start_byte <= binding[0]
+                and binding[1] <= limit.end_byte
+            )
+            if not shadowed:
+                return self._declared_class_qn(declared, names.module_qn), True
+        if binding is not None:
+            return names.type_at(name, receiver.start_byte), False
+        if self._js_bound_by_enclosing_callable(receiver, name, names.language):
+            return None, False
+        return self._resolve_js_class_name(name, names.module_qn), True
+
     def _scoped_method_result(self, callee: ASTNode, names: _ScopedNames) -> str | None:
         receiver = callee.child_by_field_name(cs.FIELD_OBJECT)
         member = safe_decode_text(callee.child_by_field_name(cs.FIELD_PROPERTY))
         if receiver is None or receiver.type != cs.TS_IDENTIFIER or not member:
             return None
         name = safe_decode_text(receiver)
-        if not name:
+        if not name or self._callable_result is None:
             return None
-        declared = ut.enclosing_value_declaration(receiver, name)
-        if declared is not None and declared.type in _JS_CLASS_NODE_TYPES:
-            class_qn = self._declared_class_qn(declared, names.module_qn)
-            static = True
-        elif names.binding(name, receiver.start_byte) is not None:
-            class_qn = names.type_at(name, receiver.start_byte)
-            static = False
-        else:
-            if self._js_bound_by_enclosing_callable(receiver, name, names.language):
-                return None
-            class_qn = self._resolve_js_class_name(name, names.module_qn)
-            static = True
-        if not class_qn or self._callable_result is None:
+        class_qn, static = self._scoped_method_target(receiver, name, names)
+        if not class_qn:
             return None
         result = self._callable_result(f"{class_qn}{cs.SEPARATOR_DOT}{member}", static)
         return class_qn if result == cs.JS_RECEIVER_INSTANCE else result

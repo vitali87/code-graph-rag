@@ -1679,3 +1679,59 @@ export function disjoint(kind: number) {
     assert edges[21] == _exact("B.m")
     assert edges[24] == _exact("A.m")
     assert not any(r == cs.EdgeResolution.EXACT.value for _, r in edges.get(27, ()))
+
+
+def test_nested_callable_binding_shadows_outer_local_class_static_factory(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # Codex P2, PR #4057: a nearer parameter, catch, loop, or hoisted var
+    # binding shadowing an outer local class must take precedence over the
+    # outer class's static factory, while an unshadowed nested function still
+    # resolves the outer class.
+    source = """class A { m() {} }
+class B { m() {} }
+class OtherFactory { build() { return new A(); } }
+export function outer() {
+  class Maker {
+    static build() { return new B(); }
+  }
+  function shadowedParam(Maker: unknown) {
+    let x;
+    x = Maker.build();
+    x.m();
+  }
+  function shadowedCatch() {
+    try {} catch (Maker) {
+      let x;
+      x = Maker.build();
+      x.m();
+    }
+  }
+  function shadowedVar() {
+    let x;
+    x = Maker.build();
+    x.m();
+    var Maker;
+  }
+  function shadowedLoop() {
+    const factories: OtherFactory[] = [new OtherFactory()];
+    for (const Maker of factories) {
+      let x;
+      x = Maker.build();
+      x.m();
+    }
+  }
+  function unshadowed() {
+    let x;
+    x = Maker.build();
+    x.m();
+  }
+  return [shadowedParam, shadowedCatch, shadowedVar, shadowedLoop, unshadowed];
+}
+"""
+    edges = _index(temp_repo, {"shadow_static.ts": source}, mock_ingestor)
+    assert not any(r == cs.EdgeResolution.EXACT.value for _, r in edges.get(11, ()))
+    assert not any(r == cs.EdgeResolution.EXACT.value for _, r in edges.get(17, ()))
+    assert not any(r == cs.EdgeResolution.EXACT.value for _, r in edges.get(23, ()))
+    assert edges[31] == _exact("A.m")
+    assert edges[37] == _exact("B.m")
