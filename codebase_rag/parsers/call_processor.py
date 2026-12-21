@@ -5,6 +5,7 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from functools import lru_cache, wraps
 from pathlib import Path
 from types import MappingProxyType
@@ -90,6 +91,7 @@ from .php import class_names as php_class_names
 from .php import references as php_references
 from .php import utils as php_utils
 from .py import utils as py_utils
+from .py.ast_analyzer import class_method_at, scope_facts
 from .py.class_aliases import scan_class_body_aliases
 from .py.constructor_fields import constructor_fields
 from .py.flow_bindings import Binding, BindingKind, FlowBindings, call_base
@@ -298,6 +300,9 @@ class _CallScanContext:
     py_comprehensions: dict[int, tuple[Node, ...]] | None = None
     py_receiver_types: ReceiverTypes | None = None
     py_param_types: dict[str, str] | None = None
+    py_class_bindings: dict[int, dict[str, list[Node]]] = dataclass_field(
+        default_factory=dict
+    )
     span_bindings_by_name: dict[str, list[tuple[int, int, str]]] | None = None
 
     @property
@@ -7128,6 +7133,14 @@ class CallProcessor:
             if caller_node.type in _PY_LOCAL_SCOPE_CALLERS
             else frozenset()
         )
+        if caller_node.type in _PY_LOCAL_SCOPE_CALLERS and (
+            body := caller_node.child_by_field_name(cs.FIELD_BODY)
+        ):
+            facts = scope_facts(caller_node)
+            own = frozenset(facts.params) | (facts.bound - facts.declared)
+            self._resolver.python_function_scopes[caller_qn] = (body.start_byte, own)
+        else:
+            self._resolver.python_function_scopes.pop(caller_qn, None)
         if local:
             self._resolver.python_local_names[caller_qn] = local
         else:
@@ -10622,6 +10635,20 @@ class CallProcessor:
         # off, so both maps are empty) falls back to the Python
         # heuristics with call_point preserved.
         callee_info = self._resolver.resolve_python_call_site(call_node, ctx.module_qn)
+        if (
+            callee_info is None
+            and (function := call_node.child_by_field_name(cs.FIELD_FUNCTION))
+            is not None
+            and function.type == cs.TS_PY_IDENTIFIER
+            and (
+                method_def := class_method_at(
+                    call_node, call_name, ctx.py_class_bindings
+                )
+            )
+            and (target := self._recorded_caller(method_def, ctx.module_qn))
+        ):
+            self._resolver.last_resolution = cs.EdgeResolution.EXACT
+            return target.label, target.qualified_name
         if callee_info == PY_EXTERNAL_TARGET:
             callee_info = None
         elif callee_info is None:

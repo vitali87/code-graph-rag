@@ -505,18 +505,76 @@ def _names_bound_by_others(
     return found
 
 
-def _bindings_in(scope: Node) -> Iterator[tuple[Node, Node]]:
+def _bindings_in(
+    scope: Node, *, include_deletions: bool = False
+) -> Iterator[tuple[Node, Node]]:
     """(binding node, identifier bound) for every name the statements
     directly in `scope` bind, without entering a nested def, class or
     lambda."""
     stack = list(scope.children)
     while stack:
         node = stack.pop()
+        if include_deletions and node.type == cs.TS_PY_DELETE_STATEMENT:
+            for target in node.named_children:
+                names = (
+                    target.named_children
+                    if target.type == cs.TS_PY_EXPRESSION_LIST
+                    else [target]
+                )
+                for name in names:
+                    for identifier in _identifiers_in(name):
+                        yield node, identifier
         for target in _binding_targets(node):
             for identifier in _identifiers_in(target):
                 yield node, identifier
         if node.type not in cs.PY_NESTED_SCOPE_TYPES:
             stack.extend(node.children)
+
+
+def _executing_class_body(call: Node) -> Node | None:
+    child = call
+    while (scope := child.parent) is not None:
+        if scope.type in cs.PY_COMPREHENSION_TYPES:
+            return None
+        if (
+            scope.type in cs.PY_NESTED_SCOPE_TYPES
+            and scope.child_by_field_name(cs.FIELD_BODY) == child
+        ):
+            # A def's defaults run in the enclosing scope. Its body starts
+            # a new scope that cannot see the class namespace (#3337).
+            return child if scope.type == cs.TS_PY_CLASS_DEFINITION else None
+        child = scope
+    return None
+
+
+def class_method_at(
+    call: Node, name: str, cache: dict[int, dict[str, list[Node]]]
+) -> Node | None:
+    """A direct def already bound by the class body executing this call."""
+    body = _executing_class_body(call)
+    if body is None:
+        return None
+    if body.id not in cache:
+        bindings: dict[str, list[Node]] = {}
+        for binder, identifier in _bindings_in(body, include_deletions=True):
+            if key := safe_decode_text(identifier):
+                bindings.setdefault(key, []).append(binder)
+        cache[body.id] = bindings
+    previous = max(
+        (
+            node
+            for node in cache[body.id].get(name, ())
+            if node.end_byte <= call.start_byte
+        ),
+        key=lambda node: node.end_byte,
+        default=None,
+    )
+    if previous is None or previous.type != cs.TS_PY_FUNCTION_DEFINITION:
+        return None
+    parent = previous.parent
+    if parent and parent.type == cs.TS_PY_DECORATED_DEFINITION:
+        parent = parent.parent
+    return previous if parent == body else None
 
 
 def _import_bound_leaf(item: Node, name: str, from_import: bool) -> str | None:

@@ -380,6 +380,7 @@ class CallResolver:
         "cpp_local_scopes",
         "js_bare_bindings",
         "js_local_scopes",
+        "python_function_scopes",
         "python_local_names",
         "python_rebound_receivers",
         "python_bound_receivers",
@@ -491,7 +492,11 @@ class CallResolver:
         # module's or an import's `api` (#2763 review).
         self.js_bare_bindings: tuple[str, js_ts_utils.JsBareBindings] = ("", {})
         self.js_local_scopes: dict[str, js_ts_utils.JsLocalIntros] = {}
-        # caller qn -> every name that Python function binds itself (#2666);
+        # Python function -> the first byte of its body and the names it
+        # binds itself. Defaults run in the defining scope. Only the body
+        # skips an enclosing class (#3337).
+        self.python_function_scopes: dict[str, tuple[int, frozenset[str]]] = {}
+        # caller qn -> every name local to it or an enclosing function (#2666);
         # filled alongside python_shadowed_imports.
         self.python_local_names: dict[str, frozenset[str]] = {}
         # Python caller qn -> the receivers (`self`, `cls`) its body, or an
@@ -1632,31 +1637,38 @@ class CallResolver:
         caller_qn: str | None,
         module_qn: str,
         language: cs.SupportedLanguage | None = None,
+        receiver: cs.CallReceiver = cs.CallReceiver.NONE,
     ) -> tuple[str, str] | None:
-        # Python LEGB: a bare name defined in the caller's own body or an enclosing
-        # FUNCTION scope (a nested def) shadows module-level and same-named nested
-        # defs in sibling scopes. The module-keyed trie fallback cannot tell two
-        # sibling `traverse` defs apart, so resolve against the caller's scope chain
-        # first. Walk up only through function/method scopes (each ancestor must be
-        # in the registry); a class or the module boundary stops the walk, because
-        # class scope is NOT part of a method's name-lookup chain in Python.
         if not caller_qn or cs.SEPARATOR_DOT in call_name:
             return None
+
+        # A class nested in a function does not hide that function's lexical
+        # bindings from its methods. Skip the class itself (#3337). PHP also
+        # spells $this->f() as f here, so use the call's receiver there.
         scope = caller_qn
+        lexical = language in cs.JS_TS_LANGUAGES or (
+            language in {cs.SupportedLanguage.PYTHON, cs.SupportedLanguage.PHP}
+            and receiver is cs.CallReceiver.NONE
+        )
         while True:
-            if hit := self._probe_scope(scope, call_name, language):
+            if (
+                scope == caller_qn
+                or not lexical
+                or self.function_registry[scope] in _SCOPING_PARENT_TYPES
+            ) and (hit := self._probe_scope(scope, call_name, language)):
                 return hit
+            if (
+                language == cs.SupportedLanguage.PYTHON
+                and receiver is cs.CallReceiver.NONE
+                and (bindings := self.python_function_scopes.get(scope))
+                and call_name in bindings[1]
+            ):
+                return None
             if cs.SEPARATOR_DOT not in scope:
                 return None
-            parent = scope.rsplit(cs.SEPARATOR_DOT, 1)[0]
-            if parent == module_qn or parent not in self.function_registry:
+            scope = scope.rsplit(cs.SEPARATOR_DOT, 1)[0]
+            if scope == module_qn or scope not in self.function_registry:
                 return None
-            # A class is in the registry too, so the check above let the walk
-            # step from a method into its class and answer the method's own
-            # parameter `run` with the sibling method `run` (issue #2666).
-            if self._local_stops_at_class(call_name, caller_qn, parent):
-                return None
-            scope = parent
 
     def _probe_scope(
         self, scope: str, call_name: str, language: cs.SupportedLanguage | None
@@ -1698,12 +1710,6 @@ class CallResolver:
         return all(
             registry.is_body_scoped_name(variant)
             for variant in registry.variants(qn_markers.natural_qn(qualified_name))
-        )
-
-    def _local_stops_at_class(self, call_name: str, caller_qn: str, scope: str) -> bool:
-        return (
-            call_name in self.python_local_names.get(caller_qn, frozenset())
-            and self.function_registry[scope] == cs.NodeLabel.CLASS.value
         )
 
     def _scope_candidate(
@@ -2845,6 +2851,14 @@ class CallResolver:
         *,
         require_bound_receiver: bool = False,
     ) -> tuple[str, str] | None:
+        if (
+            language == cs.SupportedLanguage.PYTHON
+            and caller_qn
+            and cs.SEPARATOR_DOT not in call_name
+            and (scope := self.python_function_scopes.get(caller_qn))
+            and (call_point is None or call_point >= scope[0])
+        ):
+            receiver = cs.CallReceiver.NONE
         call = _CallSite(
             call_name,
             module_qn,
@@ -3248,7 +3262,11 @@ class CallResolver:
         # enclosing member, and taking it bound nothing at all (issue #1997).
         if (
             result := self._resolve_enclosing_scope(
-                call.call_name, call.caller_qn, call.module_qn, call.language
+                call.call_name,
+                call.caller_qn,
+                call.module_qn,
+                call.language,
+                call.receiver,
             )
         ) and (not call.constructing or result[0] == cs.NodeLabel.CLASS.value):
             return True, result
@@ -8977,7 +8995,7 @@ class CallResolver:
                 if self.function_registry[qn] != cs.NodeLabel.METHOD.value
                 and cs.LUA_METHOD_SEPARATOR not in qn
             ]
-        elif caller_language == cs.SupportedLanguage.PYTHON:
+        if caller_language == cs.SupportedLanguage.PYTHON:
             # A bare Python name is looked up in local, enclosing, global and
             # builtin scope; a method answers to its bare name only inside
             # its own class body, which lives in the caller's module. So a
