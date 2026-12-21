@@ -7,7 +7,6 @@ from pathlib import Path
 from loguru import logger
 
 from .. import constants as cs
-from .. import logs as ls
 from ..utils.path_utils import (
     is_enterable_dir,
     is_regular_file,
@@ -34,9 +33,9 @@ def _setuptools_package_dir(pyproject: Path) -> dict[str, object]:
     except (OSError, tomllib.TOMLDecodeError):
         return {}
     for key in (
-        cs.PYPROJECT_KEY_TOOL,
-        cs.PYPROJECT_KEY_SETUPTOOLS,
-        cs.PYPROJECT_KEY_PACKAGE_DIR,
+        "tool",
+        "setuptools",
+        "package-dir",
     ):
         if not isinstance(section, dict):
             return {}
@@ -178,7 +177,7 @@ def _record_root(
     candidates = roots.setdefault(top_level, [])
     if (name, dotted_dir) not in candidates:
         candidates.append((name, dotted_dir))
-        logger.debug(ls.IMP_PY_SOURCE_ROOT, name=name, path=dotted_dir)
+        logger.debug("Python source root: {name} -> {path}", name=name, path=dotted_dir)
 
 
 def discover_python_source_roots(repo_path: Path) -> dict[str, list[tuple[str, str]]]:

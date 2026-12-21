@@ -794,9 +794,7 @@ def _find_prototypes(
             is not None
         ):
             raise SignatureRefused(
-                cs.SIGNATURE_C_SHARED_PRIVATE_PROTO.format(
-                    qn=header.qn, path=proto.path, other=other
-                )
+                f"Cannot change the signature of {header.qn}: private declaration in shared header `{proto.path}` is also included by `{other}`"
             )
     return found
 
@@ -939,12 +937,7 @@ def _refuse_proto_param_conflicts(
         name = _text(ident, source)
         if name in seen:
             raise SignatureRefused(
-                cs.SIGNATURE_C_DUPLICATE_PROTO_PARAM.format(
-                    qn=header.qn,
-                    path=proto.path,
-                    line=proto.params_node.start_point[0] + 1,
-                    name=name,
-                )
+                f"Cannot change the signature of {header.qn}: prototype at {proto.path}:{proto.params_node.start_point[0] + 1} declares `{name}` more than once"
             )
         seen.add(name)
 

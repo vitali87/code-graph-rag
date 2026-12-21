@@ -6,7 +6,6 @@ from pathlib import Path
 from loguru import logger
 
 from ... import constants as cs
-from ... import logs as ls
 from ...utils.path_utils import (
     is_regular_file,
     is_utf8_name,
@@ -14,7 +13,10 @@ from ...utils.path_utils import (
     walk_tree,
 )
 
-_PUBSPEC_NAME = re.compile(cs.DART_PUBSPEC_NAME_PATTERN, re.MULTILINE)
+_PUBSPEC_NAME = re.compile(
+    r"^name:[ \t]*['\"]?([A-Za-z_]\w*)['\"]?[ \t]*(?:#.*)?$",
+    re.MULTILINE | re.ASCII,
+)
 
 
 def discover_dart_packages(
@@ -57,7 +59,7 @@ def discover_dart_packages(
         if name in packages:
             continue
         packages[name] = rel_posix.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
-        logger.debug(ls.IMP_DART_PACKAGE, package=name, path=rel_posix)
+        logger.debug("Dart package: {package} -> {path}", package=name, path=rel_posix)
     return packages
 
 

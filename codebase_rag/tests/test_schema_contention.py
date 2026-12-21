@@ -131,11 +131,9 @@ def test_only_missing_indexes_warn_once(messages: list[str]) -> None:
     assert db.ingestor.ensure_constraints() == 0
     assert len(db.ddl) == cs.MG_TRANSIENT_RETRY_ATTEMPTS
     [warning] = [line for line in messages if line.startswith(("ERROR", "WARNING"))]
-    assert (
-        warning.startswith("WARNING")
-        and "Module.path" in warning
-        and "Project.name" in warning
-    )
+    assert warning.startswith("WARNING")
+    assert "Module.path" in warning
+    assert "Project.name" in warning
     assert not any(ls.MG_INDEXES_DONE in line for line in messages)
 
 
@@ -150,4 +148,5 @@ def test_transient_retry_budget_spans_constraints_and_indexes(
     assert len(db.ddl) == cs.MG_TRANSIENT_RETRY_ATTEMPTS + 1
     assert sum(q.startswith("CREATE CONSTRAINT") for q in db.ddl) == 2
     [warning] = [line for line in messages if line.startswith(("ERROR", "WARNING"))]
-    assert "Module.path" in warning and "Project.name" not in warning
+    assert "Module.path" in warning
+    assert "Project.name" not in warning

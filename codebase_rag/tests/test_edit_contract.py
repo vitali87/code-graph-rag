@@ -791,3 +791,41 @@ def test_the_assembled_delta_actually_carries_stale_importers() -> None:
     delta = structural_delta(lambda *_args, **_kwargs: [], "p", before, after)
 
     assert [entry["importer"] for entry in delta["stale_importers"]] == ["p.pkg.app"]
+
+
+def test_signature_contract_checks_target_and_body_not_unrelated_calls() -> None:
+    targeted = {
+        **_site("pkg/app.py", 9, cs.DELTA_ARITY_TOO_MANY),
+        "caller": "p.pkg.app.run",
+        "callee": "p.pkg.util.helper",
+    }
+    inside = {
+        **_site("pkg/util.py", 8, cs.DELTA_ARITY_TOO_FEW),
+        "caller": "p.pkg.util.helper.inner",
+        "callee": "p.pkg.other.function",
+    }
+    nested = {
+        **_site("pkg/app.py", 9, cs.DELTA_ARITY_TOO_FEW),
+        "col": 18,
+        "caller": "p.pkg.app.run",
+        "callee": "p.pkg.other.needs_arg",
+    }
+    unrelated = {
+        **_site("pkg/app.py", 14, cs.DELTA_ARITY_TOO_MANY),
+        "caller": "p.pkg.app.run",
+        "callee": "p.pkg.other.function",
+    }
+    expectation = change_signature_expectation(
+        [],
+        affected_callers=("p.pkg.util.helper",),
+        edited_spans=(("pkg/app.py", 9, 10, 9, 32),),
+    )
+    assert verify(expectation, _delta(arity_findings=[unrelated])).ok
+    verdict = verify(
+        expectation, _delta(arity_findings=[targeted, inside, nested, unrelated])
+    )
+    assert not verdict.ok
+    assert "pkg/app.py:9" in verdict.failures[0]
+    assert "pkg/util.py:8" in verdict.failures[0]
+    assert "pkg/app.py:9:18" in verdict.failures[0]
+    assert "pkg/app.py:14" not in verdict.failures[0]
