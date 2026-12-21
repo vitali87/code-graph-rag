@@ -1468,16 +1468,48 @@ class JsTypeInferenceEngine:
             return None
 
         # A declared return annotation is the cheapest, most reliable source;
-        # body analysis is the fallback (issue #1303).
+        # body analysis is the fallback (issue #1303). Resolve annotations in
+        # the method's declaring module so an imported factory's `Result` does
+        # not bind to an unrelated `Result` in the caller's module.
+        declaring_module = self._module_of_qn(class_qn) or module_qn
         return_type = self._annotated_return_type_of(
-            method_node, module_qn
+            method_node, declaring_module
         ) or self._analyze_return_statements(method_node, method_qn)
+        if return_type and declaring_module != module_qn:
+            return_type = self._qualify_cross_module_return(
+                return_type, declaring_module
+            )
         logger.debug(
             "Analyzed return statements for {method_qn}, got type: {return_type}",
             method_qn=method_qn,
             return_type=return_type,
         )
         return return_type
+
+    def _module_of_qn(self, qn: str) -> str | None:
+        if self._module_qn_to_file_path is not None:
+            candidate = qn
+            while cs.SEPARATOR_DOT in candidate:
+                candidate = candidate.rpartition(cs.SEPARATOR_DOT)[0]
+                if candidate in self._module_qn_to_file_path:
+                    return candidate
+        prefix, sep, _ = qn.rpartition(cs.SEPARATOR_DOT)
+        return prefix if sep else None
+
+    def _qualify_cross_module_return(
+        self, return_type: str, declaring_module: str
+    ) -> str | None:
+        if (element := _container_element(return_type)) is not None:
+            if cs.SEPARATOR_DOT in element:
+                return return_type
+            candidate = f"{declaring_module}{cs.SEPARATOR_DOT}{element}"
+            if candidate in self.function_registry:
+                return self._element_marker(candidate)
+            return None
+        if cs.SEPARATOR_DOT in return_type:
+            return return_type
+        candidate = f"{declaring_module}{cs.SEPARATOR_DOT}{return_type}"
+        return candidate if candidate in self.function_registry else None
 
     def _resolve_js_class_name(self, class_name: str, module_qn: str) -> str | None:
         if module_qn in self.import_processor.import_mapping:

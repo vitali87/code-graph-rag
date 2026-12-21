@@ -105,6 +105,30 @@ export function destructuredClass() {
   return new DefBox().size() + DefBox.make().size();
 }
 """,
+    "src/other_result.ts": """export class Result {
+  go(): number { return 99; }
+}
+""",
+    "src/factory.ts": """class Result {
+  go(): number { return 42; }
+}
+class Factory {
+  static make(): Result { return new Result(); }
+}
+export = Factory;
+""",
+    "src/factory_caller.ts": """import Factory = require("./factory");
+import { Result } from "./other_result";
+export function run(): number {
+  const x = Factory.make();
+  const y = new Result();
+  return x.go() + y.go();
+}
+export function onlyFactory(): number {
+  const x = Factory.make();
+  return x.go();
+}
+""",
     "src/consumer.ts": """import API = require("./barrel");
 import paren = require("./wrapped_paren");
 import asConst = require("./wrapped_const");
@@ -262,4 +286,18 @@ def test_commonjs_destructured_default_property(graph: MagicMock) -> None:
     ) == {
         "box.Box.make",
         "box.Box.size",
+    }
+
+
+def test_export_assignment_factory_return_resolves_in_declaring_module(
+    graph: MagicMock,
+) -> None:
+    assert _targets(graph, cs.RelationshipType.CALLS, "factory_caller.onlyFactory") == {
+        "factory.Factory.make",
+        "factory.Result.go",
+    }
+    assert _targets(graph, cs.RelationshipType.CALLS, "factory_caller.run") == {
+        "factory.Factory.make",
+        "factory.Result.go",
+        "other_result.Result.go",
     }
