@@ -8162,7 +8162,7 @@ class GraphUpdater:
             return self._go_member_owner_keys(keys)
         pairs = [
             (member, owner)
-            for row in self._go_member_owner_rows(keys)
+            for row in self._member_owner_rows(keys, (cs.EXT_GO,))
             if isinstance(member := row.get(cs.KEY_MEMBER_PATH), str)
             and isinstance(owner := row.get(cs.KEY_PATH), str)
         ]
@@ -8172,25 +8172,37 @@ class GraphUpdater:
         """The files declaring the types the Go files at `keys` attach
         methods to, read from the graph as `_foreign_member_keys` reads the
         other direction."""
+        return self._member_owner_keys(keys, (cs.EXT_GO,))
+
+    def _cpp_member_owner_keys(self, keys: Collection[str]) -> list[str]:
+        # A changed alias can move a definition from one class to another.
+        # Its old body (and nested lambdas) hangs off the class header, so
+        # replacing the source file alone leaves both bindings (#3648).
+        return self._member_owner_keys(keys, cs.CPP_EXTENSIONS)
+
+    def _member_owner_keys(
+        self, keys: Collection[str], extensions: tuple[str, ...]
+    ) -> list[str]:
         return sorted(
             {
                 path
-                for row in self._go_member_owner_rows(keys)
+                for row in self._member_owner_rows(keys, extensions)
                 if isinstance(path := row.get(cs.KEY_PATH), str) and path
             }
         )
 
-    def _go_member_owner_rows(self, keys: Collection[str]) -> list[ResultRow]:
-        """The graph's rows pairing each Go file at `keys` with a file
-        declaring a type it attaches methods to (`cs.CYPHER_MEMBER_OWNER_PATHS`)."""
-        go_keys = sorted(key for key in keys if key.endswith(cs.EXT_GO))
-        if not go_keys or not isinstance(self.ingestor, QueryProtocol):
+    def _member_owner_rows(
+        self, keys: Collection[str], extensions: tuple[str, ...]
+    ) -> list[ResultRow]:
+        """Pair each member file with the file declaring its owner."""
+        member_keys = sorted(key for key in keys if key.endswith(extensions))
+        if not member_keys or not isinstance(self.ingestor, QueryProtocol):
             return []
         try:
             return self.ingestor.fetch_all(
                 cs.CYPHER_MEMBER_OWNER_PATHS,
                 {
-                    cs.CYPHER_PARAM_PATHS: go_keys,
+                    cs.CYPHER_PARAM_PATHS: member_keys,
                     cs.KEY_PROJECT_NAME: self.project_name,
                     cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
                 },
@@ -11042,6 +11054,7 @@ class GraphUpdater:
             # methods' old nodes; their own other members join below, as
             # every type's do (issues #2483, #3781).
             owners = self._go_member_owners(present, eligible_by_key)
+            owners.extend(self._cpp_member_owner_keys({*present, *deleted_keys}))
             reindexed_keys = self._queue_affected_callers(
                 owners,
                 present,
@@ -13053,7 +13066,10 @@ class GraphUpdater:
         frontier = sorted(scope)
         while frontier:
             joined: list[str] = []
-            for key in self._foreign_member_keys(frontier):
+            for key in (
+                *self._foreign_member_keys(frontier),
+                *self._cpp_member_owner_keys(frontier),
+            ):
                 if key in scope:
                     continue
                 scope.add(key)

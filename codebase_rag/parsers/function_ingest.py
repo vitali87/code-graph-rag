@@ -238,7 +238,7 @@ class _DeferredMethod(NamedTuple):
     """
 
     method_name: str
-    class_lookup: CppClassLookup
+    class_lookup: CppClassLookup | None
     fallback_class_qn: str
     method_props: PropertyDict
     return_type: str | None
@@ -264,25 +264,12 @@ class _DeferredGoMethod(NamedTuple):
 
 
 class _DeferredCppContainment(NamedTuple):
-    """DEFINES from an out-of-class C++ method to a function nested in its body.
-
-    The parent method's final qn is only known after the deferred method
-    resolution binds it to its class (declared in a possibly later-parsed
-    header), so the containment edge must wait for that pass. class_lookup
-    carries the definition site's enclosing namespaces: the written qualifier
-    inside `namespace beta { void Widget::print() ... }` is just `Widget`, and
-    without the namespace two same-leaf classes are indistinguishable.
-    """
+    """A child of an out-of-class method whose final binding is still pending."""
 
     child_qn: str
-    class_lookup: CppClassLookup
-    method_name: str
     module_qn: str
-    # A lambda also gets the creation-site REFERENCES from the method.
-    is_lambda: bool = False
-    # The enclosing method's span: an overload registers under a suffixed qn
-    # (`Widget.run@8`) that the class and method names alone cannot rebuild.
-    parent_span: FunctionSpanKey | None = None
+    parent_span: FunctionSpanKey
+    is_lambda: bool
 
 
 # Where a C++ declaration stops being a statement in a function body: the
@@ -888,61 +875,33 @@ class FunctionIngestMixin:
                     yield candidate_qn
 
     def _resolve_cpp_definition_class(
-        self, class_lookup: CppClassLookup, module_qn: str
+        self, class_lookup: CppClassLookup | None, module_qn: str
     ) -> str | None:
         """The class an out-of-line definition in *module_qn* binds to, or None.
 
         Run once every class is registered. A class at a path C++ looks up
         wins; after that, the leaf match below.
         """
+        if class_lookup is None:
+            return None
         candidates = out_of_line.scope_candidates(class_lookup)
         if class_qn := self._find_namespace_scoped_cpp_class(candidates, module_qn):
             return class_qn
-        # Nothing at a looked-up path. A using-directive, an alias in a header,
+        # Nothing at a looked-up path. A using-directive
         # or a namespace the parse lost can still put the class elsewhere, so
         # the leaf match stands in, on the innermost and the bare spelling as
         # before, but only for a class nested no deeper than the qualifier
         # written says: `Writer` is not `Impl::Writer` or `Outer::log::Writer`.
         # No class at all leaves the definition unattached rather than
         # misattached (#3137).
-        nested: list[str] = []
+        if class_lookup.declared_in is not None:
+            return None
         for candidate in dict.fromkeys((candidates[0], candidates[-1])):
             for class_qn in self._cpp_classes_ending_with(candidate):
                 if not self._is_cpp_class_visible_from(class_qn, module_qn):
                     continue
                 if not self._nests_beyond(class_qn, class_lookup.name):
                     return class_qn
-                nested.append(class_qn)
-        # A nested class is reached only through an alias its own header
-        # declares (`using Inner = Outer::Inner;`), the usual way a header
-        # publishes one, and only when that alias names exactly this class.
-        # An alias in some other header needs the includes followed.
-        return next(
-            (
-                class_qn
-                for class_qn in dict.fromkeys(nested)
-                if self._header_alias_names(class_qn, class_lookup)
-            ),
-            None,
-        )
-
-    def _header_alias_names(self, class_qn: str, class_lookup: CppClassLookup) -> bool:
-        if (path := self._cpp_class_file(class_qn)) is None or (
-            through := out_of_line.header_alias_lookup(path, class_lookup)
-        ) is None:
-            return False
-        return self._cpp_class_scoped_path(class_qn) in out_of_line.scope_candidates(
-            through
-        )
-
-    def _cpp_class_file(self, class_qn: str) -> Path | None:
-        # The file on disk that declares the class: its module's on a full or
-        # incremental run alike, else the path its rehydrated node records.
-        owner = self._cpp_class_module_qn(class_qn)
-        if owner is not None and (path := self.module_qn_to_file_path.get(owner)):
-            return path
-        if rehydrated := self.rehydrated_definition_paths.get(class_qn):
-            return self.repo_path / rehydrated
         return None
 
     def _find_namespace_scoped_cpp_class(
@@ -1062,7 +1021,9 @@ class FunctionIngestMixin:
 
         # Scope-first (see resolve_deferred_cpp_methods): the enclosing
         # namespaces distinguish same-leaf classes.
-        class_lookup = out_of_line.class_lookup(func_node, class_name)
+        class_lookup = out_of_line.class_lookup(
+            func_node, class_name, module_qn, self.import_processor
+        )
         class_qn, resolved = self._resolve_cpp_scoped_class(
             class_lookup, class_name, module_qn
         )
@@ -1091,15 +1052,17 @@ class FunctionIngestMixin:
         return True
 
     def _resolve_cpp_scoped_class(
-        self, class_lookup: CppClassLookup, class_name: str, module_qn: str
+        self, class_lookup: CppClassLookup | None, class_name: str, module_qn: str
     ) -> tuple[str, bool]:
         # Only a class at the innermost path C++ looks up binds here.
         # Anything else waits for resolve_deferred_cpp_methods: a closer class
         # than the one registered by now may sit in a header parsed later, so
         # binding to an outer namespace's class, or a same-leaf class, would
         # depend on file names (#3137).
-        if class_qn := self._find_namespace_scoped_cpp_class(
-            out_of_line.scope_candidates(class_lookup)[:1], module_qn
+        if class_lookup is not None and (
+            class_qn := self._find_namespace_scoped_cpp_class(
+                out_of_line.scope_candidates(class_lookup)[:1], module_qn
+            )
         ):
             return class_qn, True
         normalized = class_name.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
@@ -1162,7 +1125,7 @@ class FunctionIngestMixin:
         self,
         func_node: Node,
         module_qn: str,
-        class_lookup: CppClassLookup,
+        class_lookup: CppClassLookup | None,
         class_qn: str,
         file_path: Path | None,
         return_type: str | None,
@@ -2488,17 +2451,9 @@ class FunctionIngestMixin:
             enclosing
         ):
             return False
-        class_name = cpp_utils.extract_class_name_from_out_of_class_method(enclosing)
-        method_name = cpp_utils.extract_function_name(enclosing)
-        if not class_name or not method_name:
-            return False
-        # Looked up exactly as the enclosing method's own class is, so the
-        # child hangs off the node that method was bound to.
         self._deferred_cpp_containment.append(
             _DeferredCppContainment(
                 child_qn=child_qn,
-                class_lookup=out_of_line.class_lookup(enclosing, class_name),
-                method_name=method_name,
                 module_qn=module_qn,
                 is_lambda=func_node.type == cs.TS_CPP_LAMBDA_EXPRESSION,
                 parent_span=function_span_key(module_qn, enclosing),
@@ -2669,18 +2624,12 @@ class FunctionIngestMixin:
             return 0
         emitted = 0
         for entry in deferred:
-            # The class resolves as the enclosing method's did (alpha.Widget
-            # beats a same-leaf beta.Widget), so the edge reaches its node.
             parent_spec = (
                 cs.NodeLabel.MODULE,
                 cs.KEY_QUALIFIED_NAME,
                 entry.module_qn,
             )
-            recorded = (
-                self.function_locations.get(entry.parent_span)
-                if entry.parent_span is not None
-                else None
-            )
+            recorded = self.function_locations.get(entry.parent_span)
             if (
                 recorded is not None
                 and recorded.label == cs.NodeLabel.METHOD.value
@@ -2692,18 +2641,6 @@ class FunctionIngestMixin:
                     cs.NodeLabel.METHOD,
                     cs.KEY_QUALIFIED_NAME,
                     recorded.qualified_name,
-                )
-            elif (
-                class_qn := self._resolve_cpp_definition_class(
-                    entry.class_lookup, entry.module_qn
-                )
-            ) and (
-                parent_qn := f"{class_qn}{cs.SEPARATOR_DOT}{entry.method_name}"
-            ) in self.function_registry:
-                parent_spec = (
-                    cs.NodeLabel.METHOD,
-                    cs.KEY_QUALIFIED_NAME,
-                    parent_qn,
                 )
             self.ingestor.ensure_relationship_batch(
                 parent_spec,
