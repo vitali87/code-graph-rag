@@ -20,6 +20,7 @@ from loguru import logger
 from .. import constants as cs
 from .. import logs as ls
 from ..utils.path_utils import cached_relative_path, cached_resolve_posix
+from . import ast_grep_imports as imports
 from . import ast_grep_instances as instances
 from . import ast_grep_ruby
 from .ast_grep_elixir import definition_head
@@ -34,6 +35,8 @@ from .ast_grep_scope import (
 from .flat_module import emit_flat_module
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator
+
     from ast_grep_py import SgNode
 
     from ..services import IngestorProtocol
@@ -395,6 +398,8 @@ class AstGrepTier:
         "_configs",
         "_languages_without_extra",
         "_unparsed",
+        "_sources",
+        "_pending_imports",
         "module_qn_to_file_path",
     )
 
@@ -402,6 +407,8 @@ class AstGrepTier:
         self, ingestor: IngestorProtocol, repo_path: Path, project_name: str
     ) -> None:
         self._ingestor = ingestor
+        self._sources: dict[str, imports.Source] = {}
+        self._pending_imports: list[str] = []
         self._repo_path = repo_path
         self._project_name = project_name
         self._configs: dict[str, _LangConfig] = {}
@@ -445,6 +452,8 @@ class AstGrepTier:
 
     def reset_unparsed(self) -> None:
         self._unparsed.clear()
+        self._sources.clear()
+        self._pending_imports.clear()
 
     def warn_unparsed(self) -> None:
         """Name, once per sync, the files left as bare File nodes.
@@ -497,7 +506,8 @@ class AstGrepTier:
         for definition in placed:
             self._emit_definition(definition, relative_path, absolute_path)
         instances.emit_implementations(self._ingestor, placed, declarations, module_qn)
-        self._extract_imports(root, config.imports, file_path, module_qn)
+        self._sources[relative_path] = self._source(root, config, file_path, source)
+        self._pending_imports.append(relative_path)
 
     def _collect_declarations(
         self, root: SgNode, config: _LangConfig, file_path: Path
@@ -619,22 +629,48 @@ class AstGrepTier:
                 return child.text()
         return None
 
+    def _source(
+        self, root: SgNode, config: _LangConfig, file_path: Path, source: str
+    ) -> imports.Source:
+        return imports.source(
+            root,
+            config.ast_grep_id,
+            self._extract_imports(root, config, file_path, source),
+        )
+
     def _extract_imports(
-        self,
-        root: SgNode,
-        rules: tuple[_Rule, ...],
-        file_path: Path,
-        module_qn: str,
-    ) -> None:
-        for rule in rules:
+        self, root: SgNode, config: _LangConfig, file_path: Path, source: str
+    ) -> Iterator[imports.Import]:
+        lines: list[str] | None = None
+        for rule in config.imports:
             for node in self._find_all(root, rule, file_path):
                 if rule.pattern is not None:
                     target_node = node.get_match(_PATH_METAVAR)
                     target = target_node.text() if target_node is not None else None
                 else:
                     target = self._definition_name(node, rule)
-                if target:
-                    self._emit_import(_strip_quotes(target), module_qn)
+                if not target:
+                    continue
+                if lines is None:
+                    lines = source.split("\n")
+                # Graph sites use byte columns. ast-grep counts characters.
+                span = node.range()
+                site = (
+                    span.start.line + 1,
+                    len(
+                        lines[span.start.line][: span.start.column].encode(
+                            cs.ENCODING_UTF8
+                        )
+                    ),
+                    span.end.line + 1,
+                    len(
+                        lines[span.end.line][: span.end.column].encode(cs.ENCODING_UTF8)
+                    ),
+                )
+                for ref in imports.imports(
+                    config.ast_grep_id, node, _strip_quotes(target)
+                ):
+                    yield ref._replace(site=site)
 
     def _find_all(self, root: SgNode, rule: _Rule, file_path: Path) -> list[SgNode]:
         try:
@@ -717,21 +753,65 @@ class AstGrepTier:
             (definition.label, cs.KEY_QUALIFIED_NAME, definition.qualified_name),
         )
 
-    def _emit_import(self, target: str, module_qn: str) -> None:
-        if not target:
-            return
-        # every require target is treated as an external module; local
-        # require_relative resolution needs path handling this tier skips.
-        self._ingestor.ensure_node_batch(
-            cs.NodeLabel.EXTERNAL_MODULE,
-            {
-                cs.KEY_NAME: target,
-                cs.KEY_QUALIFIED_NAME: target,
-                cs.KEY_PATH: target,
-            },
+    def finish_imports(self) -> None:
+        # Both ends now exist, including forward references and cycles.
+        if self._pending_imports:
+            imports.Index(self._project_name, self._sources).emit(
+                self._ingestor, self._pending_imports
+            )
+        self._pending_imports.clear()
+        self._sources.clear()
+
+    def import_waiters(
+        self, keys: Iterable[str], changed: set[str], graph: IngestorProtocol
+    ) -> set[str]:
+        """Seed unchanged providers and re-parse only importers whose targets moved."""
+        if not self._configs:
+            return set()
+        languages = {
+            c.ast_grep_id
+            for key in changed
+            if (c := self._configs.get(Path(key).suffix))
+        }
+        if not languages:
+            return set()
+        extensions = [
+            suffix
+            for suffix, config in self._configs.items()
+            if config.ast_grep_id in languages
+        ]
+        previous = imports.previous_targets(
+            graph, self._project_name, extensions, changed
         )
-        self._ingestor.ensure_relationship_batch(
-            (cs.NodeLabel.MODULE, cs.KEY_QUALIFIED_NAME, module_qn),
-            cs.RelationshipType.IMPORTS,
-            (cs.NodeLabel.EXTERNAL_MODULE, cs.KEY_QUALIFIED_NAME, target),
-        )
+        suffixes = tuple(extensions)
+        for key in keys:
+            if not key.endswith(suffixes):
+                continue
+            file_path = self._repo_path / key
+            if (config := self._configs.get(file_path.suffix)) is None:
+                continue
+            # Path languages only need the importers' ASTs. The other
+            # languages expose declarations independent of file names.
+            if (
+                config.ast_grep_id not in imports.NAMED_LANGUAGES
+                and key not in previous
+            ):
+                self._sources[key] = imports.Source(config.ast_grep_id)
+                continue
+            if (facts := self._read_source(file_path, config)) is not None:
+                self._sources[key] = facts
+        return imports.Index(self._project_name, self._sources).moved(previous)
+
+    def _read_source(
+        self, file_path: Path, config: _LangConfig
+    ) -> imports.Source | None:
+        from ast_grep_py import SgRoot
+
+        try:
+            source = imports.read_unchanged(file_path, self._repo_path)
+            if source is None:
+                return None
+            root = SgRoot(source, config.ast_grep_id).root()
+            return self._source(root, config, file_path, source)
+        except (OSError, RuntimeError, ValueError):
+            return None
