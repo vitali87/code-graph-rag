@@ -74,19 +74,38 @@ def _extract_class_qn(method_qn: str) -> str | None:
     return cs.SEPARATOR_DOT.join(qn_parts[:-1]) if len(qn_parts) >= 2 else None
 
 
+def receiver_operand(node: Node | None) -> Node | None:
+    while node is not None and node.type in cs.TS_TYPE_KEEPING_WRAPPERS:
+        node = next((c for c in node.named_children if c.type != cs.TS_COMMENT), None)
+    return node
+
+
 def extract_method_call(member_expr_node: Node) -> str | None:
-    object_node = member_expr_node.child_by_field_name(cs.FIELD_OBJECT)
-    property_node = member_expr_node.child_by_field_name(cs.FIELD_PROPERTY)
-
-    if object_node and property_node:
-        object_text = object_node.text
-        property_text = property_node.text
-
-        if object_text and property_text:
-            object_name = safe_decode_text(object_node)
-            property_name = safe_decode_text(property_node)
-            return f"{object_name}{cs.SEPARATOR_DOT}{property_name}"
-
+    # `a?.b!.m` looks up the same binding as `a.b.m`. Read property
+    # tokens, leaving arguments, strings and computed keys intact (#3090).
+    parts: list[str] = []
+    member = member_expr_node
+    while member.type == cs.TS_MEMBER_EXPRESSION:
+        prop = safe_decode_text(member.child_by_field_name(cs.FIELD_PROPERTY))
+        obj = member.child_by_field_name(cs.FIELD_OBJECT)
+        receiver = receiver_operand(obj)
+        if not prop or receiver is None:
+            return None
+        parts.append(prop)
+        if receiver.type == cs.TS_MEMBER_EXPRESSION:
+            member = receiver
+            continue
+        # construction_at needs the original byte span, wrappers included.
+        root = (
+            receiver
+            if receiver.type
+            in (cs.TS_IDENTIFIER, cs.TS_THIS, cs.KEYWORD_SUPER, cs.TS_CALL_EXPRESSION)
+            else obj
+        )
+        if not (name := safe_decode_text(root)):
+            return None
+        parts.append(name)
+        return cs.SEPARATOR_DOT.join(reversed(parts))
     return None
 
 
@@ -486,9 +505,8 @@ def construction_at(root: Node, start: int, text: str) -> Node | None:
     node = root.named_descendant_for_byte_range(start, end)
     if node is None or node.start_byte != start or node.end_byte != end:
         return None
-    while node.type == cs.TS_PARENTHESIZED_EXPRESSION and node.named_child_count == 1:
-        node = node.named_children[0]
-    return node if node.type == cs.TS_NEW_EXPRESSION else None
+    node = receiver_operand(node)
+    return node if node is not None and node.type == cs.TS_NEW_EXPRESSION else None
 
 
 _BINDING_WRAPPER_TYPES = cs.TS_CAST_WRAPPER_TYPES | {cs.TS_PARENTHESIZED_EXPRESSION}

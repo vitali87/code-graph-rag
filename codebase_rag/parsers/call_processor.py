@@ -2500,8 +2500,7 @@ def _ts_cast_target(member: Node) -> tuple[Node, str] | None:
     # `(s as Service).handle()` and `(<Service>s).handle()` (issue #2890).
     receiver = member.child_by_field_name(cs.FIELD_OBJECT)
     method = member.child_by_field_name(cs.FIELD_PROPERTY)
-    while receiver is not None and receiver.type in cs.TS_TYPE_KEEPING_WRAPPERS:
-        receiver = receiver.named_child(0)
+    receiver = js_ts_utils.receiver_operand(receiver)
     if receiver is None or method is None or method.text is None:
         return None
     target: Node | None = None
@@ -6252,10 +6251,10 @@ class CallProcessor:
                 asserted_call := _go_asserted_receiver_call_name(func_child)
             ):
                 return asserted_call
-            case cs.TS_MEMBER_EXPRESSION if language in _JS_TS_LANGUAGES and (
-                cast_call := _ts_cast_receiver_call_name(func_child)
-            ):
-                return cast_call
+            case cs.TS_MEMBER_EXPRESSION if language in _JS_TS_LANGUAGES:
+                return _ts_cast_receiver_call_name(
+                    func_child
+                ) or js_ts_utils.extract_method_call(func_child)
             case (
                 cs.TS_IDENTIFIER
                 | cs.TS_ATTRIBUTE
@@ -9146,10 +9145,51 @@ class CallProcessor:
             return self._csharp_construction_by_arity(call_node, call_name, callee_info)
         if (
             ctx.is_js_ts
+            and call_name.count(cs.SEPARATOR_DOT) == 1
+            and self._js_hidden_class_receiver(
+                ctx, call_node, call_name, callee_info[1] if callee_info else None
+            )
+        ):
+            # `Api?.load()` and `Api.load()` both read the nearer value.
+            # Let its declaration select the instance method, if any.
+            self._resolver.last_resolution = cs.EdgeResolution.HEURISTIC
+            callee_info = None
+        if (
+            ctx.is_js_ts
             and self._resolver.last_resolution == cs.EdgeResolution.HEURISTIC
         ):
             return self._judge_js_member_pick(ctx, call_node, call_name, callee_info)
         return callee_info
+
+    def _js_hidden_class_receiver(
+        self, ctx: _CallScanContext, call: Node, call_name: str, target: str | None
+    ) -> bool:
+        name, dot, _ = call_name.partition(cs.SEPARATOR_DOT)
+        imports = self._resolver.import_processor.import_mapping.get(ctx.module_qn, {})
+        owner = imports.get(name, f"{ctx.module_qn}{dot}{name}")
+        if target is None:
+            # A parameter can already have vetoed the import. Its declared
+            # instance type still gets a chance to answer the member.
+            if name not in imports or name not in self._resolver.js_parameter_names.get(
+                ctx.caller_qn, ()
+            ):
+                return False
+        elif owner != target.rpartition(cs.SEPARATOR_DOT)[0]:
+            return False
+        if self._resolver.function_registry.get(owner) != NodeType.CLASS:
+            return False
+        func = call.child_by_field_name(cs.FIELD_FUNCTION)
+        if func is None or func.type != cs.TS_MEMBER_EXPRESSION:
+            return False
+        receiver = js_ts_utils.receiver_operand(
+            func.child_by_field_name(cs.FIELD_OBJECT)
+        )
+        js = self._resolver.type_inference.js_type_inference
+        return (
+            receiver is not None
+            and receiver.type == cs.TS_IDENTIFIER
+            and js._js_bound_by_enclosing_callable(receiver, name, ctx.language)
+        )
 
     def _csharp_construction_by_arity(
         self,
@@ -9288,17 +9328,15 @@ class CallProcessor:
         # Read h.store.client from the inside out, looking up each field
         # in its declaring module. A chain can be arbitrarily long (#3003).
         fields: list[str] = []
-        while receiver is not None:
-            if receiver.type in cs.TS_TYPE_KEEPING_WRAPPERS:
-                receiver = receiver.named_child(0)
-                continue
-            if receiver.type != cs.TS_MEMBER_EXPRESSION:
-                break
+        receiver = js_ts_utils.receiver_operand(receiver)
+        while receiver is not None and receiver.type == cs.TS_MEMBER_EXPRESSION:
             prop = receiver.child_by_field_name(cs.FIELD_PROPERTY)
             if prop is None or not (field := safe_decode_text(prop)):
                 return None
             fields.append(field)
-            receiver = receiver.child_by_field_name(cs.FIELD_OBJECT)
+            receiver = js_ts_utils.receiver_operand(
+                receiver.child_by_field_name(cs.FIELD_OBJECT)
+            )
         if receiver is None:
             return None
         declared = self._js_receiver_root(ctx, receiver)
@@ -9361,6 +9399,17 @@ class CallProcessor:
                 and declarator.type == cs.TS_VARIABLE_DECLARATOR
                 else None
             )
+            # An untyped write or an ambiguous join invalidated the
+            # initializer. A fresh lookup must not resurrect its class.
+            if (
+                annotation is None
+                and ctx.span_bindings
+                and self._narrowest_span_binding(
+                    name, ident.start_byte, ctx.span_bindings, ctx.span_bindings_by_name
+                )
+                == cs.UNTYPED_SPAN_BINDING
+            ):
+                return None
             if annotation is not None:
                 return self._ts_annotation_declaration(annotation, ctx.module_qn)
         class_qn = self._js_introduction_class_qn(
