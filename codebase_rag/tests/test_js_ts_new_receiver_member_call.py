@@ -600,3 +600,38 @@ def test_block_and_function_require_imports_are_not_treated_as_shadows(
     assert _callees(mock_ingestor, f"{project}.fn_app.run") == {
         f"{project}.shapes.Circle.area": cs.EdgeResolution.EXACT
     }
+
+
+def test_wildcard_barrel_excludes_alias_only_declarations(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # Codex P2, PR #4154: `export * from "./aliased"` must not expose `Circle`
+    # when `./aliased` exports it only as `Alias`, nor cause ambiguity when the
+    # barrel also stars `./real` which actually exports `Circle`.
+    project = _index(
+        temp_repo / "wildcard_alias",
+        {
+            "aliased.ts": "class Circle { area() { return 0 } }\nexport { Circle as Alias };\n",
+            "real.ts": "export class Circle { area() { return 7 } }\n",
+            "barrel_only.ts": 'export * from "./aliased";\n',
+            "barrel_both.ts": 'export * from "./aliased";\nexport * from "./real";\n',
+            "barrel_named.ts": 'export { Circle } from "./aliased";\n',
+            "app.ts": """import * as only from "./barrel_only";
+import * as both from "./barrel_both";
+import * as named from "./barrel_named";
+export function missingThroughStar() { return new only.Circle().area(); }
+export function aliasThroughStar() { return new only.Alias().area(); }
+export function realThroughDualStar() { return new both.Circle().area(); }
+export function invalidNamedReexport() { return new named.Circle().area(); }
+""",
+        },
+        mock_ingestor,
+    )
+    assert not _callees(mock_ingestor, f"{project}.app.missingThroughStar")
+    assert _callees(mock_ingestor, f"{project}.app.aliasThroughStar") == {
+        f"{project}.aliased.Circle.area": cs.EdgeResolution.EXACT
+    }
+    assert _callees(mock_ingestor, f"{project}.app.realThroughDualStar") == {
+        f"{project}.real.Circle.area": cs.EdgeResolution.EXACT
+    }
+    assert not _callees(mock_ingestor, f"{project}.app.invalidNamedReexport")
