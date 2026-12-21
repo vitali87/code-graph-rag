@@ -941,12 +941,21 @@ class TypeInferenceEngine:
         element_entries = engine.collect_element_entries(caller_node)
         if class_context:
             span = (caller_node.start_byte, caller_node.end_byte)
-            for field, elem in self.class_field_element_types.get(
+            # A nested field (`self.inner.items`) is common for Arc-backed state.
+            owners = {cs.KEYWORD_SELF: class_context}
+            for field, type_name in self.class_field_types.get(
                 class_context, {}
             ).items():
-                element_entries.append(
-                    (f"{cs.KEYWORD_SELF}{cs.SEPARATOR_DOT}{field}", elem, *span, 0)
-                )
+                owner = self._resolve_rust_type_qn(type_name, module_qn, exact=True)
+                if owner in self.class_field_element_types:
+                    owners[f"{cs.KEYWORD_SELF}{cs.SEPARATOR_DOT}{field}"] = owner
+            for prefix, owner in owners.items():
+                for field, elem in self.class_field_element_types.get(
+                    owner, {}
+                ).items():
+                    element_entries.append(
+                        (f"{prefix}{cs.SEPARATOR_DOT}{field}", elem, *span, 0)
+                    )
         bindings.extend(
             binding
             for binding in engine.collect_closure_param_bindings(
@@ -954,7 +963,15 @@ class TypeInferenceEngine:
             )
             if self._rust_binding_type_resolves(binding[3], module_qn)
         )
-        return bindings
+        # A typed Some/Ok payload outranks the same arm's variant-name guess.
+        scoped = engine.collect_pattern_bindings(caller_node, element_entries)
+        for index, (start, end, name, target) in enumerate(scoped):
+            if cs.SEPARATOR_DOUBLE_COLON in target and cs.CHAR_ANGLE_OPEN not in target:
+                resolved = self._resolve_rust_type_qn(target, module_qn, exact=True)
+                if cs.SEPARATOR_DOUBLE_COLON in resolved:
+                    # An external element must not bind to a local namesake.
+                    scoped[index] = start, end, name, cs.CHAR_UNDERSCORE
+        return scoped + bindings
 
     def _rust_variant_payload_type(
         self, variant_path: str, scope: _RustPathScope, arm_start: int
