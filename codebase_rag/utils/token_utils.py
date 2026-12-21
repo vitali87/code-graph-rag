@@ -8,7 +8,6 @@ import tiktoken
 from loguru import logger
 
 from .. import constants as cs
-from .. import logs as ls
 from ..types_defs import ResultRow
 
 
@@ -23,7 +22,7 @@ def _get_encoding() -> tiktoken.Encoding | None:
         return tiktoken.get_encoding(cs.TIKTOKEN_ENCODING)
     except Exception as e:  # noqa: BLE001 - any load failure falls back alike
         logger.warning(
-            ls.TIKTOKEN_UNAVAILABLE.format(encoding=cs.TIKTOKEN_ENCODING, error=e)
+            f"Cannot load the {cs.TIKTOKEN_ENCODING} token encoding ({e}); token counts are estimated from text length. Set TIKTOKEN_CACHE_DIR to a directory holding the encoding for exact counts offline."
         )
         return None
 
@@ -53,12 +52,7 @@ def truncate_results_by_tokens(
 
         if total_tokens + row_tokens > max_tokens and kept:
             logger.warning(
-                ls.QUERY_RESULTS_TRUNCATED.format(
-                    kept=len(kept),
-                    total=total_for_log,
-                    tokens=total_tokens,
-                    max_tokens=max_tokens,
-                )
+                f"[Tool:QueryGraph] Results truncated: showing {len(kept)} of {total_for_log} rows ({total_tokens} tokens, limit {max_tokens})"
             )
             return kept, total_tokens, True
 

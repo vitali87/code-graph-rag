@@ -100,11 +100,6 @@ EDIT_CALLS: list[tuple[cs.MCPToolName, dict[str, str | int | list[str]]]] = [
 
 
 @pytest.fixture
-def anyio_backend() -> str:
-    return "asyncio"
-
-
-@pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "proj"
     root.mkdir()

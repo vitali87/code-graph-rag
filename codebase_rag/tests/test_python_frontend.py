@@ -16,6 +16,7 @@ from codebase_rag.capture import ALL_ENABLED
 from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.frontends.protocol import SemanticFacts
 
 jedi = pytest.importorskip("jedi")
 
@@ -24,6 +25,7 @@ from codebase_rag.parsers.py_frontend.frontend import (  # noqa: E402
     _byte_to_char_col,
     _CallSite,
     _char_to_byte_col,
+    _record_site,
     run_python_frontend,
 )
 
@@ -70,8 +72,8 @@ def _calls_edges_for(
     }
 
 
-_ALIASED_REEXPORT = {
-    "pkg/__init__.py": "from .impl import real_fn as f\n",
+_DYNAMIC_ALIAS_REEXPORT = {
+    "pkg/__init__.py": "from . import impl\nf = impl.real_fn\n",
     "pkg/impl.py": "def real_fn():\n    return 1\n",
     "caller.py": "from pkg import f\n\n\ndef use():\n    f()\n",
 }
@@ -92,13 +94,15 @@ def test_jedi_resolves_reexports_decorators_and_repo_local_shadow(
     )
     assert ("proj.caller.use", "proj.pkg.impl.f") in calls
 
-    # 2) Aliased re-export is the JEDI vs HEURISTIC discriminator.
+    # 2) Assignment-bound alias is the JEDI vs HEURISTIC discriminator.
     jedi_calls = _calls_edges_for(
-        tmp_path / "aliased_jedi", _ALIASED_REEXPORT, cs.PythonFrontend.JEDI
+        tmp_path / "aliased_jedi", _DYNAMIC_ALIAS_REEXPORT, cs.PythonFrontend.JEDI
     )
     assert ("proj.caller.use", "proj.pkg.impl.real_fn") in jedi_calls
     heur_calls = _calls_edges_for(
-        tmp_path / "aliased_heur", _ALIASED_REEXPORT, cs.PythonFrontend.HEURISTIC
+        tmp_path / "aliased_heur",
+        _DYNAMIC_ALIAS_REEXPORT,
+        cs.PythonFrontend.HEURISTIC,
     )
     assert ("proj.caller.use", "proj.pkg.impl.real_fn") not in heur_calls
 
@@ -175,3 +179,57 @@ def test_unicode_call_site_and_column_conversions() -> None:
     assert _byte_to_char_col(line, 10) == 9
     assert _byte_to_char_col(line, 13) == 12
     assert _byte_to_char_col(line, 16) == 15
+
+
+def test_record_site_degrades_on_parso_cache_keyerror() -> None:
+    script = MagicMock()
+    script.infer.side_effect = KeyError("evicted")
+    facts = SemanticFacts()
+    _record_site(
+        script, ["x = obj.method()\n"], "a.py", ("method", 1, 8), Path("/repo"), facts
+    )
+    assert not facts.resolved_call_sites
+    assert not facts.external_sites
+
+
+def test_parso_cache_eviction_does_not_abort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from parso import cache
+
+    monkeypatch.setattr(cache, "_CACHED_SIZE_TRIGGER", 5)
+    monkeypatch.setattr(py_fe, "_FILE_BUDGET_SECONDS", 60.0)
+    repo = tmp_path / "proj" / "pkg"
+    repo.mkdir(parents=True)
+    source = (
+        "import asyncio\n\n\nasync def f():\n    return None\n\n\n"
+        "def g():\n    return asyncio.iscoroutinefunction(f)\n"
+    )
+    files = []
+    for index in range(8):
+        path = repo / f"m{index}.py"
+        path.write_text(source, encoding="utf-8")
+        files.append(path)
+    assert run_python_frontend(repo.parent, files) is not None
+
+
+def test_python_frontend_failure_leaves_heuristics_in_charge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from codebase_rag.parsers.frontends.registry import FRONTENDS
+
+    def crash(*_args, **_kwargs):
+        raise RuntimeError("parser cache")
+
+    monkeypatch.setattr(settings, "PYTHON_FRONTEND", cs.PythonFrontend.JEDI)
+    monkeypatch.setattr(FRONTENDS[cs.SupportedLanguage.PYTHON], "run", crash)
+    sites: dict = {}
+    externals: set = set()
+    updater = MagicMock()
+    updater.repo_path = tmp_path
+    updater._parsed_files = [(tmp_path / "a.py", cs.SupportedLanguage.PYTHON)]
+    updater.factory.definition_processor.python_call_sites = sites
+    updater.factory.definition_processor.python_external_sites = externals
+    GraphUpdater._run_python_frontend(updater)
+    assert sites == {}
+    assert externals == set()

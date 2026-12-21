@@ -248,6 +248,7 @@ def test_anthropic_and_minimax_providers_and_context_windows(
         ("claude-sonnet-5", 1_000_000),
         ("claude-opus-4-7", 1_000_000),
         ("claude-haiku-4-5", 200_000),
+        ("MiniMax-M4", 1_000_000),
         ("MiniMax-M3.1-Flash", 1_000_000),
         ("MiniMax-M3", 1_000_000),
         ("MiniMax-M2.7", 204_800),

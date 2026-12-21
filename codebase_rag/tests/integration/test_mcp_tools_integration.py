@@ -8,12 +8,6 @@ from codebase_rag.mcp.tools import MCPToolsRegistry
 pytestmark = [pytest.mark.anyio, pytest.mark.integration]
 
 
-@pytest.fixture(params=["asyncio"])
-def anyio_backend(request: pytest.FixtureRequest) -> str:
-    """Configure anyio to only use asyncio backend."""
-    return str(request.param)
-
-
 @pytest.fixture
 def temp_test_repo(tmp_path: Path) -> Path:
     """Create a temporary test repository with sample code."""

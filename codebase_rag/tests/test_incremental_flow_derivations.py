@@ -751,7 +751,7 @@ class _FlowCallerOutage(_StatefulIngestor):
     def fetch_all(
         self, query: str, params: PropertyDict | None = None
     ) -> list[ResultRow]:
-        if self.down and query == cs.CYPHER_FLOW_CALLER_TARGETS:
+        if self.down and query == cs.CYPHER_FLOW_REFERENCES:
             raise RuntimeError("flow caller lookup failed")
         return super().fetch_all(query, params)
 
@@ -789,8 +789,7 @@ def test_incremental_sync_aborts_when_flow_caller_lookup_fails(
 
 
 def test_reingest_pins_flow_source_bytes_used_for_planning(temp_repo: Path) -> None:
-    # A flow-source file edited without changing its interface stays in `held`
-    # while `_without_flow_sources` removes it from `stable`. Mutating it on
+    # A flow-source file can keep unrelated callers. Mutating it on
     # disk right before writes start must not make reingest parse/hash bytes
     # that the callable-flow plan never saw.
     root = temp_repo / PROJECT
@@ -968,3 +967,31 @@ def test_wrapper_added_in_same_sync_brings_in_existing_receiver(
         synced.reingest([root / "wrap.py", root / "entry.py"])
 
     assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+
+
+@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
+def test_stable_callback_provider_spares_unrelated_callers(
+    tmp_path: Path, mode: str
+) -> None:
+    for case in (
+        "parameter-invocation",
+        "forwarding",
+        "returned-invoker",
+        "js-invoker",
+    ):
+        files, _, edge, _ = DERIVATIONS[case]
+        root = tmp_path / case / PROJECT
+        target = "registry.js" if case.startswith("js") else "registry.py"
+        reader = "reader.js" if target.endswith(".js") else "reader.py"
+        comment = "// comment" if reader.endswith(".js") else "# comment"
+        if reader.endswith(".js"):
+            files = {
+                **files,
+                target: files[target] + "\nexport function describe() { return 1; }\n",
+                reader: "import {describe} from './registry';\nexport function show() {return describe();}\n",
+            }
+        _materialise(root, files)
+        assert edge in _flow_edges(root)
+        reparsed = _late_flow_sync(root, {target: files[target] + comment + "\n"}, mode)
+        assert reader not in reparsed, (case, reparsed)
+        assert ("entry.js" if target.endswith(".js") else "entry.py") in reparsed

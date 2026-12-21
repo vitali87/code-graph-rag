@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
     from ..import_processor import ImportProcessor
 
-_LITERAL_RECEIVER_START = re.compile(cs.PY_LITERAL_RECEIVER_RE)
+_LITERAL_RECEIVER_START = re.compile("(?:[rRbBuUfF]{1,2})?[\"']|[\\[{(0-9]")
 
 
 def python_literal_type(
@@ -66,14 +66,10 @@ def _string_literal_type(node: Node) -> str:
     start = first.children[0] if first.children else None
     prefix = (
         start.text.decode(cs.ENCODING_UTF8, errors="replace")
-        if start is not None and start.type == cs.TS_PY_STRING_START and start.text
+        if start is not None and start.type == "string_start" and start.text
         else ""
     )
-    return (
-        cs.PY_TYPE_BYTES
-        if cs.PY_BYTES_PREFIX_CHAR in prefix.lower()
-        else cs.PY_TYPE_STR
-    )
+    return cs.PY_TYPE_BYTES if "b" in prefix.lower() else cs.PY_TYPE_STR
 
 
 def module_binds_name(
@@ -422,7 +418,7 @@ def _reduce_optional_once(text: str) -> str:
     if len(members) == 1:
         if optional := re.match(cs.PY_OPTIONAL_PATTERN, text):
             return optional.group("inner")
-        union = re.match(cs.PY_UNION_PATTERN, text)
+        union = re.match("^(?:typing\\.)?Union\\[(?P<inner>.+)\\]$", text)
         if union is None:
             return text
         members = split_top_level(union.group("inner"))

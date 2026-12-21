@@ -80,12 +80,9 @@ from .ast_java import (
 )
 from .ast_js import (
     TS_ARROW_FUNCTION,
-    TS_CLASS_BODY,
     TS_FUNCTION_DECLARATION,
     TS_FUNCTION_EXPRESSION,
     TS_GENERATOR_FUNCTION,
-    TS_GENERATOR_FUNCTION_DECLARATION,
-    TS_OBJECT,
 )
 from .ast_julia import (
     TS_JULIA_ABSTRACT_DEFINITION,
@@ -129,7 +126,6 @@ from .ast_nodes import (
     TS_METHOD_DEFINITION,
     TS_NAMESPACE_DEFINITION,
     TS_NEW_EXPRESSION,
-    TS_STATEMENT_BLOCK,
     TS_STRUCT_SPECIFIER,
     TS_UNION_SPECIFIER,
 )
@@ -159,7 +155,6 @@ from .ast_python import (
     TS_PY_IMPORT_FROM_STATEMENT,
     TS_PY_IMPORT_STATEMENT,
     TS_PY_MODULE,
-    TS_PY_PAIR,
     TS_PY_WITH_STATEMENT,
 )
 from .ast_rust import (
@@ -261,29 +256,6 @@ FQN_TS_FUNCTION_TYPES = (
     TS_FUNCTION_SIGNATURE,
 )
 
-# When climbing a nameless arrow's ancestors for its binding declarator,
-# crossing one of these means the arrow lives INSIDE another function's body
-# (a JSX event handler, a `.map()` callback), not bound to the outer const, so
-# it must not inherit that name. Otherwise the inner arrow becomes
-# `Component.Component`/`utils.getInitials.getInitials`, a double-segment phantom
-# with no incoming edge (dead-code false positive) that also steals the
-# enclosing scope from the real inline handler nodes.
-JS_ARROW_NAME_CLIMB_BOUNDARY = frozenset(
-    {
-        TS_STATEMENT_BLOCK,
-        TS_ARROW_FUNCTION,
-        TS_FUNCTION_DECLARATION,
-        TS_FUNCTION_EXPRESSION,
-        TS_METHOD_DEFINITION,
-        TS_GENERATOR_FUNCTION_DECLARATION,
-        TS_CLASS_BODY,
-        # An OBJECT VALUE (`var pets = { list: function(req, res) {...} }`)
-        # is owned by the pair-key naming path; climbing past it would steal
-        # the enclosing declarator's name and register a phantom function.
-        TS_PY_PAIR,
-        TS_OBJECT,
-    }
-)
 
 FQN_RS_SCOPE_TYPES = (
     TS_RS_STRUCT_ITEM,

@@ -38,7 +38,7 @@ fn naming() -> NamingRules {
 /// and their calls walked on `threads` threads, with the type checker's
 /// `facts`.
 fn calls_on(threads: usize, name: &str, files: &[(&str, &str)], facts: &SiteFacts) -> Calls {
-    calls_with(threads, name, files, facts, &[], false, |_| {})
+    calls_with(threads, name, files, facts, &[], false, |_, _| {})
 }
 
 /// `calls_on`, listing each file's callers for the I/O group's walks when
@@ -50,7 +50,7 @@ pub(super) fn calls_listing(
     facts: &SiteFacts,
     io: bool,
 ) -> Calls {
-    calls_with(threads, name, files, facts, &[], io, |_| {})
+    calls_with(threads, name, files, facts, &[], io, |_, _| {})
 }
 
 /// `calls_on`, with what other languages hold under the Go modules' names,
@@ -62,18 +62,18 @@ fn calls_holding(
     facts: &SiteFacts,
     held: &[(&str, &str)],
 ) -> Calls {
-    calls_with(threads, name, files, facts, held, false, |_| {})
+    calls_with(threads, name, files, facts, held, false, |_, _| {})
 }
 
-/// `calls_holding`, with `between` run on the root once the files are
-/// indexed and linked, before their calls are walked.
+/// `calls_holding`, with `between` run on the root and the paths to walk
+/// once the files are indexed and linked, before their calls are walked.
 fn calls_after(
     threads: usize,
     name: &str,
     files: &[(&str, &str)],
     facts: &SiteFacts,
     held: &[(&str, &str)],
-    between: impl FnOnce(&Path),
+    between: impl FnOnce(&Path, &mut Vec<String>),
 ) -> Calls {
     calls_with(threads, name, files, facts, held, false, between)
 }
@@ -86,7 +86,7 @@ fn calls_with(
     facts: &SiteFacts,
     held: &[(&str, &str)],
     io: bool,
-    between: impl FnOnce(&Path),
+    between: impl FnOnce(&Path, &mut Vec<String>),
 ) -> Calls {
     let scratch = Scratch::new(name);
     for (rel, text) in files {
@@ -153,8 +153,8 @@ fn calls_with(
         checked_files: &checked,
         io,
     };
-    let paths: Vec<String> = files.iter().map(|(rel, _)| (*rel).to_owned()).collect();
-    between(&root);
+    let mut paths: Vec<String> = files.iter().map(|(rel, _)| (*rel).to_owned()).collect();
+    between(&root, &mut paths);
     engine.go_calls(&call_inputs, &paths)
 }
 
@@ -858,7 +858,7 @@ fn a_file_it_cannot_read_again_is_named_unreadable() {
         &files,
         &SiteFacts::default(),
         &[],
-        |root| {
+        |root, _| {
             let blocked = root.join("p/b.go");
             fs::remove_file(&blocked).unwrap();
             fs::create_dir(&blocked).unwrap();
@@ -876,6 +876,88 @@ fn a_file_it_cannot_read_again_is_named_unreadable() {
         .iter()
         .any(|edge| edge.starts_with("proj.p.b.")));
     assert!(calls("readable", &files).unreadable.is_empty());
+}
+
+// A file edited after the index read it is read apart from it at stage 7:
+// none of its rows is kept, nor what it passes the callable flow, whose
+// edges start in other files (#3975 review).
+
+#[test]
+fn a_file_read_apart_from_its_index_passes_nothing_to_the_callable_flow() {
+    let files = [
+        (
+            "p/p.go",
+            "package p\n\nfunc Apply(f func()) {\n\tf()\n}\n\nfunc A() {}\n\nfunc B() {}\n",
+        ),
+        (
+            "q/q.go",
+            "package q\n\nimport \"example.com/m/p\"\n\nfunc Use() {\n\tp.Apply(p.A)\n}\n",
+        ),
+    ];
+    let stable = calls("read_as_indexed", &files);
+    assert!(has(&stable, "proj.p.p.Apply -CALLS-> proj.p.p.A [exact]"));
+    assert!(stable.apart.is_empty());
+
+    let found = calls_after(
+        2,
+        "read_apart",
+        &files,
+        &SiteFacts::default(),
+        &[],
+        |root, _| {
+            let edited = files[1].1.replace("p.A)", "p.B)");
+            fs::write(root.join("q/q.go"), edited).unwrap();
+        },
+    );
+
+    assert_eq!(found.apart, vec!["q/q.go".to_owned()]);
+    let walked: Vec<&str> = found.files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(walked, ["p/p.go"]);
+    let found_edges = edges(&found);
+    assert!(
+        !found_edges
+            .iter()
+            .any(|edge| edge.starts_with("proj.p.p.Apply")),
+        "{found_edges:?}"
+    );
+}
+
+// A run that walks the file passing a callback but not the receiver's, as
+// a sync that re-parses the caller alone does, writes no edge from the
+// receiver: where it invokes the parameter only its own walk tells, and the
+// receiver keeps the edges that walk wrote (#3975).
+
+#[test]
+fn a_callback_into_a_receiver_the_run_did_not_walk_writes_no_edge() {
+    let files = [
+        (
+            "p/p.go",
+            "package p\n\nfunc Apply(f func()) {\n\tf()\n}\n\nfunc A() {}\n",
+        ),
+        (
+            "q/q.go",
+            "package q\n\nimport \"example.com/m/p\"\n\nfunc Use() {\n\tp.Apply(p.A)\n}\n",
+        ),
+    ];
+    let found = calls_after(
+        2,
+        "receiver_not_walked",
+        &files,
+        &SiteFacts::default(),
+        &[],
+        |_, paths| paths.retain(|path| path != "p/p.go"),
+    );
+
+    let walked: Vec<&str> = found.files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(walked, ["q/q.go"]);
+    let found_edges = edges(&found);
+    assert!(
+        !found_edges
+            .iter()
+            .any(|edge| edge.starts_with("proj.p.p.Apply")),
+        "{found_edges:?}"
+    );
+    assert!(has(&found, "proj.q.q.Use -CALLS-> proj.p.p.Apply [exact]"));
 }
 
 // A sibling file's result types each package's local, from the one table

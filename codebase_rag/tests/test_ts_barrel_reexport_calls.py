@@ -597,3 +597,35 @@ def test_the_star_walk_binds_each_consumer_to_its_first_star_barrel(
         "p.late",
         "p.near",
     ]
+
+
+def _reexport_from_no_module(source: str) -> dict[str, str]:
+    return {
+        "lib/a.ts": "export function B(): number {\n  return 1;\n}\n",
+        "barrel.ts": (
+            'import { B as A } from "./lib/a";\n'
+            f'export {{ A }} from "{source}";\n\n'
+            "export function own(): number {\n  return A();\n}\n"
+        ),
+        "app.ts": (
+            'import { A } from "./barrel";\n\n'
+            "export function run(): number {\n  return A();\n}\n"
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("..", id="climbs-out-of-the-project"),
+        pytest.param("", id="empty-specifier"),
+    ],
+)
+def test_a_reexport_from_no_module_does_not_export_the_same_named_import(
+    tmp_path: Path, source: str
+) -> None:
+    updater, store = _run(tmp_path / "shadow", _reexport_from_no_module(source))
+    assert _calls(store, "shadow.app.run") == {}
+    assert _calls(store, "shadow.barrel.own") == {9: ("shadow.lib.a.B", EXACT)}
+    exports = updater.factory.import_processor.js_export_bindings
+    assert exports["shadow.barrel"] == {"own": ("shadow.barrel.own", True)}

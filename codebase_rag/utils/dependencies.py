@@ -7,7 +7,6 @@ from loguru import logger
 
 from codebase_rag import exceptions as ex
 from codebase_rag.constants import (
-    MODULE_AST_GREP,
     MODULE_PYMILVUS,
     MODULE_QDRANT_CLIENT,
     MODULE_SQLITE_VEC,
@@ -71,7 +70,7 @@ def _warn_sqlite_extensions_unsupported() -> None:
 
 
 def has_ast_grep() -> bool:
-    return _check_dependency(MODULE_AST_GREP)
+    return _check_dependency("ast_grep_py")
 
 
 def has_vector_store_dependencies() -> bool:

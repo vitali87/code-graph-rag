@@ -71,6 +71,11 @@ cgr start --repo-path /path/to/your/repo \
   --cypher google:gemini-3.5-flash-lite
 ```
 
+In this [interactive session](../guide/interactive-querying.md), the question
+names the file to inspect. Press **Ctrl+J** or **Ctrl+E** to submit it.
+
+![A local model reads user.py and identifies User.rename as the method that changes a name](../assets/demos/interactive-querying.gif)
+
 **Example queries:**
 
 - "Show me all classes that contain 'user' in their name"

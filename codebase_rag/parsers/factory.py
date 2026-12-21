@@ -8,6 +8,7 @@ from ..types_defs import (
     ASTCacheProtocol,
     FunctionRegistryTrieProtocol,
     LanguageQueries,
+    ModuleFilePaths,
     SimpleNameLookup,
 )
 from .call_processor import CallProcessor
@@ -62,7 +63,7 @@ class ProcessorFactory:
         self.exclude_paths = exclude_paths
         self.capture = capture if capture is not None else ALL_ENABLED
 
-        self.module_qn_to_file_path: dict[str, Path] = {}
+        self.module_qn_to_file_path: dict[str, Path] = ModuleFilePaths()
         self._func_class_captures_cache: dict[Path, dict] = {}
 
         self._import_processor: ImportProcessor | None = None

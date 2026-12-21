@@ -40,7 +40,7 @@ from .. import constants as cs
 _IDENT_BYTE = re.compile(rb"[\w$\x80-\xff]")
 _DOLLAR_TAG = re.compile(rb"\$(?:[A-Za-z_\x80-\xff][\w\x80-\xff]*)?\$")
 # Where a comment, a string, a quoted identifier or a dollar quote can start.
-_LEXICAL_START = re.compile(rb"--|/\*|['\"$]")
+SQL_LEXICAL_START = re.compile(rb"--|/\*|['\"$]")
 _SEMICOLON = re.compile(rb";")
 _POSITIONAL_PARAM = re.compile(rb"(?<![\w$\x80-\xff])\$(?=\d)")
 _CREATE_FUNCTION = re.compile(
@@ -217,9 +217,9 @@ def _code_spans(source: bytes, lo: int, hi: int) -> list[tuple[int, int]]:
     # body, which the grammar parses as statements.
     spans: list[tuple[int, int]] = []
     i = code_start = lo
-    while (lexical := _LEXICAL_START.search(source, i, hi)) is not None:
+    while (lexical := SQL_LEXICAL_START.search(source, i, hi)) is not None:
         start = lexical.start()
-        end, blanked, is_body = _lexical_end(source, start)
+        end, blanked, is_body = sql_lexical_end(source, start)
         i = min(end, hi)
         if not blanked:
             continue
@@ -270,9 +270,9 @@ def _lex(source: bytes) -> tuple[bytearray, list[tuple[int, int]]]:
     masked = bytearray(source)
     bodies: list[tuple[int, int]] = []
     i = 0
-    while (lexical := _LEXICAL_START.search(source, i)) is not None:
+    while (lexical := SQL_LEXICAL_START.search(source, i)) is not None:
         start = lexical.start()
-        i, blanked, is_body = _lexical_end(source, start)
+        i, blanked, is_body = sql_lexical_end(source, start)
         if is_body:
             bodies.append((start, i))
         if blanked:
@@ -280,10 +280,12 @@ def _lex(source: bytes) -> tuple[bytearray, list[tuple[int, int]]]:
     return masked, bodies
 
 
-def _lexical_end(source: bytes, i: int) -> tuple[int, bool, bool]:
-    # Where the comment, string, quoted identifier or dollar quote starting
-    # at `i` ends, whether it is blanked and whether it is a dollar-quoted
-    # body; (i + 1, False, False) when the byte starts none of them.
+def sql_lexical_end(
+    source: bytes, i: int, *, unclosed_ident_offset: int = 0
+) -> tuple[int, bool, bool]:
+    """Where the comment, string, quoted identifier or dollar quote starting
+    at `i` ends, whether one matched, and whether it is a dollar-quoted
+    body; `(i + 1, False, False)` when the byte starts none of them."""
     if source.startswith(b"--", i):
         end = source.find(b"\n", i)
         return (len(source) if end < 0 else end), True, False
@@ -293,7 +295,13 @@ def _lexical_end(source: bytes, i: int) -> tuple[int, bool, bool]:
         escapes = _is_escape_string(source, i)
         return _skip_quoted(source, i, 0x27, escapes=escapes), True, False
     if source[i] == 0x22:  # "
-        return _skip_quoted(source, i, 0x22, escapes=False), True, False
+        return (
+            _skip_quoted(
+                source, i, 0x22, escapes=False, unclosed_offset=unclosed_ident_offset
+            ),
+            True,
+            False,
+        )
     if (i == 0 or not _IDENT_BYTE.match(source, i - 1)) and (
         tag := _DOLLAR_TAG.match(source, i)
     ):
@@ -325,7 +333,9 @@ def _is_escape_string(source: bytes, quote: int) -> bool:
     )
 
 
-def _skip_quoted(source: bytes, i: int, quote: int, *, escapes: bool) -> int:
+def _skip_quoted(
+    source: bytes, i: int, quote: int, *, escapes: bool, unclosed_offset: int = 0
+) -> int:
     # The offset just past the quoted run opening at `i`; a doubled quote
     # embeds one.
     n = len(source)
@@ -340,4 +350,4 @@ def _skip_quoted(source: bytes, i: int, quote: int, *, escapes: bool) -> int:
                 return j + 1
         else:
             j += 1
-    return n
+    return n + unclosed_offset
