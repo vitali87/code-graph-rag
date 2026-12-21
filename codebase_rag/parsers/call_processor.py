@@ -9408,6 +9408,21 @@ class CallProcessor:
         if func is not None and func.type in cs.TS_JS_PREFIXED_CALLEES:
             # `await recv.m<T>(x)`: the receiver sits under the operator.
             func = self._prefixed_generic_callee(func)
+        # A built-in receiver can also be qualified as globalThis.console.
+        # Keep the ordinary lookup for properties the project itself adds.
+        if (
+            func is not None
+            and call_name.startswith(f"{cs.JS_GLOBAL_THIS}.")
+            and (obj := func.child_by_field_name(cs.FIELD_OBJECT)) is not None
+            and obj.type == cs.TS_MEMBER_EXPRESSION
+            and (root := obj.child_by_field_name(cs.FIELD_OBJECT)) is not None
+            and root.type == cs.TS_IDENTIFIER
+            and safe_decode_text(obj.child_by_field_name(cs.FIELD_PROPERTY))
+            in cs.JS_GLOBAL_VALUE_NAMES
+            and (namespace := self._js_identifier_declaration(ctx, root))
+            and namespace.foreign
+        ):
+            return None
         if func is None or func.type != cs.TS_MEMBER_EXPRESSION:
             return callee_info
         declared = self._js_receiver_declaration(
@@ -9619,6 +9634,18 @@ class CallProcessor:
             return None
         intro = self._js_innermost_introduction(ident, name, ctx)
         if intro is None:
+            # Without a lexical binding, Date.now and console.log have
+            # known external receivers. Decide this at the use, outside the
+            # module cache: a sibling caller may take a parameter named console.
+            if (
+                name in cs.JS_GLOBAL_VALUE_NAMES
+                and name
+                not in self._resolver.import_processor.import_mapping.get(
+                    ctx.module_qn, {}
+                )
+                and f"{ctx.module_qn}.{name}" not in self._resolver.function_registry
+            ):
+                return _ReceiverDeclaration(name, foreign=True)
             return None
         kind, value = intro
         if kind == _JS_DECL_PARAM and value is not None:

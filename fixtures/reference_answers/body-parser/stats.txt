@@ -22,7 +22,7 @@ Scoped to: body-parser
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
 │ REFERENCES          │   584 │
 │ DEFINES             │   491 │
-│ CALLS               │   209 │
+│ CALLS               │   207 │
 │ CONTAINS_SECTION    │   131 │
 │ IMPORTS             │    54 │
 │ CONTAINS_FILE       │    24 │
@@ -31,7 +31,7 @@ Scoped to: body-parser
 │ LINKS_TO            │     6 │
 │ CONTAINS_FOLDER     │     5 │
 ├─────────────────────┼───────┤
-│ Total Relationships │ 1,538 │
+│ Total Relationships │ 1,536 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...
