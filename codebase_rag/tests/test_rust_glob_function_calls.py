@@ -356,3 +356,35 @@ pub mod good {
     assert _callees(calls, "src.hidden.good.facade.child.run") == {
         "src.hidden.helper": cs.EdgeResolution.EXACT
     }
+
+
+def test_glob_diamond_missing_subtree_stays_linear(tmp_path: Path) -> None:
+    # Greptile P1 + CodeRabbit Major, PR #4095: a deep acyclic glob diamond
+    # that does not define `helper` must memoize context-independent misses so
+    # traversal stays O(V+E) instead of exponential before finding `real::helper`.
+    layers = 20
+    mod_decls = ["pub mod real;", "pub mod facade;", "pub mod user;"]
+    files: dict[str, str] = {
+        "Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+        "src/real.rs": "pub fn helper() {}\n",
+        "src/facade.rs": "pub use crate::l0_a::*;\npub use crate::l0_b::*;\npub use crate::real::*;\n",
+        "src/user.rs": (
+            "use crate::facade::helper;\n"
+            "use crate::facade::missing_fn;\n"
+            "pub fn run() { helper(); missing_fn(); }\n"
+        ),
+    }
+    for i in range(layers):
+        for side in ("a", "b"):
+            name = f"l{i}_{side}"
+            mod_decls.append(f"pub mod {name};")
+            if i + 1 < layers:
+                body = f"pub use crate::l{i + 1}_a::*;\npub use crate::l{i + 1}_b::*;\n"
+            else:
+                body = "pub fn leaf() {}\n"
+            files[f"src/{name}.rs"] = body
+    files["src/lib.rs"] = "\n".join(mod_decls) + "\n"
+    calls = _calls(tmp_path / "rsdiamond", files, "rust")
+    assert _callees(calls, "src.user.run") == {
+        "src.real.helper": cs.EdgeResolution.EXACT
+    }
