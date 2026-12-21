@@ -35,7 +35,9 @@ METHOD_KIND_NAMES: frozenset[str] = frozenset(
 # `using Alias = T;` (TYPE_ALIAS_DECL) and `typedef T Alias;` (TYPEDEF_DECL)
 # -> a Type node, matching how the tree-sitter path maps C++ alias/typedef
 # declarations (TS_TYPE_ALIAS_DECLARATION) and Go/Rust type decls.
-TYPE_KIND_NAMES: frozenset[str] = frozenset({"TYPE_ALIAS_DECL", "TYPEDEF_DECL"})
+KIND_TYPEDEF = "TYPEDEF_DECL"
+TYPE_KIND_NAMES: frozenset[str] = frozenset({"TYPE_ALIAS_DECL", KIND_TYPEDEF})
+TAG_KIND_NAMES = CLASS_KIND_NAMES | {"UNION_DECL", "ENUM_DECL"}
 
 TOKEN_LPAREN = "("
 TOKEN_RPAREN = ")"
