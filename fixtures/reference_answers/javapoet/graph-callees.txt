@@ -65,21 +65,6 @@ status: 0
   {
     "arg_count": 1,
     "callee_path": "src/main/java/com/squareup/javapoet/TypeName.java",
-    "col": 30,
-    "depth": 1,
-    "end_col": 43,
-    "end_line": 165,
-    "kwarg_names": [],
-    "label": "Method",
-    "line": 165,
-    "path": "src/main/java/com/squareup/javapoet/ClassName.java",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.TypeName.TypeName.equals(Object)",
-    "resolution": "exact",
-    "through": "javapoet.src.main.java.com.squareup.javapoet.ClassName.ClassName.get(Class<?>)"
-  },
-  {
-    "arg_count": 1,
-    "callee_path": "src/main/java/com/squareup/javapoet/TypeName.java",
     "col": 21,
     "depth": 1,
     "end_col": 51,
