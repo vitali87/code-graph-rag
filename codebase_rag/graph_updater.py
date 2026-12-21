@@ -9613,6 +9613,21 @@ class GraphUpdater:
             },
         )
 
+    def _stamp_incomplete_capture(self) -> None:
+        """Record an incomplete capture on `Project.captured_relationships` so
+        later full-capture syncs use path-based subtree queries until every
+        file is migrated (issue #3839, Greptile PR #3886)."""
+        self._sink.ensure_node_batch(
+            cs.NODE_PROJECT,
+            {
+                cs.KEY_NAME: self.project_name,
+                cs.KEY_ROOT_PATH: str(self.repo_path.resolve()),
+                cs.KEY_CAPTURED_RELATIONSHIPS: sorted(
+                    rel.value for rel in self.capture.enabled_rels
+                ),
+            },
+        )
+
     def _read_prior_subtree_state(self) -> tuple[bool, bool]:
         if self._capture_lacks_subtree_edges() or not isinstance(
             self.ingestor, QueryProtocol
@@ -13905,10 +13920,17 @@ class GraphUpdater:
             observed_at = cache_path.stat().st_mtime
         except OSError:
             return
+        lacks_subtree_edges = self._capture_lacks_subtree_edges()
         for key in reparse:
             data = parsed.get(key)
             if data is None:
                 hashes.pop(key, None)
+            elif lacks_subtree_edges:
+                # A scoped re-ingest under an incomplete capture leaves the
+                # project's parser fingerprint at the previous capture, so a
+                # later full-capture sync would skip these files on hash match
+                # while stamping Project complete (Greptile, PR #3886).
+                hashes[key] = cs.HASH_CACHE_UNREADABLE
             else:
                 hashes[key] = hashlib.md5(data, usedforsecurity=False).hexdigest()
         for key in gone:
@@ -13947,7 +13969,7 @@ class GraphUpdater:
         # retract the files under a deleted directory or a file that became
         # a link, and no later scoped call recreates a missing one
         # (Greptile and CodeRabbit, PR #3733).
-        if not self._exposes_map_kept:
+        if not self._exposes_map_kept and not (lacks_subtree_edges and parsed):
             return
         # Unless this call owes a skipped EXPOSES cleanup that only the cache
         # could record (`_unconfirmed` above): the previous one marks every
@@ -14236,6 +14258,13 @@ class GraphUpdater:
         # stale subtrees, matching the batch path so a failure here leaves the
         # existing subtrees and inbound edges intact (#3766).
         self.factory.structure_processor.settle_file_rows(list(reparse.values()))
+        if reparse and self._capture_lacks_subtree_edges():
+            # Record incomplete capture before deleting and recreating
+            # definitions without structure edges, so even an interrupted
+            # re-ingest leaves Project.captured_relationships honest
+            # (Greptile, PR #3886).
+            self._stamp_incomplete_capture()
+            self.ingestor.flush_all()
         self._reingest_delete(reparse, gone, hashes)
         self._resync_dependencies((*reparse, *gone), reparse)
         try:

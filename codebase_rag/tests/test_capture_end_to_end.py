@@ -594,3 +594,88 @@ def test_single_file_without_structure_is_reparsed_before_project_stamps_complet
 
     assert got == expected
     assert not any("repo.a.g" in line for line in got)
+
+
+@pytest.mark.parametrize(
+    "edit_sibling_on_next_sync",
+    [False, True],
+    ids=["in-sync-project-run", "sibling-edit-project-run"],
+)
+def test_reingest_without_structure_is_reparsed_before_project_stamps_complete(
+    tmp_path: Path, edit_sibling_on_next_sync: bool
+) -> None:
+    # Greptile P1, PR #3886: a scoped `reingest()` under `none,calls` writes
+    # `a.py` without DEFINES edges while leaving the project's parser
+    # fingerprint at default capture. It must record the incomplete capture on
+    # `Project.captured_relationships` and mark `a.py` for re-parse so a later
+    # default project sync restores its DEFINES edges before stamping Project
+    # complete, and subsequent default-capture edits drop removed definitions.
+    parsers, queries = load_parsers()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    a_py = repo / "a.py"
+    b_py = repo / "b.py"
+    a_py.write_text(
+        "def g():\n    return 1\n\ndef f():\n    return g()\n", encoding="utf-8"
+    )
+    b_py.write_text("def b():\n    return 1\n", encoding="utf-8")
+    state = tmp_path / "synced" / "state"
+    with _embedded_graph(tmp_path / "synced.sqlite") as ingestor:
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture([]),
+            state_dir=state,
+        ).run()
+
+        a_py.write_text(
+            "def g():\n    return 10\n\ndef f():\n    return g()\n", encoding="utf-8"
+        )
+        _bump_mtime(a_py, state)
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture(["none", "calls"]),
+            state_dir=state,
+        ).reingest(["a.py"])
+
+        if edit_sibling_on_next_sync:
+            b_py.write_text("def b():\n    return 2\n", encoding="utf-8")
+            _bump_mtime(b_py, state)
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture([]),
+            state_dir=state,
+        ).run()
+
+        a_py.write_text("def f():\n    return 3\n", encoding="utf-8")
+        _bump_mtime(a_py, state)
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture([]),
+            state_dir=state,
+        ).run()
+        got = canonical(ingestor.export_graph_to_dict(), repo)
+    with _embedded_graph(tmp_path / "fresh.sqlite") as ingestor:
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture([]),
+            state_dir=tmp_path / "fresh" / "state",
+        ).run()
+        expected = canonical(ingestor.export_graph_to_dict(), repo)
+
+    assert got == expected
+    assert not any("repo.a.g" in line for line in got)
