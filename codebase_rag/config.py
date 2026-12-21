@@ -352,6 +352,7 @@ class AppConfig(BaseSettings):
     # augments exact first-party call binding and external-site suppression;
     # tree-sitter stays the standalone-correct backbone.
     DART_FRONTEND: cs.DartFrontend = cs.DartFrontend.AUTO
+    LUA_FRONTEND: cs.LuaFrontend = cs.LuaFrontend.HEURISTIC
     SCALA_SEMANTICDB_ROOT: Path | None = None
     RUST_FRONTEND: cs.RustFrontend = cs.RustFrontend.TREESITTER
     GO_FRONTEND: cs.GoFrontend = cs.GoFrontend.AUTO

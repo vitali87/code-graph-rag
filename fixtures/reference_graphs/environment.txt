@@ -12,6 +12,7 @@ frontend	CSHARP_FRONTEND=treesitter
 frontend	DART_FRONTEND=treesitter
 frontend	GO_FRONTEND=treesitter
 frontend	JAVA_FRONTEND=heuristic
+frontend	LUA_FRONTEND=heuristic
 frontend	PHP_FRONTEND=treesitter
 frontend	PYTHON_FRONTEND=heuristic
 frontend	RUST_FRONTEND=treesitter

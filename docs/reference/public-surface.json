@@ -7286,6 +7286,16 @@
       "default": null
     },
     {
+      "name": "LUA_FRONTEND",
+      "env": [
+        "LUA_FRONTEND"
+      ],
+      "env_only": false,
+      "type": "LuaFrontend",
+      "constraints": {},
+      "default": "heuristic"
+    },
+    {
       "name": "MCP_HTTP_AUTH_TOKEN",
       "env": [
         "MCP_HTTP_AUTH_TOKEN"
