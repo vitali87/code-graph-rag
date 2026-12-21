@@ -10746,6 +10746,54 @@ class CallResolver:
                 full_object_type = resolved_class
         return full_object_type
 
+    def _resolve_chained_member(
+        self,
+        object_type: str,
+        final_method: str,
+        call_name: str,
+        object_expr: str,
+        module_qn: str,
+        caller_qn: str | None,
+        language: cs.SupportedLanguage | None,
+    ) -> tuple[str, str] | None:
+        full_object_type = self._qualify_chained_object_type(
+            object_type, module_qn, _rust_caller(language, caller_qn)
+        )
+        method_qn = f"{full_object_type}.{final_method}"
+        if method_qn in self.function_registry:
+            logger.debug(
+                "Resolved chained call: {call_name} -> {method_qn} (via {obj_expr}:{obj_type})",
+                call_name=call_name,
+                method_qn=method_qn,
+                obj_expr=object_expr,
+                obj_type=object_type,
+            )
+            if language in cs.JS_TS_LANGUAGES:
+                return self._js_chained_instance_target(method_qn)
+            return self.function_registry[method_qn], method_qn
+
+        if inherited_method := self._resolve_inherited_method(
+            full_object_type, final_method
+        ):
+            logger.debug(
+                "Resolved chained inherited call: {call_name} -> {method_qn} (via {obj_expr}:{obj_type})",
+                call_name=call_name,
+                method_qn=inherited_method[1],
+                obj_expr=object_expr,
+                obj_type=object_type,
+            )
+            if language in cs.JS_TS_LANGUAGES:
+                return self._js_chained_instance_target(inherited_method[1])
+            return inherited_method
+
+        if language == cs.SupportedLanguage.DART and (
+            extension := self._dart_extension_member(
+                full_object_type, final_method, module_qn
+            )
+        ):
+            return extension
+        return None
+
     def _resolve_chained_call(
         self,
         call_name: str,
@@ -10817,54 +10865,6 @@ class CallResolver:
                 language,
             )
 
-        return None
-
-    def _resolve_chained_member(
-        self,
-        object_type: str,
-        final_method: str,
-        call_name: str,
-        object_expr: str,
-        module_qn: str,
-        caller_qn: str | None,
-        language: cs.SupportedLanguage | None,
-    ) -> tuple[str, str] | None:
-        full_object_type = self._qualify_chained_object_type(
-            object_type, module_qn, _rust_caller(language, caller_qn)
-        )
-        method_qn = f"{full_object_type}.{final_method}"
-        if method_qn in self.function_registry:
-            logger.debug(
-                "Resolved chained call: {call_name} -> {method_qn} (via {obj_expr}:{obj_type})",
-                call_name=call_name,
-                method_qn=method_qn,
-                obj_expr=object_expr,
-                obj_type=object_type,
-            )
-            if language in cs.JS_TS_LANGUAGES:
-                return self._js_chained_instance_target(method_qn)
-            return self.function_registry[method_qn], method_qn
-
-        if inherited_method := self._resolve_inherited_method(
-            full_object_type, final_method
-        ):
-            logger.debug(
-                "Resolved chained inherited call: {call_name} -> {method_qn} (via {obj_expr}:{obj_type})",
-                call_name=call_name,
-                method_qn=inherited_method[1],
-                obj_expr=object_expr,
-                obj_type=object_type,
-            )
-            if language in cs.JS_TS_LANGUAGES:
-                return self._js_chained_instance_target(inherited_method[1])
-            return inherited_method
-
-        if language == cs.SupportedLanguage.DART and (
-            extension := self._dart_extension_member(
-                full_object_type, final_method, module_qn
-            )
-        ):
-            return extension
         return None
 
     def _resolve_super_call(
