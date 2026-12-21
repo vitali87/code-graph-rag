@@ -84,12 +84,23 @@ class _MethodWriteContext(NamedTuple):
     parameters: dict[str, str]
     param_rebinds: dict[str, list[tuple[int, frozenset[int]]]]
     shadowed: frozenset[str]
+    enclosing_shadowed: frozenset[str]
+    enclosing_func: ASTNode | None
     body: ASTNode
     module_qn: str
     rebound: set[str]
     prefix: str
     types: dict[str, set[str]]
     pinned: set[str]
+
+
+def _enclosing_function(node: ASTNode) -> ASTNode | None:
+    parent = node.parent
+    while parent is not None:
+        if parent.type == cs.TS_PY_FUNCTION_DEFINITION:
+            return parent
+        parent = parent.parent
+    return None
 
 
 def _statement_may_exit(statement: ASTNode) -> bool:
@@ -1104,10 +1115,17 @@ class PythonVariableAnalyzerMixin(_VarBase):
         if body is None:
             return {}
         parameters = self.annotated_parameter_types(method)
+        enclosing = _enclosing_function(method)
         ctx = _MethodWriteContext(
             parameters=parameters,
             param_rebinds=_collect_parameter_rebinds(body, parameters),
             shadowed=self.shadowed_import_names(method, module_qn),
+            enclosing_shadowed=(
+                self.shadowed_import_names(enclosing, module_qn)
+                if enclosing is not None
+                else frozenset()
+            ),
+            enclosing_func=enclosing,
             body=body,
             module_qn=module_qn,
             rebound=_attributes_bound_to_non_literals(assignments),
@@ -1172,20 +1190,20 @@ class PythonVariableAnalyzerMixin(_VarBase):
         # Resolve equivalent spellings (`Store`, `models.Store`, alias imports)
         # to one canonical class QN so sibling writes agree (Codex P2, #4128).
         # Constructor names evaluated in the method body honor method-scoped
-        # shadows, whereas declared types (parameter/attribute/return
-        # annotations) resolve in module scope (Greptile P1, #4128).
+        # shadows, while declared annotations ignore the method body itself
+        # but still honor enclosing function shadows (Greptile P1, #4128).
         if not type_name or type_name in self.function_registry:
             return type_name
         head = type_name.partition(cs.SEPARATOR_DOT)[0]
         from_ctor = _is_constructor_type(assignment, type_name)
-        if from_ctor and (
-            head in ctx.shadowed or (cs.SEPARATOR_DOT in type_name and head in local)
+        shadowed = ctx.shadowed if from_ctor else ctx.enclosing_shadowed
+        if head in shadowed or (
+            from_ctor and cs.SEPARATOR_DOT in type_name and head in local
         ):
             return _UNKNOWN_MEMBER_TYPE
         if cs.SEPARATOR_DOT in type_name:
-            return self._normalize_dotted_member_type(
-                type_name, head, ctx, assignment if from_ctor else None
-            )
+            scope = assignment if from_ctor else ctx.enclosing_func
+            return self._normalize_dotted_member_type(type_name, head, ctx, scope)
         return (
             resolve_class_name(
                 type_name,

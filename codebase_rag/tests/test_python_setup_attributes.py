@@ -374,3 +374,37 @@ def use_dotted(obj: DottedAnnotatedParam):
         ("cases.use_bare", "models.Store.get"): "exact",
         ("cases.use_dotted", "models.Store.get"): "exact",
     }
+
+
+def test_enclosing_function_shadow_blocks_annotated_param_attribute(
+    tmp_path: Path,
+) -> None:
+    # Greptile P1, PR #4128: a parameter annotation evaluates in enclosing
+    # function scopes, so `def build(Store): class Client: def setup(self,
+    # client: Store)` must not resolve `Store` to the imported class.
+    calls = _calls(
+        tmp_path,
+        """import models
+from models import Store, Cache
+def build(Store):
+    class Client:
+        def setup(self, client: Store):
+            self.store = client
+        def read(self):
+            return self.store.get()
+    return Client
+def build_mod(models):
+    class Client:
+        def setup(self, client: models.Store):
+            self.store = client
+        def read(self):
+            return self.store.get()
+    return Client
+build(Cache)
+""",
+    )
+    assert not [
+        (src, dst)
+        for (src, dst), res in calls.items()
+        if dst.endswith(".get") and res == "exact"
+    ], calls
