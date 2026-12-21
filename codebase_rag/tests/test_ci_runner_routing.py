@@ -87,3 +87,18 @@ def test_newer_python_versions_run_the_installed_wheel_checks() -> None:
         for command in commands
     )
     assert "wheel-fresh-resolution" in jobs["all-checks-pass"]["needs"]
+
+
+def test_pre_merge_verifier_recognizes_legacy_and_versioned_wheel_smoke() -> None:
+    from scripts.check_pr_gated import aggregated_job_for, missing_aggregated_jobs
+
+    for name in (
+        "Wheel Smoke (unlocked resolution)",
+        "Wheel Smoke (py3.12, unlocked resolution)",
+        "Wheel Smoke (py3.14, unlocked resolution)",
+        "Wheel Smoke (py3.15, unlocked resolution)",
+    ):
+        assert aggregated_job_for(name) == "Wheel Smoke"
+        assert "Wheel Smoke" not in missing_aggregated_jobs([{"name": name}])
+    assert aggregated_job_for("Wheel Smoke Imposter") is None
+    assert "Wheel Smoke" in missing_aggregated_jobs([{"name": "Wheel Smoke Imposter"}])
