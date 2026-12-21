@@ -449,12 +449,24 @@ class FunctionIngestMixin:
         if language == cs.SupportedLanguage.LUA and (
             table := lua_utils.factory_table(func_node)
         ):
-            self.method_return_types[qualified_name] = (
-                f"{module_qn}{cs.SEPARATOR_DOT}{table}"
+            self.method_return_types[qualified_name] = self._lua_factory_owner(
+                module_qn, table
             )
         if language == cs.SupportedLanguage.LEAN:
             self.import_processor.lean_declaration_modules[qualified_name] = module_qn
             self._defer_lean_instance(func_node, module_qn)
+
+    def _lua_factory_owner(self, module_qn: str, table: str) -> str:
+        # Resolve imported factory targets (`local Box = require("box")`)
+        # through the factory module's imports rather than prefixing the
+        # factory's own module (Greptile P1, #4080). If the required module
+        # has not been parsed yet, storing its module qn lets Pass 3 expand
+        # its returned table once all files are parsed.
+        imported = self.import_processor.import_mapping.get(module_qn, {}).get(table)
+        if not imported:
+            return f"{module_qn}{cs.SEPARATOR_DOT}{table}"
+        returned = self.import_processor.lua_returned_tables.get(imported)
+        return f"{imported}{cs.SEPARATOR_DOT}{returned}" if returned else imported
 
     def _defer_lean_instance(self, func_node: Node, module_qn: str) -> None:
         # `instance : C T`: which declarations `C` and `T` are is settled

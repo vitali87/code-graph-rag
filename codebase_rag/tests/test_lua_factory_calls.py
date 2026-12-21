@@ -82,3 +82,74 @@ return { show = show, saved = saved }
             "pickers.pickers.new": "exact",
             "pickers.Picker:find": "exact",
         }
+
+
+def test_imported_factory_table_resolves_in_either_parse_order(
+    tmp_path: Path,
+) -> None:
+    # Greptile P1, PR #4080: `builder` (parsed before `zbox` alphabetically)
+    # constructs an imported table from `zbox`; both inline and assigned calls
+    # must resolve to `zbox`'s returned table, not `builder.Box`.
+    calls = _calls(
+        tmp_path,
+        {
+            "builder.lua": """local Box = require("zbox")
+local M = {}
+function M.new() return Box.new() end
+function M.direct() return M.new():size() end
+function M.saved()
+  local b = M.new()
+  return b:size()
+end
+return M
+""",
+            "zbox.lua": """local Impl = {}
+Impl.__index = Impl
+function Impl.new() return setmetatable({}, Impl) end
+function Impl:size() return 1 end
+return Impl
+""",
+            "app.lua": """local builder = require("builder")
+local function direct() return builder.new():size() end
+local function saved()
+  local b = builder.new()
+  return b:size()
+end
+return { direct = direct, saved = saved }
+""",
+        },
+        "lua",
+    )
+    for caller in ("builder.M.direct", "builder.M.saved", "app.direct", "app.saved"):
+        assert _callees(calls, caller) == {
+            "builder.M.new": "exact",
+            "zbox.Impl:size": "exact",
+        }, caller
+
+
+def test_inline_call_with_unknown_return_does_not_assume_receiver_type(
+    tmp_path: Path,
+) -> None:
+    # Greptile P1, PR #4080: `T:pick()` returns an unknown value, so
+    # `T:pick():run()` must not bind to `T:run` as exact.
+    calls = _calls(
+        tmp_path,
+        {
+            "chain.lua": """local Other = {}
+function Other:run() return 2 end
+local T = {}
+function T:new() return setmetatable({}, self) end
+function T:pick(other) return other end
+function T:run() return 1 end
+local function unknown_chain(other) return T:pick(other):run() end
+local function known_chain() return T:new():run() end
+return { unknown_chain = unknown_chain, known_chain = known_chain }
+""",
+        },
+        "lua",
+    )
+    assert _callees(calls, "chain.known_chain") == {
+        "chain.T:new": "exact",
+        "chain.T:run": "exact",
+    }
+    assert _callees(calls, "chain.unknown_chain").get("chain.T:run") != "exact"

@@ -356,7 +356,7 @@ def table_call_name(index: Node) -> str | None:
     return None
 
 
-def _setmetatable_table(call: Node) -> str | None:
+def _setmetatable_table(call: Node, self_owner: str | None = None) -> str | None:
     arguments = call.child_by_field_name(cs.FIELD_ARGUMENTS)
     if not arguments or arguments.named_child_count != 2:
         return None
@@ -364,10 +364,12 @@ def _setmetatable_table(call: Node) -> str | None:
     if table is None or table.type != cs.TS_LUA_IDENTIFIER:
         return None
     name = safe_decode_text(table)
-    return None if name == cs.KEYWORD_SELF else name
+    if name == cs.KEYWORD_SELF:
+        return self_owner
+    return name if name and not rebinds_locally(table, name) else None
 
 
-def _returned_table(statement: Node) -> str | None:
+def _returned_table(statement: Node, self_owner: str | None = None) -> str | None:
     values = next(
         (c for c in statement.named_children if c.type == cs.TS_LUA_EXPRESSION_LIST),
         None,
@@ -384,9 +386,11 @@ def _returned_table(statement: Node) -> str | None:
         parts = split_member_call(name)
         if parts is None or parts[2] != cs.LUA_CONSTRUCTOR:
             return None
-        return parts[0] if parts[0] != cs.KEYWORD_SELF else None
+        if parts[0] == cs.KEYWORD_SELF:
+            return self_owner
+        return parts[0] if not rebinds_locally(callee, parts[0]) else None
     if safe_decode_text(callee) == cs.LUA_SETMETATABLE:
-        return _setmetatable_table(call)
+        return _setmetatable_table(call, self_owner)
     return None
 
 
@@ -397,6 +401,7 @@ def factory_table(function: Node) -> str | None:
         child.type == cs.TS_RETURN_STATEMENT for child in body.named_children
     ):
         return None
+    self_owner = method_self_owner(function)
     table = None
     stack = body.named_children
     while stack:
@@ -404,7 +409,7 @@ def factory_table(function: Node) -> str | None:
         if node.type in (cs.TS_LUA_FUNCTION_DECLARATION, cs.TS_LUA_FUNCTION_DEFINITION):
             continue
         if node.type == cs.TS_RETURN_STATEMENT:
-            owner = _returned_table(node)
+            owner = _returned_table(node, self_owner)
             if owner is None or (table is not None and table != owner):
                 return None
             table = owner

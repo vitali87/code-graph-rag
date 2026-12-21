@@ -134,6 +134,13 @@ class LuaTypeInferenceEngine:
                 )
         return values
 
+    def _resolve_factory_owner(self, owner: str | None) -> str | None:
+        if not owner:
+            return None
+        if returned := self.import_processor.lua_returned_tables.get(owner):
+            return f"{owner}{cs.SEPARATOR_DOT}{returned}"
+        return owner
+
     def _factory_result(self, node: Node, module_qn: str) -> str | None:
         callee = node.child_by_field_name(cs.FIELD_NAME)
         if callee is None:
@@ -143,7 +150,11 @@ class LuaTypeInferenceEngine:
             result = self.method_return_types.get(
                 f"{module_qn}{cs.SEPARATOR_DOT}{name}"
             )
-            return result if result and not lua_utils.is_local_value(callee) else None
+            return (
+                self._resolve_factory_owner(result)
+                if result and not lua_utils.is_local_value(callee)
+                else None
+            )
         if not (name := lua_utils.table_call_name(callee)):
             return None
         if not (parts := lua_utils.split_member_call(name)):
@@ -154,7 +165,7 @@ class LuaTypeInferenceEngine:
         if result := self.method_return_types.get(
             f"{module_qn}{cs.SEPARATOR_DOT}{name}"
         ):
-            return result
+            return self._resolve_factory_owner(result)
         imported = self.import_processor.import_mapping.get(module_qn, {}).get(alias)
         if not imported:
             return None
@@ -162,7 +173,35 @@ class LuaTypeInferenceEngine:
         table = f"{imported}{cs.SEPARATOR_DOT}{name}"
         for candidate in lua_utils.member_spellings(table, member, separator):
             if candidate in self.function_registry:
-                return self.method_return_types.get(candidate)
+                return self._resolve_factory_owner(
+                    self.method_return_types.get(candidate)
+                )
+        return None
+
+    def known_call_result_type(
+        self,
+        value_node: Node,
+        module_qn: str,
+        local_var_types: dict[str, str] | None = None,
+    ) -> str | None:
+        """Only an established return type (proven factory or `setmetatable`).
+
+        Inline chains like `T:pick():run()` must not fall back to assuming
+        every method on `T` returns `T` (Greptile P1, #4080).
+        """
+        if value_node.type != cs.TS_LUA_FUNCTION_CALL:
+            return None
+        if factory := self._factory_result(value_node, module_qn):
+            return factory
+        callee = value_node.child_by_field_name(cs.FIELD_NAME)
+        if (
+            callee is not None
+            and callee.type == cs.TS_LUA_IDENTIFIER
+            and safe_decode_text(callee) == cs.LUA_SETMETATABLE
+        ):
+            return self._infer_from_setmetatable(
+                value_node, module_qn, local_var_types or {}
+            )
         return None
 
     def call_result_type(
@@ -185,7 +224,7 @@ class LuaTypeInferenceEngine:
                     class_qn = self._infer_from_constructor_call(child, module_qn)
                 case cs.TS_LUA_IDENTIFIER if safe_decode_text(
                     child
-                ) == "setmetatable" and isinstance(value_node, Node):
+                ) == cs.LUA_SETMETATABLE and isinstance(value_node, Node):
                     class_qn = self._infer_from_setmetatable(
                         value_node, module_qn, local_var_types or {}
                     )

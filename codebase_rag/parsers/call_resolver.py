@@ -8953,7 +8953,7 @@ class CallResolver:
         if receiver is None or receiver.type != cs.TS_LUA_FUNCTION_CALL:
             return False, None
         member = safe_decode_text(index.child_by_field_name(cs.TS_LUA_FIELD_METHOD))
-        owner = self.type_inference.lua_type_inference.call_result_type(
+        owner = self.type_inference.lua_type_inference.known_call_result_type(
             receiver, module_qn, types
         )
         if owner and member:
