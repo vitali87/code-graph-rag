@@ -282,3 +282,46 @@ def test_crate_name_call_keeps_dependency_type(
     assert _calls(mock_ingestor) == {
         ("paths.a.src.lib.run", "paths.b.src.lib.Registry.new")
     }
+
+
+def test_local_mod_with_intermediate_alias_shadows_crate_name(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # CodeRabbit, PR #4094: a local `mod app` with an intermediate `pub use`
+    # alias shadows the Cargo library `app`, so `app::text::trim()` must not
+    # fall back to the Cargo library's `src/text.rs::trim`.
+    project = temp_repo / "paths"
+    _write(
+        project,
+        {
+            "Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+            "src/lib.rs": "pub mod text;\n",
+            "src/text.rs": "pub fn trim(s: &str) -> &str { s }\n",
+            "examples/shadow.rs": (
+                "mod app {\n"
+                "    pub mod local { pub fn trim() {} }\n"
+                "    pub use self::local as text;\n"
+                "}\n"
+                "fn main() { app::text::trim(); }\n"
+            ),
+            "examples/unshadowed.rs": 'fn main() { app::text::trim("ok"); }\n',
+        },
+    )
+    create_and_run_updater(project, mock_ingestor, skip_if_missing="rust")
+    calls = {
+        (call.args[0][2], call.kwargs["properties"][cs.KEY_LINE]): (
+            call.args[2][2],
+            call.kwargs["properties"][cs.KEY_RESOLUTION],
+        )
+        for call in get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+    }
+    assert calls == {
+        ("paths.examples.shadow.main", 5): (
+            "paths.examples.shadow.app.local.trim",
+            cs.EdgeResolution.EXACT,
+        ),
+        ("paths.examples.unshadowed.main", 1): (
+            "paths.src.text.trim",
+            cs.EdgeResolution.EXACT,
+        ),
+    }

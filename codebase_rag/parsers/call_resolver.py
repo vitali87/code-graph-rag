@@ -5767,6 +5767,14 @@ class CallResolver:
         result, decided = self._decide_rust_base(base, item)
         if decided:
             return result, True
+        # A local module claiming the head shadows any Cargo library with the
+        # same name, even when an intermediate alias leaves the direct path
+        # undecided (CodeRabbit, PR #4094). Walk intermediate module aliases
+        # inside that local head rather than falling back to the Cargo library.
+        if (
+            local_head := self._rust_local_module_head(head, module_qn, caller_qn)
+        ) is not None:
+            return self._decide_rust_local_head(local_head, object_path[1:], item)
         # Only after the local module and use probes can the head name
         # a Cargo library. Apply the same dependency and lib-name rules
         # as a use path, including a package's own tests and examples.
@@ -5775,6 +5783,41 @@ class CallResolver:
         if library != path:
             return self._decide_rust_base(library, item)
         return None, False
+
+    def _rust_is_known_module(self, qn: str) -> bool:
+        return (
+            qn in self.declared_module_qns
+            or qn in self.type_inference.module_qn_to_file_path
+            or qn in self.import_processor.import_mapping
+        )
+
+    def _rust_local_module_head(
+        self, head: str, module_qn: str, caller_qn: str | None
+    ) -> str | None:
+        for scope in self._rust_enclosing_scopes(module_qn, caller_qn):
+            candidate = f"{scope}{cs.SEPARATOR_DOT}{head}"
+            if self._rust_is_known_module(candidate):
+                return candidate
+        head_qn = self.import_processor._rust_resolve_relative(
+            module_qn, [head], module_qn
+        )
+        if head_qn == cs.RUST_UNRESOLVABLE_QN or self._rust_is_known_module(head_qn):
+            return head_qn
+        return None
+
+    def _decide_rust_local_head(
+        self, head_qn: str, rest: list[str], item: str
+    ) -> tuple[tuple[str, str] | None, bool]:
+        if head_qn == cs.RUST_UNRESOLVABLE_QN:
+            return None, True
+        current: str | None = head_qn
+        for segment in rest:
+            if current is None:
+                return None, False
+            current = self._rust_scope_module(current, segment)
+        if current is None:
+            return None, False
+        return self._decide_rust_base(current, item)
 
     def _rust_self_module_head(
         self, head: str, module_qn: str, caller_qn: str | None
