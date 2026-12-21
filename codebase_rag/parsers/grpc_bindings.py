@@ -129,6 +129,107 @@ def _visits(
         pending.extend((child, end) for child in reversed(node.named_children))
 
 
+class _BindingCtx(NamedTuple):
+    lang: cs.SupportedLanguage
+    module: str
+    imports: Mapping[str, str]
+    bindings: dict[str, Node | None]
+
+
+def _has_js_credentials(node: Node, imports: Mapping[str, str]) -> bool:
+    args = node.child_by_field_name(cs.FIELD_ARGUMENTS)
+    if args is None or args.named_child_count < 2:
+        return False
+    credentials = args.named_children[1]
+    if credentials.type != cs.TS_CALL_EXPRESSION:
+        return False
+    parts = _qualified_call(credentials).split(cs.SEPARATOR_DOT)
+    return (
+        len(parts) == 3
+        and parts[1] == _JS_CREDENTIALS
+        and imports.get(parts[0]) in _JS_IMPORTS
+    )
+
+
+def _may_use_grpc(
+    caller: Node,
+    source: Source,
+    lang: cs.SupportedLanguage,
+    imports: Mapping[str, str],
+) -> bool:
+    text = caller.text or b""
+    if lang == _L.PYTHON:
+        return any(_PY_SUFFIX in target for target in imports.values())
+    if lang in _JS:
+        return (
+            any(
+                target in _JS_IMPORTS or _JS_GRPC in target
+                for target in imports.values()
+            )
+            or _JS_ADD.encode() in text
+        )
+    if lang == _L.JAVA:
+        return source[0] == cs.NodeLabel.METHOD or _GRPC in text
+    if lang == _L.GO:
+        return bool(imports) and b"Client" in text
+    return False
+
+
+def _init_param_bindings(
+    caller: Node, lang: cs.SupportedLanguage
+) -> dict[str, Node | None]:
+    bindings: dict[str, Node | None] = {}
+    params = caller.child_by_field_name(cs.FIELD_PARAMETERS)
+    if params is None:
+        return bindings
+    for param in params.named_children:
+        if param.type == cs.TS_IDENTIFIER:
+            bindings[safe_decode_text(param) or ""] = None
+            continue
+        _bind_param_identifiers(param, lang, bindings)
+    return bindings
+
+
+def _bind_param_identifiers(
+    param: Node, lang: cs.SupportedLanguage, bindings: dict[str, Node | None]
+) -> None:
+    for child in param.named_children:
+        if child.type == cs.TS_IDENTIFIER:
+            bindings[safe_decode_text(child) or ""] = None
+            if lang != _L.GO:
+                return
+
+
+def _record_binding(
+    node: Node,
+    end: int,
+    lang: cs.SupportedLanguage,
+    bindings: dict[str, Node | None],
+    expires: list[tuple[int, str, Node | None]],
+) -> None:
+    if node.type in _DECLARATIONS:
+        key = _field(node, cs.FIELD_NAME)
+        value = _one(node.child_by_field_name(cs.FIELD_VALUE))
+    else:
+        key = safe_decode_text(_one(node.child_by_field_name(cs.FIELD_LEFT))) or ""
+        value = _one(node.child_by_field_name(cs.FIELD_RIGHT))
+    if not key:
+        return
+    if lang != _L.PYTHON:
+        expires.append((end, key, bindings.get(key)))
+    if value and value.type == cs.TS_IDENTIFIER:
+        value = bindings.get(safe_decode_text(value) or "")
+    bindings[key] = value
+
+
+def _is_registration_call(
+    method: str, lang: cs.SupportedLanguage, imports: Mapping[str, str]
+) -> bool:
+    if method == _JS_ADD:
+        return True
+    return lang == _L.PYTHON and "Servicer_to_server" in _expand(method, imports)
+
+
 class GrpcBindings:
     def __init__(
         self,
@@ -172,54 +273,48 @@ class GrpcBindings:
                 return True
         return not members and bool(self.methods(stem))
 
-    def _client(
-        self,
-        node: Node | None,
-        lang: cs.SupportedLanguage,
-        module: str,
-        imports: Mapping[str, str],
-        bindings: Mapping[str, Node | None],
+    def _js_client(self, node: Node, imports: Mapping[str, str]) -> str | None:
+        match = _JS_CLIENT.fullmatch(_field(node, cs.FIELD_CONSTRUCTOR))
+        if not match:
+            return None
+        if self.methods(match[1]):
+            return match[1]
+        # A dynamic grpc-js load may read the proto at runtime. A
+        # qualified constructor by itself could instantiate any class.
+        return match[1] if _has_js_credentials(node, imports) else None
+
+    def _go_client(
+        self, name: str, module: str, imports: Mapping[str, str]
     ) -> str | None:
+        match = _GO_STUB.fullmatch(name)
+        if (
+            match
+            and match[1] in imports
+            and not imports[match[1]].endswith(_RPC_PACKAGE_SUFFIX)
+            and self.go_service(module, match[1], match[2])
+        ):
+            return match[2]
+        return None
+
+    def _client(self, node: Node | None, ctx: _BindingCtx) -> str | None:
         if node is None:
             return None
-        if lang in _JS and node.type == cs.TS_NEW_EXPRESSION:
-            match = _JS_CLIENT.fullmatch(_field(node, cs.FIELD_CONSTRUCTOR))
-            if not match:
-                return None
-            if self.methods(match[1]):
-                return match[1]
-            # A dynamic grpc-js load may read the proto at runtime. A
-            # qualified constructor by itself could instantiate any class.
-            args = node.child_by_field_name(cs.FIELD_ARGUMENTS)
-            if args and args.named_child_count >= 2:
-                credentials = args.named_children[1]
-                if credentials.type == cs.TS_CALL_EXPRESSION:
-                    parts = _qualified_call(credentials).split(cs.SEPARATOR_DOT)
-                    if (
-                        len(parts) == 3
-                        and parts[1] == _JS_CREDENTIALS
-                        and imports.get(parts[0]) in _JS_IMPORTS
-                    ):
-                        return match[1]
-            return None
+        if ctx.lang in _JS and node.type == cs.TS_NEW_EXPRESSION:
+            return self._js_client(node, ctx.imports)
         if node.type not in _CALLS:
             return None
         name = _qualified_call(node)
-        if name.partition(cs.SEPARATOR_DOT)[0] in bindings:
+        if name.partition(cs.SEPARATOR_DOT)[0] in ctx.bindings:
             return None
-        if lang == _L.GO:
-            match = _GO_STUB.fullmatch(name)
-            if (
-                match
-                and match[1] in imports
-                and not imports[match[1]].endswith(_RPC_PACKAGE_SUFFIX)
-                and self.go_service(module, match[1], match[2])
-            ):
-                return match[2]
-            return None
-        if lang == _L.PYTHON and (match := _PY_STUB.search(_expand(name, imports))):
+        if ctx.lang == _L.GO:
+            return self._go_client(name, ctx.module, ctx.imports)
+        if ctx.lang == _L.PYTHON and (
+            match := _PY_STUB.search(_expand(name, ctx.imports))
+        ):
             return match[1]
-        if lang == _L.JAVA and (match := _JAVA_STUB.search(_expand(name, imports))):
+        if ctx.lang == _L.JAVA and (
+            match := _JAVA_STUB.search(_expand(name, ctx.imports))
+        ):
             return match[1]
         return None
 
@@ -237,6 +332,39 @@ class GrpcBindings:
             return None
         return name
 
+    def _py_subclass(
+        self, owner: Node, method: str, source: Source, imports: Mapping[str, str]
+    ) -> Iterator[RpcEdge]:
+        bases = owner.child_by_field_name(cs.FIELD_SUPERCLASSES)
+        if bases is None:
+            return
+        for base in bases.named_children:
+            match = _PY_BASE.search(_expand(safe_decode_text(base) or "", imports))
+            if match and (op := self._operation(match[1], method, _L.PYTHON)):
+                yield RpcEdge(source, match[1], op, True)
+
+    def _java_subclass(
+        self,
+        owner: Node,
+        caller: Node,
+        method: str,
+        source: Source,
+        imports: Mapping[str, str],
+    ) -> Iterator[RpcEdge]:
+        base = owner.child_by_field_name(cs.FIELD_SUPERCLASS)
+        if base is None or not base.named_children:
+            return
+        name = safe_decode_text(base.named_children[0]) or ""
+        match = _JAVA_BASE.search(_expand(name, imports))
+        if not match:
+            return
+        if not self.methods(match[1]) and _JAVA_OVERRIDE not in (
+            safe_decode_text(caller.named_children[0]) or ""
+        ):
+            return
+        if op := self._operation(match[1], method, _L.JAVA):
+            yield RpcEdge(source, match[1], op, True)
+
     def _subclass(
         self, caller: Node, source: Source, imports: Mapping[str, str]
     ) -> Iterator[RpcEdge]:
@@ -246,25 +374,9 @@ class GrpcBindings:
             return
         method = _field(caller, cs.FIELD_NAME)
         if owner.type == cs.TS_PY_CLASS_DEFINITION:
-            bases = owner.child_by_field_name(cs.FIELD_SUPERCLASSES)
-            for base in bases.named_children if bases else ():
-                if match := _PY_BASE.search(
-                    _expand(safe_decode_text(base) or "", imports)
-                ):
-                    if op := self._operation(match[1], method, _L.PYTHON):
-                        yield RpcEdge(source, match[1], op, True)
-        if owner.type == cs.TS_CLASS_DECLARATION:
-            base = owner.child_by_field_name(cs.FIELD_SUPERCLASS)
-            if base is None or not base.named_children:
-                return
-            name = safe_decode_text(base.named_children[0]) or ""
-            if match := _JAVA_BASE.search(_expand(name, imports)):
-                if not self.methods(match[1]) and _JAVA_OVERRIDE not in (
-                    safe_decode_text(caller.named_children[0]) or ""
-                ):
-                    return
-                if op := self._operation(match[1], method, _L.JAVA):
-                    yield RpcEdge(source, match[1], op, True)
+            yield from self._py_subclass(owner, method, source, imports)
+        elif owner.type == cs.TS_CLASS_DECLARATION:
+            yield from self._java_subclass(owner, caller, method, source, imports)
 
     @staticmethod
     def _module_object(node: Node, name: str) -> Node | None:
@@ -279,74 +391,93 @@ class GrpcBindings:
                     return declaration.child_by_field_name(cs.FIELD_VALUE)
         return None
 
+    def _py_registered(
+        self, node: Node, first: Node, ctx: _BindingCtx
+    ) -> Iterator[RpcEdge]:
+        match = _PY_ADD.search(_expand(_qualified_call(node), ctx.imports))
+        if not match:
+            return
+        impl = ctx.bindings.get(safe_decode_text(first) or "", first)
+        if impl is None or impl.type != cs.TS_PY_CALL:
+            return
+        ctor = _qualified_call(impl)
+        owner = (
+            _expand(ctor, ctx.imports)
+            if ctor.split(cs.SEPARATOR_DOT)[0] in ctx.imports
+            else f"{ctx.module}.{ctor}"
+        )
+        prefix = owner + cs.SEPARATOR_DOT
+        for qn, label in self._registry.find_with_prefix(owner):
+            if label != NodeType.METHOD or cs.SEPARATOR_DOT in qn[len(prefix) :]:
+                continue
+            if op := self._operation(match[1], qn[len(prefix) :], ctx.lang):
+                yield RpcEdge((label, cs.KEY_QUALIFIED_NAME, qn), match[1], op, True)
+
+    def _js_prop_edge(
+        self, prop: Node, service_name: str, scope: str, ctx: _BindingCtx
+    ) -> RpcEdge | None:
+        name = (
+            _field(prop, cs.FIELD_KEY)
+            or _field(prop, cs.FIELD_NAME)
+            or safe_decode_text(prop)
+            or ""
+        )
+        value = prop.child_by_field_name(cs.FIELD_VALUE)
+        inline = value is not None and value.type in (
+            cs.TS_FUNCTION_EXPRESSION,
+            cs.TS_ARROW_FUNCTION,
+        )
+        target = name if inline else safe_decode_text(value) or name
+        qn = f"{scope}.{target}"
+        if qn not in self._registry:
+            qn = ctx.imports.get(target, f"{ctx.module}.{target}")
+        label = self._registry.get(qn)
+        if label in (NodeType.FUNCTION, NodeType.METHOD) and (
+            op := self._operation(service_name, name, ctx.lang)
+        ):
+            return RpcEdge((label, cs.KEY_QUALIFIED_NAME, qn), service_name, op, True)
+        return None
+
+    def _js_registered(
+        self, node: Node, args: tuple[Node, Node], scope: str, ctx: _BindingCtx
+    ) -> Iterator[RpcEdge]:
+        first, second = args
+        service = _JS_SERVICE.fullmatch(safe_decode_text(first) or "")
+        key = safe_decode_text(second) or ""
+        impl = ctx.bindings.get(key, second)
+        if impl == second and second.type == cs.TS_IDENTIFIER:
+            impl = self._module_object(node, key)
+            scope = ctx.module
+        if service is None or impl is None or impl.type != cs.TS_OBJECT:
+            return
+        for prop in impl.named_children:
+            if edge := self._js_prop_edge(prop, service[1], scope, ctx):
+                yield edge
+
     def _registered(
-        self,
-        node: Node,
-        lang: cs.SupportedLanguage,
-        module: str,
-        imports: Mapping[str, str],
-        bindings: dict[str, Node | None],
-        scope: str,
+        self, node: Node, ctx: _BindingCtx, scope: str
     ) -> Iterator[RpcEdge]:
         arguments = node.child_by_field_name(cs.FIELD_ARGUMENTS)
         if arguments is None or arguments.named_child_count < 2:
             return
         first, second = arguments.named_children[:2]
-        if lang == _L.PYTHON:
-            match = _PY_ADD.search(_expand(_qualified_call(node), imports))
-            if not match:
-                return
-            impl = bindings.get(safe_decode_text(first) or "", first)
-            if impl is None or impl.type != cs.TS_PY_CALL:
-                return
-            ctor = _qualified_call(impl)
-            owner = (
-                _expand(ctor, imports)
-                if ctor.split(cs.SEPARATOR_DOT)[0] in imports
-                else f"{module}.{ctor}"
-            )
-            prefix = owner + cs.SEPARATOR_DOT
-            for qn, label in self._registry.find_with_prefix(owner):
-                if (
-                    label == NodeType.METHOD
-                    and cs.SEPARATOR_DOT not in qn[len(prefix) :]
-                ):
-                    if op := self._operation(match[1], qn[len(prefix) :], lang):
-                        yield RpcEdge(
-                            (label, cs.KEY_QUALIFIED_NAME, qn), match[1], op, True
-                        )
-        elif lang in _JS and _call(node)[1] == _JS_ADD:
-            service = _JS_SERVICE.fullmatch(safe_decode_text(first) or "")
-            key = safe_decode_text(second) or ""
-            impl = bindings.get(key, second)
-            if impl == second and second.type == cs.TS_IDENTIFIER:
-                impl = self._module_object(node, key)
-                scope = module
-            if service is None or impl is None or impl.type != cs.TS_OBJECT:
-                return
-            for prop in impl.named_children:
-                name = (
-                    _field(prop, cs.FIELD_KEY)
-                    or _field(prop, cs.FIELD_NAME)
-                    or safe_decode_text(prop)
-                    or ""
-                )
-                value = prop.child_by_field_name(cs.FIELD_VALUE)
-                inline = value is not None and value.type in (
-                    cs.TS_FUNCTION_EXPRESSION,
-                    cs.TS_ARROW_FUNCTION,
-                )
-                target = name if inline else safe_decode_text(value) or name
-                qn = f"{scope}.{target}"
-                if qn not in self._registry:
-                    qn = imports.get(target, f"{module}.{target}")
-                label = self._registry.get(qn)
-                if label in (NodeType.FUNCTION, NodeType.METHOD) and (
-                    op := self._operation(service[1], name, lang)
-                ):
-                    yield RpcEdge(
-                        (label, cs.KEY_QUALIFIED_NAME, qn), service[1], op, True
-                    )
+        if ctx.lang == _L.PYTHON:
+            yield from self._py_registered(node, first, ctx)
+        elif ctx.lang in _JS and _call(node)[1] == _JS_ADD:
+            yield from self._js_registered(node, (first, second), scope, ctx)
+
+    def _call_edges(
+        self, node: Node, source: Source, ctx: _BindingCtx
+    ) -> Iterator[RpcEdge]:
+        recv, method = _call(node)
+        if _is_registration_call(method, ctx.lang, ctx.imports):
+            yield from self._registered(node, ctx, source[2])
+        if recv is None:
+            return
+        value = ctx.bindings.get(safe_decode_text(recv) or "", recv)
+        stem = self._client(value, ctx)
+        if stem and (op := self._operation(stem, method, ctx.lang)):
+            yield RpcEdge(source, stem, op)
 
     def edges(
         self,
@@ -357,22 +488,7 @@ class GrpcBindings:
         has_own_pass: Callable[[Node], bool],
     ) -> Iterator[RpcEdge]:
         imports = self._imports.import_mapping.get(module, {})
-        if lang == _L.PYTHON:
-            if not any(_PY_SUFFIX in target for target in imports.values()):
-                return
-        elif lang in _JS:
-            if not any(
-                target in _JS_IMPORTS or _JS_GRPC in target
-                for target in imports.values()
-            ) and _JS_ADD.encode() not in (caller.text or b""):
-                return
-        elif lang == _L.JAVA:
-            if source[0] != cs.NodeLabel.METHOD and _GRPC not in (caller.text or b""):
-                return
-        elif lang == _L.GO:
-            if not imports or b"Client" not in (caller.text or b""):
-                return
-        else:
+        if not _may_use_grpc(caller, source, lang, imports):
             return
         if source[0] == cs.NodeLabel.METHOD and lang in (_L.PYTHON, _L.JAVA):
             yield from self._subclass(caller, source, imports)
@@ -382,51 +498,13 @@ class GrpcBindings:
             and not any(_GRPC.decode() in target for target in imports.values())
         ):
             return
-        bindings: dict[str, Node | None] = {}
-        params = caller.child_by_field_name(cs.FIELD_PARAMETERS)
-        for param in params.named_children if params else ():
-            if param.type == cs.TS_IDENTIFIER:
-                bindings[safe_decode_text(param) or ""] = None
-            else:
-                for child in param.named_children:
-                    if child.type == cs.TS_IDENTIFIER:
-                        bindings[safe_decode_text(child) or ""] = None
-                        if lang != _L.GO:
-                            break
+        ctx = _BindingCtx(lang, module, imports, _init_param_bindings(caller, lang))
         expires: list[tuple[int, str, Node | None]] = []
         for node, end in _visits(caller, has_own_pass):
             while expires and expires[-1][0] <= node.start_byte:
                 _, key, old = expires.pop()
-                bindings[key] = old
+                ctx.bindings[key] = old
             if node.type not in _CALLS:
-                if node.type in _DECLARATIONS:
-                    key = _field(node, cs.FIELD_NAME)
-                    value = _one(node.child_by_field_name(cs.FIELD_VALUE))
-                else:
-                    key = (
-                        safe_decode_text(_one(node.child_by_field_name(cs.FIELD_LEFT)))
-                        or ""
-                    )
-                    value = _one(node.child_by_field_name(cs.FIELD_RIGHT))
-                if key:
-                    if lang != _L.PYTHON:
-                        expires.append((end, key, bindings.get(key)))
-                    if value and value.type == cs.TS_IDENTIFIER:
-                        value = bindings.get(safe_decode_text(value) or "")
-                    bindings[key] = value
+                _record_binding(node, end, lang, ctx.bindings, expires)
                 continue
-            recv, method = _call(node)
-            if (
-                method == _JS_ADD
-                or lang == _L.PYTHON
-                and "Servicer_to_server" in _expand(method, imports)
-            ):
-                yield from self._registered(
-                    node, lang, module, imports, bindings, source[2]
-                )
-            if recv is None:
-                continue
-            value = bindings.get(safe_decode_text(recv) or "", recv)
-            stem = self._client(value, lang, module, imports, bindings)
-            if stem and (op := self._operation(stem, method, lang)):
-                yield RpcEdge(source, stem, op)
+            yield from self._call_edges(node, source, ctx)
