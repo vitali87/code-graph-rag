@@ -198,6 +198,22 @@ fn a_package_s_init_and_a_mod_rs_take_their_folder_s_name() {
 }
 
 #[test]
+fn scripts_keep_their_full_names() {
+    let paths = ["bin/task", "bin/task.run", "bin/task.dev"];
+    let scratch = tree("merge-scripts", &paths);
+    let claims = paths
+        .iter()
+        .enumerate()
+        .map(|(i, path)| FileSummary::new(i, (*path).to_owned(), "python".to_owned()))
+        .collect();
+    let index = merge_on(2, &scratch.0, claims, &no_rules()).unwrap();
+    for path in paths {
+        let qn = format!("proj.{}", path.replace('/', "."));
+        assert_eq!(index.modules[&qn].path, path);
+    }
+}
+
+#[test]
 fn a_notebook_keeps_its_extension() {
     let scratch = tree(
         "merge-notebook",

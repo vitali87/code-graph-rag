@@ -14,7 +14,12 @@ from tree_sitter import Node
 
 from .. import constants as cs
 from .. import logs as ls
-from ..language_spec import get_indexed_language, get_language_for_extension
+from ..language_spec import (
+    get_indexed_language,
+    get_language_for_extension,
+    indexed_path_language,
+    parser_extension,
+)
 from ..types_defs import (
     CppOperatorSignature,
     FunctionRegistryTrieProtocol,
@@ -8652,10 +8657,10 @@ class CallResolver:
         if (
             rehydrated := self.rehydrated_definition_paths.get(definition_qn)
         ) is not None:
-            return get_indexed_language(PurePath(rehydrated).suffix)
+            return indexed_path_language(self.type_inference.repo_path, rehydrated)
         modules = self.type_inference.module_qn_to_file_path
         if (path := modules.get(module_qn)) is not None:
-            return get_indexed_language(path.suffix)
+            return get_indexed_language(parser_extension(path))
         return self._module_language(module_qn)
 
     def _module_language(self, qualified_name: str) -> cs.SupportedLanguage | None:
@@ -8670,13 +8675,15 @@ class CallResolver:
         language: cs.SupportedLanguage | None = None
         while probe:
             if (path := modules.get(probe)) is not None:
-                language = get_indexed_language(path.suffix)
+                language = get_indexed_language(parser_extension(path))
                 break
             # An incremental run only re-parses changed files, so an
             # unchanged module is absent above; its definitions carry the
             # file path recorded on their graph nodes instead.
             if (rehydrated := self.rehydrated_definition_paths.get(probe)) is not None:
-                language = get_indexed_language(PurePath(rehydrated).suffix)
+                language = indexed_path_language(
+                    self.type_inference.repo_path, rehydrated
+                )
                 break
             if cs.SEPARATOR_DOT not in probe:
                 break

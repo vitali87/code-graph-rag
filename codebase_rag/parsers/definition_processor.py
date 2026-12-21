@@ -8,7 +8,11 @@ from loguru import logger
 from tree_sitter import QueryCursor
 
 from .. import constants as cs
-from ..language_spec import has_other_language_sibling, own_extension_module_qn
+from ..language_spec import (
+    has_other_language_sibling,
+    own_extension_module_qn,
+    parser_extension,
+)
 from ..parser_loader import COMBINED_FUNC_CLASS_IMPORT_QUERIES
 from ..types_defs import (
     ASTNode,
@@ -565,7 +569,9 @@ class DefinitionProcessor(
         # import can load it, so the bare name belongs to `analysis.py` or the
         # package `analysis/` whether or not one exists yet, and adding one
         # beside it never renames the notebook's definitions (issue #2480).
-        if is_notebook_path(file_path):
+        if is_notebook_path(file_path) or (
+            file_path.suffix and parser_extension(file_path) != file_path.suffix
+        ):
             module_qn = own_extension_module_qn(module_qn, file_path.name)
         # A TypeScript declaration file and its implementation strip to the
         # SAME module qn once `.d.ts` is treated as one extension (#1720), and
