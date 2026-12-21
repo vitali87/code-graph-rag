@@ -13969,7 +13969,22 @@ class GraphUpdater:
         # retract the files under a deleted directory or a file that became
         # a link, and no later scoped call recreates a missing one
         # (Greptile and CodeRabbit, PR #3733).
-        if not self._exposes_map_kept and not (lacks_subtree_edges and parsed):
+        if lacks_subtree_edges and parsed:
+            # Keep `cache_path` intact so the watcher's `indexed_files_under`
+            # and `has_indexed` retain every indexed path (Greptile P1,
+            # PR #3886). Drop the parser fingerprint stamp instead so the next
+            # full-capture project run treats the parser state as changed and
+            # re-parses every file to restore structure edges.
+            stamp_path = self.state_dir / cs.PARSER_FINGERPRINT_FILENAME
+            try:
+                stamp_path.unlink(missing_ok=True)
+            except OSError as unlink_error:
+                logger.warning(
+                    "Could not remove parser fingerprint {path} after hash cache publish failed ({error}); re-run a full project index once the state directory is writable to restore structure edges",
+                    path=stamp_path,
+                    error=unlink_error,
+                )
+        if not self._exposes_map_kept:
             return
         # Unless this call owes a skipped EXPOSES cleanup that only the cache
         # could record (`_unconfirmed` above): the previous one marks every

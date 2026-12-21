@@ -679,3 +679,88 @@ def test_reingest_without_structure_is_reparsed_before_project_stamps_complete(
 
     assert got == expected
     assert not any("repo.a.g" in line for line in got)
+
+
+def test_reingest_without_structure_publish_failure_preserves_cache_and_reparses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Greptile P1, PR #3886: when `_publish_hash_cache` fails during a
+    # `none,calls` `reingest()`, `file_hashes.json` must remain intact so the
+    # watcher's `has_indexed()` / `indexed_files_under()` still find tracked
+    # files, while removing the parser fingerprint forces the next default
+    # project sync to re-parse and restore structure edges even for an
+    # unchanged file.
+    parsers, queries = load_parsers()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    a_py = repo / "a.py"
+    b_py = repo / "b.py"
+    a_py.write_text(
+        "def g():\n    return 1\n\ndef f():\n    return g()\n", encoding="utf-8"
+    )
+    b_py.write_text("def b():\n    return 1\n", encoding="utf-8")
+    state = tmp_path / "synced" / "state"
+    with _embedded_graph(tmp_path / "synced.sqlite") as ingestor:
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture([]),
+            state_dir=state,
+        ).run()
+
+        monkeypatch.setattr(
+            "codebase_rag.graph_updater._publish_hash_cache",
+            lambda _path, _hashes, _observed_at: False,
+        )
+        reingest_updater = GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture(["none", "calls"]),
+            state_dir=state,
+        )
+        reingest_updater.reingest(["a.py"])
+        monkeypatch.undo()
+
+        # The hash cache stays intact for watcher deletion/symlink tracking.
+        assert (state / cs.HASH_CACHE_FILENAME).is_file()
+        assert reingest_updater.has_indexed(a_py)
+        assert reingest_updater.has_indexed(b_py)
+
+        # Next default project run still re-parses `a.py` despite unchanged bytes.
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture([]),
+            state_dir=state,
+        ).run()
+
+        a_py.write_text("def f():\n    return 3\n", encoding="utf-8")
+        _bump_mtime(a_py, state)
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture([]),
+            state_dir=state,
+        ).run()
+        got = canonical(ingestor.export_graph_to_dict(), repo)
+    with _embedded_graph(tmp_path / "fresh.sqlite") as ingestor:
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            capture=resolve_capture([]),
+            state_dir=tmp_path / "fresh" / "state",
+        ).run()
+        expected = canonical(ingestor.export_graph_to_dict(), repo)
+
+    assert got == expected
+    assert not any("repo.a.g" in line for line in got)
