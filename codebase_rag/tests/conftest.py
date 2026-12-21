@@ -221,64 +221,66 @@ def is_module_delete(query: str) -> bool:
     return query in (rag_cs.CYPHER_DELETE_MODULE, rag_cs.CYPHER_DELETE_MODULES)
 
 
-@pytest.fixture(params=[True, False], ids=["rust_scopes", "python_scopes"])
-def both_scope_walks(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+def _toggle_native_walk(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    bridge: Callable[[], object],
+    missing_reason: str,
 ) -> Generator[None, None, None]:
-    """Runs a test once on the Rust scope walks and once on their Python
-    twins (issue #3473), so each behaviour the walks carry holds on both. A
-    build without the walks skips the Rust run."""
-    if request.param and native_trees.scope_bridge() is None:
-        pytest.skip("cgr_graph_rs without the scope walks is installed")
+    if request.param and bridge() is None:
+        pytest.skip(missing_reason)
     monkeypatch.setattr(native_trees, "ENABLED", request.param)
     clear_scope_facts()
     yield
     clear_scope_facts()
+
+
+@pytest.fixture(params=[True, False], ids=["rust_scopes", "python_scopes"])
+def both_scope_walks(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Generator[None, None, None]:
+    yield from _toggle_native_walk(
+        request,
+        monkeypatch,
+        native_trees.scope_bridge,
+        "cgr_graph_rs without the scope walks is installed",
+    )
 
 
 @pytest.fixture(params=[True, False], ids=["rust_interface", "python_interface"])
 def both_interface_walks(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ) -> Generator[None, None, None]:
-    """Runs a test once on the Rust interface fingerprint and once on its
-    Python twin (issue #3473), so each rule the fingerprint applies holds on
-    both. A build without the walk skips the Rust run."""
-    if request.param and native_trees.interface_bridge() is None:
-        pytest.skip("cgr_graph_rs without the interface fingerprint is installed")
-    monkeypatch.setattr(native_trees, "ENABLED", request.param)
-    clear_scope_facts()
-    yield
-    clear_scope_facts()
+    yield from _toggle_native_walk(
+        request,
+        monkeypatch,
+        native_trees.interface_bridge,
+        "cgr_graph_rs without the interface fingerprint is installed",
+    )
 
 
 @pytest.fixture(params=[True, False], ids=["rust_aliases", "python_aliases"])
 def both_alias_walks(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ) -> Generator[None, None, None]:
-    """Runs a test once on the Rust alias walk and once on its Python twin,
-    so each alias form type inference reads holds on both. A build without
-    the walk skips the Rust run."""
-    if request.param and native_trees.alias_bridge() is None:
-        pytest.skip("cgr_graph_rs without the alias walk is installed")
-    monkeypatch.setattr(native_trees, "ENABLED", request.param)
-    clear_scope_facts()
-    yield
-    clear_scope_facts()
+    yield from _toggle_native_walk(
+        request,
+        monkeypatch,
+        native_trees.alias_bridge,
+        "cgr_graph_rs without the alias walk is installed",
+    )
 
 
 @pytest.fixture(params=[True, False], ids=["rust_callables", "python_callables"])
 def both_callable_scans(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ) -> Generator[None, None, None]:
-    """Runs a test once on the Rust callable-parameter scan and once on its
-    Python twin, so each way a parameter is called holds on both. A build
-    without the scan skips the Rust run."""
-    if request.param and native_trees.callable_bridge() is None:
-        pytest.skip("cgr_graph_rs without the callable-parameter scan is installed")
-    monkeypatch.setattr(native_trees, "ENABLED", request.param)
-    clear_scope_facts()
-    yield
-    clear_scope_facts()
+    yield from _toggle_native_walk(
+        request,
+        monkeypatch,
+        native_trees.callable_bridge,
+        "cgr_graph_rs without the callable-parameter scan is installed",
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -1374,3 +1376,38 @@ def mgclient_in_this_process(monkeypatch: pytest.MonkeyPatch) -> None:
     from codebase_rag.stack import health
 
     monkeypatch.setattr(health, "_mgclient_own_c_runtime", lambda: None)
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture
+def go_previewed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from codebase_rag import index_engine
+
+    monkeypatch.setattr(
+        index_engine, "PREVIEW", frozenset({rag_cs.SupportedLanguage.GO})
+    )
+
+
+@pytest.fixture
+def temp_project_root(tmp_path: Path) -> Path:
+    return tmp_path
+
+
+@pytest.fixture(scope="module")
+def parsers_and_queries() -> tuple[dict, dict]:
+    return load_parsers()
+
+
+@pytest.fixture
+def mock_memgraph_connect() -> Generator[MagicMock, None, None]:
+    from unittest.mock import patch
+
+    with patch("codebase_rag.cli.connect_memgraph") as mock_connect:
+        mock_ingestor = MagicMock()
+        mock_connect.return_value.__enter__ = MagicMock(return_value=mock_ingestor)
+        mock_connect.return_value.__exit__ = MagicMock(return_value=False)
+        yield mock_connect

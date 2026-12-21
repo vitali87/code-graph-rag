@@ -12,7 +12,6 @@ from loguru import logger
 
 from .. import constants as cs
 from .. import exceptions as ex
-from .. import logs as ls
 from ..config import ModelConfig, normalised_credential, settings
 from ..utils.endpoints import join_endpoint_path, strip_v1_suffix
 
@@ -99,9 +98,9 @@ def _anthropic_output_budget(model_id: str) -> int:
     is kept, and so are the claude-3 snapshots' ceilings.
     """
     budget = _output_budget(model_id)
-    if cs.MODEL_MAX_TOKENS_FIELD in settings.model_fields_set:
+    if "MODEL_MAX_TOKENS" in settings.model_fields_set:
         return budget
-    if model_id.split(":", 1)[-1].startswith(cs.ANTHROPIC_PRE_THINKING_PREFIX):
+    if model_id.split(":", 1)[-1].startswith("claude-3"):
         return budget
     return max(budget, cs.ANTHROPIC_MIN_OUTPUT_TOKENS)
 
@@ -140,9 +139,13 @@ class GoogleProvider(ModelProvider):
 
     def validate_config(self) -> None:
         if self.provider_type == cs.GoogleProviderType.GLA and not self.api_key:
-            raise ValueError(ex.GOOGLE_GLA_NO_KEY)
+            raise ValueError(
+                "Gemini GLA provider requires api_key. Set ORCHESTRATOR_API_KEY or CYPHER_API_KEY in .env file."
+            )
         if self.provider_type == cs.GoogleProviderType.VERTEX and not self.project_id:
-            raise ValueError(ex.GOOGLE_VERTEX_NO_PROJECT)
+            raise ValueError(
+                "Gemini Vertex provider requires project_id. Set ORCHESTRATOR_PROJECT_ID or CYPHER_PROJECT_ID in .env file."
+            )
 
     def create_model(self, model_id: str, **kwargs: str | int | None) -> GoogleModel:
         from pydantic_ai.models.google import GoogleModel, GoogleModelSettings
@@ -161,7 +164,7 @@ class GoogleProvider(ModelProvider):
 
                 credentials = service_account.Credentials.from_service_account_file(
                     self.service_account_file,
-                    scopes=[cs.GOOGLE_CLOUD_SCOPE],
+                    scopes=["https://www.googleapis.com/auth/cloud-platform"],
                 )
             provider: PydanticGoogleProvider | GoogleCloudProvider = (
                 GoogleCloudProvider(
@@ -189,7 +192,9 @@ class GoogleProvider(ModelProvider):
 
 class OpenAIProvider(ApiKeyProvider):
     __slots__ = ("api_key", "endpoint")
-    _missing_key_error: ClassVar[str] = ex.OPENAI_NO_KEY
+    _missing_key_error: ClassVar[str] = (
+        "OpenAI provider requires api_key. Set ORCHESTRATOR_API_KEY or CYPHER_API_KEY in .env file."
+    )
 
     def __init__(
         self,
@@ -240,7 +245,9 @@ class OllamaProvider(ModelProvider):
         base_url = strip_v1_suffix(self.endpoint)
 
         if not check_ollama_running(base_url):
-            raise ValueError(ex.OLLAMA_NOT_RUNNING.format(endpoint=base_url))
+            raise ValueError(
+                f"Ollama server not responding at {base_url}. Make sure Ollama is running: ollama serve"
+            )
 
     def create_model(
         self, model_id: str, **kwargs: str | int | None
@@ -258,7 +265,9 @@ class OllamaProvider(ModelProvider):
 
 class AnthropicProvider(ApiKeyProvider):
     __slots__ = ("api_key",)
-    _missing_key_error: ClassVar[str] = ex.ANTHROPIC_NO_KEY
+    _missing_key_error: ClassVar[str] = (
+        "Anthropic provider requires api_key. Set ORCHESTRATOR_API_KEY or CYPHER_API_KEY in .env file."
+    )
 
     def __init__(
         self,
@@ -295,7 +304,9 @@ class AnthropicProvider(ApiKeyProvider):
 
 class AzureOpenAIProvider(ApiKeyProvider):
     __slots__ = ("api_key", "endpoint", "api_version")
-    _missing_key_error: ClassVar[str] = ex.AZURE_NO_KEY
+    _missing_key_error: ClassVar[str] = (
+        "Azure OpenAI provider requires api_key. Set AZURE_API_KEY in .env file."
+    )
 
     def __init__(
         self,
@@ -306,8 +317,8 @@ class AzureOpenAIProvider(ApiKeyProvider):
     ) -> None:
         super().__init__(**kwargs)
         self.api_key = _resolve_api_key(api_key, cs.ENV_AZURE_API_KEY)
-        self.endpoint = endpoint or os.environ.get(cs.ENV_AZURE_ENDPOINT)
-        self.api_version = api_version or os.environ.get(cs.ENV_AZURE_API_VERSION)
+        self.endpoint = endpoint or os.environ.get("AZURE_OPENAI_ENDPOINT")
+        self.api_version = api_version or os.environ.get("AZURE_API_VERSION")
 
     @property
     def provider_name(self) -> cs.Provider:
@@ -316,7 +327,9 @@ class AzureOpenAIProvider(ApiKeyProvider):
     def validate_config(self) -> None:
         super().validate_config()
         if not self.endpoint:
-            raise ValueError(ex.AZURE_NO_ENDPOINT)
+            raise ValueError(
+                "Azure OpenAI provider requires endpoint. Set AZURE_OPENAI_ENDPOINT in .env file."
+            )
 
     def create_model(
         self, model_id: str, **kwargs: str | int | None
@@ -338,7 +351,9 @@ class AzureOpenAIProvider(ApiKeyProvider):
 
 class MiniMaxProvider(ApiKeyProvider):
     __slots__ = ("api_key", "endpoint")
-    _missing_key_error: ClassVar[str] = ex.MINIMAX_NO_KEY
+    _missing_key_error: ClassVar[str] = (
+        "MiniMax provider requires api_key. Set ORCHESTRATOR_API_KEY or CYPHER_API_KEY or MINIMAX_API_KEY in .env file."
+    )
 
     def __init__(
         self,
@@ -402,7 +417,7 @@ def _litellm_importable() -> bool:
     # builds a model, so importing it cannot tell whether that support exists.
     # Ask the import system instead, without loading the module.
     try:
-        return importlib.util.find_spec(cs.PYDANTIC_AI_LITELLM_MODULE) is not None
+        return importlib.util.find_spec("pydantic_ai.providers.litellm") is not None
     except ImportError:
         return False
 
@@ -426,13 +441,13 @@ def unknown_provider_message(provider_name: str) -> str | None:
     """
     if provider_name in PROVIDER_REGISTRY:
         return None
-    message = ex.UNKNOWN_PROVIDER.format(
+    message = "Unknown provider '{provider}'. Available providers: {available}".format(
         provider=provider_name, available=", ".join(PROVIDER_REGISTRY.keys())
     )
     if close := difflib.get_close_matches(
         provider_name.lower(), list(PROVIDER_REGISTRY), n=1
     ):
-        message += ex.UNKNOWN_PROVIDER_SUGGESTION.format(suggestion=close[0])
+        message += f". Did you mean '{close[0]}'?"
     return message
 
 
@@ -495,7 +510,7 @@ def _known_model_ids(provider: str) -> frozenset[str]:
     )
     ids: set[str] = set()
     for entry in catalogue:
-        prefix = f"{entry}{cs.MODEL_STRING_SEPARATOR}"
+        prefix = f"{entry}{':'}"
         ids.update(
             name[len(prefix) :]
             for name in known_model_names()
@@ -542,7 +557,7 @@ def validate_model_id(config: ModelConfig) -> None:
     suggestions = difflib.get_close_matches(config.model_id, sorted(known), n=3)
     if suggestions:
         raise ValueError(
-            ex.MODEL_ID_UNKNOWN.format(
+            "Unknown {provider} model {model_id!r}. Did you mean {suggestions}?".format(
                 provider=config.provider,
                 model_id=config.model_id,
                 suggestions=", ".join(repr(s) for s in suggestions),
@@ -556,17 +571,13 @@ def validate_model_id(config: ModelConfig) -> None:
     if len(listed) > len(shown):
         known_text += f", ... ({len(listed) - len(shown)} more)"
     raise ValueError(
-        ex.MODEL_ID_UNKNOWN_NO_MATCH.format(
-            provider=config.provider,
-            model_id=config.model_id,
-            known=known_text,
-        )
+        f"Unknown {config.provider} model {config.model_id!r}. Known {config.provider} models: {known_text}"
     )
 
 
 def register_provider(name: str, provider_class: type[ModelProvider]) -> None:
     PROVIDER_REGISTRY[name] = provider_class
-    logger.info(ls.PROVIDER_REGISTERED.format(name=name))
+    logger.info(f"Registered provider: {name}")
 
 
 def list_providers() -> list[str]:
