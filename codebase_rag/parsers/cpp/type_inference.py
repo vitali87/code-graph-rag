@@ -415,6 +415,38 @@ class CppTypeInferenceEngine:
         )
         return scopes
 
+    def local_lambda_bindings(
+        self, caller: Node
+    ) -> dict[str, list[tuple[int, int, Node | None]]]:
+        """Declaration windows of names that hold a lambda in this body.
+
+        Include ordinary declarations of the same name so a nested local
+        can hide the lambda, and the lambda can hide an outer function.
+        """
+        declarations = _scope_declarations(caller.child_by_field_name(cs.FIELD_BODY))
+        lambdas: dict[int, Node] = {}
+        for node, _ in declarations:
+            if node.type != cs.CppNodeType.INIT_DECLARATOR:
+                continue
+            value = node.child_by_field_name(cs.FIELD_VALUE)
+            bound = node.child_by_field_name(cs.FIELD_DECLARATOR)
+            if (
+                value is not None
+                and value.type == cs.TS_CPP_LAMBDA_EXPRESSION
+                and bound
+            ):
+                lambdas[bound.end_byte] = value
+        if not lambdas:
+            return {}
+        windows = list(self._declared_names(declarations))
+        result: dict[str, list[tuple[int, int, Node | None]]] = {
+            name: [] for start, _, name, _ in windows if start in lambdas
+        }
+        for start, end, name, _ in windows:
+            if name in result:
+                result[name].append((start, end, lambdas.get(start)))
+        return result
+
     def _declared_names(
         self, declarations: list[tuple[Node, int]]
     ) -> Iterator[tuple[int, int, str, bool]]:

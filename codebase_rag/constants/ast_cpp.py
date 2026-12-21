@@ -237,6 +237,8 @@ CPP_TYPE_PARAMETER_DECL_TYPES = frozenset(
     }
 )
 TS_CPP_LAMBDA_EXPRESSION = "lambda_expression"
+TS_CPP_LAMBDA_DEFAULT_CAPTURE = "lambda_default_capture"
+TS_CPP_LAMBDA_CAPTURE_SPECIFIER = "lambda_capture_specifier"
 # A class/struct/union body; a function definition directly in one is a
 # member function.
 TS_CPP_FIELD_DECLARATION_LIST = "field_declaration_list"
