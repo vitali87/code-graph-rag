@@ -7142,6 +7142,16 @@
       "default": null
     },
     {
+      "name": "DART_FRONTEND",
+      "env": [
+        "DART_FRONTEND"
+      ],
+      "env_only": false,
+      "type": "DartFrontend",
+      "constraints": {},
+      "default": "auto"
+    },
+    {
       "name": "EMBEDDING_DEVICE",
       "env": [
         "CGR_EMBEDDING_DEVICE"

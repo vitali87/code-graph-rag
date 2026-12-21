@@ -9,6 +9,7 @@ ast-grep	swift
 document	Markdown
 frontend	CPP_FRONTEND=treesitter
 frontend	CSHARP_FRONTEND=treesitter
+frontend	DART_FRONTEND=treesitter
 frontend	GO_FRONTEND=treesitter
 frontend	JAVA_FRONTEND=heuristic
 frontend	PHP_FRONTEND=treesitter

@@ -110,6 +110,12 @@ and important external-tool paths include:
   The helper reads project sources, configurations and dependency declarations.
   It does not load project plugins, run project code or write build outputs.
   Set `TS_FRONTEND=treesitter` to disable both the download and the checker.
+- **Dart** can fetch the bundled analyzer's locked packages and compile
+  its snapshot in `$CGR_HOME` on first use. Use a trusted Dart SDK, pub
+  registry and cache. Project package configuration can point to sources
+  outside the checkout. CGR reads these to resolve imports and does not
+  run the project's build scripts or generators. Set `DART_FRONTEND=treesitter`
+  to disable the analyzer.
 - **Rust** uses tree-sitter by default. Only enable `RUST_FRONTEND=scip`
   or `auto` for a trusted checkout. Cargo and rust-analyzer honor project
   toolchain settings and can fetch dependencies, execute build scripts and

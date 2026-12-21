@@ -34,7 +34,7 @@ class LanguageFrontend(Protocol):
     def run(self, repo_path: Path, files: Sequence[Path]) -> SemanticFacts: ...
 ```
 
-C#, Go, Java, JavaScript, PHP, Python, Rust and TypeScript are implemented this way.
+C#, Dart, Go, Java, JavaScript, PHP, Python, Rust and TypeScript are implemented this way.
 
 ### `EmittingFrontend` returns graph facts
 
@@ -220,6 +220,37 @@ A React component becomes a reference. A call into a dependency or a
 missing import cannot bind to a same-named local function. Ambiguous
 receivers keep the existing resolver. Changing the active compiler,
 project settings or package manifests invalidates the index.
+
+## Dart
+
+With `DART_FRONTEND=auto` (the default), CGR uses the Dart analyzer when it
+finds a `pubspec.yaml` and Dart SDK 3.11 or later on `PATH`. To check the SDK
+and index a project, run
+
+```bash
+dart --version
+DART_FRONTEND=auto cgr start --repo-path /path/to/app --update-graph
+```
+
+Use `DART_FRONTEND=analyzer` for standalone files or `treesitter` to disable
+the analyzer. On first use, CGR runs [`dart pub get`](https://dart.dev/tools/pub/cmd/pub-get)
+with `--enforce-lockfile` for the bundled tool (`analyzer` 14.5.0) and
+[compiles a kernel snapshot](https://dart.dev/tools/dart-compile) under
+`$CGR_HOME/dart-analyzer`. This can require network access. The cache key
+includes the SDK version, tool source and dependency files.
+
+The [analyzer](https://pub.dev/documentation/analyzer/latest/dart_analysis_analysis_context_collection/AnalysisContextCollection-class.html)
+reads existing `.dart_tool/package_config.json` files. Where one is missing,
+CGR supplies local package paths in memory. It never runs `pub get` in your
+project. Changes to the SDK, pubspec, lockfile, package configuration or
+analysis options invalidate the index.
+
+Resolved elements connect calls across `part` files, including extension
+methods, mixins and named factories. Present `.g.dart` and `.freezed.dart`
+declarations can link back to a source annotation. CGR never runs generators.
+SDK calls, calls outside the index and calls through missing import prefixes
+cannot become local matches. If the tool fails, a unit is malformed or a
+call has no binding, the syntax resolver still works.
 
 ## Rust
 

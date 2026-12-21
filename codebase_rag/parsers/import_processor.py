@@ -72,6 +72,7 @@ from .dart import (
     dart_resolve_import,
     discover_dart_packages,
 )
+from .dart_frontend.bindings import DartBindings
 from .go import discover_go_module_paths, resolve_go_import_path
 from .js_ts.commonjs_exports import (
     LocalBindings,
@@ -2208,6 +2209,7 @@ class ImportProcessor:
         "php_class_module",
         "js_ts_bare_imports",
         "js_ts_package_imports",
+        "dart_analyzer",
         "rust_scip",
         "ts_bindings",
         "_tsconfig_rules",
@@ -2504,6 +2506,7 @@ class ImportProcessor:
         # JS/TS non-standard-scheme names (trie-eligible) vs external package names (never bind locally).
         self.js_ts_bare_imports: dict[str, set[str]] = {}
         self.js_ts_package_imports: dict[str, set[str]] = {}
+        self.dart_analyzer = DartBindings(repo_path, self.module_qn_to_file_path)
         self.rust_scip = RustBindings()
         # The rules a JS/TS import resolves by, read from the tsconfig and
         # jsconfig files and from every package.json on first use, and again
@@ -2696,6 +2699,7 @@ class ImportProcessor:
         # PR #2040).
         self.dart_prefix_shadows.pop(module_qn, None)
         self.dart_import_aliases.pop(module_qn, None)
+        self.dart_analyzer.drop_module(module_qn)
         self.dart_bare_imports.pop(module_qn, None)
         self.dart_exports.pop(module_qn, None)
         # Keyed by the part but written by its LIBRARY's parse: the library's

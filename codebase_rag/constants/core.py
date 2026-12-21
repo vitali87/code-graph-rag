@@ -444,6 +444,7 @@ PARSER_FINGERPRINT_TOOL_SOURCES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("parsers/go_frontend/gotypes", ("*.go", "*.mod", "*.sum")),
     ("parsers/java_frontend/javac", ("**/*.java",)),
     ("parsers/php_frontend", ("*.php",)),
+    ("parsers/dart_frontend", ("*.dart", "pubspec.yaml", "pubspec.lock")),
     ("parsers/ts_frontend", ("*.cjs", "*.json")),
     # The ast-grep YAML is data, not code, but it decides what unchanged
     # sources produce: the finding rules which Pattern/CodeSmell/SecurityIssue

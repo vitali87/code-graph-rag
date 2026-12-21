@@ -1859,6 +1859,13 @@ class FunctionIngestMixin:
         logger.debug(
             f"  Found Function: {resolution.name} (qn: {resolution.qualified_name})"
         )
+        if language == cs.SupportedLanguage.DART and (
+            generator := self.import_processor.dart_analyzer.generator(
+                module_qn, func_node
+            )
+        ):
+            func_props[cs.KEY_GENERATED] = True
+            func_props[cs.KEY_GENERATOR] = generator
         self.ingestor.ensure_node_batch(cs.NodeLabel.FUNCTION, func_props)
         self._mark_c_internal_linkage(
             resolution.qualified_name, module_qn, language, func_props

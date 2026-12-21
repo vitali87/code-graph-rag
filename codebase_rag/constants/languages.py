@@ -175,6 +175,12 @@ class PythonFrontend(StrEnum):
     JEDI = "jedi"
 
 
+class DartFrontend(StrEnum):
+    AUTO = "auto"
+    TREESITTER = "treesitter"
+    ANALYZER = "analyzer"
+
+
 class RustFrontend(StrEnum):
     AUTO = "auto"
     TREESITTER = "treesitter"
