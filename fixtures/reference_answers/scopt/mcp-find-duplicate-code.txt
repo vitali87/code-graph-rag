@@ -50,10 +50,10 @@ Found 25 duplicate group(s) in project 'scopt' (largest first; each function is 
    - scopt.shared.src.test.scala.scopttest.ImmutableParserSpec.ImmutableParserSpec.bigDecimalParser  shared/src/test/scala/scopttest/ImmutableParserSpec.scala:525-528
    - scopt.shared.src.test.scala.scopttest.ImmutableParserSpec.ImmutableParserSpec.nonEmptyLiftedOptionParser  shared/src/test/scala/scopttest/ImmutableParserSpec.scala:625-628
 6. exact (100% similar):
-   - scopt.shared.src.main.scala.scopt.OParser.OParser@257.parse  shared/src/main/scala/scopt/OParser.scala:289-296
-   - scopt.shared.src.main.scala.scopt.OParser.OParser@257.parse@296  shared/src/main/scala/scopt/OParser.scala:296-309
-   - scopt.shared.src.main.scala.scopt.OParser.OParser@257.parse@309  shared/src/main/scala/scopt/OParser.scala:309-321
-   - scopt.shared.src.main.scala.scopt.OParser.OParser@257.parse@321  shared/src/main/scala/scopt/OParser.scala:321-333
+   - scopt.shared.src.main.scala.scopt.OParser.OParser$.parse  shared/src/main/scala/scopt/OParser.scala:289-296
+   - scopt.shared.src.main.scala.scopt.OParser.OParser$.parse@296  shared/src/main/scala/scopt/OParser.scala:296-309
+   - scopt.shared.src.main.scala.scopt.OParser.OParser$.parse@309  shared/src/main/scala/scopt/OParser.scala:309-321
+   - scopt.shared.src.main.scala.scopt.OParser.OParser$.parse@321  shared/src/main/scala/scopt/OParser.scala:321-333
 7. exact (100% similar):
    - scopt.jvm.src.test.scala.scopt.ImmutableParserSpecJVM.ImmutableParserSpecJVM.urlParser  jvm/src/test/scala/scopt/ImmutableParserSpecJVM.scala:106-109
    - scopt.jvm.src.test.scala.scopt.ImmutableParserSpecJVM.ImmutableParserSpecJVM.uriParser  jvm/src/test/scala/scopt/ImmutableParserSpecJVM.scala:116-119
@@ -69,9 +69,9 @@ Found 25 duplicate group(s) in project 'scopt' (largest first; each function is 
    - scopt.shared.src.test.scala.scopttest.MutableParserSpec.MutableParserSpec.boolParserFail  shared/src/test/scala/scopttest/MutableParserSpec.scala:252-260
    - scopt.shared.src.test.scala.scopttest.MutableParserSpec.MutableParserSpec.intArgFail  shared/src/test/scala/scopttest/MutableParserSpec.scala:343-351
 10. exact (100% similar):
-   - scopt.shared.src.main.scala.scopt.Read.Read@17.mapRead  shared/src/main/scala/scopt/Read.scala:119-121
-   - scopt.shared.src.main.scala.scopt.Read.Read@17.seqTupleRead  shared/src/main/scala/scopt/Read.scala:124-126
-   - scopt.shared.src.main.scala.scopt.Read.Read@17.immutableSeqTupleRead  shared/src/main/scala/scopt/Read.scala:128-130
+   - scopt.shared.src.main.scala.scopt.Read.Read$.mapRead  shared/src/main/scala/scopt/Read.scala:119-121
+   - scopt.shared.src.main.scala.scopt.Read.Read$.seqTupleRead  shared/src/main/scala/scopt/Read.scala:124-126
+   - scopt.shared.src.main.scala.scopt.Read.Read$.immutableSeqTupleRead  shared/src/main/scala/scopt/Read.scala:128-130
 11. exact (100% similar):
    - scopt.shared.src.test.scala.scopttest.MutableParserSpec.MutableParserSpec.printParserError  shared/src/test/scala/scopttest/MutableParserSpec.scala:549-558
    - scopt.shared.src.test.scala.scopttest.MutableParserSpec.MutableParserSpec.printParserOut  shared/src/test/scala/scopttest/MutableParserSpec.scala:559-568
@@ -91,8 +91,8 @@ Found 25 duplicate group(s) in project 'scopt' (largest first; each function is 
    - scopt.jvm.src.test.scala.scopt.ImmutableParserSpecJVM.ImmutableParserSpecJVM.fileParser  jvm/src/test/scala/scopt/ImmutableParserSpecJVM.scala:69-72
    - scopt.shared.src.test.scala.scopttest.UriSpec.UriSpec.uriParser  shared/src/test/scala/scopttest/UriSpec.scala:17-20
 17. exact (100% similar):
-   - scopt.shared.src.main.scala.scopt.Read.Read@17.seqRead  shared/src/main/scala/scopt/Read.scala:110-112
-   - scopt.shared.src.main.scala.scopt.Read.Read@17.immutableSeqRead  shared/src/main/scala/scopt/Read.scala:114-116
+   - scopt.shared.src.main.scala.scopt.Read.Read$.seqRead  shared/src/main/scala/scopt/Read.scala:110-112
+   - scopt.shared.src.main.scala.scopt.Read.Read$.immutableSeqRead  shared/src/main/scala/scopt/Read.scala:114-116
 18. exact (100% similar):
    - scopt.shared.src.test.scala.scopttest.ImmutableParserSpec.ImmutableParserSpec.durationParser  shared/src/test/scala/scopttest/ImmutableParserSpec.scala:539-542
    - scopt.shared.src.test.scala.scopttest.ImmutableParserSpec.ImmutableParserSpec.finiteDurationParser  shared/src/test/scala/scopttest/ImmutableParserSpec.scala:549-552

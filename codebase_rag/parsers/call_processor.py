@@ -753,6 +753,12 @@ def _class_qn_for_calls(
     # / `module.Outer.Inner`); the bare `module.class_name` join drops those
     # ancestors, dangling every inline method's CALLS source off a phantom
     # node. Use the SAME builders the definition pass uses so the qns agree.
+    if language == cs.SupportedLanguage.SCALA:
+        parts = scoped_name_parts(
+            class_node, LANGUAGE_FQN_SPECS[language], module_qn, None
+        )
+        if parts:
+            return cs.SEPARATOR_DOT.join([module_qn, *parts])
     if language == cs.SupportedLanguage.CPP:
         return cpp_utils.build_qualified_name(class_node, module_qn, class_name)
     if language == cs.SupportedLanguage.PHP and (
@@ -7826,7 +7832,12 @@ class CallProcessor:
         if receiver_type is None:
             return
         callee_info = self._resolver.resolve_scala_selection(
-            receiver_type, member, ctx.module_qn, ctx.class_context, node.start_byte
+            receiver_type,
+            member,
+            ctx.module_qn,
+            ctx.class_context,
+            node.start_byte,
+            object_scope=ctx.caller_qn if binding is None else None,
         )
         if callee_info is None:
             return
@@ -9372,6 +9383,9 @@ class CallProcessor:
     def _resolve_scala_callee(
         self, ctx: _CallScanContext, call_node: Node, call_name: str
     ) -> _ScalaCallee:
+        if call_node.type == cs.TS_SCALA_CALL_EXPRESSION:
+            if (selected := self._scala_companion_call(ctx, call_node)) is not None:
+                return selected
         # Named the way the compiler looks it up: the imports in scope at
         # the call, the file, its package's other files. A path-qualified
         # `new shop.Cart()` names no import, so only the package index
@@ -9384,6 +9398,31 @@ class CallProcessor:
                 constructing=call_node.type == cs.TS_SCALA_INSTANCE_EXPRESSION,
             )
         )
+
+    def _scala_companion_call(
+        self, ctx: _CallScanContext, node: Node
+    ) -> _ScalaCallee | None:
+        function = node.child_by_field_name(cs.TS_FIELD_FUNCTION)
+        if function is not None and function.type == cs.TS_SCALA_GENERIC_FUNCTION:
+            function = function.child_by_field_name(cs.TS_FIELD_FUNCTION)
+        if function is None or function.type != cs.TS_SCALA_FIELD_EXPRESSION:
+            return None
+        selection = scala_utils.named_receiver(function)
+        if selection is None:
+            return None
+        name, member = selection
+        if name == cs.SCALA_THIS:
+            return None
+        if ctx.scala_bindings is None:
+            ctx.scala_bindings = scala_utils.scala_bindings(ctx.caller_node)
+        if scala_utils.scala_binding_at(ctx.scala_bindings, name, node.start_byte):
+            return None
+        companion = self._resolver.scala_object_qn(
+            name, ctx.module_qn, node.start_byte, ctx.caller_qn
+        )
+        if not companion or not companion.endswith(cs.SCALA_COMPANION_SUFFIX):
+            return None
+        return _ScalaCallee(True, self._resolver.scala_member(companion, member))
 
     def _resolve_php_class_callee(
         self, ctx: _CallScanContext, call_node: Node, call_name: str
@@ -10483,6 +10522,16 @@ class CallProcessor:
             # it does not (dataclass/NamedTuple/pydantic), INSTANTIATES is
             # the only edge.
             redirected = self._redirect_construction(ctx, callee_qn)
+            if (
+                ctx.language == cs.SupportedLanguage.SCALA
+                and call_node.type == cs.TS_SCALA_CALL_EXPRESSION
+                and (companion := self._resolver.scala_companion(callee_qn))
+            ):
+                # C(args) runs the companion's apply. Explicit new C(args)
+                # bypasses it, including inside the factory itself (#3330).
+                apply_qn = f"{companion}{cs.SEPARATOR_DOT}{cs.SCALA_APPLY}"
+                if self._resolver.function_registry.get(apply_qn) == NodeType.METHOD:
+                    redirected = (cs.NodeLabel.METHOD, apply_qn)
             if redirected is None:
                 return
             callee_type, callee_qn = redirected
