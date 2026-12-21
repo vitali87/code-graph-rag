@@ -320,11 +320,6 @@ def _without_the_type_checker(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
 
 
-@pytest.fixture
-def go_previewed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(index_engine, "PREVIEW", frozenset({L.GO}))
-
-
 class Indexed:
     """A repository indexed afresh: its updater, the `index.txt` its run
     wrote and its stored graph, each as lines."""

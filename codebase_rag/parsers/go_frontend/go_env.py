@@ -79,13 +79,13 @@ def _user_config_dir(env: Mapping[str, str]) -> str | None:
     """The user's config folder as Go's os.UserConfigDir reads it from
     `env`, or None where Go finds none."""
     if sys.platform == cs.PLATFORM_WINDOWS:
-        return env.get(cs.GO_ENV_WINDOWS_CONFIG) or None
-    home = env.get(cs.GO_ENV_HOME, "")
+        return env.get("APPDATA") or None
+    home = env.get("HOME", "")
     if sys.platform in cs.GO_ENV_APPLE_PLATFORMS:
         return os.path.join(home, *cs.GO_ENV_APPLE_CONFIG_PARTS) if home else None
-    if config := env.get(cs.GO_ENV_XDG_CONFIG_HOME, ""):
+    if config := env.get("XDG_CONFIG_HOME", ""):
         return config if os.path.isabs(config) else None
-    return os.path.join(home, cs.GO_ENV_UNIX_CONFIG) if home else None
+    return os.path.join(home, ".config") if home else None
 
 
 def _file_settings(path: str) -> dict[str, str]:

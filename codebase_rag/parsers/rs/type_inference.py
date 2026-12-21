@@ -252,14 +252,14 @@ class RustTypeInferenceEngine:
         field = func.child_by_field_name(cs.FIELD_FIELD)
         field_name = safe_decode_text(field) if field else None
         receiver = func.child_by_field_name(cs.FIELD_VALUE)
-        if field_name == cs.RS_ITER_COLLECT and not seen_collect:
+        if field_name == "collect" and not seen_collect:
             elem = (
                 self._turbofish_element_type(turbofish)
                 if turbofish is not None
                 else None
             )
             return elem, True, receiver
-        if seen_collect and field_name == cs.RS_ITER_MAP:
+        if seen_collect and field_name == "map":
             args = node.child_by_field_name(cs.FIELD_ARGUMENTS)
             return self._closure_struct_literal_type(args), True, None
         if seen_collect and field_name in cs.RS_ITER_NEUTRAL_HOPS:
@@ -533,10 +533,10 @@ class RustTypeInferenceEngine:
                     param.child_by_field_name(cs.FIELD_BOUNDS),
                 )
         for child in item.children:
-            if child.type != cs.TS_RS_WHERE_CLAUSE:
+            if child.type != "where_clause":
                 continue
             for pred in child.children:
-                if pred.type != cs.TS_RS_WHERE_PREDICATE:
+                if pred.type != "where_predicate":
                     continue
                 self._merge_bound_entry(
                     merged,
@@ -696,7 +696,7 @@ class RustTypeInferenceEngine:
             if (
                 fields is None
                 or name_node is None
-                or fields.type != cs.TS_RS_ORDERED_FIELD_DECLARATION_LIST
+                or fields.type != "ordered_field_declaration_list"
             ):
                 continue
             types = fields.children_by_field_name(cs.FIELD_TYPE)
@@ -731,7 +731,7 @@ class RustTypeInferenceEngine:
             if arm_pattern is None:
                 continue
             for pattern in self._descendants_of_type(
-                arm_pattern, cs.TS_RS_TUPLE_STRUCT_PATTERN
+                arm_pattern, "tuple_struct_pattern"
             ):
                 if binding := self._tuple_struct_binding(pattern):
                     bindings.append((arm.start_byte, arm.end_byte, *binding))
@@ -871,7 +871,7 @@ def _rust_element_type_name(type_node: Node) -> str | None:
                     return _rust_element_type_name(child)
             return None
         case cs.TS_RS_ARRAY_TYPE:
-            element = type_node.child_by_field_name(cs.RS_FIELD_ELEMENT)
+            element = type_node.child_by_field_name("element")
             return _rust_bare_type_name(element) if element else None
         case cs.TS_GENERIC_TYPE:
             return _rust_generic_element_name(type_node)

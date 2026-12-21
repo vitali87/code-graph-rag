@@ -1545,3 +1545,45 @@ export function run(flag) {
     edges = _index(temp_repo, {"run.js": source}, mock_ingestor)
     for line in (7, 9, 11):
         assert edges[line] == _exact("B.m")
+
+
+def test_replaced_local_function_declaration_updates_factory_result(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # Greptile P1, PR #4057: replacing a hoisted local `function make()` with
+    # `make = () => new C()` must update subsequent `x = make(); x.m()`.
+    source = """class B { m() {} }
+class C { m() {} }
+export function run() {
+  function make() { return new B(); }
+  let x;
+  x = make();
+  x.m();
+  make = () => new C();
+  x = make();
+  x.m();
+}
+"""
+    edges = _index(temp_repo, {"replace.js": source}, mock_ingestor)
+    assert edges[7] == _exact("B.m")
+    assert edges[10] == _exact("C.m")
+
+
+def test_uncertain_container_clears_stale_for_of_loop_element_type(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # Greptile P1, PR #4057: after `if (flag) xs = makeBs()`, `xs` is
+    # uncertain so `for (const x of xs) x.m()` must not keep the flat map's A.
+    source = """class A { m() {} }
+class B { m() {} }
+function makeBs(): B[] { return [new B()]; }
+export function run(flag: boolean) {
+  let xs: A[] = [];
+  if (flag) xs = makeBs();
+  for (const x of xs) {
+    x.m();
+  }
+}
+"""
+    edges = _index(temp_repo, {"uncertain_loop.ts": source}, mock_ingestor)
+    assert not any(r == cs.EdgeResolution.EXACT.value for _, r in edges.get(8, ()))

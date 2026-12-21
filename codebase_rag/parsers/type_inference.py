@@ -2154,8 +2154,3 @@ class TypeInferenceEngine:
         return resolve_class_name(
             class_name, module_qn, self.import_processor, self.function_registry
         )
-
-    def _build_java_variable_type_map(
-        self, caller_node: ASTNode, module_qn: str
-    ) -> dict[str, str]:
-        return self.java_type_inference.build_variable_type_map(caller_node, module_qn)

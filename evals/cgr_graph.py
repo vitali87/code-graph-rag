@@ -281,6 +281,14 @@ def _str(value: PropertyValue | None) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _opt_str(value: PropertyValue | None) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _in_project(qn: str, project_name: str, prefix: str) -> bool:
+    return qn == project_name or qn.startswith(prefix)
+
+
 def _result(value: PropertyValue | None) -> ResultValue:
     if isinstance(value, list):
         return [str(item) for item in value]
@@ -1785,6 +1793,23 @@ class _StatefulIngestor:
                         continue
                     callers.add(caller_path)
                 return [{cs.KEY_CALLER_PATH: path} for path in sorted(callers)]
+            case cs.CYPHER_PYTHON_MODULE_IMPORTERS:
+                raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
+                return self._python_module_importer_rows(
+                    set(raw_paths) if isinstance(raw_paths, list) else set(),
+                    _str((params or {}).get(cs.KEY_PROJECT_NAME)),
+                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX)),
+                )
+            case cs.CYPHER_PYTHON_SHADOWED_REEXPORTERS:
+                return self._python_shadowed_reexporter_rows(
+                    _str((params or {}).get(cs.KEY_PROJECT_NAME)),
+                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX)),
+                )
+            case cs.CYPHER_MODULE_PATHS_BY_QN:
+                raw_qns = params.get(cs.CYPHER_PARAM_QNS) if params else None
+                return self._module_paths_by_qn_rows(
+                    set(raw_qns) if isinstance(raw_qns, list) else set()
+                )
             case cs.CYPHER_FLOW_NODES:
                 return self._flow_node_rows(
                     _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
@@ -2348,7 +2373,7 @@ class _StatefulIngestor:
             case cs.CYPHER_BROKEN_LINK_DOCUMENTS:
                 return self._broken_link_rows(params or {})
             case cs.CYPHER_UNRESOLVED_SPECIFIER_IMPORTERS:
-                # Modules carrying a dropped relative specifier (issue #1714).
+                # Modules carrying an unresolved specifier (issue #1714).
                 # Emulated rather than left to fall through: an unanswered
                 # query returns [] here, which is indistinguishable from "no
                 # waiters" and would let an end-to-end test pass against a
@@ -2368,6 +2393,7 @@ class _StatefulIngestor:
                     waiter_rows.append(
                         {
                             cs.KEY_CALLER_PATH: path,
+                            cs.KEY_QUALIFIED_NAME: qn,
                             cs.CYPHER_KEY_SPECIFIERS: list(specifiers),
                         }
                     )
@@ -3115,6 +3141,108 @@ class _StatefulIngestor:
                 rows.append(
                     {cs.KEY_CALLER_PATH: path, cs.KEY_BROKEN_LINKS: list(links)}
                 )
+        return rows
+
+    def _module_import_edge_tuple(
+        self,
+        edge: tuple[str, PropertyValue, str, str, PropertyValue, tuple[object, ...]],
+        project_name: str,
+        prefix: str,
+    ) -> tuple[str, str, str | None, str | None, str | None] | None:
+        from_label, from_val, rel_type, to_label, to_val, _site = edge
+        if (
+            rel_type != cs.RelationshipType.IMPORTS.value
+            or from_label != _MODULE_LABEL
+            or to_label != _MODULE_LABEL
+        ):
+            return None
+        caller = self.nodes.get((from_label, from_val))
+        target = self.nodes.get((to_label, to_val))
+        if caller is None or target is None:
+            return None
+        caller_path = caller.get(cs.KEY_PATH)
+        target_path = target.get(cs.KEY_PATH)
+        from_qn = str(_text(from_val))
+        to_qn = str(_text(to_val))
+        if not (
+            isinstance(caller_path, str)
+            and isinstance(target_path, str)
+            and _in_project(from_qn, project_name, prefix)
+            and _in_project(to_qn, project_name, prefix)
+        ):
+            return None
+        props = self.edge_props.get(edge, {})
+        return (
+            caller_path,
+            target_path,
+            _opt_str(props.get(cs.KEY_ALIAS)),
+            _opt_str(props.get(cs.KEY_IMPORTED_NAME)),
+            _opt_str(props.get(cs.KEY_IMPORT_SCOPE)),
+        )
+
+    def _python_module_importer_rows(
+        self, paths: set[str], project_name: str, prefix: str
+    ) -> list[ResultRow]:
+        """CYPHER_PYTHON_MODULE_IMPORTERS: Module-IMPORTS->Module rows into `paths`."""
+        rows: set[tuple[str, str, str | None, str | None, str | None]] = set()
+        for edge in self._edges_into(paths):
+            if (
+                entry := self._module_import_edge_tuple(edge, project_name, prefix)
+            ) is not None:
+                rows.add(entry)
+        return [
+            {
+                cs.KEY_CALLER_PATH: caller_path,
+                cs.KEY_TARGET_PATH: target_path,
+                cs.KEY_ALIAS: alias,
+                cs.KEY_IMPORTED_NAME: imported_name,
+                cs.KEY_IMPORT_SCOPE: scope,
+            }
+            for caller_path, target_path, alias, imported_name, scope in sorted(
+                rows,
+                key=lambda r: (r[0], r[1], r[2] or "", r[3] or "", r[4] or ""),
+            )
+        ]
+
+    def _python_shadowed_reexporter_rows(
+        self, project_name: str, prefix: str
+    ) -> list[ResultRow]:
+        """CYPHER_PYTHON_SHADOWED_REEXPORTERS: Modules with shadowed runtime re-exports."""
+        entries: list[tuple[str, list[ResultScalar]]] = []
+        for (label, qn), props in self.nodes.items():
+            if label != cs.NodeLabel.MODULE.value or not isinstance(qn, str):
+                continue
+            if qn != project_name and not qn.startswith(prefix):
+                continue
+            path = props.get(cs.KEY_PATH)
+            reexports = props.get(cs.KEY_PYTHON_RUNTIME_REEXPORTS)
+            if (
+                isinstance(path, str)
+                and path
+                and isinstance(reexports, list)
+                and reexports
+            ):
+                entries.append((path, list(reexports)))
+        rows: list[ResultRow] = []
+        for path, reexports in sorted(entries, key=lambda item: item[0]):
+            rows.append(
+                {
+                    cs.KEY_CALLER_PATH: path,
+                    cs.CYPHER_KEY_REEXPORTS: reexports,
+                }
+            )
+        return rows
+
+    def _module_paths_by_qn_rows(self, qns: set[str]) -> list[ResultRow]:
+        """CYPHER_MODULE_PATHS_BY_QN: Module qualified_name -> path lookup."""
+        rows: list[ResultRow] = []
+        for qn in sorted(qns):
+            props = self.nodes.get((cs.NodeLabel.MODULE.value, qn))
+            if props is None:
+                continue
+            path = props.get(cs.KEY_PATH)
+            if isinstance(path, str) and path:
+                rows.append({cs.KEY_QUALIFIED_NAME: qn, cs.KEY_PATH: path})
         return rows
 
     def _flow_node_rows(self, prefix: str) -> list[ResultRow]:

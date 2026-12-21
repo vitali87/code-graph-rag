@@ -69,16 +69,16 @@ _JAVA_PUBLIC_MODIFIERS = frozenset(
 )
 _CSHARP_PUBLIC_MODIFIERS = frozenset(
     {
-        cs.TS_CSHARP_MODIFIER_PUBLIC,
-        cs.TS_CSHARP_MODIFIER_INTERNAL,
-        cs.TS_CSHARP_MODIFIER_PROTECTED,
+        "public",
+        "internal",
+        "protected",
     }
 )
 _PY_FUNCTION_SCOPES = frozenset({cs.TS_PY_FUNCTION_DEFINITION, cs.TS_PY_LAMBDA})
 _PHP_CALLABLE_SCOPES = frozenset(cs.FQN_PHP_FUNCTION_TYPES)
 _PHP_TYPE_DECLARATIONS = frozenset(cs.SPEC_PHP_CLASS_TYPES)
 _PHP_NAMED_TYPE_DECLARATIONS = _PHP_TYPE_DECLARATIONS - {cs.TS_PHP_ANONYMOUS_CLASS}
-_PHP_PRIVATE_BYTES = cs.PHP_VISIBILITY_PRIVATE.encode(cs.ENCODING_UTF8)
+_PHP_PRIVATE_BYTES = "private".encode(cs.ENCODING_UTF8)
 
 
 def is_exported(node: Node, name: str, language: cs.SupportedLanguage) -> bool:
@@ -593,9 +593,7 @@ def _js_ts_private_member(node: Node) -> bool:
     modifier = next(
         (c for c in member.children if c.type == cs.TS_ACCESSIBILITY_MODIFIER), None
     )
-    return modifier is not None and any(
-        c.type == cs.TS_PRIVATE for c in modifier.children
-    )
+    return modifier is not None and any(c.type == "private" for c in modifier.children)
 
 
 def _js_ts_member_declaration(node: Node) -> Node:
@@ -760,7 +758,7 @@ def _java_exported(node: Node) -> bool:
     parent = node.parent
     return (
         parent is not None
-        and parent.type == cs.TS_JAVA_INTERFACE_BODY
+        and parent.type == "interface_body"
         and parent.parent is not None
         and parent.parent.type == cs.TS_INTERFACE_DECLARATION
     )
@@ -857,7 +855,7 @@ def _rust_macro_exported(node: Node) -> bool:
         if (
             prev.type == cs.TS_RS_ATTRIBUTE_ITEM
             and prev.text is not None
-            and cs.RS_MACRO_EXPORT_ATTR in prev.text.decode(cs.ENCODING_UTF8)
+            and "macro_export" in prev.text.decode(cs.ENCODING_UTF8)
         ):
             return True
         prev = prev.prev_named_sibling
@@ -1234,7 +1232,7 @@ def _cpp_public_in(member: Node, body: Node, build: _PreprocBuild | None) -> boo
     default = (
         cs.CPP_ACCESS_PRIVATE
         if owner is not None and owner.type in cs.CPP_PRIVATE_BY_DEFAULT
-        else cs.CPP_ACCESS_PUBLIC
+        else "public"
     )
     accesses, found = _cpp_accesses_at(body, member, frozenset({default}), build)
     return found and accesses != {cs.CPP_ACCESS_PRIVATE}
@@ -1344,11 +1342,11 @@ def _cpp_changed_macro(node: Node) -> bytes | None:
     if node.type in cs.CPP_PREPROC_DEFINE_TYPES:
         name = node.child_by_field_name(cs.FIELD_NAME)
         return name.text if name is not None else None
-    if node.type != cs.TS_CPP_PREPROC_CALL:
+    if node.type != "preproc_call":
         return None
-    directive = safe_decode_text(node.child_by_field_name(cs.CPP_FIELD_DIRECTIVE))
+    directive = safe_decode_text(node.child_by_field_name("directive"))
     argument = node.child_by_field_name(cs.CPP_FIELD_ARGUMENT)
-    if "".join((directive or "").split()) != cs.CPP_PREPROC_UNDEF or argument is None:
+    if "".join((directive or "").split()) != "#undef" or argument is None:
         return None
     words = (argument.text or b"").split()
     return words[0] if words else None
@@ -1465,7 +1463,7 @@ def _cpp_preproc_test(branch: Node) -> tuple[_PreprocFlag, bool]:
         or (
             condition.type == cs.TS_CPP_UNARY_EXPRESSION
             and safe_decode_text(condition.child_by_field_name(cs.FIELD_OPERATOR))
-            == cs.CPP_OP_NOT
+            == "!"
         )
     ):
         if condition.type == cs.TS_CPP_UNARY_EXPRESSION:
@@ -1473,7 +1471,7 @@ def _cpp_preproc_test(branch: Node) -> tuple[_PreprocFlag, bool]:
             condition = condition.child_by_field_name(cs.CPP_FIELD_ARGUMENT)
         else:
             condition = next(iter(condition.named_children), None)
-    if condition is not None and condition.type == cs.TS_CPP_PREPROC_DEFINED:
+    if condition is not None and condition.type == "preproc_defined":
         defined = next(
             (c for c in condition.named_children if c.type == cs.TS_CPP_IDENTIFIER),
             None,
@@ -1583,7 +1581,7 @@ def _cpp_written(name: Node, scope: _CppPath) -> _CppWritten:
     if name.type == cs.TS_CPP_QUALIFIED_IDENTIFIER:
         anchored = name.child_by_field_name(cs.FIELD_SCOPE) is None
         return _CppWritten(scope, _cpp_written_path(name), anchored)
-    if name.type != cs.TS_CPP_NESTED_NAMESPACE_SPECIFIER:
+    if name.type != "nested_namespace_specifier":
         return _CppWritten(scope, (_cpp_plain_name(name),), anchored=False)
     text = safe_decode_text(name) or ""
     parts = [part.strip() for part in text.split(cs.SEPARATOR_DOUBLE_COLON)]
@@ -1752,9 +1750,7 @@ class _CppScopeRecorder:
         for part in parts:
             outer, path = path, path + (part,)
             self.namespaces.add(path)
-        if named is None or any(
-            child.type == cs.CPP_KEYWORD_INLINE for child in node.children
-        ):
+        if named is None or any(child.type == "inline" for child in node.children):
             self.transparent.setdefault(outer, []).append(path)
         return path
 
@@ -1826,7 +1822,7 @@ def _scala_exported(node: Node) -> bool:
     # (`extension (x: Int) def twice`) belongs where its `extension` stands
     # (PR #2952).
     parent = node.parent
-    while parent is not None and parent.type == cs.TS_SCALA_EXTENSION_DEFINITION:
+    while parent is not None and parent.type == "extension_definition":
         parent = parent.parent
     if parent is None or parent.type not in cs.SCALA_API_SCOPES:
         return False
@@ -1845,12 +1841,10 @@ def _scala_exported(node: Node) -> bool:
 
 
 def _scala_private(node: Node) -> bool:
-    modifiers = next(
-        (c for c in node.children if c.type == cs.TS_SCALA_MODIFIERS), None
-    )
+    modifiers = next((c for c in node.children if c.type == "modifiers"), None)
     return modifiers is not None and any(
         access.type == cs.TS_SCALA_ACCESS_MODIFIER
-        and any(c.type == cs.TS_SCALA_PRIVATE for c in access.children)
+        and any(c.type == "private" for c in access.children)
         for access in modifiers.children
     )
 
