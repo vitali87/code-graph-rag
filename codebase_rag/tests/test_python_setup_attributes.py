@@ -136,3 +136,92 @@ def fetch(client: Client): return client.store.get()
         ("cases.Client.read", "models.Cache.get"): "exact",
         ("cases.fetch", "models.Cache.get"): "exact",
     }
+
+
+def test_untyped_write_invalidates_sibling_method_type(tmp_path: Path) -> None:
+    # Greptile P1, PR #4128: an untyped replacement in another method makes the
+    # shared attribute type uncertain rather than leaving Store looking exact.
+    calls = _calls(
+        tmp_path,
+        """class Client:
+    def connect(self): self.store = Store()
+    def replace(self, value): self.store = value
+    def read(self): return self.store.get()
+def fetch(client: Client): return client.store.get()
+""",
+    )
+    assert not [
+        (src, dst)
+        for (src, dst), res in calls.items()
+        if dst.endswith(".get") and res == "exact"
+    ], calls
+
+
+def test_child_conflicting_or_untyped_writes_block_base_attribute_type(
+    tmp_path: Path,
+) -> None:
+    # Greptile P1, PR #4128: conflicting or untyped writes on a subclass must
+    # not fall back to the base class's setUp() attribute type.
+    calls = _calls(
+        tmp_path,
+        """from base import Base
+class ConflictingChild(Base):
+    def left(self): self.store = Store()
+    def right(self): self.store = Cache()
+    def read(self): return self.store.get()
+class UntypedChild(Base):
+    def replace(self, value): self.store = value
+    def read(self): return self.store.get()
+def use_conflict(child: ConflictingChild): return child.store.get()
+def use_untyped(child: UntypedChild): return child.store.get()
+""",
+        "from models import Store\nclass Base:\n    def setUp(self): self.store = Store()\n",
+    )
+    assert not [
+        (src, dst)
+        for (src, dst), res in calls.items()
+        if dst.endswith(".get") and res == "exact"
+    ], calls
+
+
+def test_early_return_or_raise_preserves_prior_branch_attribute_type(
+    tmp_path: Path,
+) -> None:
+    # Greptile P1, PR #4128: a branch that returns or raises leaves its write
+    # visible even when a later top-level statement writes a different type.
+    calls = _calls(
+        tmp_path,
+        """class EarlyReturn:
+    def setup(self, flag):
+        if flag:
+            self.store = Store()
+            return
+        self.store = Cache()
+    def read(self): return self.store.get()
+class EarlyRaise:
+    def setup(self, flag):
+        if flag:
+            self.store = Store()
+            raise RuntimeError()
+        self.store = Cache()
+    def read(self): return self.store.get()
+class GuardBeforeWrites:
+    def setup(self, flag):
+        if flag:
+            return
+        self.store = Store()
+        self.store = Cache()
+    def read(self): return self.store.get()
+def use_return(obj: EarlyReturn): return obj.store.get()
+def use_raise(obj: EarlyRaise): return obj.store.get()
+def use_guard(obj: GuardBeforeWrites): return obj.store.get()
+""",
+    )
+    assert {
+        (caller, callee): resolution
+        for (caller, callee), resolution in calls.items()
+        if callee.endswith(".get") and resolution == "exact"
+    } == {
+        ("cases.GuardBeforeWrites.read", "models.Cache.get"): "exact",
+        ("cases.use_guard", "models.Cache.get"): "exact",
+    }

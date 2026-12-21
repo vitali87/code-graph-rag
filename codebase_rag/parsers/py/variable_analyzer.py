@@ -59,6 +59,42 @@ class _Alias(NamedTuple):
 
 # Scopes whose assignments bind their own locals, not the enclosing body's.
 _ALIAS_BOUNDARIES = frozenset({cs.TS_PY_FUNCTION_DEFINITION, cs.TS_PY_CLASS_DEFINITION})
+_EXIT_SCOPE_BOUNDARIES = _ALIAS_BOUNDARIES | {cs.TS_PY_LAMBDA}
+_EXIT_STATEMENT_TYPES = frozenset(
+    {cs.TS_PY_RETURN_STATEMENT, cs.TS_PY_RAISE_STATEMENT, cs.TS_PY_YIELD}
+)
+# Sentinel marking a conflicting or untyped attribute write so neither sibling
+# methods nor base classes can re-introduce a stale type (Greptile P1s, #4128).
+_UNKNOWN_MEMBER_TYPE = ""
+
+
+class _MethodWriteContext(NamedTuple):
+    parameters: dict[str, str]
+    module_qn: str
+    rebound: set[str]
+    prefix: str
+    types: dict[str, set[str]]
+    pinned: set[str]
+
+
+def _statement_may_exit(statement: ASTNode) -> bool:
+    """Whether `statement` contains a return, raise, or yield outside nested scopes."""
+    stack: list[ASTNode] = [statement]
+    while stack:
+        current = stack.pop()
+        if current.type in _EXIT_STATEMENT_TYPES:
+            return True
+        if current.type in _EXIT_SCOPE_BOUNDARIES:
+            continue
+        stack.extend(current.named_children)
+    return False
+
+
+def _body_statement_for(node: ASTNode, body: ASTNode) -> ASTNode | None:
+    current = node.parent
+    while current is not None and current.parent != body:
+        current = current.parent
+    return current
 
 
 def local_aliases(caller_node: ASTNode) -> dict[str, _Alias]:
@@ -926,11 +962,12 @@ class PythonVariableAnalyzerMixin(_VarBase):
             ).items():
                 types.setdefault(member, set()).update(values)
         # No invocation order is implied by the order of methods in the
-        # class. A local write in the caller still takes precedence.
+        # class. A local write in the caller still takes precedence. Keep
+        # rejected/untyped members under _UNKNOWN_MEMBER_TYPE so base classes
+        # cannot fill them back in (Greptile P1, #4128).
         result = {
-            name: next(iter(values))
+            name: next(iter(values)) if len(values) == 1 else _UNKNOWN_MEMBER_TYPE
             for name, values in types.items()
-            if len(values) == 1
         }
         self._self_assignment_cache[key] = result
         return result
@@ -943,26 +980,67 @@ class PythonVariableAnalyzerMixin(_VarBase):
             return {}
         if receiver[0] == cs.PY_KEYWORD_CLS and not self.receiver_is_the_class(method):
             return {}
-        prefix = receiver[0] + cs.SEPARATOR_DOT
-        parameters = self.annotated_parameter_types(method)
-        rebound = _attributes_bound_to_non_literals(assignments)
         body = method.child_by_field_name(cs.FIELD_BODY)
-        types: dict[str, set[str]] = {}
+        if body is None:
+            return {}
+        ctx = _MethodWriteContext(
+            parameters=self.annotated_parameter_types(method),
+            module_qn=module_qn,
+            rebound=_attributes_bound_to_non_literals(assignments),
+            prefix=receiver[0] + cs.SEPARATOR_DOT,
+            types={},
+            pinned=set(),
+        )
+        by_stmt: dict[int, list[ASTNode]] = {}
         for assignment in assignments:
-            local = parameters.copy()
-            self._process_self_assignment(assignment, local, module_qn, rebound, prefix)
-            statement = assignment.parent
-            for attr, assigned in local.items():
-                if not attr.startswith(prefix):
-                    continue
-                member = cs.PY_SELF_PREFIX + attr[len(prefix) :]
-                # A later write in the method body replaces an earlier one.
-                # Inside a branch it is only one possible outcome.
-                if statement is not None and statement.parent == body:
-                    types[member] = {assigned}
-                else:
-                    types.setdefault(member, set()).add(assigned)
-        return types
+            if (stmt := _body_statement_for(assignment, body)) is not None:
+                by_stmt.setdefault(stmt.id, []).append(assignment)
+        for stmt in body.named_children:
+            for assignment in by_stmt.get(stmt.id, ()):
+                self._record_method_assignment(assignment, stmt, ctx)
+            if ctx.types and _statement_may_exit(stmt):
+                ctx.pinned.update(ctx.types)
+        return ctx.types
+
+    def _record_method_assignment(
+        self, assignment: ASTNode, stmt: ASTNode, ctx: _MethodWriteContext
+    ) -> None:
+        resolved = self._assignment_member_type(assignment, ctx)
+        if resolved is None:
+            return
+        member, assigned = resolved
+        # A later top-level write replaces an earlier one only when no earlier
+        # statement after a write could have returned, raised, or yielded
+        # (Greptile P1, #4128).
+        if assignment.parent == stmt and member not in ctx.pinned:
+            ctx.types[member] = {assigned}
+        else:
+            ctx.types.setdefault(member, set()).add(assigned)
+
+    def _assignment_member_type(
+        self, assignment: ASTNode, ctx: _MethodWriteContext
+    ) -> tuple[str, str] | None:
+        left = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
+        if left is None or left.type != cs.TS_PY_ATTRIBUTE:
+            return None
+        attr_name = safe_decode_text(left)
+        if not attr_name or not attr_name.startswith(ctx.prefix):
+            return None
+        member = cs.PY_SELF_PREFIX + attr_name[len(ctx.prefix) :]
+        local = ctx.parameters.copy()
+        self._process_self_assignment(
+            assignment, local, ctx.module_qn, ctx.rebound, ctx.prefix
+        )
+        if attr_name in local:
+            return member, local[attr_name]
+        # Untyped writes (other than unannotated `self.x = None` placeholders)
+        # record an unknown sentinel so an earlier or sibling method's type
+        # cannot look certain (Greptile P1, #4128).
+        right = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
+        annotation = assignment.child_by_field_name(cs.TS_FIELD_TYPE)
+        if annotation is None and (right is None or right.type == cs.TS_PY_NONE):
+            return None
+        return member, _UNKNOWN_MEMBER_TYPE
 
     def _infer_instance_attributes(
         self, caller_node: ASTNode, local_var_types: dict[str, str], module_qn: str
@@ -974,7 +1052,8 @@ class PythonVariableAnalyzerMixin(_VarBase):
         for attr, attr_type in self._assigned_member_types(
             class_node, module_qn
         ).items():
-            local_var_types.setdefault(attr, attr_type)
+            if attr_type:
+                local_var_types.setdefault(attr, attr_type)
 
     def _has_property_decorator(self, decorated_node: ASTNode) -> bool:
         for child in decorated_node.children:
@@ -1348,25 +1427,45 @@ class PythonVariableAnalyzerMixin(_VarBase):
             return self._class_member_type_cache[class_qn]
         members: dict[str, str] = {}
         self._class_member_type_cache[class_qn] = members
+        blocked: set[str] = set()
         for owner in self._get_mro(class_qn):
             class_node = self._find_class_node(owner)
             if class_node is None:
                 continue
             class_module_qn = owner.rpartition(cs.SEPARATOR_DOT)[0]
-            raw: dict[str, str] = {}
-            self._collect_property_return_types(class_node, raw)
-            self._collect_class_annotation_types(class_node, raw)
-            for attr, attr_type in self._assigned_member_types(
-                class_node, class_module_qn
-            ).items():
-                raw.setdefault(attr, attr_type)
-            for attr, attr_type in raw.items():
-                if not attr.startswith(cs.PY_SELF_PREFIX):
-                    continue
-                member = attr[len(cs.PY_SELF_PREFIX) :]
-                resolved = self._class_qn_of_type(attr_type, class_module_qn)
-                members.setdefault(member, resolved or attr_type)
+            self._merge_owner_member_types(
+                class_node, class_module_qn, members, blocked
+            )
         return members
+
+    def _merge_owner_member_types(
+        self,
+        class_node: ASTNode,
+        class_module_qn: str,
+        members: dict[str, str],
+        blocked: set[str],
+    ) -> None:
+        raw: dict[str, str] = {}
+        self._collect_property_return_types(class_node, raw)
+        self._collect_class_annotation_types(class_node, raw)
+        for attr, attr_type in self._assigned_member_types(
+            class_node, class_module_qn
+        ).items():
+            if not attr.startswith(cs.PY_SELF_PREFIX):
+                continue
+            if not attr_type:
+                if attr not in raw:
+                    blocked.add(attr[len(cs.PY_SELF_PREFIX) :])
+            else:
+                raw.setdefault(attr, attr_type)
+        for attr, attr_type in raw.items():
+            if not attr.startswith(cs.PY_SELF_PREFIX):
+                continue
+            member = attr[len(cs.PY_SELF_PREFIX) :]
+            if member in blocked:
+                continue
+            resolved = self._class_qn_of_type(attr_type, class_module_qn)
+            members.setdefault(member, resolved or attr_type)
 
     def _infer_variable_element_type(
         self, var_name: str, local_var_types: dict[str, str], module_qn: str
