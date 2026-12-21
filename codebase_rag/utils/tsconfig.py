@@ -7,7 +7,7 @@ parser stack.
 
 import os
 import posixpath
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
@@ -118,10 +118,6 @@ def tsconfig_dir_prefix(cfg: Path, repo_path: Path) -> str:
     return parent.relative_to(repo_path).as_posix() + cs.SEPARATOR_SLASH
 
 
-def dotted_dir(directory: str) -> str:
-    return directory.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
-
-
 def tsconfig_extends_entries(extends_val: JsonValue) -> list[str]:
     """Relative `extends` specifiers in override order (last entry first)."""
     raw = extends_val if isinstance(extends_val, list) else [extends_val]
@@ -137,7 +133,7 @@ def tsconfig_extends(
 ) -> list[Path]:
     """In-repo configs `cfg` extends, most-overriding first (skips package bases)."""
     found: list[Path] = []
-    for entry in tsconfig_extends_entries(data.get("extends")):
+    for entry in tsconfig_extends_entries(data.get(cs.TS_EXTENDS_KEY)):
         target = Path(os.path.normpath(cfg.parent / entry))
         if not is_regular_file(target):
             target = target.with_name(f"{target.name}{cs.TSCONFIG_EXTENSION}")
@@ -188,151 +184,99 @@ def _alias_from_entry(
     return None
 
 
-def parse_tsconfig_aliases(
-    data: Mapping[str, JsonValue], dir_prefix: str
-) -> list[tuple[str, str, bool]]:
-    """Parse one tsconfig's `compilerOptions.paths` into `(match_prefix, target_prefix, is_wildcard)`."""
-    options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
-    if not isinstance(options, dict):
-        return []
-    paths = options.get(cs.TS_PATHS_KEY)
-    if not isinstance(paths, dict):
-        return []
-    target_root = dir_prefix + tsconfig_base_prefix(options)
-    return [
-        alias
-        for pattern, targets in paths.items()
-        if (alias := _alias_from_entry(pattern, targets, target_root)) is not None
-    ]
-
-
-def _walk_extends[T](
-    cfg: Path,
-    repo_path: Path,
-    extract: Callable[[Path, Mapping[str, JsonValue]], T | None],
-    seen: frozenset[Path],
-) -> T | None:
-    data = load_jsonc(cfg) if cfg not in seen else None
-    if not data:
-        return None
-    if (value := extract(cfg, data)) is not None:
-        return value
-    next_seen = seen | {cfg}
-    for parent in tsconfig_extends(data, cfg, repo_path):
-        if (
-            inherited := _walk_extends(parent, repo_path, extract, next_seen)
-        ) is not None:
-            return inherited
-    return None
-
-
-def _own_custom_conditions(
-    _cfg: Path, data: Mapping[str, JsonValue]
-) -> frozenset[str] | None:
-    options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
-    if isinstance(options, dict) and isinstance(
-        declared := options.get("customConditions"), list
-    ):
-        return frozenset(c for c in declared if isinstance(c, str))
-    return None
-
-
-def tsconfig_base_url(
-    cfg: Path, repo_path: Path, seen: frozenset[Path] = frozenset()
-) -> str | None:
-    """Repo-relative prefix for `cfg`'s effective `baseUrl`, following `extends`."""
-
-    def _own_base(path: Path, data: Mapping[str, JsonValue]) -> str | None:
-        options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
-        if isinstance(options, dict) and options.get(cs.TS_BASE_URL_KEY):
-            return tsconfig_dir_prefix(path, repo_path) + tsconfig_base_prefix(options)
-        return None
-
-    return _walk_extends(cfg, repo_path, _own_base, seen)
-
-
-def ts_base_urls(
-    rules: Iterable[TsconfigRules],
-) -> tuple[tuple[str, str | None], ...]:
-    """`(dotted_dir, effective_base_url)` for governing configs, deepest first."""
-    governing = [
-        (dotted_dir(rule.directory), rule.base_url)
-        for rule in rules
-        if rule.governs_base_url
-    ]
-    return tuple(sorted(governing, key=lambda item: -len(item[0])))
-
-
-def tsconfig_custom_conditions(
-    cfg: Path, repo_path: Path, seen: frozenset[Path] = frozenset()
-) -> frozenset[str] | None:
-    """`cfg`'s effective `customConditions` (replaced, not merged), following `extends`."""
-    return _walk_extends(cfg, repo_path, _own_custom_conditions, seen)
-
-
-def ts_custom_conditions(
-    rules: Iterable[TsconfigRules],
-) -> tuple[tuple[str, frozenset[str]], ...]:
-    """`(dir_prefix, customConditions)` for governing configs, deepest first (#2935)."""
-    governing = [
-        (rule.directory, rule.custom_conditions)
-        for rule in rules
-        if rule.governs_conditions
-    ]
-    return tuple(sorted(governing, key=lambda item: -len(item[0])))
-
-
-def load_tsconfig_rules(repo_path: Path) -> tuple[TsconfigRules, ...]:
-    """Load every discovered tsconfig/jsconfig with its aliases and governing options."""
-    base_url_dirs: set[str] = set()
-    condition_dirs: set[str] = set()
-    rules: list[TsconfigRules] = []
-    for cfg in find_tsconfig_files(repo_path):
-        directory = tsconfig_dir_prefix(cfg, repo_path)
-        dotted = dotted_dir(directory)
-        rules.append(
-            _tsconfig_rules(
-                cfg,
-                repo_path,
-                governs_base_url=dotted not in base_url_dirs,
-                governs_conditions=directory not in condition_dirs,
-            )
-        )
-        base_url_dirs.add(dotted)
-        condition_dirs.add(directory)
-    return tuple(rules)
+def _options_by_precedence(
+    config: Path, repo_path: Path, extended_keys: set[str]
+) -> Iterator[tuple[str, Mapping[str, JsonValue]]]:
+    """Visit the child first, then each parent in TypeScript override order."""
+    seen: set[Path] = set()
+    pending = [config]
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        if not (data := load_jsonc(current)):
+            continue
+        if isinstance(options := data.get(cs.TS_COMPILER_OPTIONS_KEY), dict):
+            yield tsconfig_dir_prefix(current, repo_path), options
+        # A later sync may create a missing base under either spelling. Keep
+        # both keys even if the child's options already cover every field.
+        for entry in tsconfig_extends_entries(data.get(cs.TS_EXTENDS_KEY)):
+            written = Path(os.path.normpath(current.parent / entry))
+            if not written.name:
+                continue
+            for candidate in (
+                written,
+                written.with_name(written.name + cs.TSCONFIG_EXTENSION),
+            ):
+                if candidate.is_relative_to(repo_path):
+                    extended_keys.add(candidate.relative_to(repo_path).as_posix())
+        pending.extend(reversed(tsconfig_extends(data, current, repo_path)))
 
 
 def _tsconfig_rules(
-    cfg: Path, repo_path: Path, governs_base_url: bool, governs_conditions: bool
+    cfg: Path, repo_path: Path, governs: bool, extended_keys: set[str]
 ) -> TsconfigRules:
-    # Non-governing files leave `extends` unread; only their own aliases count.
-    directory = tsconfig_dir_prefix(cfg, repo_path)
-    data = load_jsonc(cfg)
-    base_url = tsconfig_base_url(cfg, repo_path) if governs_base_url else None
-    conditions = (
-        tsconfig_custom_conditions(cfg, repo_path) if governs_conditions else None
-    )
+    base_url: str | None = None
+    conditions: frozenset[str] | None = None
+    paths: dict[str, JsonValue] | None = None
+    paths_dir = ""
+    for directory, options in _options_by_precedence(cfg, repo_path, extended_keys):
+        # Even an empty paths object replaces the entire inherited table.
+        if paths is None and isinstance(mapping := options.get(cs.TS_PATHS_KEY), dict):
+            paths, paths_dir = mapping, directory
+        if base_url is None and isinstance(options.get(cs.TS_BASE_URL_KEY), str):
+            base_url = directory + tsconfig_base_prefix(options)
+        if conditions is None and isinstance(
+            declared := options.get("customConditions"), list
+        ):
+            conditions = frozenset(c for c in declared if isinstance(c, str))
+    base = paths_dir if base_url is None else base_url
     return TsconfigRules(
         path=cfg.relative_to(repo_path).as_posix(),
-        directory=directory,
-        aliases=tuple(parse_tsconfig_aliases(data, directory)) if data else (),
-        governs_base_url=governs_base_url,
+        directory=tsconfig_dir_prefix(cfg, repo_path),
+        aliases=tuple(
+            alias
+            for pattern, targets in (paths or {}).items()
+            if (alias := _alias_from_entry(pattern, targets, base)) is not None
+        ),
+        governs=governs,
         base_url=base_url,
-        governs_conditions=governs_conditions,
         custom_conditions=conditions or frozenset(),
     )
 
 
-def load_ts_path_aliases(repo_path: Path) -> list[tuple[str, str, bool]]:
-    """Aggregate `paths` aliases across all discovered tsconfig/jsconfig files."""
-    aliases: list[tuple[str, str, bool]] = []
-    for cfg in find_tsconfig_files(repo_path):
-        if data := load_jsonc(cfg):
-            aliases.extend(
-                parse_tsconfig_aliases(data, tsconfig_dir_prefix(cfg, repo_path))
+class TsconfigIndex:
+    """One snapshot shared by import resolution, incremental sync and rename."""
+
+    __slots__ = ("configs", "extended_keys", "_governing")
+
+    def __init__(self, repo_path: Path, files: Iterable[Path]) -> None:
+        configs: list[TsconfigRules] = []
+        extended_keys: set[str] = set()
+        self._governing: dict[str, TsconfigRules] = {}
+        for cfg in files:
+            directory = tsconfig_dir_prefix(cfg, repo_path)
+            rule = _tsconfig_rules(
+                cfg, repo_path, directory not in self._governing, extended_keys
             )
-    return aliases
+            configs.append(rule)
+            if rule.governs:
+                self._governing[directory] = rule
+        self.configs = tuple(configs)
+        self.extended_keys = frozenset(extended_keys)
+
+    def nearest(self, parts: Sequence[str]) -> TsconfigRules | None:
+        # Use real path components. A dotted folder such as web.demo must
+        # not pick the mapping from its sibling web.
+        if not self._governing:
+            return None
+        directory = cs.SEPARATOR_SLASH.join(parts)
+        while directory:
+            if rule := self._governing.get(directory + cs.SEPARATOR_SLASH):
+                return rule
+            directory = directory.rpartition(cs.SEPARATOR_SLASH)[0]
+        return self._governing.get("")
 
 
 def ts_alias_candidates(
@@ -474,7 +418,7 @@ def _extract_ts_rules_from_config(
     inherited_rules, inherited_base = _inherit_ts_config_rules(
         repo_root,
         cfg_rel,
-        data.get("extends"),
+        data.get(cs.TS_EXTENDS_KEY),
         read_text,
         file_exists,
         seen | {cfg_rel},

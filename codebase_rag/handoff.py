@@ -317,9 +317,8 @@ def _tsconfig_value(order: int, rules: TsconfigRules) -> JsonValue:
         "paths": [[*alias] for alias in rules.aliases],
     }
     # Only the file its folder takes them from says what they are.
-    if rules.governs_base_url:
+    if rules.governs:
         value["base_url"] = rules.base_url
-    if rules.governs_conditions:
         value["custom_conditions"] = [*sorted(rules.custom_conditions)]
     return value
 
@@ -327,8 +326,8 @@ def _tsconfig_value(order: int, rules: TsconfigRules) -> JsonValue:
 def _js_resolution_lines(repo_path: Path, js: JsProjectIndex) -> list[str]:
     """The lines of what JS/TS module resolution reads beside the source:
     each workspace package's folder, and each tsconfig file's rules with
-    its place in the order they were found, which breaks ties between two
-    files' aliases."""
+    its place in the order they were found. The first file in each folder
+    governs it."""
     lines = [
         _line(
             cs.HandoffKind.JS_PACKAGE,

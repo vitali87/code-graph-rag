@@ -228,6 +228,45 @@ def test_a_sync_after_a_resolution_config_change_matches_a_fresh_index(
     assert synced == fresh, sorted(synced[1] ^ fresh[1])
 
 
+@pytest.mark.parametrize("base_exists", [True, False])
+def test_reingest_follows_inherited_aliases_in_their_own_package(
+    temp_repo: Path, base_exists: bool
+) -> None:
+    root = temp_repo / "proj"
+    base = "packages/web/base.json"
+    files = {
+        f"packages/{package}/{name}": text
+        for package in ("api", "web")
+        for name, text in _ALIASED.items()
+    }
+    files["packages/api/tsconfig.json"] = _alias_to("one")
+    files["packages/web/tsconfig.json"] = _json({"extends": "./base"})
+    if base_exists:
+        files[base] = _alias_to("one")
+    _materialise(root, files)
+    store = _StatefulIngestor()
+    held = _updater(store, root)
+    held.run(force=True)
+
+    def calls() -> set[tuple[str, str]]:
+        return {
+            (caller, target)
+            for _, caller, rel, _, target in _snapshot(store)[1]
+            if rel == "CALLS"
+        }
+
+    api = ("proj.packages.api.src.app.main", "proj.packages.api.src.one.shared.helper")
+    web = "proj.packages.web.src.app.main"
+    expected = {api}
+    if base_exists:
+        expected.add((web, "proj.packages.web.src.one.shared.helper"))
+    assert calls() == expected
+
+    _write_after_cache(root, base, _alias_to("two"))
+    _sync(lambda: held, "reingest", base, deleted=False)
+    assert calls() == {api, (web, "proj.packages.web.src.two.shared.helper")}
+
+
 class _Reads(NamedTuple):
     tsconfig_searches: list[Path]
     workspace_walks: list[Path]
