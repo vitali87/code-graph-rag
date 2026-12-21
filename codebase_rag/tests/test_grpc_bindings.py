@@ -793,3 +793,72 @@ function outer(c, addr) {
         "WRITES_TO",
         "resource::RPC::Greeter.SayHello",
     ) in edges
+
+
+def test_single_root_cache_bounds_retained_trees_and_root_scans(tmp_path: Path) -> None:
+    # Greptile Security P1/P2, PR #4109: GrpcBindings must retain at most one
+    # active AST root at a time and scan root.text at most once per file.
+    from unittest.mock import MagicMock
+
+    from codebase_rag.parser_loader import load_parsers
+    from codebase_rag.parsers.grpc_bindings import GrpcBindings
+
+    parsers, _ = load_parsers()
+    if cs.SupportedLanguage.GO not in parsers:
+        pytest.skip("Go parser required")
+    go_parser = parsers[cs.SupportedLanguage.GO]
+    t1 = go_parser.parse(
+        b'package a\nimport "fmt"\n// Client\nfunc f1() {}\nfunc f2() {}\n'
+    )
+    t2 = go_parser.parse(b'package b\nimport "fmt"\n// Client\nfunc g1() {}\n')
+    imports = MagicMock()
+    imports.import_mapping = {"m1": {"fmt": "fmt"}, "m2": {"fmt": "fmt"}}
+    imports.repo_path = tmp_path
+    imports.exclude_paths = frozenset()
+    imports.unignore_paths = frozenset()
+    bindings = GrpcBindings(imports, MagicMock(), lambda _m, _q: (None, []))
+
+    f1 = [c for c in t1.root_node.named_children if c.type == "function_declaration"][0]
+    f2 = [c for c in t1.root_node.named_children if c.type == "function_declaration"][1]
+    g1 = [c for c in t2.root_node.named_children if c.type == "function_declaration"][0]
+
+    list(
+        bindings.edges(
+            f1,
+            (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, "m1.f1"),
+            "m1",
+            cs.SupportedLanguage.GO,
+            lambda _: True,
+        )
+    )
+    assert bindings._active_root == t1.root_node
+    cached_tokens = bindings._root_tokens
+    assert cached_tokens == (True, False)
+
+    # Second caller in the same file reuses the cached root token flags and bindings.
+    list(
+        bindings.edges(
+            f2,
+            (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, "m1.f2"),
+            "m1",
+            cs.SupportedLanguage.GO,
+            lambda _: True,
+        )
+    )
+    assert bindings._active_root == t1.root_node
+    assert bindings._root_tokens is cached_tokens
+
+    # Moving to the next file evicts the previous root so old trees are not pinned.
+    list(
+        bindings.edges(
+            g1,
+            (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, "m2.g1"),
+            "m2",
+            cs.SupportedLanguage.GO,
+            lambda _: True,
+        )
+    )
+    assert bindings._active_root == t2.root_node
+    bindings.reset()
+    assert bindings._active_root is None
+    assert bindings._module_bindings is None

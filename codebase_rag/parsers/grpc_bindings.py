@@ -265,6 +265,7 @@ def _may_use_grpc(
     source: Source,
     lang: cs.SupportedLanguage,
     imports: Mapping[str, str],
+    root_has_client: Callable[[], bool],
 ) -> bool:
     text = caller.text or b""
     if lang == _L.PYTHON:
@@ -280,9 +281,7 @@ def _may_use_grpc(
     if lang == _L.JAVA:
         return source[0] == cs.NodeLabel.METHOD or _GRPC in text
     if lang == _L.GO:
-        return bool(imports) and (
-            b"Client" in text or b"Client" in (_root_node(caller).text or b"")
-        )
+        return bool(imports) and (b"Client" in text or root_has_client())
     return False
 
 
@@ -531,13 +530,17 @@ class GrpcBindings:
         self._registry = registry
         self._go_package = go_package
         self._methods: dict[str, set[str]] | None = None
-        self._module_bindings: dict[
-            tuple[int, cs.SupportedLanguage], dict[str, Node | None]
-        ] = {}
+        self._active_root: Node | None = None
+        self._root_tokens: tuple[bool, bool] | None = None
+        self._module_bindings: (
+            tuple[cs.SupportedLanguage, dict[str, Node | None]] | None
+        ) = None
 
     def reset(self) -> None:
         self._methods = None
-        self._module_bindings.clear()
+        self._active_root = None
+        self._root_tokens = None
+        self._module_bindings = None
 
     def methods(self, stem: str) -> set[str]:
         # Load only on evidence of a stub or server. The same exclusions as
@@ -849,15 +852,29 @@ class GrpcBindings:
         elif ctx.lang in _JS and _call(node)[1] == _JS_ADD:
             yield from self._js_registered(node, (first, second), scope, ctx)
 
+    def _sync_root(self, root: Node) -> None:
+        if self._active_root != root:
+            self._active_root = root
+            self._root_tokens = None
+            self._module_bindings = None
+
+    def _root_token_flags(self, caller: Node) -> tuple[bool, bool]:
+        root = _root_node(caller)
+        self._sync_root(root)
+        if self._root_tokens is None:
+            raw = root.text or b""
+            self._root_tokens = (b"Client" in raw, _GRPC in raw)
+        return self._root_tokens
+
     def _cached_module_bindings(
         self, root: Node, lang: cs.SupportedLanguage
     ) -> dict[str, Node | None]:
-        key = (root.id, lang)
-        cached = self._module_bindings.get(key)
-        if cached is None:
-            cached = {}
-            _scan_scope_bindings(root, lang, cached)
-            self._module_bindings[key] = cached
+        self._sync_root(root)
+        if self._module_bindings is not None and self._module_bindings[0] == lang:
+            return self._module_bindings[1]
+        cached: dict[str, Node | None] = {}
+        _scan_scope_bindings(root, lang, cached)
+        self._module_bindings = (lang, cached)
         return cached
 
     def _enclosing_bindings(
@@ -929,15 +946,17 @@ class GrpcBindings:
         has_own_pass: Callable[[Node], bool],
     ) -> Iterator[RpcEdge]:
         imports = self._imports.import_mapping.get(module, {})
-        if not _may_use_grpc(caller, source, lang, imports):
+        if not _may_use_grpc(
+            caller, source, lang, imports, lambda: self._root_token_flags(caller)[0]
+        ):
             return
         if source[0] == cs.NodeLabel.METHOD and lang in (_L.PYTHON, _L.JAVA):
             yield from self._subclass(caller, source, imports)
         if (
             lang == _L.JAVA
             and _GRPC not in (caller.text or b"")
-            and _GRPC not in (_root_node(caller).text or b"")
             and not any(_GRPC.decode() in target for target in imports.values())
+            and not self._root_token_flags(caller)[1]
         ):
             return
         ctx = _BindingCtx(
