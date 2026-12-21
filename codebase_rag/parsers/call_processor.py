@@ -9646,11 +9646,17 @@ class CallProcessor:
                 ):
                     for owner in self._resolver._c3_mro(enum[0]):
                         nested_qn = f"{owner}{cs.SEPARATOR_DOT}{attr_name}"
-                        if (
-                            self._resolver.function_registry.get(nested_qn)
-                            == NodeType.CLASS
-                        ):
-                            return self._resolver._method_by_mro(nested_qn, name)
+                        if nested_qn in self._resolver.function_registry:
+                            if (
+                                self._resolver.function_registry[nested_qn]
+                                == NodeType.CLASS
+                            ):
+                                return self._resolver._method_by_mro(nested_qn, name)
+                            return None
+                        if self._resolver.function_registry.binds_non_method(
+                            owner, attr_name
+                        ) or self._resolver._member_alias(owner, attr_name):
+                            return None
                 return None
             callee_info = ctx.resolve_func(
                 call_name,

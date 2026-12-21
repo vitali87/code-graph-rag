@@ -1470,23 +1470,20 @@ class PythonAstAnalyzerMixin(_AstBase):
         scope = node.parent
         while scope is not None:
             if scope.type in cs.PY_COMPREHENSION_TYPES:
-                if not _in_first_comprehension_iterable(node, scope) and (
-                    name in _inner_scope_bindings(scope)
-                ):
-                    return True
-                in_nested_fn = True
+                if not _in_first_comprehension_iterable(node, scope):
+                    if name in _inner_scope_bindings(scope):
+                        return True
+                    in_nested_fn = True
             elif scope.type == cs.TS_PY_LAMBDA:
-                if child == scope.child_by_field_name(cs.FIELD_BODY) and (
-                    name in _inner_scope_bindings(scope)
-                ):
-                    return True
-                in_nested_fn = True
+                if child == scope.child_by_field_name(cs.FIELD_BODY):
+                    if name in _inner_scope_bindings(scope):
+                        return True
+                    in_nested_fn = True
             elif scope.type == cs.TS_PY_FUNCTION_DEFINITION:
-                if child == scope.child_by_field_name(cs.FIELD_BODY) and (
-                    name in _locally_bound_names(scope, import_map)
-                ):
-                    return True
-                in_nested_fn = True
+                if child == scope.child_by_field_name(cs.FIELD_BODY):
+                    if name in _locally_bound_names(scope, import_map):
+                        return True
+                    in_nested_fn = True
             elif scope.type == cs.TS_PY_CLASS_DEFINITION:
                 if (
                     not in_nested_fn

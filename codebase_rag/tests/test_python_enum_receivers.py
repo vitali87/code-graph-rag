@@ -234,3 +234,51 @@ def use(): return Color.RED.describe()
     assert py_engine._enum_members
     updater._clear_python_inference_caches()
     assert not py_engine._enum_members
+
+
+def test_class_body_comprehension_iterable_respects_class_local_shadowing(
+    tmp_path: Path,
+) -> None:
+    calls = _calls(
+        tmp_path,
+        """from enum import Enum
+class Color(Enum):
+    RED = 1
+    def describe(self): return self.name
+""",
+        """from colors import Color
+class Other:
+    RED = object()
+class Holder:
+    Color = Other
+    values = [x for x in Color.RED.describe()]
+""",
+    )
+    assert calls.get("Holder") != ("colors.Color.describe", "exact"), calls
+
+
+def test_subclass_nonmember_hides_base_nested_helper_class(tmp_path: Path) -> None:
+    calls = _calls(
+        tmp_path,
+        """from enum import Enum, nonmember
+class Other:
+    @staticmethod
+    def describe(): return "other"
+class BaseColor(Enum):
+    @nonmember
+    class Helper:
+        @staticmethod
+        def describe(): return "base"
+class InheritedColor(BaseColor):
+    RED = 1
+class OverriddenColor(BaseColor):
+    RED = 1
+    Helper = nonmember(Other)
+""",
+        """from colors import InheritedColor, OverriddenColor
+def inherited(): return InheritedColor.Helper.describe()
+def overridden(): return OverriddenColor.Helper.describe()
+""",
+    )
+    assert calls.get("inherited") == ("colors.BaseColor.Helper.describe", "exact")
+    assert calls.get("overridden") != ("colors.BaseColor.Helper.describe", "exact")
