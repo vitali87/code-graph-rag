@@ -76,9 +76,9 @@ from .models import (
 from .py_handles import (
     inherited_python_handle_sets,
     inline_python_handle,
-    python_binding_is_conditional,
     python_bindings_from_node,
     python_stream_target,
+    python_walrus_may_not_run,
     sql_direction,
 )
 from .registry import (
@@ -478,7 +478,7 @@ class IOAccessProcessor:
         if bound is None:
             return
         var, bindings = bound
-        if python_binding_is_conditional(node, ctx.caller_node):
+        if node.type == cs.TS_PY_NAMED_EXPRESSION and python_walrus_may_not_run(node):
             handles[var] = handles.get(var, frozenset()) | bindings
         else:
             handles[var] = bindings

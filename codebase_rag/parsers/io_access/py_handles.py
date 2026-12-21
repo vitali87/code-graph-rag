@@ -341,14 +341,29 @@ def _annotates_only(node: Node) -> bool:
     )
 
 
+_PY_BRANCH_HEADERS: dict[str, str] = {
+    cs.TS_PY_IF_STATEMENT: cs.TS_FIELD_CONDITION,
+    cs.TS_PY_WHILE_STATEMENT: cs.TS_FIELD_CONDITION,
+    cs.TS_PY_FOR_STATEMENT: cs.TS_FIELD_RIGHT,
+    cs.TS_PY_MATCH_STATEMENT: cs.FIELD_SUBJECT,
+}
+
+
 def python_binding_is_conditional(node: Node, scope_node: Node) -> bool:
     if node.type == cs.TS_PY_NAMED_EXPRESSION and python_walrus_may_not_run(node):
         return True
-    parent = node.parent
+    child, parent = node, node.parent
     while parent is not None and parent != scope_node:
         if parent.type in _PY_BRANCHING:
-            return True
-        parent = parent.parent
+            header_field = _PY_BRANCH_HEADERS.get(parent.type)
+            header = (
+                parent.child_by_field_name(header_field)
+                if header_field is not None
+                else None
+            )
+            if header is None or header.id != child.id:
+                return True
+        child, parent = parent, parent.parent
     return False
 
 
