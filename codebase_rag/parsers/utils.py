@@ -1695,30 +1695,6 @@ def dart_positional_parameter_slots(
     ], None
 
 
-def _js_ts_field_member_name(
-    node: ASTNode, language: cs.SupportedLanguage | None
-) -> str | None:
-    # The binding name of a JS/TS class-field arrow / fn-expr whose enclosing
-    # field definition holds it as its `value` (`helper = () => ...`), so the
-    # member is modelled as class_qn.helper. None for other languages/shapes.
-    if language not in cs.JS_TS_LANGUAGES:
-        return None
-    if node.type not in (cs.TS_ARROW_FUNCTION, cs.TS_FUNCTION_EXPRESSION):
-        return None
-    parent = node.parent
-    # `==` not `is`: py-tree-sitter returns a fresh Node wrapper on each access,
-    # so identity comparison always fails; Node equality compares the node id.
-    if parent is None or parent.child_by_field_name(cs.FIELD_VALUE) != node:
-        return None
-    name_node = parent.child_by_field_name(cs.FIELD_NAME)
-    if name_node is None or name_node.type not in (
-        cs.TS_IDENTIFIER,
-        cs.TS_PROPERTY_IDENTIFIER,
-    ):
-        return None
-    return safe_decode_text(name_node)
-
-
 def _method_end_line(node: ASTNode, language: cs.SupportedLanguage | None) -> int:
     if language == cs.SupportedLanguage.DART:
         from .dart import dart_definition_end_point
@@ -1757,15 +1733,15 @@ def _resolve_method_name(
 
         return dart_get_name(method_node) or None
     if language in cs.JS_TS_LANGUAGES:
-        from .js_ts.utils import named_expression_binding
+        from .js_ts.utils import arrow_binding_name, named_expression_binding
 
-        if bound := named_expression_binding(method_node):
+        # Use the same bindings as the call pass, including field initializers.
+        if bound := named_expression_binding(method_node) or arrow_binding_name(
+            method_node
+        ):
             return bound
     if (method_name_node := method_node.child_by_field_name(cs.FIELD_NAME)) is None:
-        # A JS/TS class-field arrow / fn-expr (`helper = () => ...`) has no name
-        # field on the function node; take the binding name from the enclosing
-        # field definition so it is modelled as a member instead of dropped.
-        return _js_ts_field_member_name(method_node, language) or None
+        return None
     if (text := method_name_node.text) is None:
         return None
     return text.decode(cs.ENCODING_UTF8)
@@ -2574,7 +2550,7 @@ def _name_span(node: Node, name: str) -> tuple[int, int] | None:
 
     # Not below the node: a JS/TS class-field arrow or function expression is
     # named by its ENCLOSING field definition (`greet = (n) => n`), and
-    # `_js_ts_field_member_name` reads the binding from there, so the
+    # `arrow_binding_name` reads the binding from there, so the
     # identifier sits above the node the caller passed. Walk out a bounded
     # distance rather than threading a node through every extraction branch --
     # a name that belongs to this definition is always within a step or two.
@@ -2582,7 +2558,11 @@ def _name_span(node: Node, name: str) -> tuple[int, int] | None:
     for _ in range(_NAME_SPAN_ANCESTOR_LIMIT):
         if ancestor is None:
             break
-        field = ancestor.child_by_field_name(cs.FIELD_NAME)
+        field = ancestor.child_by_field_name(
+            cs.FIELD_PROPERTY
+            if ancestor.type == cs.TS_JS_FIELD_DEFINITION
+            else cs.FIELD_NAME
+        )
         if field is not None and field.text == encoded:
             return field.start_byte, field.end_byte
         ancestor = ancestor.parent
