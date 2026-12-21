@@ -408,6 +408,12 @@ def extract_impl_trait_path(impl_node: Node) -> str | None:
 
 
 def extract_use_imports(use_node: Node) -> dict[str, str]:
+    if use_node.type == cs.TS_RS_EXTERN_CRATE_DECLARATION:
+        name = safe_decode_text(use_node.child_by_field_name(cs.FIELD_NAME))
+        alias = safe_decode_text(use_node.child_by_field_name(cs.FIELD_ALIAS))
+        if name and name != cs.KEYWORD_SELF:
+            return {alias or name: name}
+        return {}
     if use_node.type != cs.TS_USE_DECLARATION:
         return {}
 
