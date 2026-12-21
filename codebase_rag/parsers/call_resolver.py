@@ -8726,11 +8726,11 @@ class CallResolver:
         if resolved is not None:
             return_type = self._callee_return_type(resolved[1], language)
             if return_type:
-                return self._resolve_type_to_class_qn(
-                    return_type,
-                    module_qn,
-                    allow_trait=language == cs.SupportedLanguage.RUST,
-                )
+                if language == cs.SupportedLanguage.RUST:
+                    return self._resolve_rust_return_type_qn(
+                        return_type, resolved[1], module_qn
+                    )
+                return self._resolve_type_to_class_qn(return_type, module_qn)
         if language in (cs.SupportedLanguage.CPP, cs.SupportedLanguage.DART):
             # Constructor temporary: `X(...)` resolved to a ctor (never a
             # recorded return) or to nothing at all; if X names a registered
@@ -8739,24 +8739,75 @@ class CallResolver:
             return self._resolve_type_to_class_qn(callee, module_qn)
         return None
 
-    def _resolve_type_to_class_qn(
-        self, type_path: str, module_qn: str, *, allow_trait: bool = False
+    def _resolve_rust_return_type_qn(
+        self, return_type: str, callee_qn: str, caller_module_qn: str
     ) -> str | None:
-        # A Rust impl Trait or Box<dyn Trait> result dispatches through
-        # the trait (an Interface). Still reject a same-named factory
-        # method, e.g. nlohmann's parser() beside its parser class.
-        kinds = (
-            (cs.NodeLabel.CLASS, cs.NodeLabel.INTERFACE)
-            if allow_trait
-            else (cs.NodeLabel.CLASS,)
+        # A Rust factory's return type (struct, enum, or `impl Trait` /
+        # `Box<dyn Trait>`) is written in the factory's own scope, not the
+        # caller's: resolve it through enclosing inline `mod` scopes and the
+        # declaring module before checking crate-reachable types (Greptile P1,
+        # #4099).
+        kinds = (cs.NodeLabel.CLASS, cs.NodeLabel.INTERFACE)
+        declaring_module = (
+            module_qn_for_entity(callee_qn, self.type_inference.module_qn_to_file_path)
+            or callee_qn.rpartition(cs.SEPARATOR_DOT)[0]
+            or caller_module_qn
         )
-        candidate = self._chain_class_qn(type_path, module_qn)
+        effective = self.rust_function_modules.get(callee_qn, declaring_module)
+        scoped = self._rust_enclosing_scope_type(
+            return_type, declaring_module, callee_qn, effective
+        )
+        if scoped is not None:
+            return scoped if self.function_registry.get(scoped) in kinds else None
+        if self._rust_file_use_is_external(return_type, declaring_module):
+            return None
+        candidate = self._resolve_rust_declaring_module_type(
+            return_type, declaring_module
+        )
         if candidate and self.function_registry.get(candidate) in kinds:
+            return candidate
+        # Bare return types recorded from scoped paths (`impl shapes::Shape`)
+        # are only safe to match crate-wide when unique; an ambiguous bare
+        # name must not pick an unrelated same-named type.
+        matches = [
+            qn
+            for qn in self.function_registry.find_ending_with(return_type)
+            if self.function_registry.get(qn) in kinds
+            and self._rust_crate_reaches(declaring_module, qn)
+        ]
+        return matches[0] if len(matches) == 1 else None
+
+    def _resolve_rust_declaring_module_type(
+        self, type_name: str, declaring_module: str
+    ) -> str | None:
+        import_map = self.import_processor.import_mapping.get(declaring_module, {})
+        if cs.SEPARATOR_DOUBLE_COLON in type_name:
+            return self._resolve_rust_class_qn(type_name, declaring_module)
+        if cs.SEPARATOR_DOT in type_name:
+            return self._follow_reexports(type_name)
+        if target := import_map.get(type_name):
+            if cs.SEPARATOR_DOUBLE_COLON in target:
+                return self._resolve_rust_class_qn(target, declaring_module)
+            return self._follow_reexports(target)
+        own = self._follow_reexports(f"{declaring_module}{cs.SEPARATOR_DOT}{type_name}")
+        if own in self.function_registry:
+            return own
+        return self._rust_glob_imported_type(type_name, declaring_module)
+
+    def _resolve_type_to_class_qn(self, type_path: str, module_qn: str) -> str | None:
+        # Resolve a recorded return-type path to a registered CLASS qn. A factory
+        # return type names a class, but the plain class-name resolver can return a
+        # same-named factory METHOD (nlohmann's basic_json has both a `parser` class
+        # and a `parser()` factory), so filter to class-labeled nodes. Try the
+        # import-aware resolver first (same-file bare types, imports), then a
+        # class-only suffix match on the qualified path, then on the bare name.
+        candidate = self._chain_class_qn(type_path, module_qn)
+        if candidate and self.function_registry.get(candidate) == cs.NodeLabel.CLASS:
             return candidate
         matches = [
             qn
             for qn in self.function_registry.find_ending_with(type_path)
-            if self.function_registry.get(qn) in kinds
+            if self.function_registry.get(qn) == cs.NodeLabel.CLASS
             and self._rust_crate_reaches(module_qn, qn)
         ]
         if not matches and cs.SEPARATOR_DOT in type_path:
@@ -8764,7 +8815,7 @@ class CallResolver:
             matches = [
                 qn
                 for qn in self.function_registry.find_ending_with(simple)
-                if self.function_registry.get(qn) in kinds
+                if self.function_registry.get(qn) == cs.NodeLabel.CLASS
                 and self._rust_crate_reaches(module_qn, qn)
             ]
         if not matches:

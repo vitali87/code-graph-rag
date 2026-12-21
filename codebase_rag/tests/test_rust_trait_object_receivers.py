@@ -189,3 +189,65 @@ def test_direct_trait_results_match_local_receivers(
     assert calls.get("hoisted") == expected
     assert calls.get("opaque") == expected
     assert calls.get("dynamic") == expected
+
+
+def test_direct_trait_results_resolve_in_factory_declaring_scope(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # Greptile P1, PR #4099: when the caller imports an unrelated same-named
+    # trait (`use other::Shape;`), `make().area()` must still resolve `Shape`
+    # in `make`'s declaring scope (module or inline `mod`), not the caller's.
+    files = {
+        "Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+        "src/shapes.rs": (
+            "pub trait Shape { fn area(&self) -> i32; }\n"
+            "pub struct Circle;\n"
+            "impl Shape for Circle { fn area(&self) -> i32 { 1 } }\n"
+            "pub struct Square;\n"
+            "impl Shape for Square { fn area(&self) -> i32 { 2 } }\n"
+            "pub fn make() -> impl Shape { Circle }\n"
+            "pub fn boxed() -> Box<dyn Shape> { Box::new(Circle) }\n"
+        ),
+        "src/other.rs": (
+            "pub trait Shape { fn area(&self) -> i32; }\n"
+            "pub struct Dummy;\n"
+            "impl Shape for Dummy { fn area(&self) -> i32 { 9 } }\n"
+        ),
+        "src/factory.rs": (
+            "use crate::other::Shape;\n"
+            "pub fn unrelated() -> impl Shape { crate::other::Dummy }\n"
+            "pub mod inner {\n"
+            "    use crate::shapes::{Circle, Shape};\n"
+            "    pub fn make_inner() -> impl Shape { Circle }\n"
+            "}\n"
+        ),
+        "src/lib.rs": (
+            "pub mod factory;\n"
+            "pub mod other;\n"
+            "pub mod shapes;\n"
+            "use factory::inner::make_inner;\n"
+            "use other::Shape;\n"
+            "use shapes::{boxed, make, Shape as ActualShape};\n"
+            "pub fn opaque() -> i32 { make().area() }\n"
+            "pub fn dynamic() -> i32 { boxed().area() }\n"
+            "pub fn from_inner() -> i32 { make_inner().area() }\n"
+        ),
+    }
+    for name, text in files.items():
+        path = temp_repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    run_updater(temp_repo, mock_ingestor, skip_if_missing="rust")
+    calls: dict[str, set[str]] = {}
+    prefix = f"{temp_repo.name}.src."
+    for call in mock_ingestor.ensure_relationship_batch.call_args_list:
+        if call.args[1] != cs.RelationshipType.CALLS or not call.args[2][2].endswith(
+            ".area"
+        ):
+            continue
+        caller = str(call.args[0][2]).rsplit(".", 1)[-1]
+        callee = str(call.args[2][2]).removeprefix(prefix)
+        calls.setdefault(caller, set()).add(callee)
+    assert calls.get("opaque") == {"shapes.Shape.area"}
+    assert calls.get("dynamic") == {"shapes.Shape.area"}
+    assert calls.get("from_inner") == {"shapes.Shape.area"}
