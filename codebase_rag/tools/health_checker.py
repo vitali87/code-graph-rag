@@ -12,7 +12,12 @@ from .. import constants as cs
 from .. import cypher_queries as cq
 from .. import graph_audit, parser_loader
 from ..config import settings
-from ..graph_dialects import DIALECT_MEMGRAPH, DIALECT_NEO4J, DIALECT_SQLITE
+from ..graph_dialects import (
+    DIALECT_ARCADEDB,
+    DIALECT_MEMGRAPH,
+    DIALECT_NEO4J,
+    DIALECT_SQLITE,
+)
 from ..mgclient_compat import mgclient
 from ..schemas import HealthCheckResult
 from ..services.graph_service import (
@@ -77,7 +82,7 @@ def _connection_error_types() -> tuple[type[BaseException], ...]:
     # GraphUnavailableError is how the ingestor reports an embedded graph
     # file it cannot open, or a Memgraph backend with no driver installed.
     types: list[type[BaseException]] = [_MgclientError, GraphUnavailableError]
-    if settings.GRAPH_BACKEND == DIALECT_NEO4J:
+    if settings.GRAPH_BACKEND in (DIALECT_NEO4J, DIALECT_ARCADEDB):
         # Imported by name, as `services.neo4j_driver` does, so the check
         # reads the same with or without the extra installed.
         try:
@@ -103,6 +108,8 @@ def _backend_engine_name() -> str:
 
 def _backend_endpoint() -> str:
     """The address health output should name, for the configured engine."""
+    if settings.GRAPH_BACKEND == DIALECT_ARCADEDB:
+        return settings.ARCADEDB_URI
     if settings.GRAPH_BACKEND == DIALECT_NEO4J:
         return settings.NEO4J_URI
     if settings.GRAPH_BACKEND == DIALECT_SQLITE:

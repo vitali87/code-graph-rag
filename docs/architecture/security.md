@@ -11,7 +11,7 @@ handles security incidents, compromised releases and recovery communications.
 
 ## What the software does
 
-code-graph-rag parses codebases into a knowledge graph stored in a local graph database (an embedded SQLite file by default, or Memgraph or Neo4j), optionally embeds code for semantic search in a local vector store (a SQLite file by default, or Qdrant or Milvus), and serves deterministic graph queries, semantic search, and graph-verified code edits through the `cgr` CLI, Python SDK, and MCP server.
+code-graph-rag parses codebases into a knowledge graph stored in a local graph database (an embedded SQLite file by default, or Memgraph, Neo4j or ArcadeDB), optionally embeds code for semantic search in a local vector store (a SQLite file by default, or Qdrant or Milvus), and serves deterministic graph queries, semantic search, and graph-verified code edits through the `cgr` CLI, Python SDK, and MCP server.
 
 ## Scope, assets and attacker assumptions
 
@@ -50,7 +50,7 @@ The main data flows are repository files into parsers and stores; optional embed
 | Tool use modifies unintended files or mutates the graph | File tools confine I/O to handle-relative, no-follow opens beneath a pinned project root (POSIX `dir_fd` + `O_NOFOLLOW`, Windows NT `NtCreateFile` + `FILE_OPEN_REPARSE_POINT`) and block writes under `.git`; `run_cypher` enforces read-only text screening and `EXPLAIN` plan checks. | Application-level checks are not an OS sandbox. Review client permissions, use `--read-only` when edits are not needed, and restrict the account's privileges. |
 | Source code or credentials reach an unintended recipient | MCP `read_file`, `search_text`, and `find_files` refuse or hide files that look like credentials by default (`CGR_ALLOW_SENSITIVE_READS=false`, read only from process env). | MCP clients may forward returned data to external LLM providers outside cgr's control. Audit MCP clients and keep secrets out of analysed repositories. |
 | Unauthorized access to graph data or privileged MCP tools | New database stacks bind loopback by default; HTTP MCP requires a bearer token for a non-loopback bind. Every MCP tool says whether it writes, and `--read-only` serves only the readers. | Old Compose files can remain exposed; loopback is not per-user isolation. Protect remote transport, tokens and host access. |
-| Large inputs, queries or tool calls exhaust resources | Read-only Cypher queries apply backend-specific limits: file-backed SQLite enforces `QUERY_MEMORY_LIMIT_MB` and `QUERY_TIMEOUT_S`, Memgraph applies `QUERY_MEMORY_LIMIT_MB`, and Neo4j passes `QUERY_TIMEOUT_S`; MCP `run_cypher` caps returned rows via `limit` after fetching, and toolchain calls have timeouts. | Per-query memory limits do not apply on Neo4j, client-side query timeouts do not apply on Memgraph, and `run_cypher`'s `limit` truncates responses after execution rather than bounding database work. These are not global CPU, memory, disk or request quotas. Apply database and host resource limits and avoid exposing the service to untrusted workloads. |
+| Large inputs, queries or tool calls exhaust resources | Read-only Cypher queries apply backend-specific limits: file-backed SQLite enforces `QUERY_MEMORY_LIMIT_MB` and `QUERY_TIMEOUT_S`, Memgraph applies `QUERY_MEMORY_LIMIT_MB`, and Neo4j and ArcadeDB pass `QUERY_TIMEOUT_S`; MCP `run_cypher` caps returned rows via `limit` after fetching, and toolchain calls have timeouts. | Per-query memory limits do not apply on Neo4j or ArcadeDB, client-side query timeouts do not apply on Memgraph, and `run_cypher`'s `limit` truncates responses after execution rather than bounding database work. These are not global CPU, memory, disk or request quotas. Apply database and host resource limits and avoid exposing the service to untrusted workloads. |
 | Compromised dependencies or publishing access distribute malicious code | Dependency scanning, PyPI trusted publishing, and binary signing/provenance provide detection and traceability. | A compromised authorized build can still produce signed artifacts. Verify provenance and follow the incident response plan for suspect releases. |
 
 ### Repository parsing and toolchains
@@ -239,12 +239,13 @@ behind backticks or comments. The engine's own planner then decides: the query
 is planned with `EXPLAIN` first and runs only if every operator in the plan is
 on a list of known read-only operators and every procedure it calls is allowed.
 Anything else, including an operator the list has never seen or a plan that
-cannot be read, is refused before it runs. On Neo4j the query also runs in a
-READ access-mode session, but the driver documents that mode as routing rather
-than access control, so it is not relied on. For defence in depth on a shared
-or networked database, connect with a user that has no write privileges for
-querying. Ingestion and other built-in writes use fixed queries and are not
-affected.
+cannot be read, is refused before it runs. ArcadeDB returns a text plan. The
+guard checks each step, including nested steps, and refuses all procedure calls.
+On Neo4j and ArcadeDB the query also runs in a READ access-mode session, but the
+driver documents that mode as routing rather than access control, so it is not
+relied on. For defence in depth on a shared or networked database, connect with
+a user that has no write privileges for querying. Ingestion and other built-in
+writes use fixed queries and are not affected.
 
 ### Credential files
 

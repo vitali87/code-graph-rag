@@ -416,6 +416,33 @@ def neo4j_plan_operators(plan: list[tuple[str, str]]) -> list[PlanOperator]:
     return operators
 
 
+def check_arcadedb_plan(plan: list[tuple[str, str]], query: str) -> None:
+    """ArcadeDB 26.12 sends one Bolt operator with a multiline text plan.
+
+    Both the physical tree and the steps after it matter. Refuse unknown
+    lines, including any procedure or mutation nested inside a read.
+    """
+    if len(plan) != 1 or plan[0][0] != cs.ARCADEDB_PLAN_TYPE:
+        raise ex.ReadOnlyQueryError(ex.READ_ONLY_UNREADABLE_PLAN.format(query=query))
+    lines = plan[0][1].splitlines()
+    if not lines or lines[0] != "OpenCypher Native Execution Plan":
+        raise ex.ReadOnlyQueryError(ex.READ_ONLY_UNREADABLE_PLAN.format(query=query))
+    saw_read = False
+    for raw in lines[1:]:
+        line = raw.strip()
+        if line in cs.ARCADEDB_PLAN_LABELS or re.fullmatch(
+            cs.ARCADEDB_PLAN_ESTIMATE, line
+        ):
+            continue
+        if not line.startswith(cs.ARCADEDB_READ_STEPS):
+            raise ex.ReadOnlyQueryError(
+                ex.READ_ONLY_UNKNOWN_OPERATOR.format(operator=line, query=query)
+            )
+        saw_read = True
+    if not saw_read:
+        raise ex.ReadOnlyQueryError(ex.READ_ONLY_UNREADABLE_PLAN.format(query=query))
+
+
 def check_plan(operators: list[PlanOperator], query: str) -> None:
     """Refuse a query unless its EXPLAIN plan provably only reads.
 
@@ -435,7 +462,9 @@ def check_plan(operators: list[PlanOperator], query: str) -> None:
                 )
         elif not _is_read_operator(operator.name):
             raise ex.ReadOnlyQueryError(
-                f"Refused to run a query: the database plans the operation '{operator.name}', which is not known to be read-only. Query rejected: {query}"
+                ex.READ_ONLY_UNKNOWN_OPERATOR.format(
+                    operator=operator.name, query=query
+                )
             )
 
 

@@ -112,6 +112,49 @@ CYPHER_PLAN_PROCEDURE_OPERATORS: frozenset[str] = frozenset(
     {"CallProcedure", "ProcedureCall"}
 )
 CYPHER_PLAN_PROCEDURE_ARGS_OPEN = "("
+ARCADEDB_BOLT_SCHEMES = ("bolt", "bolt+s", "bolt+ssc")
+ARCADEDB_PLAN_TYPE = "ArcadeDB.OpenCypher.Plan"
+ARCADEDB_PLAN_LABELS = frozenset(
+    {
+        "",
+        "=================================",
+        "Using Traditional Execution (Non-Optimized)",
+        "Reason: Query pattern not yet supported by optimizer",
+        "Execution Plan:",
+        "Using Cost-Based Query Optimizer",
+        "Using Cost-Based Query Optimizer (superseded by the count push-down above)",
+        "Using Count Push-Down",
+        "Physical Plan:",
+        "Steps After the Optimized Match:",
+    }
+)
+ARCADEDB_PLAN_ESTIMATE = r"Total Estimated (?:Cost|Rows): [0-9]+(?:\.[0-9]+)?"
+# Keep the separator. A future operator sharing only the first word of a
+# known step is not evidence of a read.
+ARCADEDB_READ_STEPS = (
+    "+ NodeByLabelScan(",
+    "+ NodeIndexSeek(",
+    "+ NodeIndexRangeScan(",
+    "+ ExpandAll(",
+    "+ Filter [",
+    "+ DUMMY ROW (",
+    "+ MATCH NODE (",
+    "+ MATCH RELATIONSHIP (",
+    "+ EXPAND PATH (",
+    "+ OPTIONAL MATCH (",
+    "+ PROJECT RETURN ",
+    "+ FINAL PROJECTION [",
+    "+ ORDER BY ",
+    "+ SKIP ",
+    "+ LIMIT ",
+    "+ WITH ",
+    "+ GROUP BY AGGREGATION ",
+    "+ AGGREGATION ",
+    "+ TYPE COUNT OPTIMIZATION (",
+    "+ COUNT EDGES (",
+)
+
+
 # The optional `neo4j` package, imported by name (issue #2191): its typed
 # surface declares every statement `LiteralString`, which a runtime-built
 # statement can never be, so `services.neo4j_driver` types what it uses

@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from functools import cache, partial
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 import click
 import typer
@@ -88,6 +88,7 @@ from ..embedded_graph.lexer import CypherSyntaxError
 from ..embedded_graph.native import NativeGraph, RelMerge
 from ..embedded_graph.store import EmbeddedGraphUnsupported
 from ..graph_dialects import (
+    DIALECT_ARCADEDB,
     DIALECT_MEMGRAPH,
     DIALECT_NEO4J,
     DIALECT_SQLITE,
@@ -111,6 +112,7 @@ from ..types_defs import (
 )
 from ..utils.path_utils import project_roots_from_rows
 from .cypher_guard import (
+    check_arcadedb_plan,
     check_plan,
     memgraph_plan_operators,
     neo4j_plan_operators,
@@ -371,7 +373,7 @@ class MemgraphIngestor:
             and settings.memgraph_set_without_backend
         ):
             _note_memgraph_set_without_backend()
-        self._driver: object | None = None
+        self._driver: Neo4jDriver | None = None
         self._driver_lock = threading.Lock()
         # The embedded engine's file; None reads SQLITE_GRAPH_PATH at connect.
         self._sqlite_path = sqlite_path
@@ -423,9 +425,9 @@ class MemgraphIngestor:
                 f"Could not connect to Memgraph at {self._host}:{self._port}: {e}"
             )
             raise
-        # One SQLite file takes one writer at a time: a worker per label
-        # would only queue on its lock, so the embedded engine flushes serially.
-        if self._dialect.name != DIALECT_SQLITE:
+        # SQLite serializes writes. ArcadeDB can abort concurrent batches
+        # touching the same vertex, even for different relationship types.
+        if self._dialect.name not in (DIALECT_SQLITE, DIALECT_ARCADEDB):
             self._executor = ThreadPoolExecutor(
                 max_workers=settings.FLUSH_THREAD_POOL_SIZE
             )
@@ -571,7 +573,7 @@ class MemgraphIngestor:
         create per flush group. For Neo4j that is a session drawn from a
         shared, pooled `Driver`; for Memgraph it is a real socket.
         """
-        if self._dialect.name == DIALECT_NEO4J:
+        if self._dialect.name in (DIALECT_NEO4J, DIALECT_ARCADEDB):
             return self._neo4j_driver().connect()
         if self._dialect.name == DIALECT_SQLITE:
             return self._embedded_connection(read_only=False)
@@ -613,7 +615,7 @@ class MemgraphIngestor:
         """
         driver = self._driver
         if driver is not None:
-            cast("Neo4jDriver", driver).close()
+            driver.close()
             self._driver = None
 
     def _neo4j_driver(self) -> Neo4jDriver:
@@ -629,14 +631,27 @@ class MemgraphIngestor:
         # once, so an unguarded `if self._driver is None` would build and
         # leak more than one connection pool.
         with self._driver_lock:
-            if self._driver is None:
+            if self._driver is not None:
+                return self._driver
+            if self._dialect.name == DIALECT_ARCADEDB:
+                if not settings.ARCADEDB_USERNAME or not settings.ARCADEDB_PASSWORD:
+                    raise ValueError(
+                        "Set both ARCADEDB_USERNAME and ARCADEDB_PASSWORD for ArcadeDB."
+                    )
+                self._driver = _Neo4jDriver(
+                    uri=settings.ARCADEDB_URI,
+                    username=settings.ARCADEDB_USERNAME,
+                    password=settings.ARCADEDB_PASSWORD,
+                    database=settings.ARCADEDB_DATABASE,
+                )
+            else:
                 self._driver = _Neo4jDriver(
                     uri=settings.NEO4J_URI,
                     username=settings.NEO4J_USERNAME,
                     password=settings.NEO4J_PASSWORD,
                     database=settings.NEO4J_DATABASE,
                 )
-            return cast("Neo4jDriver", self._driver)
+            return self._driver
 
     def _execute_batch_on(
         self,
@@ -1394,10 +1409,10 @@ class MemgraphIngestor:
         """Run an untrusted query so that it cannot write.
 
         The text checks in `services.cypher_guard` are the first layer; this is the
-        one that does not depend on reading the query text correctly. On both
+        one that does not depend on reading the query text correctly. On all
         engines the query is planned with EXPLAIN and refused before it runs
         unless every planned operator is a known read and every procedure is
-        allowed. Neo4j additionally runs it in a READ access-mode session,
+        allowed. Both Bolt drivers also run it in a READ access-mode session,
         which its driver documents as a routing hint rather than access
         control, so it is not relied on.
         """
@@ -1405,9 +1420,13 @@ class MemgraphIngestor:
             query, settings.QUERY_MEMORY_LIMIT_MB, self._dialect
         )
         logger.debug(ls.MG_FETCH_QUERY, query=bounded_query, params=None)
-        if self._dialect.name == DIALECT_NEO4J:
+        if self._dialect.name in (DIALECT_NEO4J, DIALECT_ARCADEDB):
             with self._neo4j_driver().connect(read_only=True) as conn:
-                check_plan(neo4j_plan_operators(conn.explain(bounded_query)), query)
+                plan = conn.explain(bounded_query)
+                if self._dialect.name == DIALECT_ARCADEDB:
+                    check_arcadedb_plan(plan, query)
+                else:
+                    check_plan(neo4j_plan_operators(plan), query)
                 cursor = conn.cursor()
                 cursor.execute(bounded_query, timeout_s=settings.QUERY_TIMEOUT_S)
                 return self._cursor_to_results(cursor)
