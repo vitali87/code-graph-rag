@@ -75,7 +75,9 @@ def project_owner_refusal(
             {cs.KEY_PROJECT_NAME: project_name, cs.KEY_ROOT_PATH: root},
         )
     except Exception as exc:
-        logger.warning(ls.MG_PROJECT_ROOT_READ_FAILED.format(error=exc))
+        logger.warning(
+            f"Could not read which repository the project was indexed from: {exc}"
+        )
         if assume_yes:
             return OwnerCheck(None)
         return OwnerCheck(
@@ -92,7 +94,7 @@ def project_owner_refusal(
         return OwnerCheck(None, rows[0].get(cs.KEY_CREATED) is True, held)
     if assume_yes:
         logger.warning(
-            ls.PROJECT_OWNER_REPLACED.format(project_name=project_name, root=owner)
+            f"Project '{project_name}' indexed {owner}; --yes given, replacing it with this repository."
         )
         return OwnerCheck(None)
     return OwnerCheck(
@@ -199,7 +201,7 @@ def mark_sync_incomplete(
         marked = ingestor.fetch_all(cq.CYPHER_MARK_CLAIMED_PROJECT_INCOMPLETE, params)
     except Exception as exc:
         raise SyncRefusedError(
-            cs.CLI_ERR_SYNC_MARKER_FAILED.format(project=project_name)
+            f"Refusing to sync '{project_name}': the incomplete-run marker could not be written, so an interrupted sync would leave a partial graph that looks complete. Check the graph connection and retry."
         ) from exc
     if not marked:
         raise SyncRefusedError(claim_lost_refusal(ingestor, project_name))
@@ -280,7 +282,7 @@ def partial_graph_refusal(ingestor: QueryProtocol, project_name: str) -> str | N
             cq.CYPHER_PROJECT_IS_INCOMPLETE, {cs.KEY_PROJECT_NAME: project_name}
         )
     except Exception as exc:
-        return cs.CLI_ERR_EDIT_MARKER_UNREADABLE.format(project=project_name, error=exc)
+        return f"Refusing to edit '{project_name}': could not read whether its last sync finished ({exc}). Check the graph connection and retry."
     if any(
         row.get(cs.KEY_RUN_INCOMPLETE) and row.get(cs.KEY_WRITING, True) for row in rows
     ):
@@ -348,7 +350,7 @@ def stranded_runs(
         )
     except Exception as exc:
         logger.warning(
-            ls.STRANDED_RUNS_UNREADABLE.format(project=project_name, error=exc)
+            f"Could not read which earlier runs left project {project_name} partial ({exc}); their markers stay until a later full sync."
         )
         return []
     return [run for row in rows if (run := _stopped_run(row)) is not None]
@@ -366,10 +368,12 @@ def retire_stranded_runs(
         return
     if (error := _retire_markers(ingestor, project_name, runs)) is not None:
         logger.warning(
-            ls.STRANDED_RUNS_NOT_RETIRED.format(project=project_name, error=error)
+            f"The rebuild of {project_name} finished, but the incomplete-run markers it superseded could not be cleared: {error}. The graph is complete; the next full sync clears them."
         )
         return
-    logger.info(ls.STRANDED_RUNS_RETIRED.format(project=project_name, count=len(runs)))
+    logger.info(
+        f"Cleared {len(runs)} incomplete-run marker(s) the rebuild of {project_name} superseded."
+    )
 
 
 def _retire_markers(

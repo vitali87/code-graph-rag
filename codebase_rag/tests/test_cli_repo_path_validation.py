@@ -1,11 +1,9 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Generator
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
-import pytest
 from typer.testing import CliRunner
 
 from codebase_rag import constants as cs
@@ -19,18 +17,6 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 def _plain(output: str) -> str:
     # ANSI-stripped output with Rich soft-wrap newlines rejoined
     return _ANSI.sub("", output).replace("\n", "")
-
-
-@pytest.fixture
-def mock_memgraph_connect() -> Generator[MagicMock, None, None]:
-    with (
-        patch("codebase_rag.cli.connect_memgraph") as mock_connect,
-        patch("codebase_rag.cli._maybe_start_stack"),
-    ):
-        mock_ingestor = MagicMock()
-        mock_connect.return_value.__enter__ = MagicMock(return_value=mock_ingestor)
-        mock_connect.return_value.__exit__ = MagicMock(return_value=False)
-        yield mock_connect
 
 
 class TestStartRepoPathValidation:

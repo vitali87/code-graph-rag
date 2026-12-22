@@ -25,16 +25,13 @@ from typing import NamedTuple
 from .. import constants as cs
 from ..sql_names import normalize_sql_reference
 from ..types_defs import PropertyDict
+from .sql_recovery import SQL_LEXICAL_START, sql_lexical_end
 
 # One (possibly quoted, possibly schema-qualified) routine name.
 _IDENT = rb'(?:"(?:[^"]|"")+"|[A-Za-z_\x80-\xff][\w$\x80-\xff]*)'
 _NAME_GROUP = "name"
 _NAME = rb"(?P<name>" + _IDENT + rb"(?:\." + _IDENT + rb")*)"
 
-_DOLLAR_TAG = re.compile(rb"\$(?:[A-Za-z_\x80-\xff][\w\x80-\xff]*)?\$")
-_IDENT_BYTE = re.compile(rb"[\w$\x80-\xff]")
-# Where a comment, a string, a quoted identifier or a dollar quote can start.
-_LEXICAL_START = re.compile(rb"--|/\*|['\"$]")
 _NEWLINE = re.compile(rb"\n")
 _SEMICOLON = re.compile(rb";")
 
@@ -182,13 +179,15 @@ def _mask(text: bytes) -> bytes:
     # parenthesis or a keyword inside one is not syntax.
     out = bytearray(text)
     i = 0
-    while (lexical := _LEXICAL_START.search(text, i)) is not None:
+    while (lexical := SQL_LEXICAL_START.search(text, i)) is not None:
         start = lexical.start()
-        i, blanked = _lexical_end(text, start)
-        if blanked:
-            _fill(out, start, i, 0x20)
-        elif text[start] == 0x22:  # "
+        i, matched, _ = sql_lexical_end(text, start, unclosed_ident_offset=1)
+        if not matched:
+            continue
+        if text[start] == 0x22:  # "
             _fill(out, start + 1, i - 1, _QUOTED_FILL)
+        else:
+            _fill(out, start, i, 0x20)
     return bytes(out)
 
 
@@ -196,72 +195,3 @@ def _fill(out: bytearray, lo: int, hi: int, byte: int) -> None:
     for k in range(lo, min(hi, len(out))):
         if out[k] != 0x0A:
             out[k] = byte
-
-
-def _lexical_end(text: bytes, i: int) -> tuple[int, bool]:
-    # Where the comment, literal, quoted identifier or dollar quote starting
-    # at `text[i]` ends, and whether it is blanked; (i + 1, False) when the
-    # byte starts none of them.
-    if text.startswith(b"--", i):
-        end = text.find(b"\n", i)
-        return (len(text) if end < 0 else end), True
-    if text.startswith(b"/*", i):
-        return _block_comment_end(text, i), True
-    ch = text[i]
-    if ch == 0x27:  # '
-        return _string_end(text, i), True
-    if ch == 0x22:  # "
-        return _quoted_identifier_end(text, i), False
-    if (
-        ch == 0x24
-        and not (i > 0 and _IDENT_BYTE.match(text, i - 1))
-        and (tag := _DOLLAR_TAG.match(text, i))
-    ):
-        close = text.find(tag.group(), tag.end())
-        return (len(text) if close < 0 else close + len(tag.group())), True
-    return i + 1, False
-
-
-def _block_comment_end(text: bytes, i: int) -> int:
-    # Block comments nest.
-    n = len(text)
-    depth, j = 1, i + 2
-    while j < n and depth:
-        if text.startswith(b"/*", j):
-            depth, j = depth + 1, j + 2
-        elif text.startswith(b"*/", j):
-            depth, j = depth - 1, j + 2
-        else:
-            j += 1
-    return j
-
-
-def _string_end(text: bytes, i: int) -> int:
-    # `''` is a quote in any string; an `E'...'` string also takes backslash
-    # escapes (an `E` that ends a longer word is not that prefix).
-    n = len(text)
-    escapes = (
-        i > 0
-        and text[i - 1] in b"Ee"
-        and not (i > 1 and _IDENT_BYTE.match(text, i - 2))
-    )
-    j = i + 1
-    while j < n:
-        if escapes and text[j] == 0x5C:  # backslash
-            j += 2
-        elif text[j] == 0x27:
-            if j + 1 < n and text[j + 1] == 0x27:
-                j += 2
-            else:
-                break
-        else:
-            j += 1
-    return min(j + 1, n)
-
-
-def _quoted_identifier_end(text: bytes, i: int) -> int:
-    n = len(text)
-    j = i + 1
-    while j < n and not (text[j] == 0x22 and text[j + 1 : j + 2] != b'"'):
-        j += 2 if text[j] == 0x22 else 1
-    return j + 1
