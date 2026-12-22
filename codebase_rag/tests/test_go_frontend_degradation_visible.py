@@ -1359,6 +1359,100 @@ class TestAModuleTheDiscoveryCannotRead:
         _assert_in_sync_next(degraded.synced)
         assert not _owed_state(degraded.synced).exists()
 
+    @_SPECS
+    @pytest.mark.parametrize("off_in", ["sync", "reingest"])
+    def test_unchecked_modules_are_marked_when_the_owed_record_cannot_save(
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        spec: str,
+        off_in: str,
+    ) -> None:
+        """When the type checker leaves modules unchecked and saving the debt
+        record fails, their Go files must be marked for retry in the hash cache
+        before it publishes so the next run rereads them even after process exit."""
+        from codebase_rag import go_types_owed
+
+        _built_helper(fake_go)
+
+        @contextmanager
+        def failed_build_and_unsaved_owed() -> Generator[None]:
+            with pytest.MonkeyPatch.context() as patch, _failed_build(fake_go):
+                patch.setattr(go_types_owed, "_save", lambda _path, _owed: False)
+                yield
+
+        degraded = _checker_off(
+            tmp_path,
+            monkeypatch,
+            spec,
+            off_in,
+            failed_build_and_unsaved_owed,
+            _TWO_MODULES,
+        )
+        assert _implements_lines(degraded.synced) == [_GUESSED_LINE]
+        assert not _owed_state(degraded.synced).exists()
+        hashes = _hashes(degraded.synced)
+        assert {rel: hashes[rel] for rel in _TWO_MODULES_GO_FILES} == dict.fromkeys(
+            _TWO_MODULES_GO_FILES, cs.HASH_CACHE_UNREADABLE
+        )
+
+        _hour_passes()
+        degraded.synced.run()
+
+        fresh = Synced(degraded.synced.repo, tmp_path / "fresh-after", spec)
+        assert _implements_lines(fresh) == [_PROVEN_LINE]
+        _assert_same(fresh.graph, degraded.synced.graph, "graph against a fresh index")
+        _assert_in_sync_next(degraded.synced)
+
+    @_SPECS
+    def test_an_unreadable_only_go_mod_keeps_the_retry_until_readable(
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        spec: str,
+    ) -> None:
+        """When the repository's only go.mod cannot be read during discovery,
+        the Go frontend returns no facts, yet the checker is still enabled and
+        the manifest still exists: the owed retry must survive until readable."""
+        _built_helper(fake_go)
+        degraded = _checker_off(
+            tmp_path,
+            monkeypatch,
+            spec,
+            "index",
+            lambda: _build_runs_out(fake_go),
+            _SOURCES,
+        )
+        assert _owed_retry(degraded.synced) == ["."]
+        assert _heuristic(degraded.synced)
+        sole_mod = degraded.synced.repo / cs.DEP_FILE_GOMOD
+        real = Path.read_text
+
+        def read_text(
+            self: Path, encoding: str | None = None, errors: str | None = None
+        ) -> str:
+            if self == sole_mod:
+                raise PermissionError(
+                    errno.EACCES, os.strerror(errno.EACCES), str(self)
+                )
+            return real(self, encoding, errors)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "read_text", read_text)
+            degraded.synced.run()
+
+        assert _owed_retry(degraded.synced) == ["."]
+
+        degraded.synced.run()
+
+        _assert_same(
+            degraded.fresh.graph, degraded.synced.graph, "graph against a fresh index"
+        )
+        _assert_in_sync_next(degraded.synced)
+        assert not _owed_state(degraded.synced).exists()
+
 
 # The pair two modules down, in `mid/sub`, inside `mid`. Once `mid/sub`'s
 # go.mod goes, its files are `mid`'s, whose helper run then answers the pair.

@@ -1509,6 +1509,9 @@ class TestAFileOutOfReachAfterItsParse:
                 )
                 rust.run()
 
+            assert any(
+                "/inventory" in line and "\tEXPOSES\t" in line for line in rust.graph
+            )
             assert not any("/other" in line for line in rust.graph)
             hashes = json.loads(
                 (own_state / cs.HASH_CACHE_FILENAME).read_text(
@@ -1754,6 +1757,146 @@ class TestAStopAsAGoFileRegisters:
         _assert_same(
             fresh.graph, [line for line in rust.graph if line not in carried], "graph"
         )
+
+    def test_a_sync_stopped_before_hand_back_keeps_captured_receiver_method_calls(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Editing sibling `p/other.go` re-parses `p/t.go` (same Go package)
+        # while leaving caller `q/q.go` out of the re-parse, so `q -> T.M` is
+        # captured. A stop landing after `go_engine.go_index` and before
+        # `hand_back` registers `T.M` must still finish handing back on
+        # cleanup so the captured CALLS edge is restored instead of dropped.
+        t_source = "package p\n\ntype T struct{}\n\nfunc (T) M() int { return 1 }\n"
+        other_source = "package p\n\nfunc Other() int { return 1 }\n"
+        q_source = (
+            'package q\n\nimport "example.com/m/p"\n\n'
+            "func Call() int { return p.T{}.M() }\n"
+        )
+        repo = _repo(
+            tmp_path / "repo",
+            {"p/t.go": t_source, "p/other.go": other_source, "q/q.go": q_source},
+        )
+        own_state = tmp_path / "rust" / "state"
+        expected_edge = (f'"{_PROJECT}.q.q.Call"', f'"{_PROJECT}.p.t.T.M"')
+
+        def has_call(graph: list[str]) -> bool:
+            return any(
+                line.startswith("E\tCALLS\t")
+                and (line.split("\t")[3], line.split("\t")[5]) == expected_edge
+                for line in graph
+            )
+
+        real_hand_back = go_engine.hand_back
+        real_index = GraphUpdater._hand_back_go_index
+        ours: list[bool] = []
+        stopped: list[bool] = []
+
+        def own_index(updater: GraphUpdater) -> None:
+            ours[:] = [updater._state_dir == own_state]
+            try:
+                real_index(updater)
+            finally:
+                ours[:] = []
+
+        def stop_first_hand_back(
+            parts: go_engine.GoIndexParts, into: go_engine.GoRegistries
+        ) -> None:
+            if any(ours) and not stopped:
+                stopped.append(True)
+                raise _Stopped
+            real_hand_back(parts, into)
+
+        with ExitStack() as held_open:
+            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            assert rust.held is not None
+            assert has_call(rust.graph)
+            ingestor = rust.held.ingestor
+            _write(repo, {"p/other.go": other_source.replace("return 1", "return 2")})
+
+            with monkeypatch.context() as stopping:
+                stopping.setattr(GraphUpdater, "_hand_back_go_index", own_index)
+                stopping.setattr(go_engine, "hand_back", stop_first_hand_back)
+                with pytest.raises(_Stopped):
+                    rust.run()
+
+            assert stopped == [True]
+            assert has_call(_stored(ingestor, repo))
+
+            rust.run()
+
+        _assert_fresh(rust, tmp_path / "fresh")
+
+    def test_reingest_finishes_go_read_ahead_and_capture_before_write_hook(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # When a Go package is read apart during reingest, Go read-ahead,
+        # left-alone filtering, and inbound/trace capture must all complete
+        # BEFORE `before_write` runs: the hook sees the final scope without
+        # left-alone files, and a capture error aborts with ReingestAborted
+        # without invoking `before_write` or marking the graph mutated.
+        from codebase_rag.graph_updater import ReingestAborted
+
+        q_source = "package q\n\nfunc Q() int { return 1 }\n"
+        repo = _repo(
+            tmp_path / "repo", {_SERVER_FILE: _SERVER_SOURCE, "q/q.go": q_source}
+        )
+
+        with ExitStack() as held_open:
+            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            assert rust.held is not None
+            updater = rust.held
+            _write(
+                repo,
+                {
+                    _SERVER_FILE: _SERVER_SOURCE + "\n// edited\n",
+                    "q/q.go": q_source + "\nfunc R() int { return 2 }\n",
+                },
+            )
+
+            # Capture failure must abort before `before_write` runs.
+            hook_called = False
+
+            def should_not_run() -> None:
+                nonlocal hook_called
+                hook_called = True
+
+            with monkeypatch.context() as patch:
+                _out_of_reach_at_stage_6(
+                    patch, repo / _SERVER_FILE, instead=_SERVER_REPLACED
+                )
+
+                def fail_capture(
+                    _self: GraphUpdater, _keys: Sequence[str]
+                ) -> list[ResultRow]:
+                    raise RuntimeError("capture failed")
+
+                patch.setattr(GraphUpdater, "_capture_inbound_edges", fail_capture)
+                with pytest.raises(ReingestAborted, match="capture failed"):
+                    updater.reingest(
+                        [_SERVER_FILE, "q/q.go"], [], before_write=should_not_run
+                    )
+
+            assert not hook_called
+            assert not updater.reingest_mutated
+
+            # Normal reingest publishes final scope excluding left-alone Go file.
+            seen_scopes: list[tuple[str, ...]] = []
+            with monkeypatch.context() as patch:
+                _out_of_reach_at_stage_6(
+                    patch, repo / _SERVER_FILE, instead=_SERVER_REPLACED
+                )
+                updater.reingest(
+                    [_SERVER_FILE, "q/q.go"],
+                    [],
+                    before_write=lambda: seen_scopes.append(updater.reingest_scope),
+                )
+
+            assert seen_scopes == [("q/q.go",)]
+            assert updater.reingest_mutated
+
+            rust.run()
+
+        _assert_fresh(rust, tmp_path / "fresh")
 
 
 @pytest.mark.usefixtures("go_previewed")
