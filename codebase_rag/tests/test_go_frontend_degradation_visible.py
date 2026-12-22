@@ -753,3 +753,25 @@ class TestATypeCheckOffForAReasonTheNextRunMeetsAgain:
         assert degraded.synced.held.go_types_degraded == ()
         retry = _opening(ls.GO_FRONTEND_DEGRADED_RETRY)
         assert not any(retry in line for line in degraded.warned), degraded.warned
+
+
+def test_with_go_importers_does_not_probe_go_parser_when_folders_empty() -> None:
+    from collections.abc import Iterator
+
+    from tree_sitter import Parser
+
+    from codebase_rag.graph_updater import GraphUpdater
+
+    class _FailOnGoLookup(Mapping[cs.SupportedLanguage, Parser]):
+        def __getitem__(self, key: cs.SupportedLanguage) -> Parser:
+            raise AssertionError(f"unexpected parser lookup for {key}")
+
+        def __iter__(self) -> Iterator[cs.SupportedLanguage]:
+            return iter(())
+
+        def __len__(self) -> int:
+            return 0
+
+    updater = GraphUpdater.__new__(GraphUpdater)
+    updater.parsers = _FailOnGoLookup()
+    assert updater._with_go_importers(set(), {}) == set()

@@ -12121,8 +12121,10 @@ class GraphUpdater:
         (#3988 review). Left alone, its package keeps them, and the next run
         re-parses it with the rest. The imports are those of `hashed`, the
         bytes the run re-parses, so a call an edit adds counts too."""
+        if not folders:
+            return folders
         parser = self.parsers.get(cs.SupportedLanguage.GO)
-        if not folders or parser is None:
+        if parser is None:
             return folders
         module_paths = self.factory.import_processor.go_module_paths
         imported: defaultdict[str, set[str]] = defaultdict(set)
