@@ -5078,9 +5078,10 @@ class GraphUpdater:
             },
             _package_modules(known),
         )
-        if not complete:
+        can_cleanup = complete and inventory_complete and not unreadable_sources
+        if not can_cleanup:
             self._exposes_cleanup_skipped = True
-        if previous and complete and not unreadable_sources:
+        if previous and can_cleanup:
             self._drop_stale_exposes(django_routes.CYPHER_DROP, {"qns": previous})
         return endpoints
 

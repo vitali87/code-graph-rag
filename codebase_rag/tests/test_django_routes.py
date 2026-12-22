@@ -649,3 +649,74 @@ def test_edited_django_view_keeps_route_when_unrelated_file_unreadable_or_incomp
         monkeypatch.undo()
         assert gu_incomplete._exposes_cleanup_skipped is True
         assert exposed() == expected
+
+
+def test_single_file_run_with_incomplete_inventory_preserves_django_routes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # CodeRabbit Major, PR #4123: on a fresh single-file run (only=None) where
+    # the graph's Python module inventory query fails, _django_routes must keep
+    # existing Django EXPOSES edges and set _exposes_cleanup_skipped instead of
+    # deleting routes from unchanged modules.
+    from codebase_rag.capture import resolve_capture
+    from codebase_rag.graph_updater import GraphUpdater
+    from codebase_rag.parser_loader import load_parsers
+    from codebase_rag.tests.test_handoff import _embedded_graph
+    from codebase_rag.tests.test_incremental_js_module_exports import _write
+
+    parsers, queries = load_parsers()
+    repo = tmp_path / "app"
+    _write(
+        repo,
+        {
+            "views.py": "def alpha(request):\n    return 1\n",
+            "urls.py": (
+                "from django.urls import path\n"
+                "from views import alpha\n"
+                'urlpatterns = [path("alpha/", alpha)]\n'
+            ),
+            "helper.py": "def util():\n    return 0\n",
+        },
+    )
+    with _embedded_graph(tmp_path / "app.sqlite") as sink:
+
+        def mk(target: Path) -> GraphUpdater:
+            return GraphUpdater(
+                ingestor=sink,
+                repo_path=target,
+                parsers=parsers,
+                queries=queries,
+                project_name="app",
+                capture=resolve_capture(["io"]),
+                skip_embeddings=True,
+            )
+
+        def exposed() -> set[tuple[str, str]]:
+            return {
+                (str(r["handler"]), str(r["endpoint"]))
+                for r in sink.fetch_all(
+                    "MATCH (h)-[:EXPOSES]->(e:Resource) "
+                    "RETURN h.qualified_name AS handler, e.name AS endpoint"
+                )
+            }
+
+        mk(repo).run(force=True)
+        expected = {("app.views.alpha", "ANY /alpha/")}
+        assert exposed() == expected
+
+        _write(repo, {"helper.py": "def util():\n    return 1\n"})
+        gu_single = mk(repo / "helper.py")
+
+        def incomplete_inventory() -> tuple[dict[str, Path], bool]:
+            return (
+                dict(gu_single.factory.definition_processor.module_qn_to_file_path),
+                False,
+            )
+
+        monkeypatch.setattr(
+            gu_single, "_python_module_files_checked", incomplete_inventory
+        )
+        gu_single.run()
+
+        assert gu_single._exposes_cleanup_skipped is True
+        assert exposed() == expected
