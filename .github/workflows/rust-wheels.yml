@@ -31,7 +31,13 @@ jobs:
   version:
     name: Crate version bumped with its code
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    # publish.yml calls this workflow with a release ref and stays hosted.
+    runs-on: &linux-runner >-
+      ${{ github.workflow == 'Rust Wheels' && !inputs.ref && github.ref_type != 'tag' &&
+          vars.CI_LINUX_POOL == 'cgr-aci' && github.actor == github.repository_owner &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+          format('cgr-aci-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Checkout code
@@ -65,7 +71,7 @@ jobs:
 
   linux:
     name: Wheel ${{ matrix.target }}
-    runs-on: ubuntu-latest
+    runs-on: *linux-runner
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -219,13 +225,14 @@ jobs:
   test:
     name: Test ${{ matrix.wheel }} on ${{ matrix.os }}
     needs: [linux, macos, windows]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner || matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
+            runner: *linux-runner
             wheel: x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
             wheel: aarch64-unknown-linux-gnu
