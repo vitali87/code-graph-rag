@@ -221,6 +221,13 @@ missing import cannot bind to a same-named local function. Ambiguous
 receivers keep the existing resolver. Changing the active compiler,
 project settings or package manifests invalidates the index.
 
+A member that a type only declares, such as `setState` on a store interface,
+has no body to bind to. A call through it gets an `overload` edge to each
+function the checker sees assigned to that member, or supplied by a value
+passed where the type is expected. A value typed `any` hides its functions, so
+the list can be incomplete. A type that comes from a dependency needs that
+dependency installed, otherwise its calls keep the `heuristic` label.
+
 ## Go
 
 `GO_FRONTEND=auto` type-checks each module of the repository with the Go on

@@ -8777,6 +8777,28 @@ class CallProcessor:
         if not callee_info and ctx.is_python and cs.SEPARATOR_DOT in call_name:
             self._record_field_call(ctx, call_node, call_name, (call_var_types,))
 
+        if (
+            ctx.is_js_ts
+            and (
+                not callee_info
+                or self._resolver.last_resolution == cs.EdgeResolution.HEURISTIC
+            )
+            and (
+                functions
+                := self._resolver.import_processor.ts_bindings.member_functions(
+                    ctx.module_qn, call_node
+                )
+            )
+        ):
+            # The name chose one namesake, or none. The checker knows which
+            # functions the member holds. A file that assigns it another one is no
+            # dependent of this one, so the name waits for it.
+            self._note_unresolved(ctx.module_qn, call_name)
+            for function in functions:
+                self._resolver.last_resolution = cs.EdgeResolution.OVERLOAD
+                self._ingest_resolved_call(ctx, call_node, call_name, function)
+            return
+
         if not callee_info:
             self._ingest_unresolved_call(ctx, call_node, call_name)
             return

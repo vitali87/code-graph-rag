@@ -93,6 +93,12 @@ class SemanticFacts:
     # Conflicting exports are invalid in TypeScript. Neither a checker
     # recovery symbol nor the fallback's first matching name proves a call.
     ambiguous_sites: set[CallSiteKey] = field(default_factory=set)
+    # Calls through a member a type only declares (`store.set(1)` on an
+    # interface), and the functions the checker saw assigned to that member:
+    # the known ones, since a value typed `any` hides its own.
+    member_sites: dict[CallSiteKey, tuple[ResolvedCallSite, ...]] = field(
+        default_factory=dict
+    )
     # Declared names in PHP lookup order, keyed by relative path, line
     # and byte column. The graph can also join inherited methods by name.
     php_names: dict[tuple[str, int, int], tuple[str, ...]] = field(default_factory=dict)
@@ -159,6 +165,7 @@ class SemanticFacts:
             self.resolved_call_sites
             or self.external_sites
             or self.ambiguous_sites
+            or self.member_sites
             or self.php_names
             or self.module_resolutions
             or self.expression_types
