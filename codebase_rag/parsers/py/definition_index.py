@@ -88,7 +88,7 @@ class PythonDefinitionIndex:
 
     def _classes_named(self, name: str, class_query: Query) -> list[Node]:
         if self._classes is None:
-            self._classes = _by_name(self._root, class_query, cs.QUERY_CAPTURE_CLASS)
+            self._classes = _by_name(self._root, class_query, "class")
         return self._classes.get(name, [])
 
     def class_node(self, name: str, class_query: Query) -> Node | None:

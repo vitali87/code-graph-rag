@@ -22,7 +22,6 @@ from rich.table import Table
 from rich.text import Text
 
 from .. import constants as cs
-from .. import logs as ls
 from ..config import settings
 from ..language_spec import LANGUAGE_SPECS, LanguageSpec
 from ..parser_loader import grammar_installed
@@ -125,7 +124,9 @@ def ast_grep_languages() -> list[LanguageEntry]:
     except Exception as exc:  # noqa: BLE001
         # AstGrepTier disables itself on the same failure, so leaving these
         # out is accurate; the other tiers must still be listed.
-        logger.warning(ls.LANG_LIST_AST_GREP_UNREADABLE.format(error=exc))
+        logger.warning(
+            f"Cannot read the ast-grep tier's language configs, so its languages are left out of the list: {exc}"
+        )
         return []
     installed = has_ast_grep()
     return [
@@ -159,7 +160,7 @@ def _frontend_entry[Mode: StrEnum](
     resolve: Callable[[], Mode],
     toolchain_found: Callable[[], bool],
 ) -> FrontendEntry:
-    shown_setting = cs.LANG_SETTING_FMT.format(name=setting, value=configured.value)
+    shown_setting = f"{setting}={configured.value}"
     names = tuple(_display_name(lang) for lang in languages)
     if configured == disabled:
         # Off by setting: the resolver would not look at the toolchain, so
@@ -253,9 +254,9 @@ def languages_table(entries: list[LanguageEntry], width: int) -> Table:
     names = [entry.name for entry in entries]
     extensions = [cs.LANG_TABLE_SEPARATOR.join(entry.extensions) for entry in entries]
     secondary = (
-        (cs.LANG_TABLE_COL_TIER, [entry.tier.value for entry in entries]),
-        (cs.LANG_TABLE_COL_SUPPORT, [entry.support.value for entry in entries]),
-        (cs.LANG_TABLE_COL_INSTALLED, [cs.LANG_TABLE_YES, cs.LANG_TABLE_NO]),
+        ("Tier", [entry.tier.value for entry in entries]),
+        ("Support", [entry.support.value for entry in entries]),
+        ("Installed", [cs.LANG_TABLE_YES, cs.LANG_TABLE_NO]),
     )
     # Language and Extensions get fixed widths, sized here, because Rich
     # otherwise shares a narrow terminal out by shrinking the widest columns,
@@ -286,7 +287,10 @@ def languages_table(entries: list[LanguageEntry], width: int) -> Table:
         min(_widest([cs.LANG_TABLE_COL_EXTENSIONS, *extensions]), room),
     )
 
-    table = _new_table(cs.LANG_TABLE_TITLE, cs.LANG_SUPPORT_LEGEND)
+    table = _new_table(
+        "Supported Languages",
+        "full: definitions, calls and types. structural: modules, functions, classes and imports, no call graph. headings: Markdown sections and links.",
+    )
     table.add_column(
         cs.LANG_TABLE_COL_LANGUAGE,
         style=cs.Color.CYAN,
@@ -317,16 +321,14 @@ def install_hints(entries: list[LanguageEntry]) -> list[str]:
         if any(entry.tier == tier and not entry.installed for entry in entries):
             tiers_by_extra.setdefault(cs.TIER_EXTRAS[tier], []).append(tier.value)
     return [
-        cs.LANG_INSTALL_HINT.format(
-            tier=cs.LANG_TABLE_SEPARATOR.join(tiers), extra=extra
-        )
+        f"Not installed ({cs.LANG_TABLE_SEPARATOR.join(tiers)}): pip install 'code-graph-rag[{extra}]'"
         for extra, tiers in tiers_by_extra.items()
     ]
 
 
 def _node_mappings(spec: LanguageSpec) -> list[tuple[cs.NodeMappingKind, str]]:
     return [
-        (kind, cs.LANG_TABLE_SEPARATOR.join(types) or cs.LANG_TABLE_PLACEHOLDER)
+        (kind, cs.LANG_TABLE_SEPARATOR.join(types) or "—")
         for kind, types in (
             (cs.NodeMappingKind.FUNCTIONS, spec.function_node_types),
             (cs.NodeMappingKind.CLASSES, spec.class_node_types),
@@ -338,19 +340,17 @@ def _node_mappings(spec: LanguageSpec) -> list[tuple[cs.NodeMappingKind, str]]:
 
 def node_types_table() -> Table:
     specs = _tree_sitter_specs()
-    table = _new_table(cs.LANG_NODE_TABLE_TITLE)
+    table = _new_table("Tree-sitter Node Types")
     table.add_column(
         cs.LANG_TABLE_COL_LANGUAGE,
         style=cs.Color.CYAN,
         no_wrap=True,
         min_width=_widest(_display_name(lang) for lang, _ in specs),
     )
-    table.add_column(cs.LANG_TABLE_COL_NODE_KIND, no_wrap=True)
+    table.add_column("Kind", no_wrap=True)
     # the only column that gives way: node types wrap between entries and
     # fold, never truncate, when one is wider than what is left
-    table.add_column(
-        cs.LANG_TABLE_COL_NODE_TYPES, style=cs.Color.YELLOW, overflow="fold"
-    )
+    table.add_column("Node Types", style=cs.Color.YELLOW, overflow="fold")
     for lang, spec in specs:
         for index, (kind, node_types) in enumerate(_node_mappings(spec)):
             # the name heads its block only, so each block reads as one row
@@ -360,20 +360,23 @@ def node_types_table() -> Table:
 
 
 def frontends_table(entries: list[FrontendEntry]) -> Table:
-    table = _new_table(cs.LANG_FRONTEND_TABLE_TITLE, cs.LANG_FRONTEND_LEGEND)
+    table = _new_table(
+        "Optional Semantic Frontends",
+        "An active frontend adds compiler facts on top of tree-sitter. libclang needs a compile_commands.json, go/types a go.mod, Roslyn a .csproj or .sln.",
+    )
     for header, style in (
-        (cs.LANG_TABLE_COL_FRONTEND, cs.Color.CYAN),
-        (cs.LANG_TABLE_COL_LANGUAGES, None),
-        (cs.LANG_TABLE_COL_TOOLCHAIN, None),
-        (cs.LANG_TABLE_COL_SETTING, None),
-        (cs.LANG_TABLE_COL_ACTIVE, None),
+        ("Frontend", cs.Color.CYAN),
+        ("Languages", None),
+        ("Toolchain", None),
+        ("Setting", None),
+        ("Active", None),
     ):
         table.add_column(header, style=style, overflow="fold")
     for entry in entries:
         toolchain = (
-            Text(cs.LANG_TOOLCHAIN_FOUND, style=cs.Color.GREEN)
+            Text("found", style=cs.Color.GREEN)
             if entry.toolchain_found
-            else Text(cs.LANG_TOOLCHAIN_MISSING, style=cs.Color.RED)
+            else Text("missing", style=cs.Color.RED)
         )
         table.add_row(
             entry.name.value,

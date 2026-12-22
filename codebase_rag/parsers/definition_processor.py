@@ -8,7 +8,6 @@ from loguru import logger
 from tree_sitter import QueryCursor
 
 from .. import constants as cs
-from .. import logs as ls
 from ..language_spec import has_other_language_sibling, own_extension_module_qn
 from ..parser_loader import COMBINED_FUNC_CLASS_IMPORT_QUERIES
 from ..types_defs import (
@@ -737,17 +736,11 @@ class DefinitionProcessor(
             file_path = Path(file_path)
         relative_path = cached_relative_path(file_path, self.repo_path)
         relative_path_str = relative_path.as_posix()
-        logger.debug(
-            ls.DEF_PARSING_AST.format(language=language, path=relative_path_str)
-        )
+        logger.debug(f"Parsing and Caching AST for {language}: {relative_path_str}")
 
         try:
             if language not in queries:
-                logger.warning(
-                    ls.DEF_UNSUPPORTED_LANGUAGE.format(
-                        language=language, path=file_path
-                    )
-                )
+                logger.warning(f"Unsupported language '{language}' for {file_path}")
                 return None
 
             self._handler = get_handler(language)
@@ -906,7 +899,7 @@ class DefinitionProcessor(
             return (root_node, language)
 
         except Exception as e:
-            logger.error(ls.DEF_PARSE_FAILED.format(path=file_path, error=e))
+            logger.error(f"Failed to parse or ingest {file_path}: {e}")
             return None
 
     def _parse_file_root(
@@ -924,7 +917,7 @@ class DefinitionProcessor(
                 source_bytes = file_path.read_bytes()
             parser = queries[language].get(cs.KEY_PARSER)
             if parser is None:
-                logger.warning(ls.DEF_NO_PARSER.format(language=language))
+                logger.warning(f"No parser available for {language}")
                 return None
             tree = parse_with_preproc_recovery(
                 parser, grammar_bytes(source_bytes, language, file_path), language
@@ -983,7 +976,11 @@ class DefinitionProcessor(
         if source is None:
             source = file_path.read_bytes()
         if count := lost_sql_functions(source, root_node):
-            logger.warning(ls.SQL_FUNCTIONS_UNPARSED, path=relative_path, count=count)
+            logger.warning(
+                "{path}: {count} CREATE FUNCTION statement(s) could not be parsed and are not in the graph (tree-sitter-sql cannot read their header, e.g. OUT/INOUT parameters)",
+                path=relative_path,
+                count=count,
+            )
 
     @staticmethod
     def _warn_lost_lean_declarations(
@@ -997,7 +994,9 @@ class DefinitionProcessor(
         source = grammar_bytes(source, cs.SupportedLanguage.LEAN, file_path)
         if count := lost_lean_declarations(source, root_node):
             logger.warning(
-                ls.LEAN_DECLARATIONS_UNPARSED, path=relative_path, count=count
+                "{path}: {count} Lean declaration(s) could not be parsed and are not in the graph (tree-sitter-lean4 reads a subset of Lean's syntax)",
+                path=relative_path,
+                count=count,
             )
 
     def module_file_props(
@@ -1203,7 +1202,7 @@ class DefinitionProcessor(
         self.record_esm_default_export(root_node, module_qn)
 
     def process_dependencies(self, filepath: Path) -> None:
-        logger.debug(ls.DEF_PARSING_DEPENDENCY.format(path=filepath))
+        logger.debug(f"  Parsing dependency file: {filepath}")
 
         manifest = read_manifest(filepath)
         if manifest.unparsable is not None:
@@ -1217,7 +1216,7 @@ class DefinitionProcessor(
         if not dep_name or dep_name.lower() in cs.EXCLUDED_DEPENDENCY_NAMES:
             return
 
-        logger.debug(ls.DEF_FOUND_DEPENDENCY.format(name=dep_name, spec=dep_spec))
+        logger.debug(f"    Found dependency: {dep_name} (spec: {dep_spec})")
         self.ingestor.ensure_node_batch(
             cs.NodeLabel.EXTERNAL_PACKAGE, {cs.KEY_NAME: dep_name}
         )
@@ -1288,7 +1287,7 @@ class DefinitionProcessor(
             if text is not None:
                 result: str = safe_decode_with_fallback(
                     first_statement.children[0]
-                ).strip(cs.DOCSTRING_STRIP_CHARS)
+                ).strip("'\" \n")
                 return result
         return None
 

@@ -28,11 +28,6 @@ OFFLINE = requests.exceptions.ProxyError(
 )
 
 
-@pytest.fixture(params=["asyncio"])
-def anyio_backend(request: pytest.FixtureRequest) -> str:
-    return str(request.param)
-
-
 @pytest.fixture
 def offline() -> Iterator[MagicMock]:
     token_utils._get_encoding.cache_clear()

@@ -7,7 +7,6 @@ from loguru import logger
 from tree_sitter import Node
 
 from ... import constants as cs
-from ... import logs
 from ...utils.path_utils import cached_relative_path, cached_resolve_posix
 from ..utils import safe_decode_text, safe_decode_with_fallback
 from .utils import decode_node_stripped
@@ -57,7 +56,7 @@ def _find_module_declarations(root_node: Node) -> list[tuple[Node, str]]:
     module_declarations: list[tuple[Node, str]] = []
 
     for node in root_node.children:
-        if node.type == cs.TS_MODULE_DECLARATION:
+        if node.type == "module_declaration":
             module_declarations.append((node, decode_node_stripped(node)))
         elif node.type == cs.CppNodeType.DECLARATION:
             has_module = any(
@@ -98,7 +97,7 @@ def _process_export_module(
             cs.KEY_NAME: module_name,
             cs.KEY_PATH: cached_relative_path(file_path, repo_path).as_posix(),
             cs.KEY_ABSOLUTE_PATH: cached_resolve_posix(file_path),
-            cs.KEY_MODULE_TYPE: cs.CPP_MODULE_TYPE_INTERFACE,
+            cs.KEY_MODULE_TYPE: "interface",
         },
     )
 
@@ -108,7 +107,7 @@ def _process_export_module(
         (cs.NodeLabel.MODULE_INTERFACE, cs.KEY_QUALIFIED_NAME, interface_qn),
     )
 
-    logger.debug(logs.CLASS_CPP_MODULE_INTERFACE.format(qn=interface_qn))
+    logger.debug(f"  Found C++ Module Interface: {interface_qn}")
 
 
 def _process_module_implementation(
@@ -135,7 +134,7 @@ def _process_module_implementation(
             cs.KEY_PATH: cached_relative_path(file_path, repo_path).as_posix(),
             cs.KEY_ABSOLUTE_PATH: cached_resolve_posix(file_path),
             cs.KEY_IMPLEMENTS_MODULE: module_name,
-            cs.KEY_MODULE_TYPE: cs.CPP_MODULE_TYPE_IMPLEMENTATION,
+            cs.KEY_MODULE_TYPE: "implementation",
         },
     )
 
@@ -151,7 +150,7 @@ def _process_module_implementation(
     interface_qn = f"{project_name}.{module_name}"
     deferred_impls.append((impl_qn, interface_qn))
 
-    logger.debug(logs.CLASS_CPP_MODULE_IMPL.format(qn=impl_qn))
+    logger.debug(f"  Found C++ Module Implementation: {impl_qn}")
 
 
 def find_cpp_exported_classes(root_node: Node) -> list[Node]:
