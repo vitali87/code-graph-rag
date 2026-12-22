@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from collections.abc import Iterator
 from functools import lru_cache
 from pathlib import Path
 
@@ -191,6 +192,24 @@ def _parse_embedding_rows(response: httpx.Response, expected: int) -> list[list[
     return [row for row in placed if row is not None]
 
 
+def _batches_by_width(
+    tokens: list[list[int]], max_length: int, batch_size: int
+) -> Iterator[tuple[int, list[int]]]:
+    """The rows of `tokens` to run together, and the width to pad them to.
+
+    The model's work grows with the square of a batch's width, padding
+    included, and half of all functions fill less than a third of the limit.
+    """
+    step = cs.EMBEDDING_WIDTH_STEP
+    by_width: dict[int, list[int]] = {}
+    for row, ids in enumerate(tokens):
+        width = min(-(-len(ids) // step) * step, max_length)
+        by_width.setdefault(width, []).append(row)
+    for width, rows in sorted(by_width.items()):
+        for start in range(0, len(rows), batch_size):
+            yield width, rows[start : start + batch_size]
+
+
 if has_torch() and has_transformers():
     import numpy as np
     import torch
@@ -275,18 +294,21 @@ if has_torch() and has_transformers():
         model = get_model()
         device = next(model.parameters()).device
 
-        all_new_embeddings: list[list[float]] = []
-        for start in range(0, len(snippets), batch_size):
-            batch = snippets[start : start + batch_size]
-            tokens_list = model.tokenize(batch, max_length=max_length, padding=True)
-            tokens_tensor = torch.tensor(tokens_list).to(device)
+        pad_id = model.config.pad_token_id
+        tokens = model.tokenize(snippets, max_length=max_length)
+
+        embeddings: list[list[float]] = [[] for _ in snippets]
+        for width, rows in _batches_by_width(tokens, max_length, batch_size):
+            padded = [tokens[i] + [pad_id] * (width - len(tokens[i])) for i in rows]
+            tokens_tensor = torch.tensor(padded).to(device)
             with torch.no_grad():
                 _, sentence_embeddings = model(tokens_tensor)
                 batch_np: NDArray[np.float32] = sentence_embeddings.cpu().numpy()
             _sync_after_batch(device)
-            for row in batch_np:
-                all_new_embeddings.append(row.tolist())
-        return all_new_embeddings
+            vectors: list[list[float]] = batch_np.tolist()
+            for i, vector in zip(rows, vectors, strict=True):
+                embeddings[i] = vector
+        return embeddings
 
 else:
 
