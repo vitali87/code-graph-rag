@@ -140,12 +140,10 @@ def _token_text(token: Node) -> str:
         if token.type == cs.TS_CPP_RAW_STRING_LITERAL:
             # A CRLF checkout's line break is the same one new-line as an LF
             # checkout's (translation phase 1), so both give one name.
-            raw = raw.replace(cs.CPP_SOURCE_CRLF, cs.CPP_SOURCE_NEWLINE).replace(
-                cs.CPP_LITERAL_BACKSLASH, cs.CPP_LITERAL_ESCAPED_BACKSLASH
-            )
+            raw = raw.replace("\r\n", "\n").replace("\\", "\\\\")
         # A dot leader the literal already holds is written as its escape, so
         # it never reads as a `.` that CPP_TEMPLATE_ARG_DOT stands in for.
-        raw = raw.replace(cs.CPP_TEMPLATE_ARG_DOT, cs.CPP_TEMPLATE_ARG_DOT_ESCAPE)
+        raw = raw.replace(cs.CPP_TEMPLATE_ARG_DOT, "\\u2024")
         return raw.translate(_LITERAL_LINE_ESCAPES)
     return cs.CHAR_SPACE.join(raw.split())
 
@@ -280,7 +278,7 @@ def extract_destructor_name(destructor_node: Node) -> str:
         if child.type == cs.CppNodeType.IDENTIFIER and child.text:
             class_name = safe_decode_text(child)
             return f"{cs.CPP_DESTRUCTOR_PREFIX}{class_name}"
-    return cs.CPP_FALLBACK_DESTRUCTOR
+    return "~destructor"
 
 
 def _extract_name_from_function_definition(func_node: Node) -> str | None:
@@ -646,13 +644,71 @@ def extract_return_type_name(func_node: Node) -> str | None:
     # typing (`parser(...).parse(...)`). Unwraps a template_declaration to the
     # inner function_definition, then reduces its `type` field to a class path.
     inner = _get_inner_function_node(func_node)
+    if inner.has_error and (qualified := _raw_qualified_declarator(inner)) is not None:
+        if (split := _split_missing_scope(qualified)) is not None and split[0]:
+            return split[0]
     type_node = inner.child_by_field_name(cs.FIELD_TYPE)
     if type_node is None:
         return None
     return _return_type_path(type_node)
 
 
+def _has_missing_scope_separator(node: Node) -> bool:
+    return any(
+        child.type == cs.SEPARATOR_DOUBLE_COLON and child.is_missing
+        for child in node.children
+    )
+
+
+def _has_written_owner(qualified: Node) -> bool:
+    current: Node | None = qualified
+    has_scope = False
+    while current is not None and current.type == cs.CppNodeType.QUALIFIED_IDENTIFIER:
+        if _has_missing_scope_separator(current):
+            return False
+        if current.child_by_field_name(cs.FIELD_SCOPE) is not None:
+            has_scope = True
+        current = current.child_by_field_name(cs.FIELD_NAME)
+    return has_scope
+
+
+def _split_missing_scope(qualified: Node) -> tuple[str, Node | None] | None:
+    # In `API ns::LongResult make()` or `API ns::LongResult Owner::make()`,
+    # the grammar can read API as the type and insert a missing :: between the
+    # return type and the function or owner name (#3022). Only inspect
+    # separators on the name path, never inside template arguments.
+    parts: list[str] = []
+    current: Node | None = qualified
+    while current is not None and current.type == cs.CppNodeType.QUALIFIED_IDENTIFIER:
+        scope = current.child_by_field_name(cs.FIELD_SCOPE)
+        if scope is not None and (name := _scope_segment_name(scope)):
+            parts.append(name)
+        if _has_missing_scope_separator(current):
+            suffix = current.child_by_field_name(cs.FIELD_NAME)
+            owner_qualified = (
+                suffix
+                if suffix is not None
+                and suffix.type == cs.CppNodeType.QUALIFIED_IDENTIFIER
+                and _has_written_owner(suffix)
+                else None
+            )
+            return cs.SEPARATOR_DOT.join(parts), owner_qualified
+        current = current.child_by_field_name(cs.FIELD_NAME)
+    return None
+
+
 def _find_qualified_identifier_in_declarator(func_node: Node) -> Node | None:
+    qualified = _raw_qualified_declarator(func_node)
+    if (
+        qualified is not None
+        and qualified.has_error
+        and (split := _split_missing_scope(qualified)) is not None
+    ):
+        return split[1]
+    return qualified
+
+
+def _raw_qualified_declarator(func_node: Node) -> Node | None:
     inner_node = _get_inner_function_node(func_node)
 
     declarator = inner_node.child_by_field_name(cs.FIELD_DECLARATOR)
@@ -879,7 +935,7 @@ def _collect_preceding_declaration_names(
     for sibling in scope.children:
         if sibling.start_byte >= node.start_byte:
             return
-        if sibling.type == cs.TS_CPP_CONDITION_CLAUSE:
+        if sibling.type == "condition_clause":
             _collect_preceding_declaration_names(sibling, node, names)
             continue
         if sibling.type != cs.CppNodeType.DECLARATION:
@@ -894,10 +950,10 @@ def _lambda_captures_by_default(lambda_node: Node, names: set[str]) -> bool:
     # (`[=]` / `[&]`) is present, meaning every enclosing local is visible.
     has_default = False
     for child in lambda_node.children:
-        if child.type != cs.TS_CPP_LAMBDA_CAPTURE_SPECIFIER:
+        if child.type != "lambda_capture_specifier":
             continue
         for cap in child.children:
-            if cap.type == cs.TS_CPP_LAMBDA_DEFAULT_CAPTURE:
+            if cap.type == "lambda_default_capture":
                 has_default = True
             elif name := _lambda_capture_name(cap):
                 names.add(name)
@@ -907,7 +963,7 @@ def _lambda_captures_by_default(lambda_node: Node, names: set[str]) -> bool:
 def _lambda_capture_name(cap: Node) -> str | None:
     if cap.type == cs.CppNodeType.IDENTIFIER:
         return safe_decode_text(cap) or None
-    if cap.type == cs.TS_CPP_LAMBDA_CAPTURE_INITIALIZER:
+    if cap.type == "lambda_capture_initializer":
         # `[project = expr]` binds its LEADING identifier.
         return next(
             (

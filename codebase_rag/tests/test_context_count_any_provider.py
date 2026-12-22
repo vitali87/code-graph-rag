@@ -577,6 +577,16 @@ class TestTheRefreshDoesNotBlockTheEventLoop:
         peak = 0
         ran = 0
         guard = threading.Lock()
+        first_entered = threading.Event()
+        release = threading.Event()
+        spawned: list[threading.Thread] = []
+        real_thread = threading.Thread
+
+        def track_thread(*args: object, **kwargs: object) -> threading.Thread:
+            thread = real_thread(*args, **kwargs)
+            if thread.name == "cgr-context-estimate":
+                spawned.append(thread)
+            return thread
 
         def slow(_messages: object) -> int:
             nonlocal live, peak, ran
@@ -584,17 +594,17 @@ class TestTheRefreshDoesNotBlockTheEventLoop:
                 live += 1
                 ran += 1
                 peak = max(peak, live)
-            # Long enough that the next four refreshes are all queued behind
-            # this one. Too short and each finishes before the next arrives,
-            # so nothing is ever concurrent OR superseded and the test agrees
-            # with every implementation (measured: peak=1 ran=1 under the
-            # correct code AND under both mutations).
-            time.sleep(0.4)
+            first_entered.set()
+            # Gate on an event rather than wall-clock sleep: under loaded CI,
+            # a fixed sleep can expire between spawns and let superseded turns
+            # run serially one by one.
+            release.wait(timeout=10.0)
             with guard:
                 live -= 1
             return 11
 
         monkeypatch.setattr(main_mod, "estimate_message_tokens", slow)
+        monkeypatch.setattr(main_mod.threading, "Thread", track_thread)
         _use_config(monkeypatch, cs.Provider.OPENAI, "sk-whatever")
         # Reset the generation counter. It is module-global, so estimates from
         # EARLIER TESTS leave it ahead and every refresh here then reads as
@@ -606,24 +616,42 @@ class TestTheRefreshDoesNotBlockTheEventLoop:
         monkeypatch.setattr(main_mod, "_estimate_generation", 0)
         monkeypatch.setattr(main_mod, "_context_refresh_task", None)
 
-        # A SMALL GAP between refreshes, deliberately. With none, each task is
-        # cancelled before it reaches the estimator at all -- measured:
-        # 5 spawns, generation 1, ONE estimate -- so the test passes under
-        # every implementation and pins nothing. The gap lets each task start,
-        # which is what puts the generation check and the lock in play
-        # (5 spawns, generation 5, two estimates).
-        for _ in range(5):
+        try:
             main_mod._spawn_context_refresh(_messages())
+            await asyncio.to_thread(first_entered.wait, 10.0)
+            assert first_entered.is_set(), (
+                "fixture guard: the first estimate never started"
+            )
+
+            # Spawn four more refreshes while the first still holds the lock,
+            # waiting for each task to reach _estimate_off_loop so all four
+            # threads are genuinely queued behind it (puts both the lock and
+            # the generation check in play without wall-clock races).
+            for expected in range(2, 6):
+                main_mod._spawn_context_refresh(_messages())
+                deadline = time.monotonic() + 10.0
+                while len(spawned) < expected:
+                    assert time.monotonic() < deadline, (
+                        f"refresh {expected} never spawned an estimator thread"
+                    )
+                    await asyncio.sleep(0.005)
+
+            # Give queued threads a moment to overlap if the lock were missing.
             await asyncio.sleep(0.05)
-        await asyncio.sleep(2.5)
+        finally:
+            release.set()
+
+        for thread in spawned:
+            await asyncio.to_thread(thread.join, 10.0)
+        if main_mod._context_refresh_task is not None:
+            await asyncio.wait_for(main_mod._context_refresh_task, timeout=10.0)
 
         assert peak == 1, (
             f"{peak} full-history estimates ran at once; only the newest "
             "count is wanted, so the rest are pure waste"
         )
-        # Measured: 1 unmutated, 5 with the generation check removed. The
-        # bound is deliberately loose enough to absorb scheduling jitter and
-        # still two orders of magnitude from the failure it catches.
+        # First estimate plus the newest (5th); superseded 2nd-4th exit at the
+        # generation check. Unmutated: ran == 2; without the check: ran == 5.
         assert ran <= 2, (
             f"{ran} of 5 estimates ran; superseded ones must exit at the "
             "generation check rather than tokenise a history nobody wants"

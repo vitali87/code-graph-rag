@@ -14,14 +14,15 @@ from ...types_defs import (
     CSharpGenericShape,
     PropertyDict,
 )
-from ..utils import safe_decode_text
+from ..param_slots import csharp_param_slots
+from ..utils import safe_decode_text, strip_angle_type_arguments
 
 
 def _first_attribute_list(node: Node) -> Node | None:
     # First attribute_list in document order anywhere under `node` (pre-order
     # DFS), so an attribute nested in an inner `#if` (a conditional block
     # inside another) is still found, not only an immediate grandchild.
-    if node.type == cs.TS_CSHARP_ATTRIBUTE_LIST:
+    if node.type == "attribute_list":
         return node
     for child in node.children:
         if (found := _first_attribute_list(child)) is not None:
@@ -44,7 +45,7 @@ def definition_start_point(node: Node) -> tuple[int, int]:
     point that is nowhere in the source (issue #1071).
     """
     for child in node.children:
-        if child.type == cs.TS_CSHARP_PREPROC_IF_IN_ATTR_LIST:
+        if child.type == "preproc_if_in_attribute_list":
             if (attr_list := _first_attribute_list(child)) is not None:
                 return attr_list.start_point[0] + 1, attr_list.start_point[1]
             continue
@@ -58,16 +59,7 @@ def _normalize_type_name(text: str) -> str:
     # binds), and whitespace, so a parameter signature is stable and matches
     # the registered, generic-free type names. Array brackets are kept (they
     # distinguish overloads).
-    normalized: list[str] = []
-    generic_depth = 0
-    for char in text:
-        if char == cs.CHAR_ANGLE_OPEN:
-            generic_depth += 1
-        elif char == cs.CHAR_ANGLE_CLOSE and generic_depth:
-            generic_depth -= 1
-        elif generic_depth == 0:
-            normalized.append(char)
-    return "".join(normalized).strip().rstrip(cs.CHAR_QUESTION_MARK)
+    return strip_angle_type_arguments(text).strip().rstrip(cs.CHAR_QUESTION_MARK)
 
 
 def strip_generic_arguments(text: str) -> str:
@@ -76,16 +68,7 @@ def strip_generic_arguments(text: str) -> str:
     `Lib.Util<int>.Helper<T>` -> `Lib.Util.Helper`: unlike a cut at the
     first `<`, a generic NON-LEAF segment keeps the segments after it.
     """
-    out: list[str] = []
-    depth = 0
-    for ch in text:
-        if ch == cs.CHAR_ANGLE_OPEN:
-            depth += 1
-        elif ch == cs.CHAR_ANGLE_CLOSE:
-            depth = max(depth - 1, 0)
-        elif depth == 0:
-            out.append(ch)
-    return "".join(out).replace(" ", "")
+    return strip_angle_type_arguments(text).replace(" ", "")
 
 
 def leaf_type_segment(text: str) -> str:
@@ -316,24 +299,19 @@ def _drops_signature_space(out: list[str], following: str, depth: int) -> bool:
 
 def extract_parameter_type_names(method_node: Node) -> list[str]:
     # The declared type of each parameter, in order, for the method-qn
-    # signature that keeps C# overloads distinct. A `params object[]` tail is
-    # not wrapped in a `parameter` node (grammar quirk); its `array_type`
-    # sits directly under the parameter_list, so capture that too.
-    param_list = method_node.child_by_field_name(cs.FIELD_PARAMETERS)
-    if param_list is None:
+    # signature that keeps C# overloads distinct.
+    slots = csharp_param_slots(method_node)
+    if not slots:
         return []
     lifts = lifts_in_scope(method_node)
-    types: list[str] = []
-    for child in param_list.children:
-        type_node: Node | None = None
-        if child.type == cs.TS_CSHARP_PARAMETER:
-            type_node = child.child_by_field_name(cs.FIELD_TYPE)
-        elif child.type == cs.TS_CSHARP_ARRAY_TYPE:
-            type_node = child
-        if type_node is not None and type_node.text:
-            if name := safe_decode_text(type_node):
-                types.append(signature_type_name(name, lifts))
-    return types
+    return [
+        signature_type_name(name, lifts)
+        for slot in slots
+        if not slot.is_unreadable
+        and slot.type_node is not None
+        and slot.type_node.text
+        and (name := safe_decode_text(slot.type_node))
+    ]
 
 
 def nullable_lifts(
@@ -491,7 +469,7 @@ def type_parameter_constraints(declaration: Node) -> tuple[tuple[str, str], ...]
     "IThing")). `new()`, `class`, `struct` and the like name no type."""
     constraints: list[tuple[str, str]] = []
     for clause in declaration.children:
-        if clause.type != cs.TS_CSHARP_TYPE_PARAMETER_CONSTRAINTS_CLAUSE:
+        if clause.type != "type_parameter_constraints_clause":
             continue
         target = next(
             (c for c in clause.named_children if c.type == cs.TS_CSHARP_IDENTIFIER),
@@ -508,14 +486,14 @@ def _constraint_types(clause: Node) -> list[str]:
     # kind it constrains it to (`struct`, `class`, `unmanaged`).
     types: list[str] = []
     for constraint in clause.named_children:
-        if constraint.type != cs.TS_CSHARP_TYPE_PARAMETER_CONSTRAINT:
+        if constraint.type != "type_parameter_constraint":
             continue
         inner = next(iter(constraint.named_children), None)
         if inner is None:
             if kind := _kind_constraint(constraint):
                 types.append(kind)
             continue
-        if inner.type == cs.TS_CSHARP_CONSTRUCTOR_CONSTRAINT:
+        if inner.type == "constructor_constraint":
             continue
         text = safe_decode_text(inner)
         if text in cs.CSHARP_KIND_CONSTRAINTS:
@@ -564,7 +542,7 @@ def is_value_type_declaration(type_node: Node) -> bool:
     if type_node.type == cs.TS_CSHARP_STRUCT_DECLARATION:
         return True
     return type_node.type == cs.TS_CSHARP_RECORD_DECLARATION and any(
-        child.type == cs.TS_CSHARP_STRUCT_KEYWORD for child in type_node.children
+        child.type == "struct" for child in type_node.children
     )
 
 
@@ -676,7 +654,7 @@ def _implicit_base(type_node: Node, parameters: list[str]) -> str | None:
         if parameters
         else ""
     )
-    return f"{cs.CSHARP_RECORD_EQUATABLE}{cs.CHAR_ANGLE_OPEN}{name}{own}{cs.CHAR_ANGLE_CLOSE}"
+    return f"{'System.IEquatable'}{cs.CHAR_ANGLE_OPEN}{name}{own}{cs.CHAR_ANGLE_CLOSE}"
 
 
 def _written_base(entry: Node) -> str | None:
@@ -1191,7 +1169,7 @@ def implicit_conversion(method_node: Node) -> tuple[str, str] | None:
     """(source, target) as written for `implicit operator Target(Source s)`;
     None for any other member, an `explicit` operator included."""
     if method_node.type != cs.TS_CSHARP_CONVERSION_OPERATOR_DECLARATION or not any(
-        child.type == cs.TS_CSHARP_IMPLICIT_KEYWORD for child in method_node.children
+        child.type == "implicit" for child in method_node.children
     ):
         return None
     target = safe_decode_text(method_node.child_by_field_name(cs.TS_CSHARP_FIELD_TYPE))
@@ -1216,7 +1194,7 @@ def _operator_name(method_node: Node) -> str | None:
     `operator` field (binary and unary) or the `type` field (conversion).
     """
     if method_node.type == cs.TS_CSHARP_OPERATOR_DECLARATION:
-        field = cs.TS_CSHARP_FIELD_OPERATOR
+        field = "operator"
     elif method_node.type == cs.TS_CSHARP_CONVERSION_OPERATOR_DECLARATION:
         field = cs.TS_CSHARP_FIELD_TYPE
     else:
@@ -1319,24 +1297,22 @@ _FIELD_DECLARATIONS = frozenset(
 _VALUE_SCOPES = frozenset(
     {
         cs.TS_CSHARP_BLOCK,
-        cs.TS_CSHARP_FOR_STATEMENT,
+        "for_statement",
         cs.TS_CSHARP_FOREACH_STATEMENT,
-        cs.TS_CSHARP_USING_STATEMENT,
-        cs.TS_CSHARP_CATCH_CLAUSE,
-        cs.TS_CSHARP_WHILE_STATEMENT,
-        cs.TS_CSHARP_DO_STATEMENT,
-        cs.TS_CSHARP_FIXED_STATEMENT,
-        cs.TS_CSHARP_SWITCH_BODY,
-        cs.TS_CSHARP_SWITCH_EXPRESSION_ARM,
+        "using_statement",
+        "catch_clause",
+        "while_statement",
+        "do_statement",
+        "fixed_statement",
+        "switch_body",
+        "switch_expression_arm",
         cs.TS_CSHARP_QUERY_EXPRESSION,
         *cs.TS_CSHARP_NESTED_SCOPE_TYPES,
     }
 )
 # Statements whose embedded statement, not being part of a statement list,
 # is a scope of its own (§7.3): `if (c) M(o is string s);` binds `s` there.
-_EMBEDDING_STATEMENTS = frozenset(
-    {cs.TS_CSHARP_IF_STATEMENT, cs.TS_CSHARP_LOCK_STATEMENT}
-)
+_EMBEDDING_STATEMENTS = frozenset({"if_statement", "lock_statement"})
 # The scans hold a few trees' nodes at most: one file is parsed at a time.
 _SCOPE_CACHE_SIZE = 64
 # Query clauses that declare a range variable of their own.
@@ -1427,13 +1403,11 @@ def _child_scope(node: Node, child: Node, inner: Node) -> Node:
         body = node.child_by_field_name(cs.FIELD_BODY)
         return body if body is not None else child
     if node.type in _EMBEDDING_STATEMENTS and (
-        child.type == cs.TS_CSHARP_BLOCK
-        or child.type.endswith(cs.CSHARP_STATEMENT_SUFFIX)
+        child.type == cs.TS_CSHARP_BLOCK or child.type.endswith("_statement")
     ):
         return child
-    if node.type == cs.TS_CSHARP_SWITCH_SECTION and (
-        child.type == cs.TS_CSHARP_WHEN_CLAUSE
-        or child.type.endswith(cs.CSHARP_PATTERN_SUFFIX)
+    if node.type == "switch_section" and (
+        child.type == "when_clause" or child.type.endswith("_pattern")
     ):
         return node
     return inner
@@ -1492,14 +1466,6 @@ def _query_span(binder: Node) -> tuple[int, int] | None:
 
 def _holds(start: int, end: int, site: Node) -> bool:
     return start <= site.start_byte and site.end_byte <= end
-
-
-def _member_binds(member: Node, name: str, site: Node) -> bool:
-    """Whether a binder of `name` in `member` is in scope at `site`."""
-    return any(
-        _holds(binder.start, binder.end, site)
-        for binder in _member_binders(member).get(name, ())
-    )
 
 
 def _member_binder(member: Node, name: str, site: Node) -> Node | None:
@@ -1656,7 +1622,7 @@ def local_binder(site: Node, name: str) -> Node | None:
             and (binder := _member_binder(child, name, site)) is not None
         ):
             return binder
-        top_level = top_level or current.type == cs.TS_CSHARP_GLOBAL_STATEMENT
+        top_level = top_level or current.type == "global_statement"
         child, current = current, current.parent
     # Top-level statements share their outermost locals across the file.
     return _member_binder(child, name, site) if top_level else None

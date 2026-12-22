@@ -61,11 +61,6 @@ _CHILD_TIMEOUT_SECONDS = 120
 
 
 @pytest.fixture
-def go_previewed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(index_engine, "PREVIEW", frozenset({L.GO}))
-
-
-@pytest.fixture
 def warnings(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     # Each test starts with no language warned about yet, as a new process does.
     monkeypatch.setattr(index_engine, "_warned", set())
@@ -117,8 +112,9 @@ class TestThePreview:
 
         assert named == {**dict.fromkeys(L, E.PYTHON), L.GO: E.RUST}
         assert everything == named
-        # Go's default is still Python: a preview moves no default.
-        assert default == dict.fromkeys(L, E.PYTHON)
+        # A preview moves no default: Go's is Rust's since step 12, and every
+        # other language's is still Python's.
+        assert default == named
         assert warnings == []
 
     @pytest.mark.usefixtures("no_engine_preview")
