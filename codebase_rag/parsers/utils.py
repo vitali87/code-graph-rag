@@ -113,7 +113,9 @@ def follow_reexports(
     # until a registered symbol is reached, guarding against cycles.
     # `python_stars` gives `from mod import *` Python's own binding rules,
     # which Python callers ask for by passing it.
-    if qn in function_registry:
+    if qn in function_registry and (
+        python_stars is None or python_stars.runtime_exports is None
+    ):
         return qn
     return _ImportMapWalk(import_mapping, function_registry, python_stars).follow(qn)[0]
 
@@ -180,13 +182,37 @@ class _ImportMapWalk:
         current = qn
         entered: list[str] = []
         cut = False
-        while current and current not in self._registry and cs.SEPARATOR_DOT in current:
+        runtime_exports = (
+            self._python_stars.runtime_exports
+            if self._python_stars is not None
+            else None
+        )
+        while current and cs.SEPARATOR_DOT in current:
             if current in self._settled:
                 current = self._settled[current]
+                break
+            if current in self._registry and runtime_exports is None:
                 break
             if current in self._path:
                 cut = True
                 break
+            if current in self._registry:
+                module_qn, _, name = current.rpartition(cs.SEPARATOR_DOT)
+                runtime = runtime_exports.get(module_qn) if runtime_exports else None
+                if runtime is None:
+                    break
+                self._path.add(current)
+                entered.append(current)
+                assert self._python_stars is not None
+                following, star_cut = self._python_runtime_binding(
+                    module_qn, runtime, name, self._python_stars
+                )
+                cut = cut or star_cut
+                if not following or following == current:
+                    self._shadowed.discard(current)
+                    break
+                current = following
+                continue
             self._path.add(current)
             entered.append(current)
             following, star_cut = self._step(current)
