@@ -108,6 +108,56 @@ def test_stdlib_cache_utilities_and_del_safety(monkeypatch: pytest.MonkeyPatch) 
     ip.__del__()
 
 
+def test_import_processor_del_inside_loguru_sink_does_not_reenter_logger(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """GC running ImportProcessor.__del__ while loguru holds its handler lock must not error."""
+    from unittest.mock import patch
+
+    from loguru import logger
+
+    from codebase_rag.parsers import stdlib_extractor as se
+
+    with patch.object(Path, "home", return_value=tmp_path):
+        ip = ImportProcessor(
+            repo_path=tmp_path,
+            project_name="test_project",
+            ingestor=None,
+            function_registry=None,
+        )
+        capsys.readouterr()
+
+        calls = 0
+
+        def sink(_message: object) -> None:
+            nonlocal calls
+            if calls == 0:
+                calls += 1
+                ip.__del__()
+            elif calls == 1:
+                calls += 1
+                with monkeypatch.context() as mp:
+                    mp.setattr(
+                        se,
+                        "_write_persistent_cache",
+                        lambda: (_ for _ in ()).throw(OSError("read-only")),
+                    )
+                    ip.__del__()
+
+        sink_id = logger.add(sink, level="DEBUG")
+        try:
+            logger.debug("trigger gc finalizer success during emit")
+            logger.debug("trigger gc finalizer OSError during emit")
+        finally:
+            logger.remove(sink_id)
+
+        assert calls == 2
+        assert (tmp_path / cs.IMPORT_CACHE_DIR / cs.IMPORT_CACHE_FILE).exists()
+        assert "Logging error in Loguru Handler" not in capsys.readouterr().err
+
+
 def test_external_module_nodes_and_project_prefix_matching() -> None:
     ing = _capturing_ingestor()
     ip = ImportProcessor(

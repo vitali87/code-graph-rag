@@ -178,8 +178,10 @@ jobs:
     # the cap stays to bound a hang. Windows and macOS run it in quarters:
     # shard 2/3 reached 40-45 min against the cap on Windows and macOS with
     # coverage, cancelling healthy pull requests right as pytest finished.
-    # Hosted Ubuntu's halves take about 20-35 min. A cold disposable
-    # worker spent eight minutes on setup and hit 45 minutes at 91%.
+    # Hosted Ubuntu's py3.12 halves take about 20-30 min; Ubuntu py3.13 runs
+    # `--engine-mode both`, so shard 1/2 reached 50-55 min on cold disposable
+    # workers and timed out at 98% (runs #50249216292, #50573170303), so
+    # Ubuntu py3.13 runs in quarters too.
     timeout-minutes: ${{ startsWith(matrix.runner, 'cgr-aci-') && 55 || 45 }}
     strategy:
       fail-fast: false
@@ -189,13 +191,23 @@ jobs:
         shard: ["1/2", "2/2", "1/4", "2/4", "3/4", "4/4"]
         exclude:
           - os: ubuntu-latest
+            python-version: "3.12"
             shard: "1/4"
           - os: ubuntu-latest
+            python-version: "3.12"
             shard: "2/4"
           - os: ubuntu-latest
+            python-version: "3.12"
             shard: "3/4"
           - os: ubuntu-latest
+            python-version: "3.12"
             shard: "4/4"
+          - os: ubuntu-latest
+            python-version: "3.13"
+            shard: "1/2"
+          - os: ubuntu-latest
+            python-version: "3.13"
+            shard: "2/2"
           - os: windows-latest
             shard: "1/2"
           - os: windows-latest
@@ -206,7 +218,7 @@ jobs:
             shard: "2/2"
         # The engine each cell indexes on (`--engine-mode`,
         # docs/reports/PHASE1_SEAMS.md, section 2). Each entry only adds the
-        # key to the cells it matches, so the matrix keeps its 20 cells: the
+        # key to the cells it matches, so the matrix has 22 cells: the
         # 3.12 cells test the Python engine on every system, Windows and
         # macOS 3.13 the Rust engine, and Ubuntu 3.13, where the extra indexes
         # cost least, compares the two. While no language runs on Rust, `rust`
@@ -286,14 +298,22 @@ jobs:
           path: ~/.cache/huggingface
           key: hf-unixcoder-base-${{ runner.os }}-v1
 
-      # A warm cache makes this a no-op with no network at all; a cold one
-      # retries, because 429 Too Many Requests is exactly the transient the
-      # issue reported. A genuine outage still fails here, loudly and in a
-      # step whose name says what broke.
+      # Verify local weights first so a warm cache makes zero hub requests
+      # (a bare snapshot_download still calls the revision API and hits 429s);
+      # a cold or incomplete cache retries with backoff. A genuine outage still
+      # fails here, loudly and in a step whose name says what broke.
       - name: Prefetch embedding model
         shell: bash
         run: |
-          for attempt in 1 2 3; do
+          if uv run --no-sync python -c "
+          import sys
+          from codebase_rag.utils.dependencies import has_local_embedding_weights
+          sys.exit(0 if has_local_embedding_weights() else 1)
+          "; then
+            echo "embedding model already cached locally"
+            exit 0
+          fi
+          for attempt in 1 2 3 4 5; do
             if uv run --no-sync python -c "
           from huggingface_hub import snapshot_download
           snapshot_download('microsoft/unixcoder-base')
@@ -301,24 +321,27 @@ jobs:
               exit 0
             fi
             echo "prefetch attempt $attempt failed; retrying"
-            sleep $((attempt * 15))
+            sleep $((attempt * 20))
           done
-          echo "could not fetch the embedding model after 3 attempts"
+          echo "could not fetch the embedding model after 5 attempts"
           exit 1
 
       # --no-sync is required: a bare `uv run` re-syncs to .python-version
       # (3.12) with default deps only, so on a 3.13 matrix (and on Windows,
       # where interpreter discovery mismatches the venv) it silently rebuilds
       # the venv without the test extra and pytest loses the xdist -n flag.
+      # --dist=load overrides pyproject's --dist=loadgroup (needed only by
+      # integration/conftest.py): pytest-xdist 3.8.0's LoadScopeScheduling
+      # deadlocks at 99% if any worker crashes after completing a test.
       - name: Run unit tests (parallel, with coverage)
         if: matrix.os == 'macos-latest' && matrix.python-version == '3.12'
         run: |
-          uv run --no-sync pytest -n auto -m "not integration" --tb=short --shard ${{ matrix.shard }} --engine-mode ${{ matrix.engine-mode }} --cov=codebase_rag --cov-report=xml --cov-report=term
+          uv run --no-sync pytest -n auto -m "not integration" --dist=load --tb=short --shard ${{ matrix.shard }} --engine-mode ${{ matrix.engine-mode }} --cov=codebase_rag --cov-report=xml --cov-report=term
 
       - name: Run unit tests (parallel, no coverage)
         if: matrix.os != 'macos-latest' || matrix.python-version != '3.12'
         run: |
-          uv run --no-sync pytest -n auto -m "not integration" --tb=short --shard ${{ matrix.shard }} --engine-mode ${{ matrix.engine-mode }}
+          uv run --no-sync pytest -n auto -m "not integration" --dist=load --tb=short --shard ${{ matrix.shard }} --engine-mode ${{ matrix.engine-mode }}
 
       - name: Upload coverage to Codecov
         if: always() && matrix.os == 'macos-latest' && matrix.python-version == '3.12'
@@ -387,7 +410,7 @@ jobs:
 
       - name: Run unit tests on the base install
         run: |
-          uv run --no-sync pytest -n auto -m "not integration" --tb=short --shard ${{ matrix.shard }}
+          uv run --no-sync pytest -n auto -m "not integration" --dist=load --tb=short --shard ${{ matrix.shard }}
 
   test-integration:
     name: Integration Tests (ubuntu-latest, shard ${{ matrix.shard }})
