@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import anyio
+from anyio.lowlevel import checkpoint_if_cancelled
 from loguru import logger
 from mcp.types import ToolAnnotations
 from pydantic_ai import Agent, DeferredToolRequests, Tool
@@ -313,28 +315,35 @@ async def _run_in_thread[**P, T](
     delete missed (issue #2920). The cancellation is delivered once the
     thread has ended, so a lock taken around this call is held as long as
     the work it guards runs.
+
+    What is delivered then has to be the cancellation that arrived, never a
+    new one. The server cancels a request through that request's anyio scope,
+    which catches only its own cancellation: any other passed it, ended the
+    session's task group, and shut the server down for every later call.
     """
     work = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
-    cancelled = False
-    while True:
-        try:
-            result = await asyncio.shield(work)
-        except asyncio.CancelledError:
-            if work.cancelled():
-                raise
-            cancelled = True
-            continue
-        except Exception as exc:
-            if cancelled:
-                # The caller was cancelled and gets its cancellation, not the
-                # failure of work it no longer waits for (bot review on PR
-                # #2987); the failure stays attached as its cause.
-                raise asyncio.CancelledError from exc
-            raise
-        break
-    if cancelled:
-        raise asyncio.CancelledError
-    return result
+    cancellation: asyncio.CancelledError | None = None
+    # anyio cancels a task again on every pass of the event loop until it
+    # leaves the scope, which kept the loop spinning for as long as the thread
+    # ran. Shielded, the scope's cancellation waits for the checkpoint below;
+    # the loop here is for a plain `Task.cancel()`, which no shield holds back.
+    with anyio.CancelScope(shield=True):
+        while not work.done():
+            try:
+                await asyncio.wait((work,))
+            except asyncio.CancelledError as exc:
+                cancellation = exc
+    # The caller of a cancelled request gets its cancellation, not the failure
+    # of work it no longer waits for (bot review on PR #2987); that failure
+    # stays attached as the cancellation's cause.
+    failure = work.exception()
+    try:
+        await checkpoint_if_cancelled()
+        if cancellation is not None:
+            raise cancellation
+    except asyncio.CancelledError as exc:
+        raise exc from failure
+    return work.result()
 
 
 def _plain_function(tool: Tool) -> ToolFuncPlain[...]:
