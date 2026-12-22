@@ -8,7 +8,7 @@ from tree_sitter import Language, Node, Query, QueryCursor
 
 from . import constants as cs
 
-_MATCH_PREDICATE = re.compile(cs.QUERY_MATCH_PREDICATE_PATTERN)
+_MATCH_PREDICATE = re.compile("(\\(\\s*#)((?:any-)?(?:not-)?match\\?)(?=\\s)")
 
 
 def rewrite_match_predicates(source: str) -> str:
@@ -34,12 +34,12 @@ def _holds(
     captures: Mapping[str, Sequence[Node]],
 ) -> bool:
     name = predicate.removeprefix(cs.QUERY_PREDICATE_REWRITE_PREFIX)
-    is_any = name.startswith(cs.QUERY_PREDICATE_ANY)
-    is_positive = cs.QUERY_PREDICATE_NOT not in name
+    is_any = name.startswith("any-")
+    is_positive = "not-" not in name
     (capture, capture_kind), (regex, regex_kind) = args
     if (capture_kind, regex_kind) != (
         cs.QUERY_PREDICATE_ARG_CAPTURE,
-        cs.QUERY_PREDICATE_ARG_STRING,
+        "string",
     ):
         return False
     pattern = _pattern(regex)

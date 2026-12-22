@@ -17,55 +17,15 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from ..constants.embedded_graph import (
-    EG_COL_COUNT,
     EG_COL_LABEL,
-    EG_COL_PROPERTIES,
-    EG_COL_QUERY_PLAN,
-    EG_COL_STORAGE_NAME,
-    EG_COL_STORAGE_VALUE,
     EG_COMPILE_CACHE_SIZE,
-    EG_ERR_DELETE_ATTACHED,
     EG_ERR_LABEL_COUNT,
-    EG_ERR_MERGE_NULL,
-    EG_ERR_MISSING_PARAM,
-    EG_ERR_NOT_ENTITY,
-    EG_ERR_NOT_JSON,
-    EG_ERR_READ_ONLY,
     EG_ERR_TIMEOUT,
-    EG_ERR_UNKNOWN_PROCEDURE,
     EG_ERR_UNSUPPORTED,
-    EG_ERR_YIELD,
     EG_IDENT_EXTRA,
     EG_PLAN_CALL_OF,
-    EG_PLAN_CREATE,
-    EG_PLAN_DELETE,
-    EG_PLAN_EXPAND,
-    EG_PLAN_EXPAND_VARIABLE,
-    EG_PLAN_FILTER,
-    EG_PLAN_FOREACH,
-    EG_PLAN_MERGE,
-    EG_PLAN_OPTIONAL,
-    EG_PLAN_PRODUCE,
-    EG_PLAN_REMOVE,
-    EG_PLAN_ROW,
-    EG_PLAN_SCAN,
-    EG_PLAN_SCHEMA,
-    EG_PLAN_SET,
-    EG_PLAN_UNION,
-    EG_PLAN_UNWIND,
-    EG_PREFIX_UPPER_BOUND,
     EG_PROGRESS_STEPS,
-    EG_PROP_INDEX_NAME,
-    EG_PROP_INDEX_SQL,
-    EG_STORAGE_EDGE_COUNT,
-    EG_STORAGE_VERTEX_COUNT,
-    EG_WHAT_CREATE_REL,
-    EG_WHAT_MERGE_PATH,
-    EG_WHAT_MERGE_REL,
     EG_WHAT_PATH_VARIABLES,
-    EG_WHAT_READ_WITHOUT_RETURN,
-    EG_WHAT_REMOVE_LABEL,
-    EG_WHAT_UNION_UPDATES,
     EgDecode,
     EgDirection,
     EgForm,
@@ -108,14 +68,14 @@ _WRITE_CLAUSES = (a.Create, a.Merge, a.SetClause, a.Remove, a.Delete, a.Foreach,
 
 # The one operator each clause other than MATCH and CALL plans as.
 _PLAN_OPS: tuple[tuple[type[a.Clause], str], ...] = (
-    (a.Unwind, EG_PLAN_UNWIND),
-    (a.Projection, EG_PLAN_PRODUCE),
-    (a.Create, EG_PLAN_CREATE),
-    (a.Merge, EG_PLAN_MERGE),
-    (a.SetClause, EG_PLAN_SET),
-    (a.Remove, EG_PLAN_REMOVE),
-    (a.Delete, EG_PLAN_DELETE),
-    (a.Foreach, EG_PLAN_FOREACH),
+    (a.Unwind, "Unwind"),
+    (a.Projection, "Produce"),
+    (a.Create, "CreateNode"),
+    (a.Merge, "Merge"),
+    (a.SetClause, "SetProperties"),
+    (a.Remove, "RemoveProperties"),
+    (a.Delete, "Delete"),
+    (a.Foreach, "Foreach"),
 )
 
 _SQL_REFRESH_KEY = sq.refresh_key(NODE_UNIQUE_CONSTRAINTS)
@@ -155,10 +115,10 @@ def _json_default(
 def bind_value(spec: ParamSpec, params: CypherParams) -> SqlValue:
     """A parameter as SQLite binds it: JSON text for anything structured."""
     if spec.name not in params:
-        raise CompileError(EG_ERR_MISSING_PARAM.format(name=spec.name))
+        raise CompileError(f"parameter ${spec.name} was not supplied")
     value = params[spec.name]
     if spec.mode == EgParamMode.UPPER:
-        return None if value is None else f"{value}{EG_PREFIX_UPPER_BOUND}"
+        return None if value is None else f"{value}{'\U0010ffff'}"
     if value is None:
         return None
     if spec.mode == EgParamMode.JSON:
@@ -174,14 +134,14 @@ def _entity_id(value: JsonValue) -> int:
     """A node or relationship id, as SQLite stores it: an integer."""
     if isinstance(value, int):
         return value
-    raise CompileError(EG_ERR_NOT_ENTITY.format(value=value))
+    raise CompileError(f"expected a node or relationship id, got {value!r}")
 
 
 def _json(value: JsonValue) -> JsonValue:
     """A value the compiler emitted as JSON text, decoded."""
     if isinstance(value, str):
         return json.loads(value)
-    raise CompileError(EG_ERR_NOT_JSON.format(value=value))
+    raise CompileError(f"expected a JSON value, got {value!r}")
 
 
 def _json_map(value: JsonValue) -> dict[str, JsonValue]:
@@ -260,7 +220,7 @@ def compile_read(
         *body, last = part.clauses
         if not (isinstance(last, a.Projection) and last.is_return):
             raise CompileError(
-                EG_ERR_UNSUPPORTED.format(what=EG_WHAT_READ_WITHOUT_RETURN)
+                EG_ERR_UNSUPPORTED.format(what="a read query without RETURN")
             )
         live = live_after(part.clauses)
         for clause, after in zip(body, live):
@@ -348,7 +308,7 @@ class Executor:
         writes = _has_updates(stmt)
         mutates = _mutates(stmt)
         if mutates and self.read_only:
-            raise CompileError(EG_ERR_READ_ONLY)
+            raise CompileError("the read-only connection refused a write")
         return self._transaction(
             mutates,
             timeout_s,
@@ -409,7 +369,9 @@ class Executor:
                 decode_rows([c.decode for c in plan.columns], rows, decode),
             )
         if len(stmt.parts) > 1:
-            raise CompileError(EG_ERR_UNSUPPORTED.format(what=EG_WHAT_UNION_UPDATES))
+            raise CompileError(
+                EG_ERR_UNSUPPORTED.format(what="UNION with updating clauses")
+            )
         ctx = Ctx(dict(sig), self.json_arrow, walks)
         return _Run(self, ctx, params).single(stmt.parts[0])
 
@@ -422,14 +384,14 @@ class Executor:
     def _schema(self, cmd: a.SchemaCommand) -> Result:
         if cmd.kind == EgSchemaKind.SHOW_CONSTRAINTS:
             return Result(
-                [EG_COL_LABEL, EG_COL_PROPERTIES],
+                [EG_COL_LABEL, "properties"],
                 [(label, [prop]) for label, prop in NODE_UNIQUE_CONSTRAINTS.items()],
             )
         if cmd.kind == EgSchemaKind.SHOW_STORAGE:
             return self._storage_info()
         if cmd.kind == EgSchemaKind.SHOW_INDEXES:
             rows = self.conn.execute(sq.LIST_NODE_INDEXES).fetchall()
-            return Result([EG_COL_LABEL, EG_COL_COUNT], [(r[0], None) for r in rows])
+            return Result([EG_COL_LABEL, "count"], [(r[0], None) for r in rows])
         if cmd.kind == EgSchemaKind.CREATE_INDEX and cmd.label:
             self._create_indexes(cmd.label, cmd.props)
         return Result([], [])
@@ -438,8 +400,8 @@ class Executor:
         nodes = self.conn.execute(sq.COUNT_NODES).fetchone()[0]
         edges = self.conn.execute(sq.COUNT_EDGES).fetchone()[0]
         return Result(
-            [EG_COL_STORAGE_NAME, EG_COL_STORAGE_VALUE],
-            [(EG_STORAGE_VERTEX_COUNT, nodes), (EG_STORAGE_EDGE_COUNT, edges)],
+            ["storage info", "value"],
+            [("vertex_count", nodes), ("edge_count", edges)],
         )
 
     def _create_indexes(self, label: str, props: Sequence[str]) -> None:
@@ -449,8 +411,8 @@ class Executor:
             if not prop.replace(EG_IDENT_EXTRA, sq.NOTHING).isalnum():
                 continue
             self.conn.execute(
-                EG_PROP_INDEX_SQL.format(
-                    name=EG_PROP_INDEX_NAME.format(prop=prop),
+                "CREATE INDEX IF NOT EXISTS {name} ON cgr_nodes(label, json_extract(props, {path}))".format(
+                    name=f"cgr_nodes_prop_{prop}",
                     path=sq.json_path(prop),
                 )
             )
@@ -676,7 +638,7 @@ class _Run:
                     continue
                 if item.kind == EgRemoveKind.LABEL:
                     raise CompileError(
-                        EG_ERR_UNSUPPORTED.format(what=EG_WHAT_REMOVE_LABEL)
+                        EG_ERR_UNSUPPORTED.format(what="REMOVE of a label")
                     )
                 table = self._table_of(stage.vars[item.var].t)
                 self.conn.execute(
@@ -702,7 +664,9 @@ class _Run:
             if clause.detach:
                 self.conn.execute(sq.DETACH_NODE, (node, node))
             elif self.conn.execute(sq.NODE_HAS_EDGES, (node, node)).fetchone():
-                raise CompileError(EG_ERR_DELETE_ATTACHED.format(id=node))
+                raise CompileError(
+                    f"cannot delete node {node}: it still has relationships; use DETACH DELETE"
+                )
             self.conn.execute(sq.DELETE_NODE, (node,))
 
     def _merge(self, stage: Stage, clause: a.Merge) -> Stage:
@@ -716,7 +680,9 @@ class _Run:
             for n in pattern.nodes
         ):
             return self._merge_rel(stage, clause)
-        raise CompileError(EG_ERR_UNSUPPORTED.format(what=EG_WHAT_MERGE_PATH))
+        raise CompileError(
+            EG_ERR_UNSUPPORTED.format(what="MERGE of a path with unbound nodes")
+        )
 
     def _merge_node(self, stage: Stage, clause: a.Merge, np: a.NodePattern) -> Stage:
         if len(np.labels) != 1:
@@ -735,7 +701,9 @@ class _Run:
             doc: dict[str, JsonValue] = {}
             for (key, _), raw in zip(props, row_values):
                 if raw is None:
-                    raise CompileError(EG_ERR_MERGE_NULL.format(key=key))
+                    raise CompileError(
+                        f"cannot MERGE a pattern whose property {key} is null"
+                    )
                 doc[key] = _json(raw)
             node_id, was_created = self._find_or_create_node(label, key_prop, doc)
             bound.append(node_id)
@@ -766,7 +734,9 @@ class _Run:
         pattern = clause.pattern
         rp = pattern.rels[0]
         if len(rp.types) != 1 or rp.var_length is not None:
-            raise CompileError(EG_ERR_UNSUPPORTED.format(what=EG_WHAT_MERGE_REL))
+            raise CompileError(
+                EG_ERR_UNSUPPORTED.format(what="MERGE of this relationship")
+            )
         rel_type = rp.types[0]
         left_var, right_var = str(pattern.nodes[0].var), str(pattern.nodes[1].var)
         props = rp.props.items if isinstance(rp.props, a.MapLit) else ()
@@ -916,7 +886,9 @@ class _Run:
     ) -> int:
         doc = _json_map(next(props)) if rel.props is not None else {}
         if len(rel.types) != 1 or rel.direction == EgDirection.BOTH:
-            raise CompileError(EG_ERR_UNSUPPORTED.format(what=EG_WHAT_CREATE_REL))
+            raise CompileError(
+                EG_ERR_UNSUPPORTED.format(what="CREATE of this relationship")
+            )
         src, dst = (right, left) if rel.direction == EgDirection.IN else (left, right)
         cur = self.conn.execute(
             sq.INSERT_EDGE,
@@ -967,13 +939,13 @@ class _Run:
     def _call(self, stage: Stage, clause: a.Call) -> Stage:
         spec = PROCEDURES.get(clause.procedure)
         if spec is None:
-            raise CompileError(EG_ERR_UNKNOWN_PROCEDURE.format(name=clause.procedure))
+            raise CompileError(f"unknown procedure {clause.procedure}")
         columns = dict(spec.columns)
         yields = clause.yields or tuple(a.YieldItem(c, c) for c in columns)
         for y in yields:
             if y.name not in columns:
                 raise CompileError(
-                    EG_ERR_YIELD.format(name=clause.procedure, column=y.name)
+                    f"procedure {clause.procedure} has no output column {y.name}"
                 )
         rows = self._rows(stage)
         args_values = self._eval(stage, [(arg, EgForm.RAW) for arg in clause.args])
@@ -1088,8 +1060,8 @@ def _to_column(t: T, value: JsonValue | ProcValue) -> SqlValue:
 
 def _explain(query: a.Query) -> Result:
     return Result(
-        [EG_COL_QUERY_PLAN],
-        [(EG_PLAN_ROW.format(op=op),) for op in plan_operator_names(query)],
+        ["QUERY PLAN"],
+        [(f" * {op}",) for op in plan_operator_names(query)],
     )
 
 
@@ -1098,7 +1070,7 @@ def plan_operator_names(query: a.Query) -> list[str]:
     ops: list[str] = []
     for i, part in enumerate(query.parts):
         if i:
-            ops.append(EG_PLAN_UNION)
+            ops.append("Union")
         for clause in part.clauses:
             ops.extend(_clause_ops(clause))
     return ops
@@ -1112,17 +1084,17 @@ def _clause_ops(clause: a.Clause) -> list[str]:
     for kind, op in _PLAN_OPS:
         if isinstance(clause, kind):
             return [op]
-    return [EG_PLAN_SCHEMA]
+    return ["SchemaChange"]
 
 
 def _match_ops(clause: a.Match) -> list[str]:
-    ops = [EG_PLAN_SCAN]
+    ops = ["ScanAll"]
     if any(r.var_length for p in clause.patterns for r in p.rels):
-        ops.append(EG_PLAN_EXPAND_VARIABLE)
+        ops.append("ExpandVariable")
     if any(p.rels for p in clause.patterns):
-        ops.append(EG_PLAN_EXPAND)
+        ops.append("Expand")
     if clause.where is not None:
-        ops.append(EG_PLAN_FILTER)
+        ops.append("Filter")
     if clause.optional:
-        ops.append(EG_PLAN_OPTIONAL)
+        ops.append("Optional")
     return ops

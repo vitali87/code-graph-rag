@@ -102,3 +102,41 @@ def test_pre_merge_verifier_recognizes_legacy_and_versioned_wheel_smoke() -> Non
         assert "Wheel Smoke" not in missing_aggregated_jobs([{"name": name}])
     assert aggregated_job_for("Wheel Smoke Imposter") is None
     assert "Wheel Smoke" in missing_aggregated_jobs([{"name": "Wheel Smoke Imposter"}])
+
+
+def test_unit_suite_jobs_use_dist_load_and_ubuntu_py313_uses_quarters() -> None:
+    workflows_dir = WORKFLOW.parent
+    ci_jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    sonar_jobs = yaml.safe_load(
+        (workflows_dir / "sonarcloud.yml").read_text(encoding="utf-8")
+    )["jobs"]
+
+    unit_steps = [
+        (name, step.get("run", ""))
+        for name, job in (
+            ("ci:test-unit", ci_jobs["test-unit"]),
+            ("ci:test-unit-base", ci_jobs["test-unit-base"]),
+            ("sonarcloud", sonar_jobs["sonarcloud"]),
+        )
+        for step in job["steps"]
+        if 'pytest -n auto -m "not integration"' in (step.get("run") or "")
+    ]
+    assert len(unit_steps) == 4
+    for name, script in unit_steps:
+        assert "--dist=load" in script, (
+            f"{name} must pass --dist=load so xdist loadgroup cannot deadlock on worker crashes"
+        )
+
+    exclude = ci_jobs["test-unit"]["strategy"]["matrix"]["exclude"]
+    for half in ("1/2", "2/2"):
+        assert {
+            "os": HOSTED,
+            "python-version": "3.13",
+            "shard": half,
+        } in exclude
+    for quarter in ("1/4", "2/4", "3/4", "4/4"):
+        assert {
+            "os": HOSTED,
+            "python-version": "3.13",
+            "shard": quarter,
+        } not in exclude
