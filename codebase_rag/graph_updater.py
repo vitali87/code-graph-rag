@@ -5125,12 +5125,18 @@ class GraphUpdater:
             )
 
     def _emit_route_call_endpoints(
-        self, only: set[str] | None = None, *, refresh_php: bool = False
+        self,
+        only: set[str] | None = None,
+        *,
+        refresh_php: bool = False,
+        prefetched_php_paths: list[tuple[str, Path]] | None = None,
     ) -> None:
         if not self.capture.rel_enabled(cs.RelationshipType.EXPOSES):
             return
         modules, php_complete = self._route_module_asts(
-            only=only, refresh_php=refresh_php
+            only=only,
+            refresh_php=refresh_php,
+            prefetched_php_paths=prefetched_php_paths,
         )
         if not php_complete:
             self._exposes_cleanup_skipped = True
@@ -5292,7 +5298,11 @@ class GraphUpdater:
         return cs.NodeLabel.MODULE, module_qn
 
     def _route_module_files(
-        self, only: set[str] | None, *, refresh_php: bool
+        self,
+        only: set[str] | None,
+        *,
+        refresh_php: bool,
+        prefetched_php_paths: list[tuple[str, Path]] | None = None,
     ) -> tuple[dict[str, Path], bool]:
         dp = self.factory.definition_processor
         files: dict[str, Path] = dict(dp.module_qn_to_file_path)
@@ -5307,7 +5317,10 @@ class GraphUpdater:
         # A removed registration can leave its EXPOSES on a controller
         # in another file. Rebuild the PHP set together, including
         # unchanged registrations pointing to the same controller.
-        php_paths, ok = self._discover_graph_route_module_paths(cs.PHP_EXTENSIONS)
+        if prefetched_php_paths is not None:
+            php_paths, ok = prefetched_php_paths, True
+        else:
+            php_paths, ok = self._discover_graph_route_module_paths(cs.PHP_EXTENSIONS)
         for qn, path in php_paths:
             files.setdefault(qn, path)
         return files, ok
@@ -5320,6 +5333,8 @@ class GraphUpdater:
         apart: list[str],
     ) -> tuple[Node, cs.SupportedLanguage] | None:
         if key not in engine_read:
+            if self._safe_graph_route_path(key) is None:
+                return None
             entry = self.ast_cache.load(path)
             if entry is None and path.suffix.lower() in cs.PHP_EXTENSIONS:
                 apart.append(key)
@@ -5332,9 +5347,17 @@ class GraphUpdater:
         return None
 
     def _route_module_asts(
-        self, only: set[str] | None = None, *, refresh_php: bool = False
+        self,
+        only: set[str] | None = None,
+        *,
+        refresh_php: bool = False,
+        prefetched_php_paths: list[tuple[str, Path]] | None = None,
     ) -> tuple[dict[str, tuple[Node, cs.SupportedLanguage, Path]], bool]:
-        files, php_complete = self._route_module_files(only, refresh_php=refresh_php)
+        files, php_complete = self._route_module_files(
+            only,
+            refresh_php=refresh_php,
+            prefetched_php_paths=prefetched_php_paths,
+        )
         engine_read = self._go_route_digests(files.values())
         out: dict[str, tuple[Node, cs.SupportedLanguage, Path]] = {}
         apart: list[str] = []
@@ -5381,6 +5404,29 @@ class GraphUpdater:
             return False
         return matches_test_path(relative.as_posix())
 
+    def _safe_graph_route_path(self, rel_path: str) -> Path | None:
+        # Graph rows are stored paths, not freshly walked entries: reject
+        # absolute/escaping paths, symlinks or escaping junctions on any
+        # segment below repo_path, and anything resolving outside repo_path.
+        rel = Path(rel_path)
+        if rel.is_absolute() or ".." in rel.parts:
+            return None
+        current = self.repo_path
+        for part in rel.parts:
+            current = current / part
+            if path_utils.is_symlink_entry(current) or path_utils.is_junction_left_out(
+                current, self.repo_path
+            ):
+                return None
+        try:
+            resolved = current.resolve()
+            root = self.repo_path.resolve()
+        except OSError:
+            return None
+        if not resolved.is_relative_to(root):
+            return None
+        return current
+
     def _discover_graph_route_module_paths(
         self, extensions: tuple[str, ...] = ROUTE_MODULE_EXTENSIONS
     ) -> tuple[list[tuple[str, Path]], bool]:
@@ -5402,8 +5448,13 @@ class GraphUpdater:
                 continue
             qn, rel_path = row.get(cs.KEY_QUALIFIED_NAME), row.get(cs.KEY_PATH)
             # `svc.` also selects `svc.v2`'s modules (issues #2126, #1991).
-            if isinstance(qn, str) and isinstance(rel_path, str) and self._owns(qn):
-                out.append((qn, self.repo_path / rel_path))
+            if (
+                isinstance(qn, str)
+                and isinstance(rel_path, str)
+                and self._owns(qn)
+                and (safe_path := self._safe_graph_route_path(rel_path)) is not None
+            ):
+                out.append((qn, safe_path))
         # These modules feed the EXPOSES cleanup, a DELETE. With the registry
         # unread, ownership degrades to the prefix rule and `svc.v2`'s
         # modules pass as `svc`'s, so read nothing, as a failed module read
@@ -13769,8 +13820,26 @@ class GraphUpdater:
         self._rerun_frontends_for(touched_languages)
         return parsed
 
+    def _prefetch_php_route_module_paths(
+        self, all_keys: Iterable[str], gone: Mapping[str, Path]
+    ) -> list[tuple[str, Path]] | None:
+        if not self.capture.rel_enabled(cs.RelationshipType.EXPOSES) or not any(
+            key.endswith(cs.EXT_PHP) for key in all_keys
+        ):
+            return None
+        php_paths, ok = self._discover_graph_route_module_paths(cs.PHP_EXTENSIONS)
+        if not ok:
+            raise RuntimeError("Could not read PHP route modules from the graph")
+        gone_paths = set(gone.values())
+        return [(qn, path) for qn, path in php_paths if path not in gone_paths]
+
     def _reingest_resolve(
-        self, reparse: dict[str, Path], captured: list[ResultRow], *, refresh_php: bool
+        self,
+        reparse: dict[str, Path],
+        captured: list[ResultRow],
+        *,
+        refresh_php: bool,
+        prefetched_php_paths: list[tuple[str, Path]] | None = None,
     ) -> None:
         # The deferred definition-level stages run() applies after Pass 2
         # (C/C++ macros and includes, containment, forward declarations,
@@ -13806,7 +13875,11 @@ class GraphUpdater:
             if module_path in reparsed_paths
         }
         self._emit_pending_endpoints(only=touched_modules)
-        self._emit_route_call_endpoints(only=touched_modules, refresh_php=refresh_php)
+        self._emit_route_call_endpoints(
+            only=touched_modules,
+            refresh_php=refresh_php,
+            prefetched_php_paths=prefetched_php_paths,
+        )
         # A scoped pass covers only the touched modules, so it can owe a
         # cleanup but never settle one owed from elsewhere.
         self._record_exposes_cleanup(cleared_by_this_run=False)
@@ -14074,6 +14147,7 @@ class GraphUpdater:
             all_keys = sorted({*present, *gone, *survivors, *affected})
             captured = self._capture_inbound_edges(all_keys)
             captured_trace = self._capture_trace_edges(all_keys)
+            prefetched_php_paths = self._prefetch_php_route_module_paths(all_keys, gone)
         except Exception as exc:
             raise ReingestAborted(str(exc)) from exc
         # The caller's last word before the first write. Still inside the
@@ -14185,6 +14259,7 @@ class GraphUpdater:
                 reparse,
                 captured,
                 refresh_php=any(key.endswith(cs.EXT_PHP) for key in (*reparse, *gone)),
+                prefetched_php_paths=prefetched_php_paths,
             )
         finally:
             self._reingest_rows_then_trace_edges(captured_trace, gone.keys())

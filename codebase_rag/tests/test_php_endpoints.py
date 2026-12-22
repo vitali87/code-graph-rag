@@ -409,10 +409,11 @@ def test_incomplete_php_refresh_preserves_controller_edges_and_marks_retry(
         assert routes() == ["GET /old"]
         assert (u_unreadable.state_dir / cs.EXPOSES_CLEANUP_PENDING_FILENAME).exists()
 
-        # A failed PHP route-module discovery query must record a retry rather
-        # than treating discovery failure as a successful empty result.
-        marker = u_unreadable.state_dir / cs.EXPOSES_CLEANUP_PENDING_FILENAME
-        marker.unlink(missing_ok=True)
+        # A failed PHP route-module discovery query when editing a controller
+        # must abort BEFORE deleting the controller subtree so its EXPOSES
+        # edge from an unchanged route file is never lost.
+        from codebase_rag.graph_updater import ReingestAborted
+
         u_failed = updater()
         graph_cls = type(graph)
         real_fetch = graph_cls.fetch_all
@@ -424,7 +425,26 @@ def test_incomplete_php_refresh_preserves_controller_edges_and_marks_retry(
 
         with monkeypatch.context() as ctx:
             ctx.setattr(graph_cls, "fetch_all", fail_module_query)
-            other.write_text("<?php\n// changed again\n", encoding="utf-8")
-            u_failed.reingest(["routes/extra.php"])
+            (repo / "app/Media.php").write_text(
+                _CONTROLLER + "\n// edited\n", encoding="utf-8"
+            )
+            with pytest.raises(ReingestAborted):
+                u_failed.reingest(["app/Media.php"])
+        assert not u_failed.reingest_mutated
         assert routes() == ["GET /old"]
-        assert (u_failed.state_dir / cs.EXPOSES_CLEANUP_PENDING_FILENAME).exists()
+
+        # A previously indexed PHP route path replaced by a symlink outside
+        # the checkout must never be opened or leak routes during scoped refresh.
+        outside = tmp_path / "outside.php"
+        outside.write_text(
+            _IMPORTS + "Route::get('leaked', Photo::class);", encoding="utf-8"
+        )
+        route.unlink()
+        try:
+            route.symlink_to(outside)
+        except OSError:
+            pytest.skip("symlinks not supported on this platform")
+        u_symlink = updater()
+        other.write_text("<?php\n// trigger php refresh\n", encoding="utf-8")
+        u_symlink.reingest(["routes/extra.php"])
+        assert "GET /leaked" not in routes()
