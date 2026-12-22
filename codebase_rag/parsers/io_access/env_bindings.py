@@ -17,6 +17,7 @@ from ... import constants as cs
 from .descriptor import LanguageDescriptor
 from .extract import DYNAMIC_TARGET, is_require_alias
 from .models import ResourceKind
+from .shared import callable_param_names
 
 # (value field, pattern field) of each binding that can destructure a value:
 # a declarator (`const {..} = v`), an assignment (`({..} = v)`), a JS
@@ -59,43 +60,45 @@ def destructured_pattern(value: Node) -> Node | None:
     return None
 
 
+def _object_pattern_entry(child: Node) -> tuple[str | None, str] | None:
+    if child.type == cs.TS_SHORTHAND_PROPERTY_IDENTIFIER_PATTERN:
+        name = _text(child)
+        return (name, name) if name is not None else None
+    if child.type == cs.TS_OBJECT_ASSIGNMENT_PATTERN:
+        name = _text(child.child_by_field_name(cs.FIELD_LEFT))
+        return (name, name) if name is not None else None
+    if child.type == cs.TS_PAIR_PATTERN:
+        key = _property_key(child.child_by_field_name(cs.FIELD_KEY))
+        return _pattern_local(child.child_by_field_name(cs.FIELD_VALUE)), key
+    if child.type == cs.TS_REST_PATTERN:
+        local = next(
+            (c for c in child.named_children if c.type == cs.TS_PY_IDENTIFIER), None
+        )
+        return _text(local), DYNAMIC_TARGET
+    return None
+
+
 def object_pattern_reads(pattern: Node) -> list[tuple[str | None, str]]:
-    """(bound local, property key) for each property the pattern reads. The
-    key is the property name, not the local (`{ PORT: port }` reads PORT); a
-    `...rest` element takes every other key, so its key is dynamic; a nested
-    pattern binds no single local."""
-    reads: list[tuple[str | None, str]] = []
-    for child in pattern.named_children:
-        if child.type == cs.TS_SHORTHAND_PROPERTY_IDENTIFIER_PATTERN:
-            name = _text(child)
-            if name is not None:
-                reads.append((name, name))
-        elif child.type == cs.TS_OBJECT_ASSIGNMENT_PATTERN:
-            name = _text(child.child_by_field_name(cs.FIELD_LEFT))
-            if name is not None:
-                reads.append((name, name))
-        elif child.type == cs.TS_PAIR_PATTERN:
-            key = _property_key(child.child_by_field_name(cs.FIELD_KEY))
-            reads.append(
-                (_pattern_local(child.child_by_field_name(cs.FIELD_VALUE)), key)
-            )
-        elif child.type == cs.TS_REST_PATTERN:
-            local = next(
-                (c for c in child.named_children if c.type == cs.TS_PY_IDENTIFIER), None
-            )
-            reads.append((_text(local), DYNAMIC_TARGET))
-    return reads
+    """(bound local, property key) for each property the pattern reads.
+
+    Key is the property name (`{ PORT: port }` reads PORT); `...rest` takes a
+    dynamic key; nested patterns bind no single local.
+    """
+    return [
+        entry
+        for child in pattern.named_children
+        if (entry := _object_pattern_entry(child)) is not None
+    ]
 
 
 class EnvAliases:
-    """Resolves the `env` of `env.PORT` to the env mapping it stands for
-    (`const env = process.env`), at each access, by lexical scope: the nearest
-    scope around the access that declares the name decides (bot review on PR
-    #2767). It is an alias only when that declaration and every assignment to
-    it is the mapping itself; a parameter, a `catch` binding or a declaration
-    of anything else is not. `import_is_live` judges a mapping's head
-    (`process`) by the module's imports alone; its local bindings are read
-    where each alias is bound."""
+    """Resolves `env` in `env.PORT` (`const env = process.env`) by lexical scope.
+
+    The nearest enclosing declaration decides; it is an alias only when that
+    declaration and every preceding assignment bind the same env mapping
+    (parameters, `catch` bindings, and non-env declarations are rejected).
+    `import_is_live` checks a mapping head against module imports alone.
+    """
 
     def __init__(
         self,
@@ -120,9 +123,7 @@ class EnvAliases:
         ] = {}
 
     def for_scope(self, scope_node: Node) -> EnvAliases:
-        """The aliases accesses inside `scope_node` can resolve: an inline
-        callback walked as part of its caller binds names of its own, which
-        the caller's candidate search skipped as a nested scope."""
+        """Aliases resolvable inside an inline callback walked as part of its caller."""
         return EnvAliases(
             scope_node, self._descriptor, self._member_reads, self._import_is_live
         )
@@ -139,28 +140,33 @@ class EnvAliases:
         while scope is not None:
             values = _declared_values(scope, name, self._descriptor)
             if values is not None:
-                key = (scope.id, name)
-                if key not in self._declarations:
-                    self._declarations[key] = (
-                        self._kind(values),
-                        _assigned_values(scope, name, self._descriptor),
-                    )
-                kind, assignments = self._declarations[key]
-                if kind is None:
-                    return None
-                # Only a rebinding that can run before this access counts
-                # (bot review on PR #2767): `env.PORT` above `env = {}` still
-                # reads the env.
-                preceding = [
-                    value
-                    for assignment, value in assignments
-                    if _may_run_before(assignment, obj, scope, self._descriptor)
-                ]
-                if preceding and self._kind(preceding) != kind:
-                    return None
-                return kind
+                return self._declaration_kind(scope, name, values, obj)
             scope = scope.parent
         return None
+
+    def _declaration_kind(
+        self,
+        scope: Node,
+        name: str,
+        values: list[Node | None],
+        access: Node,
+    ) -> ResourceKind | None:
+        key = (scope.id, name)
+        if key not in self._declarations:
+            self._declarations[key] = (
+                self._kind(values),
+                _assigned_values(scope, name, self._descriptor),
+            )
+        kind, assignments = self._declarations[key]
+        if kind is None:
+            return None
+        # Only rebindings that may run before this access invalidate the alias.
+        preceding = [
+            value
+            for assignment, value in assignments
+            if _may_run_before(assignment, access, scope, self._descriptor)
+        ]
+        return None if preceding and self._kind(preceding) != kind else kind
 
     def _kind(self, values: list[Node | None]) -> ResourceKind | None:
         # The one kind every value is, None when they are not all one mapping.
@@ -170,10 +176,8 @@ class EnvAliases:
         return kinds.pop() if len(kinds) == 1 else None
 
     def _mapping_kind(self, value: Node) -> ResourceKind | None:
-        # The mapping's head is resolved where the alias is bound, not where it
-        # is read (bot review on PR #2767): the reader's parameter `process`
-        # leaves a module alias alone, and a `const process = {..}` beside
-        # the alias makes it no env mapping.
+        # Resolve the mapping head at the alias binding site, not the read site,
+        # so a reader's `process` parameter leaves a module alias intact.
         return env_mapping_kind(
             value,
             self._member_reads,
@@ -267,9 +271,8 @@ def _declared_values(
 
 
 def _declaring_statements(scope: Node, descriptor: LanguageDescriptor) -> list[Node]:
-    # The statements whose declarations bind names in `scope`: a block's or
-    # the module's own, or a classic `for (let x = ..; ..; ..)` head's, which
-    # binds `x` for its condition, update and body (Greptile, PR #2767).
+    # Statements whose declarations bind names in `scope` (block/module body or
+    # a classic `for (let x = ...)` initializer).
     if scope.type == cs.TS_JS_FOR_STATEMENT:
         initializer = scope.child_by_field_name(cs.TS_FIELD_INITIALIZER)
         return [initializer] if initializer is not None else []
@@ -310,10 +313,10 @@ def _declares_local(stmt: Node, name: str, descriptor: LanguageDescriptor) -> bo
 
 
 def _head_names(scope: Node, descriptor: LanguageDescriptor) -> set[str] | None:
-    # The names a function's parameters, a `catch` parameter or a declaring
-    # `for...in`/`for...of` head bind; None when `scope` has no such head.
+    # Names bound by a function's parameters, a `catch` parameter, or a declaring
+    # `for...in`/`for...of` head; None otherwise.
     if scope.type in descriptor.nested_scope_types:
-        return _parameter_names(scope, descriptor)
+        return callable_param_names(scope, descriptor)
     if scope.type == cs.TS_JS_CATCH_CLAUSE:
         return _identifiers(scope.child_by_field_name(cs.FIELD_PARAMETER), descriptor)
     if scope.type == cs.TS_JS_FOR_IN_STATEMENT:
@@ -455,44 +458,6 @@ def _bindings(
     return out
 
 
-def _parameter_names(caller_node: Node, descriptor: LanguageDescriptor) -> set[str]:
-    # Every name the parameter list binds: a parameter (destructured or not)
-    # shadows a module-level name of the same spelling. A default value or a
-    # type annotation binds nothing, so `x = process.cwd()` makes no
-    # parameter named `process` (bot review on PR #2767).
-    names: set[str] = set()
-    stack = [
-        params
-        for field in (descriptor.params_field, cs.FIELD_PARAMETER)
-        if (params := caller_node.child_by_field_name(field)) is not None
-    ]
-    while stack:
-        node = stack.pop()
-        if node.type in (
-            descriptor.identifier_type,
-            cs.TS_SHORTHAND_PROPERTY_IDENTIFIER_PATTERN,
-        ):
-            if name := _text(node):
-                names.add(name)
-        elif (bound := _bound_part(node)) is not None:
-            stack.append(bound)
-        elif node.type != cs.TS_TYPE_ANNOTATION:
-            stack.extend(node.named_children)
-    return names
-
-
-def _bound_part(node: Node) -> Node | None:
-    # The part of a parameter form that binds names: a TS parameter's
-    # pattern, a default's left side, a renaming pair's local.
-    if node.type in cs.JS_TS_TYPED_PARAMETER_TYPES:
-        return node.child_by_field_name(cs.TS_FIELD_PATTERN)
-    if node.type in (cs.TS_ASSIGNMENT_PATTERN, cs.TS_OBJECT_ASSIGNMENT_PATTERN):
-        return node.child_by_field_name(cs.FIELD_LEFT)
-    if node.type == cs.TS_PAIR_PATTERN:
-        return node.child_by_field_name(cs.FIELD_VALUE)
-    return None
-
-
 def _scope_nodes(caller_node: Node, descriptor: LanguageDescriptor) -> list[Node]:
     # The caller's own subtree, without the bodies of nested functions, which
     # bind their own names.
@@ -513,8 +478,7 @@ def _top_level_nodes(root: Node, descriptor: LanguageDescriptor) -> list[Node]:
     out: list[Node] = []
     for stmt in root.named_children:
         out.append(stmt)
-        # `export const env = process.env` holds its declarators one level
-        # down, as `_statement_values` reads them (bot review on PR #2767).
+        # Unwrap `export const ...` to reach its inner declarators.
         inner = (
             stmt.child_by_field_name(cs.FIELD_DECLARATION) or stmt
             if stmt.type == cs.TS_EXPORT_STATEMENT

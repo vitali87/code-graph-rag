@@ -171,52 +171,34 @@ class LanguageDescriptor:
     # How a request URL built from module constants and `+` folds into a
     # linkable identity (issue #2521). None where the fold is not wired.
     url_grammar: UrlGrammar | None = None
-    # Container nodes that wrap a binding's targets and values when they are NOT
-    # direct `left`/`right` or `name`/`value` fields on the binding node. Lua's
-    # `assignment_statement` holds its LHS names under a `variable_list` (each a
-    # `name` field) and its RHS values under an `expression_list` (each a `value`
-    # field), so the binding walk descends through these containers. None for the
-    # grammars whose binding node exposes targets/values directly.
+    # Optional binding target/value wrapper containers (Lua `variable_list` /
+    # `expression_list`) when not direct fields on the binding node.
     binding_target_container_type: str | None = None
     binding_value_container_type: str | None = None
 
-    # Definition-time header expressions of a NESTED-scope node that execute in the
-    # ENCLOSING scope, mirroring Python's definition_header_nodes. A TS parameter
-    # decorator (`m(@inject(t) x)`): the `@inject(t)` call runs when the class is
-    # defined, in the enclosing scope, so its taint belongs to that scope -- unlike
-    # the default parameter VALUE `x = f()`, a sibling of the decorator, which runs
-    # at call time in the callee and stays skipped. On hitting a nested-scope node
-    # the lean walk collects header-typed children (pruned at block_scope_type) and
-    # walks them in the current state. Class/method/field decorators and heritage
-    # calls need no entry: their owning nodes are not nested scopes, so the walk
-    # already descends into them. Empty = today's whole-node skip (Go/C/Rust/Java/C#).
+    # Definition-time header children of nested-scope nodes that execute in the
+    # enclosing scope (e.g. TS parameter decorators, pruned at block_scope_type;
+    # excludes call-time default values).
     nested_header_types: frozenset[str] = frozenset()
 
-    # Method names a tainted value passes through unchanged: Rust Result
-    # unwrapping (`.unwrap()`/`.expect()`) and value-preserving conversions
-    # (`s.as_bytes()`, `.clone()`, ...). The flow walk recurses a method-call
-    # receiver ONLY through these, so a terminal method returning an unrelated
-    # value (`.len()`) never propagates the receiver's taint. Empty for languages
-    # that need no such unwrapping (Go's `[]byte(s)` is syntax, handled
-    # separately). Issue #1204.
+    # Value-preserving method names whose return carries the receiver's taint
+    # (e.g. Rust `.unwrap()`/`.expect()`/`.clone()`, unlike terminal `.len()`).
     taint_transparent_methods: frozenset[str] = frozenset()
 
-    # Statement/expression node types that write their operand(s) to STDOUT with no
-    # callee name (PHP `echo $x, $y;` / `print $x`), handled like a keyword sink:
-    # every operand's taint (a `sequence_expression` unwrapped to its elements) flows
-    # to STDOUT. Empty for languages whose output is call- or macro-shaped. Issue #1174.
+    # Keyword stdout-write statements with no callee name (PHP `echo`/`print`);
+    # all operands flow to STDOUT.
     keyword_stdout_write_types: frozenset[str] = frozenset()
 
-    # Field on an `if` node holding the then-branch. Most grammars use `consequence`;
-    # PHP's `if_statement` uses `body` and emits the whole elseif/else chain as
-    # MULTIPLE sibling `alternative` children (issue #1174). The flat if-walker reads
-    # the consequence via this field and gathers every `alternative`.
+    # Field on `if` holding the then-branch (`consequence` in most grammars;
+    # `body` in PHP, where elseif/else appear as sibling `alternative` children).
     if_consequence_field: str = cs.TS_FIELD_CONSEQUENCE
 
-    # True when the language's FUNCTION names are case-insensitive (PHP: `GETENV`
-    # == `getenv`). The registry keys are lowercase, so the callee is lowercased
-    # before sink/handle matching. Variable names and superglobals stay
-    # case-sensitive -- they are matched elsewhere, not through this path. Issue #1174.
+    # Field holding a C-style `for` loop's post-iteration update expression
+    # (`increment` in JS/TS, `update` in Java/C++/Go).
+    loop_update_field: str = cs.FIELD_UPDATE
+
+    # True when function names are case-insensitive (PHP: `GETENV` == `getenv`);
+    # registry keys are lowercase. Variable/superglobal names remain case-sensitive.
     case_insensitive_call_names: bool = False
 
 
@@ -262,6 +244,7 @@ _JS_TS_DESCRIPTOR = LanguageDescriptor(
     assignment_type=cs.TS_JS_ASSIGNMENT_EXPRESSION,
     augmented_assignment_type=cs.TS_JS_AUGMENTED_ASSIGNMENT_EXPRESSION,
     update_expression_type=cs.TS_JS_UPDATE_EXPRESSION,
+    loop_update_field="increment",
 )
 
 _GO_DESCRIPTOR = LanguageDescriptor(
@@ -310,7 +293,7 @@ _GO_DESCRIPTOR = LanguageDescriptor(
 
 _JAVA_DESCRIPTOR = LanguageDescriptor(
     call_type=cs.TS_JAVA_METHOD_INVOCATION,
-    string_type=cs.TS_JAVA_STRING_LITERAL,
+    string_type="string_literal",
     string_content_type=cs.TS_STRING_FRAGMENT,
     keyword_arg_type=None,
     nested_scope_types=frozenset(
@@ -348,10 +331,10 @@ _JAVA_DESCRIPTOR = LanguageDescriptor(
     # field_access (object/field) and array_access (index) shapes.
     macro_type=None,
     member_expression_type=cs.TS_FIELD_ACCESS,
-    subscript_type=cs.TS_JAVA_ARRAY_ACCESS,
+    subscript_type="array_access",
     object_field=cs.FIELD_OBJECT,
-    property_field=cs.JAVA_FIELD_FIELD,
-    subscript_index_field=cs.JAVA_FIELD_INDEX,
+    property_field="field",
+    subscript_index_field="index",
     new_expression_type=cs.TS_OBJECT_CREATION_EXPRESSION,
 )
 
@@ -384,11 +367,11 @@ _RUST_DESCRIPTOR = LanguageDescriptor(
     # Filled with Rust's own field_expression / index_expression shape (not Java's
     # field_access), so a future value-level sink is right.
     member_expression_type=cs.TS_RS_FIELD_EXPRESSION,
-    subscript_type=cs.TS_RS_INDEX_EXPRESSION,
+    subscript_type="index_expression",
     object_field=cs.FIELD_VALUE,
     property_field=cs.RS_FIELD_FIELD,
     taint_transparent_methods=cs.RS_TAINT_TRANSPARENT_METHODS,
-    subscript_index_field=cs.RS_FIELD_INDEX,
+    subscript_index_field="index",
     scope_separator=cs.TS_RS_TOKEN_SCOPE,
     # `let x = env::var(..)` binds via the `pattern` field (a plain identifier for
     # a simple binding), the init under `value`. Used by the flow walk.
@@ -398,7 +381,7 @@ _RUST_DESCRIPTOR = LanguageDescriptor(
 _CPP_DESCRIPTOR = LanguageDescriptor(
     call_type=cs.TS_CPP_CALL_EXPRESSION,
     string_type=cs.TS_CPP_STRING_LITERAL,
-    string_content_type=cs.TS_CPP_STRING_CONTENT,
+    string_content_type="string_content",
     keyword_arg_type=None,
     nested_scope_types=frozenset(
         {cs.TS_CPP_FUNCTION_DEFINITION, cs.TS_CPP_LAMBDA_EXPRESSION}
@@ -427,13 +410,13 @@ _CPP_DESCRIPTOR = LanguageDescriptor(
     member_expression_type=cs.TS_CPP_FIELD_EXPRESSION,
     subscript_type=cs.TS_CPP_SUBSCRIPT_EXPRESSION,
     object_field=cs.CPP_FIELD_ARGUMENT,
-    property_field=cs.CPP_FIELD_FIELD,
-    subscript_index_field=cs.CPP_FIELD_INDICES,
+    property_field="field",
+    subscript_index_field="indices",
     # `std::cout << x` / `std::cerr << x` write STDOUT via the `<<` operator;
     # `in >> word` on a bound fstream handle reads its file (issue #714).
     stream_sink_type=cs.TS_CPP_BINARY_EXPRESSION,
-    stream_sink_operator=cs.CPP_OP_LEFT_SHIFT,
-    stream_extract_operator=cs.CPP_OP_RIGHT_SHIFT,
+    stream_sink_operator="<<",
+    stream_extract_operator=">>",
     # `int x = getenv(...)` binds via the `declarator` field (a nested
     # pointer/reference declarator unwrapped to its identifier), not `name`.
     declarator_name_field=cs.FIELD_DECLARATOR,
@@ -442,8 +425,8 @@ _CPP_DESCRIPTOR = LanguageDescriptor(
 _CSHARP_DESCRIPTOR = LanguageDescriptor(
     taint_transparent_methods=cs.CSHARP_TAINT_TRANSPARENT_METHODS,
     call_type=cs.TS_CSHARP_INVOCATION_EXPRESSION,
-    string_type=cs.TS_CSHARP_STRING_LITERAL,
-    string_content_type=cs.TS_CSHARP_STRING_LITERAL_CONTENT,
+    string_type="string_literal",
+    string_content_type="string_literal_content",
     keyword_arg_type=None,
     nested_scope_types=frozenset(
         {
@@ -487,9 +470,9 @@ _CSHARP_DESCRIPTOR = LanguageDescriptor(
     # C# wraps every call argument in an `argument` node.
     argument_wrapper_type=cs.TS_CSHARP_ARGUMENT,
     tuple_pattern_type=cs.TS_CSHARP_TUPLE_PATTERN,
-    tuple_value_type=cs.TS_CSHARP_TUPLE_EXPRESSION,
+    tuple_value_type="tuple_expression",
     declaration_expression_type=cs.TS_CSHARP_DECLARATION_EXPRESSION,
-    pattern_test_type=cs.TS_CSHARP_IS_PATTERN,
+    pattern_test_type="is_pattern_expression",
     pattern_declaration_type=cs.TS_CSHARP_DECLARATION_PATTERN,
     # `var r = new StreamReader("x")` binds the initialiser as the declarator's
     # last unfielded named child (no `value` field), so the handle walk reads it.
@@ -585,7 +568,7 @@ _PHP_DESCRIPTOR = LanguageDescriptor(
     identifier_type=cs.TS_PHP_VARIABLE_NAME,
     declarator_type=cs.TS_ASSIGNMENT_EXPRESSION,
     params_field=cs.FIELD_PARAMETERS,
-    block_scope_type=cs.TS_PHP_COMPOUND_STATEMENT,
+    block_scope_type="compound_statement",
     extra_declarator_types=frozenset(),
     loop_declarator_types=frozenset(),
     statement_container_type=None,
@@ -596,13 +579,13 @@ _PHP_DESCRIPTOR = LanguageDescriptor(
     macro_type=None,
     # Superglobal reads are subscripts (`$_GET["q"]`); member access (`$o->p`) is
     # wired but unused by any PHP member-read row.
-    member_expression_type=cs.TS_PHP_MEMBER_ACCESS_EXPRESSION,
-    subscript_type=cs.TS_PHP_SUBSCRIPT_EXPRESSION,
+    member_expression_type="member_access_expression",
+    subscript_type="subscript_expression",
     # `$_ENV["K"] = v` overwrites the entry and `.=` / `+=` / `++` read and
     # write it, as for `process.env`; PHP spells these nodes as JS does.
     assignment_type=cs.TS_PHP_ASSIGNMENT_EXPRESSION,
     augmented_assignment_type=cs.TS_PHP_AUGMENTED_ASSIGNMENT_EXPRESSION,
-    update_expression_type=cs.TS_PHP_UPDATE_EXPRESSION,
+    update_expression_type="update_expression",
     object_field=cs.FIELD_OBJECT,
     property_field=cs.TS_FIELD_NAME,
     subscript_index_field=cs.TS_FIELD_INDEX,
@@ -610,9 +593,7 @@ _PHP_DESCRIPTOR = LanguageDescriptor(
     argument_wrapper_type=cs.TS_PHP_ARGUMENT,
     # `echo`/`print` write STDOUT; PHP `if` uses a `body` field + multiple
     # `alternative` children (issue #1174).
-    keyword_stdout_write_types=frozenset(
-        {cs.TS_PHP_ECHO_STATEMENT, cs.TS_PHP_PRINT_INTRINSIC}
-    ),
+    keyword_stdout_write_types=frozenset({"echo_statement", "print_intrinsic"}),
     if_consequence_field=cs.FIELD_BODY,
     case_insensitive_call_names=True,
 )

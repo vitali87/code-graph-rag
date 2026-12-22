@@ -12,11 +12,6 @@ from codebase_rag.tools.codebase_query import create_query_tool
 pytestmark = [pytest.mark.anyio, pytest.mark.integration]
 
 
-@pytest.fixture(params=["asyncio"])
-def anyio_backend(request: pytest.FixtureRequest) -> str:
-    return str(request.param)
-
-
 @pytest.fixture
 def mock_ingestor_with_sample_data() -> MagicMock:
     ingestor = MagicMock()

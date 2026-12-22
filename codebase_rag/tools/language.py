@@ -66,7 +66,7 @@ def _require_source_checkout() -> pathlib.Path:
     if (root := _source_checkout_root()) is not None:
         return root
     _fail(
-        cs.LANG_ERR_NOT_SOURCE_CHECKOUT.format(
+        "'cgr language {command}' modifies a code-graph-rag source checkout, and this cgr is installed at {package_dir}, outside any checkout. Nothing was changed.\nTo add or remove a grammar, clone {repo_url} and run 'uv run cgr language {command}' inside the clone.\nTo have a language supported, request it at {issues_url}.".format(
             command=click.get_current_context().info_name,
             package_dir=_package_dir(),
             repo_url=cs.LANG_REPO_URL,
@@ -112,7 +112,7 @@ def _git_dir(root: pathlib.Path) -> pathlib.Path:
 def _modules_path(root: pathlib.Path, path: str) -> pathlib.Path:
     # `modules/` is per worktree, as `git rev-parse --git-path modules`
     # reports: a linked worktree's grammars are not the main checkout's.
-    return _git_dir(root) / cs.LANG_GIT_MODULES_DIR / path
+    return _git_dir(root) / "modules" / path
 
 
 def _retry_writable(func: Callable[[str], None], target: str, _: BaseException) -> None:
@@ -150,11 +150,13 @@ def _handle_submodule_error(
         return _reinstall_existing_submodule(grammar_url, grammar_path, root)
 
     if "does not exist" in error_output or "not found" in error_output:
-        _error(cs.LANG_ERR_REPO_NOT_FOUND.format(url=grammar_url))
-        click.echo(f"Hint: {cs.LANG_ERR_CUSTOM_URL_HINT}")
+        _error(f"Repository not found at {grammar_url}")
+        click.echo(
+            f"Hint: {'Try using a custom URL with: --grammar-url <your-repo-url>'}"
+        )
         return None
 
-    _error(cs.LANG_ERR_GIT.format(error=error_output.strip()))
+    _error(f"Git error: {error_output.strip()}")
     return None
 
 
@@ -162,11 +164,11 @@ def _reinstall_existing_submodule(
     grammar_url: str, grammar_path: str, root: pathlib.Path
 ) -> SubmoduleResult | None:
     click.secho(
-        f"Warning: {cs.LANG_MSG_SUBMODULE_EXISTS.format(path=grammar_path)}",
+        f"Warning: {f'Submodule already exists at {grammar_path}. Forcing re-installation...'}",
         fg=cs.Color.YELLOW,
     )
     try:
-        click.echo(cs.LANG_MSG_REMOVING_ENTRY)
+        click.echo("   -> Removing existing submodule entry...")
         _run_git(root, "submodule", "deinit", "-f", grammar_path)
         _run_git(root, "rm", "-f", grammar_path)
 
@@ -174,9 +176,9 @@ def _reinstall_existing_submodule(
         if modules_path.exists():
             _rmtree(modules_path)
 
-        click.echo(cs.LANG_MSG_READDING_SUBMODULE)
+        click.echo("   -> Re-adding submodule...")
         _run_git(root, "submodule", "add", "--force", grammar_url, grammar_path)
-        click.echo(f"OK {cs.LANG_MSG_REINSTALL_SUCCESS.format(path=grammar_path)}")
+        click.echo(f"OK {f'Successfully re-installed submodule at {grammar_path}'}")
         return SubmoduleResult(
             success=True, grammar_path=grammar_path, newly_added=False
         )
@@ -190,7 +192,7 @@ def _handle_reinstall_failure(
     root: pathlib.Path,
 ) -> None:
     error_msg = error.stderr if hasattr(error, "stderr") else str(error)
-    _error(cs.LANG_ERR_REINSTALL_FAILED.format(error=error_msg))
+    _error(f"Failed to reinstall submodule: {error_msg}")
     click.echo(f"Hint: {cs.LANG_ERR_MANUAL_REMOVE_HINT}")
     click.echo(f"   git -C {root} submodule deinit -f {grammar_path}")
     click.echo(f"   git -C {root} rm -f {grammar_path}")
@@ -216,18 +218,21 @@ def _parse_tree_sitter_json(
 
     name = language_name or detected_name
 
-    click.echo(cs.LANG_MSG_AUTO_DETECTED_LANG.format(name=detected_name))
-    click.echo(cs.LANG_MSG_USING_LANG_NAME.format(name=name))
-    click.echo(cs.LANG_MSG_AUTO_DETECTED_EXT.format(extensions=extensions))
+    click.echo(f"Auto-detected language: {detected_name}")
+    click.echo(f"Using language name: {name}")
+    click.echo(f"Auto-detected file extensions: {extensions}")
 
     return LanguageInfo(name=name, extensions=extensions)
 
 
 def _prompt_for_language_info(language_name: str | None) -> LanguageInfo:
     if not language_name:
-        language_name = click.prompt(cs.LANG_PROMPT_COMMON_NAME)
+        language_name = click.prompt("What is the common name for this language?")
     extensions = [
-        ext.strip() for ext in click.prompt(cs.LANG_PROMPT_EXTENSIONS).split(",")
+        ext.strip()
+        for ext in click.prompt(
+            "What file extensions should be associated with this language? (comma-separated)"
+        ).split(",")
     ]
     return LanguageInfo(name=language_name, extensions=extensions)
 
@@ -258,7 +263,7 @@ def _subtype_bucket(
     # First keyword family that claims the subtype, in priority order.
     if (
         any(kw in subtype_lower for kw in cs.LANG_FUNCTION_KEYWORDS)
-        and cs.LANG_CALL_KEYWORD_EXCLUDE not in subtype_lower
+        and "call" not in subtype_lower
     ):
         return functions
     if any(kw in subtype_lower for kw in cs.LANG_CLASS_KEYWORDS) and all(
@@ -324,52 +329,57 @@ def _parse_node_types_file(node_types_path: str) -> NodeCategories | None:
         semantic_categories = _extract_semantic_categories(node_types)
 
         click.echo(
-            f"Stats: {cs.LANG_MSG_FOUND_NODE_TYPES.format(count=len(all_node_names))}"
+            f"Stats: {f'Found {len(all_node_names)} total node types in grammar'}"
         )
-        click.echo(f"Tree: {cs.LANG_MSG_SEMANTIC_CATEGORIES}")
+        click.echo(f"Tree: {'Tree-sitter semantic categories:'}")
 
         for category, subtypes in semantic_categories.items():
             preview = f"{subtypes[:5]}{cs.LANG_ELLIPSIS if len(subtypes) > 5 else ''}"
-            click.echo(
-                cs.LANG_MSG_CATEGORY_FORMAT.format(
-                    category=category, subtypes=preview, count=len(subtypes)
-                )
-            )
+            click.echo(f"  {category}: {preview} ({len(subtypes)} total)")
 
         categories = _categorize_node_types(semantic_categories, node_types)
 
-        click.echo(f"Target: {cs.LANG_MSG_MAPPED_CATEGORIES}")
+        click.echo(f"Target: {'\nMapped to our categories:'}")
         click.echo(cs.LANG_MSG_FUNCTIONS.format(nodes=categories.functions))
         click.echo(cs.LANG_MSG_CLASSES.format(nodes=categories.classes))
-        click.echo(cs.LANG_MSG_MODULES.format(nodes=categories.modules))
-        click.echo(cs.LANG_MSG_CALLS.format(nodes=categories.calls))
+        click.echo(f"Modules: {categories.modules}")
+        click.echo(f"Calls: {categories.calls}")
 
         return categories
 
     except Exception as e:
-        click.echo(cs.LANG_ERR_PARSE_NODE_TYPES.format(error=e))
+        click.echo(f"Error parsing node-types.json: {e}")
         return None
 
 
 def _prompt_for_node_categories() -> NodeCategories:
-    click.echo(cs.LANG_MSG_AVAILABLE_NODES)
+    click.echo("Available nodes for mapping:")
     click.echo(cs.LANG_MSG_FUNCTIONS.format(nodes=list(cs.LANG_DEFAULT_FUNCTION_NODES)))
     click.echo(cs.LANG_MSG_CLASSES.format(nodes=list(cs.LANG_DEFAULT_CLASS_NODES)))
 
     functions = [
         node.strip()
-        for node in click.prompt(cs.LANG_PROMPT_FUNCTIONS, type=str).split(",")
+        for node in click.prompt(
+            "Select nodes representing FUNCTIONS (comma-separated)", type=str
+        ).split(",")
     ]
     classes = [
         node.strip()
-        for node in click.prompt(cs.LANG_PROMPT_CLASSES, type=str).split(",")
+        for node in click.prompt(
+            "Select nodes representing CLASSES (comma-separated)", type=str
+        ).split(",")
     ]
     modules = [
         node.strip()
-        for node in click.prompt(cs.LANG_PROMPT_MODULES, type=str).split(",")
+        for node in click.prompt(
+            "Select nodes representing MODULES (comma-separated)", type=str
+        ).split(",")
     ]
     calls = [
-        node.strip() for node in click.prompt(cs.LANG_PROMPT_CALLS, type=str).split(",")
+        node.strip()
+        for node in click.prompt(
+            "Select nodes representing FUNCTION CALLS (comma-separated)", type=str
+        ).split(",")
     ]
 
     return NodeCategories(functions, classes, modules, calls)
@@ -407,11 +417,7 @@ def _update_config_file(
     try:
         return _write_language_config(config_file, config_entry, language_name)
     except Exception as e:
-        _error(
-            cs.LANG_ERR_UPDATE_CONFIG.format(
-                name=language_name, path=config_file, error=e
-            )
-        )
+        _error(f"Could not register '{language_name}' in {config_file}: {e}")
         return False
 
 
@@ -425,7 +431,7 @@ def _read_config_text(config_file: pathlib.Path) -> tuple[str, str]:
 def _write_config_atomically(
     config_file: pathlib.Path, new_content: str, newline: str
 ) -> None:
-    temp_path = f"{config_file}{cs.LANG_CONFIG_TMP_SUFFIX}"
+    temp_path = f"{config_file}{'.tmp'}"
     try:
         with open(temp_path, "w", encoding="utf-8", newline=newline) as f:
             f.write(new_content)
@@ -452,7 +458,7 @@ def _specs_dict(config_content: str) -> ast.Dict:
     for node in module.body:
         targets, value = _specs_assignment(node)
         is_specs = any(
-            isinstance(target, ast.Name) and target.id == cs.LANG_SPECS_NAME
+            isinstance(target, ast.Name) and target.id == "LANGUAGE_SPECS"
             for target in targets
         )
         if is_specs and isinstance(value, ast.Dict):
@@ -487,9 +493,10 @@ def _entry_key_matches(key: ast.expr, language_name: str) -> bool:
         member = cs.SupportedLanguage(language_name).name
     except ValueError:
         return False
-    return isinstance(key, ast.Attribute) and ast.unparse(
-        key
-    ) == cs.LANG_ENUM_KEY_TEMPLATE.format(member=member)
+    return (
+        isinstance(key, ast.Attribute)
+        and ast.unparse(key) == f"cs.SupportedLanguage.{member}"
+    )
 
 
 class _TokenScanner:
@@ -612,7 +619,7 @@ def _specs_entry_spans(
         end = _content_offset(config_content, end_lineno, end_col_offset)
         spans.append((start, scanner.extend_end(end, own_line=own_line)))
     if not spans:
-        raise ValueError(cs.LANG_ERR_ENTRY_NOT_IN_CONFIG.format(name=language_name))
+        raise ValueError(f"no config entry found for '{language_name}'")
     return spans
 
 
@@ -656,8 +663,10 @@ def _write_language_config(
 
     _write_config_atomically(config_file, new_content, newline)
 
-    click.echo(f"OK {cs.LANG_MSG_LANG_ADDED.format(name=language_name)}")
-    click.echo(f"Note: {cs.LANG_MSG_UPDATED_CONFIG.format(path=config_file)}")
+    click.echo(
+        f"OK {f"\nLanguage '{language_name}' has been added to the configuration!"}"
+    )
+    click.echo(f"Note: {f'Updated {config_file}'}")
     _show_review_hints(config_file)
     return True
 
@@ -666,19 +675,29 @@ def _show_review_hints(config_file: pathlib.Path) -> None:
     click.echo()
     click.echo(
         click.style(
-            f"Review: {cs.LANG_MSG_REVIEW_PROMPT}", bold=True, fg=cs.Color.YELLOW
+            f"Review: {'Please review the detected node types:'}",
+            bold=True,
+            fg=cs.Color.YELLOW,
         )
     )
-    click.echo(cs.LANG_MSG_REVIEW_HINT)
-    click.echo(cs.LANG_MSG_EDIT_HINT.format(path=config_file))
+    click.echo("   The auto-detection is good but may need manual adjustments.")
+    click.echo(f"   Edit the configuration in: {config_file}")
     click.echo()
-    click.echo(f"Target: {cs.LANG_MSG_COMMON_ISSUES}")
-    click.echo(f"   • {cs.LANG_MSG_ISSUE_MISCLASSIFIED.strip()}")
-    click.echo(f"   • {cs.LANG_MSG_ISSUE_MISSING.strip()}")
-    click.echo(f"   • {cs.LANG_MSG_ISSUE_CLASS_TYPES.strip()}")
-    click.echo(f"   • {cs.LANG_MSG_ISSUE_CALL_TYPES.strip()}")
+    click.echo(f"Target: {'Look for these common issues:'}")
+    click.echo(
+        f"   • {'   - Remove misclassified types (e.g., table_constructor in functions)'.strip()}"
+    )
+    click.echo(f"   • {'   - Add missing types that should be included'.strip()}")
+    click.echo(
+        f"   • {'   - Verify class_node_types includes all relevant class-like constructs'.strip()}"
+    )
+    click.echo(
+        f"   • {'   - Check call_node_types covers all function call patterns'.strip()}"
+    )
     click.echo()
-    click.echo(f"Hint: {cs.LANG_MSG_LIST_HINT}")
+    click.echo(
+        f"Hint: {"You can run 'cgr language list-languages' to see the current config."}"
+    )
 
 
 @click.group(
@@ -708,21 +727,21 @@ def add_grammar(
     root = _require_source_checkout()
 
     if not language_name and not grammar_url:
-        language_name = click.prompt(cs.LANG_PROMPT_LANGUAGE_NAME)
+        language_name = click.prompt("Language name (e.g., 'c-sharp', 'python')")
 
     if not grammar_url:
         if not language_name:
-            _fail(cs.LANG_ERR_MISSING_ARGS)
-        grammar_url = cs.LANG_DEFAULT_GRAMMAR_URL.format(name=language_name)
-        click.echo(f"Search: {cs.LANG_MSG_USING_DEFAULT_URL.format(url=grammar_url)}")
+            _fail("Either language_name or --grammar-url must be provided")
+        grammar_url = f"https://github.com/tree-sitter/tree-sitter-{language_name}"
+        click.echo(f"Search: {f'Using default tree-sitter URL: {grammar_url}'}")
 
-    if grammar_url and cs.LANG_TREE_SITTER_URL_MARKER not in grammar_url:
+    if grammar_url and "github.com/tree-sitter/tree-sitter" not in grammar_url:
         click.secho(
-            f"Warning: {cs.LANG_MSG_CUSTOM_URL_WARNING}",
+            f"Warning: {'WARNING: You are adding a grammar from a custom URL. This may execute code from the repository. Only proceed if you trust the source.'}",
             fg=cs.Color.YELLOW,
             bold=True,
         )
-        if not click.confirm(cs.LANG_PROMPT_CONTINUE):
+        if not click.confirm("Do you want to continue?"):
             return
 
     grammars_dir = root / cs.LANG_GRAMMARS_DIR
@@ -730,7 +749,7 @@ def add_grammar(
     gitmodules_existed = (root / cs.LANG_GITMODULES_FILE).exists()
     grammars_dir.mkdir(exist_ok=True)
 
-    grammar_dir_name = os.path.basename(grammar_url).removesuffix(cs.LANG_GIT_SUFFIX)
+    grammar_dir_name = os.path.basename(grammar_url).removesuffix(".git")
     grammar_path = f"{cs.LANG_GRAMMARS_DIR}/{grammar_dir_name}"
 
     result = _add_git_submodule(grammar_url, grammar_path, root)
@@ -763,7 +782,7 @@ def _register_language(
     language_name: str | None,
 ) -> bool:
     grammar_dir = root / grammar_path
-    tree_sitter_json_path = str(grammar_dir / cs.LANG_TREE_SITTER_JSON)
+    tree_sitter_json_path = str(grammar_dir / "tree-sitter.json")
 
     if lang_info := _parse_tree_sitter_json(
         tree_sitter_json_path, grammar_dir_name, language_name
@@ -771,7 +790,7 @@ def _register_language(
         language_name = lang_info.name
         file_extension = lang_info.extensions
     else:
-        click.echo(cs.LANG_ERR_TREE_SITTER_JSON_WARNING.format(path=grammar_path))
+        click.echo(f"Warning: tree-sitter.json not found in {grammar_path}")
         info = _prompt_for_language_info(language_name)
         language_name = info.name
         file_extension = info.extensions
@@ -800,7 +819,10 @@ def _discard_added_submodule(
     *,
     gitmodules_existed: bool,
 ) -> None:
-    click.secho(cs.LANG_MSG_ROLLING_BACK.format(name=language_name), fg=cs.Color.YELLOW)
+    click.secho(
+        f"'{language_name}' was not registered; removing the grammar submodule this run added.",
+        fg=cs.Color.YELLOW,
+    )
     removed = _remove_language_submodule(root, grammar_path)
     if not removed or gitmodules_existed:
         return
@@ -820,12 +842,14 @@ def _remove_if_empty(directory: pathlib.Path) -> None:
 def _resolve_node_categories(grammar_path: str, language_name: str) -> NodeCategories:
     node_types_path = _find_node_types_path(grammar_path, language_name)
     if not node_types_path:
-        click.echo(cs.LANG_ERR_NODE_TYPES_WARNING.format(name=language_name))
+        click.echo(
+            f"Warning: node-types.json not found in any expected location for {language_name}"
+        )
         return _prompt_for_node_categories()
     if categories := _parse_node_types_file(node_types_path):
         return categories
     return NodeCategories(
-        functions=[cs.LANG_FALLBACK_METHOD_NODE],
+        functions=["method_declaration"],
         classes=list(cs.LANG_DEFAULT_CLASS_NODES),
         modules=list(cs.LANG_DEFAULT_MODULE_NODES),
         calls=list(cs.LANG_DEFAULT_CALL_NODES),
@@ -854,25 +878,25 @@ def remove_language(language_name: str, keep_submodule: bool = False) -> None:
 
     if language_name not in LANGUAGE_SPECS:
         available_langs = ", ".join(LANGUAGE_SPECS.keys())
-        _error(cs.LANG_MSG_LANG_NOT_FOUND.format(name=language_name))
-        click.echo(f"List: {cs.LANG_MSG_AVAILABLE_LANGS.format(langs=available_langs)}")
+        _error(f"Language '{language_name}' not found.")
+        click.echo(f"List: {f'Available languages: {available_langs}'}")
         sys.exit(1)
 
     if not _remove_language_from_config(root / cs.LANG_CONFIG_FILE, language_name):
         sys.exit(1)
 
     if keep_submodule:
-        click.echo(f"Info: {cs.LANG_MSG_KEEPING_SUBMODULE}")
+        click.echo(f"Info: {'Keeping submodule (--keep-submodule flag used)'}")
     else:
         submodule_path = (
             f"{cs.LANG_GRAMMARS_DIR}/{cs.TREE_SITTER_PREFIX}{language_name}"
         )
         if not (root / submodule_path).exists():
-            click.echo(f"Info: {cs.LANG_MSG_NO_SUBMODULE.format(path=submodule_path)}")
+            click.echo(f"Info: {f"No submodule found at '{submodule_path}'"}")
         elif not _remove_language_submodule(root, submodule_path):
             sys.exit(1)
 
-    click.echo(f"Done: {cs.LANG_MSG_LANG_REMOVED.format(name=language_name)}")
+    click.echo(f"Done: {f"Language '{language_name}' has been removed successfully!"}")
 
 
 def _remove_language_from_config(config_file: pathlib.Path, language_name: str) -> bool:
@@ -886,19 +910,19 @@ def _remove_language_from_config(config_file: pathlib.Path, language_name: str) 
 
         _write_config_atomically(config_file, new_content, newline)
 
-        click.echo(f"OK {cs.LANG_MSG_REMOVED_FROM_CONFIG.format(name=language_name)}")
+        click.echo(
+            f"OK {f"Removed language '{language_name}' from configuration file."}"
+        )
         return True
 
     except Exception as e:
-        _error(cs.LANG_ERR_REMOVE_CONFIG.format(error=e))
+        _error(f"Failed to update config file: {e}")
         return False
 
 
 def _remove_language_submodule(root: pathlib.Path, submodule_path: str) -> bool:
     try:
-        click.echo(
-            f"Removing: {cs.LANG_MSG_REMOVING_SUBMODULE.format(path=submodule_path)}"
-        )
+        click.echo(f"Removing: {f"Removing git submodule '{submodule_path}'..."}")
         _run_git(root, "submodule", "deinit", "-f", submodule_path)
         _run_git(root, "rm", "-f", submodule_path)
 
@@ -906,12 +930,10 @@ def _remove_language_submodule(root: pathlib.Path, submodule_path: str) -> bool:
         if modules_path.exists():
             _rmtree(modules_path)
             click.echo(
-                f"Cleaned: {cs.LANG_MSG_CLEANED_MODULES.format(path=modules_path)}"
+                f"Cleaned: {f'Cleaned up git modules directory: {modules_path}'}"
             )
 
-        click.echo(
-            f"Deleted: {cs.LANG_MSG_SUBMODULE_REMOVED.format(path=submodule_path)}"
-        )
+        click.echo(f"Deleted: {f"Successfully removed submodule '{submodule_path}'"}")
         return True
     except subprocess.CalledProcessError as e:
         _error(cs.LANG_ERR_REMOVE_SUBMODULE.format(error=e.stderr or e))
@@ -926,17 +948,17 @@ def cleanup_orphaned_modules() -> None:
     root = _require_source_checkout()
     modules_dir = _modules_path(root, cs.LANG_GRAMMARS_DIR)
     if not modules_dir.exists():
-        click.echo(f"Info: {cs.LANG_MSG_NO_MODULES_DIR}")
+        click.echo(f"Info: {'No grammars modules directory found.'}")
         return
 
     gitmodules_submodules: set[str] = set()
     try:
         with open(root / cs.LANG_GITMODULES_FILE, encoding="utf-8") as f:
             content = f.read()
-            paths = re.findall(cs.LANG_GITMODULES_REGEX, content)
+            paths = re.findall("path = (grammars/tree-sitter-[^\\n]+)", content)
             gitmodules_submodules = set(paths)
     except FileNotFoundError:
-        click.echo(f"Info: {cs.LANG_MSG_NO_GITMODULES}")
+        click.echo(f"Info: {'No .gitmodules file found.'}")
 
     orphaned = []
     for item in os.listdir(modules_dir):
@@ -945,21 +967,21 @@ def cleanup_orphaned_modules() -> None:
             orphaned.append(item)
 
     if not orphaned:
-        click.echo(f"Clean: {cs.LANG_MSG_NO_ORPHANS}")
+        click.echo(f"Clean: {'No orphaned modules found!'}")
         return
 
     click.echo(
-        f"Search: {cs.LANG_MSG_FOUND_ORPHANS.format(count=len(orphaned), modules=', '.join(orphaned))}"
+        f"Search: {'Found {count} orphaned module(s): {modules}'.format(count=len(orphaned), modules=', '.join(orphaned))}"
     )
 
-    if click.confirm(cs.LANG_PROMPT_REMOVE_ORPHANS):
+    if click.confirm("Do you want to remove these orphaned modules?"):
         for module in orphaned:
             module_path = os.path.join(modules_dir, module)
             _rmtree(module_path)
-            click.echo(f"Deleted: {cs.LANG_MSG_REMOVED_ORPHAN.format(module=module)}")
-        click.echo(f"Done: {cs.LANG_MSG_CLEANUP_COMPLETE}")
+            click.echo(f"Deleted: {f'Removed orphaned module: {module}'}")
+        click.echo(f"Done: {'Cleanup complete!'}")
     else:
-        click.echo(f"Cancelled: {cs.LANG_MSG_CLEANUP_CANCELLED}")
+        click.echo(f"Cancelled: {'Cleanup cancelled.'}")
 
 
 if __name__ == "__main__":

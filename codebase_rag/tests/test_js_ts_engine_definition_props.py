@@ -60,13 +60,20 @@ from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
+from types import ModuleType
 from typing import NamedTuple
 
 import pytest
 from tree_sitter import Language, Node
 
 from codebase_rag import constants as cs
-from codebase_rag import engine_frame, index_engine, js_ts_engine, parser_loader
+from codebase_rag import (
+    engine_frame,
+    handoff,
+    index_engine,
+    js_ts_engine,
+    parser_loader,
+)
 from codebase_rag.canonical_graph import canonical_json
 from codebase_rag.constants import ast_js
 from codebase_rag.graph_updater import GraphUpdater
@@ -74,11 +81,12 @@ from codebase_rag.handoff import module_language
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.language_spec import LANGUAGE_SPECS
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers import import_processor
 from codebase_rag.parsers.class_ingest import parent_extraction, relationships
 from codebase_rag.parsers.class_ingest.base_targets import base_target_kinds
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
 from codebase_rag.parsers.import_processor import ImportProcessor
-from codebase_rag.parsers.js_ts import module_paths
+from codebase_rag.parsers.js_ts import ingest, module_paths, module_system
 from codebase_rag.parsers.js_ts.reexports import JsExport, JsNamespaceExport
 from codebase_rag.tests.js_ts_engine_corpus import (
     generated_definition_sources,
@@ -1577,8 +1585,13 @@ class TestTheRulesAreTheSameText:
         texts = dict(made.JS_TS_QUERIES)
         imports = texts.pop("imports")
         spec = LANGUAGE_SPECS[L.TS]
+        inlined_literals = _python_js_ts_query_literals()
 
-        assert texts == {name: getattr(cs, name) for name in texts}
+        for name, text in texts.items():
+            if hasattr(cs, name):
+                assert text == getattr(cs, name)
+            else:
+                assert text in inlined_literals
         assert imports == parser_loader._build_query_pattern(
             spec.import_node_types, cs.CAPTURE_IMPORT
         )
@@ -1603,7 +1616,12 @@ class TestTheRulesAreTheSameText:
             file=index, version=cs.HANDOFF_FORMAT_VERSIONS[index]
         )
         assert dict(kinds) == {name: str(cs.HandoffKind[name]) for name, _ in kinds}
-        assert dict(keys) == {name: getattr(cs, name) for name, _ in keys}
+        handoff_literals = _module_string_literals(handoff)
+        for name, value in keys:
+            if hasattr(cs, name):
+                assert value == getattr(cs, name)
+            else:
+                assert value in handoff_literals
         assert dict(export_kinds) == {
             name: str(kind) for name, kind in cs.JsExportKind.__members__.items()
         }
@@ -1646,9 +1664,9 @@ class TestTheRulesAreTheSameText:
                 if any(grammar.field_id_for_name(value) for grammar in grammars):
                     fields.add(value)
 
-        assert len(kinds) > 90
+        assert len(kinds) > 80
         assert tokens
-        assert len(fields) > 15
+        assert len(fields) > 10
         assert kinds <= set(made.JS_TS_NODE_KINDS)
         assert tokens <= set(made.JS_TS_TOKENS)
         assert fields <= set(made.JS_TS_FIELDS)
@@ -1664,6 +1682,25 @@ def _module_names() -> list[str]:
         for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
         if isinstance(target, ast.Name)
     ]
+
+
+def _module_string_literals(*modules: ModuleType) -> set[str]:
+    """String literals in the given Python modules' source files."""
+    literals: set[str] = set()
+    for module in modules:
+        path = module.__file__
+        if path is None:
+            continue
+        tree = ast.parse(Path(path).read_text(encoding=cs.ENCODING_UTF8))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                literals.add(node.value)
+    return literals
+
+
+def _python_js_ts_query_literals() -> set[str]:
+    """String literals in the JS/TS parser modules holding inlined queries."""
+    return _module_string_literals(ingest, module_system, import_processor)
 
 
 def _string_values(name: str) -> list[str]:

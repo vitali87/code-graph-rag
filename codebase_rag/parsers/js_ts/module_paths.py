@@ -8,7 +8,6 @@ from typing import NamedTuple
 from loguru import logger
 
 from ... import constants as cs
-from ... import logs as ls
 from ...types_defs import JsonValue
 from ...utils.json_io import loads_json
 from ...utils.path_utils import is_regular_file, is_utf8_name, walk_tree
@@ -38,7 +37,7 @@ def _read_workspace_package_name(package_dir: Path, resolved_root: Path) -> str 
         return None
     if not isinstance(manifest_data, dict):
         return None
-    name = manifest_data.get(cs.JS_PACKAGE_NAME_KEY)
+    name = manifest_data.get("name")
     return name if isinstance(name, str) and name else None
 
 
@@ -68,7 +67,9 @@ def discover_js_workspace_packages(repo_path: Path) -> list[tuple[str, Path]]:
         if name := _read_workspace_package_name(package_dir, resolved_root):
             packages.append((name, package_dir))
             logger.debug(
-                ls.IMP_JS_WORKSPACE_PACKAGE, package=name, path=str(package_dir)
+                "JS workspace package: {package} -> {path}",
+                package=name,
+                path=str(package_dir),
             )
     # Deterministic order: longest name first, then lexicographic by name and
     # by directory, so two copies of one package (a vendored fork, an example
@@ -91,18 +92,33 @@ def resolve_js_workspace_import(
     # importer's tsconfig `customConditions`, selectable beside the
     # module-system ones (issue #2935).
     for name, package_dir in packages:
-        if import_path == name:
-            subpath = cs.PATH_CURRENT_DIR
-        elif import_path.startswith(f"{name}{cs.SEPARATOR_SLASH}"):
-            subpath = (
-                f"{cs.PATH_CURRENT_DIR}{cs.SEPARATOR_SLASH}"
-                f"{import_path[len(name) + 1 :]}"
-            )
-        else:
+        subpath = _package_subpath(name, import_path)
+        if subpath is None:
             continue
         resolved = _package_module(package_dir, subpath, repo_path, require, conditions)
         if resolved is not None:
             return resolved
+    return None
+
+
+def names_js_workspace_package(
+    packages: list[tuple[str, Path]], import_path: str
+) -> bool:
+    # Whether the specifier names a first-party package or a subpath of one,
+    # whether or not a file answers it: adding the file the manifest or the
+    # conventional layout points at makes it resolve.
+    return any(_package_subpath(name, import_path) is not None for name, _ in packages)
+
+
+def _package_subpath(name: str, import_path: str) -> str | None:
+    # The subpath of package `name` the specifier names, `.` for the package
+    # itself; None when it names another package.
+    if import_path == name:
+        return cs.PATH_CURRENT_DIR
+    if import_path.startswith(f"{name}{cs.SEPARATOR_SLASH}"):
+        return (
+            f"{cs.PATH_CURRENT_DIR}{cs.SEPARATOR_SLASH}{import_path[len(name) + 1 :]}"
+        )
     return None
 
 

@@ -448,11 +448,6 @@ def test_read_on_a_gone_definition_returns_its_orphaned_notes_with_the_error() -
 # --- the MCP surface ----------------------------------------------------------
 
 
-@pytest.fixture(params=["asyncio"])
-def anyio_backend(request: pytest.FixtureRequest) -> str:
-    return str(request.param)
-
-
 def _registry(graph: FakeGraph, tmp_path: Path) -> MCPToolsRegistry:
     ingestor = MagicMock()
     ingestor.fetch_all.side_effect = graph.fetch_all

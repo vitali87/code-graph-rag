@@ -2,6 +2,7 @@
 # $project_prefix`; with projects `svc` and `svc.v2` in one graph, `svc.`
 # selects `svc.v2`'s rows too, so an incremental run of `svc` registered the
 # other project's definitions and modules (issue #1970).
+from collections.abc import Iterable
 from pathlib import Path
 
 from codebase_rag import constants as cs
@@ -166,12 +167,20 @@ def test_an_incremental_run_deletes_nothing_the_longer_named_project_owns(
     # would absorb a wrong `extra.py` request, hiding a prefix-ruled prune.
     requested: list[str] = []
     delete = updater._delete_module_entities
+    delete_stale = updater._delete_stale_subtrees
 
     def record(file_key: str) -> None:
         requested.append(file_key)
         delete(file_key)
 
+    def record_stale(keys: Iterable[str]) -> None:
+        # The re-parse's delete, which takes its subtrees in batches.
+        keys = list(keys)
+        requested.extend(keys)
+        delete_stale(keys)
+
     updater._delete_module_entities = record  # type: ignore[method-assign]
+    updater._delete_stale_subtrees = record_stale  # type: ignore[method-assign]
     updater.run()
 
     assert {path.name for path, _language in updater._parsed_files} == {"api.py"}

@@ -12,6 +12,7 @@ from codebase_rag.tests.conftest import (
     _MockIngestor,
     get_node_names,
     get_relationships,
+    module_delete_paths,
     run_updater,
 )
 
@@ -132,11 +133,7 @@ class TestSingleFileRunScope:
 
     @staticmethod
     def _swept_module_keys(ingestor: MagicMock) -> set[str]:
-        deleted = {
-            call.args[1][cs.KEY_PATH]
-            for call in ingestor.execute_write.call_args_list
-            if call.args and call.args[0] == cs.CYPHER_DELETE_MODULE
-        }
+        deleted = set(module_delete_paths(ingestor.execute_write.call_args_list))
         readded = {
             call[0][1][cs.KEY_PATH]
             for call in ingestor.ensure_node_batch.call_args_list
@@ -227,11 +224,7 @@ class TestSingleFileRunScope:
         project = _MockIngestor()
         project.fetch_all.return_value = graph_rows
         GraphUpdater(project, repo, parsers, queries).run()
-        deleted = {
-            call.args[1][cs.KEY_PATH]
-            for call in project.execute_write.call_args_list
-            if call.args and call.args[0] == cs.CYPHER_DELETE_MODULE
-        }
+        deleted = set(module_delete_paths(project.execute_write.call_args_list))
         assert "module_b.py" in deleted
 
         # Already-indexed target is deleted before reingest under cached, forced, and cacheless runs.
@@ -245,11 +238,7 @@ class TestSingleFileRunScope:
             second = _MockIngestor()
             second.fetch_all.return_value = graph_rows[:2]
             GraphUpdater(second, r / "module_a.py", parsers, queries).run(force=force)
-            del_paths = {
-                call.args[1][cs.KEY_PATH]
-                for call in second.execute_write.call_args_list
-                if call.args and call.args[0] == cs.CYPHER_DELETE_MODULE
-            }
+            del_paths = set(module_delete_paths(second.execute_write.call_args_list))
             assert "module_a.py" in del_paths, (force, drop_cache)
 
     def test_subdirectory_target_skips_path_prune_but_sweeps_edgeless_orphans(

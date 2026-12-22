@@ -269,17 +269,26 @@ def _resolve(
             (
                 target.module_qn,
                 target.is_package,
-                _names_no_file(imports, module_qn, specifier),
+                _names_no_file(
+                    imports, module_qn, specifier, awaits_file=target.awaits_file
+                ),
             )
         )
     return answers
 
 
-def _names_no_file(imports: ImportProcessor, module_qn: str, specifier: str) -> bool:
+def _names_no_file(
+    imports: ImportProcessor,
+    module_qn: str,
+    specifier: str,
+    *,
+    awaits_file: bool = False,
+) -> bool:
     """Whether `_note_unresolved_js_specifier` notes `specifier`: a relative
-    specifier inside the project that names no file on disk."""
+    specifier inside the project that names no file on disk, or a bare
+    specifier awaiting a file under a project rule."""
     if not specifier.startswith(cs.PATH_CURRENT_DIR):
-        return False
+        return awaits_file
     parts = imports._js_relative_target_parts(specifier, module_qn)
     if len(parts) < 2 or parts[0] != imports.project_name:
         return False

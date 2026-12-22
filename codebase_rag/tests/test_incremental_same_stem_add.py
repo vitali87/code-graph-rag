@@ -29,6 +29,7 @@ from codebase_rag.parsers.frontends import (
     FrontendEmitResult,
     FrontendPhase,
 )
+from codebase_rag.tests.conftest import is_module_delete
 from codebase_rag.tests.test_graph_updater_incremental_rename import (
     InMemoryGraph,
     _make_updater,
@@ -422,7 +423,7 @@ class _OrderRecordingGraph(InMemoryGraph):
         super().flush_all()
 
     def execute_write(self, query: str, params: dict | None = None) -> None:
-        if query == cs.CYPHER_DELETE_MODULE:
+        if is_module_delete(query):
             self.events.append("delete")
         super().execute_write(query, params)
 
