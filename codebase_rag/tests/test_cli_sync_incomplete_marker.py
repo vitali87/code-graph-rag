@@ -159,7 +159,9 @@ def identified_process_table() -> Generator[None, None, None]:
     On Windows the name is the hostname alone, and no run is
     stranded there (review of PR #3496).
     """
-    with patch("codebase_rag.utils.process_owner.process_table_identified", return_value=True):
+    with patch(
+        "codebase_rag.utils.process_owner.process_table_identified", return_value=True
+    ):
         yield
 
 
