@@ -10958,6 +10958,7 @@ class GraphUpdater:
         name to, now or before, join too (`FlowCallees`).
         """
         flows, reparsed = self._expand_flow_peers(reparsed, moves, queue_callers)
+        seen = {key for _path, key, _data in reparsed}
         known = {} if flow_functions is None else flow_functions
         self._scan_flow_files(reparsed, known)
         files = {
@@ -10975,6 +10976,7 @@ class GraphUpdater:
         callees = FlowCallees()
         candidates: dict[str, FileFlowFunctions | None] = {}
         if moves is not None:
+            seen.update(moves.gone)
             callees.lost(self._flow_callee_names([*moves.changed, *moves.gone]))
         # The re-parsed files' flow names, and those of every file read,
         # each settled on from the round before.
@@ -10988,10 +10990,38 @@ class GraphUpdater:
             if not joined and not reached:
                 return
             callers = self._flow_caller_keys(joined) if joined else []
-            needed = {*callers, *reached}
-            if flows is not None:
-                needed.update(flows.flow_peers(needed))
-            self._queue_and_scan_flow(sorted(needed), queue_callers, files, known)
+            queued = queue_callers(sorted({*callers, *reached}))
+            queued = self._require_added_flow_peers(flows, queued, seen, queue_callers)
+            self._scan_queued_flow(queued, files, known)
+
+    def _require_flow_peers(
+        self,
+        peers: set[str],
+        queue_callers: Callable[[list[str]], list[tuple[Path, str, bytes]]],
+    ) -> list[tuple[Path, str, bytes]]:
+        queued = queue_callers(sorted(peers))
+        queued_keys = {key for _path, key, _data in queued}
+        if missing := sorted(peers - queued_keys):
+            raise OSError(f"cannot read required flow peer(s): {', '.join(missing)}")
+        return queued
+
+    def _require_added_flow_peers(
+        self,
+        flows: FlowReads | None,
+        added: list[tuple[Path, str, bytes]],
+        seen: set[str],
+        queue_callers: Callable[[list[str]], list[tuple[Path, str, bytes]]],
+    ) -> list[tuple[Path, str, bytes]]:
+        if flows is None or not added:
+            return added
+        added_keys = {key for _path, key, _data in added}
+        seen.update(added_keys)
+        peers = flows.flow_peers(added_keys) - seen
+        if not peers:
+            return added
+        peer_entries = self._require_flow_peers(peers, queue_callers)
+        seen.update(key for _path, key, _data in peer_entries)
+        return [*added, *peer_entries]
 
     def _expand_flow_peers(
         self,
@@ -11002,8 +11032,10 @@ class GraphUpdater:
         # Return flows point from callee to caller, so restoring incoming
         # calls alone cannot rebuild them. Walk both ends before any delete
         # and let the flow pass decide whether each edge still holds (#3828).
-        if not self.capture.rel_enabled(cs.RelationshipType.FLOWS_TO) or not isinstance(
-            self.ingestor, QueryProtocol
+        if (
+            self._single_file is not None
+            or not self.capture.rel_enabled(cs.RelationshipType.FLOWS_TO)
+            or not isinstance(self.ingestor, QueryProtocol)
         ):
             return None, reparsed
         flows = self._held_flow_reads(self.ingestor)
@@ -11011,7 +11043,7 @@ class GraphUpdater:
         if moves is not None:
             keys.update(moves.gone)
         if peers := flows.flow_peers(keys):
-            reparsed = [*reparsed, *queue_callers(sorted(peers))]
+            reparsed = [*reparsed, *self._require_flow_peers(peers, queue_callers)]
         return flows, reparsed
 
     def _scan_flow_file(
@@ -11054,14 +11086,12 @@ class GraphUpdater:
             if scan is not None:
                 known[key] = (data, go_file_flow(scan))
 
-    def _queue_and_scan_flow(
+    def _scan_queued_flow(
         self,
-        keys: list[str],
-        queue_callers: Callable[[list[str]], list[tuple[Path, str, bytes]]],
+        queued: list[tuple[Path, str, bytes]],
         files: dict[str, FileFlowFunctions],
         known: dict[str, tuple[bytes, FileFlowFunctions | None]],
     ) -> None:
-        queued = queue_callers(keys)
         self._scan_flow_files(queued, known)
         for path, key, data in queued:
             if (flow := self._scan_flow_file(path, key, data, known)) is not None:
