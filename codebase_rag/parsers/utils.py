@@ -1197,6 +1197,26 @@ def _all_invoked(candidates: set[str], state: _CallableScanState) -> bool:
     return state.sites is None and candidates <= state.invoked
 
 
+def _scan_cpp_lambda(
+    lambda_node: Node, candidates: set[str], state: _CallableScanState
+) -> None:
+    # Init-capture initializers (`[cb = cb()]`) and default argument values run
+    # in the enclosing scope; lambda parameters and capture names shadow only
+    # inside the lambda body (CodeRabbit, PR #4207).
+    body = lambda_node.child_by_field_name(cs.KEY_BODY)
+    for part in lambda_node.named_children:
+        if part == body or part.named_child_count == 0:
+            continue
+        _scan_invoked_parameters(part, candidates, state)
+        if _all_invoked(candidates, state):
+            return
+    if body is None:
+        return
+    inner = candidates - state.bound_names(lambda_node)
+    if inner and not _all_invoked(inner, state):
+        _scan_invoked_parameters(body, inner, state)
+
+
 def _scan_invoked_child(
     child: Node,
     candidates: set[str],
@@ -1211,6 +1231,9 @@ def _scan_invoked_child(
         if _all_invoked(candidates, state):
             return True
     if child_type in state.config.closure_types:
+        if child_type == cs.TS_CPP_LAMBDA_EXPRESSION:
+            _scan_cpp_lambda(child, candidates, state)
+            return _all_invoked(candidates, state)
         inner = candidates - state.bound_names(child)
         if inner and not _all_invoked(inner, state):
             _scan_invoked_parameters(child, inner, state)

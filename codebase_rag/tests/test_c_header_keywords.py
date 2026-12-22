@@ -341,3 +341,36 @@ void run(FnSeq items) {
     assert ("proj.range.wrapper_range", "proj.range.make_range") in calls
     assert ("proj.range.wrapper_body_only", "proj.range.never_body") not in calls
     assert ("proj.range.wrapper_init_shadow", "proj.range.never_range") not in calls
+
+
+def test_cpp_lambda_init_capture_callback_shadowing(tmp_path: Path) -> None:
+    # CodeRabbit Minor, PR #4207: in `[cb = cb()] {}`, the init-capture
+    # initializer invokes the enclosing parameter while the capture name only
+    # shadows `cb` inside the lambda body.
+    calls = _index(
+        tmp_path,
+        {
+            "capture.cpp": """
+static int real_target() { return 1; }
+static void actual() {}
+static void never_target() {}
+static void invoke_init_capture(int (*cb)()) {
+    auto l = [cb = cb()] { return cb; };
+    (void)l;
+}
+static void invoke_body_shadowed(void (*cb)()) {
+    auto l = [cb = actual] { cb(); };
+    l();
+}
+void run() {
+    invoke_init_capture(real_target);
+    invoke_body_shadowed(never_target);
+}
+"""
+        },
+    )
+    assert ("proj.capture.invoke_init_capture", "proj.capture.real_target") in calls
+    assert (
+        "proj.capture.invoke_body_shadowed",
+        "proj.capture.never_target",
+    ) not in calls
