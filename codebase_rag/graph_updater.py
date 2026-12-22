@@ -10165,9 +10165,27 @@ class GraphUpdater:
             deleted_keys.add(scan.single_gone_key)
         return deleted_keys
 
+    def _reset_full_build_caches(self, *, is_full_build: bool) -> None:
+        if not is_full_build:
+            return
+        self.factory.definition_processor.reset_interface_implementers()
+        # A rebuild reads the JS/TS resolution rules as a fresh index
+        # does: a held updater's were read on an earlier run, and a
+        # tsconfig or package.json may have changed since.
+        self.factory.import_processor.reset_js_resolution_rules()
+
+    def _reset_java_path_caches(
+        self, scan: _FileScan, old_hashes: Mapping[str, str]
+    ) -> None:
+        java_paths = scan.current_file_keys
+        if self._single_file is not None:
+            java_paths = old_hashes.keys() | java_paths
+            if scan.single_gone_key:
+                java_paths.discard(scan.single_gone_key)
+        self.factory.import_processor.reset_java_path_caches(java_paths)
+
     def _process_files(self, force: bool = False) -> None:
         self.factory.import_processor.reset_rust_path_caches()
-        self.factory.import_processor.reset_java_path_caches()
         self.factory.import_processor.reset_julia_path_caches()
         self.factory.import_processor.reset_lean_caches()
         self.factory.import_processor.reset_dart_path_caches()
@@ -10180,12 +10198,7 @@ class GraphUpdater:
         is_full_build = frame_baseline.full_build
         self._is_full_build = is_full_build
         # Before the parse, which re-records every pair a full build holds.
-        if is_full_build:
-            self.factory.definition_processor.reset_interface_implementers()
-            # A rebuild reads the JS/TS resolution rules as a fresh index
-            # does: a held updater's were read on an earlier run, and a
-            # tsconfig or package.json may have changed since.
-            self.factory.import_processor.reset_js_resolution_rules()
+        self._reset_full_build_caches(is_full_build=is_full_build)
 
         eligible_files = self._filter_eligible_to_known_dirs(
             self._collect_eligible_files()
@@ -10206,6 +10219,7 @@ class GraphUpdater:
         eligible_files = self._apply_file_changes(
             scan, chosen, eligible_files, old_hashes, preexisting_paths
         )
+        self._reset_java_path_caches(scan, old_hashes)
         self._restore_unreadable_flux_claims(scan.unreadable_keys)
 
         changed_count = 0
@@ -14371,6 +14385,9 @@ class GraphUpdater:
         self.factory.structure_processor.settle_file_rows(list(reparse.values()))
         self._reingest_delete(reparse, gone, hashes)
         self._resync_dependencies((*reparse, *gone), reparse)
+        self.factory.import_processor.reset_java_path_caches(
+            (known_paths - gone.keys()) | present.keys()
+        )
         try:
             parsed = self._reingest_reparse(reparse, gone)
             self.factory.structure_processor.file_rows.clear()
