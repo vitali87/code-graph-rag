@@ -105,26 +105,52 @@ def _qualified_call(node: Node) -> str:
     return f"{safe_decode_text(receiver)}.{method}"
 
 
+def _is_named_scope(node: Node, lang: cs.SupportedLanguage) -> bool:
+    if node.type in (
+        cs.TS_PY_FUNCTION_DEFINITION,
+        cs.TS_PY_CLASS_DEFINITION,
+        cs.TS_FUNCTION_DECLARATION,
+    ):
+        return True
+    return lang in _JS and node.type == cs.TS_CLASS_DECLARATION
+
+
+def _is_nested_scope(node: Node, lang: cs.SupportedLanguage) -> bool:
+    return node.type in _SCOPES or (
+        lang in _JS and node.type == cs.TS_CLASS_DECLARATION
+    )
+
+
+def _skips_nested_body(node: Node, has_own_pass: Callable[[Node], bool]) -> bool:
+    return node.type in (
+        cs.TS_PY_CLASS_DEFINITION,
+        cs.TS_CLASS_DECLARATION,
+    ) or has_own_pass(node)
+
+
+def _is_visit_target(node: Node) -> bool:
+    return (
+        node.type in _CALLS or node.type in _ASSIGNMENTS or node.type in _DECLARATIONS
+    )
+
+
 def _visits(
-    caller: Node, has_own_pass: Callable[[Node], bool]
+    caller: Node,
+    lang: cs.SupportedLanguage,
+    has_own_pass: Callable[[Node], bool],
 ) -> Iterator[tuple[Node, int]]:
     body = caller.child_by_field_name(cs.FIELD_BODY) or caller
     pending = [(body, body.end_byte)]
     while pending:
         node, end = pending.pop()
-        if (
-            node != body
-            and node.type in _SCOPES
-            and (node.type == cs.TS_PY_CLASS_DEFINITION or has_own_pass(node))
-        ):
-            continue
+        if node != body and _is_nested_scope(node, lang):
+            if _is_named_scope(node, lang):
+                yield node, end
+            if _skips_nested_body(node, has_own_pass):
+                continue
         if node.type in (cs.TS_GO_BLOCK, cs.TS_STATEMENT_BLOCK):
             end = node.end_byte
-        if (
-            node.type in _CALLS
-            or node.type in _ASSIGNMENTS
-            or node.type in _DECLARATIONS
-        ):
+        if _is_visit_target(node):
             yield node, end
         pending.extend((child, end) for child in reversed(node.named_children))
 
@@ -349,24 +375,60 @@ def _binding_pairs(
     return [(key, bound_value) for target in targets for key in _target_keys(target)]
 
 
+class _ScopeFrames(NamedTuple):
+    frames: dict[int, dict[str, Node | None]]
+    ancestors: dict[int, list[int]]
+    order: list[int]
+    excluded: set[int]
+
+
+def _enter_scope_block(
+    node: Node,
+    block_id: int,
+    body: Node,
+    target_span: tuple[int, int] | None,
+    state: _ScopeFrames,
+) -> int:
+    excluded = block_id in state.excluded or _is_excluded_block(node, body, target_span)
+    state.ancestors[node.id] = [*state.ancestors[block_id], node.id]
+    state.frames[node.id] = {}
+    if excluded:
+        state.excluded.add(node.id)
+    else:
+        state.order.append(node.id)
+    return node.id
+
+
+def _record_nested_scope_name(
+    node: Node, lang: cs.SupportedLanguage, frame: dict[str, Node | None]
+) -> None:
+    if _is_named_scope(node, lang) and (name := _field(node, cs.FIELD_NAME)):
+        frame[name] = None
+
+
 def _apply_scope_binding(
     node: Node,
     lang: cs.SupportedLanguage,
-    chain: list[int],
-    frames: dict[int, dict[str, Node | None]],
+    block_id: int,
+    state: _ScopeFrames,
     outer: Mapping[str, Node | None],
 ) -> None:
-    pairs = _binding_pairs(node, lang, chain, frames, outer)
+    chain = state.ancestors[block_id]
+    pairs = _binding_pairs(node, lang, chain, state.frames, outer)
     if not pairs:
         return
     is_block = _is_block_declaration(node, lang)
+    in_excluded = block_id in state.excluded
     for key, val in pairs:
         blk = (
             chain[-1]
             if is_block
-            else next((b for b in reversed(chain) if key in frames[b]), chain[0])
+            else next((b for b in reversed(chain) if key in state.frames[b]), chain[0])
         )
-        frames[blk][key] = None if key in frames[blk] else val
+        if in_excluded and blk not in state.excluded:
+            state.frames[blk][key] = None
+        else:
+            state.frames[blk][key] = None if key in state.frames[blk] else val
 
 
 def _scan_scope_bindings(
@@ -379,27 +441,21 @@ def _scan_scope_bindings(
     root_frame: dict[str, Node | None] = (
         _init_param_bindings(scope, lang) if scope.parent is not None else {}
     )
-    frames: dict[int, dict[str, Node | None]] = {body.id: root_frame}
-    ancestors: dict[int, list[int]] = {body.id: [body.id]}
-    block_order = [body.id]
+    state = _ScopeFrames({body.id: root_frame}, {body.id: [body.id]}, [body.id], set())
     pending: list[tuple[Node, int]] = [(body, body.id)]
     while pending:
         node, block_id = pending.pop()
-        if node != body and node.type in _SCOPES:
-            continue
-        if _is_excluded_block(node, body, target_span):
+        if node != body and _is_nested_scope(node, lang):
+            _record_nested_scope_name(node, lang, state.frames[block_id])
             continue
         if node != body and node.type in (cs.TS_GO_BLOCK, cs.TS_STATEMENT_BLOCK):
-            ancestors[node.id] = [*ancestors[block_id], node.id]
-            frames[node.id] = {}
-            block_order.append(node.id)
-            block_id = node.id
+            block_id = _enter_scope_block(node, block_id, body, target_span, state)
         if node.type in _ASSIGNMENTS or node.type in _DECLARATIONS:
-            _apply_scope_binding(node, lang, ancestors[block_id], frames, bindings)
+            _apply_scope_binding(node, lang, block_id, state, bindings)
             continue
         pending.extend((child, block_id) for child in reversed(node.named_children))
-    for blk in block_order:
-        bindings.update(frames[blk])
+    for blk in state.order:
+        bindings.update(state.frames[blk])
 
 
 def _init_param_bindings(
@@ -486,6 +542,11 @@ def _record_binding(
     bindings: dict[str, Node | None],
     expires: list[_Expiry],
 ) -> None:
+    if _is_named_scope(node, lang):
+        _set_binding(
+            _field(node, cs.FIELD_NAME), None, end, lang in _JS, bindings, expires
+        )
+        return
     targets, rhs = _assignment_targets(node)
     if not targets:
         return
@@ -967,7 +1028,7 @@ class GrpcBindings:
             self._enclosing_bindings(caller, lang),
         )
         expires: list[_Expiry] = []
-        for node, end in _visits(caller, has_own_pass):
+        for node, end in _visits(caller, lang, has_own_pass):
             while expires and expires[-1][0] <= node.start_byte:
                 _, key, had_key, old = expires.pop()
                 if had_key:

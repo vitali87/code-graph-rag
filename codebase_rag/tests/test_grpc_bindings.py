@@ -862,3 +862,99 @@ def test_single_root_cache_bounds_retained_trees_and_root_scans(tmp_path: Path) 
     bindings.reset()
     assert bindings._active_root is None
     assert bindings._module_bindings is None
+
+
+def test_excluded_block_mutations_and_local_declaration_shadowing(
+    tmp_path: Path,
+) -> None:
+    edges = _edges(
+        tmp_path / "proj",
+        {
+            "greeter.proto": _FILES["greeter.proto"],
+            "blocks.js": """const grpc = require('@grpc/grpc-js');
+const pkg = grpc.loadPackageDefinition(definition).greet.v1;
+let mutated = new pkg.Greeter(addr, grpc.credentials.createInsecure());
+if (reset) {
+    mutated = fake;
+}
+function afterMutated() {
+    mutated.sayHello({});
+}
+const preserved = new pkg.Greeter(addr, grpc.credentials.createInsecure());
+if (other) {
+    const preserved = fake;
+    preserved.sayHello({});
+}
+function afterConstShadow() {
+    preserved.sayHello({});
+}
+function outerSibling(flag) {
+    let localClient = new pkg.Greeter(addr, grpc.credentials.createInsecure());
+    if (flag) {
+        localClient = fake;
+    }
+    function nested() {
+        localClient.sayHello({});
+    }
+    nested();
+}
+const shared = new pkg.Greeter(addr, grpc.credentials.createInsecure());
+function shadowedByFn() {
+    function shared() {}
+    shared.sayHello({});
+}
+function shadowedByClass() {
+    class shared {
+        static sayHello() {}
+    }
+    shared.sayHello({});
+}
+function outerDeclShadow() {
+    class shared {}
+    function inner() {
+        shared.sayHello({});
+    }
+    inner();
+}
+""",
+            "decls.py": """import greeter_pb2_grpc as pb
+stub = pb.GreeterStub(channel)
+
+def shadowed_class(req):
+    class stub:
+        @staticmethod
+        def SayHello(r):
+            return r
+    return stub.SayHello(req)
+
+def shadowed_def(req):
+    def stub():
+        pass
+    return stub.SayHello(req)
+
+def outer_decl(req):
+    def stub():
+        pass
+    def inner():
+        return stub.SayHello(req)
+    return inner()
+
+def unshadowed(req):
+    return stub.SayHello(req)
+""",
+        },
+    )
+    srcs = {src for src, _, _ in edges}
+    assert "proj.blocks.afterConstShadow" in srcs
+    assert "proj.decls.unshadowed" in srcs
+    for blocked in (
+        "proj.blocks.afterMutated",
+        "proj.blocks.outerSibling.nested",
+        "proj.blocks.shadowedByFn",
+        "proj.blocks.shadowedByClass",
+        "proj.blocks.outerDeclShadow.inner",
+        "proj.decls.shadowed_class",
+        "proj.decls.shadowed_def",
+        "proj.decls.outer_decl.inner",
+    ):
+        assert blocked not in srcs, edges
