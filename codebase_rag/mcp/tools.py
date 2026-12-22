@@ -332,6 +332,8 @@ async def _run_in_thread[**P, T](
             try:
                 await asyncio.wait((work,))
             except asyncio.CancelledError as exc:
+                if work.cancelled():
+                    raise
                 cancellation = exc
     # The caller of a cancelled request gets its cancellation, not the failure
     # of work it no longer waits for (bot review on PR #2987); that failure
@@ -342,7 +344,9 @@ async def _run_in_thread[**P, T](
         if cancellation is not None:
             raise cancellation
     except asyncio.CancelledError as exc:
-        raise exc from failure
+        if failure is not None:
+            raise exc from failure
+        raise
     return work.result()
 
 
