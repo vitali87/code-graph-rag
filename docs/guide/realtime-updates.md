@@ -114,9 +114,10 @@ still going, even one from another checkout under the same project name, keeps
 its marker, and so does a run on another machine or in another container. A
 marker an older release wrote names no process, so it stays too. The check
 needs a machine whose processes cannot be mistaken for another machine's:
-Linux, where the boot id and the pid namespace tell them apart. On macOS and
-Windows, which name the machine by its hostname alone, such a marker stays,
-as it did before.
+Linux, where the boot id and the pid namespace tell them apart, or macOS,
+where the boot session does. A marker left before the machine restarted
+therefore stays. So does every such marker on Windows, which names the
+machine by its hostname alone.
 
 ### One sync of a checkout at a time
 

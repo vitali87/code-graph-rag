@@ -11,6 +11,7 @@ holder was killed can tell a lock the OS has yet to release from one a
 running sync holds (follow-up to issue #2441).
 """
 
+import ctypes
 import os
 import socket
 import sys
@@ -20,7 +21,6 @@ from pathlib import Path
 from .. import constants as cs
 
 if sys.platform == cs.PLATFORM_WINDOWS:  # pragma: no cover - platform
-    import ctypes
     from ctypes import wintypes
 
     @cache
@@ -79,6 +79,27 @@ def _read_link(path: str) -> str:
         return ""
 
 
+def _macos_boot_session() -> str:
+    """The id macOS gives each boot of a machine; empty where it has none.
+
+    Read through libc rather than the `sysctl` command, which costs a process
+    and need not be on PATH where an MCP client starts the server.
+    """
+    if sys.platform != cs.PLATFORM_MACOS:
+        return ""
+    name = cs.MACOS_BOOT_SESSION_SYSCTL.encode()
+    value = ctypes.create_string_buffer(cs.MACOS_BOOT_SESSION_MAX_BYTES)
+    size = ctypes.c_size_t(len(value))
+    try:
+        libc = ctypes.CDLL(None)
+        failed = libc.sysctlbyname(
+            name, value, ctypes.byref(size), None, ctypes.c_size_t(0)
+        )
+    except (OSError, AttributeError):
+        return ""
+    return "" if failed else value.value.decode(errors="replace").strip()
+
+
 @cache
 def process_host() -> str:
     """The process table a recorded pid belongs to: machine and pid namespace.
@@ -86,11 +107,12 @@ def process_host() -> str:
     A hostname alone does not name one. Two machines can share a name, and
     containers with host networking share the host's while each keeps its own
     pid namespace, where the same pid is a different process.
+    macOS has no pid namespaces, so there its boot session stands for both.
     """
     return "|".join(
         (
             socket.gethostname(),
-            _read_text(cs.PROCESS_BOOT_ID_PATH),
+            _read_text(cs.PROCESS_BOOT_ID_PATH) or _macos_boot_session(),
             _read_link(cs.PROCESS_PID_NAMESPACE_PATH),
         )
     )
@@ -100,11 +122,14 @@ def process_host() -> str:
 def process_table_identified() -> bool:
     """Whether `process_host` names this process table and no other.
 
-    Only where both the boot id and the pid namespace can be read, as on
-    Linux. Elsewhere, or in a container that hides them, the name is the
+    On Linux, only where both the boot id and the pid namespace can be read.
+    On macOS the boot session is enough: every process of a boot shares one
+    table. Elsewhere, or in a container that hides them, the name is the
     hostname alone, which another machine can carry too, so a pid recorded
     under it may be a process this table has never had (review of PR #3496).
     """
+    if _macos_boot_session():
+        return True
     return bool(_read_text(cs.PROCESS_BOOT_ID_PATH)) and bool(
         _read_link(cs.PROCESS_PID_NAMESPACE_PATH)
     )

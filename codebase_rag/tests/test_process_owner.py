@@ -11,12 +11,19 @@ import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag.utils.process_owner import pid_has_exited, process_table_identified
+from codebase_rag.sync_guard import StrandedRun, run_owner, stranded_runs
+from codebase_rag.types_defs import ResultRow
+from codebase_rag.utils import process_owner
+from codebase_rag.utils.process_owner import (
+    pid_has_exited,
+    process_host,
+    process_table_identified,
+)
 
 
 def _gone_pid() -> int:
@@ -88,12 +95,20 @@ def test_windows_never_signals_the_process_it_asks_about(running_pid: int) -> No
 
 @pytest.fixture
 def fresh_identity() -> Iterator[None]:
+    process_host.cache_clear()
     process_table_identified.cache_clear()
     yield
+    process_host.cache_clear()
     process_table_identified.cache_clear()
 
 
-@pytest.mark.usefixtures("fresh_identity")
+@pytest.fixture
+def no_boot_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A host that is not macOS, or one whose boot session cannot be read."""
+    monkeypatch.setattr(process_owner, "_macos_boot_session", lambda: "")
+
+
+@pytest.mark.usefixtures("fresh_identity", "no_boot_session")
 @pytest.mark.parametrize("missing", ["boot-id", "pid-namespace"])
 def test_a_host_name_without_both_parts_identifies_no_process_table(
     missing: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -111,7 +126,7 @@ def test_a_host_name_without_both_parts_identifies_no_process_table(
     assert not process_table_identified()
 
 
-@pytest.mark.usefixtures("fresh_identity")
+@pytest.mark.usefixtures("fresh_identity", "no_boot_session")
 @pytest.mark.skipif(
     sys.platform == cs.PLATFORM_WINDOWS,
     reason="creating a symbolic link takes a privilege on Windows",
@@ -129,3 +144,92 @@ def test_a_boot_id_and_a_pid_namespace_identify_the_process_table(
     monkeypatch.setattr(cs, "PROCESS_PID_NAMESPACE_PATH", str(namespace))
 
     assert process_table_identified()
+
+
+# macOS has neither Linux file, so no pid recorded there ever counted as
+# exited, and an MCP index killed after its first write left its project
+# refused by every query for good. Its kernel names each boot instead, and
+# has no pid namespaces, so the boot alone names the process table.
+
+on_macos = pytest.mark.skipif(
+    sys.platform != cs.PLATFORM_MACOS, reason="reads the macOS kernel's boot session"
+)
+
+
+def _boot_session(monkeypatch: pytest.MonkeyPatch, session: str) -> None:
+    monkeypatch.setattr(process_owner, "_macos_boot_session", lambda: session)
+    process_host.cache_clear()
+    process_table_identified.cache_clear()
+
+
+def _marker(run_id: str, owner: dict[str, str | int]) -> ResultRow:
+    return {cs.KEY_RUN_ID: run_id, **owner}
+
+
+@on_macos
+@pytest.mark.usefixtures("fresh_identity")
+def test_macos_identifies_its_process_table() -> None:
+    assert process_table_identified()
+
+
+@on_macos
+@pytest.mark.usefixtures("fresh_identity")
+def test_macos_retires_a_dead_run_and_keeps_a_live_one(running_pid: int) -> None:
+    host = process_host()
+    gone = _gone_pid()
+    store = MagicMock()
+    store.fetch_all.return_value = [
+        _marker("dead", {cs.KEY_OWNER_HOST: host, cs.KEY_OWNER_PID: gone}),
+        _marker("live", {cs.KEY_OWNER_HOST: host, cs.KEY_OWNER_PID: running_pid}),
+    ]
+
+    assert run_owner()[cs.KEY_OWNER_HOST] == host
+    assert stranded_runs(store, "proj", "own") == [StrandedRun("dead", host, gone)]
+
+
+@pytest.mark.usefixtures("fresh_identity")
+def test_a_marker_from_another_boot_session_is_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Negative: two Macs can share a hostname, and the pid is gone only here.
+    _boot_session(monkeypatch, "SESSION-A")
+    other = process_host()
+    _boot_session(monkeypatch, "SESSION-B")
+    store = MagicMock()
+    store.fetch_all.return_value = [
+        _marker("elsewhere", {cs.KEY_OWNER_HOST: other, cs.KEY_OWNER_PID: _gone_pid()})
+    ]
+
+    assert process_table_identified()
+    assert other != process_host()
+    assert stranded_runs(store, "proj", "own") == []
+
+
+@pytest.mark.usefixtures("fresh_identity")
+def test_a_host_without_a_boot_session_keeps_every_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Negative: the hostname alone may be another machine's.
+    absent = str(tmp_path / "absent")
+    monkeypatch.setattr(cs, "PROCESS_BOOT_ID_PATH", absent)
+    monkeypatch.setattr(cs, "PROCESS_PID_NAMESPACE_PATH", absent)
+    _boot_session(monkeypatch, "")
+    store = MagicMock()
+    store.fetch_all.return_value = [
+        _marker(
+            "dead", {cs.KEY_OWNER_HOST: process_host(), cs.KEY_OWNER_PID: _gone_pid()}
+        )
+    ]
+
+    assert not process_table_identified()
+    assert stranded_runs(store, "proj", "own") == []
+
+
+@on_macos
+def test_an_unknown_sysctl_reads_as_no_boot_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Negative: a kernel that does not name its boot must not raise.
+    monkeypatch.setattr(cs, "MACOS_BOOT_SESSION_SYSCTL", "kern.no_such_name")
+
+    assert process_owner._macos_boot_session() == ""

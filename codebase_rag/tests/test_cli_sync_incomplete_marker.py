@@ -156,7 +156,7 @@ def _gone_pid() -> int:
 def identified_process_table() -> Generator[None, None, None]:
     """A host whose name tells its process table apart, as Linux's does.
 
-    On macOS and Windows the name is the hostname alone, and no run is
+    On Windows the name is the hostname alone, and no run is
     stranded there (review of PR #3496).
     """
     with patch("codebase_rag.sync_guard.process_table_identified", return_value=True):

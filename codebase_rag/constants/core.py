@@ -324,6 +324,7 @@ SYNC_LOCK_HOLDER_MAX_BYTES = 4096
 # tree again (issue #2427).
 EDIT_HISTORY_LEDGER_FILENAME = ".cgr-edit-history-ledger.json"
 PLATFORM_WINDOWS = "win32"
+PLATFORM_MACOS = "darwin"
 # Permission bits copied onto a replacement file (rwx for u/g/o, setuid etc.).
 EDIT_MODE_MASK = 0o7777
 # Safe permission bits replayed on edit/undo: strips setuid, setgid, and sticky.

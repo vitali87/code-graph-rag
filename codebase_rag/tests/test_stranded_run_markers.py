@@ -31,7 +31,7 @@ DEAD_RUN = "mcp-dead"
 def _identified_process_table() -> Iterator[None]:
     """A host whose name tells its process table apart, as Linux's does.
 
-    On macOS and Windows the name is the hostname alone, so nothing is
+    On Windows the name is the hostname alone, so nothing is
     stranded there; these tests are about what follows once a run is.
     """
     with patch("codebase_rag.sync_guard.process_table_identified", return_value=True):
