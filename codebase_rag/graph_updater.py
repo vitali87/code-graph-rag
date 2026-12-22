@@ -24,7 +24,7 @@ from collections.abc import (
 )
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Concatenate, NamedTuple, Self, cast
@@ -438,13 +438,38 @@ def _under_any_project(qualified_name: object, projects: Sequence[str]) -> bool:
     )
 
 
-def _log_embedding_progress(embedded_count: int, total: int) -> None:
-    if (
-        embedded_count > 0
-        and embedded_count % settings.EMBEDDING_PROGRESS_INTERVAL == 0
-    ):
-        logger.debug(
-            "Generated {done}/{total} embeddings", done=embedded_count, total=total
+@dataclass(slots=True)
+class _EmbeddingProgress:
+    total: int
+    started: float
+    reported: int = 0
+    last_info: float | None = None
+
+    def report(self, processed: int, saved: int) -> None:
+        # The pass can skip source rows and the store can reject a batch.
+        # Estimate the remaining work from rows scanned, not vectors saved.
+        if (
+            processed >= self.total
+            or processed - self.reported < settings.EMBEDDING_PROGRESS_INTERVAL
+        ):
+            return
+        now = time.monotonic()
+        self.reported = processed
+        remaining = (now - self.started) * (self.total - processed) / processed
+        if (
+            self.last_info is None
+            or now - self.last_info >= cs.EMBEDDING_PROGRESS_MIN_SECONDS
+        ):
+            self.last_info = now
+            log = logger.info
+        else:
+            log = logger.debug
+        log(
+            "Embedding progress {done}/{total} processed, {saved} saved, ETA {eta}",
+            done=processed,
+            total=self.total,
+            saved=saved,
+            eta=timedelta(seconds=round(remaining)),
         )
 
 
@@ -10158,9 +10183,27 @@ class GraphUpdater:
             deleted_keys.add(scan.single_gone_key)
         return deleted_keys
 
+    def _reset_full_build_caches(self, *, is_full_build: bool) -> None:
+        if not is_full_build:
+            return
+        self.factory.definition_processor.reset_interface_implementers()
+        # A rebuild reads the JS/TS resolution rules as a fresh index
+        # does: a held updater's were read on an earlier run, and a
+        # tsconfig or package.json may have changed since.
+        self.factory.import_processor.reset_js_resolution_rules()
+
+    def _reset_java_path_caches(
+        self, scan: _FileScan, old_hashes: Mapping[str, str]
+    ) -> None:
+        java_paths = scan.current_file_keys
+        if self._single_file is not None:
+            java_paths = old_hashes.keys() | java_paths
+            if scan.single_gone_key:
+                java_paths.discard(scan.single_gone_key)
+        self.factory.import_processor.reset_java_path_caches(java_paths)
+
     def _process_files(self, force: bool = False) -> None:
         self.factory.import_processor.reset_rust_path_caches()
-        self.factory.import_processor.reset_java_path_caches()
         self.factory.import_processor.reset_julia_path_caches()
         self.factory.import_processor.reset_lean_caches()
         self.factory.import_processor.reset_dart_path_caches()
@@ -10173,12 +10216,7 @@ class GraphUpdater:
         is_full_build = frame_baseline.full_build
         self._is_full_build = is_full_build
         # Before the parse, which re-records every pair a full build holds.
-        if is_full_build:
-            self.factory.definition_processor.reset_interface_implementers()
-            # A rebuild reads the JS/TS resolution rules as a fresh index
-            # does: a held updater's were read on an earlier run, and a
-            # tsconfig or package.json may have changed since.
-            self.factory.import_processor.reset_js_resolution_rules()
+        self._reset_full_build_caches(is_full_build=is_full_build)
 
         eligible_files = self._filter_eligible_to_known_dirs(
             self._collect_eligible_files()
@@ -10199,6 +10237,7 @@ class GraphUpdater:
         eligible_files = self._apply_file_changes(
             scan, chosen, eligible_files, old_hashes, preexisting_paths
         )
+        self._reset_java_path_caches(scan, old_hashes)
         self._restore_unreadable_flux_claims(scan.unreadable_keys)
 
         changed_count = 0
@@ -14148,6 +14187,9 @@ class GraphUpdater:
         self.factory.structure_processor.settle_file_rows(list(reparse.values()))
         self._reingest_delete(reparse, gone, hashes)
         self._resync_dependencies((*reparse, *gone), reparse)
+        self.factory.import_processor.reset_java_path_caches(
+            (known_paths - gone.keys()) | present.keys()
+        )
         try:
             parsed = self._reingest_reparse(reparse, gone)
             self.factory.structure_processor.file_rows.clear()
@@ -14970,7 +15012,11 @@ class GraphUpdater:
             return
 
         try:
-            from .embedder import embed_code_batch, get_embedding_cache
+            from .embedder import (
+                _embeddings_on_cpu,
+                embed_code_batch,
+                get_embedding_cache,
+            )
             from .vector_store import (
                 close_qdrant_client,
                 delete_stale_embeddings,
@@ -15013,6 +15059,12 @@ class GraphUpdater:
             expected: dict[int, EmbeddingSymbol] = {}
             pending: list[tuple[int, EmbeddingSymbol, str]] = []
             flush_at = settings.QDRANT_BATCH_SIZE
+            if len(results) > flush_at and _embeddings_on_cpu():
+                logger.info(
+                    "Embedding on CPU can take a long time for large repositories."
+                    " Use --no-embeddings to skip this pass."
+                )
+            progress = _EmbeddingProgress(len(results), time.monotonic())
             project_name = self.project_name
 
             def store(points: list[EmbeddingPoint]) -> int:
@@ -15023,14 +15075,14 @@ class GraphUpdater:
                     pending, expected, stored_ids, embed_code_batch, store
                 )
 
-            for row in results:
+            for processed, row in enumerate(results, start=1):
                 candidate = self._embedding_candidate(row)
                 if candidate is None:
                     continue
                 pending.append(candidate)
                 if len(pending) >= flush_at:
                     embedded_count += flush()
-                    _log_embedding_progress(embedded_count, len(results))
+                    progress.report(processed, embedded_count)
 
             embedded_count += flush()
 

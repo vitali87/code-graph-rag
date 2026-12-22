@@ -38,6 +38,19 @@ const FUNCTIONS: [&str; 6] = [
     sx::ARROW_FUNCTION,
     sx::METHOD_DEFINITION,
 ];
+const ISOLATED_VAR_SCOPES: [&str; 3] = [sx::CLASS_STATIC_BLOCK, sx::INTERNAL_MODULE, sx::MODULE];
+const VAR_SCOPE_BOUNDARIES: [&str; 10] = [
+    sx::FUNCTION_DECLARATION,
+    sx::GENERATOR_FUNCTION_DECLARATION,
+    sx::FUNCTION_EXPRESSION,
+    sx::GENERATOR_FUNCTION,
+    sx::ARROW_FUNCTION,
+    sx::METHOD_DEFINITION,
+    sx::CLASS_STATIC_BLOCK,
+    sx::INTERNAL_MODULE,
+    sx::MODULE,
+    sx::AMBIENT_DECLARATION,
+];
 const HOISTED: [&str; 2] = [sx::FUNCTION_DECLARATION, sx::GENERATOR_FUNCTION_DECLARATION];
 const NAMED_DECLARATIONS: [&str; 3] = [
     sx::FUNCTION_DECLARATION,
@@ -224,11 +237,30 @@ fn block_statements(block: Node<'_>) -> Vec<Node<'_>> {
 
 /// `_block_names`.
 fn block_names(block: Node<'_>, source: &[u8], out: &mut Vec<String>) {
-    for statement in block_statements(block) {
+    for mut statement in block_statements(block) {
+        if statement.kind() == sx::EXPORT_STATEMENT {
+            statement = statement
+                .child_by_field_name(sx::FIELD_DECLARATION)
+                .unwrap_or(statement);
+        }
         if statement.kind() == sx::LEXICAL_DECLARATION {
             declarator_names(statement, source, out);
         } else if kind_in(statement, &NAMED_DECLARATIONS) {
             pattern_names(statement.child_by_field_name(sx::FIELD_NAME), source, out);
+        }
+    }
+}
+
+/// `_hoisted_var_names`.
+fn hoisted_var_names(mut pending: Vec<Node<'_>>, source: &[u8], out: &mut Vec<String>) {
+    while let Some(node) = pending.pop() {
+        if node.kind() == sx::VARIABLE_DECLARATION {
+            declarator_names(node, source, out);
+        } else if node.kind() == sx::FOR_IN_STATEMENT && declares_var(node) {
+            pattern_names(node.child_by_field_name(sx::FIELD_LEFT), source, out);
+        }
+        if !kind_in(node, &VAR_SCOPE_BOUNDARIES) {
+            pending.extend(named_children(node));
         }
     }
 }
@@ -265,7 +297,7 @@ fn function_scope_names(function: Node<'_>, strict: bool, source: &[u8], out: &m
         } else if node.kind() == sx::FOR_IN_STATEMENT && declares_var(node) {
             pattern_names(node.child_by_field_name(sx::FIELD_LEFT), source, out);
         }
-        if !kind_in(node, &FUNCTIONS) {
+        if !kind_in(node, &VAR_SCOPE_BOUNDARIES) {
             pending.extend(named_children(node).into_iter().map(|child| (child, false)));
         }
     }
@@ -293,6 +325,14 @@ fn declared_names(scope: Node<'_>, strict: bool, source: &[u8], out: &mut Vec<St
                 declarator_names(initializer, source, out);
             }
         }
+        _ if kind_in(scope, &ISOLATED_VAR_SCOPES) => {
+            if let Some(body) = scope
+                .child_by_field_name(sx::FIELD_BODY)
+                .filter(|body| body.kind() == sx::STATEMENT_BLOCK)
+            {
+                hoisted_var_names(named_children(body), source, out);
+            }
+        }
         _ => {
             if scope.kind() == sx::FUNCTION_EXPRESSION || scope.kind() == sx::GENERATOR_FUNCTION {
                 pattern_names(scope.child_by_field_name(sx::FIELD_NAME), source, out);
@@ -315,8 +355,25 @@ fn import_local(part: Node<'_>) -> Option<Node<'_>> {
         .then_some(part)
 }
 
+fn import_statement_names(statement: Node<'_>, source: &[u8], out: &mut Vec<String>) {
+    for clause in named_children(statement) {
+        if clause.kind() != sx::IMPORT_CLAUSE {
+            continue;
+        }
+        for part in subtree(clause) {
+            if let Some(local) = import_local(part) {
+                let name = text(local, source);
+                if !name.is_empty() {
+                    out.push(name);
+                }
+            }
+        }
+    }
+}
+
 /// `_module_names`: what the module's own statements declare or import.
 fn module_names(root: Node<'_>, source: &[u8], out: &mut Vec<String>) {
+    let mut pending = Vec::new();
     for statement in named_children(root) {
         let mut node = statement;
         if node.kind() == sx::EXPORT_STATEMENT {
@@ -325,25 +382,16 @@ fn module_names(root: Node<'_>, source: &[u8], out: &mut Vec<String>) {
                 .unwrap_or(node);
         }
         if node.kind() == sx::IMPORT_STATEMENT {
-            for clause in named_children(node)
-                .into_iter()
-                .filter(|clause| clause.kind() == sx::IMPORT_CLAUSE)
-            {
-                for part in subtree(clause) {
-                    if let Some(local) = import_local(part) {
-                        let name = text(local, source);
-                        if !name.is_empty() {
-                            out.push(name);
-                        }
-                    }
-                }
-            }
+            import_statement_names(node, source, out);
         } else if kind_in(node, &DECLARATIONS) {
             declarator_names(node, source, out);
         } else if kind_in(node, &NAMED_DECLARATIONS) {
             pattern_names(node.child_by_field_name(sx::FIELD_NAME), source, out);
+        } else if !kind_in(node, &VAR_SCOPE_BOUNDARIES) {
+            pending.push(node);
         }
     }
+    hoisted_var_names(pending, source, out);
 }
 
 /// `_has_use_strict`: a directive prologue with `"use strict"`.
@@ -515,7 +563,9 @@ impl<'t> LocalBindings<'t> {
     }
 
     fn is_scope(node: Node<'_>) -> bool {
-        kind_in(node, &FUNCTIONS) || kind_in(node, &OTHER_SCOPES)
+        kind_in(node, &FUNCTIONS)
+            || kind_in(node, &ISOLATED_VAR_SCOPES)
+            || kind_in(node, &OTHER_SCOPES)
     }
 
     /// `binding_scope`: the nearest scope binding the name, the module
@@ -562,15 +612,21 @@ impl<'t> LocalBindings<'t> {
             module_names(scope, self.source, &mut names);
         } else if kind_in(scope, &FUNCTIONS) {
             function_scope_names(scope, strict, self.source, &mut names);
+        } else if kind_in(scope, &ISOLATED_VAR_SCOPES) {
+            declared_names(scope, strict, self.source, &mut names);
         } else {
             declared_names(scope, strict, self.source, &mut names);
-            if let Some(function) = scope.parent().filter(|function| {
-                kind_in(*function, &FUNCTIONS)
-                    && function
+            if let Some(owner) = scope.parent().filter(|owner| {
+                (kind_in(*owner, &FUNCTIONS) || kind_in(*owner, &ISOLATED_VAR_SCOPES))
+                    && owner
                         .child_by_field_name(sx::FIELD_BODY)
                         .is_some_and(|body| body.id() == scope.id())
             }) {
-                function_scope_names(function, strict, self.source, &mut names);
+                if kind_in(owner, &FUNCTIONS) {
+                    function_scope_names(owner, strict, self.source, &mut names);
+                } else {
+                    declared_names(owner, strict, self.source, &mut names);
+                }
             }
         }
         names
@@ -928,7 +984,7 @@ fn rebinds_module_name(node: Node<'_>, root: Node<'_>) -> bool {
     }
     let mut current = node.parent();
     while let Some(here) = current {
-        if kind_in(here, &FUNCTIONS) {
+        if kind_in(here, &VAR_SCOPE_BOUNDARIES) {
             return false;
         }
         current = here.parent();
