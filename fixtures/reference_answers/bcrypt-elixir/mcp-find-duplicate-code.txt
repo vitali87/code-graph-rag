@@ -1,0 +1,14 @@
+> tools/call find_duplicate_code {}
+isError: false
+--- text
+Found 3 duplicate group(s) in project 'bcrypt-elixir' (largest first; each function is in one group; 'exact' groups are certain copies, 'similar' groups link near-copies and carry a score range):
+1. exact (100% similar):
+   - bcrypt-elixir.c_src.blowfish.Blowfish_encipher  c_src/blowfish.c:55-78
+   - bcrypt-elixir.c_src.blowfish.Blowfish_decipher  c_src/blowfish.c:80-103
+2. exact (100% similar):
+   - bcrypt-elixir.c_src.blowfish.blf_ecb_encrypt  c_src/blowfish.c:521-541
+   - bcrypt-elixir.c_src.blowfish.blf_ecb_decrypt  c_src/blowfish.c:543-563
+3. exact (100% similar):
+   - bcrypt-elixir.c_src.blowfish.blf_enc  c_src/blowfish.c:495-506
+   - bcrypt-elixir.c_src.blowfish.blf_dec  c_src/blowfish.c:508-519
+21 symbol(s) had no structural fingerprint and were not analyzed.

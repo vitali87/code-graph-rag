@@ -1,0 +1,22 @@
+> tools/call find_duplicate_code {}
+isError: false
+--- text
+Found 5 duplicate group(s) in project 'rtoml' (largest first; each function is in one group; 'exact' groups are certain copies, 'similar' groups link near-copies and carry a score range):
+1. exact (100% similar):
+   - rtoml.tests.test_dump.test_dumps  tests/test_dump.py:34-35
+   - rtoml.tests.test_dump.test_dumps_no_none  tests/test_dump.py:47-48
+   - rtoml.tests.test_dump.test_dumps_pretty  tests/test_dump.py:62-63
+2. exact (100% similar):
+   - rtoml.tests.test_load.test_datetime_invalid  tests/test_load.py:198-201
+   - rtoml.tests.test_load.test_invalid_toml  tests/test_load.py:204-207
+3. exact (100% similar):
+   - rtoml.src.ser.anonymous_308_56  src/ser.rs:309-312
+   - rtoml.src.ser.anonymous_314_56  src/ser.rs:315-318
+4. exact (100% similar):
+   - rtoml.src.lib.serialize  src/lib.rs:41-43
+   - rtoml.src.lib.serialize_pretty  src/lib.rs:47-49
+5. similar (100% similar):
+   - rtoml.tests.test_dump.test_dumps_errors  tests/test_dump.py:176-178
+   - rtoml.tests.test_dump.test_dumps_subclasses_not_supported  tests/test_dump.py:197-202
+   - rtoml.tests.test_load.test_load_errors  tests/test_load.py:298-300
+   exact copies: rtoml.tests.test_dump.test_dumps_errors, rtoml.tests.test_load.test_load_errors

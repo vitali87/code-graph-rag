@@ -1,0 +1,40 @@
+$ cgr -q stats --project bcrypt-ruby
+status: 0
+--- stdout
+Scoped to: bcrypt-ruby
+    Node Statistics    
+┏━━━━━━━━━━━━━┳━━━━━━━┓
+┃ Node Type   ┃ Count ┃
+┡━━━━━━━━━━━━━╇━━━━━━━┩
+│ Function    │    48 │
+│ File        │    32 │
+│ Method      │    29 │
+│ Module      │    21 │
+│ Class       │    17 │
+│ Section     │    15 │
+│ Folder      │    10 │
+│ Project     │     1 │
+├─────────────┼───────┤
+│ Total Nodes │   173 │
+└─────────────┴───────┘
+
+    Relationship Statistics    
+┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
+┃ Relationship Type   ┃ Count ┃
+┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
+│ CALLS               │    77 │
+│ DEFINES             │    65 │
+│ IMPORTS             │    44 │
+│ CONTAINS_FILE       │    32 │
+│ DEFINES_METHOD      │    29 │
+│ REFERENCES          │    24 │
+│ CONTAINS_MODULE     │    21 │
+│ CONTAINS_SECTION    │    15 │
+│ CONTAINS_FOLDER     │    10 │
+│ INSTANTIATES        │     1 │
+│ INHERITS            │     1 │
+├─────────────────────┼───────┤
+│ Total Relationships │   319 │
+└─────────────────────┴───────┘
+--- stderr
+Fetching graph statistics...

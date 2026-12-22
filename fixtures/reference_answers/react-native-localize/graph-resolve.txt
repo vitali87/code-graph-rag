@@ -1,0 +1,62 @@
+$ cgr -q graph resolve getLocales --project react-native-localize
+status: 0
+--- stdout
+[
+  {
+    "end_line": 181,
+    "label": "Method",
+    "path": "android/src/main/java/com/zoontek/rnlocalize/RNLocalizeModuleImpl.kt",
+    "qualified_name": "react-native-localize.android.src.main.java.com.zoontek.rnlocalize.RNLocalizeModuleImpl_kt.RNLocalizeModuleImpl.getLocales",
+    "start_line": 149
+  },
+  {
+    "end_line": 31,
+    "label": "Method",
+    "path": "android/src/newarch/com/zoontek/rnlocalize/RNLocalizeModule.kt",
+    "qualified_name": "react-native-localize.android.src.newarch.com.zoontek.rnlocalize.RNLocalizeModule_kt.RNLocalizeModule.getLocales",
+    "start_line": 29
+  },
+  {
+    "end_line": 37,
+    "label": "Method",
+    "path": "android/src/oldarch/com/zoontek/rnlocalize/RNLocalizeModule.kt",
+    "qualified_name": "react-native-localize.android.src.oldarch.com.zoontek.rnlocalize.RNLocalizeModule_kt.RNLocalizeModule.getLocales",
+    "start_line": 34
+  },
+  {
+    "end_line": 11,
+    "label": "Function",
+    "path": "src/extras/mock/index.ts",
+    "qualified_name": "react-native-localize.src.extras.mock.index.getLocales",
+    "start_line": 7
+  },
+  {
+    "end_line": 174,
+    "label": "Function",
+    "path": "src/module.ts",
+    "qualified_name": "react-native-localize.src.module.getLocales",
+    "start_line": 171
+  },
+  {
+    "end_line": 17,
+    "label": "Function",
+    "path": "src/module.native.ts",
+    "qualified_name": "react-native-localize.src.module.native.getLocales",
+    "start_line": 17
+  },
+  {
+    "end_line": 303,
+    "label": "Function",
+    "path": "src/module.ts",
+    "qualified_name": "react-native-localize.src.module.useLocalize.getLocales",
+    "start_line": 303
+  },
+  {
+    "end_line": 8,
+    "label": "Method",
+    "path": "src/specs/NativeRNLocalize.ts",
+    "qualified_name": "react-native-localize.src.specs.NativeRNLocalize.Spec.getLocales",
+    "start_line": 8
+  }
+]
+--- stderr

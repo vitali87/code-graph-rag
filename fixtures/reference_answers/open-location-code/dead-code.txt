@@ -1,0 +1,27 @@
+$ cgr -q dead-code --project open-location-code
+status: 0
+--- stdout
+                           Dead Code Candidates (open-location-code)                           
+┏━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
+┃ Kind     ┃ Qualified Name                                   ┃ Path                  ┃ Lines ┃
+┡━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
+│ Function │ open-location-code.c.benchmark.bm-c.decode       │ c/benchmark/bm-c.c    │ 36-47 │
+│ Function │ open-location-code.c.benchmark.bm-c.encode       │ c/benchmark/bm-c.c    │  8-20 │
+│ Function │ open-location-code.c.benchmark.bm-c.encode_len   │ c/benchmark/bm-c.c    │ 22-34 │
+│ Function │ open-location-code.c.benchmark.bm-c.is_full      │ c/benchmark/bm-c.c    │ 55-59 │
+│ Function │ open-location-code.c.benchmark.bm-c.is_short     │ c/benchmark/bm-c.c    │ 61-65 │
+│ Function │ open-location-code.c.benchmark.bm-c.is_valid     │ c/benchmark/bm-c.c    │ 49-53 │
+│ Function │ open-location-code.c.benchmark.bm-c.recover      │ c/benchmark/bm-c.c    │ 80-90 │
+│ Function │ open-location-code.c.benchmark.bm-c.shorten      │ c/benchmark/bm-c.c    │ 67-78 │
+│ Function │ open-location-code.c.benchmark.bm-cpp.decode     │ c/benchmark/bm-cpp.cc │ 29-39 │
+│ Function │ open-location-code.c.benchmark.bm-cpp.encode     │ c/benchmark/bm-cpp.cc │ 11-18 │
+│ Function │ open-location-code.c.benchmark.bm-cpp.encode_len │ c/benchmark/bm-cpp.cc │ 20-27 │
+│ Function │ open-location-code.c.benchmark.bm-cpp.is_full    │ c/benchmark/bm-cpp.cc │ 49-55 │
+│ Function │ open-location-code.c.benchmark.bm-cpp.is_short   │ c/benchmark/bm-cpp.cc │ 57-63 │
+│ Function │ open-location-code.c.benchmark.bm-cpp.is_valid   │ c/benchmark/bm-cpp.cc │ 41-47 │
+│ Function │ open-location-code.c.benchmark.bm-cpp.recover    │ c/benchmark/bm-cpp.cc │ 76-84 │
+│ Function │ open-location-code.c.benchmark.bm-cpp.shorten    │ c/benchmark/bm-cpp.cc │ 65-74 │
+└──────────┴──────────────────────────────────────────────────┴───────────────────────┴───────┘
+16 candidate(s) for review.
+43 symbol(s) in structural-tier languages were not analyzed (no call graph for these languages).
+--- stderr

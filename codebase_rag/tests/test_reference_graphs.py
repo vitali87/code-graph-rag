@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -195,6 +196,48 @@ def test_manifest_recorded_graphs_environment_and_go_interface_edges() -> None:
     listed = {graph_path(r).name for r in repos}
     recorded = {p.name for p in REFERENCE_DIR.glob(f"*{cs.REFERENCE_GRAPH_SUFFIX}")}
     assert recorded == listed
+
+
+# What each repository of several languages is pinned for: the suffixes of the
+# files its graph has functions or methods from.
+_SEVERAL_LANGUAGES = {
+    "open-location-code": {
+        ".c", ".cc", ".dart", ".go", ".h", ".java", ".js", ".py", ".rb", ".rs", ".sh", ".sql",
+    },
+    "rtoml": {".py", ".pyi", ".rs"},
+    "bcrypt-ruby": {".c", ".java", ".rb"},
+    "bcrypt-elixir": {".c", ".ex", ".exs"},
+    "react-native-localize": {".js", ".kt", ".swift", ".ts", ".tsx"},
+}  # fmt: skip
+
+
+def _suffixes_with_functions(lines: list[str]) -> set[str]:
+    callables = {cs.NodeLabel.FUNCTION, cs.NodeLabel.METHOD}
+    return {
+        Path(json.loads(fields[3])["path"]).suffix
+        for fields in (line.split(_SEP) for line in lines)
+        if fields[0] == cs.REFERENCE_NODE_TAG and fields[1] in callables
+    }
+
+
+def test_repositories_of_several_languages_have_functions_from_each() -> None:
+    repos = {repo["name"]: repo for repo in load_manifest()}
+    recorded = {
+        name: read_graph(graph_path(repos[name]))
+        for name in (*_SEVERAL_LANGUAGES, "uuid")
+    }
+    found = {name: _suffixes_with_functions(lines) for name, lines in recorded.items()}
+    # uuid is the control: one language reads as one.
+    assert found == {**_SEVERAL_LANGUAGES, "uuid": {".go"}}
+    # A language that lost its functions is missed even where its files and
+    # modules are still in the graph.
+    lost = [
+        line
+        for line in recorded["open-location-code"]
+        if not (line.startswith("N\tFunction\t") and '.sql"' in line)
+    ]
+    assert any(line.startswith("N\tModule\t") and '.sql"' in line for line in lost)
+    assert _suffixes_with_functions(lost) == found["open-location-code"] - {".sql"}
 
 
 def test_env_isolation_selection_probe_and_command_resolution(

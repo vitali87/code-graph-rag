@@ -1,0 +1,18 @@
+$ cgr -q graph definition open-location-code.ruby.lib.plus_codes.open_location_code_rb.encode --project open-location-code --repo-path '<root>'
+status: 0
+--- stdout
+{
+  "decorators": [],
+  "docstring": null,
+  "end_line": 77,
+  "found": true,
+  "label": "Function",
+  "name": "encode",
+  "name_line": 74,
+  "path": "ruby/lib/plus_codes/open_location_code.rb",
+  "qualified_name": "open-location-code.ruby.lib.plus_codes.open_location_code_rb.encode",
+  "source": "def encode(latitude, longitude, code_length = PAIR_CODE_LENGTH)\n      lat_val, lng_val = location_to_integers(latitude, longitude)\n      encode_integers(lat_val, lng_val, code_length)\n    end",
+  "start_col": null,
+  "start_line": 74
+}
+--- stderr

@@ -1,0 +1,50 @@
+$ cgr -q stats --project open-location-code
+status: 0
+--- stdout
+Scoped to: open-location-code
+    Node Statistics    
+┏━━━━━━━━━━━━━┳━━━━━━━┓
+┃ Node Type   ┃ Count ┃
+┡━━━━━━━━━━━━━╇━━━━━━━┩
+│ Function    │   388 │
+│ File        │   330 │
+│ Method      │   290 │
+│ Section     │   210 │
+│ Module      │   144 │
+│ Folder      │   111 │
+│ Class       │    95 │
+│ Interface   │    16 │
+│ Package     │     3 │
+│ Type        │     2 │
+│ Project     │     1 │
+├─────────────┼───────┤
+│ Total Nodes │ 1,590 │
+└─────────────┴───────┘
+
+    Relationship Statistics    
+┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
+┃ Relationship Type   ┃ Count ┃
+┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
+│ CALLS               │   853 │
+│ IMPORTS             │   551 │
+│ DEFINES             │   501 │
+│ CONTAINS_FILE       │   330 │
+│ DEFINES_METHOD      │   290 │
+│ CONTAINS_SECTION    │   210 │
+│ CONTAINS_MODULE     │   144 │
+│ REFERENCES          │   120 │
+│ CONTAINS_FOLDER     │   111 │
+│ INSTANTIATES        │    75 │
+│ LINKS_TO            │    69 │
+│ ACCEPTS             │    43 │
+│ RETURNS             │    41 │
+│ DEPENDS_ON_EXTERNAL │    23 │
+│ IMPLEMENTS          │    21 │
+│ OVERRIDES           │    18 │
+│ INHERITS            │    15 │
+│ CONTAINS_PACKAGE    │     3 │
+├─────────────────────┼───────┤
+│ Total Relationships │ 3,418 │
+└─────────────────────┴───────┘
+--- stderr
+Fetching graph statistics...

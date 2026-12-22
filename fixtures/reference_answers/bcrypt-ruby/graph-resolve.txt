@@ -1,0 +1,13 @@
+$ cgr -q graph resolve hash_secret --project bcrypt-ruby
+status: 0
+--- stdout
+[
+  {
+    "end_line": 78,
+    "label": "Function",
+    "path": "lib/bcrypt/engine.rb",
+    "qualified_name": "bcrypt-ruby.lib.bcrypt.engine_rb.hash_secret",
+    "start_line": 55
+  }
+]
+--- stderr
