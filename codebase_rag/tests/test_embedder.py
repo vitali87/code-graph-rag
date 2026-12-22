@@ -233,11 +233,10 @@ def test_embed_code_batch_respects_batch_size(
         results = embed_code_batch(snippets, batch_size=2)
 
     assert len(results) == 5
-    assert [call.args[0].shape[0] for call in mock_unixcoder.call_args_list] == [
-        2,
-        2,
-        1,
-    ]
+    batches = [call.args[0] for call in mock_unixcoder.call_args_list]
+    assert [batch.shape[0] for batch in batches] == [2, 2, 1]
+    # Token ids index the embedding table, so the padding must be one of them.
+    assert not any(batch.is_floating_point() for batch in batches)
 
 
 PAD = 1
