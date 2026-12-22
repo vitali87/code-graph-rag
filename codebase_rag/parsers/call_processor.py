@@ -10524,16 +10524,9 @@ class CallProcessor:
             # it does not (dataclass/NamedTuple/pydantic), INSTANTIATES is
             # the only edge.
             redirected = self._redirect_construction(ctx, callee_qn)
-            if (
-                ctx.language == cs.SupportedLanguage.SCALA
-                and call_node.type == cs.TS_SCALA_CALL_EXPRESSION
-                and (companion := self._resolver.scala_companion(callee_qn))
-            ):
-                # C(args) runs the companion's apply. Explicit new C(args)
-                # bypasses it, including inside the factory itself (#3330).
-                apply_qn = f"{companion}{cs.SEPARATOR_DOT}{cs.SCALA_APPLY}"
-                if self._resolver.function_registry.get(apply_qn) == NodeType.METHOD:
-                    redirected = (cs.NodeLabel.METHOD, apply_qn)
+            redirected = (
+                self._scala_companion_apply(ctx, call_node, callee_qn) or redirected
+            )
             if redirected is None:
                 return
             callee_type, callee_qn = redirected
@@ -10543,6 +10536,22 @@ class CallProcessor:
         ):
             return
         self._emit_callee_fanouts(ctx, call_name, callee_type, callee_qn)
+
+    def _scala_companion_apply(
+        self, ctx: _CallScanContext, call_node: Node, callee_qn: str
+    ) -> tuple[str, str] | None:
+        # C(args) runs the companion's apply. Explicit new C(args) bypasses it,
+        # including inside the factory itself (#3330).
+        if (
+            ctx.language != cs.SupportedLanguage.SCALA
+            or call_node.type != cs.TS_SCALA_CALL_EXPRESSION
+            or not (companion := self._resolver.scala_companion(callee_qn))
+        ):
+            return None
+        apply_qn = f"{companion}{cs.SEPARATOR_DOT}{cs.SCALA_APPLY}"
+        if self._resolver.function_registry.get(apply_qn) == NodeType.METHOD:
+            return (cs.NodeLabel.METHOD, apply_qn)
+        return None
 
     def _emit_protocol_conformer_edges(
         self, ctx: _CallScanContext, dispatch_targets: set[tuple[str, str]]
