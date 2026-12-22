@@ -702,7 +702,10 @@ def _opening(template: str) -> str:
 
 
 _CONFIGURATIONS = {
-    "no go toolchain": _Configuration(_no_go, ls.GO_FRONTEND_UNAVAILABLE),
+    "no go toolchain": _Configuration(
+        _no_go,
+        "Go frontend enabled but the go toolchain is unavailable; using tree-sitter",
+    ),
     "a go below the floor": _Configuration(
         _old_go,
         ls.GO_FRONTEND_TOOLCHAIN_TOO_OLD.format(
@@ -1450,3 +1453,25 @@ class TestADebtPassedToAModuleTheDiscoveryCannotRead:
         _assert_same(fresh.graph, degraded.synced.graph, "graph against a fresh index")
         _assert_in_sync_next(degraded.synced)
         assert not _owed_state(degraded.synced).exists()
+
+
+def test_with_go_importers_does_not_probe_go_parser_when_folders_empty() -> None:
+    from collections.abc import Iterator
+
+    from tree_sitter import Parser
+
+    from codebase_rag.graph_updater import GraphUpdater
+
+    class _FailOnGoLookup(Mapping[cs.SupportedLanguage, Parser]):
+        def __getitem__(self, key: cs.SupportedLanguage) -> Parser:
+            raise AssertionError(f"unexpected parser lookup for {key}")
+
+        def __iter__(self) -> Iterator[cs.SupportedLanguage]:
+            return iter(())
+
+        def __len__(self) -> int:
+            return 0
+
+    updater = GraphUpdater.__new__(GraphUpdater)
+    updater.parsers = _FailOnGoLookup()
+    assert updater._with_go_importers(set(), {}) == set()

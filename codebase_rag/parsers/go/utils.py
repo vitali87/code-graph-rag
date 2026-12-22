@@ -329,6 +329,32 @@ def extract_package_name(root: Node) -> str | None:
     return None
 
 
+_IMPORT_PATH_LITERALS = frozenset({cs.TS_GO_INTERPRETED_STRING, cs.TS_GO_RAW_STRING})
+
+
+def import_paths(root: Node) -> list[str]:
+    """The import paths a Go file's `import` declarations name, as written:
+    each spec of a single declaration and of a parenthesised list. Go allows
+    them only at the top of the file, so the root's children hold them all."""
+    specs = [
+        spec
+        for declaration in root.children
+        if declaration.type == cs.TS_GO_IMPORT_DECLARATION
+        for child in declaration.children
+        for spec in (child.children if child.type == "import_spec_list" else (child,))
+        if spec.type == cs.TS_IMPORT_SPEC
+    ]
+    # The literal's text less its quotes, double or back: an escape in an
+    # import path is legal but unheard of, and is left as written.
+    return [
+        text[1:-1]
+        for spec in specs
+        for literal in spec.children
+        if literal.type in _IMPORT_PATH_LITERALS
+        and (text := safe_decode_text(literal)) is not None
+    ]
+
+
 def is_receiver_method(node: Node) -> bool:
     return (
         node.type == cs.TS_GO_METHOD_DECLARATION

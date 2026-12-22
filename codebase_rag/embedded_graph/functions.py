@@ -19,7 +19,6 @@ from ..constants.embedded_graph import (
     EG_BYTES_PER_MB,
     EG_CLOCK_POLL_S,
     EG_EMPTY,
-    EG_ERR_RANGE_TOO_LARGE,
     EG_JSON_FALSE,
     EG_JSON_SEPARATORS,
     EG_JSON_TRUE,
@@ -188,7 +187,7 @@ def eg_range(
     items = range(int(start), int(stop), int(step))
     count = _length(items)
     if max_items is not None and count > max_items:
-        raise MemoryError(EG_ERR_RANGE_TOO_LARGE.format(count=count))
+        raise MemoryError(f"range() of {count} items exceeds the query memory limit")
     return _dump(list(items))
 
 

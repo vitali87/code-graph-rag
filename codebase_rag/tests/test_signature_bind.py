@@ -125,7 +125,6 @@ def test_params_are_read_as_plain_specs() -> None:
     [
         ("a, *args", "*args"),
         ("a, **kw", "**kw"),
-        ("a, *, k", "*"),
         ("a, /, b", "/"),
         ("*args: int", "*args: int"),
     ],

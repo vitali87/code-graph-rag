@@ -73,14 +73,9 @@ REFERENCE_ANSWERS_CLIENT_NAME = "cgr-reference-answers"
 # number of a node (a case names the node by qualified name instead), and
 # the installed version.
 REFERENCE_ANSWERS_TMP_PLACEHOLDER = "<tmp>"
-REFERENCE_ANSWERS_VERSION_PLACEHOLDER = "<version>"
 REFERENCE_ANSWERS_NODE_ID_PLACEHOLDER = "<node_id>"
 # `<node_id:QUALIFIED_NAME>` in a case's arguments: that node's row number.
 REFERENCE_ANSWERS_NODE_ID_ARGUMENT = r"<node_id:(?P<qualified_name>[^>]+)>"
-REFERENCE_ANSWERS_TIME_PLACEHOLDER = "<time>"
-REFERENCE_ANSWERS_TIMESTAMP = (
-    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?"
-)
 
 REFERENCE_ANSWERS_CLI_HEADER = "$ {command}"
 REFERENCE_ANSWERS_MCP_HEADER = "> {method}"

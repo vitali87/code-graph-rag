@@ -6,7 +6,6 @@ from pathlib import Path, PurePath
 from loguru import logger
 
 from ... import constants as cs
-from ... import logs as ls
 from ...utils.path_utils import is_regular_file, is_utf8_name, rglob_files
 
 
@@ -25,7 +24,7 @@ def _module_directive(gomod: Path) -> str | None:
         return None
     for line in text.splitlines():
         parts = line.split(cs.GO_MOD_COMMENT_PREFIX, 1)[0].split()
-        if len(parts) >= 2 and parts[0] == cs.GO_KEYWORD_MODULE:
+        if len(parts) >= 2 and parts[0] == "module":
             return parts[1]
     return None
 
@@ -59,7 +58,9 @@ def discover_go_module_paths(repo_path: Path) -> list[tuple[str, str, Path]]:
                 else str(rel_dir).replace(os.sep, cs.SEPARATOR_DOT)
             )
             mappings.append((module_path, dotted, gomod.parent))
-            logger.debug(ls.IMP_GO_MODULE_PATH, module=module_path, path=dotted)
+            logger.debug(
+                "Go module path: {module} -> {path}", module=module_path, path=dotted
+            )
     # Deterministic order: longest module path first, then lexicographic, so
     # duplicate module directives resolve the same way on every run and
     # platform.
@@ -116,7 +117,7 @@ def _root_package_clause(text: str) -> str | None:
         parts = code.split()
         if not parts:
             continue
-        if parts[0] == cs.GO_KEYWORD_PACKAGE and len(parts) >= 2:
+        if parts[0] == "package" and len(parts) >= 2:
             # `package main;` is a valid explicit-semicolon clause form.
             return parts[1].rstrip(";")
         return None

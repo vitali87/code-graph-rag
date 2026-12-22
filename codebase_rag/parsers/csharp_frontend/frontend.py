@@ -350,7 +350,9 @@ def _parse_payload(stdout: str, stderr: str = "") -> CSharpSemanticFacts:
         # A well-formed but entirely empty payload means the workspace load
         # went wrong (SDK pin mismatch, unloadable solution); surface the
         # tool's diagnostics instead of looking identical to success.
-        logger.warning(ls.CSHARP_FRONTEND_NO_FACTS.format(stderr=stderr.strip()))
+        logger.warning(
+            f"C# Roslyn frontend produced no facts; every join falls back to tree-sitter. Tool diagnostics:\n{stderr.strip()}"
+        )
     return facts
 
 
@@ -475,6 +477,8 @@ def run_csharp_frontend(
             },
         )
     except (subprocess.SubprocessError, OSError) as error:
-        logger.warning(ls.CSHARP_FRONTEND_RUN_FAILED.format(error=error))
+        logger.warning(
+            f"C# Roslyn frontend tool did not finish ({error}); using tree-sitter"
+        )
         return _empty_facts()
     return _parse_payload(proc.stdout, proc.stderr)

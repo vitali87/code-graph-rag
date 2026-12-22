@@ -670,11 +670,14 @@ class TestNamingByThePlan:
         register = GraphUpdater._register_go_slot
 
         def registering(
-            running: GraphUpdater, file_path: Path, key: str | None
+            running: GraphUpdater,
+            file_path: Path,
+            key: str | None,
+            digest: str | None,
         ) -> bool:
             if running is updater:
                 named_by[file_path.name] = ours.module_plan
-            return register(running, file_path, key)
+            return register(running, file_path, key, digest)
 
         monkeypatch.setattr(DefinitionProcessor, "process_file", parsing)
         monkeypatch.setattr(GraphUpdater, "_register_go_slot", registering)

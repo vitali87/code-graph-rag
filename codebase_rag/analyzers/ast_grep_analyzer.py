@@ -134,10 +134,12 @@ class FindingAnalyzer:
         except ImportError:
             # ast-grep/pyyaml are the [ast-grep] extra; no-op if absent. Only
             # reached when findings were asked for, so it is worth a warning.
-            logger.warning(ls.AST_GREP_FINDINGS_UNAVAILABLE)
+            logger.warning(
+                'The findings capture group needs the ast-grep extra, which is not installed; no Pattern, CodeSmell or SecurityIssue nodes are written. Install it with: pip install "code-graph-rag[ast-grep]"'
+            )
         except Exception as exc:  # noqa: BLE001
             # a malformed shipped rule file must not crash indexing.
-            logger.warning(ls.AST_GREP_FINDINGS_DISABLED, error=exc)
+            logger.warning("ast-grep finding analyzer disabled: {error}", error=exc)
 
     def analyze(self, module_qn_to_file_path: dict[str, Path]) -> None:
         if not self._enabled or not self._rules:

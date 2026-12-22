@@ -62,7 +62,7 @@ def merge_dotenv(path: Path) -> dict[str, str]:
         try:
             os.environ[name] = value
         except ValueError as error:
-            problem = ex.SETTING_NOT_SETTABLE.format(error=error)
+            problem = f"the operating system refused it ({error})."
             refused[name] = ex.SETTING_INVALID.format(
                 name=name, origin=cs.SETTING_ORIGIN_DOTENV, problem=problem
             )
@@ -214,8 +214,8 @@ class ModelConfig:
 
     def to_update_kwargs(self) -> ModelConfigKwargs:
         result = asdict(self)
-        del result[cs.FIELD_PROVIDER]
-        del result[cs.FIELD_MODEL_ID]
+        del result["provider"]
+        del result["model_id"]
         return ModelConfigKwargs(**result)
 
     def validate_api_key(self, role: str = cs.DEFAULT_MODEL_ROLE) -> None:
@@ -502,7 +502,7 @@ class AppConfig(BaseSettings):
         cs.EmbeddingProvider.UNIXCODER, validation_alias="CGR_EMBEDDING_PROVIDER"
     )
     OPENAI_EMBEDDING_BASE_URL: str = cs.OPENAI_DEFAULT_ENDPOINT
-    OPENAI_EMBEDDING_MODEL: str = cs.OPENAI_EMBEDDING_DEFAULT_MODEL
+    OPENAI_EMBEDDING_MODEL: str = "text-embedding-3-small"
     OPENAI_EMBEDDING_API_KEY: str | None = None
     OPENAI_EMBEDDING_DIMENSIONS: int | None = Field(default=None, gt=0)
     OPENAI_EMBEDDING_BATCH_SIZE: int = Field(default=128, gt=0)
@@ -570,14 +570,16 @@ class AppConfig(BaseSettings):
         try:
             return json.loads(value)
         except json.JSONDecodeError as error:
-            raise ValueError(ex.SETTING_NOT_JSON_LIST.format(value=value)) from error
+            raise ValueError(
+                f'{value!r} is not a JSON list, such as ["ls", "cat"].'
+            ) from error
         except RecursionError as error:
             # Arrays nested past the decoder's limit raise this rather than a
             # decode error; it is not a ValueError, so pydantic let it escape
             # the settings import and `--version` failed with it (Greptile,
             # PR #2556). The value runs to thousands of brackets: shortened.
             raise ValueError(
-                ex.SETTING_JSON_LIST_TOO_DEEP.format(value=reprlib.repr(value))
+                f'{reprlib.repr(value)} is nested too deeply to read as a JSON list, such as ["ls", "cat"].'
             ) from error
 
     @field_validator("GRAPH_BACKEND")
@@ -698,12 +700,7 @@ class AppConfig(BaseSettings):
                 else (model_var, model, provider_var)
             )
             raise ValueError(
-                ex.MODEL_ROLE_HALF_CONFIGURED.format(
-                    set_var=set_var,
-                    value=value,
-                    missing_var=missing_var,
-                    role=role_upper,
-                )
+                f"{set_var}={value} is set but {missing_var} is not. Set both {role_upper}_PROVIDER and {role_upper}_MODEL, or neither to use the local Ollama default."
             )
 
         if provider and model:
@@ -765,7 +762,7 @@ class AppConfig(BaseSettings):
     def resolve_batch_size(self, batch_size: int | None) -> int:
         resolved = self.MEMGRAPH_BATCH_SIZE if batch_size is None else batch_size
         if resolved < 1:
-            raise ValueError(ex.BATCH_SIZE_POSITIVE)
+            raise ValueError("batch_size must be a positive integer")
         return resolved
 
 
@@ -777,8 +774,8 @@ def _variable_name(name: str, field: FieldInfo) -> str:
 def _describe_refusal(error: ErrorDetails, inherited_env: Collection[str]) -> str:
     name = str(error["loc"][0])
     exported = name.upper() in {key.upper() for key in inherited_env}
-    origin = cs.SETTING_ORIGIN_ENVIRONMENT if exported else cs.SETTING_ORIGIN_DOTENV
-    template = ex.SETTING_PROBLEMS.get(error["type"], ex.SETTING_PROBLEM_OTHER)
+    origin = "the environment" if exported else cs.SETTING_ORIGIN_DOTENV
+    template = ex.SETTING_PROBLEMS.get(error["type"], "{input!r}: {msg}")
     problem = template.format(
         input=error["input"], msg=error["msg"], **error.get("ctx", {})
     )
@@ -889,7 +886,7 @@ def _is_inside_repo_root(path: Path, repo_root: Path, read_error_template: str) 
         logger.warning(read_error_template.format(path=path, error=e))
         return False
     if not resolved_path.is_relative_to(resolved_root):
-        logger.warning(logs.CGR_FILE_SKIPPED_OUTSIDE_REPO.format(path=path))
+        logger.warning(f"Skipping {path}: resolves outside repository root")
         return False
     return True
 
@@ -1010,7 +1007,7 @@ def _read_ignore_lines(
         encoding=cs.ENCODING_UTF8_SIG,
         repo_root=repo_root if repo_root is not None else ignore_file.parent,
         reject_symlinks=True,
-        read_error_template=logs.CGRIGNORE_READ_FAILED,
+        read_error_template="Failed to read {path}: {error}",
     )
     if content is None:
         return ()
@@ -1025,9 +1022,7 @@ def _read_ignore_lines(
             error = ignore_line_error(_unignore_pattern(line))
         if error is not None:
             logger.warning(
-                logs.CGRIGNORE_LINE_SKIPPED.format(
-                    line_number=line_number, path=ignore_file, error=error
-                )
+                f"Skipping line {line_number} of {ignore_file}, which is not a valid ignore pattern: {error}"
             )
             continue
         lines.append(line)
@@ -1053,11 +1048,7 @@ def _split_ignore_lines(lines: tuple[str, ...], ignore_file: Path) -> CgrignoreP
     patterns = _ignore_patterns(lines)
     if patterns.exclude or patterns.unignore:
         logger.info(
-            logs.CGRIGNORE_LOADED.format(
-                exclude_count=len(patterns.exclude),
-                unignore_count=len(patterns.unignore),
-                path=ignore_file,
-            )
+            f"Loaded {len(patterns.exclude)} exclude and {len(patterns.unignore)} unignore patterns from {ignore_file}"
         )
     return patterns
 
@@ -1194,7 +1185,7 @@ def _tracked_source_dirs(repo_path: Path) -> frozenset[str]:
     if kept_dirs and (repo_path, kept_dirs) not in _TRACKED_SOURCE_LOGGED:
         _TRACKED_SOURCE_LOGGED.add((repo_path, kept_dirs))
         logger.info(
-            logs.TRACKED_SOURCE_DIRS_KEPT.format(
+            "Indexing git-tracked source under default-excluded directory names: {dirs} (add them to .cgrignore to skip them)".format(
                 dirs=", ".join(f"{d}/" for d in sorted(kept_dirs))
             )
         )
@@ -1242,7 +1233,7 @@ def _read_cgr_instructions_file(
         encoding=cs.ENCODING_UTF8,
         repo_root=repo_root,
         reject_symlinks=repo_root is not None,
-        read_error_template=logs.CGR_INSTRUCTIONS_READ_FAILED,
+        read_error_template="Failed to read project instructions {path}: {error}",
     )
     if content is None:
         return None
@@ -1276,7 +1267,7 @@ def set_by_dotenv(
 # The names the working directory's `.env` sets, merged or not:
 # pydantic-settings reads the file itself.
 _DOTENV_NAMES = frozenset(DotEnv(Path.cwd() / ".env", encoding=cs.ENCODING_UTF8).dict())
-_DEFAULT_CGR_HOME = Path.home() / cs.CGR_HOME_DIRNAME
+_DEFAULT_CGR_HOME = Path.home() / ".cgr"
 _CGR_HOME_FROM_DOTENV = set_by_dotenv(cs.ENV_CGR_HOME, _INHERITED_ENV, _DOTENV_NAMES)
 
 
@@ -1327,5 +1318,7 @@ def load_cgr_instructions(repo_path: Path | None) -> str | None:
             )
             bodies.append(repo.body)
         else:
-            logger.warning(logs.CGR_INSTRUCTIONS_UNAPPROVED.format(path=repo.path))
-    return cs.CGR_INSTRUCTIONS_SEPARATOR.join(bodies) or None
+            logger.warning(
+                f"Skipped {repo.path}: its current content has not been approved. Approve it in an interactive session (cgr start), or export CGR_TRUST_PROJECT_INSTRUCTIONS=true (a .env file cannot set it)"
+            )
+    return "\n\n---\n\n".join(bodies) or None

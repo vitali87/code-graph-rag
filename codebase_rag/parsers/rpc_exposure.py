@@ -32,20 +32,10 @@ _RPC_HANDLER_RE = re.compile(r"^New([A-Z]\w*)Handler$")
 # here so the pass reads Go's trees without it: it runs on Python until phase
 # 5, after Go's analysis has moved to the Rust engine (docs/reports/
 # PHASE3_GO.md, section 1).
-def _type_identifier_text(type_node: Node) -> str | None:
-    # A type's bare name: `T` for `T`, `*T` and `T[P]`.
-    if type_node.type == cs.TS_TYPE_IDENTIFIER and type_node.text:
-        return safe_decode_text(type_node)
-    for child in type_node.children:
-        if name := _type_identifier_text(child):
-            return name
-    return None
-
-
-def _written_type_text(type_node: Node) -> str | None:
-    # `_type_identifier_text` keeping a package qualifier: `geo.Shape` for
-    # `[]*geo.Shape`'s element.
-    if type_node.type == cs.TS_GO_QUALIFIED_TYPE:
+def _go_type_text(type_node: Node, *, qualified: bool) -> str | None:
+    # A type's bare name (`T` for `T`, `*T`, `T[P]`), or with its package
+    # qualifier (`geo.Shape` for `[]*geo.Shape`) when `qualified` is True.
+    if qualified and type_node.type == cs.TS_GO_QUALIFIED_TYPE:
         package = type_node.child_by_field_name(cs.FIELD_GO_PACKAGE)
         name = type_node.child_by_field_name(cs.FIELD_NAME)
         if package is None or name is None:
@@ -54,9 +44,17 @@ def _written_type_text(type_node: Node) -> str | None:
     if type_node.type == cs.TS_TYPE_IDENTIFIER and type_node.text:
         return safe_decode_text(type_node)
     for child in type_node.children:
-        if name := _written_type_text(child):
+        if name := _go_type_text(child, qualified=qualified):
             return name
     return None
+
+
+def _type_identifier_text(type_node: Node) -> str | None:
+    return _go_type_text(type_node, qualified=False)
+
+
+def _written_type_text(type_node: Node) -> str | None:
+    return _go_type_text(type_node, qualified=True)
 
 
 def _callee_segments(call: Node) -> list[str] | None:

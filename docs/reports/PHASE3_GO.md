@@ -440,8 +440,10 @@ the next run with every file the run re-parsed. Into a graph that holds them,
 a re-parsed file that read cannot read, or reads other bytes of than the
 run's change scan hashed, has its whole package (the re-parsed Go files of
 its folder, whose methods and fold span its files) left alone before
-anything is captured or deleted, as the hash pass leaves a file it cannot
-read: each keeps its subtree, the edges into it and the runtime observations
+anything is captured or deleted, and so has each package of a re-parsed Go
+file that imports one left alone, whose edges into it an index without it
+could not write again (#3988 review), as the hash pass leaves a file it
+cannot read: each keeps its subtree, the edges into it and the runtime observations
 on it, through the run's orphan prune too, none is folded, and the next run
 reads them again with every file the run re-parsed. The route scan, which
 reads Go's files from disk after stage 7, takes only the bytes the index
@@ -928,6 +930,9 @@ one patch release each, from 0.1.18.
       records the engine).
     - Worked when: the gates of section 6 hold, each with its numbers in
       the pull request.
+    - Done in two pull requests: the first turns Go's default, whose
+      modules Rust's merge has named since step 10; the second puts Rust's
+      module-name plan in production for every other language.
 13. **The deletion.**
     - Adds: section 1's deletions; `editing/rename.py` reads build
       constraints and package clauses from the extension; `go=python` warns
