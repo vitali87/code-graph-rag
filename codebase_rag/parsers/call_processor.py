@@ -9621,43 +9621,9 @@ class CallProcessor:
         if callee_info == PY_EXTERNAL_TARGET:
             callee_info = None
         elif callee_info is None:
-            func = call_node.child_by_field_name(cs.FIELD_FUNCTION)
-            if (
-                func is not None
-                and func.type == cs.TS_PY_ATTRIBUTE
-                and (receiver := func.child_by_field_name(cs.FIELD_OBJECT))
-                and (
-                    enum
-                    := self._resolver.type_inference.python_type_inference.enum_member(
-                        receiver, ctx.module_qn
-                    )
-                )
-            ):
-                method = func.child_by_field_name(cs.TS_PY_FIELD_ATTRIBUTE)
-                if enum[1] and method and (name := safe_decode_text(method)):
-                    return self._resolver._method_by_mro(enum[0], name)
-                if (
-                    not enum[1]
-                    and receiver.type == cs.TS_PY_ATTRIBUTE
-                    and method is not None
-                    and (name := safe_decode_text(method))
-                    and (attr := receiver.child_by_field_name(cs.TS_PY_FIELD_ATTRIBUTE))
-                    and (attr_name := safe_decode_text(attr))
-                ):
-                    for owner in self._resolver._c3_mro(enum[0]):
-                        nested_qn = f"{owner}{cs.SEPARATOR_DOT}{attr_name}"
-                        if nested_qn in self._resolver.function_registry:
-                            if (
-                                self._resolver.function_registry[nested_qn]
-                                == NodeType.CLASS
-                            ):
-                                return self._resolver._method_by_mro(nested_qn, name)
-                            return None
-                        if self._resolver.function_registry.binds_non_method(
-                            owner, attr_name
-                        ) or self._resolver._member_alias(owner, attr_name):
-                            return None
-                return None
+            handled, enum_target = self._resolve_python_enum_callee(ctx, call_node)
+            if handled:
+                return enum_target
             callee_info = ctx.resolve_func(
                 call_name,
                 ctx.module_qn,
@@ -9668,6 +9634,49 @@ class CallProcessor:
                 call_point=call_node.start_byte,
             )
         return callee_info
+
+    def _resolve_python_enum_callee(
+        self, ctx: _CallScanContext, call_node: Node
+    ) -> tuple[bool, tuple[str, str] | None]:
+        func = call_node.child_by_field_name(cs.FIELD_FUNCTION)
+        if func is None or func.type != cs.TS_PY_ATTRIBUTE:
+            return False, None
+        receiver = func.child_by_field_name(cs.FIELD_OBJECT)
+        if receiver is None:
+            return False, None
+        enum = self._resolver.type_inference.python_type_inference.enum_member(
+            receiver, ctx.module_qn
+        )
+        if not enum:
+            return False, None
+        method = func.child_by_field_name(cs.TS_PY_FIELD_ATTRIBUTE)
+        name = safe_decode_text(method) if method is not None else None
+        if not name:
+            return True, None
+        if enum[1]:
+            return True, self._resolver._method_by_mro(enum[0], name)
+        if receiver.type != cs.TS_PY_ATTRIBUTE:
+            return True, None
+        attr = receiver.child_by_field_name(cs.TS_PY_FIELD_ATTRIBUTE)
+        attr_name = safe_decode_text(attr) if attr is not None else None
+        if not attr_name:
+            return True, None
+        return True, self._resolve_python_enum_nested_class(enum[0], attr_name, name)
+
+    def _resolve_python_enum_nested_class(
+        self, enum_qn: str, attr_name: str, method_name: str
+    ) -> tuple[str, str] | None:
+        for owner in self._resolver._c3_mro(enum_qn):
+            nested_qn = f"{owner}{cs.SEPARATOR_DOT}{attr_name}"
+            if nested_qn in self._resolver.function_registry:
+                if self._resolver.function_registry[nested_qn] == NodeType.CLASS:
+                    return self._resolver._method_by_mro(nested_qn, method_name)
+                return None
+            if self._resolver.function_registry.binds_non_method(
+                owner, attr_name
+            ) or self._resolver._member_alias(owner, attr_name):
+                return None
+        return None
 
     def _resolve_go_callee(
         self,

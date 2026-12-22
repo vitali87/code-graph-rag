@@ -1452,6 +1452,30 @@ def _in_first_comprehension_iterable(node: Node, comprehension: Node) -> bool:
     )
 
 
+def _scope_bindings_if_active(
+    scope: Node,
+    child: Node,
+    node: Node,
+    import_map: dict[str, str],
+    in_nested_fn: bool,
+) -> tuple[set[str] | frozenset[str] | None, bool]:
+    scope_type = scope.type
+    if scope_type in cs.PY_COMPREHENSION_TYPES and not _in_first_comprehension_iterable(
+        node, scope
+    ):
+        return _inner_scope_bindings(scope), True
+    is_body = child == scope.child_by_field_name(cs.FIELD_BODY)
+    if not is_body:
+        return None, False
+    if scope_type == cs.TS_PY_LAMBDA:
+        return _inner_scope_bindings(scope), True
+    if scope_type == cs.TS_PY_FUNCTION_DEFINITION:
+        return _locally_bound_names(scope, import_map), True
+    if scope_type == cs.TS_PY_CLASS_DEFINITION and not in_nested_fn:
+        return _locally_bound_names(scope, import_map), False
+    return None, False
+
+
 class PythonAstAnalyzerMixin(_AstBase):
     __slots__ = ()
 
@@ -1469,28 +1493,12 @@ class PythonAstAnalyzerMixin(_AstBase):
         child = node
         scope = node.parent
         while scope is not None:
-            if scope.type in cs.PY_COMPREHENSION_TYPES:
-                if not _in_first_comprehension_iterable(node, scope):
-                    if name in _inner_scope_bindings(scope):
-                        return True
-                    in_nested_fn = True
-            elif scope.type == cs.TS_PY_LAMBDA:
-                if child == scope.child_by_field_name(cs.FIELD_BODY):
-                    if name in _inner_scope_bindings(scope):
-                        return True
-                    in_nested_fn = True
-            elif scope.type == cs.TS_PY_FUNCTION_DEFINITION:
-                if child == scope.child_by_field_name(cs.FIELD_BODY):
-                    if name in _locally_bound_names(scope, import_map):
-                        return True
-                    in_nested_fn = True
-            elif scope.type == cs.TS_PY_CLASS_DEFINITION:
-                if (
-                    not in_nested_fn
-                    and child == scope.child_by_field_name(cs.FIELD_BODY)
-                    and name in _locally_bound_names(scope, import_map)
-                ):
-                    return True
+            bindings, enters_fn = _scope_bindings_if_active(
+                scope, child, node, import_map, in_nested_fn
+            )
+            if bindings is not None and name in bindings:
+                return True
+            in_nested_fn = in_nested_fn or enters_fn
             child, scope = scope, scope.parent
         return False
 
