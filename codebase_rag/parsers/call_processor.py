@@ -10900,7 +10900,11 @@ class CallProcessor:
             )
 
     def _js_method_variants(
-        self, ctx: _CallScanContext, call_node: Node, targets: list[str]
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        call_name: str,
+        targets: list[str],
     ) -> list[str]:
         # Static and instance methods can share even a source line (#3682).
         # Their registered modifiers separate the two sets without relying
@@ -10911,7 +10915,8 @@ class CallProcessor:
         member = call_node.child_by_field_name(cs.FIELD_FUNCTION)
         if member is None or member.type != cs.TS_MEMBER_EXPRESSION:
             return targets
-        static = self._js_method_static_side(ctx, member, targets)
+        call_var_types = self._call_var_types_for_node(ctx, call_node, call_name)
+        static = self._js_method_static_side(ctx, member, targets, call_var_types)
         if static is None:
             return targets
         return [t for t in targets if registry.is_static(t) == static]
@@ -10959,10 +10964,14 @@ class CallProcessor:
         )
 
     def _js_method_static_side(
-        self, ctx: _CallScanContext, member: Node, targets: list[str]
+        self,
+        ctx: _CallScanContext,
+        member: Node,
+        targets: list[str],
+        call_var_types: dict[str, str] | None,
     ) -> bool | None:
         _, static = self._js_ts_owned_arg_static_side(
-            member, ctx.module_qn, ctx.local_var_types
+            member, ctx.module_qn, call_var_types
         )
         receiver, _ = _peel_ts_getter_receiver(
             member.child_by_field_name(cs.FIELD_OBJECT)
@@ -11028,7 +11037,7 @@ class CallProcessor:
             ctx.caller_qn,
         )
         if ctx.is_js_ts and len(targets) > 1:
-            targets = self._js_method_variants(ctx, call_node, targets)
+            targets = self._js_method_variants(ctx, call_node, call_name, targets)
         if ctx.language in _C_FAMILY_LANGUAGES:
             targets = self._resolver.linkable_variants(
                 callee_qn, targets, ctx.module_qn

@@ -133,3 +133,32 @@ function directStatic() { return Box.run(); }
         "shadow.Box.run@3",
     }
     assert _calls(mock_ingestor, ".directStatic") == {"shadow.Box.run": {"exact"}}
+
+
+def test_callback_param_shadowing_outer_instance_keeps_both_variants(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """\
+class Box {
+  static run() {}
+  run() {}
+}
+class Other {
+  go() {}
+}
+function withCallback(cond, values) {
+  if (cond) {
+    const x = new Box();
+    x.run();
+  } else {
+    const x = new Other();
+    x.go();
+  }
+  values.forEach(x => x.run());
+}
+"""
+    _index(temp_repo, mock_ingestor, {"cb.js": source})
+
+    calls = _calls(mock_ingestor, ".withCallback")
+    assert calls["cb.Box.run"] == {"overload"}
+    assert calls["cb.Box.run@3"] == {"exact", "overload"}
