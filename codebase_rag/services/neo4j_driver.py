@@ -198,9 +198,9 @@ class Neo4jConnection:
             node = pending.pop()
             # Absent (or null) means none; any other value must have the right
             # shape, a falsy wrong one included (CodeRabbit, PR #2255).
-            args = node.get(cs.NEO4J_PLAN_ARGS)
+            args = node.get("args")
             args = {} if args is None else args
-            children = node.get(cs.NEO4J_PLAN_CHILDREN)
+            children = node.get("children")
             children = [] if children is None else children
             # The read-only guard checks every operator this returns, so a
             # node it cannot fully walk must refuse the query rather than be
@@ -215,10 +215,8 @@ class Neo4jConnection:
                 raise ReadOnlyQueryError(
                     ex.READ_ONLY_UNREADABLE_PLAN.format(query=query)
                 )
-            details = args.get(cs.NEO4J_PLAN_DETAILS)
-            operators.append(
-                (str(node.get(cs.NEO4J_PLAN_OPERATOR_TYPE, "")), str(details or ""))
-            )
+            details = args.get("Details")
+            operators.append((str(node.get("operatorType", "")), str(details or "")))
             pending.extend(nodes)
         return operators
 

@@ -102,10 +102,10 @@ def _process_use_tree(node: Node, base_path: str, imports: dict[str, str]) -> No
                 full_path = _join_use_path(base_path, path)
                 imports[full_path.split(cs.SEPARATOR_DOUBLE_COLON)[-1]] = full_path
 
-        case cs.TS_RS_USE_AS_CLAUSE:
+        case "use_as_clause":
             _process_use_as_clause(node, base_path, imports)
 
-        case cs.TS_RS_USE_WILDCARD:
+        case "use_wildcard":
             _process_use_wildcard(node, base_path, imports)
 
         case cs.TS_RS_USE_LIST:
@@ -113,7 +113,7 @@ def _process_use_tree(node: Node, base_path: str, imports: dict[str, str]) -> No
                 if child.type not in cs.RS_USE_LIST_DELIMITERS:
                     _process_use_tree(child, base_path, imports)
 
-        case cs.TS_RS_SCOPED_USE_LIST:
+        case "scoped_use_list":
             _process_scoped_use_list(node, base_path, imports)
 
         case cs.KEYWORD_SELF:
@@ -151,7 +151,7 @@ def _process_use_as_clause(node: Node, base_path: str, imports: dict[str, str]) 
     original_path = ""
     alias_name = ""
 
-    children = [c for c in node.children if c.type != cs.TS_RS_KEYWORD_AS]
+    children = [c for c in node.children if c.type != "as"]
     if len(children) == 2:
         path_node, alias_node = children
 
@@ -278,7 +278,7 @@ def return_type_name_from_annotation(
     # graph persisted (an unchanged file on an incremental run): re-parsed in a
     # stub fn, the text yields the same node, so `Self`, `Result<T>` and `&T`
     # reduce exactly as they did when the file itself was parsed.
-    stub = cs.RS_RETURN_TYPE_STUB.format(annotation=annotation)
+    stub = f"fn stub() -> {annotation} {{}}"
     root = parser.parse(stub.encode(cs.ENCODING_UTF8)).root_node
     func_node = next(
         (c for c in root.named_children if c.type == cs.TS_RS_FUNCTION_ITEM), None
@@ -407,7 +407,7 @@ def extract_use_imports(use_node: Node) -> dict[str, str]:
 
     imports: dict[str, str] = {}
 
-    argument_node = use_node.child_by_field_name(cs.RS_FIELD_ARGUMENT)
+    argument_node = use_node.child_by_field_name("argument")
     if argument_node:
         _process_use_tree(argument_node, "", imports)
 
@@ -555,9 +555,9 @@ def literal_receiver_types(receiver: str) -> frozenset[str] | None:
         return frozenset()
     if cs.RS_STRING_LITERAL.match(receiver):
         return frozenset({cs.RS_STR_TYPE})
-    if receiver.startswith(cs.RS_BYTE_LITERAL_PREFIX):
+    if receiver.startswith("b'"):
         return frozenset({cs.RS_BYTE_TYPE})
-    if receiver.startswith(cs.RS_CHAR_LITERAL_PREFIX):
+    if receiver.startswith("'"):
         return frozenset({cs.RS_CHAR_TYPE})
     if receiver in cs.RS_BOOL_LITERALS:
         return frozenset({cs.RS_BOOL_TYPE})
@@ -859,16 +859,16 @@ def in_attribute_arguments(token: Node) -> bool:
         if _is_raw_attribute_group(group):
             return True
         group = group.parent
-    return group is not None and group.type == cs.TS_RS_ATTRIBUTE
+    return group is not None and group.type == "attribute"
 
 
 def _is_raw_attribute_group(group: Node) -> bool:
     # A macro body (`macro_rules!` arm, `quote!`) does not parse the attributes
     # it carries: `#[cfg(not(test))]` there is a `#` token then a `[...]` group.
     first = group.child(0)
-    if first is None or first.type != cs.TS_RS_TOKEN_BRACKET_OPEN:
+    if first is None or first.type != "[":
         return False
     marker = group.prev_sibling
-    if marker is not None and marker.type == cs.TS_RS_TOKEN_BANG:
+    if marker is not None and marker.type == "!":
         marker = marker.prev_sibling
-    return marker is not None and marker.type == cs.TS_RS_TOKEN_HASH
+    return marker is not None and marker.type == "#"

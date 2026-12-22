@@ -11,7 +11,6 @@ from loguru import logger
 
 from . import constants as cs
 from . import exceptions as ex
-from . import logs as ls
 from .config import API_KEY_INFO, normalised_credential, settings
 from .utils.dependencies import has_torch, has_transformers
 
@@ -64,7 +63,11 @@ class EmbeddingCache:
             with self._path.open("w", encoding="utf-8") as f:
                 json.dump(self._cache, f)
         except Exception as e:
-            logger.warning(ls.EMBEDDING_CACHE_SAVE_FAILED, path=self._path, error=e)
+            logger.warning(
+                "Failed to save embedding cache to {path}: {error}",
+                path=self._path,
+                error=e,
+            )
 
     def load(self) -> None:
         if self._path is None or not self._path.exists():
@@ -73,10 +76,16 @@ class EmbeddingCache:
             with self._path.open("r", encoding="utf-8") as f:
                 self._cache = json.load(f)
             logger.debug(
-                ls.EMBEDDING_CACHE_LOADED, count=len(self._cache), path=self._path
+                "Loaded embedding cache with {count} entries from {path}",
+                count=len(self._cache),
+                path=self._path,
             )
         except Exception as e:
-            logger.warning(ls.EMBEDDING_CACHE_LOAD_FAILED, path=self._path, error=e)
+            logger.warning(
+                "Failed to load embedding cache from {path}: {error}",
+                path=self._path,
+                error=e,
+            )
             self._cache = {}
 
     def clear(self) -> None:
@@ -135,12 +144,10 @@ def _openai_embed_batch(snippets: list[str]) -> list[list[float]]:
             }
             if settings.OPENAI_EMBEDDING_DIMENSIONS is not None:
                 payload["dimensions"] = settings.OPENAI_EMBEDDING_DIMENSIONS
-            response = client.post(cs.OPENAI_EMBEDDINGS_PATH, json=payload)
+            response = client.post("/embeddings", json=payload)
             if response.status_code != cs.HTTP_OK:
                 raise RuntimeError(
-                    ex.OPENAI_EMBEDDING_HTTP_ERROR.format(
-                        status=response.status_code, body=response.text[:500]
-                    )
+                    f"OpenAI-compatible embedding request failed with status {response.status_code}: {response.text[:500]}"
                 )
             embeddings.extend(_parse_embedding_rows(response, len(batch)))
     return embeddings
@@ -159,7 +166,7 @@ def _parse_embedding_rows(response: httpx.Response, expected: int) -> list[list[
         )
     if len(rows) != expected:
         raise RuntimeError(
-            ex.OPENAI_EMBEDDING_COUNT_MISMATCH.format(got=len(rows), expected=expected)
+            f"OpenAI-compatible embedding response returned {len(rows)} embeddings for {expected} inputs"
         )
     # Place each row at its declared index instead of sorting: a buggy
     # server emitting duplicate or out-of-range indices must fail loudly
@@ -177,7 +184,9 @@ def _parse_embedding_rows(response: httpx.Response, expected: int) -> list[list[
             or not 0 <= index < expected
             or placed[index] is not None
         ):
-            raise RuntimeError(ex.OPENAI_EMBEDDING_BAD_INDEX.format(index=index))
+            raise RuntimeError(
+                f"OpenAI-compatible embedding response has an invalid or duplicate index: {index}"
+            )
         placed[index] = embedding
     return [row for row in placed if row is not None]
 
@@ -202,7 +211,9 @@ if has_torch() and has_transformers():
         if (override := settings.EMBEDDING_DEVICE) is not None:
             if _device_available(override):
                 return override
-            logger.warning(ls.EMBEDDING_DEVICE_UNAVAILABLE.format(device=override))
+            logger.warning(
+                f"Requested embedding device '{override}' is unavailable, falling back to automatic selection"
+            )
         if torch.cuda.is_available():
             return cs.EmbeddingDevice.CUDA
         if torch.backends.mps.is_available():
@@ -298,7 +309,10 @@ def embed_code(code: str, max_length: int | None = None) -> list[float]:
         else:
             result = _unixcoder_embed_code(code, max_length)
     except Exception:
-        logger.exception(ls.EMBEDDING_SNIPPET_FAILED, length=len(code))
+        logger.exception(
+            "Failed to generate embedding for code snippet of length {length}",
+            length=len(code),
+        )
         raise
     cache.put(code, result)
     return result
@@ -316,7 +330,7 @@ def embed_code_batch(
     cached_results = cache.get_many(snippets)
 
     if len(cached_results) == len(snippets):
-        logger.debug(ls.EMBEDDING_CACHE_HIT, count=len(snippets))
+        logger.debug("Embedding cache hit for {count} snippets", count=len(snippets))
         return [cached_results[i] for i in range(len(snippets))]
 
     uncached_indices = [i for i in range(len(snippets)) if i not in cached_results]

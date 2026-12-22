@@ -35,7 +35,6 @@ from tree_sitter import Language, Node, Parser
 
 from .. import constants as cs
 from .. import exceptions as ex
-from .. import logs as ls
 from ..embedded_graph.extension import rust_extension
 from ..types_defs import (
     AliasRules,
@@ -77,9 +76,7 @@ class TreeBridge(Protocol):
     def local_aliases(self, caller: Node) -> list[NativeAlias]: ...
 
 
-NotBorrowed: type[Exception] = getattr(
-    rust_extension(), cs.EG_RUST_NOT_BORROWED, ex.NoTreeBridge
-)
+NotBorrowed: type[Exception] = getattr(rust_extension(), "NotBorrowed", ex.NoTreeBridge)
 
 
 def rules() -> TreeRules:
@@ -204,11 +201,17 @@ def _bridge() -> TreeBridge | None:
         bridge: TreeBridge = bridge_type(rules())
         disagreement = _disagreement(bridge)
     except Exception as error:
-        logger.debug(ls.NATIVE_TREES_UNAVAILABLE, error=error)
+        logger.debug(
+            "Rust tree walks unavailable ({error}); Python walks the trees", error=error
+        )
         return None
     if disagreement is not None:
         check, node_type = disagreement
-        logger.warning(ls.NATIVE_TREES_DISAGREE, check=check, node_type=node_type)
+        logger.warning(
+            "The Rust tree walks read the probe tree differently from py-tree-sitter ({check}, at a {node_type} node); Python walks the trees",
+            check=check,
+            node_type=node_type,
+        )
         return None
     return bridge
 

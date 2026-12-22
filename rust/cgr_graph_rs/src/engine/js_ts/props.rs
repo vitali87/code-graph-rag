@@ -31,6 +31,7 @@ use std::sync::OnceLock;
 
 use tree_sitter::{Node, Query, QueryCursor, StreamingIterator};
 
+use super::ancestry::Ancestry;
 use super::docs::{self, SiblingIndex};
 use super::exports::Exports;
 use super::syntax as sx;
@@ -179,6 +180,8 @@ pub struct Reader<'r, 't> {
     pub rules: &'r Rules,
     pub siblings: SiblingIndex<'t>,
     pub exports: Exports<'t>,
+    /// Each node's parent, which the walks out to the module step through.
+    pub ancestry: Ancestry<'t>,
 }
 
 /// A node's start or end row from 1.
@@ -587,7 +590,7 @@ fn callable<'t>(node: Node<'t>, name: &str, reader: &Reader<'_, 't>) -> (Propert
         (DOCSTRING, docstring(node, reader)),
         (
             IS_EXPORTED,
-            Value::Bool(reader.exports.is_exported(node, name)),
+            Value::Bool(reader.exports.is_exported(node, name, &reader.ancestry)),
         ),
     ];
     if let Some(params) = positional_params(node, reader.source) {
@@ -637,7 +640,7 @@ pub fn module_function<'t>(node: Node<'t>, name: &str, reader: &Reader<'_, 't>) 
         (DOCSTRING, docstring(node, reader)),
         (
             IS_EXPORTED,
-            Value::Bool(reader.exports.is_exported(node, name)),
+            Value::Bool(reader.exports.is_exported(node, name, &reader.ancestry)),
         ),
     ];
     if let Some(params) = positional_params(node, reader.source) {
@@ -670,7 +673,7 @@ pub fn declaration<'t>(node: Node<'t>, name: &str, reader: &Reader<'_, 't>) -> P
         (DOCSTRING, docstring(node, reader)),
         (
             IS_EXPORTED,
-            Value::Bool(reader.exports.is_exported(node, name)),
+            Value::Bool(reader.exports.is_exported(node, name, &reader.ancestry)),
         ),
     ];
     properties.push(anchor(node, &decorators, reader));

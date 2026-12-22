@@ -216,7 +216,6 @@ fn fold_file(
         .insert(module_qn.clone(), imports.mapping.clone());
     let table = tables::export_table(
         &module_qn,
-        &steps,
         &exports,
         commonjs.as_deref(),
         &imports.mapping,

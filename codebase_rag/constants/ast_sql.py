@@ -14,7 +14,4 @@ host-language function, and the call graph is incomplete without it.
 # load time. Re-add it only once a release models CREATE PROCEDURE.
 TS_SQL_PROGRAM = "program"
 TS_SQL_CREATE_FUNCTION = "create_function"
-TS_SQL_OBJECT_REFERENCE = "object_reference"
 TS_SQL_INVOCATION = "invocation"
-TS_SQL_FUNCTION_BODY = "function_body"
-TS_SQL_STATEMENT = "statement"

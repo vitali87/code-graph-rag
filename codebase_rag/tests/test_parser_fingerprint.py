@@ -9,7 +9,7 @@ from collections.abc import Iterator
 from importlib import metadata
 from pathlib import Path
 from typing import IO
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 from loguru import logger
@@ -31,6 +31,7 @@ from codebase_rag.parser_fingerprint import compute_parser_fingerprint
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.cpp_frontend import frontend as cpp_fe
 from codebase_rag.parsers.csharp_frontend import frontend as csharp_fe
+from codebase_rag.tests.conftest import is_module_delete, module_delete_paths
 from codebase_rag.types_defs import IndexEngineSelection, PropertyDict
 from codebase_rag.utils.path_utils import base_module_qn
 from evals.cgr_graph import _StatefulIngestor
@@ -251,8 +252,11 @@ def test_capture_engine_and_rust_extension_are_parser_identity(
 
     # Equivalent resolved index engines share a fingerprint: this build lists
     # Go alone, so asking for Java on Rust is asking for nothing, and `rust`
-    # is `go=rust`.
-    for alike in (("auto", "python", "java=rust"), ("rust", "go=rust")):
+    # is `go=rust`, which `auto` is since step 12.
+    for alike in (
+        ("python", "python,java=rust", "auto,go=python"),
+        ("auto", "rust", "go=rust"),
+    ):
         fps = set()
         for spec in alike:
             monkeypatch.setattr(config.settings, "INDEX_ENGINE", spec)
@@ -399,8 +403,11 @@ def test_stale_stamp_reparses_reindexes_and_drops_deleted_files(
 
     def spy_write(query: str, params: PropertyDict | None = None) -> None:
         path = str((params or {}).get(cs.KEY_PATH, ""))
-        if query == cs.CYPHER_DELETE_MODULE:
-            events.append(("delete_module", path))
+        if is_module_delete(query):
+            events.extend(
+                ("delete_module", deleted)
+                for deleted in module_delete_paths([call(query, params)])
+            )
         elif query == cs.CYPHER_DELETE_FILE:
             events.append(("delete_file", path))
         real_write(query, params)
@@ -513,8 +520,9 @@ def test_staleness_warnings_and_equivalent_engine_selections(
     py_project: Path, mock_ingestor: MagicMock, warnings_sink: list[str]
 ) -> None:
     # Fresh and matching syncs stay quiet; equivalent engine selections reparse nothing.
-    _make_updater(py_project, mock_ingestor, engine=parse_index_engine("auto")).run()
-    for spec in ("python", "java=rust", "python,go=python"):
+    # `auto` puts Go on Rust since step 12, so the control starts from python.
+    _make_updater(py_project, mock_ingestor, engine=parse_index_engine("python")).run()
+    for spec in ("python,java=rust", "python,go=python", "auto,go=python"):
         u = _make_updater(py_project, mock_ingestor, engine=parse_index_engine(spec))
         u.run()
         assert u._reparsed_file_keys == set(), spec
