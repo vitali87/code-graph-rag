@@ -6742,6 +6742,7 @@ class ImportProcessor:
         self, captures: dict, module_qn: str, root_node: Node
     ) -> None:
         declarations: list[Node] = []
+        bindings: LocalBindings | None = None
         for import_node in captures.get(cs.CAPTURE_IMPORT, []):
             if import_node.type == cs.TS_IMPORT_STATEMENT:
                 self._parse_js_import_statement(import_node, module_qn)
@@ -6750,7 +6751,9 @@ class ImportProcessor:
                 cs.TS_LEXICAL_DECLARATION,
                 cs.TS_VARIABLE_DECLARATION,
             ):
-                self._parse_js_require(import_node, module_qn)
+                bindings = self._parse_js_require(
+                    import_node, module_qn, root_node, bindings
+                )
                 declarations.append(import_node)
 
             elif import_node.type == cs.TS_EXPORT_STATEMENT:
@@ -7290,7 +7293,13 @@ class ImportProcessor:
             module=source_module,
         )
 
-    def _parse_js_require(self, decl_node: Node, current_module: str) -> None:
+    def _parse_js_require(
+        self,
+        decl_node: Node,
+        current_module: str,
+        root_node: Node,
+        bindings: LocalBindings | None,
+    ) -> LocalBindings | None:
         for declarator in decl_node.children:
             if declarator.type != cs.TS_VARIABLE_DECLARATOR:
                 continue
@@ -7312,15 +7321,27 @@ class ImportProcessor:
             ):
                 continue
             arg = next((a for a in args_node.children if a.type == cs.TS_STRING), None)
-            if arg is not None:
-                self._bind_js_require(name_node, arg, decl_node, current_module)
+            if arg is None:
+                continue
+            bindings = bindings or LocalBindings(root_node)
+            if (base := bindings.loader_base(func_node)) is None:
+                continue
+            self._bind_js_require(name_node, arg, decl_node, current_module, base)
+        return bindings
 
     def _bind_js_require(
-        self, name_node: Node, arg: Node, decl_node: Node, current_module: str
+        self,
+        name_node: Node,
+        arg: Node,
+        decl_node: Node,
+        current_module: str,
+        base: str = cs.PATH_CURRENT_DIR,
     ) -> None:
         # A CommonJS `require()` reads a dual-package exports map from the
         # require side.
-        require_text = safe_decode_with_fallback(arg).strip("'\"")
+        require_text = _rebased_js_specifier(
+            safe_decode_with_fallback(arg).strip("'\""), base
+        )
         target = self._resolve_js_import_target(require_text, current_module, True)
         resolved_module = target.module_qn
         self._note_unresolved_js_specifier(current_module, require_text, target)

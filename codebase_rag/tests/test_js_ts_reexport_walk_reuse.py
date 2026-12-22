@@ -70,6 +70,31 @@ def test_star_export_keeps_resolved_local_alias_terminal() -> None:
     assert follow_js_reexports(*args, require_exported=True) == "p.a.Item"
 
 
+def test_require_exported_rejects_script_globals_while_non_strict_keeps_them() -> None:
+    registry = FunctionRegistryTrie()
+    registry["p.script.Secret"] = NodeType.CLASS
+    paths = {qn: Path(f"{qn}.js") for qn in ("p.index", "p.script")}
+    imports = {"p.index": _stars("p.script")}
+    assert follow_js_reexports("p.script.Secret", imports, {}, paths, registry) == (
+        "p.script.Secret"
+    )
+    assert follow_js_reexports("p.index.Secret", imports, {}, paths, registry) == (
+        "p.script.Secret"
+    )
+    assert (
+        follow_js_reexports(
+            "p.script.Secret", imports, {}, paths, registry, require_exported=True
+        )
+        == ""
+    )
+    assert (
+        follow_js_reexports(
+            "p.index.Secret", imports, {}, paths, registry, require_exported=True
+        )
+        == ""
+    )
+
+
 class TestCutWalkStorage:
     def test_a_long_cycle_keeps_one_copy_of_its_steps(self) -> None:
         # `m0` re-exports `m1.X`, and so on round to `m0`: every step is cut

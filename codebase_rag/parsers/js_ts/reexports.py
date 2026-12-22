@@ -354,10 +354,10 @@ class _ReexportWalk:
         module_qn, separator, name = qn.rpartition(cs.SEPARATOR_DOT)
         barrel = js_ts_module_qn(module_qn, self._modules) if separator else None
         if barrel is None:
-            return False
+            return self._require_exported
         exports = self._exports.get(barrel)
         if not exports:
-            return False
+            return self._require_exported
         export = exports.get(name)
         if export is None:
             return self._require_exported

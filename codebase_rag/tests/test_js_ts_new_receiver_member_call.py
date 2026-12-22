@@ -635,3 +635,40 @@ export function invalidNamedReexport() { return new named.Circle().area(); }
         f"{project}.real.Circle.area": cs.EdgeResolution.EXACT
     }
     assert not _callees(mock_ingestor, f"{project}.app.invalidNamedReexport")
+
+
+def test_script_globals_and_shadowed_require_do_not_expose_constructors(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    project = _index(
+        temp_repo / "script_and_shadowed_require",
+        {
+            "script.js": "class Secret { run() { return 1; } }\n",
+            "real.js": "class Circle { area() { return 7; } }\nmodule.exports = { Circle };\n",
+            "barrel.ts": 'export * from "./script";\n',
+            "app.js": """const script = require("./script");
+function fromScript() { return new script.Secret().run(); }
+function withParamRequire(require) {
+  const real = require("./real");
+  return new real.Circle().area();
+}
+function withLocalRequire() {
+  function require(id) { return { Circle: class { area() { return 0; } } }; }
+  const real = require("./real");
+  return new real.Circle().area();
+}
+""",
+            "ts_app.ts": """import * as barrel from "./barrel";
+export function fromBarrel() { return new barrel.Secret().run(); }
+""",
+        },
+        mock_ingestor,
+    )
+    assert not _callees(mock_ingestor, f"{project}.app.fromScript")
+    assert not _callees(mock_ingestor, f"{project}.ts_app.fromBarrel")
+    assert f"{project}.real.Circle.area" not in _callees(
+        mock_ingestor, f"{project}.app.withParamRequire"
+    )
+    assert f"{project}.real.Circle.area" not in _callees(
+        mock_ingestor, f"{project}.app.withLocalRequire"
+    )

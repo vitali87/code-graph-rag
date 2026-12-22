@@ -1438,9 +1438,11 @@ class JsTypeInferenceEngine:
         # Reject non-classes, module-private declarations, and declarations
         # registered on the target barrel that are not exported under `name`
         # (Greptile P1, #4154).
-        if self.function_registry.get(
-            qn
-        ) != NodeType.CLASS or self.function_registry.is_module_private(qn):
+        if (
+            not qn
+            or self.function_registry.get(qn) != NodeType.CLASS
+            or self.function_registry.is_module_private(qn)
+        ):
             return False
         if qn != candidate:
             return True
@@ -1448,7 +1450,7 @@ class JsTypeInferenceEngine:
         barrel = js_ts_module_qn(target, imports.module_qn_to_file_path)
         barrel_exports = imports.js_export_bindings.get(barrel) if barrel else None
         if not barrel_exports:
-            return True
+            return False
         export = barrel_exports.get(name)
         return export is not None and export.target == qn
 
