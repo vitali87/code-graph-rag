@@ -342,7 +342,9 @@ def test_stdio_server_exits_on_first_sigint_on_pty(tmp_path: Path) -> None:
         sel = selectors.DefaultSelector()
         sel.register(proc.stderr, selectors.EVENT_READ)
         seen = b""
-        deadline = time.monotonic() + 20.0
+        # Cold-importing codebase_rag.mcp.server with all extras can exceed 20s
+        # under pytest -n auto CPU contention on CI workers; EOF still exits early.
+        deadline = time.monotonic() + 90.0
         try:
             while time.monotonic() < deadline and b"Server created" not in seen:
                 if sel.select(timeout=0.2):
@@ -352,9 +354,11 @@ def test_stdio_server_exits_on_first_sigint_on_pty(tmp_path: Path) -> None:
                     seen += chunk
         finally:
             sel.close()
-        assert b"Server created" in seen, seen.decode("utf-8", errors="replace")
+        assert b"Server created" in seen, (
+            f"poll={proc.poll()} stderr={seen.decode('utf-8', errors='replace')!r}"
+        )
         proc.send_signal(signal.SIGINT)
-        assert proc.wait(timeout=5.0) == 0
+        assert proc.wait(timeout=15.0) == 0
     finally:
         if proc.poll() is None:
             proc.kill()

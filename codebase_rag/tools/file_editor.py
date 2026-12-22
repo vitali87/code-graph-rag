@@ -94,7 +94,7 @@ def _ambiguous_lines(text: _StoredText, starts: list[int]) -> str:
         str(line) for line in lines[: cs.SURGICAL_MATCH_LINES_SHOWN]
     )
     if len(lines) > cs.SURGICAL_MATCH_LINES_SHOWN:
-        shown += cs.SURGICAL_MORE_LINES
+        shown += ", ..."
     return shown
 
 
@@ -107,22 +107,18 @@ def _locate_unique_span(
     target = _in_view(target_block)
     starts = text.match_starts(target)
     if not starts:
-        logger.error(ls.EDITOR_BLOCK_NOT_FOUND.format(path=file_path))
-        logger.debug(ls.EDITOR_LOOKING_FOR, block=repr(target_block))
+        logger.error(f"Target block not found in {file_path}")
+        logger.debug("Looking for: {block}", block=repr(target_block))
         return failed
     # Replacing the first of several matches edits a place the caller
     # may not have meant, so an ambiguous target changes nothing.
     if len(starts) > 1:
         logger.warning(
-            ls.EDITOR_MULTIPLE_OCCURRENCES.format(path=file_path, count=len(starts))
+            f"Target block occurs {len(starts)} times in {file_path}; nothing was replaced"
         )
         return EditResult(
             file_path=file_path,
-            error_message=cs.MSG_SURGICAL_AMBIGUOUS.format(
-                path=file_path,
-                count=len(starts),
-                lines=_ambiguous_lines(text, starts),
-            ),
+            error_message=f"Failed to apply surgical replacement in {file_path}: the target code occurs {len(starts)} times, starting on lines {_ambiguous_lines(text, starts)}. The file was not changed; include enough surrounding code for the target to match once.",
         )
     return text.stored_offset(starts[0]), text.stored_offset(starts[0] + len(target))
 
@@ -208,11 +204,7 @@ def _match_at_line(
 ) -> FunctionMatch | None:
     found = next((m for m in matches if m["line_number"] == line_number), None)
     if found is None:
-        logger.warning(
-            ls.EDITOR_FUNC_NOT_FOUND_AT_LINE.format(
-                name=function_name, line=line_number
-            )
-        )
+        logger.warning(f"No function '{function_name}' found at line {line_number}")
     return found
 
 
@@ -221,7 +213,7 @@ def _match_by_qualified_name(
 ) -> FunctionMatch | None:
     found = next((m for m in matches if m["qualified_name"] == function_name), None)
     if found is None:
-        logger.warning(ls.EDITOR_FUNC_NOT_FOUND_QN.format(name=function_name))
+        logger.warning(f"No function found with qualified name '{function_name}'")
     return found
 
 
@@ -241,7 +233,7 @@ def _select_function_match(
         return _match_by_qualified_name(matches, function_name)
     details = [f"'{m['qualified_name']}' at line {m['line_number']}" for m in matches]
     logger.warning(
-        ls.EDITOR_AMBIGUOUS.format(
+        "Ambiguous function name '{name}' in {path}. Found {count} matches: {details}. Using first match. Consider using qualified name (e.g., 'ClassName.{name}') or specify line number for precise targeting.".format(
             name=function_name,
             path=file_path,
             count=len(matches),
@@ -264,7 +256,7 @@ class FileEditor:
         # ponytail: one lock serialises all async writes; per-path locks if
         # write contention ever matters.
         self._write_lock = asyncio.Lock()
-        logger.info(ls.FILE_EDITOR_INIT.format(root=self.project_root))
+        logger.info(f"FileEditor initialized with root: {self.project_root}")
 
     def _get_real_extension(self, file_path_obj: Path) -> str:
         extension = file_path_obj.suffix
@@ -284,7 +276,7 @@ class FileEditor:
     def get_ast(self, file_path: str) -> Node | None:
         parser = self.get_parser(file_path)
         if not parser:
-            logger.warning(ls.EDITOR_NO_PARSER.format(path=file_path))
+            logger.warning(f"No parser available for {file_path}")
             return None
 
         file_path_obj = Path(file_path)
@@ -307,7 +299,7 @@ class FileEditor:
 
         lang_config = get_language_spec(extension)
         if not lang_config:
-            logger.warning(ls.EDITOR_NO_LANG_CONFIG.format(ext=extension))
+            logger.warning(f"No language config found for extension {extension}")
             return None
 
         matching_functions: list[FunctionMatch] = []
@@ -362,7 +354,9 @@ class FileEditor:
                 new_content, results = self.dmp.patch_apply(patches, original_content)
 
                 if not all(results):
-                    logger.warning(ls.EDITOR_PATCH_FAILED.format(path=file_path))
+                    logger.warning(
+                        f"Some patches failed to apply cleanly to {file_path}"
+                    )
                     return False
 
                 encoded = encode_for_edit(
@@ -376,11 +370,11 @@ class FileEditor:
                 handle.truncate(0)
                 handle.write(encoded)
 
-            logger.success(ls.EDITOR_PATCH_SUCCESS.format(path=file_path))
+            logger.success(f"Successfully applied patch to {file_path}")
             return True
 
         except Exception as e:
-            logger.error(ls.EDITOR_PATCH_ERROR.format(path=file_path, error=e))
+            logger.error(f"Error applying patch to {file_path}: {e}")
             return False
 
     def replace_code_block(
@@ -429,7 +423,7 @@ class FileEditor:
             patches = self.dmp.patch_make(original_content, modified_content)
             patched_content, results = self.dmp.patch_apply(patches, original_content)
             if not all(results):
-                logger.error(ls.EDITOR_SURGICAL_FAILED)
+                logger.error("Surgical patches failed to apply cleanly")
                 return failed
 
             encoded = encode_for_edit(
@@ -444,7 +438,9 @@ class FileEditor:
     def apply_code_block(
         self, file_path: str, target_block: str, replacement_block: str
     ) -> EditResult:
-        logger.info(ls.TOOL_FILE_EDIT_SURGICAL.format(path=file_path))
+        logger.info(
+            f"[FileEditor] Attempting surgical block replacement in: {file_path}"
+        )
         failed = EditResult(
             file_path=file_path,
             error_message=cs.MSG_SURGICAL_FAILED.format(path=file_path),
@@ -464,7 +460,7 @@ class FileEditor:
                 )
 
         except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
-            logger.error(ls.EDITOR_FILE_NOT_FOUND.format(path=file_path))
+            logger.error(f"File not found: {file_path}")
             return failed
         except SourceEncodingError as e:
             logger.warning(ls.EDITOR_SURGICAL_ERROR.format(error=e))
@@ -485,7 +481,7 @@ class FileEditor:
             )
 
     async def edit_file(self, file_path: str, new_content: str) -> EditResult:
-        logger.info(ls.TOOL_FILE_EDIT.format(path=file_path))
+        logger.info(f"[FileEditor] Attempting full file replacement: {file_path}")
         return await self._edit_validated(file_path, new_content)
 
     @validate_project_path(EditResult, path_arg_name="file_path")
@@ -498,12 +494,14 @@ class FileEditor:
             async with self._write_lock:
                 await asyncio.to_thread(self._write_full_file, file_path, new_content)
 
-            logger.success(ls.TOOL_FILE_EDIT_SUCCESS.format(path=file_path))
+            logger.success(
+                f"[FileEditor] Successfully replaced entire file: {file_path}"
+            )
             return EditResult(file_path=str(file_path), success=True)
 
         except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
             error_msg = te.FILE_NOT_FOUND_OR_DIR.format(path=file_path)
-            logger.warning(ls.FILE_EDITOR_WARN.format(msg=error_msg))
+            logger.warning(f"[FileEditor] {error_msg}")
             return EditResult(file_path=str(file_path), error_message=error_msg)
         except SourceEncodingError as e:
             logger.warning(ls.FILE_EDITOR_ERR_EDIT.format(path=file_path, error=e))

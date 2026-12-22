@@ -341,9 +341,7 @@ def import_paths(root: Node) -> list[str]:
         for declaration in root.children
         if declaration.type == cs.TS_GO_IMPORT_DECLARATION
         for child in declaration.children
-        for spec in (
-            child.children if child.type == cs.TS_IMPORT_SPEC_LIST else (child,)
-        )
+        for spec in (child.children if child.type == "import_spec_list" else (child,))
         if spec.type == cs.TS_IMPORT_SPEC
     ]
     # The literal's text less its quotes, double or back: an escape in an

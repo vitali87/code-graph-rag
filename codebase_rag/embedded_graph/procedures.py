@@ -15,17 +15,6 @@ from dataclasses import dataclass
 
 from ..constants.embedded_graph import (
     EG_DEGREE_UNDIRECTED,
-    EG_PROC_ANCESTORS,
-    EG_PROC_BETWEENNESS,
-    EG_PROC_CYCLES,
-    EG_PROC_DEGREE,
-    EG_PROC_DESCENDANTS,
-    EG_PROC_FIND_CYCLE,
-    EG_PROC_PAGERANK,
-    EG_PROC_SCC,
-    EG_PROC_SHORTEST_PATH,
-    EG_PROC_TOPOSORT,
-    EG_PROC_WCC,
     EgDirection,
     EgProcCol,
 )
@@ -416,25 +405,31 @@ def _descendants(
 _NODES = ty.list_of(ty.NODE)
 
 PROCEDURES: dict[str, ProcSpec] = {
-    EG_PROC_PAGERANK: ProcSpec(
+    "pagerank.get": ProcSpec(
         ((EgProcCol.NODE, ty.NODE), (EgProcCol.RANK, ty.FLOAT)), _pagerank
     ),
-    EG_PROC_DEGREE: ProcSpec(
+    "degree_centrality.get": ProcSpec(
         ((EgProcCol.NODE, ty.NODE), (EgProcCol.DEGREE, ty.INT)), _degree
     ),
-    EG_PROC_WCC: ProcSpec(
+    "weakly_connected_components.get": ProcSpec(
         ((EgProcCol.NODE, ty.NODE), (EgProcCol.COMPONENT_ID, ty.INT)), _wcc
     ),
-    EG_PROC_SCC: ProcSpec(((EgProcCol.COMPONENTS, ty.list_of(_NODES)),), _scc),
-    EG_PROC_CYCLES: ProcSpec(((EgProcCol.CYCLES, ty.list_of(_NODES)),), _simple_cycles),
-    EG_PROC_FIND_CYCLE: ProcSpec(((EgProcCol.CYCLE, _NODES),), _find_cycle),
-    EG_PROC_TOPOSORT: ProcSpec(((EgProcCol.NODES, _NODES),), _toposort),
-    EG_PROC_SHORTEST_PATH: ProcSpec(((EgProcCol.PATH, _NODES),), _shortest_path),
-    EG_PROC_BETWEENNESS: ProcSpec(
+    "nxalg.strongly_connected_components": ProcSpec(
+        ((EgProcCol.COMPONENTS, ty.list_of(_NODES)),), _scc
+    ),
+    "nxalg.simple_cycles": ProcSpec(
+        ((EgProcCol.CYCLES, ty.list_of(_NODES)),), _simple_cycles
+    ),
+    "nxalg.find_cycle": ProcSpec(((EgProcCol.CYCLE, _NODES),), _find_cycle),
+    "nxalg.topological_sort": ProcSpec(((EgProcCol.NODES, _NODES),), _toposort),
+    "nxalg.shortest_path": ProcSpec(((EgProcCol.PATH, _NODES),), _shortest_path),
+    "betweenness_centrality.get": ProcSpec(
         ((EgProcCol.NODE, ty.NODE), (EgProcCol.BETWEENNESS, ty.FLOAT)), _betweenness
     ),
-    EG_PROC_ANCESTORS: ProcSpec(((EgProcCol.ANCESTORS, _NODES),), _ancestors),
-    EG_PROC_DESCENDANTS: ProcSpec(((EgProcCol.DESCENDANTS, _NODES),), _descendants),
+    "graph_util.ancestors": ProcSpec(((EgProcCol.ANCESTORS, _NODES),), _ancestors),
+    "graph_util.descendants": ProcSpec(
+        ((EgProcCol.DESCENDANTS, _NODES),), _descendants
+    ),
 }
 
 

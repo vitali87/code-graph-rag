@@ -370,7 +370,7 @@ class AstGrepTier:
         except Exception as exc:  # noqa: BLE001
             # a malformed shipped config must not crash GraphUpdater
             # construction; disable the tier and surface the reason.
-            logger.warning(ls.AST_GREP_TIER_DISABLED, error=exc)
+            logger.warning("ast-grep language tier disabled: {error}", error=exc)
             return
         if ast_grep_importable():
             self._configs = configs
@@ -401,11 +401,10 @@ class AstGrepTier:
         if not self._unparsed:
             return
         languages = cs.SEPARATOR_COMMA_SPACE.join(
-            ls.AST_GREP_TIER_LANGUAGE_COUNT.format(language=language, count=count)
-            for language, count in sorted(self._unparsed.items())
+            f"{language}: {count}" for language, count in sorted(self._unparsed.items())
         )
         logger.warning(
-            ls.AST_GREP_TIER_FILES_UNPARSED,
+            '{count} file(s) ({languages}) were indexed as plain File nodes, with no modules, functions, classes or imports: the ast-grep tier parses these languages and needs the ast-grep extra. Install it, e.g. uv tool install "code-graph-rag[treesitter-full,ast-grep,semantic]" or pip install "code-graph-rag[ast-grep]", then sync again.',
             count=self._unparsed.total(),
             languages=languages,
         )

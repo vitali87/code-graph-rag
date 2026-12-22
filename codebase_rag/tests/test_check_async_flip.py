@@ -274,3 +274,47 @@ def test_a_flip_under_a_wrapping_decorator_is_a_hint(temp_repo: Path) -> None:
     assert change["sites"]
     assert cs.DELTA_ARITY_ASYNC_CHANGED not in {s["verdict"] for s in change["sites"]}
     assert not has_findings(delta)
+
+
+@pytest.mark.parametrize(
+    ("body", "tested"),
+    [
+        ("if (fetch()): pass", True),
+        ("if False: pass\n    elif fetch(): pass", True),
+        ("while fetch(): break", True),
+        ("assert fetch(), 'failed'", True),
+        ("return 1 if fetch() else 0", True),
+        ("return (1  # result\n            if fetch() else 0)", True),
+        ("return [x for x in range(2) if fetch()]", True),
+        ("match 1:\n        case _ if fetch(): pass", True),
+        ("if True and fetch(): pass", True),
+        ("assert False, fetch()", False),
+        ("return fetch() if True else 0", False),
+        ("return 0 if True else fetch()", False),
+    ],
+)
+def test_async_call_in_a_condition(indexed: Indexed, body: str, tested: bool) -> None:
+    root, _, updater = indexed
+    (root / "app.py").write_text(APP.replace("return fetch() + 1", body))
+    updater.reingest(["app.py"])
+
+    delta = _edit(indexed, "def fetch():", "async def fetch():")
+
+    (change,) = delta["signature_changes"]
+    (site,) = change["sites"]
+    assert site["verdict"] == (
+        cs.DELTA_ARITY_ASYNC_CHANGED if tested else cs.DELTA_ARITY_OK
+    )
+    assert has_findings(delta) is tested
+
+
+def test_awaited_condition_migrated_with_callee(indexed: Indexed) -> None:
+    delta = _edit_both(
+        indexed,
+        ("def fetch():", "async def fetch():"),
+        (
+            "def use():\n    return fetch() + 1",
+            "async def use():\n    if await fetch(): return 1",
+        ),
+    )
+    assert not has_findings(delta)

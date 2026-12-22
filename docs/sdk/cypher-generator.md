@@ -22,6 +22,12 @@ async def main():
 asyncio.run(main())
 ```
 
+Save the snippet as `generate.py` and run `python generate.py`. The recording
+uses a shorter question, “List the names of all classes”. The script prints
+the generated query without running it.
+
+![Running generate.py turns a request for class names into a MATCH query that returns Class.name](../assets/demos/cypher-generator.gif)
+
 ## Configuration
 
 The Cypher generator uses the configured Cypher provider. Set it via environment variables:

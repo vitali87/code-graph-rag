@@ -700,7 +700,10 @@ def _opening(template: str) -> str:
 
 
 _CONFIGURATIONS = {
-    "no go toolchain": _Configuration(_no_go, ls.GO_FRONTEND_UNAVAILABLE),
+    "no go toolchain": _Configuration(
+        _no_go,
+        "Go frontend enabled but the go toolchain is unavailable; using tree-sitter",
+    ),
     "a go below the floor": _Configuration(
         _old_go,
         ls.GO_FRONTEND_TOOLCHAIN_TOO_OLD.format(

@@ -277,3 +277,47 @@ class TestADeferredFileIsReingestedAgain:
         assert ManualTimer.fire_all() == 1
         assert mock_updater.reingest.call_count == 2
         assert ManualTimer.pending == []
+
+    def test_sibling_deferred_files_stop_at_limit_until_fresh_external_change(
+        self,
+        retrying_handler: CodeChangeEventHandler,
+        mock_updater: MagicMock,
+        temp_repo: Path,
+    ) -> None:
+        first = temp_repo / "svc" / "a.go"
+        siblings = ("svc/a.go", "svc/b.go")
+        mock_updater.reingest.return_value = _report(deferred=siblings)
+
+        retrying_handler.dispatch(FileModifiedEvent(str(first)))
+        fired = 0
+        while ManualTimer.pending and fired < 20:
+            retry = ManualTimer.pending.pop(0)
+            if retry.cancelled:
+                continue
+            fired += 1
+            retry.function(*retry.args)
+
+        assert fired == WATCHER_DEFERRED_RETRIES
+        assert mock_updater.reingest.call_count == 1 + WATCHER_DEFERRED_RETRIES
+        assert not retrying_handler.pending_events
+        assert not retrying_handler.timers
+
+        # Even a stale retry callback already in flight cannot restart the budget.
+        retrying_handler._process_change(FileModifiedEvent(str(first)), is_retry=True)
+        assert not retrying_handler.pending_events
+        assert all(timer.cancelled for timer in ManualTimer.pending)
+
+        # A fresh external change resets the retry budget.
+        ManualTimer.pending.clear()
+        retrying_handler.dispatch(FileModifiedEvent(str(first)))
+        assert len(ManualTimer.pending) == 2
+        assert [timer.interval for timer in ManualTimer.pending] == [
+            WATCHER_DEFERRED_RETRY_SECONDS
+        ] * 2
+
+        # Successful completion clears both retries and exhausted state.
+        mock_updater.reingest.return_value = _report(reparsed=siblings)
+        assert ManualTimer.fire_all() == 1
+        assert not retrying_handler.pending_events
+        assert not retrying_handler.timers
+        assert not retrying_handler._deferred_attempts

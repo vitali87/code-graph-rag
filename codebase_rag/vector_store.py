@@ -24,13 +24,11 @@ from urllib.parse import urlsplit
 from loguru import logger
 
 from . import constants as cs
-from . import exceptions as ex
 from . import logs as ls
 from .config import settings
 from .constants import (
     PAYLOAD_NODE_ID,
     PAYLOAD_QUALIFIED_NAME,
-    QDRANT_INSECURE_URL_SCHEME,
     SETTING_QDRANT_DB_PATH,
     VECTOR_DIM_SETTINGS,
     VectorStoreBackend,
@@ -56,7 +54,7 @@ _RETRIEVE_BATCH_SIZE = 1000
 _MILVUS_VECTOR_FIELD = "embedding"
 _PROJECT_OVERFETCH = 4
 _PROJECT_MAX_FETCH = 1024
-_POINT_ID_NAMESPACE = uuid.UUID(cs.EMBEDDING_POINT_ID_NAMESPACE)
+_POINT_ID_NAMESPACE = uuid.UUID("4c6a2f1e-8d3b-5e7a-9f10-2b6c8d4e0a17")
 
 # A Qdrant point id: a UUID for points keyed by symbol, an int for those
 # written before issue #2447, keyed by Memgraph's internal node id.
@@ -256,9 +254,7 @@ def _selected_backend() -> VectorStoreBackend | None:
         return VectorStoreBackend(str(settings.VECTOR_STORE_BACKEND).lower())
     except ValueError:
         logger.warning(
-            ls.VECTOR_STORE_BACKEND_UNKNOWN.format(
-                backend=settings.VECTOR_STORE_BACKEND
-            )
+            f"Unknown vector store backend '{settings.VECTOR_STORE_BACKEND}'"
         )
         return None
 
@@ -302,14 +298,16 @@ def get_qdrant_client(validate: bool = True) -> Any:
                 url=settings.QDRANT_URL, api_key=_qdrant_api_key(settings.QDRANT_URL)
             )
         elif (bundled := _bundled_qdrant_url()) is not None:
-            logger.info(ls.QDRANT_USING_BUNDLED.format(url=bundled))
+            logger.info(
+                f"Storing embeddings in the Qdrant the cgr stack runs at {bundled} (QDRANT_URL is unset); set QDRANT_DB_PATH to keep them in an embedded store instead"
+            )
             client = QdrantClient(url=bundled, api_key=None)
         else:
             try:
                 client = QdrantClient(path=settings.QDRANT_DB_PATH)
             except Exception as e:
                 logger.error(
-                    ls.QDRANT_LOCK_ERROR.format(path=settings.QDRANT_DB_PATH, error=e)
+                    f"Failed to open embedded Qdrant at '{settings.QDRANT_DB_PATH}': {e}. The storage folder is locked by another process; look for the '.lock' sentinel inside it. Embedded Qdrant allows only one process at a time, so a running MCP server and a CLI indexing run cannot share it. Set QDRANT_URL to point at a shared Qdrant server for concurrent access."
                 )
                 raise
         try:
@@ -371,10 +369,12 @@ def _qdrant_api_key(url: str) -> str | None:
     api_key = settings.QDRANT_API_KEY or None
     if (
         api_key
-        and urlsplit(url).scheme == QDRANT_INSECURE_URL_SCHEME
+        and urlsplit(url).scheme == "http"
         and not settings.QDRANT_ALLOW_INSECURE_API_KEY
     ):
-        raise ValueError(ex.QDRANT_API_KEY_OVER_HTTP)
+        raise ValueError(
+            "QDRANT_API_KEY is set but QDRANT_URL uses plain http, which would send the key unencrypted. Use an https:// QDRANT_URL, or set QDRANT_ALLOW_INSECURE_API_KEY=true if the connection is protected another way (for example, it never leaves the machine)."
+        )
     return api_key
 
 
@@ -405,11 +405,7 @@ def _validate_qdrant_collection(client: Any) -> None:
         return
     if size != settings.QDRANT_VECTOR_DIM:
         raise ValueError(
-            ex.QDRANT_VECTOR_DIM_MISMATCH.format(
-                collection=settings.QDRANT_COLLECTION_NAME,
-                dim=size,
-                expected=settings.QDRANT_VECTOR_DIM,
-            )
+            f"Qdrant collection '{settings.QDRANT_COLLECTION_NAME}' has vector dimension {size}, expected {settings.QDRANT_VECTOR_DIM}. Set QDRANT_VECTOR_DIM to the embedding model's output size, or re-index with --clean to rebuild the collection with the new size."
         )
 
 
@@ -526,11 +522,7 @@ def _ensure_sqlite_collection(client: SqliteVectorClient, validate: bool) -> Non
     # does; see _validate_qdrant_collection.
     if validate and dim != settings.SQLITE_VECTOR_DIM:
         raise ValueError(
-            ex.SQLITE_VECTOR_DIM_MISMATCH.format(
-                path=settings.vector_db_file,
-                dim=dim,
-                expected=settings.SQLITE_VECTOR_DIM,
-            )
+            f"SQLite vector store '{settings.vector_db_file}' has vector dimension {dim}, expected {settings.SQLITE_VECTOR_DIM}. Set SQLITE_VECTOR_DIM to the embedding model's output size, or re-index with --clean to rebuild the store with the new size."
         )
 
 
@@ -538,13 +530,17 @@ def _ensure_sqlite_collection(client: SqliteVectorClient, validate: bool) -> Non
 def _note_qdrant_set_without_backend() -> None:
     # Once per process, as the graph's own notice: the client reopens after
     # every close, and the setting cannot change under it.
-    logger.warning(ls.QDRANT_SET_WITHOUT_BACKEND.format(path=settings.vector_db_file))
+    logger.warning(
+        f"Qdrant settings are set but CGR_VECTOR_STORE_BACKEND is not, so cgr is using the sqlite vector store at {settings.vector_db_file}, now the default instead of Qdrant. Embeddings stored in Qdrant are not searched here. To keep using Qdrant, set CGR_VECTOR_STORE_BACKEND=qdrant; to keep the sqlite store, set CGR_VECTOR_STORE_BACKEND=sqlite. Either one silences this notice."
+    )
 
 
 def get_sqlite_vector_client(validate: bool = True) -> SqliteVectorClient:
     global _CLIENT, _CLIENT_BACKEND
     if not has_sqlite_vec():
-        raise RuntimeError(ex.SQLITE_VEC_NOT_INSTALLED)
+        raise RuntimeError(
+            "The sqlite vector store (the default, CGR_VECTOR_STORE_BACKEND=sqlite) needs sqlite-vec, which is not installed. Install it with `pip install 'code-graph-rag[sqlite-vec]'` (or `uv sync --extra sqlite-vec`); the `semantic` extra includes it."
+        )
 
     _ensure_client_backend(VectorStoreBackend.SQLITE)
     if _CLIENT is None:
@@ -579,9 +575,7 @@ def _upsert_with_retry(points: list[Any]) -> None:
                 raise
             delay = base_delay * (2 ** (attempt - 1))
             logger.warning(
-                ls.EMBEDDING_STORE_RETRY.format(
-                    attempt=attempt, max_attempts=max_attempts, delay=delay, error=e
-                )
+                f"Vector store upsert failed (attempt {attempt}/{max_attempts}), retrying in {delay:.1f}s: {e}"
             )
             time.sleep(delay)
 
@@ -591,10 +585,10 @@ def _store_batch(records: Sequence[Any], upsert: Callable[[], None]) -> int:
     # shape and the client call differ, and those stay with each store.
     try:
         upsert()
-        logger.debug(ls.EMBEDDING_BATCH_STORED.format(count=len(records)))
+        logger.debug(f"Stored batch of {len(records)} embeddings in vector store")
         return len(records)
     except Exception as e:
-        logger.warning(ls.EMBEDDING_BATCH_FAILED.format(error=e))
+        logger.warning(f"Failed to store embedding batch: {e}")
         return 0
 
 
@@ -614,16 +608,10 @@ def _delete_scoped_embeddings(
     ids = list(point_ids)
     try:
         logger.info(
-            ls.VECTOR_STORE_DELETE_PROJECT.format(
-                count=len(ids), backend=backend, project=project_name
-            )
+            f"Deleting {len(ids)} {backend} vectors for project '{project_name}'"
         )
         delete(ids)
-        logger.info(
-            ls.VECTOR_STORE_DELETE_PROJECT_DONE.format(
-                backend=backend, project=project_name
-            )
-        )
+        logger.info(f"Deleted {backend} vectors for project '{project_name}'")
     except Exception as e:
         logger.warning(
             ls.VECTOR_STORE_DELETE_PROJECT_FAILED.format(
@@ -808,9 +796,7 @@ class QdrantVectorStore(VectorStore):
             )
         if legacy:
             logger.info(
-                ls.VECTOR_STORE_REKEYED.format(
-                    count=len(legacy), backend=self.backend, project=project_name
-                )
+                f"Removed {len(legacy)} {self.backend} vectors of project '{project_name}' that were keyed by Memgraph node id; its vectors are keyed by symbol now"
             )
         return len(stale)
 
@@ -901,10 +887,10 @@ class QdrantVectorStore(VectorStore):
 def _milvus_project_scope(project_name: str) -> str:
     # json.dumps writes a string literal Milvus reads back as the same string,
     # quotes and backslashes in the project name included.
-    return cs.MILVUS_PREFIX_RANGE_EXPR.format(
+    return "{field} >= {low} and {field} < {high}".format(
         field=PAYLOAD_QUALIFIED_NAME,
         low=json.dumps(project_name + cs.SEPARATOR_DOT, ensure_ascii=False),
-        high=json.dumps(project_name + cs.QN_PREFIX_RANGE_END, ensure_ascii=False),
+        high=json.dumps(project_name + "/", ensure_ascii=False),
     )
 
 
@@ -916,15 +902,13 @@ def _milvus_owned_scope(project_name: str, nested_projects: Sequence[str]) -> st
 
 def _milvus_excluding(scope: str, nested_projects: Sequence[str]) -> str:
     for nested in nested_projects:
-        scope = cs.MILVUS_EXCLUDE_EXPR.format(
-            scope=scope, excluded=_milvus_project_scope(nested)
-        )
+        scope = f"({scope}) and not ({_milvus_project_scope(nested)})"
     return scope
 
 
 def _milvus_deleted_count(result: dict[str, int] | list[int]) -> int:
     if isinstance(result, dict):
-        count = result.get(cs.MILVUS_DELETE_COUNT_KEY)
+        count = result.get("delete_count")
         return count if isinstance(count, int) else 0
     return len(result) if isinstance(result, list) else 0
 
@@ -975,7 +959,7 @@ class MilvusVectorStore(VectorStore):
                 )
                 return
             owned = _milvus_excluding(
-                cs.MILVUS_IDS_EXPR.format(field=PAYLOAD_NODE_ID, ids=ids),
+                f"{PAYLOAD_NODE_ID} in {ids}",
                 nested_projects,
             )
             get_milvus_client().delete(
@@ -998,11 +982,7 @@ class MilvusVectorStore(VectorStore):
         Rows keep their node-id key, so there is no move to new keys to wait
         on `stored` for; a project in `nested_projects` keeps its rows.
         """
-        stale = cs.MILVUS_STALE_ROWS_EXPR.format(
-            scope=_milvus_owned_scope(project_name, nested_projects),
-            field=PAYLOAD_NODE_ID,
-            ids=sorted(current),
-        )
+        stale = f"({_milvus_owned_scope(project_name, nested_projects)}) and not ({PAYLOAD_NODE_ID} in {sorted(current)})"
         result = get_milvus_client().delete(
             collection_name=settings.MILVUS_COLLECTION_NAME, filter=stale
         )
@@ -1278,12 +1258,7 @@ def _check_vector_dims(
     for vector in vectors:
         if len(vector) != expected:
             raise ValueError(
-                ex.EMBEDDING_DIM_MISMATCH.format(
-                    dim=len(vector),
-                    backend=backend,
-                    expected=expected,
-                    setting=VECTOR_DIM_SETTINGS[backend],
-                )
+                f"The embedding model produced {len(vector)}-dimensional vectors, but the {backend} collection holds {expected}-dimensional ones. Set {VECTOR_DIM_SETTINGS[backend]} to the embedding model's output size and re-index with --clean."
             )
 
 
