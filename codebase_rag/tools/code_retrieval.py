@@ -10,6 +10,7 @@ from .. import tool_errors as te
 from ..cypher_queries import CYPHER_FIND_BY_QUALIFIED_NAME, CYPHER_LIST_PROJECTS
 from ..schemas import CodeSnippet
 from ..services import QueryProtocol
+from ..source_freshness import changed_since_sync
 from ..taint import ReadContentRecord
 from ..utils.path_utils import (
     SourceMiss,
@@ -139,6 +140,19 @@ class CodeRetriever:
                     line_end=0,
                     found=False,
                     error_message=str(exc),
+                )
+
+            if changed_since_sync(
+                located.root or self.project_root, file_path_str, full_path
+            ):
+                return CodeSnippet(
+                    qualified_name=qualified_name,
+                    source_code="",
+                    file_path=file_path_str,
+                    line_start=0,
+                    line_end=0,
+                    found=False,
+                    error_message=te.CODE_CHANGED_SINCE_SYNC.format(path=file_path_str),
                 )
 
             if end_line > len(all_lines):

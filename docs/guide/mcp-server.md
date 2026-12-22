@@ -142,6 +142,13 @@ not hold. A refusal is a result with `isError: true` and the JSON
 means the name is in the graph and nothing matches it. `definition` still
 answers `found: false` for a qualified name it does not find.
 
+The graph holds line numbers, not source text. When a file has changed since
+the last sync, those lines may hold other code, so the tools leave its source
+out and name the file: `definition` answers with `source: null` and a
+`warning`, `context` leaves out the pieces from that file and sets `warning`,
+and `get_code_snippet` and `get_function_source` refuse. `reingest` with the
+file's path brings the source back.
+
 ### Read-only mode and tool annotations
 
 Each tool tells the client whether it writes: `readOnlyHint` on the tools that

@@ -27,7 +27,9 @@ from typing import NamedTuple, NotRequired, TypedDict
 from . import constants as cs
 from . import context_lexical, graph_query
 from . import cypher_queries as cq
+from . import tool_errors as te
 from .graph_query import QueryFn, ReachIndex
+from .source_freshness import changed_since_sync
 from .types_defs import ResultRow, SemanticSearchResult
 from .utils.path_utils import cached_resolve_posix
 from .utils.source_extraction import read_source_lines, slice_source_lines
@@ -586,9 +588,40 @@ def _should_skip_empty(
     return not source and (not allow_empty_source or (is_target and trimmed))
 
 
+class _Freshness:
+    """Which files still hold the text the graph's lines were counted in.
+
+    Asked as a piece's source is used, not for every candidate: a central
+    symbol has callers and tests in hundreds of files, nearly all left out.
+    """
+
+    __slots__ = ("changed", "indexed_root", "repo_root")
+
+    def __init__(self, repo_root: Path | None, indexed_root: Path | None) -> None:
+        self.repo_root = repo_root
+        self.indexed_root = indexed_root
+        self.changed: set[str] = set()
+
+    def holds(self, path: str | None) -> bool:
+        if path is None or self.repo_root is None or self.indexed_root is None:
+            return True
+        if changed_since_sync(self.indexed_root, path, self.repo_root / path):
+            self.changed.add(path)
+            return False
+        return True
+
+    def warning(self) -> str | None:
+        if not self.changed:
+            return None
+        return te.CODE_CHANGED_SINCE_SYNC.format(
+            path=cs.SEPARATOR_COMMA_SPACE.join(sorted(self.changed))
+        )
+
+
 def _fit(
     candidates: Iterable[_Candidate],
     budget: int,
+    freshness: _Freshness,
     *,
     allow_empty_source: bool = False,
 ) -> _Fitted:
@@ -610,6 +643,7 @@ def _fit(
                 span,
                 budget - used,
                 is_target,
+                freshness,
                 allow_empty_source=allow_empty_source,
             )
         ) is None:
@@ -646,18 +680,22 @@ def _sized(
     span: list[int],
     room: int,
     is_target: bool,
+    freshness: _Freshness,
     *,
     allow_empty_source: bool = False,
 ) -> tuple[str, int, bool] | None:
     # (source, tokens, trimmed) of the candidate within `room` tokens, or
-    # None when it does not fit. Its fields alone are a floor on what it
-    # costs: past it, the source is never read.
+    # None when it does not fit or its file changed after the sync, which
+    # names it as omitted. Its fields alone are a floor on what it costs:
+    # past it, the source is never read.
     floor = _piece_tokens(
         candidate.qualified_name, candidate.file, span, candidate.why, ""
     )
     if floor > room and not is_target:
         return None
     source = candidate.source or (candidate.loader() if candidate.loader else "")
+    if source and not freshness.holds(candidate.file):
+        return None
     if not source:
         if allow_empty_source:
             if floor <= room:
@@ -776,7 +814,17 @@ def context(
     hotness = _hotness(fetch_all, project, qn)
     name = definition["name"] or qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
     target_piece = _target_piece(definition, repo_root)
-    if not source_unavailable and not target_piece.source:
+    stored_root = (
+        graph_query.stored_root_for(fetch_all, project)
+        if repo_root is not None
+        else None
+    )
+    indexed_root = Path(stored_root) if stored_root else repo_root
+    freshness = _Freshness(repo_root, indexed_root)
+    if not freshness.holds(target_piece.file):
+        target_piece = target_piece._replace(source="")
+        source_unavailable = True
+    elif not source_unavailable and not target_piece.source:
         source_unavailable = True
         warning = (
             warning
@@ -786,12 +834,6 @@ def context(
                 project=project,
             )
         )
-    stored_root = (
-        graph_query.stored_root_for(fetch_all, project)
-        if repo_root is not None
-        else None
-    )
-    indexed_root = Path(stored_root) if stored_root else repo_root
     candidates = [
         target_piece,
         *_caller_pieces(fetch_all, project, qn, repo_root, hotness),
@@ -812,7 +854,7 @@ def context(
             c._replace(similarity=res.scores.get(c.qualified_name, 0.0))
             for c in candidates
         ]
-    fitted = _fit(candidates, budget, allow_empty_source=source_unavailable)
+    fitted = _fit(candidates, budget, freshness, allow_empty_source=source_unavailable)
     return ContextSlice(
         target=target,
         resolved=qn,
@@ -825,5 +867,5 @@ def context(
         omitted_count=fitted.omitted_count,
         truncated=fitted.truncated,
         source_unavailable=source_unavailable,
-        warning=warning,
+        warning=warning or freshness.warning(),
     )
