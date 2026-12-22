@@ -76,6 +76,7 @@ EMBEDDING_DEFAULT_BATCH_SIZE = 64
 # does, bit for bit, where a snippet's exact length differs in the last
 # digits; and a GPU, which prepares itself for each shape, meets few of them.
 EMBEDDING_WIDTH_STEP = 64
+EMBEDDING_PROGRESS_MIN_SECONDS = 10
 EMBEDDING_CACHE_FILENAME = ".embedding_cache.json"
 
 

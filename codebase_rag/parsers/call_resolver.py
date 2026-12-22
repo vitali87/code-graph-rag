@@ -9005,28 +9005,12 @@ class CallResolver:
             f"{project_name}{cs.SEPARATOR_DOT}"
         ):
             return None
-        member_depth = package_qn.count(cs.SEPARATOR_DOT) + 2
         if language == cs.SupportedLanguage.LUA:
-            members = self.function_registry.find_with_prefix(package_qn)
-            candidates = [
-                qn
-                for qn, _ in members
-                if qn.count(cs.SEPARATOR_DOT) == member_depth
-                and qn.rsplit(cs.SEPARATOR_DOT, 1)[-1] == member_name
-            ]
-            # A Lua module's returned table holds `M.add` one segment below
-            # the file, like a Go file's function, but its colon-method
-            # `M:method` is that one segment itself (issue #2481).
-            candidates += [
-                qn
-                for qn, _ in members
-                if qn.count(cs.SEPARATOR_DOT) == member_depth - 1
-                and qn.rsplit(cs.SEPARATOR_DOT, 1)[-1].partition(
-                    cs.LUA_METHOD_SEPARATOR
-                )[2]
-                == member_name
-            ]
+            candidates = self.function_registry.lua_module_members(
+                package_qn, member_name
+            )
         else:
+            member_depth = package_qn.count(cs.SEPARATOR_DOT) + 2
             candidates = [
                 qn
                 for qn in self.function_registry.find_with_prefix_and_suffix(
