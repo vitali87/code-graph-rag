@@ -383,3 +383,33 @@ def test_ts_extends_ignores_global_csharp_class_in_mixed_repo(tmp_path: Path) ->
         pytest.skip("csharp parser not available")
 
     assert _targets(mock, cs.RelationshipType.INHERITS, "child.Child") == {"base.Base"}
+
+
+def test_esm_nested_block_function_does_not_shadow_outer_import_receiver(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "tseq"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "lib.js").write_text(
+        "export default class Box {\n  static make() { return 1; }\n}\n",
+        encoding="utf-8",
+    )
+    (root / "src" / "use.js").write_text(
+        'import Box from "./lib.js";\n'
+        "export function afterBlock(flag) {\n"
+        "  if (flag) { function Box() {} }\n"
+        "  return Box.make();\n"
+        "}\n"
+        "export function insideBlock(flag) {\n"
+        "  if (flag) { function Box() {} return Box.make(); }\n"
+        "  return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    mock = MagicMock()
+    create_and_run_updater(root, mock, skip_if_missing="javascript")
+
+    assert _targets(mock, cs.RelationshipType.CALLS, "use.afterBlock") == {
+        "lib.Box.make"
+    }
+    assert _targets(mock, cs.RelationshipType.CALLS, "use.insideBlock") == set()

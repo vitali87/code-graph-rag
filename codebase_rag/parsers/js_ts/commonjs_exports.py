@@ -215,7 +215,7 @@ def is_js_binding_shadowed_at(root: Node, byte_offset: int, name: str) -> bool:
     node = root.descendant_for_byte_range(byte_offset, byte_offset)
     if node is None:
         return False
-    module = _Module(root)
+    module = _Module(root, strict_blocks=True)
     scope: Node | None = node
     while scope is not None and scope != root:
         if scope.type in _SCOPES and name in module._names_bound_by(scope):
