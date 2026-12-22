@@ -553,3 +553,99 @@ urlpatterns = [path("only/", only_django)]
         )
         mk().reingest(["urls.py"])
         assert endpoints() == {"GET /shared", "ANY /only/"}
+
+
+def test_edited_django_view_keeps_route_when_unrelated_file_unreadable_or_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Greptile P1 + CodeRabbit Major, PR #4123: editing one Django view deletes
+    # its prior EXPOSES edge before _django_routes runs; an unrelated unreadable
+    # module or incomplete visit budget must skip stale cleanup without
+    # suppressing emission of the edited view's available route.
+    from codebase_rag.capture import resolve_capture
+    from codebase_rag.graph_updater import GraphUpdater
+    from codebase_rag.parser_loader import load_parsers
+    from codebase_rag.parsers import django_routes
+    from codebase_rag.tests.test_handoff import _embedded_graph
+    from codebase_rag.tests.test_incremental_js_module_exports import _write
+
+    parsers, queries = load_parsers()
+    repo = tmp_path / "app"
+    _write(
+        repo,
+        {
+            "views_a.py": "def alpha(request):\n    return 1\n",
+            "views_b.py": "def beta(request):\n    return 2\n",
+            "urls.py": (
+                "from django.urls import path\n"
+                "from views_a import alpha\n"
+                "from views_b import beta\n"
+                'urlpatterns = [path("alpha/", alpha), path("beta/", beta)]\n'
+            ),
+            "helper.py": "def util():\n    return 0\n",
+        },
+    )
+    with _embedded_graph(tmp_path / "app.sqlite") as sink:
+
+        def mk() -> GraphUpdater:
+            return GraphUpdater(
+                ingestor=sink,
+                repo_path=repo,
+                parsers=parsers,
+                queries=queries,
+                project_name="app",
+                capture=resolve_capture(["io"]),
+                skip_embeddings=True,
+            )
+
+        def exposed() -> set[tuple[str, str]]:
+            return {
+                (str(r["handler"]), str(r["endpoint"]))
+                for r in sink.fetch_all(
+                    "MATCH (h)-[:EXPOSES]->(e:Resource) "
+                    "RETURN h.qualified_name AS handler, e.name AS endpoint"
+                )
+            }
+
+        mk().run(force=True)
+        expected = {
+            ("app.views_a.alpha", "ANY /alpha/"),
+            ("app.views_b.beta", "ANY /beta/"),
+        }
+        assert exposed() == expected
+
+        # Case 1: edit views_a.py while unrelated helper.py is unreadable.
+        gu_unreadable = mk()
+        cache_cls = type(gu_unreadable.ast_cache)
+        real_load = cache_cls.load
+        helper_path = repo / "helper.py"
+
+        def fail_helper(cache_self: object, path: Path) -> object:
+            if path == helper_path:
+                return None
+            return real_load(cache_self, path)
+
+        monkeypatch.setattr(cache_cls, "load", fail_helper)
+        _write(repo, {"views_a.py": "def alpha(request):\n    return 11\n"})
+        gu_unreadable.reingest(["views_a.py"])
+        monkeypatch.undo()
+        assert gu_unreadable._exposes_cleanup_skipped is True
+        assert "helper.py" in gu_unreadable._unreadable_for_retry
+        assert exposed() == expected
+
+        # Case 2: edit views_a.py while collect_checked reports incomplete budget.
+        real_collect = django_routes.collect_checked
+
+        def incomplete_collect(
+            asts: dict[str, object], packages: frozenset[str]
+        ) -> tuple[list[django_routes.Endpoint], bool]:
+            eps, _ = real_collect(asts, packages)
+            return eps, False
+
+        gu_incomplete = mk()
+        monkeypatch.setattr(django_routes, "collect_checked", incomplete_collect)
+        _write(repo, {"views_a.py": "def alpha(request):\n    return 12\n"})
+        gu_incomplete.reingest(["views_a.py"])
+        monkeypatch.undo()
+        assert gu_incomplete._exposes_cleanup_skipped is True
+        assert exposed() == expected

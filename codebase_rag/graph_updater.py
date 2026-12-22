@@ -5006,8 +5006,6 @@ class GraphUpdater:
         if unreadable_sources:
             self._mark_unreadable_for_retry(unreadable_sources)
             self._exposes_cleanup_skipped = True
-            if previous:
-                return []
         endpoints, complete = django_routes.collect_checked(
             {
                 qn: root
@@ -5018,8 +5016,7 @@ class GraphUpdater:
         )
         if not complete:
             self._exposes_cleanup_skipped = True
-            return [] if previous else endpoints
-        if previous and not unreadable_sources:
+        if previous and complete and not unreadable_sources:
             self._drop_stale_exposes(django_routes.CYPHER_DROP, {"qns": previous})
         return endpoints
 
