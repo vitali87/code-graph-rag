@@ -10916,17 +10916,63 @@ class CallProcessor:
             return targets
         return [t for t in targets if registry.is_static(t) == static]
 
+    def _js_identifier_receiver_shadowed(
+        self, receiver: Node | None, module_qn: str
+    ) -> bool:
+        if receiver is None or receiver.type != cs.TS_IDENTIFIER:
+            return False
+        recv_name = safe_decode_text(receiver)
+        if not recv_name:
+            return False
+        intro = self._js_innermost_introduction(receiver, recv_name)
+        if intro is None:
+            return False
+        kind, value = intro
+        if (
+            kind == _JS_DECL_PLAIN
+            and value is not None
+            and value.type == cs.TS_CLASS_EXPRESSION
+        ):
+            return False
+        return not (
+            value is not None
+            and value.type == cs.TS_CALL_EXPRESSION
+            and recv_name
+            in self._resolver.import_processor.import_mapping.get(module_qn, {})
+            and (fn := value.child_by_field_name(cs.FIELD_FUNCTION)) is not None
+            and safe_decode_text(fn) == cs.IMPORT_REQUIRE
+        )
+
+    def _js_member_is_imported_class(self, receiver: Node, module_qn: str) -> bool:
+        root_node = receiver.child_by_field_name(cs.FIELD_OBJECT)
+        if self._js_identifier_receiver_shadowed(root_node, module_qn):
+            return False
+        name = safe_decode_text(receiver) or ""
+        root, _, path = name.partition(cs.SEPARATOR_DOT)
+        imports = self._resolver.import_processor.import_mapping.get(module_qn, {})
+        return (
+            root in imports
+            and self._resolver.function_registry.get(
+                f"{imports[root]}{cs.SEPARATOR_DOT}{path}"
+            )
+            == NodeType.CLASS
+        )
+
     def _js_method_static_side(
         self, ctx: _CallScanContext, member: Node, targets: list[str]
     ) -> bool | None:
         _, static = self._js_ts_owned_arg_static_side(
             member, ctx.module_qn, ctx.local_var_types
         )
-        if static is not None:
-            return static
         receiver, _ = _peel_ts_getter_receiver(
             member.child_by_field_name(cs.FIELD_OBJECT)
         )
+        if static is not None:
+            if static and self._js_identifier_receiver_shadowed(
+                receiver, ctx.module_qn
+            ):
+                return None
+            return static
         if _ts_cast_target(member) is not None or (
             receiver is not None and receiver.type == cs.TS_NEW_EXPRESSION
         ):
@@ -10938,20 +10984,11 @@ class CallProcessor:
             # the class itself or an instance.
             return self._resolver.function_registry.is_static(targets[0])
         if receiver.type == cs.TS_MEMBER_EXPRESSION:
-            name = safe_decode_text(receiver) or ""
-            root, _, path = name.partition(cs.SEPARATOR_DOT)
-            imports = self._resolver.import_processor.import_mapping.get(
-                ctx.module_qn, {}
+            return (
+                True
+                if self._js_member_is_imported_class(receiver, ctx.module_qn)
+                else None
             )
-            if (
-                root in imports
-                and self._resolver.function_registry.get(
-                    f"{imports[root]}{cs.SEPARATOR_DOT}{path}"
-                )
-                == NodeType.CLASS
-            ):
-                return True
-            return None
         if receiver.type == cs.TS_SUPER:
             return self._js_ts_is_static_context(member)
         return None

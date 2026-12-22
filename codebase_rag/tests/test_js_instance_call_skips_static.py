@@ -108,3 +108,28 @@ function fromInstance() { return Box.make().run(); }
         "box.Box.make": {"exact"},
         "box.Box.run@1": {"exact"},
     }
+
+
+def test_shadowed_class_parameter_or_local_preserves_instance_variant(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """\
+class Box {
+  static run() {}
+  run() {}
+}
+function invoke(Box) { return Box.run(); }
+function localShadow() { let Box; return Box.run(); }
+function directStatic() { return Box.run(); }
+"""
+    _index(temp_repo, mock_ingestor, {"shadow.js": source})
+
+    assert set(_calls(mock_ingestor, ".invoke")) == {
+        "shadow.Box.run",
+        "shadow.Box.run@3",
+    }
+    assert set(_calls(mock_ingestor, ".localShadow")) == {
+        "shadow.Box.run",
+        "shadow.Box.run@3",
+    }
+    assert _calls(mock_ingestor, ".directStatic") == {"shadow.Box.run": {"exact"}}
