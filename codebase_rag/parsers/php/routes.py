@@ -218,11 +218,15 @@ def _expand_symfony_prefixes(
     methods: list[str],
     prefixes: list[tuple[str | None, list[str]]],
 ) -> list[RouteRegistration]:
+    if not methods:
+        return []
     routes: list[RouteRegistration] = []
+    method_verbs = [] if methods == [METHOD_ANY] else methods
     for prefix, defaults in prefixes:
-        if prefix is None or not (prefix or path):
+        if prefix is None or not defaults or not (prefix or path):
             continue
-        verbs = defaults if methods == [METHOD_ANY] else methods
+        default_verbs = [] if defaults == [METHOD_ANY] else defaults
+        verbs = list(dict.fromkeys([*default_verbs, *method_verbs])) or [METHOD_ANY]
         routes.extend(
             RouteRegistration(verb, _path(prefix, path), None, "", handler_qn=qn)
             for verb in verbs

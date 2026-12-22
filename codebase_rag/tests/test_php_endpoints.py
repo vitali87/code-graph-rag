@@ -309,3 +309,122 @@ def test_route_edit_refreshes_unchanged_controller(tmp_path: Path) -> None:
         route.unlink()
         updater().reingest([], deleted=["routes/web.php"])
         assert routes() == []
+
+
+def test_symfony_merges_and_deduplicates_class_and_method_verbs(tmp_path: Path) -> None:
+    source = r"""<?php
+namespace App\Controller;
+use Symfony\Component\Routing\Attribute\Route;
+
+#[Route('/api', methods: ['GET', 'HEAD'])]
+class ItemController {
+    #[Route('/items', methods: ['GET', 'POST'])]
+    public function handle() {}
+
+    #[Route('/read')]
+    public function read() {}
+}
+
+#[Route('/open')]
+class OpenController {
+    #[Route('/any')]
+    public function any() {}
+
+    #[Route('/put', methods: ['PUT'])]
+    public function put() {}
+}
+"""
+    assert _routes(tmp_path, "src/Controller.php", source) == {
+        ("src.Controller.ItemController.handle", "GET /api/items"),
+        ("src.Controller.ItemController.handle", "HEAD /api/items"),
+        ("src.Controller.ItemController.handle", "POST /api/items"),
+        ("src.Controller.ItemController.read", "GET /api/read"),
+        ("src.Controller.ItemController.read", "HEAD /api/read"),
+        ("src.Controller.OpenController.any", "ANY /open/any"),
+        ("src.Controller.OpenController.put", "PUT /open/put"),
+    }
+
+
+def test_incomplete_php_refresh_preserves_controller_edges_and_marks_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from codebase_rag import constants as cs
+    from codebase_rag.graph_updater import CYPHER_PROJECT_MODULES
+
+    parsers, queries = load_parsers()
+    if "php" not in parsers:
+        pytest.skip("php parser not installed")
+    repo = tmp_path / "repo"
+    (repo / "app").mkdir(parents=True)
+    (repo / "routes").mkdir()
+    (repo / "app/Media.php").write_text(_CONTROLLER, encoding="utf-8")
+    route = repo / "routes/web.php"
+    route.write_text(_IMPORTS + "Route::get('old', Photo::class);", encoding="utf-8")
+    other = repo / "routes/extra.php"
+    other.write_text("<?php\n", encoding="utf-8")
+
+    with MemgraphIngestor(
+        host="unused",
+        port=0,
+        dialect=get_dialect(DIALECT_SQLITE),
+        sqlite_path=str(tmp_path / "graph.sqlite"),
+    ) as graph:
+        graph.ensure_constraints()
+
+        def updater() -> GraphUpdater:
+            return GraphUpdater(
+                ingestor=graph,
+                repo_path=repo,
+                parsers=parsers,
+                queries=queries,
+                capture=resolve_capture(["io"]),
+            )
+
+        def routes() -> list[str]:
+            graph.flush_all()
+            rows = graph.fetch_all(
+                "MATCH (m:Method)-[:EXPOSES]->(e:Resource) RETURN e.qualified_name AS qn"
+            )
+            return [str(row["qn"]).split("::")[-1] for row in rows]
+
+        first = updater()
+        first.run()
+        assert routes() == ["GET /old"]
+
+        # An unreadable PHP route file during scoped refresh must preserve
+        # existing controller EXPOSES edges and owe a cleanup retry.
+        u_unreadable = updater()
+        cache_cls = type(u_unreadable.ast_cache)
+        real_load = cache_cls.load
+
+        def fail_route_load(self, path: Path):
+            if path.resolve() == route.resolve():
+                return None
+            return real_load(self, path)
+
+        with monkeypatch.context() as ctx:
+            ctx.setattr(cache_cls, "load", fail_route_load)
+            other.write_text("<?php\n// changed\n", encoding="utf-8")
+            u_unreadable.reingest(["routes/extra.php"])
+        assert routes() == ["GET /old"]
+        assert (u_unreadable.state_dir / cs.EXPOSES_CLEANUP_PENDING_FILENAME).exists()
+
+        # A failed PHP route-module discovery query must record a retry rather
+        # than treating discovery failure as a successful empty result.
+        marker = u_unreadable.state_dir / cs.EXPOSES_CLEANUP_PENDING_FILENAME
+        marker.unlink(missing_ok=True)
+        u_failed = updater()
+        graph_cls = type(graph)
+        real_fetch = graph_cls.fetch_all
+
+        def fail_module_query(self, query: str, params=None):
+            if query == CYPHER_PROJECT_MODULES:
+                raise RuntimeError("transient query failure")
+            return real_fetch(self, query, params)
+
+        with monkeypatch.context() as ctx:
+            ctx.setattr(graph_cls, "fetch_all", fail_module_query)
+            other.write_text("<?php\n// changed again\n", encoding="utf-8")
+            u_failed.reingest(["routes/extra.php"])
+        assert routes() == ["GET /old"]
+        assert (u_failed.state_dir / cs.EXPOSES_CLEANUP_PENDING_FILENAME).exists()

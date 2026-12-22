@@ -5129,14 +5129,25 @@ class GraphUpdater:
     ) -> None:
         if not self.capture.rel_enabled(cs.RelationshipType.EXPOSES):
             return
-        modules = self._route_module_asts(only=only, refresh_php=refresh_php)
+        modules, php_complete = self._route_module_asts(
+            only=only, refresh_php=refresh_php
+        )
+        if not php_complete:
+            self._exposes_cleanup_skipped = True
         if not modules:
             return
         # Cleanup keyed on every scanned module, BEFORE emission:
         # a module whose last route disappeared (or whose attribution moved)
         # still sheds its old EXPOSES edges even though it contributes no new
-        # registrations.
-        self._drop_stale_module_exposes(sorted(modules))
+        # registrations. When PHP discovery or AST loading is incomplete, keep
+        # existing PHP controller EXPOSES edges intact until the retry run.
+        drop_modules = [
+            qn
+            for qn, (_root, lang, _path) in modules.items()
+            if php_complete or lang != cs.SupportedLanguage.PHP
+        ]
+        if drop_modules:
+            self._drop_stale_module_exposes(sorted(drop_modules))
         registrations = {
             module_qn: (
                 collect_php_routes(
@@ -5282,44 +5293,62 @@ class GraphUpdater:
 
     def _route_module_files(
         self, only: set[str] | None, *, refresh_php: bool
-    ) -> dict[str, Path]:
+    ) -> tuple[dict[str, Path], bool]:
         dp = self.factory.definition_processor
         files: dict[str, Path] = dict(dp.module_qn_to_file_path)
         if only is None:
-            for qn, path in self._graph_route_module_paths():
+            graph_paths, ok = self._discover_graph_route_module_paths()
+            for qn, path in graph_paths:
                 files.setdefault(qn, path)
-            return files
+            return files, ok
         files = {qn: p for qn, p in files.items() if qn in only}
-        if refresh_php:
-            # A removed registration can leave its EXPOSES on a controller
-            # in another file. Rebuild the PHP set together, including
-            # unchanged registrations pointing to the same controller.
-            for qn, path in self._graph_route_module_paths(cs.PHP_EXTENSIONS):
-                files.setdefault(qn, path)
-        return files
+        if not refresh_php:
+            return files, True
+        # A removed registration can leave its EXPOSES on a controller
+        # in another file. Rebuild the PHP set together, including
+        # unchanged registrations pointing to the same controller.
+        php_paths, ok = self._discover_graph_route_module_paths(cs.PHP_EXTENSIONS)
+        for qn, path in php_paths:
+            files.setdefault(qn, path)
+        return files, ok
+
+    def _load_route_module_ast(
+        self,
+        path: Path,
+        key: str,
+        engine_read: Mapping[str, str | None],
+        apart: list[str],
+    ) -> tuple[Node, cs.SupportedLanguage] | None:
+        if key not in engine_read:
+            entry = self.ast_cache.load(path)
+            if entry is None and path.suffix.lower() in cs.PHP_EXTENSIONS:
+                apart.append(key)
+            return entry
+        if (root := self._go_tree(path, engine_read[key])) is not None:
+            return root, cs.SupportedLanguage.GO
+        # Read as other bytes than the engine read, or not at all:
+        # its endpoints stay as they were, and the next run reads it.
+        apart.append(key)
+        return None
 
     def _route_module_asts(
         self, only: set[str] | None = None, *, refresh_php: bool = False
-    ) -> dict[str, tuple[Node, cs.SupportedLanguage, Path]]:
-        files = self._route_module_files(only, refresh_php=refresh_php)
+    ) -> tuple[dict[str, tuple[Node, cs.SupportedLanguage, Path]], bool]:
+        files, php_complete = self._route_module_files(only, refresh_php=refresh_php)
         engine_read = self._go_route_digests(files.values())
         out: dict[str, tuple[Node, cs.SupportedLanguage, Path]] = {}
         apart: list[str] = []
         for qn, path in files.items():
             key = cached_relative_path(path, self.repo_path).as_posix()
-            if key not in engine_read:
-                entry = self.ast_cache.load(path)
-            elif (root := self._go_tree(path, engine_read[key])) is not None:
-                entry = (root, cs.SupportedLanguage.GO)
-            else:
-                # Read as other bytes than the engine read, or not at all:
-                # its endpoints stay as they were, and the next run reads it.
-                apart.append(key)
+            entry = self._load_route_module_ast(path, key, engine_read, apart)
+            if entry is None:
+                if path.suffix.lower() in cs.PHP_EXTENSIONS:
+                    php_complete = False
                 continue
-            if entry is not None and entry[1] in ROUTE_CALL_LANGUAGES:
+            if entry[1] in ROUTE_CALL_LANGUAGES:
                 out[qn] = (entry[0], entry[1], path)
         self._mark_unreadable_for_retry(sorted(apart))
-        return out
+        return out, php_complete
 
     def _go_route_digests(self, paths: Iterable[Path]) -> dict[str, str | None]:
         """The md5 of the bytes the engine's index was read from, of each Go
@@ -5352,13 +5381,13 @@ class GraphUpdater:
             return False
         return matches_test_path(relative.as_posix())
 
-    def _graph_route_module_paths(
+    def _discover_graph_route_module_paths(
         self, extensions: tuple[str, ...] = ROUTE_MODULE_EXTENSIONS
-    ) -> list[tuple[str, Path]]:
+    ) -> tuple[list[tuple[str, Path]], bool]:
         # Unchanged modules come back from the graph on an incremental run,
         # already narrowed to route-capable extensions at the query.
         if not isinstance(self.ingestor, QueryProtocol):
-            return []
+            return [], True
         params = {
             cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
             "extensions": list(extensions),
@@ -5366,7 +5395,7 @@ class GraphUpdater:
         try:
             rows = list(self.ingestor.fetch_all(CYPHER_PROJECT_MODULES, params))
         except Exception:
-            return []
+            return [], False
         out: list[tuple[str, Path]] = []
         for row in rows:
             if not isinstance(row, dict):
@@ -5380,8 +5409,13 @@ class GraphUpdater:
         # modules pass as `svc`'s, so read nothing, as a failed module read
         # does; the next healthy run cleans up (CodeRabbit, PR #2129).
         if self._registry_unread:
-            return []
-        return out
+            return [], False
+        return out, True
+
+    def _graph_route_module_paths(
+        self, extensions: tuple[str, ...] = ROUTE_MODULE_EXTENSIONS
+    ) -> list[tuple[str, Path]]:
+        return self._discover_graph_route_module_paths(extensions)[0]
 
     def _rehydrated_endpoint_entries(
         self,
