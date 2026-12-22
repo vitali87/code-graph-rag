@@ -10595,11 +10595,52 @@ class GraphUpdater:
         # Before the first file: a run stopped inside the loop writes the rows
         # of the Go files it registered on its way out, from this plan.
         self._go_engine_files = eligible_files if self._go_on_the_engine() else None
-        changed_count, parse_failure = self._parse_changed_files(
-            eligible_files, scan, partners, pre_parsed, plan
-        )
-        if first_failure is None:
-            first_failure = parse_failure
+        changed_count = 0
+        processed_since_flush = 0
+        with (
+            self._modules_named_by(plan),
+            Progress(
+                SpinnerColumn(),
+                TextColumn("[bold blue]Indexing files..."),
+                TextColumn("[progress.description]{task.description}"),
+                transient=True,
+                disable=not sys.stderr.isatty(),
+            ) as progress,
+        ):
+            task = progress.add_task("", total=len(eligible_files))
+            _advance_past_settled(progress, task, scan)
+
+            pre_cleared = self._clear_entangled_state(scan.changed_entries, partners)
+            for filepath, _file_key, is_new, file_bytes in scan.changed_entries:
+                self._clear_uncached_reparse_state(filepath, is_new, pre_cleared)
+
+                changed_count += 1
+                # Every stale subtree went in the loop above, so a failure
+                # here must not abort this loop: every module after it would
+                # stay deleted and never be rebuilt. The remaining files are
+                # processed, the deletion reconciliation and inbound-edge
+                # restore below still run, and the first error is re-raised
+                # before the cache commit so the next run retries the lot.
+                try:
+                    self._process_single_file(
+                        filepath,
+                        file_bytes=file_bytes,
+                        # Popped, not read: a consumed tree is the AST
+                        # cache's to keep or evict from here on.
+                        pre_parsed=pre_parsed.pop(filepath, None),
+                    )
+                except Exception as exc:
+                    first_failure = self._record_incremental_failure(
+                        filepath, exc, first_failure
+                    )
+
+                processed_since_flush = self._flush_if_due(processed_since_flush + 1)
+
+                progress.update(
+                    task,
+                    advance=1,
+                    description=f"{changed_count} processed",
+                )
         # A file whose tier raised never wrote its row; no later call may.
         structure.file_rows.clear()
         self._js_ts_engine_walk = eligible_files if self._js_ts_preview else None
@@ -10635,63 +10676,18 @@ class GraphUpdater:
         )
         self._stash_parser_fingerprint(scan, is_full_build)
 
-    def _parse_changed_files(
-        self,
-        eligible_files: list[tuple[Path, str]],
-        scan: _FileScan,
-        partners: NamePartners,
-        pre_parsed: dict[Path, tuple[Node, dict[str, list] | None]],
-        plan: engine_frame.ModulePlan | None,
-    ) -> tuple[int, Exception | None]:
-        changed_count = 0
-        processed_since_flush = 0
-        first_failure: Exception | None = None
-        with (
-            self._modules_named_by(plan),
-            Progress(
-                SpinnerColumn(),
-                TextColumn("[bold blue]Indexing files..."),
-                TextColumn("[progress.description]{task.description}"),
-                transient=True,
-                disable=not sys.stderr.isatty(),
-            ) as progress,
-        ):
-            task = progress.add_task("", total=len(eligible_files))
-            _advance_past_settled(progress, task, scan)
+    def _clear_uncached_reparse_state(
+        self, filepath: Path, is_new: bool, pre_cleared: set[Path]
+    ) -> None:
+        if filepath not in pre_cleared:
+            self._clear_state_before_reparse(filepath, is_new)
 
-            pre_cleared = self._clear_entangled_state(scan.changed_entries, partners)
-            for filepath, _file_key, is_new, file_bytes in scan.changed_entries:
-                if filepath not in pre_cleared:
-                    self._clear_state_before_reparse(filepath, is_new)
-
-                changed_count += 1
-                # Every stale subtree went in the loop above, so a failure
-                # here must not abort this loop: every module after it would
-                # stay deleted and never be rebuilt. The remaining files are
-                # processed, the deletion reconciliation and inbound-edge
-                # restore below still run, and the first error is re-raised
-                # before the cache commit so the next run retries the lot.
-                try:
-                    self._process_single_file(
-                        filepath,
-                        file_bytes=file_bytes,
-                        # Popped, not read: a consumed tree is the AST
-                        # cache's to keep or evict from here on.
-                        pre_parsed=pre_parsed.pop(filepath, None),
-                    )
-                except Exception as exc:
-                    logger.error(ls.INCREMENTAL_FILE_FAILED, path=filepath, error=exc)
-                    if first_failure is None:
-                        first_failure = exc
-
-                processed_since_flush = self._flush_if_due(processed_since_flush + 1)
-
-                progress.update(
-                    task,
-                    advance=1,
-                    description=f"{changed_count} processed",
-                )
-        return changed_count, first_failure
+    @staticmethod
+    def _record_incremental_failure(
+        filepath: Path, exc: Exception, first_failure: Exception | None
+    ) -> Exception:
+        logger.error(ls.INCREMENTAL_FILE_FAILED, path=filepath, error=exc)
+        return exc if first_failure is None else first_failure
 
     def _read_frame_baseline(
         self, force: bool, cache_path: Path, dir_mtimes_path: Path
