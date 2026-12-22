@@ -64,7 +64,18 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: uv sync --extra treesitter-full --extra test --extra semantic --extra milvus --group dev
+        shell: bash
+        run: |
+          install_dependencies() {
+            uv sync --extra treesitter-full --extra test --extra semantic --extra milvus --group dev
+          }
+          # Concurrent cold caches can see a transient 403 or early EOF fetching
+          # a pinned grammar. A second failure must still fail this job (#3668).
+          if ! install_dependencies; then
+            echo "::warning::Dependency install failed. Retrying once in 10 seconds."
+            sleep 10
+            install_dependencies
+          fi
 
       # This job runs the same unit suite as ci.yml, so it hits the same
       # embedding-model download and the same 429s (issue #1092).

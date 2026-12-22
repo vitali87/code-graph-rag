@@ -150,8 +150,18 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
+        shell: bash
         run: |
-          uv sync --extra treesitter-full --extra semantic --extra milvus --extra test --group dev
+          install_dependencies() {
+            uv sync --extra treesitter-full --extra semantic --extra milvus --extra test --group dev
+          }
+          # Concurrent cold caches can see a transient 403 or early EOF fetching
+          # a pinned grammar. A second failure must still fail this job (#3668).
+          if ! install_dependencies; then
+            echo "::warning::Dependency install failed. Retrying once in 10 seconds."
+            sleep 10
+            install_dependencies
+          fi
 
       # evals/ too: the pre-commit hook checks it, so a type error there failed
       # every local commit while this job stayed green (issue #3436).
@@ -451,8 +461,18 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
+        shell: bash
         run: |
-          uv sync --extra treesitter-full --extra test --extra semantic --extra milvus --extra neo4j --group dev
+          install_dependencies() {
+            uv sync --extra treesitter-full --extra test --extra semantic --extra milvus --extra neo4j --group dev
+          }
+          # Concurrent cold caches can see a transient 403 or early EOF fetching
+          # a pinned grammar. A second failure must still fail this job (#3668).
+          if ! install_dependencies; then
+            echo "::warning::Dependency install failed. Retrying once in 10 seconds."
+            sleep 10
+            install_dependencies
+          fi
 
       - name: Run integration tests
         env:
@@ -510,8 +530,18 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
+        shell: bash
         run: |
-          uv sync --locked --extra treesitter-full --extra memgraph
+          install_dependencies() {
+            uv sync --locked --extra treesitter-full --extra memgraph
+          }
+          # Concurrent cold caches can see a transient 403 or early EOF fetching
+          # a pinned grammar. A second failure must still fail this job (#3668).
+          if ! install_dependencies; then
+            echo "::warning::Dependency install failed. Retrying once in 10 seconds."
+            sleep 10
+            install_dependencies
+          fi
 
       - name: Build binary
         run: uv run python build_binary.py
@@ -670,8 +700,18 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
+        shell: bash
         run: |
-          uv sync --extra treesitter-full --extra test --group dev
+          install_dependencies() {
+            uv sync --extra treesitter-full --extra test --group dev
+          }
+          # Concurrent cold caches can see a transient 403 or early EOF fetching
+          # a pinned grammar. A second failure must still fail this job (#3668).
+          if ! install_dependencies; then
+            echo "::warning::Dependency install failed. Retrying once in 10 seconds."
+            sleep 10
+            install_dependencies
+          fi
 
       # Build the bundled tool explicitly so a Go compile error is an
       # attributable failure here, not a mysterious skip inside pytest. Deps
@@ -778,8 +818,18 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
+        shell: bash
         run: |
-          uv sync --extra treesitter-full --extra test --group dev
+          install_dependencies() {
+            uv sync --extra treesitter-full --extra test --group dev
+          }
+          # Concurrent cold caches can see a transient 403 or early EOF fetching
+          # a pinned grammar. A second failure must still fail this job (#3668).
+          if ! install_dependencies; then
+            echo "::warning::Dependency install failed. Retrying once in 10 seconds."
+            sleep 10
+            install_dependencies
+          fi
 
       # Every test file that looks for a toolchain before running. `-rs`
       # prints why anything still skipped, so a toolchain the job lost shows.
@@ -878,7 +928,18 @@ jobs:
       # compares fixtures/reference_graphs/environment.txt first and names
       # what this machine cannot parse.
       - name: Install dependencies
-        run: uv sync --extra treesitter-full --extra ast-grep
+        shell: bash
+        run: |
+          install_dependencies() {
+            uv sync --extra treesitter-full --extra ast-grep
+          }
+          # Concurrent cold caches can see a transient 403 or early EOF fetching
+          # a pinned grammar. A second failure must still fail this job (#3668).
+          if ! install_dependencies; then
+            echo "::warning::Dependency install failed. Retrying once in 10 seconds."
+            sleep 10
+            install_dependencies
+          fi
 
       # Keyed on the manifest: a pinned commit never changes, so a hit is
       # always the same checkout.
