@@ -358,6 +358,8 @@ class DefinitionProcessor(
         # The declarations (file, line, col) of the types and interfaces
         # those runs compared; a generic one in a checked file was not.
         self.go_compared_types: set[tuple[str, int, int]] = set()
+        # The pairs across two modules those runs refused.
+        self.go_refuted: list[ImplementsPair] = []
         # Go package (`dir:clause`, or its test files' scope) -> the
         # predeclared type names (`int`, `error`) it declares itself, refilled
         # by each link (shared with the call resolver): there the name is the

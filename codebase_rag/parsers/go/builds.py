@@ -97,6 +97,12 @@ KNOWN_ARCH = frozenset(
 # `darwin`.
 _IMPLIED_OS = {"android": "linux", "illumos": "solaris", "ios": "darwin"}
 _UNIX_TAG = "unix"
+# Go sets a tag for its own release and for every one before it. Go 1.21 is
+# the oldest that reads a module's `go` line as a requirement, and has been
+# out of support itself since 2024: every build a call is judged by sets the
+# tags of the releases before it.
+_RELEASE_TAG = re.compile(r"go1\.([1-9][0-9]*)", re.ASCII)
+_OLDEST_GO_MINOR = 21
 # A file's head holds its constraints; a generated file can be megabytes.
 _HEADER_SCAN_BYTES = 64 * 1024
 # Beyond this many tags of their own (not a GOOS or GOARCH), each both asked
@@ -538,8 +544,24 @@ def impossible(exprs: Iterable[Expr]) -> bool:
 
 
 def holds_wherever(scope: Expr, claim: Expr) -> bool:
-    """Whether every build satisfying `scope` certainly satisfies `claim`."""
-    return impossible((scope, negate(claim)))
+    """Whether every build satisfying `scope` certainly satisfies `claim`.
+
+    A build by a Go no longer supported counts only where `scope` asks for
+    one: `//go:build go1.16` holds in every other, and a caller under
+    `//go:build !go1.16` still never reaches it."""
+    supported = all_of((scope, _old_releases(claim)))
+    return impossible((supported if possible((supported,)) else scope, negate(claim)))
+
+
+def _old_releases(expr: Expr) -> Expr:
+    """The tags `expr` names that every supported Go sets."""
+    return all_of(
+        _tag(name)
+        for name in sorted(_polarities(expr, True, {}))
+        if (release := _RELEASE_TAG.fullmatch(name))
+        and len(release.group(1)) <= len(str(_OLDEST_GO_MINOR))
+        and int(release.group(1)) < _OLDEST_GO_MINOR
+    )
 
 
 @functools.lru_cache(maxsize=4096)

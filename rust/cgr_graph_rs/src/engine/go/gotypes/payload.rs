@@ -27,6 +27,7 @@ use crate::engine::state::resolve;
 const CALLS: &str = "calls";
 const EXTERNALS: &str = "externals";
 const IMPLEMENTS: &str = "implements";
+const REFUTED: &str = "refuted";
 const CHECKED: &str = "checked";
 const COMPARED: &str = "compared";
 const FILE: &str = "file";
@@ -41,6 +42,11 @@ const INTERFACE_LINE: &str = "iline";
 const INTERFACE_COL: &str = "icol";
 const MODULE: &str = "module";
 const DIR: &str = "dir";
+const INTERFACE_MODULE: &str = "imodule";
+const INTERFACE_DIR: &str = "idir";
+const PARENT: &str = "..";
+const CURRENT: &str = ".";
+const SEPARATOR: char = '/';
 const NUL: char = '\0';
 
 /// A call site's join key: the file from the repository's root, the name
@@ -79,7 +85,7 @@ pub struct Pair {
 }
 
 /// Everything the type checker's runs learned (`GoSemanticFacts`): a
-/// `dict`, a `set`, a list, two sets and two tuples there, each kept here
+/// `dict`, a `set`, a list, two sets and three tuples there, each kept here
 /// as Python keeps it, in an order that never depends on a hash.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Facts {
@@ -90,6 +96,9 @@ pub struct Facts {
     pub analysed_modules: Vec<String>,
     pub checked_files: BTreeSet<String>,
     pub compared_types: BTreeSet<Position>,
+    /// The pairs across two in-repo modules the compiler refused although
+    /// every method name matches.
+    pub refuted: Vec<Pair>,
 }
 
 impl Facts {
@@ -100,12 +109,13 @@ impl Facts {
     }
 
     /// `_prefix_facts(facts, prefix)`: every file spelled from the
-    /// repository's root, for an anchor `prefix` below it.
+    /// repository's root, for an anchor `prefix` below it. A sibling
+    /// module's declaration is spelled from the anchor (`../core/core.go`).
     pub fn prefixed(self, prefix: &str) -> Facts {
         if prefix.is_empty() {
             return self;
         }
-        let rel = |path: &str| format!("{prefix}/{path}");
+        let rel = |path: &str| normalized(&format!("{prefix}/{path}"));
         let key = |site: &SiteKey| SiteKey {
             file: rel(&site.file),
             ..site.clone()
@@ -113,6 +123,10 @@ impl Facts {
         let position = |at: &Position| Position {
             file: rel(&at.file),
             ..at.clone()
+        };
+        let pair = |pair: &Pair| Pair {
+            implementer: position(&pair.implementer),
+            interface: position(&pair.interface),
         };
         Facts {
             call_sites: self
@@ -127,14 +141,8 @@ impl Facts {
                 })
                 .collect(),
             external_sites: self.external_sites.iter().map(key).collect(),
-            implements: self
-                .implements
-                .iter()
-                .map(|pair| Pair {
-                    implementer: position(&pair.implementer),
-                    interface: position(&pair.interface),
-                })
-                .collect(),
+            implements: self.implements.iter().map(pair).collect(),
+            refuted: self.refuted.iter().map(pair).collect(),
             degraded_modules: self.degraded_modules,
             analysed_modules: self.analysed_modules,
             checked_files: self.checked_files.iter().map(|path| rel(path)).collect(),
@@ -150,7 +158,26 @@ impl Facts {
         self.implements.extend(other.implements);
         self.checked_files.extend(other.checked_files);
         self.compared_types.extend(other.compared_types);
+        self.refuted.extend(other.refuted);
     }
+}
+
+/// `posixpath.normpath` of a relative path.
+fn normalized(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split(SEPARATOR) {
+        match part {
+            "" | CURRENT => {}
+            PARENT if parts.last().is_some_and(|last| *last != PARENT) => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    if parts.is_empty() {
+        return CURRENT.to_owned();
+    }
+    parts.join("/")
 }
 
 /// Each in-repo module path and the resolved folders that hold it
@@ -224,25 +251,18 @@ pub fn facts(stdout: &str, in_repo: &InRepoModules) -> Read<Facts> {
     let section = |name: &str| items(member(members, name));
     let mut facts = Facts::default();
     for site in section(CALLS)? {
-        let site = object(site)?;
-        let name = string(get(site, NAME)?)?;
-        let key = SiteKey {
-            file: string(get(site, FILE)?)?,
-            line: int(get(site, LINE)?)?,
-            col: int(get(site, COL)?)?,
-            name: name.clone(),
-        };
-        let callee = Callee {
-            name,
-            file: string(get(site, TARGET_FILE)?)?,
-            line: int(get(site, TARGET_LINE)?)?,
-            col: int(get(site, TARGET_COL)?)?,
-        };
+        let (key, callee) = call(object(site)?)?;
         facts.call_sites.insert(key, callee);
     }
     for site in section(EXTERNALS)? {
         let site = object(site)?;
-        if in_repo_callee(member(site, MODULE), member(site, DIR), in_repo)? {
+        if in_repo_module(member(site, MODULE), member(site, DIR), in_repo)? {
+            // The declaration a sibling module holds, where the helper
+            // names it.
+            if names_target(site) {
+                let (key, callee) = call(site)?;
+                facts.call_sites.insert(key, callee);
+            }
             continue;
         }
         facts.external_sites.insert(SiteKey {
@@ -252,21 +272,7 @@ pub fn facts(stdout: &str, in_repo: &InRepoModules) -> Read<Facts> {
             name: string(get(site, NAME)?)?,
         });
     }
-    for pair in section(IMPLEMENTS)? {
-        let pair = object(pair)?;
-        facts.implements.push(Pair {
-            implementer: Position {
-                file: string(get(pair, FILE)?)?,
-                line: int(get(pair, LINE)?)?,
-                col: int(get(pair, COL)?)?,
-            },
-            interface: Position {
-                file: string(get(pair, INTERFACE_FILE)?)?,
-                line: int(get(pair, INTERFACE_LINE)?)?,
-                col: int(get(pair, INTERFACE_COL)?)?,
-            },
-        });
-    }
+    facts.implements = pairs(section(IMPLEMENTS)?, in_repo)?;
     for path in section(CHECKED)? {
         facts.checked_files.insert(match path {
             Item::Node(node) => string(node)?,
@@ -281,7 +287,77 @@ pub fn facts(stdout: &str, in_repo: &InRepoModules) -> Read<Facts> {
             col: int(get(fact, COL)?)?,
         });
     }
+    facts.refuted = pairs(section(REFUTED)?, in_repo)?;
     Ok(facts)
+}
+
+/// `_parse_pairs`: a section's pairs, without those a module outside the
+/// repository declares one side of.
+fn pairs(section: Vec<Item<'_>>, in_repo: &InRepoModules) -> Read<Vec<Pair>> {
+    let mut found = Vec::new();
+    for pair in section {
+        let pair = object(pair)?;
+        if outside(pair, MODULE, DIR, in_repo)?
+            || outside(pair, INTERFACE_MODULE, INTERFACE_DIR, in_repo)?
+        {
+            continue;
+        }
+        found.push(Pair {
+            implementer: Position {
+                file: string(get(pair, FILE)?)?,
+                line: int(get(pair, LINE)?)?,
+                col: int(get(pair, COL)?)?,
+            },
+            interface: Position {
+                file: string(get(pair, INTERFACE_FILE)?)?,
+                line: int(get(pair, INTERFACE_LINE)?)?,
+                col: int(get(pair, INTERFACE_COL)?)?,
+            },
+        });
+    }
+    Ok(found)
+}
+
+/// A call site and the declaration it names.
+fn call(site: &[(Text, Node)]) -> Read<(SiteKey, Callee)> {
+    let name = string(get(site, NAME)?)?;
+    let key = SiteKey {
+        file: string(get(site, FILE)?)?,
+        line: int(get(site, LINE)?)?,
+        col: int(get(site, COL)?)?,
+        name: name.clone(),
+    };
+    let callee = Callee {
+        name,
+        file: string(get(site, TARGET_FILE)?)?,
+        line: int(get(site, TARGET_LINE)?)?,
+        col: int(get(site, TARGET_COL)?)?,
+    };
+    Ok((key, callee))
+}
+
+/// Whether an external site names its callee's file.
+fn names_target(site: &[(Text, Node)]) -> bool {
+    match member(site, TARGET_FILE) {
+        None | Some(Node::Null) => false,
+        Some(Node::Str(Some(file))) => !file.is_empty(),
+        Some(_) => true,
+    }
+}
+
+/// Whether one side of a pair is declared by a module, named under `module`
+/// and `dir`, that is not the repository's. The analysed module's own types
+/// name none.
+fn outside(
+    pair: &[(Text, Node)],
+    module: &str,
+    dir: &str,
+    in_repo: &InRepoModules,
+) -> Read<bool> {
+    match member(pair, module) {
+        None | Some(Node::Null) => Ok(false),
+        named => Ok(!in_repo_module(named, member(pair, dir), in_repo)?),
+    }
 }
 
 /// `members[name]` as a `dict` holds it: the last value of that name.
@@ -363,10 +439,9 @@ pub fn int(node: &Node) -> Read<i64> {
     }
 }
 
-/// `_in_repo(module, directory, in_repo_modules)`: whether an external
-/// site's callee is one of the repository's own modules, loaded from its
-/// folder here, so the site is dropped and resolves as first-party (#2809).
-fn in_repo_callee(
+/// `_in_repo(module, directory, in_repo_modules)`: whether `module` is one
+/// of the repository's own, loaded from its folder here (#2809).
+fn in_repo_module(
     module: Option<&Node>,
     dir: Option<&Node>,
     in_repo: &InRepoModules,

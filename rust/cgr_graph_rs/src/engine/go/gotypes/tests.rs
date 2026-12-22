@@ -228,6 +228,37 @@ fn an_external_site_into_an_in_repo_module_is_dropped_before_its_keys_are_read()
 }
 
 #[test]
+fn a_sibling_module_s_declarations_are_read_and_a_published_copy_s_are_not() {
+    let scratch = Scratch::new("sibling");
+    let lib = scratch.0.join("lib");
+    fs::create_dir_all(&lib).unwrap();
+    let in_repo = InRepoModules::from([(
+        "example.com/lib".into(),
+        HashSet::from([crate::engine::state::resolve(&lib)]),
+    )]);
+    let answer = |dir: &str| {
+        let stdout = format!(
+            r#"{{"externals": [{{"file": "a.go", "line": 1, "col": 2, "name": "F", "module": "example.com/lib", "dir": {dir:?}, "tfile": "../lib/f.go", "tline": 3, "tcol": 5}}], "implements": [{{"file": "a.go", "line": 7, "col": 5, "ifile": "../lib/i.go", "iline": 2, "icol": 5, "imodule": "example.com/lib", "idir": {dir:?}}}], "refuted": [{{"file": "../lib/t.go", "line": 9, "col": 5, "module": "example.com/lib", "dir": {dir:?}, "ifile": "a.go", "iline": 8, "icol": 5}}]}}"#
+        );
+        read_with(&stdout, "", &in_repo).0.unwrap().prefixed("app")
+    };
+    let here = answer(lib.to_str().unwrap());
+    let callee = &here.call_sites[&site("app/a.go", 1, 2, "F")];
+    assert_eq!((callee.file.as_str(), callee.line, callee.col), ("lib/f.go", 3, 5));
+    assert!(here.external_sites.is_empty());
+    assert_eq!(here.implements[0].implementer.file, "app/a.go");
+    assert_eq!(here.implements[0].interface.file, "lib/i.go");
+    assert_eq!(here.refuted[0].implementer.file, "lib/t.go");
+    assert_eq!(here.refuted[0].interface.file, "app/a.go");
+
+    let published = answer("/cache/lib");
+    assert!(published.call_sites.is_empty());
+    assert!(published.implements.is_empty());
+    assert!(published.refuted.is_empty());
+    assert_eq!(published.external_sites.len(), 1);
+}
+
+#[test]
 fn an_empty_answer_with_diagnostics_is_warned_of() {
     let (facts, events) = read_with(
         r#"{"calls": []}"#,

@@ -108,14 +108,16 @@ const TYPE_DECLARATION_LABELS: [Label; 3] = [Label::Class, Label::Type, Label::I
 
 /// What the type checker's runs found (`SemanticFacts`): each proven pair,
 /// the implementer's declaring position and the interface's; the module
-/// roots it analysed; the files of them it type-checked; and the
-/// declarations of the types and interfaces it compared.
+/// roots it analysed; the files of them it type-checked; the declarations
+/// of the types and interfaces it compared; and the pairs across two modules
+/// it refused.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Facts {
     pub implements: Vec<(Position, Position)>,
     pub analysed_roots: HashSet<String>,
     pub checked_files: BTreeSet<String>,
     pub compared: Vec<Position>,
+    pub refuted: Vec<(Position, Position)>,
 }
 
 /// A property value a row carries.
@@ -1000,7 +1002,8 @@ impl<'a> Linker<'a> {
     /// (`compiler_owned` and `_GoCompilerView.owns`): a type and an
     /// interface of one module it analysed, both compared, whose
     /// declarations, and every one that may satisfy a method the interface
-    /// asks for, are in files it checked.
+    /// asks for, are in files it checked. It answers for a pair across two
+    /// modules only where it refused it.
     fn compiler_owned(
         &mut self,
         pairs: &PairBuilds<'_>,
@@ -1039,6 +1042,15 @@ impl<'a> Linker<'a> {
             if files.is_empty() || !files.iter().all(|file| checked.contains(*file)) {
                 return false;
             }
+        }
+        let located = |position| {
+            let found = self.index.type_locations.get(position);
+            found.map(|(qn, _)| qn.as_str())
+        };
+        if facts.refuted.iter().any(|(implementer, interface)| {
+            located(implementer) == Some(type_qn) && located(interface) == Some(interface_qn)
+        }) {
+            return true;
         }
         let type_root = self.package_root(pairs.owners.packages.get(type_qn).map(String::as_str));
         let interface_root = self.package_root(Some(&decl.package));

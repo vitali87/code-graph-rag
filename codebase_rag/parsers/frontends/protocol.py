@@ -131,6 +131,9 @@ class SemanticFacts:
     # The declarations (file, line, col) of the types and interfaces those
     # analyses compared: a pair resting on any other is the fallback's too.
     compared_types: frozenset[tuple[str, int, int]] = frozenset()
+    # Pairs those analyses refused although the names match, where a pair's
+    # absence alone does not say so: across two modules of the repository.
+    refuted_pairs: tuple[ImplementsPair, ...] = ()
     # Per invocation argument, the locals/parameters the compiler proves
     # reach it (C# Roslyn today, issue #1187). The flow walk unions their
     # taint with its own syntactic evaluation, so an expression shape the

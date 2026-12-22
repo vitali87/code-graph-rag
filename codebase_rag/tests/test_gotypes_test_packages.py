@@ -347,6 +347,7 @@ def test_non_test_files_answer_as_they_did_without_tests(tmp_path: Path) -> None
                 "iname": "Speaker",
             }
         ],
+        "refuted": [],
         "checked": ["speak.go"],
         "compared": sorted(
             (

@@ -100,6 +100,12 @@ const IMPLIED_OS: [(&str, &str); 3] = [
     ("ios", "darwin"),
 ];
 const UNIX_TAG: &str = "unix";
+/// Go sets a tag for its own release and for every one before it. Go 1.21
+/// is the oldest that reads a module's `go` line as a requirement, and has
+/// been out of support itself since 2024: every build a call is judged by
+/// sets the tags of the releases before it.
+const RELEASE_TAG_PREFIX: &str = "go1.";
+const OLDEST_GO_MINOR: u32 = 21;
 /// The one build `decide` tries when no tag names a GOOS, or a GOARCH.
 const DEFAULT_GOOS: &str = "linux";
 const DEFAULT_GOARCH: &str = "amd64";
@@ -944,7 +950,40 @@ pub fn impossible<I: IntoIterator<Item = Expr>>(exprs: I) -> bool {
 
 /// Whether every build satisfying `scope` certainly satisfies `claim`.
 pub fn holds_wherever(scope: Expr, claim: Expr) -> bool {
-    impossible([scope, negate(claim)])
+    impossible([supported_scope(scope, &claim), negate(claim)])
+}
+
+/// `scope` kept to the builds a supported Go makes, as far as `claim` asks:
+/// a build by an older one counts only where `scope` asks for one.
+/// `//go:build go1.16` holds in every other build, and a caller under
+/// `//go:build !go1.16` still never reaches it.
+pub fn supported_scope(scope: Expr, claim: &Expr) -> Expr {
+    let supported = all_of([scope.clone(), old_releases(claim)]);
+    if possible([supported.clone()]) {
+        supported
+    } else {
+        scope
+    }
+}
+
+/// The tags `expr` names that every supported Go sets.
+fn old_releases(expr: &Expr) -> Expr {
+    all_of(
+        polarities(expr)
+            .into_keys()
+            .filter(|tag| is_old_release(tag))
+            .map(Expr::tag),
+    )
+}
+
+fn is_old_release(tag: &str) -> bool {
+    tag.strip_prefix(RELEASE_TAG_PREFIX).is_some_and(|minor| {
+        !minor.starts_with('0')
+            && minor.bytes().all(|byte| byte.is_ascii_digit())
+            && minor
+                .parse::<u32>()
+                .is_ok_and(|minor| minor < OLDEST_GO_MINOR)
+    })
 }
 
 /// `GoBuilds.variants(candidates, rel_path)`: of same-named package-level

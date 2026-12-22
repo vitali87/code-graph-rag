@@ -221,6 +221,19 @@ missing import cannot bind to a same-named local function. Ambiguous
 receivers keep the existing resolver. Changing the active compiler,
 project settings or package manifests invalidates the index.
 
+## Go
+
+`GO_FRONTEND=auto` type-checks each module of the repository with the Go on
+`PATH`. Modules joined by a local `replace` or a `go.work` are read together:
+a call into a sibling module, and a type that satisfies one of its
+interfaces, are the compiler's facts too, and a pair it refuses gets no edge.
+A call through an interface keeps its edge to the interface method and gets
+an `overload` edge to each proven implementation.
+
+A target only some builds hold is `heuristic`, because of its file name's
+GOOS or GOARCH or its `//go:build` line. The tags `go1.1` to `go1.20` don't
+make it one: every supported Go sets them.
+
 ## Rust
 
 Tree-sitter is the default. To resolve generic calls, trait methods and

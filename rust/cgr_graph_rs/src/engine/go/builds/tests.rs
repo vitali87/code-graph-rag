@@ -394,6 +394,14 @@ fn units_and_unknown_absorb_as_pythons_do() {
     assert_eq!(decide(Vec::new()), Some(true));
     assert!(holds_wherever(tag("linux"), tag("unix")));
     assert!(!holds_wherever(tag("unix"), tag("linux")));
+    for old in ["go1.1", "go1.16", "go1.20"] {
+        assert!(holds_wherever(Expr::always(), tag(old)), "{old}");
+        assert!(!holds_wherever(negate(tag(old)), tag(old)), "{old}");
+        assert!(!holds_wherever(Expr::always(), negate(tag(old))), "{old}");
+    }
+    for other in ["go1.21", "go1.0", "go1.016", "go1.+9", "go1.", "go1", "go2.1", "mine"] {
+        assert!(!holds_wherever(Expr::always(), tag(other)), "{other}");
+    }
     assert!(possible([tag("android"), tag("linux")]));
     assert!(impossible([tag("windows"), tag("unix")]));
 }
