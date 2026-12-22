@@ -450,7 +450,7 @@ class RustTypeInferenceEngine:
         bindings: list[_Binding],
     ) -> None:
         if node.type == cs.TS_RS_CLOSURE_EXPRESSION:
-            self._shadow_closure_wrappers(node, elements, payloads)
+            self._shadow_closure_wrappers(node, elements, payloads, bindings)
         elif node.type == cs.TS_RS_LET_DECLARATION:
             self._wrapper_entry(node, scope, elements, payloads)
         if node.type not in _PATTERN_NODES or (
@@ -471,8 +471,27 @@ class RustTypeInferenceEngine:
         elif node.type == cs.TS_RS_LET_DECLARATION:
             self._shadow_pattern_bindings(node, scope, bindings)
 
+    @staticmethod
+    def _carve_binding_range(
+        bindings: list[_Binding], name: str, start: int, end: int
+    ) -> None:
+        updated: list[_Binding] = []
+        for b_start, b_end, b_name, b_type in bindings:
+            if b_name != name or b_end <= start or b_start >= end:
+                updated.append((b_start, b_end, b_name, b_type))
+                continue
+            if b_start < start:
+                updated.append((b_start, start, b_name, b_type))
+            if end < b_end:
+                updated.append((end, b_end, b_name, b_type))
+        bindings[:] = updated
+
     def _shadow_closure_wrappers(
-        self, closure: Node, elements: list[_Entry], payloads: list[_Entry]
+        self,
+        closure: Node,
+        elements: list[_Entry],
+        payloads: list[_Entry],
+        bindings: list[_Binding],
     ) -> None:
         params = closure.child_by_field_name(cs.FIELD_PARAMETERS)
         if params is None:
@@ -487,6 +506,9 @@ class RustTypeInferenceEngine:
             )
             elements.append(shadow)
             payloads.append(shadow)
+            self._carve_binding_range(
+                bindings, name, closure.start_byte, closure.end_byte
+            )
 
     def _let_binding_type(self, node: Node) -> str | None:
         if annotation := node.child_by_field_name(cs.FIELD_TYPE):
@@ -508,16 +530,7 @@ class RustTypeInferenceEngine:
         if let_type := self._let_binding_type(node):
             bindings.append((node.end_byte, scope.end_byte, name, let_type))
             return
-        updated: list[_Binding] = []
-        for b_start, b_end, b_name, b_type in bindings:
-            if b_name != name or not (b_start <= pos < b_end):
-                updated.append((b_start, b_end, b_name, b_type))
-                continue
-            if b_start < node.end_byte:
-                updated.append((b_start, node.end_byte, b_name, b_type))
-            if scope.end_byte < b_end:
-                updated.append((scope.end_byte, b_end, b_name, b_type))
-        bindings[:] = updated
+        self._carve_binding_range(bindings, name, node.end_byte, scope.end_byte)
 
     @staticmethod
     def _annotation_wrapper(annotation: Node) -> tuple[str | None, str | None]:

@@ -316,3 +316,29 @@ pub fn shadow_option_inside_block(o: Option<Widget>) {
     assert ("rebind_vec", "Widget.render") not in calls
     assert ("unknown_shadow_preserves_outer", "Widget.render") in calls
     assert ("shadow_option_inside_block", "Widget.render") not in calls
+
+
+def test_closure_parameter_shadows_enclosing_loop_binding(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    calls = _render_calls(
+        tmp_path,
+        mock_ingestor,
+        """
+pub fn shadowed_only(ws: Vec<Widget>) {
+    for w in ws {
+        [Other].iter().for_each(|w| { w.render(); });
+    }
+}
+
+pub fn shadowed_then_outer(ws: Vec<Widget>, others: Vec<Other>) {
+    for w in ws {
+        others.iter().for_each(|w| { w.render(); });
+        w.render();
+    }
+}
+""",
+    )
+    assert ("shadowed_only", "Widget.render") not in calls
+    assert ("shadowed_then_outer", "Other.render") in calls
+    assert ("shadowed_then_outer", "Widget.render") in calls
