@@ -915,3 +915,42 @@ export function useNullable(flag) {
         ("proj.lib.impl.makeNullable", EXACT),
         ("proj.lib.impl.Alpha.run", EXACT),
     }
+
+
+def test_barrel_static_call_respects_module_level_shadow_bindings(
+    tmp_path: Path,
+) -> None:
+    # CodeRabbit Minor, PR #4172: a module-level catch, block, or loop binding
+    # shadowing an imported class must not resolve Worker.create() as an exact
+    # call to the imported static method, while unshadowed top-level calls keep
+    # resolving exact.
+    store = _index(
+        tmp_path / "proj",
+        {
+            "lib/worker.ts": (
+                "export class Worker {\n  static create(): number { return 1 }\n}\n"
+            ),
+            "lib/index.ts": "export { Worker } from './worker'\n",
+            "shadowed_catch.ts": (
+                "import { Worker } from './lib'\n"
+                "try { throw new Error('x') } catch (Worker) { Worker.create() }\n"
+            ),
+            "shadowed_block.ts": (
+                "import { Worker } from './lib'\n"
+                "{ const Worker: any = globalThis; Worker.create() }\n"
+            ),
+            "shadowed_loop.ts": (
+                "import { Worker } from './lib'\n"
+                "for (const Worker of ([] as any[])) { Worker.create() }\n"
+            ),
+            "unshadowed.ts": ("import { Worker } from './lib'\nWorker.create()\n"),
+        },
+    )
+    for mod in ("shadowed_catch", "shadowed_block", "shadowed_loop"):
+        assert not any(
+            target == "proj.lib.worker.Worker.create" and res == EXACT
+            for target, res in _calls(store, f"proj.{mod}").values()
+        ), (mod, _calls(store, f"proj.{mod}"))
+    assert ("proj.lib.worker.Worker.create", EXACT) in set(
+        _calls(store, "proj.unshadowed").values()
+    )

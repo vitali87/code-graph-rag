@@ -8749,6 +8749,8 @@ class CallProcessor:
             not name
             or name not in imports.import_mapping.get(ctx.module_qn, {})
             or imports.binds_js_whole_module(ctx.module_qn, name)
+            or self._js_factory_is_shadowed(receiver, name)
+            or self._js_innermost_introduction(receiver, name) is not None
         ):
             return None
         owner = self._resolver._named_class(
