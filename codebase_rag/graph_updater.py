@@ -13962,6 +13962,13 @@ class GraphUpdater:
         # them already current.
         if _publish_hash_cache(cache_path, hashes, observed_at):
             return
+        self._handle_reingest_hash_publish_failure(
+            cache_path, lacks_subtree_edges, bool(parsed)
+        )
+
+    def _handle_reingest_hash_publish_failure(
+        self, cache_path: Path, lacks_subtree_edges: bool, has_parsed: bool
+    ) -> None:
         # A failed publish leaves the previous cache whole and at its own
         # instant, as it does for `run()`. Being one call behind costs the
         # next run a re-hash of the files re-parsed here, which are newer
@@ -13969,7 +13976,7 @@ class GraphUpdater:
         # retract the files under a deleted directory or a file that became
         # a link, and no later scoped call recreates a missing one
         # (Greptile and CodeRabbit, PR #3733).
-        if lacks_subtree_edges and parsed:
+        if lacks_subtree_edges and has_parsed:
             # Keep `cache_path` intact so the watcher's `indexed_files_under`
             # and `has_indexed` retain every indexed path (Greptile P1,
             # PR #3886). Drop the parser fingerprint stamp instead so the next
