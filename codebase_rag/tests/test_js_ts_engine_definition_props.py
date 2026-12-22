@@ -2440,6 +2440,77 @@ class TestThePreviewReadsBesidePass2:
         assert (f"{_PROJECT}.a", f"{_PROJECT}.a.alpha") in defines
         assert (f"{_PROJECT}.b", f"{_PROJECT}.b.beta") in defines
 
+    def test_interrupted_fallback_release_preserves_remaining_batches_for_cleanup(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        no_engine_preview: None,
+    ) -> None:
+        # CodeRabbit Major on #3994: if fallback replay in `release()` is
+        # interrupted by KeyboardInterrupt, the interrupted row and remaining
+        # batches must stay on the gate so `finally` cleanup replays them.
+        parsers, queries = load_parsers()
+        if not cs.JS_TS_LANGUAGES <= set(parsers):
+            pytest.skip("the JS/TS parsers are not available")
+        repo = _repo(
+            tmp_path / "repo",
+            {
+                "a.js": "export function alpha() {}\n",
+                "b.js": "export function beta() {}\n",
+            },
+        )
+        monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
+        selection = ",".join(
+            f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES)
+        )
+
+        def fail_fold(*_args: object, **_kwargs: object) -> object:
+            raise RuntimeError("fold failed")
+
+        monkeypatch.setattr(js_ts_engine, "js_ts_index", fail_fold)
+        store = _StatefulIngestor()
+        original = store.ensure_relationship_batch
+        interrupted = False
+
+        def interrupt_once(
+            from_spec: tuple[str, str, PropertyValue],
+            rel_type: str,
+            to_spec: tuple[str, str, PropertyValue],
+            properties: PropertyDict | None = None,
+        ) -> None:
+            nonlocal interrupted
+            if (
+                not interrupted
+                and str(rel_type) == str(cs.RelationshipType.DEFINES)
+                and to_spec[2] == f"{_PROJECT}.a.alpha"
+            ):
+                interrupted = True
+                raise KeyboardInterrupt("stop replay")
+            original(from_spec, rel_type, to_spec, properties)
+
+        monkeypatch.setattr(store, "ensure_relationship_batch", interrupt_once)
+        updater = GraphUpdater(
+            ingestor=store,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            project_name=_PROJECT,
+            skip_embeddings=True,
+            state_dir=tmp_path / "state",
+            index_engine=parse_index_engine(selection),
+        )
+
+        with pytest.raises(KeyboardInterrupt, match="stop replay"):
+            updater.run(force=True)
+
+        defines = {
+            (edge[1], edge[4])
+            for edge in store.keyed_edges
+            if edge[2] == str(cs.RelationshipType.DEFINES)
+        }
+        assert (f"{_PROJECT}.a", f"{_PROJECT}.a.alpha") in defines
+        assert (f"{_PROJECT}.b", f"{_PROJECT}.b.beta") in defines
+
     def test_deeply_nested_typescript_mixin_extends_does_not_hit_recursion_limit(
         self, tmp_path: Path
     ) -> None:

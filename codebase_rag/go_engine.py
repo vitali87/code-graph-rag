@@ -1180,24 +1180,30 @@ class GoRowsGate(FilteringIngestor):
         next file when one of its writes raised: the first error is raised
         once every row was tried."""
         batches, self._batches = self._batches, []
-        replaced = (
-            self.DEFINITION_LABELS | (self.MEMBER_LABELS if members else frozenset()),
-            self.DEFINITION_RELATIONSHIPS
-            | (self.MEMBER_RELATIONSHIPS if members else frozenset()),
+        spec = (
+            files,
+            written,
+            self._replaced_spec(members),
+            retain_replaced_relationships,
         )
         retained: list[HeldGoRows] = []
         first: Exception | None = None
-        for batch in batches:
+        for index, batch in enumerate(batches):
             kept_rels: list[_HeldNode | _HeldRelationship] = []
-            for row in batch.rows:
-                if batch.replaces(row, files, written, replaced):
-                    if retain_replaced_relationships and isinstance(
-                        row, _HeldRelationship
-                    ):
-                        kept_rels.append(row)
-                    continue
-                if (exc := self._emit_held_row(row)) is not None:
-                    first = first or exc
+            row_index = 0
+            try:
+                for row_index, row in enumerate(batch.rows):
+                    exc = self._replay_row(batch, row, spec, kept_rels)
+                    if first is None:
+                        first = exc
+            except BaseException:
+                self._restore_unreplayed(
+                    retained,
+                    batch.path,
+                    [*kept_rels, *batch.rows[row_index:]],
+                    batches[index + 1 :],
+                )
+                raise
             if kept_rels:
                 kept_batch = HeldGoRows(batch.path)
                 kept_batch.rows.extend(kept_rels)
@@ -1206,6 +1212,48 @@ class GoRowsGate(FilteringIngestor):
             self._batches = retained + self._batches
         if first is not None:
             raise first
+
+    def _replaced_spec(self, members: bool) -> tuple[frozenset[str], frozenset[str]]:
+        if not members:
+            return self.DEFINITION_LABELS, self.DEFINITION_RELATIONSHIPS
+        return (
+            self.DEFINITION_LABELS | self.MEMBER_LABELS,
+            self.DEFINITION_RELATIONSHIPS | self.MEMBER_RELATIONSHIPS,
+        )
+
+    def _replay_row(
+        self,
+        batch: HeldGoRows,
+        row: _HeldNode | _HeldRelationship,
+        spec: tuple[
+            Collection[str],
+            Collection[tuple[str, str]],
+            tuple[frozenset[str], frozenset[str]],
+            bool,
+        ],
+        kept_rels: list[_HeldNode | _HeldRelationship],
+    ) -> Exception | None:
+        files, written, replaced, retain_rels = spec
+        if batch.replaces(row, files, written, replaced):
+            if retain_rels and isinstance(row, _HeldRelationship):
+                kept_rels.append(row)
+            return None
+        return self._emit_held_row(row)
+
+    def _restore_unreplayed(
+        self,
+        retained: list[HeldGoRows],
+        path: str | None,
+        rows: list[_HeldNode | _HeldRelationship],
+        following: list[HeldGoRows],
+    ) -> None:
+        pending = list(retained)
+        if rows:
+            current = HeldGoRows(path)
+            current.rows.extend(rows)
+            pending.append(current)
+        pending.extend(following)
+        self._batches = pending + self._batches
 
     def _emit_held_row(self, row: _HeldNode | _HeldRelationship) -> Exception | None:
         try:
