@@ -5093,10 +5093,7 @@ class GraphUpdater:
 
     @staticmethod
     def _path_present_on_disk(path: Path) -> bool:
-        try:
-            return path.exists()
-        except OSError:
-            return True
+        return not _vanished(path)
 
     def _unreadable_python_keys(
         self, known: Mapping[str, Path], asts: Mapping[str, Node]

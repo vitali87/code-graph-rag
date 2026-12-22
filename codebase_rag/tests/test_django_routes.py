@@ -720,3 +720,23 @@ def test_single_file_run_with_incomplete_inventory_preserves_django_routes(
 
         assert gu_single._exposes_cleanup_skipped is True
         assert exposed() == expected
+
+
+def test_path_present_on_disk_treats_permission_denied_as_present(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+    import os
+
+    from codebase_rag.graph_updater import GraphUpdater
+
+    missing = tmp_path / "missing.py"
+    assert GraphUpdater._path_present_on_disk(missing) is False
+
+    inaccessible = tmp_path / "locked" / "urls.py"
+
+    def deny_lstat(_path: Path) -> os.stat_result:
+        raise PermissionError(errno.EACCES, "Permission denied", str(_path))
+
+    monkeypatch.setattr(os, "lstat", deny_lstat)
+    assert GraphUpdater._path_present_on_disk(inaccessible) is True
