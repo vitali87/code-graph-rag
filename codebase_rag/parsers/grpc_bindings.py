@@ -838,7 +838,11 @@ class GrpcBindings:
     def _py_registered(
         self, node: Node, first: Node, ctx: _BindingCtx
     ) -> Iterator[RpcEdge]:
-        match = _PY_ADD.search(_expand(_qualified_call(node), ctx.imports))
+        callee = _qualified_call(node)
+        head = callee.partition(cs.SEPARATOR_DOT)[0]
+        if head in ctx.bindings or head in ctx.enclosing:
+            return
+        match = _PY_ADD.search(_expand(callee, ctx.imports))
         if not match:
             return
         key = safe_decode_text(first) or ""
@@ -891,10 +895,16 @@ class GrpcBindings:
         first, second = args
         service = _JS_SERVICE.fullmatch(safe_decode_text(first) or "")
         key = safe_decode_text(second) or ""
-        impl = ctx.bindings.get(key, second)
-        if impl == second and second.type == cs.TS_IDENTIFIER:
+        if key in ctx.bindings:
+            impl = ctx.bindings[key]
+        elif key in ctx.enclosing:
+            impl = ctx.enclosing[key]
+            scope = ctx.module
+        elif second.type == cs.TS_IDENTIFIER:
             impl = self._module_object(node, key)
             scope = ctx.module
+        else:
+            impl = second
         if service is None or impl is None or impl.type != cs.TS_OBJECT:
             return
         for prop in impl.named_children:

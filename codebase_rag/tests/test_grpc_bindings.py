@@ -958,3 +958,71 @@ def unshadowed(req):
         "proj.decls.outer_decl.inner",
     ):
         assert blocked not in srcs, edges
+
+
+def test_registration_callee_shadowing_and_reassigned_js_handlers(
+    tmp_path: Path,
+) -> None:
+    edges = _edges(
+        tmp_path / "proj",
+        {
+            "greeter.proto": _FILES["greeter.proto"],
+            "py_reg.py": """import greeter_pb2_grpc as pb
+from greeter_pb2_grpc import add_GreeterServicer_to_server as direct_add
+
+class ValidImpl:
+    def SayHello(self, req, ctx):
+        return req
+
+class ShadowedQualified:
+    def SayHello(self, req, ctx):
+        return req
+
+class ShadowedDirect:
+    def SayHello(self, req, ctx):
+        return req
+
+class ShadowedEnclosing:
+    def SayHello(self, req, ctx):
+        return req
+
+def serve_ok(server):
+    pb.add_GreeterServicer_to_server(ValidImpl(), server)
+
+def serve_shadowed_qualified(pb, server):
+    pb.add_GreeterServicer_to_server(ShadowedQualified(), server)
+
+def serve_shadowed_direct(direct_add, server):
+    direct_add(ShadowedDirect(), server)
+
+def serve_enclosing(pb):
+    def inner(server):
+        pb.add_GreeterServicer_to_server(ShadowedEnclosing(), server)
+    return inner
+""",
+            "js_reg.js": """const grpc = require('@grpc/grpc-js');
+const pkg = grpc.loadPackageDefinition(definition).greet.v1;
+
+function original(call, cb) { cb(null, {}); }
+function replacement(call, cb) { cb(null, {}); }
+function stable(call, cb) { cb(null, {}); }
+
+let reassigned = { sayHello: original };
+reassigned = { sayHello: replacement };
+const unchanged = { sayHello: stable };
+
+function registerAll(server) {
+    server.addService(pkg.Greeter.service, reassigned);
+    server.addService(pkg.Greeter.service, unchanged);
+}
+""",
+        },
+    )
+    exposed = {src for src, kind, _ in edges if kind == "EXPOSES"}
+    assert "proj.py_reg.ValidImpl.SayHello" in exposed
+    assert "proj.py_reg.ShadowedQualified.SayHello" not in exposed
+    assert "proj.py_reg.ShadowedDirect.SayHello" not in exposed
+    assert "proj.py_reg.ShadowedEnclosing.SayHello" not in exposed
+    assert "proj.js_reg.stable" in exposed
+    assert "proj.js_reg.original" not in exposed
+    assert "proj.js_reg.replacement" not in exposed
