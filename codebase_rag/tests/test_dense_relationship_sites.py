@@ -65,7 +65,8 @@ def test_dense_batches_read_each_pair_once_and_update_replayed_sites() -> None:
         )
         assert graph._flush_rel_pattern_group(_PATTERN, _rows(0, 2000)) == (2000, 2000)
         assert not any("MERGE" in q for q in queries)
-        assert len(created) == 1999 and len(updated) == 2001
+        assert len(created) == 1999
+        assert len(updated) == 2001
         assert created[0]["props"] == {
             "line": 0,
             "col": 0,
