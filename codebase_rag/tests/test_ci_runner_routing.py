@@ -6,6 +6,7 @@ import yaml
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
 HOSTED = "ubuntu-latest"
+HOSTED_SCAN = "ubuntu-24.04-arm"
 
 
 def test_only_linux_builds_and_tests_can_use_the_optional_pool() -> None:
@@ -20,11 +21,12 @@ def test_only_linux_builds_and_tests_can_use_the_optional_pool() -> None:
         if name == "test-unit":
             continue
         if job["runs-on"] == pool:
-            assert "permissions" not in job
+            assert set(job.get("permissions", {}).values()) <= {"read"}
             for step in job["steps"]:
                 assert "secrets." not in str(step)
                 assert "docker " not in step.get("run", "")
         else:
+            assert name == "test-integration"
             assert job["runs-on"] == HOSTED
 
 
@@ -105,3 +107,78 @@ def test_unit_suite_jobs_use_dist_load_and_ubuntu_py313_uses_quarters() -> None:
             "python-version": "3.13",
             "shard": quarter,
         } not in exclude
+
+
+def test_other_workflows_use_the_same_trust_check_and_limit_write_access() -> None:
+    pool = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["lint"][
+        "runs-on"
+    ]
+    for workflow, expected in {
+        "breaking-change-notes": {"breaking-change-notes"},
+        "cflite_pr": {"corpora", "seed-corpora"},
+        "codeql": {"analyze"},
+        "docs": {"build"},
+        "require-ci-at-head": {"require-ci-at-head"},
+        "sonarcloud": {"sonarcloud"},
+    }.items():
+        path = WORKFLOW.with_name(f"{workflow}.yml")
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        jobs = config["jobs"]
+        assert {k for k, job in jobs.items() if job["runs-on"] == pool} == expected
+        for name, job in jobs.items():
+            if name not in expected:
+                assert job["runs-on"] == (
+                    HOSTED_SCAN if workflow == "sonarcloud" else HOSTED
+                )
+                continue
+            assert "secrets." not in str(job)
+            permissions = job.get("permissions", config["permissions"])
+            writes = {k for k, v in permissions.items() if v == "write"}
+            assert writes == ({"security-events"} if workflow == "codeql" else set())
+
+
+def test_only_the_coverage_report_crosses_into_the_hosted_scan() -> None:
+    path = WORKFLOW.with_name("sonarcloud.yml")
+    jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+    scan = jobs["scan"]
+    assert scan["needs"] == "sonarcloud"
+    assert scan["name"] == "SonarCloud Analysis"
+    assert scan["runs-on"] == HOSTED_SCAN
+    assert "secrets.SONAR_TOKEN" in str(scan["steps"][-1])
+    upload = jobs["sonarcloud"]["steps"][-1]
+    assert upload["uses"].startswith("actions/upload-artifact@")
+    assert upload["with"]["path"] == "coverage.xml"
+    assert upload["with"]["if-no-files-found"] == "error"
+    download = next(
+        step
+        for step in scan["steps"]
+        if step.get("uses", "").startswith("actions/download-artifact@")
+    )
+    assert download["with"]["name"] == upload["with"]["name"]
+    assert download["with"]["path"].startswith("${{ runner.temp }}/")
+    assert "run-id" not in download["with"]
+
+
+def test_platform_and_release_jobs_stay_hosted() -> None:
+    for workflow, job in (("build-binaries", "build"), ("rust-wheels", "test")):
+        path = WORKFLOW.with_name(f"{workflow}.yml")
+        jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+        matrix = jobs[job]["strategy"]["matrix"]["include"]
+        assert jobs[job]["runs-on"] == "${{ matrix.runner || matrix.os }}"
+        assert [item["os"] for item in matrix if "runner" in item] == [HOSTED]
+        route = next(item["runner"] for item in matrix if "runner" in item)
+        assert "github.ref_type != 'tag'" in route
+        assert "github.actor == github.repository_owner" in route
+        assert (
+            "github.event.pull_request.head.repo.full_name == github.repository"
+            in route
+        )
+        assert "github.run_id, github.run_attempt" in route
+        if workflow == "rust-wheels":
+            assert "github.workflow == 'Rust Wheels' && !inputs.ref" in route
+            assert jobs["version"]["runs-on"] == jobs["linux"]["runs-on"] == route
+            assert jobs["test-musl"]["runs-on"] == "${{ matrix.os }}"
+        else:
+            assert jobs["build"]["permissions"] == {"contents": "read"}
+            assert jobs["sign-release"]["runs-on"] == HOSTED
+            assert "gh release upload" not in str(jobs["build"])
