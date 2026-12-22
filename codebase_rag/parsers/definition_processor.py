@@ -724,6 +724,38 @@ class DefinitionProcessor(
                 pre_parsed,
             )
 
+    def _load_source_bytes(
+        self,
+        file_path: Path,
+        language: cs.SupportedLanguage,
+        source_bytes: bytes | None,
+        pre_parsed: tuple[ASTNode, dict[str, list] | None] | None,
+    ) -> bytes | None:
+        source_bytes = self._read_sql_once(file_path, language, source_bytes)
+        if pre_parsed is None and source_bytes is None:
+            return file_path.read_bytes()
+        return source_bytes
+
+    def _record_post_parse_metadata(
+        self,
+        file_path: Path,
+        relative_path_str: str,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+        root_node: ASTNode,
+        source_bytes: bytes | None,
+    ) -> None:
+        if language == cs.SupportedLanguage.SQL:
+            self._settle_sql_file(file_path, relative_path_str, root_node, source_bytes)
+        elif language == cs.SupportedLanguage.LEAN:
+            self._warn_lost_lean_declarations(
+                file_path, relative_path_str, root_node, source_bytes
+            )
+        elif language == cs.SupportedLanguage.GO and (
+            package_name := go_utils.extract_package_name(root_node)
+        ):
+            self.go_package_names[module_qn] = package_name
+
     def _process_file(
         self,
         file_path: Path,
@@ -745,30 +777,25 @@ class DefinitionProcessor(
                 return None
 
             self._handler = get_handler(language)
-            source_bytes = self._read_sql_once(file_path, language, source_bytes)
-            if pre_parsed is None and source_bytes is None:
-                source_bytes = file_path.read_bytes()
+            source_bytes = self._load_source_bytes(
+                file_path, language, source_bytes, pre_parsed
+            )
             parsed = self._parse_file_root(
                 file_path, language, queries, source_bytes, pre_parsed
             )
             if parsed is None:
                 return None
             root_node, pre_combined_captures = parsed
-            if language == cs.SupportedLanguage.SQL:
-                self._settle_sql_file(
-                    file_path, relative_path_str, root_node, source_bytes
-                )
-            elif language == cs.SupportedLanguage.LEAN:
-                self._warn_lost_lean_declarations(
-                    file_path, relative_path_str, root_node, source_bytes
-                )
-
             module_qn = self._module_qn(relative_path, file_path)
             self.module_qn_to_file_path[module_qn] = file_path
-            if language == cs.SupportedLanguage.GO and (
-                package_name := go_utils.extract_package_name(root_node)
-            ):
-                self.go_package_names[module_qn] = package_name
+            self._record_post_parse_metadata(
+                file_path,
+                relative_path_str,
+                module_qn,
+                language,
+                root_node,
+                source_bytes,
+            )
 
             module_props = self._ingest_module_node(
                 file_path,

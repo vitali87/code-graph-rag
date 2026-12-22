@@ -1480,21 +1480,27 @@ def dead_code_from_graph(
     if config.exclude_patterns:
         dead = _drop_excluded_paths(dead, scan.props_by_qn, config.exclude_patterns)
     if not config.include_generated:
-        paths = {
-            str(props[cs.KEY_PATH])
-            for (label, _), props in nodes.items()
-            if label == _MODULE
-            and props.get(cs.KEY_GENERATED)
-            and props.get(cs.KEY_PATH)
-        }
-        if paths:
-            skipped = {
-                qn for qn in dead if str(scan.props_by_qn[qn].get(cs.KEY_PATH)) in paths
-            }
-            if generated_skips is not None:
-                generated_skips.update(skipped)
-            dead -= skipped
+        dead = _drop_generated_paths(dead, nodes, scan.props_by_qn, generated_skips)
     return dead
+
+
+def _drop_generated_paths(
+    dead: set[str],
+    nodes: dict[_NodeId, PropertyDict],
+    props_by_qn: dict[str, PropertyDict],
+    generated_skips: set[str] | None,
+) -> set[str]:
+    paths = {
+        str(props[cs.KEY_PATH])
+        for (label, _), props in nodes.items()
+        if label == _MODULE and props.get(cs.KEY_GENERATED) and props.get(cs.KEY_PATH)
+    }
+    if not paths:
+        return dead
+    skipped = {qn for qn in dead if str(props_by_qn[qn].get(cs.KEY_PATH)) in paths}
+    if generated_skips is not None:
+        generated_skips.update(skipped)
+    return dead - skipped
 
 
 def _as_str_list(value: ResultValue | None) -> list[str]:

@@ -92,6 +92,11 @@ def _comment_body(
     return None, False
 
 
+def _strip_php_open_tag(line: str) -> str:
+    tag = _PHP_OPEN_TAG.match(line)
+    return line[tag.end() :] if tag else line
+
+
 def _scan_header(header: str, name: str) -> tuple[bool, str | None]:
     allow_hash = not name.endswith(_HASH_DIRECTIVE_EXTS)
     allow_php_tag = name.endswith(".php")
@@ -101,10 +106,9 @@ def _scan_header(header: str, name: str) -> tuple[bool, str | None]:
             continue
         if allow_php_tag:
             allow_php_tag = False
-            if tag := _PHP_OPEN_TAG.match(line):
-                line = line[tag.end() :]
-                if not line.strip():
-                    continue
+            line = _strip_php_open_tag(line)
+            if not line.strip():
+                continue
         body, in_block = _comment_body(line, allow_hash, in_block)
         if body is None:
             break

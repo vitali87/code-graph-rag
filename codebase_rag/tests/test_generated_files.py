@@ -81,7 +81,8 @@ def test_banners_do_not_match_strings_or_late_comments(
     )
     create_and_run_updater(temp_repo, mock_ingestor, skip_if_missing="python")
     nodes = get_nodes(mock_ingestor, cs.NodeLabel.MODULE)
-    assert nodes and all(cs.KEY_GENERATED not in c.args[1] for c in nodes)
+    assert nodes
+    assert all(cs.KEY_GENERATED not in c.args[1] for c in nodes)
 
 
 _BODY = """
