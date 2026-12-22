@@ -23,7 +23,6 @@ from loguru import logger
 
 from . import constants as cs
 from . import cypher_queries as cq
-from . import logs as ls
 from .types_defs import (
     DuplicateGroup,
     DuplicateLink,
@@ -257,7 +256,9 @@ def _pairs_from_index(
             for right in postings[left_at + 1 :]:
                 pair = (left, right)
                 if len(pairs) >= max_pairs and pair not in pairs:
-                    logger.warning(ls.DUPLICATES_PAIRS_TRUNCATED.format(cap=max_pairs))
+                    logger.warning(
+                        f"Candidate-pair generation stopped at the budget of {max_pairs} pairs; the report is truncated. Raise --threshold or --min-size to narrow the scan."
+                    )
                     return pairs, True
                 pairs.add(pair)
     return pairs, False
@@ -420,7 +421,9 @@ def _similar_clusters(
     clusters.sort(key=lambda cluster: _cluster_rank(cluster, order))
     capped = len(clusters) > cap
     if capped:
-        logger.warning(ls.DUPLICATES_GROUPS_TRUNCATED.format(cap=cap))
+        logger.warning(
+            f"Similar-group enumeration stopped at the cap of {cap} groups; the report is truncated. Raise --threshold or --min-size to narrow the scan."
+        )
     return clusters[:cap], pairs_truncated or capped
 
 
@@ -578,5 +581,7 @@ def reported_groups(
         reported.append(expanded)
         truncated = truncated or cut
     if truncated:
-        logger.warning(ls.DUPLICATES_LINKS_TRUNCATED.format(cap=limit))
+        logger.warning(
+            f"A duplicate group has more than {limit} linked member pairs; the report lists the strongest {limit} of each such group."
+        )
     return reported, truncated

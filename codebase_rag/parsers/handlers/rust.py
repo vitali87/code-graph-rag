@@ -45,7 +45,7 @@ class RustHandler(BaseLanguageHandler):
 
         for search_node in nodes_to_search:
             for child in search_node.children:
-                if child.type == cs.TS_RS_INNER_ATTRIBUTE_ITEM:
+                if child.type == "inner_attribute_item":
                     if attr_text := safe_decode_text(child):
                         decorators.append(attr_text)
 

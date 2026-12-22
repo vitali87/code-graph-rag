@@ -108,6 +108,7 @@ from .types_defs import (
     JsTsMemberGroups,
     JsTsParentRef,
     JsTsPrototypeLink,
+    JsWorkspaceMemo,
     NodeIdentifier,
     NodeType,
     PropertyDict,
@@ -141,6 +142,17 @@ def js_ts_read(
         None if imports is None else partial(_resolve, imports),
     )
     return [None if file is None else _definition_file(file) for file in read]
+
+
+def fold_available() -> bool:
+    """Whether the extension holds the fold (`js_ts_index`) and the frame's
+    naming it names a run's modules by."""
+    made = engine_frame.engine()
+    return (
+        made is not None
+        and engine_frame.naming_rules() is not None
+        and hasattr(made, cs.EG_RUST_JS_TS_INDEX)
+    )
 
 
 def js_ts_index(
@@ -406,27 +418,38 @@ def _resolve(
     resolves to, whether that is a workspace package, and whether it is a
     relative specifier naming no file, by the rules `imports` read. The
     import pass's marks of files that are missing stay as it left them, as
-    the run's call resolution reads them."""
+    the run's call resolution reads them, and a workspace package is looked
+    up once for the whole batch, never through the import pass's cache."""
     answers = []
+    workspace: JsWorkspaceMemo = {}
     for module_qn, specifier, require in requests:
         target = imports._resolve_js_import_target(
-            specifier, module_qn, require, mark_missing=False
+            specifier, module_qn, require, mark_missing=False, workspace_memo=workspace
         )
         answers.append(
             (
                 target.module_qn,
                 target.is_package,
-                _names_no_file(imports, module_qn, specifier),
+                _names_no_file(
+                    imports, module_qn, specifier, awaits_file=target.awaits_file
+                ),
             )
         )
     return answers
 
 
-def _names_no_file(imports: ImportProcessor, module_qn: str, specifier: str) -> bool:
+def _names_no_file(
+    imports: ImportProcessor,
+    module_qn: str,
+    specifier: str,
+    *,
+    awaits_file: bool = False,
+) -> bool:
     """Whether `_note_unresolved_js_specifier` notes `specifier`: a relative
-    specifier inside the project that names no file on disk."""
+    specifier inside the project that names no file on disk, or a bare
+    specifier awaiting a file under a project rule."""
     if not specifier.startswith(cs.PATH_CURRENT_DIR):
-        return False
+        return awaits_file
     parts = imports._js_relative_target_parts(specifier, module_qn)
     if len(parts) < 2 or parts[0] != imports.project_name:
         return False
@@ -614,6 +637,7 @@ def write_definition_rows(
     file_props: Mapping[str, GoFileProps],
     sink: IngestorProtocol,
     then: Callable[[frozenset[tuple[str, str]]], None] | None = None,
+    after_file_relationships: Callable[[str], None] | None = None,
 ) -> frozenset[tuple[str, str]]:
     """Write the engine's rows for JS/TS's files through `sink`: every
     file's node rows, each with what `file_props` holds for its file (by its
@@ -621,10 +645,12 @@ def write_definition_rows(
     then `then`, with each definition written, for what else must reach
     `sink` before them; then every relationship row, so that no batch flush
     writes an edge before a node it joins. Each member's row (a parameter's,
-    a field's, an enum variant's) carries its file's paths as a
-    definition's does. Returns each definition written, `(label, qualified
-    name)`: the deferred links Python resolves into them are the engine's
-    too (`JsTsRowsGate.replacing`)."""
+    a field's, an enum variant's) carries its file's paths as a definition's
+    does. When `after_file_relationships` is given, it is called with each
+    file's path after all of that file's relationships have been submitted.
+    Returns each definition written, `(label, qualified name)`: the deferred
+    links Python resolves into them are the engine's too
+    (`JsTsRowsGate.replacing`)."""
     written: set[tuple[str, str]] = set()
     for file in found:
         props = file_props.get(file.path, GoFileProps({}, {}))
@@ -658,6 +684,8 @@ def write_definition_rows(
                     link.start, link.rel_type, link.end, link.properties
                 )
             relationships += 1
+        if after_file_relationships is not None:
+            after_file_relationships(file.path)
     logger.debug(
         ls.JS_TS_ENGINE_DEFINITIONS_WRITTEN.format(
             files=len(found), nodes=len(written), relationships=relationships

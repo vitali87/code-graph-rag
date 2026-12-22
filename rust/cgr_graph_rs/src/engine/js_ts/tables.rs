@@ -8,9 +8,9 @@
 //! each `export` statement in the order the imports query captures it, a
 //! `* as ns` re-export first (`_record_js_namespace_reexport`), then what
 //! the statement publishes (`_record_js_export_bindings`): a default
-//! export's local name, each specifier (a re-exported one by what the
-//! import map has just bound its name to), and each name the statement
-//! declares; then, for a CommonJS module, what `module.exports` publishes
+//! export's local name, each specifier (a re-exported one by its source's
+//! name for it, none when the source names no module), and each name the
+//! statement declares; then, for a CommonJS module, what `module.exports` publishes
 //! (`_record_commonjs_export_bindings`, read by `commonjs`). A later entry
 //! of a name replaces an earlier one, as Python's dict does. The statements
 //! are read on the pool (`export_statements`); the table is built once the
@@ -25,7 +25,7 @@ use std::collections::{BTreeSet, HashMap};
 use tree_sitter::Node;
 
 use super::extract::kind_in;
-use super::imports::{self, Request, Step, Target};
+use super::imports::{Request, Target};
 use super::syntax as sx;
 use crate::engine::go::extract::{children, named_children, text};
 
@@ -235,18 +235,6 @@ fn export_statement(statement: Node<'_>, source: &[u8]) -> ExportStatement {
     }
 }
 
-/// `_js_inside_callable`.
-fn inside_function(node: Node<'_>) -> bool {
-    let mut current = node.parent();
-    while let Some(here) = current {
-        if kind_in(here, &FUNCTIONS) {
-            return true;
-        }
-        current = here.parent();
-    }
-    false
-}
-
 /// `_js_is_symbol_mint`: `Symbol(...)` or `Symbol.for(...)`.
 fn mints_symbol(value: Option<Node<'_>>, source: &[u8]) -> bool {
     let Some(function) = value
@@ -268,14 +256,14 @@ fn mints_symbol(value: Option<Node<'_>>, source: &[u8]) -> bool {
     }
 }
 
-/// The Symbol constant a declarator or a keyed value mints, if any.
+/// The Symbol constant a declarator or a keyed value outside every
+/// function mints, if any.
 fn symbol_constant(node: Node<'_>, source: &[u8]) -> Option<String> {
     if node.kind() == sx::VARIABLE_DECLARATOR {
         let target = node
             .child_by_field_name(sx::FIELD_NAME)
             .filter(|target| target.kind() == sx::IDENTIFIER)?;
-        if !mints_symbol(node.child_by_field_name(sx::FIELD_VALUE), source) || inside_function(node)
-        {
+        if !mints_symbol(node.child_by_field_name(sx::FIELD_VALUE), source) {
             return None;
         }
         return named(Some(target), source);
@@ -289,7 +277,7 @@ fn symbol_constant(node: Node<'_>, source: &[u8]) -> Option<String> {
         .or_else(|| node.child_by_field_name(sx::FIELD_PROPERTY))
         .filter(|key| key.kind() == sx::PROPERTY_IDENTIFIER)?;
     let value = node.child_by_field_name(sx::FIELD_VALUE)?;
-    if !mints_symbol(Some(value), source) || inside_function(node) {
+    if !mints_symbol(Some(value), source) {
         return None;
     }
     named(Some(key), source)
@@ -297,20 +285,28 @@ fn symbol_constant(node: Node<'_>, source: &[u8]) -> Option<String> {
 
 /// A file's export statements in the order the imports query captures
 /// them, and the names of the Symbol constants it mints, sorted.
+///
+/// Each node is held with whether a function is around it
+/// (`_js_inside_callable`), passed down the walk: asking each mint's
+/// ancestors instead costs a descent from the root per step, which a file
+/// minting many Symbols deep in nested blocks paid in the cube of its depth.
 pub fn read(root: Node<'_>, source: &[u8]) -> (Vec<ExportStatement>, Vec<String>) {
     let mut statements = Vec::new();
     let mut symbols = BTreeSet::new();
-    let mut pending = vec![root];
-    while let Some(node) = pending.pop() {
+    let mut pending = vec![(root, false)];
+    while let Some((node, in_function)) = pending.pop() {
         if node.is_named() {
             if node.kind() == sx::EXPORT_STATEMENT {
                 statements.push(export_statement(node, source));
             }
-            symbols.extend(symbol_constant(node, source));
+            if !in_function {
+                symbols.extend(symbol_constant(node, source));
+            }
         }
+        let below = in_function || kind_in(node, &FUNCTIONS);
         let mut found = children(node);
         found.reverse();
-        pending.extend(found);
+        pending.extend(found.into_iter().map(|child| (child, below)));
     }
     (statements, symbols.into_iter().collect())
 }
@@ -325,66 +321,11 @@ pub struct Published {
     pub imported: bool,
 }
 
-/// The import pass's map as it stood before each re-export whose source
-/// resolves to nothing, filled one step at a time as the statements come
-/// in order: building it again from the first step for each such
-/// statement costs a module of many the square of their number.
-struct MapBefore<'s, 'm> {
-    module_qn: &'m str,
-    steps: &'s [Step],
-    taken: usize,
-    start: (usize, usize),
-    builder: imports::Builder<'m>,
-}
-
-impl<'s, 'm> MapBefore<'s, 'm> {
-    fn new(module_qn: &'m str, steps: &'s [Step]) -> MapBefore<'s, 'm> {
-        MapBefore {
-            module_qn,
-            steps,
-            taken: 0,
-            start: (0, 0),
-            builder: imports::Builder::new(module_qn),
-        }
-    }
-
-    /// The map once the steps before `start` were taken: the leading
-    /// imports, requires and re-exports that start no later.
-    fn at<'r>(
-        &mut self,
-        start: (usize, usize),
-        resolve: &impl Fn(&Request) -> &'r Target,
-    ) -> &imports::Builder<'m> {
-        if start < self.start {
-            // A statement before the last one read: the map it saw has
-            // fewer steps than this one holds.
-            *self = MapBefore::new(self.module_qn, self.steps);
-        }
-        self.start = start;
-        while let Some(step) = self.steps.get(self.taken) {
-            let site = match step {
-                Step::Import { site, .. }
-                | Step::Require { site, .. }
-                | Step::Reexport { site, .. } => site,
-                _ => break,
-            };
-            if (site.0, site.1) > start {
-                break;
-            }
-            self.builder.take(step, step.request().map(resolve));
-            self.taken += 1;
-        }
-        &self.builder
-    }
-}
-
-/// The module's export table from its export statements, its imports
-/// pass's steps, each request's target given by `resolve`, what it
-/// publishes as a CommonJS module, and its final import map, which a
-/// published import is read through.
+/// The module's export table from its export statements, each request's
+/// target given by `resolve`, what it publishes as a CommonJS module, and
+/// its final import map, which a published import is read through.
 pub fn export_table<'r>(
     module_qn: &str,
-    steps: &[Step],
     statements: &[ExportStatement],
     commonjs: Option<&[Published]>,
     mapping: &[(String, String)],
@@ -392,7 +333,6 @@ pub fn export_table<'r>(
 ) -> Exports {
     let own = |name: &str| format!("{module_qn}{DOT}{name}");
     let mut table = Table::default();
-    let mut before = MapBefore::new(module_qn, steps);
     for statement in statements {
         let source_module = statement
             .request
@@ -407,9 +347,7 @@ pub fn export_table<'r>(
             };
             table.set(namespace, export);
         }
-        for (name, export) in
-            statement_exports(module_qn, statement, source_module, &mut before, &resolve)
-        {
+        for (name, export) in statement_exports(module_qn, statement, source_module) {
             table.set(&name, export);
         }
     }
@@ -444,16 +382,12 @@ pub fn export_table<'r>(
 
 /// What one statement publishes (`_record_js_export_bindings`), in order:
 /// a default export's local name, each specifier and each name it declares.
-/// A re-exported specifier is what the import map has just bound its name
-/// to: the source's binding of the last specifier exporting that name, or,
-/// when the source resolves to nothing, what the map bound the name to
-/// before the statement.
-fn statement_exports<'r>(
+/// A re-exported specifier is the source's binding of the last specifier
+/// exporting that name, and nothing when the source names no module.
+fn statement_exports(
     module_qn: &str,
     statement: &ExportStatement,
     source_module: Option<&str>,
-    before: &mut MapBefore<'_, '_>,
-    resolve: &impl Fn(&Request) -> &'r Target,
 ) -> Exports {
     let own = |name: &str| format!("{module_qn}{DOT}{name}");
     let mut exported = Table::default();
@@ -466,7 +400,7 @@ fn statement_exports<'r>(
     }
     let reexported = statement
         .reexport
-        .then(|| reexport_targets(statement, source_module, before, resolve));
+        .then(|| reexport_targets(statement, source_module));
     for (local, name) in &statement.specifiers {
         let export = match &reexported {
             None => Export {
@@ -496,23 +430,17 @@ fn statement_exports<'r>(
 }
 
 /// Each name a re-export statement publishes with its target, read once
-/// for the statement: a search of its specifiers per name costs a
-/// statement of many names the square of their number.
-fn reexport_targets<'r>(
+/// for the statement: a search of its specifiers or the earlier map per
+/// name costs a statement of many names the square of their number.
+fn reexport_targets(
     statement: &ExportStatement,
     source_module: Option<&str>,
-    before: &mut MapBefore<'_, '_>,
-    resolve: &impl Fn(&Request) -> &'r Target,
 ) -> HashMap<String, String> {
     let mut targets = HashMap::new();
+    // A re-export binds no local name, so a source that names no module
+    // publishes nothing: what the import map holds under a name is what the
+    // module imported for itself, which it does not export (#4003 review).
     let Some(source) = source_module else {
-        // What the map bound each exported name to before the statement.
-        let map = before.at(statement.start, resolve);
-        for (_, exported) in &statement.specifiers {
-            if let Some(target) = map.bound(exported) {
-                targets.insert(exported.clone(), target.clone());
-            }
-        }
         return targets;
     };
     // The last specifier exporting each name: the import map's binding of

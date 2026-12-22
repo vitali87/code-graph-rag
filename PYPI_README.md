@@ -117,6 +117,11 @@ The graph is written to `~/.cgr/graph.sqlite`. To use Memgraph instead, install
 `code-graph-rag[memgraph]`, set `GRAPH_BACKEND=memgraph`, and start the packaged
 Memgraph + Qdrant stack with `cgr daemon up`.
 
+This sped-up recording shows `cgr` indexing its own repository with Memgraph
+and printing the graph statistics.
+
+![cgr building a code graph and showing node and relationship counts](https://raw.githubusercontent.com/vitali87/code-graph-rag/fa9bfec9a510178dbfecb16df77d482eedca5b17/assets/demo-indexing.gif)
+
 **Index to protobuf for offline use:**
 
 ```bash

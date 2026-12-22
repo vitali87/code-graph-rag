@@ -16,7 +16,6 @@ SURFACE_COMPUTED_DEFAULT = "<computed>"
 SURFACE_PROSE_SCHEMA_KEYS = frozenset({"description", "title"})
 # Integer constants whose name holds this are process exit codes.
 SURFACE_EXIT_CODE_MARKER = "EXIT"
-SURFACE_SDK_PACKAGE = "cgr"
 SURFACE_PROTO_TYPE_PREFIX = "TYPE_"
 # Dropped from type names so a union reads as it is written.
 SURFACE_TYPING_PREFIX = "typing."

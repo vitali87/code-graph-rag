@@ -26,6 +26,7 @@ from ..language_spec import (
     language_family,
     own_extension_module_qn,
 )
+from ..parser_loader import load_parsers
 from ..parsers.notebook import is_notebook_path
 from ..parsers.py.overloads import _overload_stubs
 from ..sensitive_paths import is_git_internal, is_sensitive_path
@@ -37,12 +38,24 @@ from ..utils.path_utils import (
     module_stem,
     should_skip_path,
 )
-from .contract import Expectation, Reingest, Verdict, measure, verify
+from .contract import (
+    Expectation,
+    PostconditionContext,
+    PostconditionHooks,
+    PostconditionMessages,
+    PostconditionOutcome,
+    Reingest,
+    Verdict,
+    enforce_postcondition,
+    measure,
+    reingest_after_rollback,
+    verify,
+)
 from .crud_types import CrudRefused
 from .move import _IMPORT_TYPES, _WRAPPERS, _definition_at, _line_end, _prologue_end
-from .patcher import SpanEdit
+from .patcher import Patcher, SpanEdit
 from .rename import _name_token
-from .transaction import TransactionConflict, undo_transaction
+from .transaction import EditTransaction, TransactionConflict, undo_transaction
 
 EDITABLE_LABELS = frozenset(
     {
@@ -200,14 +213,16 @@ def validate_repo_path(repo_root: Path, rel_path: str) -> str:
     try:
         inside = candidate.relative_to(resolved_root)
     except (OSError, ValueError) as error:
-        raise CrudRefused(cs.CRUD_TARGET_OUTSIDE_ROOT.format(path=rel_path)) from error
+        raise CrudRefused(
+            f"Target path {rel_path!r} is outside the repository root"
+        ) from error
     posix = inside.as_posix()
     if (
         posix in cs.CGR_STATE_FILENAMES
         or is_git_internal(candidate, resolved_root)
         or is_sensitive_path(candidate)
     ):
-        raise CrudRefused(cs.CRUD_TARGET_RESTRICTED.format(path=posix))
+        raise CrudRefused(f"Refusing to edit restricted or sensitive path {posix!r}")
     return posix
 
 
@@ -440,7 +455,7 @@ def parse_source(
     language = get_language_for_extension(Path(path).suffix)
     parser = parsers.get(language) if language is not None else None
     if language is None or parser is None:
-        raise CrudRefused(cs.CRUD_UNSUPPORTED_EXTENSION.format(path=path))
+        raise CrudRefused(f"No parser grammar for {path!r}; unsupported source file")
     return language, parser.parse(source).root_node
 
 
@@ -990,7 +1005,9 @@ def _plan_late_cjs_import(
     if not _js_can_move_late_require(
         root, late_node, anchor, ctx.before_byte, ctx.replace_end
     ):
-        raise CrudRefused(cs.CRUD_LATE_CJS_BINDING.format(binding=line))
+        raise CrudRefused(
+            f"Cannot safely move late CommonJS binding {line!r} before an eager reference without changing module initialization order"
+        )
     return _statement_line_removal_edit(source, late_node)
 
 
@@ -1211,7 +1228,7 @@ def _handle_unmeasured_crud(
     error: Exception,
     *,
     post_write: bool = False,
-) -> CrudEnforced:
+) -> PostconditionOutcome:
     is_skipped = isinstance(error, ReingestSkippedError)
     if post_write:
         pre_write = False
@@ -1228,35 +1245,27 @@ def _handle_unmeasured_crud(
         unmeasured = cs.EDIT_CONTRACT_UNMEASURED.format(error=error)
         logger.warning(unmeasured)
         # Disk changed while the graph was not updated: signal recovery.
-        return CrudEnforced(True, unmeasured, verdict, graph_incomplete=True)
+        return PostconditionOutcome(True, unmeasured, verdict, graph_incomplete=True)
     undo_err = _try_undo_crud(ctx.repo_root, ctx.transaction_id)
     if undo_err is not None:
-        msg = cs.CRUD_UNMEASURED_ROLLBACK_REFUSED.format(
-            error=error, rollback_error=undo_err
-        )
+        msg = f"Edit remains on disk because re-ingest failed ({error}) and rollback was refused ({undo_err}); rebuild the graph and check the working tree"
         logger.warning(msg)
-        return CrudEnforced(
+        return PostconditionOutcome(
             True, msg, verdict, graph_incomplete=True, rollback_failed=True
         )
+    rolled_back = cs.CRUD_UNMEASURED_ROLLED_BACK.format(error=error)
     if pre_write:
         # Files were restored to match the untouched graph.
-        return CrudEnforced(
-            False,
-            cs.CRUD_UNMEASURED_ROLLED_BACK.format(error=error),
-            verdict,
-            graph_incomplete=False,
+        return PostconditionOutcome(
+            False, rolled_back, verdict, graph_incomplete=False, undone=True
         )
-    try:
-        ctx.reingest(list(ctx.files))
-    except Exception as reingest_err:  # noqa: BLE001
-        msg = cs.EDIT_ROLLBACK_UNMEASURED.format(reasons=str(error), error=reingest_err)
-        logger.warning(msg)
-        return CrudEnforced(False, msg, verdict, graph_incomplete=True)
-    return CrudEnforced(
-        False,
-        cs.CRUD_UNMEASURED_ROLLED_BACK.format(error=error),
+    return reingest_after_rollback(
+        ctx.reingest,
+        ctx.files,
+        str(error),
         verdict,
-        graph_incomplete=False,
+        success_message=rolled_back,
+        unmeasured_template=cs.EDIT_ROLLBACK_UNMEASURED,
     )
 
 
@@ -1296,34 +1305,72 @@ def enforce_crud(ctx: CrudEnforcementContext) -> CrudEnforced:
     """Measure and enforce (or advisably attach) the postcondition for a CRUD edit."""
     initial_reingest = _checked_crud_reingest(ctx.reingest, pre_write_allowed=True)
     repair_reingest = _checked_crud_reingest(ctx.reingest, pre_write_allowed=False)
-    try:
-        delta = measure(
-            ctx.fetch_all, ctx.project, ctx.repo_root, ctx.files, initial_reingest
-        )
-    except Exception as error:  # noqa: BLE001
-        return _handle_unmeasured_crud(ctx._replace(reingest=repair_reingest), error)
-    try:
-        verified_added = _verify_rekeyed_additions(ctx)
-    except Exception as error:  # noqa: BLE001
-        return _handle_unmeasured_crud(
-            ctx._replace(reingest=repair_reingest), error, post_write=True
-        )
-    verdict = verify(ctx.expectation, delta, verified_added=verified_added)
-    if verdict.ok or not ctx.strict:
-        return CrudEnforced(True, ctx.message, verdict, verified_added=verified_added)
-    reasons = "; ".join(verdict.failures)
-    undo_err = _try_undo_crud(ctx.repo_root, ctx.transaction_id)
-    if undo_err is not None:
-        return CrudEnforced(
-            True,
-            cs.EDIT_ROLLBACK_REFUSED.format(reasons=reasons, error=undo_err),
-            verdict,
-            rollback_failed=True,
-        )
-    try:
-        repair_reingest(list(ctx.files))
-    except Exception as error:  # noqa: BLE001
-        unmeasured = cs.EDIT_ROLLBACK_UNMEASURED.format(reasons=reasons, error=error)
-        logger.warning(unmeasured)
-        return CrudEnforced(False, unmeasured, verdict, graph_incomplete=True)
-    return CrudEnforced(False, ctx.failure_template.format(reasons=reasons), verdict)
+    repair_ctx = ctx._replace(reingest=repair_reingest)
+    outcome = enforce_postcondition(
+        PostconditionContext(
+            files=ctx.files,
+            transaction_id=ctx.transaction_id,
+            message=ctx.message,
+            fetch_all=ctx.fetch_all,
+            project=ctx.project,
+            repo_root=ctx.repo_root,
+            reingest=initial_reingest,
+            messages=PostconditionMessages(
+                contract_failed=ctx.failure_template,
+                contract_unmeasured=cs.EDIT_CONTRACT_UNMEASURED,
+                rollback_unmeasured=cs.EDIT_ROLLBACK_UNMEASURED,
+            ),
+            expectation=ctx.expectation,
+            strict=ctx.strict,
+            use_transaction_baseline=False,
+            rollback_refused_applied=True,
+            rollback_refused_marks_failed=True,
+            rollback_reingest=repair_reingest,
+        ),
+        PostconditionHooks(
+            after_measure=lambda: _verify_rekeyed_additions(ctx),
+            on_unmeasured=lambda error, post_write: _handle_unmeasured_crud(
+                repair_ctx, error, post_write=post_write
+            ),
+            measure_fn=measure,
+            verify_fn=verify,
+            undo_fn=undo_transaction,
+        ),
+    )
+    return CrudEnforced(
+        applied=outcome.applied,
+        message=outcome.message,
+        verdict=outcome.verdict,
+        graph_incomplete=outcome.graph_incomplete,
+        rollback_failed=outcome.rollback_failed,
+        verified_added=outcome.verified_added,
+    )
+
+
+class _CrudOpBase:
+    """Shared setup and preview staging for transactional CRUD operations."""
+
+    def __init__(
+        self,
+        repo_root: Path,
+        fetch_all: QueryFn,
+        project_name: str,
+        reingest: Reingest | None = None,
+    ) -> None:
+        self.repo_root = repo_root.resolve()
+        self.fetch_all = fetch_all
+        self.project = project_name
+        self.reingest = reingest
+        self._parsers = dict(load_parsers()[0])
+
+    def _preview_patcher(
+        self, patcher: Patcher
+    ) -> tuple[str, tuple[str, ...], list[str]]:
+        tx = EditTransaction(self.repo_root, project=self.project)
+        results = patcher.stage_into(tx)
+        broken = [k for k, r in results.items() if r.parses is False]
+        try:
+            diff = tx.diff()
+        finally:
+            tx.rollback()
+        return diff, tuple(sorted(results)), broken

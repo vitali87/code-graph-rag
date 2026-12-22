@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use tree_sitter::{Node, Tree};
 
+use super::ancestry::Ancestry;
 use super::extract::{
     body_captures, extract, name_scope, Captures, Extracted, FileWrites, Kind, Names,
 };
@@ -16,7 +17,7 @@ use super::extras::{mark_exported, natural_qn, PrototypeLink};
 use super::loader::LocalBindings;
 use super::parents::ParentRef;
 use super::*;
-use crate::engine::go::extract::named_children;
+use crate::engine::go::extract::{children, named_children};
 use crate::engine::go::props::{Properties, Value, IS_EXPORTED, NAME};
 use crate::engine::tests::Scratch;
 use crate::trees::tests::rules;
@@ -593,6 +594,126 @@ fn the_module_extras_register_after_the_classes_in_pythons_order() {
 }
 
 #[test]
+fn object_members_and_assigned_functions_take_the_scopes_around_them_and_the_first_claim() {
+    let source = concat!(
+        "const api = {\n",
+        "  get: function () {},\n",
+        "  put: () => 1,\n",
+        "  nested: { deep: function () {}, arrow: () => 2 },\n",
+        "};\n",
+        "function outer() {\n",
+        "  const inner = { run: function () {}, go: () => 3 };\n",
+        "  api.handler = () => 4;\n",
+        "  api.worker = function () {};\n",
+        "  api.named = function given() {};\n",
+        "  { api.blocked = () => 5; }\n",
+        "  function again() { x.y = () => 1; }\n",
+        "  return { k: () => { z.w = () => 1; } };\n",
+        "}\n",
+        "class K {\n",
+        "  field = { q: function () {} };\n",
+        "  m() {\n",
+        "    return { built: function () {}, made: () => 6 };\n",
+        "  }\n",
+        "  n() { this.cb = () => 7; }\n",
+        "}\n",
+        "const holder = () => { api.inArrow = () => 8; };\n",
+        "obj.a.b = function () {};\n",
+        "Ctor.prototype.m = () => 9;\n",
+        "exports.e = () => 10;\n",
+        "module.exports.f = function () {};\n",
+        "outer.handler = () => 11;\n",
+        "api.handler = () => 12;\n",
+    );
+    // A span the export pass named `e` already is not named again (no
+    // `e@25`), `given`'s span takes `named` beside it, a class field's
+    // object member is no one's, and a prototype arrow is flushed by its
+    // place.
+    assert_eq!(
+        names(Grammar::JavaScript, source),
+        named(&[
+            ("Function", "outer"),
+            ("Function", "outer.given"),
+            ("Function", "outer.again"),
+            ("Function", "holder"),
+            ("Class", "K"),
+            ("Method", "K.m"),
+            ("Method", "K.n"),
+            ("Function", "get"),
+            ("Function", "deep"),
+            ("Function", "outer.run"),
+            ("Function", "K.m.built"),
+            ("Function", "e"),
+            ("Function", "f"),
+            ("Function", "put"),
+            ("Function", "arrow"),
+            ("Function", "outer.go"),
+            ("Function", "outer.k"),
+            ("Function", "K.m.made"),
+            ("Function", "outer.handler"),
+            ("Function", "outer.blocked"),
+            ("Function", "outer.again.y"),
+            ("Function", "outer.k.w"),
+            ("Function", "K.n.cb"),
+            ("Function", "holder.inArrow"),
+            ("Function", "handler"),
+            ("Function", "handler@28"),
+            ("Function", "outer.worker"),
+            ("Function", "outer.named"),
+            ("Function", "b"),
+            ("Function", "anonymous_23_19"),
+        ])
+    );
+    let rows = read(Grammar::JavaScript, source);
+    for (member, binding) in [
+        ("get", Some("api")),
+        ("deep", None),
+        ("outer.run", Some("outer.inner")),
+        ("K.m.built", None),
+        ("put", Some("api")),
+        ("outer.go", Some("outer.inner")),
+        ("outer.k", None),
+    ] {
+        assert_eq!(
+            property(&rows, member, props::IS_OBJECT_MEMBER),
+            Some(&Value::Bool(true)),
+            "{member}"
+        );
+        assert_eq!(
+            property(&rows, member, props::OBJECT_BINDING),
+            binding
+                .map(|binding| Value::Text(format!("{MODULE_QN}.{binding}")))
+                .as_ref(),
+            "{member}"
+        );
+    }
+    for assigned in ["outer.handler", "outer.k.w", "handler@28", "outer.named"] {
+        assert_eq!(property(&rows, assigned, props::IS_OBJECT_MEMBER), None);
+    }
+    let namespaced = concat!(
+        "namespace N {\n",
+        "  export const h = () => 1;\n",
+        "  obj.z = () => 2;\n",
+        "  const o = { p: function () {}, r: () => 3 };\n",
+        "}\n",
+        "export const top = () => 4;\n",
+        "top.extra = () => 5;\n",
+    );
+    assert_eq!(
+        names(Grammar::TypeScript, namespaced),
+        named(&[
+            ("Function", "top"),
+            ("Class", "N"),
+            ("Method", "N.h"),
+            ("Function", "N.p"),
+            ("Function", "N.r"),
+            ("Function", "N.z"),
+            ("Function", "extra"),
+        ])
+    );
+}
+
+#[test]
 fn a_direct_export_marks_its_function_exported_and_an_invoked_one_runs_at_load() {
     let exported = extracted(Grammar::JavaScript, "module.exports = function f() {};\n");
     assert_eq!(
@@ -885,8 +1006,7 @@ fn the_overloads_of_many_namespaces_are_folded_block_by_block_in_one_pass() {
 #[test]
 fn many_re_exports_of_nothing_read_the_map_each_saw_in_one_pass() {
     // At the project's root `..` names no module the project holds, so each
-    // statement publishes what the map bound its name to just before it:
-    // the import above it, not the one below.
+    // re-export publishes nothing in linear time (`#4003 review`).
     let source: String = (0..MANY)
         .map(|k| {
             let statement = format!("export {{ x as e{k} }} from '..';\n");
@@ -898,7 +1018,6 @@ fn many_re_exports_of_nothing_read_the_map_each_saw_in_one_pass() {
         })
         .collect();
     let tree = parse(Grammar::TypeScript, &source);
-    let steps = imports::read(tree.root_node(), Grammar::TypeScript, source.as_bytes());
     let (statements, _) = tables::read(tree.root_node(), source.as_bytes());
     let target = |module_qn: &str| imports::Target {
         module_qn: module_qn.to_owned(),
@@ -912,17 +1031,9 @@ fn many_re_exports_of_nothing_read_the_map_each_saw_in_one_pass() {
         _ => &nothing,
     };
 
-    let table = timed(|| tables::export_table(MODULE_QN, &steps, &statements, None, &[], resolve));
+    let table = timed(|| tables::export_table(MODULE_QN, &statements, None, &[], resolve));
 
-    let published: Vec<(String, String)> = table
-        .into_iter()
-        .map(|(name, export)| (name, export.target))
-        .collect();
-    let imported_above: Vec<(String, String)> = (0..MANY)
-        .step_by(1000)
-        .map(|k| (format!("e{k}"), format!("proj.a.e{k}")))
-        .collect();
-    assert_eq!(published, imported_above);
+    assert!(table.is_empty());
 }
 
 #[test]
@@ -945,6 +1056,85 @@ fn many_direct_exports_find_their_rows_in_one_pass() {
     let marked = |row: &NodeRow| row.properties.contains(&(IS_EXPORTED, Value::Bool(true)));
     assert!(!marked(&rows[0]));
     assert!(rows[1..].iter().all(marked));
+}
+
+/// Every node of `root`'s tree, the anonymous ones too.
+fn every_node(root: Node<'_>) -> Vec<Node<'_>> {
+    let mut found = Vec::new();
+    let mut pending = vec![root];
+    while let Some(here) = pending.pop() {
+        found.push(here);
+        pending.extend(children(here));
+    }
+    found
+}
+
+#[test]
+fn the_ancestry_table_answers_each_parent_as_tree_sitter_does_without_a_descent() {
+    let sources = [
+        (
+            Grammar::JavaScript,
+            "const api = { get: function () {}, put: () => 1 };\n\
+             function outer() { { api.h = () => (x as y); } }\n\
+             class K { m() { return { a: () => 1 }; } }\n",
+        ),
+        (
+            Grammar::TypeScript,
+            "namespace N { export const h = (a: number): number => a!; }\n\
+             export default class { f = <T,>(x: T) => x satisfies T; }\n",
+        ),
+        (
+            Grammar::Tsx,
+            "const C = () => <div>{items.map((i) => <b>{i}</b>)}</div>;\n",
+        ),
+        // What the parser recovers from an error is walked the same way.
+        (
+            Grammar::JavaScript,
+            "function ( { a.b = () => ; }\nclass { m( }\n",
+        ),
+    ];
+    for (grammar, source) in sources {
+        let tree = parse(grammar, source);
+        let ancestry = Ancestry::of(tree.root_node());
+        for node in every_node(tree.root_node()) {
+            assert_eq!(
+                ancestry.parent(node).map(|parent| parent.id()),
+                node.parent().map(|parent| parent.id()),
+                "{} in {source:?}",
+                node.kind()
+            );
+            // A node with children is every step of a walk out: its parent
+            // comes from the table, never from a descent from the root.
+            assert_eq!(
+                ancestry.knows(node),
+                node.child_count() > 0 && node.id() != tree.root_node().id(),
+                "{} in {source:?}",
+                node.kind()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_member_assigned_in_each_of_many_nested_blocks_is_named_without_a_walk_from_the_root() {
+    // Each block adds no part to a name, and each assignment's walk out
+    // passes every block around it: a descent from the root per step cost
+    // the file seconds on a release build.
+    const DEPTH: usize = 800;
+    let mut source: String = (0..DEPTH)
+        .map(|k| format!("{{ api.handler{k} = () => 1;\n"))
+        .collect();
+    source.push_str(&"}".repeat(DEPTH));
+    source.push('\n');
+
+    let found = timed(|| names(Grammar::JavaScript, &source));
+
+    let handlers: Vec<String> = (0..DEPTH).map(|k| format!("handler{k}")).collect();
+    let expected: Vec<(&str, &str)> = handlers
+        .iter()
+        .map(|handler| ("Function", handler.as_str()))
+        .collect();
+    assert_eq!(found, named(&expected));
 }
 
 /// What `source` publishes as a CommonJS module, each name with the
@@ -996,6 +1186,53 @@ fn an_object_of_many_names_is_published_in_one_pass() {
     }
 }
 
+/// The Symbol constants `source` mints, read as `grammar`.
+fn symbols(grammar: Grammar, source: &str) -> Vec<String> {
+    let tree = parse(grammar, source);
+    tables::read(tree.root_node(), source.as_bytes()).1
+}
+
+#[test]
+fn a_symbol_constant_is_a_mint_outside_every_function() {
+    let source = concat!(
+        "const a = Symbol('a');\n",
+        "let b = Symbol.for('b'), plain = 1;\n",
+        "{ const blocked = Symbol(); if (x) { var deeper = Symbol(); } }\n",
+        "const keys = { key: Symbol(), nested: { inner: Symbol.for('i') }, other: 1 };\n",
+        "class K { field = Symbol(); static kept = Symbol(); m() { const inMethod = Symbol(); } }\n",
+        "function f() { const inFunction = Symbol(); return { inPair: Symbol() }; }\n",
+        "const g = () => { const inArrow = Symbol(); };\n",
+        "const h = function () { const inExpression = Symbol(); };\n",
+        "function* gen() { const inGenerator = Symbol(); }\n",
+        "const [destructured] = Symbol();\n",
+        "const notMint = Symbol;\n",
+        "const other = S();\n",
+        "const viaMember = global.Symbol();\n",
+    );
+    assert_eq!(
+        symbols(Grammar::TypeScript, source),
+        ["a", "b", "blocked", "deeper", "field", "inner", "kept", "key"]
+    );
+}
+
+#[test]
+fn many_symbols_minted_deep_in_nested_blocks_are_read_in_one_pass() {
+    // Each mint asks whether a function is around it; a walk out per mint,
+    // each step a descent from the root, cost seconds at this depth.
+    const DEPTH: usize = 1_000;
+    const MINTS: usize = 1_000;
+    let mints: String = (0..MINTS)
+        .map(|k| format!("const k{k} = Symbol();\n"))
+        .collect();
+    let source = format!("{}{mints}{}\n", "{\n".repeat(DEPTH), "}".repeat(DEPTH));
+
+    let found = timed(|| symbols(Grammar::JavaScript, &source));
+
+    let mut expected: Vec<String> = (0..MINTS).map(|k| format!("k{k}")).collect();
+    expected.sort();
+    assert_eq!(found, expected);
+}
+
 /// The export table of `source` read as a TypeScript module, timed, each
 /// specifier resolving to `proj.<specifier without ./>`, or to nothing when
 /// it names no file of the project (`nowhere`).
@@ -1036,7 +1273,6 @@ fn export_table_of(grammar: Grammar, source: &str) -> tables::Exports {
     timed(|| {
         tables::export_table(
             MODULE_QN,
-            &read,
             &statements,
             commonjs.as_deref(),
             &mapping,
@@ -1067,6 +1303,26 @@ fn a_name_exported_again_keeps_its_first_place_and_its_last_target() {
             ("a", "proj.n.z", Reexport),
             ("b", "proj.m.b", Local),
             ("c", "proj.n.y", Reexport),
+        ]
+    );
+}
+
+#[test]
+fn a_re_export_whose_source_names_no_module_publishes_nothing() {
+    use tables::ExportKind::{Local, Reexport};
+    let source = concat!(
+        "import { x, y } from './a';\n",
+        "export { x } from 'nowhere';\n",
+        "export { y as z } from './b';\n",
+        "export { x as w } from './a';\n",
+        "const v = 1;\nexport { v };\n",
+    );
+    assert_eq!(
+        exports(&export_table(source)),
+        [
+            ("z", "proj.b.y", Reexport),
+            ("w", "proj.a.x", Reexport),
+            ("v", "proj.m.v", Local),
         ]
     );
 }
@@ -1103,24 +1359,21 @@ fn a_module_of_many_exported_declarations_fills_its_table_in_one_pass() {
 #[test]
 fn a_re_export_of_many_names_reads_its_specifiers_once() {
     let names: String = (0..MANY).map(|k| format!("{}, ", generated(k))).collect();
-    // Resolved, each name is the source's; resolved to nothing, each is
-    // what an earlier import bound it to.
-    for (source, target) in [
-        (format!("export {{ {names}}} from './api';\n"), "proj.api"),
-        (
-            format!("import {{ {names}}} from './lib';\nexport {{ {names}}} from 'nowhere';\n"),
-            "proj.lib",
-        ),
-    ] {
-        let table = export_table(&source);
 
-        assert_eq!(table.len(), MANY);
-        assert!(table.iter().enumerate().all(|(k, (name, export))| {
-            *name == generated(k)
-                && export.target == format!("{target}.{name}")
-                && export.kind == tables::ExportKind::Reexport
-        }));
-    }
+    let table = export_table(&format!("export {{ {names}}} from './api';\n"));
+
+    assert_eq!(table.len(), MANY);
+    assert!(table.iter().enumerate().all(|(k, (name, export))| {
+        *name == generated(k)
+            && export.target == format!("proj.api.{name}")
+            && export.kind == tables::ExportKind::Reexport
+    }));
+    // Resolved to nothing, it publishes none of them: what an earlier
+    // import bound each to stays the module's own.
+    let unresolved = export_table(&format!(
+        "import {{ {names}}} from './lib';\nexport {{ {names}}} from 'nowhere';\n"
+    ));
+    assert!(unresolved.is_empty());
 }
 
 #[test]

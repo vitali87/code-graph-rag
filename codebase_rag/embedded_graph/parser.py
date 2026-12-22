@@ -17,17 +17,11 @@ from functools import cache, lru_cache
 from ..constants.embedded_graph import (
     EG_BACKTICK,
     EG_COMPILE_CACHE_SIZE,
-    EG_END_OF_QUERY,
     EG_ERR_UNEXPECTED,
     EG_EXPECT_CLAUSE,
     EG_EXPECT_EXPRESSION,
-    EG_EXPECT_INT,
     EG_EXPECT_NAME,
-    EG_EXPECT_PATTERN,
-    EG_EXPECT_SCHEMA,
-    EG_EXPECT_SET_ITEM,
     EG_EXPRESSION_STOP_WORDS,
-    EG_RUST_PARSE_CYPHER,
     EgBinary,
     EgDirection,
     EgKw,
@@ -104,7 +98,7 @@ def rust_parser() -> Callable[[str], Statement | None] | None:
     (non-ASCII outside strings and backtick names, integers beyond 64 bits,
     very deep nesting), which `parse` then hands to `parse_python`.
     """
-    return getattr(rust_extension(), EG_RUST_PARSE_CYPHER, None)
+    return getattr(rust_extension(), "parse_cypher", None)
 
 
 class _Parser:
@@ -130,7 +124,7 @@ class _Parser:
 
     def error(self, expected: str) -> CypherSyntaxError:
         tok = self.tok
-        found = tok.text or EG_END_OF_QUERY
+        found = tok.text or "end of query"
         return CypherSyntaxError(
             tok.pos, EG_ERR_UNEXPECTED.format(found=found, expected=expected)
         )
@@ -337,7 +331,7 @@ class _Parser:
             elif self.accept_punct(EgPunct.COLON):
                 items.append(a.SetItem(EgSetKind.LABEL, var, self.name(), None))
             else:
-                raise self.error(EG_EXPECT_SET_ITEM)
+                raise self.error("a SET item")
             if not self.accept_punct(EgPunct.COMMA):
                 return tuple(items)
 
@@ -417,7 +411,7 @@ class _Parser:
             self.expect_word(EgKw.CONSTRAINT)
         label, props = self._schema_target()
         if label is None and create:
-            raise self.error(EG_EXPECT_SCHEMA)
+            raise self.error("an index or constraint statement")
         kind = _SCHEMA_KINDS[create, is_index]
         return a.SchemaCommand(kind, label, tuple(props))
 
@@ -504,7 +498,7 @@ class _Parser:
 
     def node_pattern(self) -> a.NodePattern:
         if not self.accept_punct(EgPunct.LPAREN):
-            raise self.error(EG_EXPECT_PATTERN)
+            raise self.error("a pattern")
         var = None
         if self.tok.kind in (EgTok.IDENT, EgTok.QUOTED_IDENT) and not self.at_punct(
             EgPunct.COLON
@@ -563,7 +557,7 @@ class _Parser:
     def _int_token(self) -> int:
         token = self.advance()
         if not isinstance(token.value, int):
-            raise self.error(EG_EXPECT_INT)
+            raise self.error("an integer")
         return token.value
 
     def _var_length(self) -> tuple[int, int | None]:

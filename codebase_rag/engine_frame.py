@@ -56,6 +56,7 @@ from .language_spec import LANGUAGE_SPECS, get_language_for_extension
 from .types_defs import (
     DescribedNode,
     GoCallRow,
+    GoFlowScan,
     GoLinkNode,
     GoLinkRelationship,
     NodeIdentifier,
@@ -332,8 +333,10 @@ type RawGoCaller = tuple[
     list[tuple[tuple[int, int, str], tuple[str, str] | None, str]],
 ]
 # One Go file's stage 7 as `Engine.go_calls` hands it back: `GoFileCalls`'
-# fields in order, its callers raw.
-type RawGoFileCalls = tuple[str, str, list[GoCallRow], list[str], list[RawGoCaller]]
+# fields in order, its callers raw, then the md5 of the bytes it read.
+type RawGoFileCalls = tuple[
+    str, str, list[GoCallRow], list[str], list[RawGoCaller], str | None
+]
 # One thing the driver has to say: the `logs.py` template it names, the
 # level Python logs it at, and the template's fields.
 type RawGoTypeEvent = tuple[str, str, dict[str, str | int | None]]
@@ -393,6 +396,21 @@ type RawGoDefinitionFacts = tuple[
         list[RawGoImport],
     ],
     tuple[list[RawGoTypeFact], list[RawGoMemberType]],
+]
+# A definition pass 2 registers of a Go file, in its order, as
+# `GoReadHandle.go_definitions` hands it back: `(name, scope parts, label,
+# line, column, container, per file)`, its container the place of an
+# earlier definition of the file, or None for the module.
+type RawGoSlotDefinition = tuple[str, list[str], str, int, int, int | None, bool]
+# What `GoIndexHandle.go_records` hands back: each location `((module, line,
+# column), (label, qn, container or None))`, each single result's type
+# `(natural name, type)`, each struct's fields `(qn, [(field, type), ...])`
+# and each callable's invoked parameters `(qn, [(parameter, place), ...])`.
+type RawGoRecords = tuple[
+    list[tuple[tuple[str, int, int], tuple[str, str, str | None]]],
+    list[tuple[str, str]],
+    list[tuple[str, list[tuple[str, str]]]],
+    list[tuple[str, list[tuple[str, int]]]],
 ]
 # `Engine.go_link`: `GoLinkParts` but each pair's builds as a raw constraint.
 type RawGoLink = tuple[
@@ -522,8 +540,8 @@ class GoIndexHandle(Protocol):
         case_table: Sequence[tuple[str, str]] | None = None,
     ) -> list[RawGoDefinitionRows]: ...
 
-    # The md5 of the bytes each of the same files' rows were read from, as
-    # lowercase hex; None for one read for no rows.
+    # The md5 of the bytes the index read each Go file of `paths` from, as
+    # lowercase hex; None for one it did not read.
     def go_read_digests(self, paths: Sequence[str]) -> list[str | None]: ...
 
     # The same files' type facts, import sites and members' types, as pass 2
@@ -532,6 +550,25 @@ class GoIndexHandle(Protocol):
     def go_definition_facts(
         self, paths: Sequence[str]
     ) -> list[RawGoDefinitionFacts]: ...
+
+    # What pass 2 and stage 6 record of Go's definitions besides the
+    # registry: their locations, single results' types, structs' fields and
+    # callables' invoked parameters (`RawGoRecords`).
+    def go_records(self) -> RawGoRecords: ...
+
+
+class GoReadHandle(Protocol):
+    """A run's Go files `Engine.go_read` read before pass 2, held for
+    `Engine.go_index` to fold at stage 6. Meanwhile it hands back what pass
+    2 registers of each file."""
+
+    def go_definitions(
+        self, paths: Sequence[str]
+    ) -> list[list[RawGoSlotDefinition] | None]: ...
+
+    # The md5 of the bytes the read read of each file, None for one it could
+    # not read or does not hold.
+    def go_digests(self, paths: Sequence[str]) -> list[str | None]: ...
 
 
 class Engine(Protocol):
@@ -664,6 +701,10 @@ class Engine(Protocol):
 
     def go_package_clauses(self, paths: Sequence[Path]) -> list[str | None]: ...
 
+    # What the callable-flow closure of a sync reads of each Go file's bytes
+    # (go_engine.py), which only a run with Go on the engine asks for.
+    def go_flow_scans(self, sources: Sequence[bytes]) -> list[GoFlowScan | None]: ...
+
     # Go's definitions (phase 3, step 4; go_engine.py), which only a run
     # under the preview asks for: the project index of a run's files with
     # Go's part filled, read on the pool and folded in walk order, the Go
@@ -674,8 +715,8 @@ class Engine(Protocol):
     # are never a modifier are `GO_DEFINITION_NAMES`, and those the
     # relationship rows carry `GO_DEFINITION_ROW_NAMES`. With `rows_paths`,
     # only the Go files of those paths are read for their rows, which with
-    # `parameters` and `fields` hold each callable's parameters and each
-    # struct's fields too; the names those and the pending facts carry, and
+    # `members`, `(parameters, fields)`, hold each callable's parameters and
+    # each struct's fields too; the names those and the pending facts carry, and
     # the node kinds of other languages' annotations no Go tree holds, are
     # `GO_DEFINITION_FACT_NAMES`.
     GO_DEFINITION_NAMES: tuple[list[tuple[str, str]], list[str]]
@@ -695,9 +736,22 @@ class Engine(Protocol):
         held: Sequence[RawHeldName] | None = None,
         rules: TreeRules | None = None,
         rows_paths: Sequence[str] | None = None,
-        parameters: bool = False,
-        fields: bool = False,
+        members: tuple[bool, bool] = (False, False),
+        read: GoReadHandle | None = None,
     ) -> RawGoIndex: ...
+
+    # The run's Go files read and extracted on the pool before pass 2, for
+    # `go_index` to fold at stage 6 (`read`), with the rows `rules` and the
+    # members `(parameters, fields)` ask for, for the files of
+    # `rows_paths`.
+    def go_read(
+        self,
+        root: Path,
+        paths: Sequence[str],
+        rules: TreeRules | None = None,
+        rows_paths: Sequence[str] | None = None,
+        members: tuple[bool, bool] = (False, False),
+    ) -> GoReadHandle: ...
 
     # JavaScript, TypeScript and TSX (phase 4, step 4a; js_ts_engine.py):
     # each file `(path from the root, language, module name)` read under
@@ -770,8 +824,9 @@ class Engine(Protocol):
     # Go's calls (phase 3, step 7; go_engine.py): stage 7 on the index the
     # link ran on, for the run's Go files in walk order, given the type
     # checker's exact and external call sites and the files it checked;
-    # last, the paths it could not read again. With `io` (step 9), each
-    # file's callers as the I/O group's walks read them.
+    # then the paths it could not read again, and last those it read again
+    # as other bytes than the index was read from, left out. With `io` (step
+    # 9), each file's callers as the I/O group's walks read them.
     def go_calls(
         self,
         index: GoIndexHandle,
@@ -780,7 +835,7 @@ class Engine(Protocol):
         externals: Sequence[tuple[str, int, int, str]],
         checked: Sequence[str],
         io: bool = False,
-    ) -> tuple[list[RawGoFileCalls], list[GoCallRow], list[str]]: ...
+    ) -> tuple[list[RawGoFileCalls], list[GoCallRow], list[str], list[str]]: ...
 
     # Go's same-folder rule (phase 3, step 8; go_engine.py): the walked
     # files a sync re-parses beside its changed Go files and the method
@@ -881,7 +936,7 @@ class _Run:
 
 
 # The run in progress in this context (`one_run`); None outside one.
-_RUN: ContextVar[_Run | None] = ContextVar(cs.FRAME_RUN_CONTEXT, default=None)
+_RUN: ContextVar[_Run | None] = ContextVar("cgr_engine_frame_run", default=None)
 
 
 def one_run[**P, R](method: Callable[P, R]) -> Callable[P, R]:
@@ -930,7 +985,7 @@ def engine_languages() -> frozenset[str]:
     asked of the class so no engine is started; none for an extension from
     before the list."""
     engine_type = getattr(rust_extension(), cs.EG_RUST_ENGINE, None)
-    languages = getattr(engine_type, cs.EG_RUST_ENGINE_LANGUAGES, None)
+    languages = getattr(engine_type, "languages", None)
     return frozenset() if languages is None else frozenset(languages())
 
 
@@ -947,7 +1002,7 @@ def new_ignore_rules(
 ) -> IgnoreRules | None:
     """The frame's ignore rules for `exclude` and `unignore`, or None when the
     extension is from before them."""
-    rules_type = getattr(rust_extension(), cs.EG_RUST_IGNORE_RULES, None)
+    rules_type = getattr(rust_extension(), "IgnoreRules", None)
     return None if rules_type is None else rules_type(exclude, unignore)
 
 
@@ -961,7 +1016,7 @@ def frame_file_plan(
     file hashed; None when the extension is from before the walk. Raises
     `ValueError` where Python's walk raises on a pattern."""
     made = engine()
-    if made is None or not hasattr(made, cs.EG_RUST_FILE_PLAN):
+    if made is None or not hasattr(made, "file_plan"):
         return None
     files, dirs, symlinks, special, undecodable, hashes = made.file_plan(
         repo_path, exclude, unignore
@@ -993,7 +1048,7 @@ def frame_ignore_patterns(repo_path: Path) -> IgnoreFiles | None:
     """What the frame reads from the repository's ignore files, or None when
     the extension is from before its reader."""
     made = engine()
-    if made is None or not hasattr(made, cs.EG_RUST_IGNORE_PATTERNS):
+    if made is None or not hasattr(made, "ignore_patterns"):
         return None
     exclude, unignore, refused, unreadable, tracked = made.ignore_patterns(repo_path)
     return IgnoreFiles(
@@ -1073,28 +1128,17 @@ def plan_lines(plan: FilePlan) -> list[str]:
     logging them. A name that is not UTF-8 is spelled as the log spells it.
     """
     lines = [
-        cs.FRAME_PLAN_FILE_LINE.format(
-            rel_path=file.rel_path,
-            md5=cs.HASH_CACHE_UNREADABLE if md5 is None else md5,
-            dirpath=readable_name(file.dirpath),
-            name=file.name,
-        )
+        f"file\t{file.rel_path}\t{cs.HASH_CACHE_UNREADABLE if md5 is None else md5}\t{readable_name(file.dirpath)}\t{file.name}"
         for file, md5 in zip(plan.files, plan.hashes, strict=True)
     ]
-    lines.extend(
-        cs.FRAME_PLAN_DIR_LINE.format(key=key, dirpath=readable_name(dirpath))
-        for key, dirpath in plan.dirs
-    )
+    lines.extend(f"dir\t{key}\t{readable_name(dirpath)}" for key, dirpath in plan.dirs)
     reports = (
         (cs.FramePlanReport.SYMLINK, plan.symlinks),
         (cs.FramePlanReport.SPECIAL, plan.special),
         (cs.FramePlanReport.UNDECODABLE, plan.undecodable),
     )
     for kind, paths in reports:
-        lines.extend(
-            cs.FRAME_PLAN_REPORT_LINE.format(kind=kind, rel_path=readable_name(path))
-            for path in sorted(paths)
-        )
+        lines.extend(f"{kind}\t{readable_name(path)}" for path in sorted(paths))
     return lines
 
 
@@ -1135,8 +1179,8 @@ def _frame_failed(error: BaseException) -> bool:
     stops the run as before."""
     kind = type(error)
     return isinstance(error, Exception) or (kind.__module__, kind.__qualname__) == (
-        cs.PYO3_RUNTIME_MODULE,
-        cs.PYO3_PANIC_EXCEPTION,
+        "pyo3_runtime",
+        "PanicException",
     )
 
 
@@ -1182,9 +1226,7 @@ def _warned(
         logger.warning(
             warning.format(
                 repo=repo_path,
-                first=cs.FRAME_PLAN_NAMES_SEPARATOR.join(
-                    difference[: cs.FRAME_PLAN_NAMED_LINES]
-                ),
+                first=", ".join(difference[: cs.FRAME_PLAN_NAMED_LINES]),
             )
         )
     return True
@@ -1196,13 +1238,9 @@ def _raised(error: BaseException) -> list[str]:
     shown = (
         str(error)
         if isinstance(error, ValueError)
-        else cs.FRAME_FAILURE.format(kind=type(error).__name__, error=error)
+        else f"{type(error).__name__}: {error}"
     )
-    return [
-        cs.REFERENCE_ONLY_ACTUAL.format(
-            line=cs.FRAME_PLAN_RAISED_LINE.format(error=shown)
-        )
-    ]
+    return [cs.REFERENCE_ONLY_ACTUAL.format(line=f"raised\t{shown}")]
 
 
 def _difference(python: Sequence[str], frame: Sequence[str]) -> list[str]:
@@ -1210,21 +1248,11 @@ def _difference(python: Sequence[str], frame: Sequence[str]) -> list[str]:
     return [] if python == frame else difference_in_order(python, frame)
 
 
-def frame_state_dir(cgr_home: Path, repo_path: Path) -> str | None:
-    """The state folder the frame names for the checkout under `cgr_home`,
-    or None when the extension is from before it or Python cannot name the
-    path."""
-    made = engine()
-    if made is None or not hasattr(made, cs.EG_RUST_STATE_DIR):
-        return None
-    return made.state_dir(cgr_home, repo_path)
-
-
 def frame_in_sync(inputs: StateInputs, discard_cache: bool) -> bool | None:
     """The frame's in-sync check, or None when the extension is from before
     it. Raises `ValueError` where Python raises on a pattern."""
     made = engine()
-    if made is None or not hasattr(made, cs.EG_RUST_IN_SYNC):
+    if made is None or not hasattr(made, "in_sync"):
         return None
     return made.in_sync(
         inputs.repo_path,
@@ -1258,7 +1286,7 @@ def frame_change_baseline(
     """The frame's baseline for a run, read before placeholder caches are
     written; None when the extension is from before it."""
     made = engine()
-    if made is None or not hasattr(made, cs.EG_RUST_CHANGE_BASELINE):
+    if made is None or not hasattr(made, "change_baseline"):
         return None
     return made.change_baseline(
         cache_path,
@@ -1315,7 +1343,7 @@ def frame_changes(
     the graph could not answer). None when the extension is from before it.
     Raises `ValueError` where Python's walk raises on a pattern."""
     made = engine()
-    if made is None or not hasattr(made, cs.EG_RUST_CHANGES):
+    if made is None or not hasattr(made, "changes"):
         return None
     single_path, single_key = (None, None) if single is None else single
     found = made.changes(
@@ -1369,24 +1397,6 @@ def frame_changes(
     )
 
 
-def prepared_cache(
-    hashes: Mapping[str, str],
-    merge_base: Mapping[str, str] | None,
-    gone: str | None,
-) -> dict[str, str] | None:
-    """The cache a run publishes: a project run's hashes, or a single-file
-    run's merged over the previous cache, its gone target left out, and
-    nothing when there was no usable cache to merge into."""
-    if merge_base is None:
-        return dict(hashes)
-    if not merge_base:
-        return None
-    merged = {**merge_base, **hashes}
-    if gone is not None:
-        merged.pop(gone, None)
-    return merged
-
-
 def cache_text(hashes: Mapping[str, str] | None) -> str | None:
     """The hash cache as `_publish_hash_cache` writes it, None for none."""
     if hashes is None:
@@ -1408,46 +1418,32 @@ def change_lines(changes: FileChanges) -> list[str]:
     """
     lines = []
     if changes.state_dir is not None:
-        lines.append(cs.FRAME_STATE_DIR_LINE.format(path=changes.state_dir))
-    lines.append(cs.FRAME_CACHE_MTIME_LINE.format(mtime=repr(changes.cache_mtime)))
-    lines.append(cs.FRAME_FULL_BUILD_LINE.format(full_build=changes.full_build))
-    lines.extend(cs.FRAME_FORCED_LINE.format(key=key) for key in changes.forced)
+        lines.append(f"state\t{changes.state_dir}")
+    lines.append(f"cache mtime\t{repr(changes.cache_mtime)}")
+    lines.append(f"full build\t{changes.full_build}")
+    lines.extend(f"forced\t{key}" for key in changes.forced)
     if changes.cache_text is None:
-        lines.append(cs.FRAME_NO_CACHE_LINE)
+        lines.append("no cache")
     else:
         lines.extend(
-            cs.FRAME_CACHE_LINE.format(line=line)
-            for line in changes.cache_text.split(cs.LINE_FEED)
+            f"cache\t{line}" for line in changes.cache_text.split(cs.LINE_FEED)
         )
-    lines.extend(cs.FRAME_UNREADABLE_LINE.format(key=key) for key in changes.unreadable)
+    lines.extend(f"unreadable\t{key}" for key in changes.unreadable)
     lines.extend(
-        cs.FRAME_CHANGED_LINE.format(
-            key=key, kind=cs.FrameChange.NEW if is_new else cs.FrameChange.CHANGED
-        )
+        f"changed\t{key}\t{cs.FrameChange.NEW if is_new else cs.FrameChange.CHANGED}"
         for key, is_new in changes.changed
     )
     if changes.gone is not None:
-        lines.append(cs.FRAME_GONE_LINE.format(key=changes.gone))
-    lines.extend(
-        cs.FRAME_DELETED_FIRST_LINE.format(key=key) for key in changes.deleted_first
-    )
-    lines.extend(cs.FRAME_DELETED_LINE.format(key=key) for key in changes.deleted)
+        lines.append(f"gone\t{changes.gone}")
+    lines.extend(f"deleted before the parse\t{key}" for key in changes.deleted_first)
+    lines.extend(f"deleted\t{key}" for key in changes.deleted)
     if changes.mtimes is not None:
-        lines.extend(
-            cs.FRAME_MTIME_LINE.format(key=key, mtime=repr(mtime))
-            for key, mtime in changes.mtimes
-        )
+        lines.extend(f"mtime\t{key}\t{repr(mtime)}" for key, mtime in changes.mtimes)
     if changes.mtimes_text is not None:
-        lines.append(cs.FRAME_MTIMES_LINE.format(text=changes.mtimes_text))
+        lines.append(f"mtimes\t{changes.mtimes_text}")
     if changes.merge_base is not None:
-        lines.append(cs.FRAME_KEPT_MTIME_LINE.format(mtime=repr(changes.stamp)))
+        lines.append(f"kept mtime\t{repr(changes.stamp)}")
     return lines
-
-
-def changes_difference(python: FileChanges, frame: FileChanges) -> list[str]:
-    """How the frame's change detection differs from Python's, in order:
-    `-` for a line only Python's holds, `+` for one only the frame's does."""
-    return _difference(change_lines(python), change_lines(frame))
 
 
 def require_changes(
@@ -1467,9 +1463,7 @@ def require_changes(
 # Whether this Python gives a name ending in a dot a suffix (3.14 on), which
 # the frame's File rows and module names are told, so their extension is this
 # Python's.
-DOT_SUFFIX: bool = (
-    PurePath(cs.FRAME_TRAILING_DOT_NAME).suffix == cs.FRAME_TRAILING_DOT_SUFFIX
-)
+DOT_SUFFIX: bool = PurePath("a.").suffix == "."
 # Whether this Python's `Path.resolve()` raises on a loop of links, as it
 # did before 3.13 whatever `strict` said, so that the frame's File rows
 # leave out the file Python's cannot place either.
@@ -1536,7 +1530,7 @@ def frame_structure(
     extension is from before it. Raises `ValueError` where Python's walk
     raises on a pattern."""
     made = engine()
-    if made is None or not hasattr(made, cs.EG_RUST_STRUCTURE):
+    if made is None or not hasattr(made, "structure"):
         return None
     elements, rows = made.structure(
         repo_path, project_name, sorted(markers), exclude, unignore, _case_table()
@@ -1555,7 +1549,7 @@ def frame_file_rows(
     folder this Python cannot resolve; None when the extension is from
     before it."""
     made = engine()
-    if made is None or not hasattr(made, cs.EG_RUST_FILE_ROWS):
+    if made is None or not hasattr(made, "file_rows"):
         return None
     rows = made.file_rows(
         repo_path,
@@ -1579,33 +1573,26 @@ def frame_folder_order(
     paths that ignore case compare (Windows), and exactly without one. None
     when the extension is from before it."""
     made = engine()
-    if made is None or not hasattr(made, cs.EG_RUST_FOLDER_ORDER):
+    if made is None or not hasattr(made, "folder_order"):
         return None
     return made.folder_order(root, list(keys), case_table)
 
 
 def _identifier_text(identifier: NodeIdentifier) -> str:
     label, key, value = identifier
-    return cs.FRAME_ROW_IDENTIFIER.format(
-        label=label, key=key, value=readable_name(str(value))
-    )
+    return f"{label}({key}={readable_name(str(value))})"
 
 
 def row_lines(row: ContainedRow) -> list[str]:
     """A row as two lines: its node, with each property in order, then the
     edge from what contains it."""
-    properties = cs.FRAME_ROW_FIELDS_SEPARATOR.join(
-        cs.FRAME_ROW_PROPERTY.format(key=key, value=readable_name(value))
-        for key, value in row.node.properties
+    properties = "\t".join(
+        f"{key}={readable_name(value)}" for key, value in row.node.properties
     )
     relationship = row.relationship
     return [
-        cs.FRAME_NODE_ROW_LINE.format(label=row.node.label, properties=properties),
-        cs.FRAME_EDGE_ROW_LINE.format(
-            start=_identifier_text(relationship.start),
-            rel_type=relationship.rel_type,
-            end=_identifier_text(relationship.end),
-        ),
+        f"node\t{row.node.label}\t{properties}",
+        f"edge\t{_identifier_text(relationship.start)}\t{relationship.rel_type}\t{_identifier_text(relationship.end)}",
     ]
 
 
@@ -1613,9 +1600,7 @@ def structure_lines(structure: Structure) -> list[str]:
     """A structure as lines: each folder's map entry in order, then each
     row in the order it is written."""
     lines = [
-        cs.FRAME_ELEMENT_LINE.format(key=key)
-        if qn is None
-        else cs.FRAME_PACKAGE_ELEMENT_LINE.format(key=key, qn=qn)
+        f"element\t{key}" if qn is None else f"element\t{key}\t{qn}"
         for key, qn in structure.elements
     ]
     lines.extend(line for row in structure.rows for line in row_lines(row))
@@ -1639,9 +1624,7 @@ def file_row_lines(
     lines: list[str] = []
     for path, row in zip(paths, rows, strict=True):
         if row is None:
-            lines.append(
-                cs.FRAME_NO_FILE_ROW_LINE.format(path=readable_name(str(path)))
-            )
+            lines.append(f"no row\t{readable_name(str(path))}")
         else:
             lines.extend(row_lines(row))
     return lines
@@ -1705,7 +1688,7 @@ def naming_rules() -> ModuleNaming | None:
     the merge: each extension's language, the families, the module
     extensions a stem drops whole and the prefix marking a declaration, the
     files named after their folder, and a notebook's suffix."""
-    naming_type = getattr(rust_extension(), cs.EG_RUST_MODULE_NAMING, None)
+    naming_type = getattr(rust_extension(), "ModuleNaming", None)
     if naming_type is None:
         return None
     languages = {
@@ -1931,5 +1914,5 @@ def modules_for_run(
         repo_path,
         difference,
         None if check is None else check.modules_differ,
-        ls.ENGINE_FRAME_MODULES_DIFFER,
+        "The Rust engine's module names for {repo} differ from Python's, first at {first}; this run uses Python's",
     )

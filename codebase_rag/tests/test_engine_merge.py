@@ -665,7 +665,19 @@ class TestNamingByThePlan:
                 named_by[file_path.name] = processor.module_plan
             return parse(processor, file_path, *args, **kw)
 
+        # A Go file the engine read ahead is registered at its place in pass
+        # 2 without a parse (go_engine.py), and named by the same plan.
+        register = GraphUpdater._register_go_slot
+
+        def registering(
+            running: GraphUpdater, file_path: Path, key: str | None
+        ) -> bool:
+            if running is updater:
+                named_by[file_path.name] = ours.module_plan
+            return register(running, file_path, key)
+
         monkeypatch.setattr(DefinitionProcessor, "process_file", parsing)
+        monkeypatch.setattr(GraphUpdater, "_register_go_slot", registering)
 
         warned = _warnings(updater.run)
 
