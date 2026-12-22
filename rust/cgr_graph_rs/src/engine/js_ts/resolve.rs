@@ -297,15 +297,23 @@ impl Resolver {
             None => Target {
                 module_qn: specifier.replace(SLASH, &DOT.to_string()),
                 is_package: !has_aliased_scheme(specifier),
-                unresolved: false,
+                unresolved: self.rule_names_path(&importer_dir, specifier),
             },
         }
     }
 
-    /// `_ts_alias_module_qn`, as a module path from the root: the target of
-    /// the alias with the longest prefix, in the configs' order between
-    /// prefixes of one length, that is on disk.
-    fn alias_module_rel(&self, specifier: &str) -> Option<String> {
+    /// `_js_rule_names_path`: whether a `paths` alias, the importer's
+    /// `baseUrl`, or a workspace package maps a bare specifier to a path in
+    /// the repository, a file there or not (`JsImportTarget.awaits_file`).
+    fn rule_names_path(&self, importer_dir: &str, specifier: &str) -> bool {
+        !self.alias_paths(specifier).is_empty()
+            || self.base_url_path(importer_dir, specifier).is_some()
+            || workspace::names_package(&self.packages, specifier)
+    }
+
+    /// `_ts_alias_paths`: every normalized in-repo target a `paths` alias
+    /// maps `specifier` to, longest matching prefix first.
+    fn alias_paths(&self, specifier: &str) -> Vec<String> {
         let mut candidates: Vec<(usize, String)> = self
             .aliases
             .iter()
@@ -320,14 +328,23 @@ impl Resolver {
             })
             .collect();
         candidates.sort_by_key(|(prefix, _)| std::cmp::Reverse(*prefix));
-        candidates.iter().find_map(|(_, raw)| {
-            let normalized = alias_target(raw)?;
-            self.module_rel_on_disk(&normalized)
-        })
+        candidates
+            .iter()
+            .filter_map(|(_, raw)| alias_target(raw))
+            .collect()
     }
 
-    /// `_js_base_url_module_qn`, as a module path from the root.
-    fn base_url_module_rel(&self, importer_dir: &str, specifier: &str) -> Option<String> {
+    /// `_ts_alias_module_qn`, as a module path from the root: the target of
+    /// the alias with the longest prefix, in the configs' order between
+    /// prefixes of one length, that is on disk.
+    fn alias_module_rel(&self, specifier: &str) -> Option<String> {
+        self.alias_paths(specifier)
+            .iter()
+            .find_map(|normalized| self.module_rel_on_disk(normalized))
+    }
+
+    /// `_js_base_url_path`.
+    fn base_url_path(&self, importer_dir: &str, specifier: &str) -> Option<String> {
         let base = self
             .base_urls
             .iter()
@@ -337,6 +354,12 @@ impl Resolver {
         if joined == PARENT || joined.starts_with(&format!("{PARENT}{SLASH}")) {
             return None;
         }
+        Some(joined)
+    }
+
+    /// `_js_base_url_module_qn`, as a module path from the root.
+    fn base_url_module_rel(&self, importer_dir: &str, specifier: &str) -> Option<String> {
+        let joined = self.base_url_path(importer_dir, specifier)?;
         self.module_rel_on_disk(&joined)
     }
 

@@ -8666,11 +8666,23 @@ class GraphUpdater:
         }
         return {**on_disk, **eligible_by_key}
 
+    def _has_symlink_component(self, candidate: Path) -> bool:
+        try:
+            rel = candidate.relative_to(self.repo_path)
+        except ValueError:
+            return True
+        current = self.repo_path
+        for part in rel.parts:
+            current = current / part
+            if path_utils.is_symlink_entry(current):
+                return True
+        return False
+
     def _member_file_on_disk(self, key: str) -> Path | None:
         candidate = self.repo_path / key
         if (
-            not candidate.is_file()
-            or path_utils.is_symlink_entry(candidate)
+            not path_utils.is_regular_file(candidate)
+            or self._has_symlink_component(candidate)
             or self._reingest_ignored(candidate)
         ):
             return None

@@ -107,7 +107,7 @@ from codebase_rag.parsers.class_ingest import parent_extraction, relationships
 from codebase_rag.parsers.class_ingest.base_targets import base_target_kinds
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
 from codebase_rag.parsers.import_processor import ImportProcessor
-from codebase_rag.parsers.js_ts import ingest, module_paths, module_system
+from codebase_rag.parsers.js_ts import ingest, module_system
 from codebase_rag.parsers.js_ts.reexports import JsExport, JsNamespaceExport
 from codebase_rag.services import IngestorProtocol
 from codebase_rag.tests.js_ts_engine_corpus import (
@@ -117,7 +117,6 @@ from codebase_rag.tests.js_ts_engine_corpus import (
 from codebase_rag.tests.test_handoff_js_sections import JS_SECTION_FIXTURES
 from codebase_rag.types_defs import (
     GoFileProps,
-    JsonValue,
     JsTsClaim,
     JsTsClassParents,
     JsTsDefinitionFile,
@@ -2300,21 +2299,20 @@ class TestThePreviewReadsBesidePass2:
         imports = updater.factory.import_processor
         importer = f"{_PROJECT}.app"
 
-        [(preview_target, _package, _missing)] = js_ts_engine._resolve(
-            imports, [(importer, "@demo/pkg/sub", False)]
-        )
+        [preview_answer] = js_ts_engine.js_ts_resolve(
+            repo, _PROJECT, [("app.js", "@demo/pkg/sub", False)]
+        ).answers
         (repo / "packages/pkg/sub.js").write_text(
             "export const x = 1;\n", encoding="utf-8"
         )
         target = imports._resolve_js_import_target("@demo/pkg/sub", importer)
 
-        assert preview_target == "@demo.pkg.sub"
+        assert preview_answer.module_qn == "@demo.pkg.sub"
         assert target.module_qn == f"{_PROJECT}.packages.pkg.sub"
 
     def test_a_batch_of_the_previews_requests_reads_each_manifest_once(
         self,
         tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
         no_engine_preview: None,
     ) -> None:
         # A rows-only sync asks the resolver for one workspace package from
@@ -2334,34 +2332,20 @@ class TestThePreviewReadsBesidePass2:
         )
         updater, _store = _index(repo, tmp_path / "state", L.PYTHON)
         imports = updater.factory.import_processor
-        read_manifest = module_paths._read_manifest
-        reads: list[Path] = []
-
-        def counting(
-            package_dir: Path, repo_path: Path | None = None
-        ) -> dict[str, JsonValue]:
-            reads.append(package_dir)
-            return read_manifest(package_dir, repo_path)
-
-        monkeypatch.setattr(module_paths, "_read_manifest", counting)
         cached = imports._map_js_workspace_import.cache_info().currsize
         requests = [
-            (f"{_PROJECT}.{name}", "@demo/pkg/sub", require)
+            (f"{name}.js", "@demo/pkg/sub", require)
             for require in (False, True)
             for name in importers
         ]
 
-        answers = js_ts_engine._resolve(imports, requests)
+        resolved = js_ts_engine.js_ts_resolve(repo, _PROJECT, requests)
 
-        assert [target for target, _package, _missing in answers] == [
+        assert [answer.module_qn for answer in resolved.answers] == [
             f"{_PROJECT}.packages.pkg.sub"
         ] * len(requests)
-        # Once for `import`, once for `require`: a manifest's exports may
-        # map the two apart.
-        assert len(reads) == 2
+        assert [path for path, _ in resolved.reads] == ["packages/pkg/package.json"]
         assert imports._map_js_workspace_import.cache_info().currsize == cached
-        js_ts_engine._resolve(imports, requests[:1])
-        assert len(reads) == 3
 
     def test_a_run_without_it_reads_nothing(
         self, tmp_path: Path, no_engine_preview: None

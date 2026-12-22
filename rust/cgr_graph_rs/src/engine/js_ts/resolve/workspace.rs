@@ -191,6 +191,23 @@ impl Selecting<'_> {
     }
 }
 
+/// `_package_subpath`.
+fn package_subpath(name: &str, specifier: &str) -> Option<String> {
+    if specifier == name {
+        return Some(CURRENT.to_owned());
+    }
+    let rest = specifier.strip_prefix(name)?.strip_prefix(SLASH)?;
+    Some(format!("{CURRENT}{SLASH}{rest}"))
+}
+
+/// `names_js_workspace_package`: whether `specifier` names a first-party
+/// package or a subpath of one, file on disk or not.
+pub fn names_package(packages: &[Package], specifier: &str) -> bool {
+    packages
+        .iter()
+        .any(|package| package_subpath(&package.name, specifier).is_some())
+}
+
 /// `resolve_js_workspace_import`: the module path from the root, without
 /// its extension, a first-party package maps `specifier` to.
 pub fn resolve(
@@ -200,14 +217,7 @@ pub fn resolve(
     selecting: &Selecting<'_>,
 ) -> Option<String> {
     packages.iter().find_map(|package| {
-        let subpath = if specifier == package.name {
-            CURRENT.to_owned()
-        } else {
-            let rest = specifier
-                .strip_prefix(package.name.as_str())?
-                .strip_prefix(SLASH)?;
-            format!("{CURRENT}{SLASH}{rest}")
-        };
+        let subpath = package_subpath(&package.name, specifier)?;
         package_module(package, files, &subpath, selecting)
     })
 }

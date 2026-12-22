@@ -46,6 +46,7 @@ from ..types_defs import (
 )
 from ..utils import js_ts_ast as jt
 from ..utils import tsconfig as tc
+from ..utils.json_io import loads_json, strip_jsonc
 from ..utils.path_utils import (
     base_module_qn,
     cached_relative_path,
@@ -770,6 +771,7 @@ def _tsconfig_extends_entries(data: dict, cfg: Path) -> list[Path]:
         for entry in reversed(entries)
         if isinstance(entry, str)
         and entry.startswith(cs.PATH_CURRENT_DIR)
+        and "\x00" not in entry
         and is_utf8_name(entry)
     ]
 
@@ -815,15 +817,11 @@ def _tsconfig_extended_keys(repo_path: Path) -> frozenset[str]:
         if cfg in seen or not (data := _load_jsonc(cfg)):
             continue
         seen.add(cfg)
-        for entry in tc.tsconfig_extends_entries(data.get("extends")):
-            written = Path(os.path.normpath(cfg.parent / entry))
+        for written in _tsconfig_extends_entries(data, cfg):
             keys.update(
                 candidate.relative_to(repo_path).as_posix()
-                for candidate in (
-                    written,
-                    written.with_name(f"{written.name}{cs.TSCONFIG_EXTENSION}"),
-                )
-                if candidate.is_relative_to(repo_path)
+                for candidate in (written, _with_tsconfig_extension(written))
+                if candidate != repo_path and candidate.is_relative_to(repo_path)
             )
         pending.extend(_tsconfig_extends(data, cfg, repo_path))
     return frozenset(keys)
@@ -953,6 +951,8 @@ def _load_ts_path_aliases(repo_path: Path) -> list[tuple[str, str, bool]]:
             _parse_tsconfig_aliases(data, _tsconfig_dir_prefix(cfg, repo_path))
         )
     return aliases
+
+
 class _TsconfigIndex(NamedTuple):
     """What the repository's tsconfig and jsconfig files say about resolution."""
 
@@ -965,12 +965,12 @@ class _TsconfigIndex(NamedTuple):
 
 
 def _load_tsconfig_index(repo_path: Path) -> _TsconfigIndex:
-    configs = tc.load_tsconfig_rules(repo_path)
+    configs = _load_tsconfig_rules(repo_path)
     return _TsconfigIndex(
         configs,
         [alias for rules in configs for alias in rules.aliases],
-        tc.ts_base_urls(configs),
-        tc.ts_custom_conditions(configs),
+        _ts_base_urls(configs),
+        _ts_custom_conditions(configs),
         _tsconfig_extended_keys(repo_path),
     )
 
@@ -2537,6 +2537,7 @@ class ImportProcessor:
         "js_ts_bare_imports",
         "js_ts_package_imports",
         "_tsconfig_rules",
+        "_tsconfig_extended_keys",
         "_js_workspace_packages",
         "stdlib_extractor",
         "_is_local_module_cached",
@@ -2824,6 +2825,7 @@ class ImportProcessor:
         # hold one processor across runs, which an edit to those files must
         # reach. A project with no JS/TS reads none of them.
         self._tsconfig_rules: _TsconfigIndex | None = None
+        self._tsconfig_extended_keys: frozenset[str] | None = None
         self._js_workspace_packages: list[tuple[str, Path]] | None = None
         self.stdlib_extractor = StdlibExtractor(
             function_registry, repo_path, project_name
@@ -8232,11 +8234,18 @@ class ImportProcessor:
             self._js_workspace_packages = discover_js_workspace_packages(self.repo_path)
         return self._js_workspace_packages
 
+    def _js_extended_config_keys(self) -> frozenset[str]:
+        if self._tsconfig_rules is not None:
+            return self._tsconfig_rules.extended_keys
+        if self._tsconfig_extended_keys is None:
+            self._tsconfig_extended_keys = _tsconfig_extended_keys(self.repo_path)
+        return self._tsconfig_extended_keys
+
     def reads_js_resolution_config(self, key: str) -> bool:
         """Whether the rules a JS/TS import resolves by are read from the file
         at the repo-relative `key`, so that adding, deleting or editing it can
         move an import out of a file that did not change."""
-        return _is_js_resolution_config(key) or key in self.tsconfig_rules.extended_keys
+        return _is_js_resolution_config(key) or key in self._js_extended_config_keys()
 
     def reset_js_resolution_rules(self) -> None:
         # A file `reads_js_resolution_config` names changed since the rules
@@ -8244,6 +8253,7 @@ class ImportProcessor:
         # the old ones resolved. A package's `exports` is read per specifier,
         # so the memo is all that holds its old answer.
         self._tsconfig_rules = None
+        self._tsconfig_extended_keys = None
         self._js_workspace_packages = None
         self.reset_js_path_caches()
 
