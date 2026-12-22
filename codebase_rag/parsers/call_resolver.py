@@ -376,8 +376,8 @@ _PY_SCOPE_BOUNDARY_TYPES = frozenset(
 def _python_module_scope_assignments(root_node: Node) -> list[Node]:
     """Yield all ``assignment`` nodes executing in Python module scope,
     including inside module-level control flow (``if``/``try``/``with``/``for``/
-    ``while``/``match``), while skipping function, class, lambda, and
-    comprehension scopes.
+    ``while``/``match``) and chained assignments (``B = A = f``), while
+    skipping function, class, lambda, and comprehension scopes.
     """
     assignments: list[Node] = []
     stack: list[Node] = list(reversed(root_node.named_children))
@@ -387,9 +387,64 @@ def _python_module_scope_assignments(root_node: Node) -> list[Node]:
             continue
         if node.type == cs.TS_PY_ASSIGNMENT:
             assignments.append(node)
+            right = node.child_by_field_name(cs.TS_FIELD_RIGHT)
+            if right is not None and right.type == cs.TS_PY_ASSIGNMENT:
+                stack.append(right)
             continue
         stack.extend(reversed(node.named_children))
     return assignments
+
+
+def _python_function_writes_global(func_node: Node, name: str) -> bool:
+    """Return True if ``func_node`` declares ``global <name>`` and assigns to
+    ``name`` within its own function body (excluding nested function/class
+    scopes).
+    """
+    body = func_node.child_by_field_name(cs.TS_FIELD_BODY)
+    if body is None:
+        return False
+    has_global = False
+    writes_name = False
+    stack: list[Node] = list(reversed(body.named_children))
+    while stack:
+        node = stack.pop()
+        if node.type in _PY_SCOPE_BOUNDARY_TYPES:
+            continue
+        if node.type == "global_statement":
+            for child in node.named_children:
+                if child.type == cs.TS_PY_IDENTIFIER and safe_decode_text(child) == name:
+                    has_global = True
+            continue
+        if node.type == cs.TS_PY_ASSIGNMENT:
+            left = node.child_by_field_name(cs.TS_FIELD_LEFT)
+            if left is not None and _binds_identifier(left, name):
+                writes_name = True
+            right = node.child_by_field_name(cs.TS_FIELD_RIGHT)
+            if right is not None and right.type == cs.TS_PY_ASSIGNMENT:
+                stack.append(right)
+            continue
+        if node.type == "augmented_assignment":
+            left = node.child_by_field_name(cs.TS_FIELD_LEFT)
+            if left is not None and _binds_identifier(left, name):
+                writes_name = True
+            continue
+        stack.extend(reversed(node.named_children))
+    return has_global and writes_name
+
+
+def _python_has_global_rebind(root_node: Node, name: str) -> bool:
+    """Return True if any function in the module declares ``global <name>``
+    and writes to ``name``.
+    """
+    stack: list[Node] = list(reversed(root_node.named_children))
+    while stack:
+        node = stack.pop()
+        if node.type == cs.TS_PY_FUNCTION_DEFINITION and _python_function_writes_global(
+            node, name
+        ):
+            return True
+        stack.extend(reversed(node.named_children))
+    return False
 
 
 def _python_single_module_var_binding(
@@ -399,9 +454,11 @@ def _python_single_module_var_binding(
     ``name`` is bound exactly once at module scope, else ``None`` (issue #3931).
 
     Multiple module-level bindings (including inside module-level control flow
-    such as ``if True: X = g``) return ``None`` so rebound variables keep their
-    conservative no-edge behavior.
+    such as ``if True: X = g`` or ``global`` rebinds inside functions) return
+    ``None`` so rebound variables keep their conservative no-edge behavior.
     """
+    if _python_has_global_rebind(root_node, name):
+        return None
     binding: tuple[str, str] | None = None
     count = 0
     for assignment in _python_module_scope_assignments(root_node):
@@ -3970,18 +4027,33 @@ class CallResolver:
         return self._resolve_python_module_var_in_owner(rhs, owner_qn, seen)
 
     def _go_package_modules(self, package_qn: str) -> list[str]:
-        """All cached ``.go`` module QNs belonging to ``package_qn``."""
-        modules: list[str] = []
+        """All cached ``.go`` module QNs belonging to ``package_qn``, grouped by
+        parent directory so files with dotted stems (e.g. ``hook.gen.go``) stay
+        in the same Go package.
+        """
         prefix = f"{package_qn}{cs.SEPARATOR_DOT}"
+        pkg_dir = None
         for mod_qn, path in self.type_inference.module_qn_to_file_path.items():
-            if path.suffix != ".go":
+            if path.suffix != ".go" or not mod_qn.startswith(prefix):
                 continue
-            if (
-                mod_qn.startswith(prefix)
-                and cs.SEPARATOR_DOT not in mod_qn[len(prefix) :]
-            ):
-                modules.append(mod_qn)
-        return modules
+            if cs.SEPARATOR_DOT not in mod_qn[len(prefix) :]:
+                pkg_dir = path.parent
+                break
+        if pkg_dir is None:
+            # Fallback when every file in the package has a dotted stem.
+            candidates = [
+                path.parent
+                for mod_qn, path in self.type_inference.module_qn_to_file_path.items()
+                if path.suffix == ".go" and mod_qn.startswith(prefix)
+            ]
+            if not candidates:
+                return []
+            pkg_dir = min(candidates, key=lambda p: len(p.parts))
+        return [
+            mod_qn
+            for mod_qn, path in self.type_inference.module_qn_to_file_path.items()
+            if path.suffix == ".go" and path.parent == pkg_dir
+        ]
 
     def _try_resolve_go_package_var_call(
         self,

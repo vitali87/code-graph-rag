@@ -229,3 +229,47 @@ def test_go_external_qualified_var_does_not_hit_local_same_name(
 
     calls = _edges_by_caller(root, cs.RelationshipType.CALLS.value)
     assert "demo.app.hook.Println" not in calls.get("demo.app.hook.Run", set()), calls
+
+
+def test_python_global_rebind_in_function_suppresses_call_edge(tmp_path: Path) -> None:
+    repo = tmp_path / "demo"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "pkg" / "mod.py").write_text(
+        "def first():\n    return 1\n\n"
+        "def second():\n    return 2\n\n"
+        "swap = first\n\n"
+        "def mutate():\n"
+        "    global swap\n"
+        "    swap = second\n\n"
+        "def caller():\n"
+        "    return swap()\n",
+        encoding="utf-8",
+    )
+    calls = _edges_by_caller(repo, cs.RelationshipType.CALLS.value)
+    assert "demo.pkg.mod.first" not in calls.get("demo.pkg.mod.caller", set()), calls
+    assert "demo.pkg.mod.second" not in calls.get("demo.pkg.mod.caller", set()), calls
+
+
+def test_go_dotted_filename_counts_second_package_var_binding(tmp_path: Path) -> None:
+    repo = tmp_path / "demo"
+    (repo / "app").mkdir(parents=True)
+    (repo / "go.mod").write_text(
+        "module example.com/demo\n\ngo 1.22\n", encoding="utf-8"
+    )
+    (repo / "app" / "hook.go").write_text(
+        "package app\n\n"
+        "func first() {}\n"
+        "var Hook = first\n"
+        "func Run() { Hook() }\n",
+        encoding="utf-8",
+    )
+    (repo / "app" / "hook.gen.go").write_text(
+        "package app\n\n"
+        "func second() {}\n"
+        "var Hook = second\n",
+        encoding="utf-8",
+    )
+    calls = _edges_by_caller(repo, cs.RelationshipType.CALLS.value)
+    assert "demo.app.hook.first" not in calls.get("demo.app.hook.Run", set()), calls
+    assert "demo.app.hook.gen.second" not in calls.get("demo.app.hook.Run", set()), calls
