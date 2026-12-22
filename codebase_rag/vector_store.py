@@ -48,7 +48,15 @@ from .utils.dependencies import (
 )
 
 if TYPE_CHECKING:
-    from qdrant_client.models import Filter, Record
+    from pymilvus import DataType, MilvusClient
+    from qdrant_client import QdrantClient
+    from qdrant_client.models import (
+        Distance,
+        Filter,
+        PointStruct,
+        Record,
+        VectorParams,
+    )
 
 _RETRIEVE_BATCH_SIZE = 1000
 _MILVUS_VECTOR_FIELD = "embedding"
@@ -143,17 +151,26 @@ _CLIENT_BACKEND: VectorStoreBackend | None = None
 _BUNDLED_QDRANT: str | None = None
 _BUNDLED_QDRANT_PROBED = False
 
-# Each name is the real class or None (dependency absent), typed Any via
-# cast so ty does not flag the guarded call sites: the availability gates
-# never call the None case, and tests patch the module-level binding.
-if has_qdrant_client():
-    from qdrant_client import QdrantClient
-    from qdrant_client.models import Distance, PointStruct, VectorParams
-else:
-    QdrantClient = cast(Any, None)
-    Distance = cast(Any, None)
-    PointStruct = cast(Any, None)
-    VectorParams = cast(Any, None)
+_QDRANT_EXPORTS = frozenset({"QdrantClient", "Distance", "PointStruct", "VectorParams"})
+_MILVUS_EXPORTS = frozenset({"DataType", "MilvusClient"})
+
+
+def _ensure_qdrant() -> None:
+    # Defer importing qdrant_client (and its gRPC stack) until Qdrant is
+    # actually used or patched via module attribute, keeping default SQLite
+    # callers and non-Qdrant test workers lightweight.
+    module_globals = globals()
+    if _QDRANT_EXPORTS.issubset(module_globals) or not has_qdrant_client():
+        return
+    from qdrant_client import QdrantClient as qdrant_client_cls
+    from qdrant_client.models import Distance as distance_cls
+    from qdrant_client.models import PointStruct as point_struct_cls
+    from qdrant_client.models import VectorParams as vector_params_cls
+
+    module_globals.setdefault("QdrantClient", qdrant_client_cls)
+    module_globals.setdefault("Distance", distance_cls)
+    module_globals.setdefault("PointStruct", point_struct_cls)
+    module_globals.setdefault("VectorParams", vector_params_cls)
 
 
 @contextmanager
@@ -184,12 +201,38 @@ def _milvus_uri_shown_to_pymilvus_only_if_a_server() -> Generator[None]:
             os.environ[cs.ENV_MILVUS_URI] = uri
 
 
-if has_pymilvus():
+def _ensure_milvus() -> None:
+    # Defer importing pymilvus (which pulls in pandas, pyarrow, and gRPC)
+    # until Milvus is actually used or patched via module attribute.
+    module_globals = globals()
+    if _MILVUS_EXPORTS.issubset(module_globals) or not has_pymilvus():
+        return
     with _milvus_uri_shown_to_pymilvus_only_if_a_server():
-        from pymilvus import DataType, MilvusClient
-else:
-    DataType = cast(Any, None)
-    MilvusClient = cast(Any, None)
+        from pymilvus import DataType as data_type_cls
+        from pymilvus import MilvusClient as milvus_client_cls
+
+    module_globals.setdefault("DataType", data_type_cls)
+    module_globals.setdefault("MilvusClient", milvus_client_cls)
+
+
+def __getattr__(
+    name: str,
+) -> (
+    type[QdrantClient]
+    | type[Distance]
+    | type[PointStruct]
+    | type[VectorParams]
+    | type[DataType]
+    | type[MilvusClient]
+    | None
+):
+    if name in _QDRANT_EXPORTS:
+        _ensure_qdrant()
+        return globals().get(name)
+    if name in _MILVUS_EXPORTS:
+        _ensure_milvus()
+        return globals().get(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class VectorStore(Protocol):
@@ -288,23 +331,25 @@ def _ensure_client_backend(backend: VectorStoreBackend) -> None:
 
 def get_qdrant_client(validate: bool = True) -> Any:
     global _CLIENT, _CLIENT_BACKEND
-    if QdrantClient is None:
+    _ensure_qdrant()
+    client_cls = globals().get("QdrantClient")
+    if client_cls is None:
         raise RuntimeError("qdrant-client is not installed")
 
     _ensure_client_backend(VectorStoreBackend.QDRANT)
     if _CLIENT is None:
         if settings.QDRANT_URL:
-            client = QdrantClient(
+            client = client_cls(
                 url=settings.QDRANT_URL, api_key=_qdrant_api_key(settings.QDRANT_URL)
             )
         elif (bundled := _bundled_qdrant_url()) is not None:
             logger.info(
                 f"Storing embeddings in the Qdrant the cgr stack runs at {bundled} (QDRANT_URL is unset); set QDRANT_DB_PATH to keep them in an embedded store instead"
             )
-            client = QdrantClient(url=bundled, api_key=None)
+            client = client_cls(url=bundled, api_key=None)
         else:
             try:
-                client = QdrantClient(path=settings.QDRANT_DB_PATH)
+                client = client_cls(path=settings.QDRANT_DB_PATH)
             except Exception as e:
                 logger.error(
                     f"Failed to open embedded Qdrant at '{settings.QDRANT_DB_PATH}': {e}. The storage folder is locked by another process; look for the '.lock' sentinel inside it. Embedded Qdrant allows only one process at a time, so a running MCP server and a CLI indexing run cannot share it. Set QDRANT_URL to point at a shared Qdrant server for concurrent access."
@@ -379,6 +424,7 @@ def _qdrant_api_key(url: str) -> str | None:
 
 
 def _ensure_qdrant_collection(client: Any, validate: bool) -> None:
+    _ensure_qdrant()
     if not client.collection_exists(settings.QDRANT_COLLECTION_NAME):
         client.create_collection(
             collection_name=settings.QDRANT_COLLECTION_NAME,
@@ -427,6 +473,7 @@ def _milvus_client_kwargs() -> _MilvusClientKwargs:
 
 
 def _ensure_milvus_collection(client: Any, validate: bool = True) -> None:
+    _ensure_milvus()
     if client.has_collection(collection_name=settings.MILVUS_COLLECTION_NAME):
         if validate:
             _validate_milvus_collection(client)
@@ -495,12 +542,14 @@ def _validate_milvus_collection(client: Any) -> None:
 
 def get_milvus_client(validate: bool = True) -> Any:
     global _CLIENT, _CLIENT_BACKEND
-    if MilvusClient is None:
+    _ensure_milvus()
+    client_cls = globals().get("MilvusClient")
+    if client_cls is None:
         raise RuntimeError("pymilvus is not installed")
 
     _ensure_client_backend(VectorStoreBackend.MILVUS)
     if _CLIENT is None:
-        client = MilvusClient(**_milvus_client_kwargs())
+        client = client_cls(**_milvus_client_kwargs())
         try:
             _ensure_milvus_collection(client, validate)
         except Exception:
@@ -706,6 +755,7 @@ class QdrantVectorStore(VectorStore):
     ) -> int:
         if not points:
             return 0
+        _ensure_qdrant()
         point_structs = [
             PointStruct(
                 id=embedding_point_id(project_name, symbol),
