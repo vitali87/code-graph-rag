@@ -42,7 +42,11 @@ jobs:
   # the corpus the batch has grown is never replaced.
   corpora:
     name: Find targets with no corpus
-    runs-on: ubuntu-latest
+    runs-on: &linux-runner >-
+      ${{ vars.CI_LINUX_POOL == 'cgr-aci' && github.actor == github.repository_owner &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+          format('cgr-aci-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 5
     # Checking out the targets and listing artifacts by name is all the
     # token does here.
@@ -52,6 +56,14 @@ jobs:
     outputs:
       missing: ${{ steps.find.outputs.missing }}
     steps:
+      - name: Install the GitHub CLI on disposable runners
+        if: runner.environment == 'self-hosted'
+        run: |
+          if ! command -v gh >/dev/null; then
+            sudo apt-get -o Acquire::Retries=3 update
+            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends gh
+          fi
+
       - name: Check out the fuzz targets
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -66,7 +78,7 @@ jobs:
       - name: Find targets with no corpus
         id: find
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
           targets=$(python3 - <<'EOF'
@@ -103,7 +115,7 @@ jobs:
     name: Seed an empty corpus (${{ matrix.target }})
     needs: corpora
     if: needs.corpora.outputs.missing != '[]'
-    runs-on: ubuntu-latest
+    runs-on: *linux-runner
     timeout-minutes: 5
     # The upload goes with the runner's own credentials, not the token.
     permissions: {}
