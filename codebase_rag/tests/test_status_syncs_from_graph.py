@@ -459,7 +459,7 @@ class TestAFullSyncRetiresRunsItSupersedes:
         # As on Linux. On macOS and Windows the host's name is the hostname
         # alone, so nothing is retired there (review of PR #3496).
         with patch(
-            "codebase_rag.sync_guard.process_table_identified", return_value=True
+            "codebase_rag.utils.process_owner.process_table_identified", return_value=True
         ):
             yield
 

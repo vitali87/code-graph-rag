@@ -26,9 +26,8 @@ from . import logs as ls
 from .services import QueryProtocol
 from .types_defs import PropertyValue, ResultRow
 from .utils.process_owner import (
-    pid_has_exited,
     process_host,
-    process_table_identified,
+    recorded_process_has_exited,
 )
 
 
@@ -306,26 +305,24 @@ def run_owner() -> dict[str, PropertyValue]:
 def _stopped_run(row: ResultRow) -> StrandedRun | None:
     """The run a marker names if its process provably exited.
 
-    Only a process in this process table can be checked, and only where the
-    host's name tells this table from every other (`process_table_identified`):
-    a hostname alone may be another machine's, whose pid is no process here.
+    Only a process of this machine can be checked, and only where the host's
+    name tells it from every other (`recorded_process_has_exited`): a hostname
+    alone may be another machine's, whose pid is no process here.
     A marker from another host, from a live process (this one included), or
     from before markers named their process is kept: it may guard a graph its
     run is still writing, as `cli._stopped_sync_token` reasons.
     """
     run_id = row.get(cs.KEY_RUN_ID)
     pid = row.get(cs.KEY_OWNER_PID)
-    here = process_host()
+    host = row.get(cs.KEY_OWNER_HOST)
     if (
         not isinstance(run_id, str)
-        or not process_table_identified()
-        or row.get(cs.KEY_OWNER_HOST) != here
+        or not isinstance(host, str)
         or not isinstance(pid, int)
-        or pid == os.getpid()
-        or not pid_has_exited(pid)
+        or not recorded_process_has_exited(host, pid)
     ):
         return None
-    return StrandedRun(run_id, here, pid)
+    return StrandedRun(run_id, host, pid)
 
 
 def stranded_runs(

@@ -156,8 +156,16 @@ on_macos = pytest.mark.skipif(
 )
 
 
-def _boot_session(monkeypatch: pytest.MonkeyPatch, session: str) -> None:
+def _boot_session(
+    monkeypatch: pytest.MonkeyPatch, session: str, machine: str = ""
+) -> None:
+    """Make this host a Mac in the given boot session, whatever it really is."""
+    # A path under a file cannot exist, so Linux's own identity stays unread.
+    absent = f"{__file__}/absent"
+    monkeypatch.setattr(cs, "PROCESS_BOOT_ID_PATH", absent)
+    monkeypatch.setattr(cs, "PROCESS_PID_NAMESPACE_PATH", absent)
     monkeypatch.setattr(process_owner, "_macos_boot_session", lambda: session)
+    monkeypatch.setattr(process_owner, "_macos_machine", lambda: machine)
     process_host.cache_clear()
     process_table_identified.cache_clear()
 
@@ -207,12 +215,9 @@ def test_a_marker_from_another_boot_session_is_kept(
 
 @pytest.mark.usefixtures("fresh_identity")
 def test_a_host_without_a_boot_session_keeps_every_marker(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Negative: the hostname alone may be another machine's.
-    absent = str(tmp_path / "absent")
-    monkeypatch.setattr(cs, "PROCESS_BOOT_ID_PATH", absent)
-    monkeypatch.setattr(cs, "PROCESS_PID_NAMESPACE_PATH", absent)
     _boot_session(monkeypatch, "")
     store = MagicMock()
     store.fetch_all.return_value = [
@@ -233,3 +238,104 @@ def test_an_unknown_sysctl_reads_as_no_boot_session(
     monkeypatch.setattr(cs, "MACOS_BOOT_SESSION_SYSCTL", "kern.no_such_name")
 
     assert process_owner._macos_boot_session() == ""
+
+
+# A restart ends every process of the boot before it, but gives the machine a
+# new boot session, so only the hardware's own id says whose boot that was.
+
+
+def _stranded_from(host: str, pid: int) -> list[StrandedRun]:
+    store = MagicMock()
+    store.fetch_all.return_value = [
+        _marker("earlier", {cs.KEY_OWNER_HOST: host, cs.KEY_OWNER_PID: pid})
+    ]
+    return stranded_runs(store, "proj", "own")
+
+
+@pytest.mark.usefixtures("fresh_identity")
+def test_a_run_from_an_earlier_boot_of_this_machine_is_stranded(
+    running_pid: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Its pid may since have been given to another process, so it proves nothing.
+    _boot_session(monkeypatch, "BOOT-1", machine="mac-a")
+    before = process_host()
+    _boot_session(monkeypatch, "BOOT-2", machine="mac-a")
+
+    for pid in (running_pid, os.getpid()):
+        assert _stranded_from(before, pid) == [StrandedRun("earlier", before, pid)]
+
+
+@pytest.mark.usefixtures("fresh_identity")
+@pytest.mark.parametrize(
+    ("theirs", "ours"),
+    [("mac-a", "mac-b"), ("", "mac-a"), ("mac-a", ""), ("", "")],
+    ids=["another-machine", "theirs-unknown", "ours-unknown", "both-unknown"],
+)
+def test_a_run_of_another_boot_is_kept_unless_the_machine_is_this_one(
+    theirs: str, ours: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Negative: the run may be alive on the machine that wrote its marker.
+    _boot_session(monkeypatch, "BOOT-1", machine=theirs)
+    before = process_host()
+    _boot_session(monkeypatch, "BOOT-2", machine=ours)
+
+    assert _stranded_from(before, _gone_pid()) == []
+
+
+@pytest.mark.usefixtures("fresh_identity")
+@pytest.mark.parametrize(
+    ("theirs", "ours"), [("", "BOOT-2"), ("BOOT-1", "")], ids=["theirs", "ours"]
+)
+def test_an_unread_boot_session_is_no_proof_of_a_restart(
+    theirs: str, ours: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Negative: the two differ only because one of them could not be read.
+    _boot_session(monkeypatch, theirs, machine="mac-a")
+    before = process_host()
+    _boot_session(monkeypatch, ours, machine="mac-a")
+
+    assert _stranded_from(before, _gone_pid()) == []
+
+
+@pytest.mark.usefixtures("fresh_identity")
+def test_a_live_run_of_this_boot_is_kept_where_the_machine_is_known(
+    running_pid: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Negative.
+    _boot_session(monkeypatch, "BOOT-1", machine="mac-a")
+
+    assert _stranded_from(process_host(), running_pid) == []
+
+
+@pytest.mark.usefixtures("fresh_identity")
+def test_renaming_the_machine_does_not_change_its_process_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # macOS takes its hostname from the network it joins.
+    _boot_session(monkeypatch, "BOOT-1", machine="mac-a")
+    before = process_host()
+    monkeypatch.setattr(process_owner.socket, "gethostname", lambda: "renamed.local")
+    process_host.cache_clear()
+
+    assert process_host() == before
+    gone = _gone_pid()
+    assert _stranded_from(before, gone) == [StrandedRun("earlier", before, gone)]
+
+
+@on_macos
+def test_a_virtual_machine_has_no_machine_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Negative: a cloned one carries the id of the machine it was copied from.
+    monkeypatch.setattr(process_owner, "_macos_is_virtual", lambda: True)
+
+    assert process_owner._macos_machine() == ""
+
+
+@on_macos
+def test_the_machine_id_is_stable_and_not_the_raw_hardware_uuid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(process_owner, "_macos_is_virtual", lambda: False)
+    machine = process_owner._macos_machine()
+
+    assert machine and machine == process_owner._macos_machine()
+    assert "-" not in machine and "|" not in machine

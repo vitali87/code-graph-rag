@@ -12,6 +12,7 @@ running sync holds (follow-up to issue #2441).
 """
 
 import ctypes
+import hashlib
 import os
 import socket
 import sys
@@ -79,25 +80,56 @@ def _read_link(path: str) -> str:
         return ""
 
 
-def _macos_boot_session() -> str:
-    """The id macOS gives each boot of a machine; empty where it has none.
+def _macos_sysctl(name: str) -> bytes:
+    """A sysctl's raw value; empty where it cannot be read.
 
     Read through libc rather than the `sysctl` command, which costs a process
     and need not be on PATH where an MCP client starts the server.
     """
     if sys.platform != cs.PLATFORM_MACOS:
-        return ""
-    name = cs.MACOS_BOOT_SESSION_SYSCTL.encode()
-    value = ctypes.create_string_buffer(cs.MACOS_BOOT_SESSION_MAX_BYTES)
+        return b""
+    value = ctypes.create_string_buffer(cs.MACOS_SYSCTL_MAX_BYTES)
     size = ctypes.c_size_t(len(value))
     try:
-        libc = ctypes.CDLL(None)
-        failed = libc.sysctlbyname(
-            name, value, ctypes.byref(size), None, ctypes.c_size_t(0)
+        failed = ctypes.CDLL(None).sysctlbyname(
+            name.encode(), value, ctypes.byref(size), None, ctypes.c_size_t(0)
         )
     except (OSError, AttributeError):
+        return b""
+    return b"" if failed else value.raw[: size.value]
+
+
+def _macos_boot_session() -> str:
+    """The id macOS gives each boot of a machine; empty where it has none."""
+    value = _macos_sysctl(cs.MACOS_BOOT_SESSION_SYSCTL)
+    return value.rstrip(b"\0").decode(errors="replace").strip()
+
+
+def _macos_is_virtual() -> bool:
+    """Whether this macOS runs in a virtual machine, or may do so."""
+    value = _macos_sysctl(cs.MACOS_VIRTUAL_MACHINE_SYSCTL)
+    return not value or any(value)
+
+
+def _macos_machine() -> str:
+    """An id of this Mac that outlives a restart; empty where none is certain.
+
+    Hashed, since a marker may sit in a graph several machines share and the
+    hardware's UUID is no business of theirs. A cloned virtual machine keeps
+    the UUID of the one it was copied from, so there it identifies nothing.
+    """
+    if sys.platform != cs.PLATFORM_MACOS or _macos_is_virtual():
         return ""
-    return "" if failed else value.value.decode(errors="replace").strip()
+    uuid = (ctypes.c_ubyte * cs.MACOS_HOST_UUID_BYTES)()
+    # A `struct timespec` of zeroes: do not wait for the id.
+    wait = (ctypes.c_long * 2)()
+    try:
+        failed = ctypes.CDLL(None).gethostuuid(uuid, wait)
+    except (OSError, AttributeError):
+        return ""
+    if failed or not any(uuid):
+        return ""
+    return hashlib.sha256(bytes(uuid)).hexdigest()
 
 
 @cache
@@ -107,11 +139,13 @@ def process_host() -> str:
     A hostname alone does not name one. Two machines can share a name, and
     containers with host networking share the host's while each keeps its own
     pid namespace, where the same pid is a different process.
-    macOS has no pid namespaces, so there its boot session stands for both.
+    macOS has no pid namespaces, so there its boot session stands for both,
+    and the machine's own id for the hostname, which macOS takes from the
+    network it joins and so can change under a running process.
     """
-    return "|".join(
+    return cs.PROCESS_HOST_SEPARATOR.join(
         (
-            socket.gethostname(),
+            _macos_machine() or socket.gethostname(),
             _read_text(cs.PROCESS_BOOT_ID_PATH) or _macos_boot_session(),
             _read_link(cs.PROCESS_PID_NAMESPACE_PATH),
         )
@@ -166,3 +200,24 @@ def pid_has_exited(pid: int) -> bool:
     if sys.platform == cs.PLATFORM_WINDOWS:  # pragma: no cover - platform
         return _windows_pid_has_exited(pid)
     return not pid_may_be_running(pid)
+
+
+def recorded_process_has_exited(host: str, pid: int) -> bool:
+    """True only when the process a record names by host and pid has exited.
+
+    A pid can be probed only in the process table it belongs to, and only
+    where that table's name is no other machine's. One from an earlier boot
+    of this same machine needs no probe: the restart ended it, and its pid
+    may be another process's by now.
+    """
+    if host == process_host():
+        return process_table_identified() and pid != os.getpid() and pid_has_exited(pid)
+    machine, session = _macos_machine(), _macos_boot_session()
+    recorded = host.split(cs.PROCESS_HOST_SEPARATOR)
+    return (
+        bool(machine and session)
+        and len(recorded) == cs.PROCESS_HOST_PARTS
+        and recorded[0] == machine
+        and bool(recorded[1])
+        and recorded[1] != session
+    )

@@ -123,8 +123,12 @@ CLI_SYNC_RUN_ID = "cli-sync"
 PROCESS_BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
 PROCESS_PID_NAMESPACE_PATH = "/proc/self/ns/pid"
 MACOS_BOOT_SESSION_SYSCTL = "kern.bootsessionuuid"
-# Holds the UUID and its terminator with room to spare; a longer value fails.
-MACOS_BOOT_SESSION_MAX_BYTES = 128
+MACOS_VIRTUAL_MACHINE_SYSCTL = "kern.hv_vmm_present"
+# Holds either value with room to spare; reading a longer one fails.
+MACOS_SYSCTL_MAX_BYTES = 128
+MACOS_HOST_UUID_BYTES = 16
+PROCESS_HOST_SEPARATOR = "|"
+PROCESS_HOST_PARTS = 3
 WINDOWS_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 # What OpenProcess fails with when no process has the pid.
 WINDOWS_ERROR_INVALID_PARAMETER = 87
