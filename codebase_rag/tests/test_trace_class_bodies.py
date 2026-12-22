@@ -180,3 +180,52 @@ def factory():
                 cs.EdgeResolution.TRACE_CONFIRMED,
             )
         }
+
+
+def test_root_init_class_body_confirms_static_edge(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    source = root / "__init__.py"
+    source.write_text(
+        """def helper():
+    return 1
+
+class Top:
+    y = helper()
+""",
+        encoding="utf-8",
+    )
+    trace = tmp_path / "trace.jsonl"
+    tracer = CallGraphTracer(root)
+    _start_or_skip(tracer)
+    try:
+        runpy.run_path(str(source))
+    finally:
+        tracer.stop()
+    tracer.write(trace)
+
+    parsers, queries = load_parsers()
+    with MemgraphIngestor(
+        host="unused",
+        port=0,
+        dialect=get_dialect(DIALECT_SQLITE),
+        sqlite_path=str(tmp_path / "graph.sqlite"),
+    ) as graph:
+        graph.ensure_constraints()
+        GraphUpdater(
+            ingestor=graph,
+            repo_path=root,
+            parsers=parsers,
+            queries=queries,
+            project_name=_PROJECT,
+        ).run(force=True)
+        summary = ingest_trace(trace, graph, root, _PROJECT)
+        assert summary.confirmed_static == summary.edges == 1
+        assert summary.static_missed == 0
+        rows = graph.fetch_all(
+            "MATCH (a)-[r:CALLS]->(b) RETURN a.qualified_name AS caller, "
+            "b.qualified_name AS callee, r.resolution AS resolution"
+        )
+        assert {(row["caller"], row["callee"], row["resolution"]) for row in rows} == {
+            (_PROJECT, f"{_PROJECT}.helper", cs.EdgeResolution.TRACE_CONFIRMED)
+        }

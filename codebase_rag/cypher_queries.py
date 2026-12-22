@@ -982,15 +982,24 @@ LIMIT 1
 CYPHER_TRACE_CALLABLES = """
 MATCH (n)
 WHERE (n:Function OR n:Method OR n:Module OR n:Class)
-  AND n.qualified_name STARTS WITH $prefix
+  AND (
+    n.qualified_name STARTS WITH $prefix
+    OR (n:Module AND n.qualified_name + '.' = $prefix)
+  )
 RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name,
        n.path AS path, n.start_line AS start_line, n.end_line AS end_line
 """
 
 CYPHER_TRACE_EXISTING_CALLS = """
 MATCH (a)-[r:CALLS]->(b)
-WHERE a.qualified_name STARTS WITH $prefix
-  AND b.qualified_name STARTS WITH $prefix
+WHERE (
+    a.qualified_name STARTS WITH $prefix
+    OR (a:Module AND a.qualified_name + '.' = $prefix)
+  )
+  AND (
+    b.qualified_name STARTS WITH $prefix
+    OR (b:Module AND b.qualified_name + '.' = $prefix)
+  )
   AND coalesce(r.static_missed, false) = false
 RETURN a.qualified_name AS from_qn, b.qualified_name AS to_qn
 """
@@ -1007,12 +1016,21 @@ RETURN a.qualified_name AS from_qn, b.qualified_name AS to_qn
 CYPHER_TRACE_EDGES_AT_PATHS = """
 MATCH (n)-[r:CALLS]-()
 WHERE n.path IN $paths
-  AND n.qualified_name STARTS WITH $prefix
+  AND (
+    n.qualified_name STARTS WITH $prefix
+    OR (n:Module AND n.qualified_name + '.' = $prefix)
+  )
   AND r.dynamic = true
 WITH DISTINCT r
 WITH r, startNode(r) AS a, endNode(r) AS b
-WHERE a.qualified_name STARTS WITH $prefix
-  AND b.qualified_name STARTS WITH $prefix
+WHERE (
+    a.qualified_name STARTS WITH $prefix
+    OR (a:Module AND a.qualified_name + '.' = $prefix)
+  )
+  AND (
+    b.qualified_name STARTS WITH $prefix
+    OR (b:Module AND b.qualified_name + '.' = $prefix)
+  )
 RETURN labels(a)[0] AS from_label, a.qualified_name AS from_qn,
        a.path AS from_path, a.anchor_hash AS from_hash,
        labels(b)[0] AS to_label, b.qualified_name AS to_qn,
