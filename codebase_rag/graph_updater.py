@@ -24,7 +24,7 @@ from collections.abc import (
 )
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
@@ -440,13 +440,38 @@ def _under_any_project(qualified_name: object, projects: Sequence[str]) -> bool:
     )
 
 
-def _log_embedding_progress(embedded_count: int, total: int) -> None:
-    if (
-        embedded_count > 0
-        and embedded_count % settings.EMBEDDING_PROGRESS_INTERVAL == 0
-    ):
-        logger.debug(
-            "Generated {done}/{total} embeddings", done=embedded_count, total=total
+@dataclass(slots=True)
+class _EmbeddingProgress:
+    total: int
+    started: float
+    reported: int = 0
+    last_info: float | None = None
+
+    def report(self, processed: int, saved: int) -> None:
+        # The pass can skip source rows and the store can reject a batch.
+        # Estimate the remaining work from rows scanned, not vectors saved.
+        if (
+            processed >= self.total
+            or processed - self.reported < settings.EMBEDDING_PROGRESS_INTERVAL
+        ):
+            return
+        now = time.monotonic()
+        self.reported = processed
+        remaining = (now - self.started) * (self.total - processed) / processed
+        if (
+            self.last_info is None
+            or now - self.last_info >= cs.EMBEDDING_PROGRESS_MIN_SECONDS
+        ):
+            self.last_info = now
+            log = logger.info
+        else:
+            log = logger.debug
+        log(
+            "Embedding progress {done}/{total} processed, {saved} saved, ETA {eta}",
+            done=processed,
+            total=self.total,
+            saved=saved,
+            eta=timedelta(seconds=round(remaining)),
         )
 
 
@@ -15176,7 +15201,11 @@ class GraphUpdater:
             return
 
         try:
-            from .embedder import embed_code_batch, get_embedding_cache
+            from .embedder import (
+                _embeddings_on_cpu,
+                embed_code_batch,
+                get_embedding_cache,
+            )
             from .vector_store import (
                 close_qdrant_client,
                 delete_stale_embeddings,
@@ -15219,6 +15248,12 @@ class GraphUpdater:
             expected: dict[int, EmbeddingSymbol] = {}
             pending: list[tuple[int, EmbeddingSymbol, str]] = []
             flush_at = settings.QDRANT_BATCH_SIZE
+            if len(results) > flush_at and _embeddings_on_cpu():
+                logger.info(
+                    "Embedding on CPU can take a long time for large repositories."
+                    " Use --no-embeddings to skip this pass."
+                )
+            progress = _EmbeddingProgress(len(results), time.monotonic())
             project_name = self.project_name
 
             def store(points: list[EmbeddingPoint]) -> int:
@@ -15229,14 +15264,14 @@ class GraphUpdater:
                     pending, expected, stored_ids, embed_code_batch, store
                 )
 
-            for row in results:
+            for processed, row in enumerate(results, start=1):
                 candidate = self._embedding_candidate(row)
                 if candidate is None:
                     continue
                 pending.append(candidate)
                 if len(pending) >= flush_at:
                     embedded_count += flush()
-                    _log_embedding_progress(embedded_count, len(results))
+                    progress.report(processed, embedded_count)
 
             embedded_count += flush()
 
