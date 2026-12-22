@@ -1332,6 +1332,37 @@ def _php_use_group(use_node: Node) -> tuple[str, list[Node]] | None:
     return cs.SEPARATOR_DOT.join(parts), clauses
 
 
+def _php_use_clause_path(clause: Node, prefix: str) -> str | None:
+    qn_node = next(
+        (c for c in clause.named_children if c.type == cs.TS_PHP_QUALIFIED_NAME),
+        None,
+    )
+    if qn_node is not None:
+        # A leading separator makes a name absolute. It adds no namespace
+        # component, and `use \Foo` has no module prefix, just like `use Foo`.
+        imported_path = safe_decode_with_fallback(qn_node).lstrip(
+            cs.PHP_NAMESPACE_SEPARATOR
+        )
+        if not imported_path or (
+            not prefix and cs.PHP_NAMESPACE_SEPARATOR not in imported_path
+        ):
+            return None
+        return imported_path.replace(cs.PHP_NAMESPACE_SEPARATOR, cs.SEPARATOR_DOT)
+    if not prefix:
+        return None
+    alias_node = clause.child_by_field_name(cs.FIELD_ALIAS)
+    alias_at = alias_node.start_byte if alias_node is not None else None
+    name_node = next(
+        (
+            child
+            for child in clause.named_children
+            if child.type == cs.TS_PHP_NAME and child.start_byte != alias_at
+        ),
+        None,
+    )
+    return safe_decode_with_fallback(name_node) or None
+
+
 def _php_use_clause_binding(clause: Node, prefix: str = "") -> tuple[str, str] | None:
     """Return (imported dotted path, local name) for one `use` clause.
 
@@ -1339,30 +1370,8 @@ def _php_use_clause_binding(clause: Node, prefix: str = "") -> tuple[str, str] |
     name is a class only under that prefix: a top-level `use Foo` has never
     been bound.
     """
-    qn_node = next(
-        (c for c in clause.named_children if c.type == cs.TS_PHP_QUALIFIED_NAME),
-        None,
-    )
-    if qn_node is not None:
-        imported_path = safe_decode_with_fallback(qn_node)
-        if not imported_path:
-            return None
-        imported_path = imported_path.replace("\\", cs.SEPARATOR_DOT)
-    elif prefix:
-        alias_node = clause.child_by_field_name(cs.FIELD_ALIAS)
-        alias_at = alias_node.start_byte if alias_node is not None else None
-        name_node = next(
-            (
-                child
-                for child in clause.named_children
-                if child.type == cs.TS_PHP_NAME and child.start_byte != alias_at
-            ),
-            None,
-        )
-        imported_path = safe_decode_with_fallback(name_node)
-        if not imported_path:
-            return None
-    else:
+    imported_path = _php_use_clause_path(clause, prefix)
+    if not imported_path:
         return None
     if prefix:
         imported_path = f"{prefix}{cs.SEPARATOR_DOT}{imported_path}"
@@ -1692,8 +1701,11 @@ def _python_dunder_all_call_part(call: Node) -> list[str] | None:
     if owner is None or owner.text != cs.PY_DUNDER_ALL.encode() or method is None:
         return None
     args = call.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
-    arg = next(iter(_python_entries(args)), None) if args is not None else None
-    if method.text == cs.PY_LIST_APPEND.encode() and arg is not None:
+    entries = _python_entries(args) if args is not None else []
+    if len(entries) != 1:
+        raise _UnreadableDunderAll
+    arg = entries[0]
+    if method.text == cs.PY_LIST_APPEND.encode():
         name = _python_string_literal(arg)
         return _readable(None if name is None else [name])
     if method.text == cs.PY_LIST_EXTEND.encode():
@@ -2112,6 +2124,44 @@ def _python_body_statement(node: Node, scope: Node) -> Node | None:
     return None
 
 
+def _python_class_all_changes(klass: Node, writes: list[Node]) -> list[str]:
+    """Literal list mutations run directly in a top-level class body (#3579).
+
+    Before the first possible class binding, a bare `__all__` reads the
+    module's list. A later mutation of a fresh class list is already absent
+    from `writes`. A conditional binding or alias leaves ownership uncertain.
+    """
+    first_binding = min(
+        (
+            name.start_byte
+            for name in _python_dunder_all_names(klass)
+            if _python_name_use(name) is _NameUse.BIND
+            and _python_name_scope(name).id == klass.id
+        ),
+        default=klass.end_byte,
+    )
+    names: list[str] = []
+    for write in writes:
+        direct = _python_body_statement(write, klass)
+        attr = write.parent
+        call = attr.parent if attr is not None else None
+        if (
+            write.start_byte >= first_binding
+            or direct is None
+            or direct.type != cs.TS_PY_EXPRESSION_STATEMENT
+            or attr is None
+            or call is None
+            or call.type != cs.TS_PY_CALL
+            or (stmt_call := direct.named_child(0)) is None
+            or stmt_call.id != call.id
+            or not _is_field(call, cs.TS_FIELD_FUNCTION, attr)
+            or not _is_field(attr, cs.FIELD_OBJECT, write)
+        ):
+            raise _UnreadableDunderAll
+        names.extend(_readable(_python_dunder_all_call_part(call)))
+    return names
+
+
 def _python_dunder_all_change(statement: Node) -> list[str] | None:
     """What one top-level statement adds to `__all__`, as
     _python_dunder_all_part reads it; None when it leaves `__all__` alone.
@@ -2127,6 +2177,9 @@ def _python_dunder_all_change(statement: Node) -> list[str] | None:
         raise _LateDunderAll
     if not writes:
         return None
+    definition = statement.child_by_field_name(cs.FIELD_DEFINITION) or statement
+    if definition.type == cs.TS_PY_CLASS_DEFINITION:
+        return _python_class_all_changes(definition, writes)
     # `def f(x=__all__.append("A"))` changes the module's list as the def
     # runs, and only when that def runs as this statement does; any other
     # change here is one the literals do not spell.
