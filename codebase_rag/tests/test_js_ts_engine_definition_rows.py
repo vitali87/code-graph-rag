@@ -233,9 +233,16 @@ def written(monkeypatch: pytest.MonkeyPatch) -> Written:
         file_props: Mapping[str, GoFileProps],
         sink: IngestorProtocol,
         then: Callable[[frozenset[tuple[str, str]]], None] | None = None,
+        after_file_relationships: Callable[[str], None] | None = None,
     ) -> frozenset[tuple[str, str]]:
         made.made.append((sink, found))
-        return real(found, file_props, sink, then)
+        return real(
+            found,
+            file_props,
+            sink,
+            then,
+            after_file_relationships=after_file_relationships,
+        )
 
     monkeypatch.setattr(js_ts_engine, "write_definition_rows", recorded)
     return made
