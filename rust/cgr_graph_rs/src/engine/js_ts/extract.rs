@@ -120,23 +120,8 @@ const OBJECT_WRAPPERS: [&str; 3] = [
     sx::SATISFIES_EXPRESSION,
     sx::PARENTHESIZED_EXPRESSION,
 ];
-/// Writes to a plain name (`_WRITES`), and the patterns a write's target
-/// spells names in (`_WRITE_PATTERNS`).
-const WRITES: [&str; 2] = [
-    sx::ASSIGNMENT_EXPRESSION,
-    sx::AUGMENTED_ASSIGNMENT_EXPRESSION,
-];
-const WRITE_PATTERNS: [&str; 7] = [
-    sx::OBJECT_PATTERN,
-    sx::ARRAY_PATTERN,
-    sx::PAIR_PATTERN,
-    sx::REST_PATTERN,
-    sx::ASSIGNMENT_PATTERN,
-    sx::OBJECT_ASSIGNMENT_PATTERN,
-    sx::PARENTHESIZED_EXPRESSION,
-];
 
-fn kind_in(node: Node<'_>, kinds: &[&str]) -> bool {
+pub(super) fn kind_in(node: Node<'_>, kinds: &[&str]) -> bool {
     kinds.contains(&node.kind())
 }
 
@@ -691,77 +676,32 @@ fn overridden_later(object: Node<'_>, member: Node<'_>, source: &[u8]) -> bool {
     false
 }
 
-/// `_written_names`: the plain names a write's target spells.
-fn written_names(target: Node<'_>, source: &[u8], names: &mut HashSet<String>) {
-    let mut pending = vec![target];
-    while let Some(node) = pending.pop() {
-        if node.kind() == sx::IDENTIFIER || node.kind() == sx::SHORTHAND_PROPERTY_IDENTIFIER_PATTERN
-        {
-            names.insert(text(node, source));
-        } else if kind_in(node, &WRITE_PATTERNS) {
-            pending.extend(named_children(node));
-        }
-    }
-}
-
-/// `_file_written_names`: every plain name the file writes.
-fn file_written_names(root: Node<'_>, source: &[u8]) -> HashSet<String> {
-    let mut names = HashSet::new();
-    let mut pending = vec![root];
-    while let Some(node) = pending.pop() {
-        let target = if kind_in(node, &WRITES) || node.kind() == sx::FOR_IN_STATEMENT {
-            node.child_by_field_name(sx::FIELD_LEFT)
-        } else if node.kind() == sx::UPDATE_EXPRESSION {
-            node.child_by_field_name(sx::FIELD_ARGUMENT)
-        } else {
-            None
-        };
-        if let Some(target) = target {
-            written_names(target, source, &mut names);
-        }
-        pending.extend(named_children(node));
-    }
-    names
-}
-
-/// What the object-member marks read of the whole file once: the names it
-/// writes, made the first time a member asks.
-struct FileWrites<'t> {
-    root: Node<'t>,
-    names: Option<HashSet<String>>,
-}
-
-impl FileWrites<'_> {
-    fn written(&mut self, name: &str, source: &[u8]) -> bool {
-        let root = self.root;
-        self.names
-            .get_or_insert_with(|| file_written_names(root, source))
-            .contains(name)
-    }
-}
-
-/// `_object_holder_name`: the declarator, never written again unless
-/// `const`, or the default export an object literal is the value of.
-fn object_holder_name(
-    object: Node<'_>,
+/// `_object_holder_name`: the declarator, never written again (nor the
+/// member written through it), or the default export an object literal is
+/// the value of.
+fn object_holder_name<'t>(
+    object: Node<'t>,
+    key: Option<&str>,
     source: &[u8],
-    writes: &mut FileWrites<'_>,
+    writes: &mut super::bindings::MemberWrites<'t, '_>,
 ) -> Option<String> {
     let mut holder = object.parent()?;
     while kind_in(holder, &OBJECT_WRAPPERS) {
         holder = holder.parent()?;
     }
     if holder.kind() == sx::VARIABLE_DECLARATOR {
-        let name = holder
+        let identifier = holder
             .child_by_field_name(sx::FIELD_NAME)
-            .filter(|name| name.kind() == sx::IDENTIFIER)
-            .map(|name| text(name, source))
-            .filter(|name| !name.is_empty())?;
-        let constant = holder
+            .filter(|name| name.kind() == sx::IDENTIFIER)?;
+        let name = text(identifier, source);
+        if name.is_empty() {
+            return None;
+        }
+        let mutable = holder
             .parent()
             .and_then(|declaration| declaration.child_by_field_name(sx::FIELD_KIND))
-            .is_some_and(|kind| kind.kind() == sx::CONST);
-        return (constant || !writes.written(&name, source)).then_some(name);
+            .is_none_or(|kind| kind.kind() != sx::CONST);
+        return (!writes.member_written(identifier, key, mutable)).then_some(name);
     }
     let default_export = holder.kind() == sx::EXPORT_STATEMENT
         && children(holder)
@@ -772,10 +712,10 @@ fn object_holder_name(
 
 /// `object_literal_binding`: the name an object literal holding the
 /// function is bound to.
-fn object_literal_binding(
-    node: Node<'_>,
+fn object_literal_binding<'t>(
+    node: Node<'t>,
     source: &[u8],
-    writes: &mut FileWrites<'_>,
+    writes: &mut super::bindings::MemberWrites<'t, '_>,
 ) -> Option<String> {
     let mut member = node;
     let mut object = node.parent()?;
@@ -789,16 +729,17 @@ fn object_literal_binding(
     if object.kind() != sx::OBJECT || overridden_later(object, member, source) {
         return None;
     }
-    object_holder_name(object, source, writes)
+    let key = member_key(member, source);
+    object_holder_name(object, key.as_deref(), source, writes)
 }
 
 /// `object_binding_qn`: the binding's name in the scope the member
 /// registered in.
-fn object_binding_qn(
-    node: Node<'_>,
+fn object_binding_qn<'t>(
+    node: Node<'t>,
     member_qn: &str,
     source: &[u8],
-    writes: &mut FileWrites<'_>,
+    writes: &mut super::bindings::MemberWrites<'t, '_>,
 ) -> Option<String> {
     let binding = object_literal_binding(node, source, writes)?;
     let natural = member_qn.split(DUP_MARKER).next().unwrap_or(member_qn);
@@ -884,11 +825,11 @@ fn name_is_body_scoped(node: Node<'_>, source: &[u8]) -> bool {
 
 /// `_mark_js_ts_name_scope`: an object member's marks and a body-scoped
 /// name's.
-fn name_scope(
-    node: Node<'_>,
+fn name_scope<'t>(
+    node: Node<'t>,
     qualified_name: &str,
     source: &[u8],
-    writes: &mut FileWrites<'_>,
+    writes: &mut super::bindings::MemberWrites<'t, '_>,
     properties: &mut Properties,
 ) {
     if is_object_literal_method(node) {
@@ -936,7 +877,7 @@ pub fn extract(
         HashSet::new()
     };
     let mut names = Names::default();
-    let mut writes = FileWrites { root, names: None };
+    let mut writes = super::bindings::MemberWrites::new(root, source);
     let has_classes = !captures.classes.is_empty();
     for node in &captures.functions {
         if (has_classes && is_method_node(*node)) || folded.contains(&node.start_byte()) {
