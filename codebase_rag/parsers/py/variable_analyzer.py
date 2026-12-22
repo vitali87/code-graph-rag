@@ -1512,99 +1512,77 @@ class PythonVariableAnalyzerMixin(_VarBase):
         reflected method, exactly as the interpreter would; if that answers
         nothing either the receiver stays untyped rather than guessing.
         """
+        right_methods = self._reflected_operator_methods(right, dunder, module_qn)
         results: dict[str, None] = {}
         left_members = _union_members(left) if left else []
-        right_classes = self._get_project_classes(right, module_qn)
-        # `"root" / builder`: a builtin's operator does not take a project
-        # class, so Python runs the right operand's reflected method, as for
-        # an untyped left operand (Greptile, PR #2912).
-        builtins = (
-            self._builtin_members(left_members, dunder, module_qn, right_classes)
-            if right_classes
-            else []
-        )
-        left_members = [member for member in left_members if member not in builtins]
-        forward_missing = not left_members or bool(builtins)
-        for member in left_members:
-            class_qn = self._get_project_class_qn(member, module_qn)
-            if class_qn is None:
-                results.setdefault(member, None)
-                continue
-            lookup, missing = self._get_forward_result(class_qn, right_classes, dunder)
-            forward_missing = forward_missing or missing
-            if lookup.returned:
-                results.setdefault(lookup.returned, None)
-        if forward_missing:
-            for returned in self._get_reflected_results(right_classes, dunder):
-                results.setdefault(returned, None)
-        if not results:
-            return None
-        return f" {cs.PY_UNION_SEPARATOR} ".join(results)
-
-    def _builtin_members(
-        self,
-        members: list[str],
-        dunder: str,
-        module_qn: str,
-        right_classes: list[str],
-    ) -> list[str]:
-        """The builtin value types (`str`, `list`) among `members` that no
-        project class of the name shadows and that leave `dunder` to the
-        right operand: `str` answers `%` itself, for any operand, unless the
-        right operand subclasses `str` and provides its own `__rmod__`."""
-        return [
-            member
-            for member in members
-            if member in cs.PY_BUILTIN_VALUE_TYPES
-            and (
-                dunder not in cs.PY_BUILTIN_TOTAL_OPERATORS.get(member, frozenset())
-                or self._subclass_reflects(member, right_classes, dunder)
+        if not left_members:
+            results.update(
+                dict.fromkeys(
+                    method.returned
+                    for method in right_methods.values()
+                    if method.returned
+                )
             )
-            and self._get_project_class_qn(member, module_qn) is None
-        ]
+        for member in left_members:
+            left_qn = self._get_project_class_qn(member, module_qn)
+            for right_qn, method in right_methods.items():
+                if returned := self._operator_pair_result(
+                    member, left_qn, dunder, right_qn, method
+                ):
+                    results.setdefault(returned, None)
+        return f" {cs.PY_UNION_SEPARATOR} ".join(results) or None
 
-    def _subclass_reflects(
-        self, builtin: str, right_classes: list[str], dunder: str
-    ) -> bool:
-        """Whether a right operand's class subclasses `builtin` and provides
-        the reflected method, which Python then runs before the builtin's own
-        operator: `"%s" % Template("x")` with `Template(str).__rmod__`
-        (Greptile, PR #2912). The builtin's own reflected method is no
-        project method, so any owner found is the subclass's."""
-        reflected = _reflected_dunder(dunder)
-        return any(
-            builtin in self._get_mro(right_qn)
-            and self._get_dunder_return_type(right_qn, reflected).owner is not None
-            for right_qn in right_classes
+    def _reflected_operator_methods(
+        self, right: str | None, dunder: str, module_qn: str
+    ) -> dict[str | None, _DunderLookup]:
+        # A non-project member still takes part in dispatch. In particular,
+        # `str % (Template | str)` has a str branch even when Template
+        # overrides __rmod__. All external right types share that lookup.
+        right_classes = dict.fromkeys(
+            self._get_project_class_qn(member, module_qn)
+            for member in (_union_members(right) if right else [])
         )
-
-    def _get_project_classes(self, union: str | None, module_qn: str) -> list[str]:
-        return [
-            qn
-            for member in (_union_members(union) if union else [])
-            if (qn := self._get_project_class_qn(member, module_qn)) is not None
-        ]
-
-    def _get_forward_result(
-        self, class_qn: str, right_classes: list[str], dunder: str
-    ) -> tuple[_DunderLookup, bool]:
-        """(the lookup that decides for this left class, is the forward method missing)."""
-        priority = self._get_subclass_reflected_type(class_qn, right_classes, dunder)
-        if priority is not None:
-            return priority, False
-        lookup = self._get_dunder_return_type(class_qn, dunder)
-        return lookup, lookup.owner is None
-
-    def _get_reflected_results(
-        self, right_classes: list[str], dunder: str
-    ) -> list[str]:
         reflected = _reflected_dunder(dunder)
-        results: list[str] = []
-        for right_qn in right_classes:
-            returned = self._get_dunder_return_type(right_qn, reflected).returned
-            if returned:
-                results.append(returned)
-        return results
+        return {
+            qn: self._get_dunder_return_type(qn, reflected)
+            if qn is not None
+            else _DunderLookup(None, None)
+            for qn in right_classes or [None]
+        }
+
+    def _operator_pair_result(
+        self,
+        member: str,
+        left_qn: str | None,
+        dunder: str,
+        right_qn: str | None,
+        reflected: _DunderLookup,
+    ) -> str | None:
+        if left_qn is None:
+            if member not in cs.PY_BUILTIN_VALUE_TYPES or right_qn is None:
+                return member
+            # A builtin generally leaves a project operand to its reflected
+            # method. A total operator like str.__mod__ only yields to a
+            # subclass that supplies an override.
+            if dunder in cs.PY_BUILTIN_TOTAL_OPERATORS.get(member, frozenset()) and (
+                reflected.owner is None or member not in self._get_mro(right_qn)
+            ):
+                return member
+            return reflected.returned
+
+        if (
+            right_qn is not None
+            and right_qn != left_qn
+            and reflected.owner is not None
+            and left_qn in self._get_mro(right_qn)
+            and reflected.owner
+            != self._get_dunder_return_type(left_qn, _reflected_dunder(dunder)).owner
+        ):
+            return reflected.returned
+        forward = self._get_dunder_return_type(left_qn, dunder)
+        if forward.owner is None:
+            return reflected.returned
+        return forward.returned
 
     def _get_project_class_qn(self, type_name: str, module_qn: str) -> str | None:
         """The registry qn of a class THIS project defines, else None.
@@ -1619,30 +1597,6 @@ class PythonVariableAnalyzerMixin(_VarBase):
         if not class_qn or self.function_registry.get(class_qn) != NodeType.CLASS:
             return None
         return class_qn
-
-    def _get_subclass_reflected_type(
-        self, left_qn: str, right_classes: list[str], dunder: str
-    ) -> _DunderLookup | None:
-        """The reflected method of a right operand that subclasses the left.
-
-        Python gives it priority only when the subclass PROVIDES the reflected
-        method -- a distinct implementation, not one inherited from the left's
-        own class. `Base` defining both `__truediv__ -> First` and
-        `__rtruediv__ -> Second` with `Derived(Base)` defining neither runs
-        the forward method for `base / derived` and yields First; the
-        inherited `__rtruediv__` is Base's, not Derived's. Returns None when
-        no right class qualifies, so the caller falls through to the forward
-        method.
-        """
-        reflected = _reflected_dunder(dunder)
-        left_owner = self._get_dunder_return_type(left_qn, reflected).owner
-        for right_qn in right_classes:
-            if right_qn == left_qn or left_qn not in self._get_mro(right_qn):
-                continue
-            lookup = self._get_dunder_return_type(right_qn, reflected)
-            if lookup.owner is not None and lookup.owner != left_owner:
-                return lookup
-        return None
 
     def _get_dunder_return_type(self, class_qn: str, dunder: str) -> _DunderLookup:
         """The first class up the bases that defines `dunder`, and its return type."""
