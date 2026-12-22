@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from typer.testing import CliRunner, Result
 
+from codebase_rag import config as cgr_config
 from codebase_rag import constants as cs
 from codebase_rag import cypher_queries as cq
 from codebase_rag.cli import app
@@ -358,3 +359,136 @@ async def test_mcp_cold_registry_dry_run_refusal_unlisted_and_apply(
     assert reg2._live_updater is None
     assert not reg2._persisted_incomplete(PROJECT)
     assert "c=None" in _read(root2, UTIL)
+
+
+@pytest.mark.asyncio
+async def test_mcp_short_name_and_compact_body_transaction(repo: Indexed) -> None:
+    root = repo[0]
+    payload = await _registry(repo).change_signature(
+        qualified_name="helper",
+        new_params=["a", "b", "*", "pad: str"],
+        mapping={"pad": '=""'},
+        body_replacements={"return b * a": "return b * a + pad"},
+        include_details=False,
+        project=PROJECT,
+    )
+    assert isinstance(payload, dict), payload
+    assert payload["applied"], payload
+    assert payload["compact"]
+    assert payload["transaction_id"]
+    assert payload["verdict"]["ok"]
+    assert payload["unmapped_count"] == 0
+    assert "diff" not in payload
+    assert "return b * a + pad" in _read(root, UTIL)
+
+
+@pytest.mark.asyncio
+async def test_mcp_change_signature_honors_allow_sensitive_writes(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = temp_repo / PROJECT
+    src = (
+        "def secret_helper(a: int) -> int:\n"
+        '    """-- fake header"""\n'
+        "    return a\n\n"
+        "def call_star(vals: list[int]) -> int:\n"
+        "    return secret_helper(*vals)\n\n"
+        "def clean_helper(a: int) -> int:\n"
+        "    return a\n\n"
+        "class Vault:\n"
+        '    def auth(self, token: str = "SECRET_TOKEN_999") -> str:\n'
+        "        return token\n"
+    )
+    for rel, text in {"pkg/__init__.py": "", "pkg/app.tfstate.py": src}.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    updater = GraphUpdater(store, root, parsers, queries, project_name=PROJECT)
+    updater.run(force=True)
+    registry = _registry((root, store, updater))
+    target = f"{PROJECT}.pkg.app.tfstate.secret_helper"
+    clean_target = f"{PROJECT}.pkg.app.tfstate.clean_helper"
+    method_target = f"{PROJECT}.pkg.app.tfstate.Vault.auth"
+
+    monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_WRITES", False)
+    monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_READS", False)
+    refused_hit = await registry.change_signature(
+        qualified_name=target,
+        new_params=["*", "a"],
+        body_replacements={"return a": "return a + 1"},
+        project=PROJECT,
+    )
+    refused_miss = await registry.change_signature(
+        qualified_name=target,
+        new_params=["*", "a"],
+        body_replacements={"not_in_file": "return a + 1"},
+        project=PROJECT,
+    )
+    assert isinstance(refused_hit, dict), refused_hit
+    assert isinstance(refused_miss, dict), refused_miss
+    assert "CGR_ALLOW_SENSITIVE_WRITES" in refused_hit.get(cs.DICT_KEY_ERROR, ""), (
+        refused_hit
+    )
+    assert refused_hit == refused_miss
+    assert _read(root, "pkg/app.tfstate.py") == src
+
+    monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_WRITES", True)
+    read_hit = await registry.change_signature(
+        qualified_name=target,
+        new_params=["*", "a"],
+        body_replacements={"return a": "return a + 1"},
+        dry_run=True,
+        project=PROJECT,
+    )
+    read_miss = await registry.change_signature(
+        qualified_name=target,
+        new_params=["*", "a"],
+        body_replacements={"not_in_file": "return a + 1"},
+        dry_run=True,
+        project=PROJECT,
+    )
+    assert isinstance(read_hit, dict), read_hit
+    assert "CGR_ALLOW_SENSITIVE_READS" in read_hit.get(cs.DICT_KEY_ERROR, ""), read_hit
+    assert read_hit == read_miss
+
+    dup_recv = await registry.change_signature(
+        qualified_name=method_target,
+        new_params=["token", "self=None", "CGR_ALLOW_SENSITIVE_READS=None"],
+        dry_run=True,
+        project=PROJECT,
+    )
+    assert isinstance(dup_recv, dict), dup_recv
+    assert "CGR_ALLOW_SENSITIVE_READS" in dup_recv.get(cs.DICT_KEY_ERROR, ""), dup_recv
+    assert "SECRET_TOKEN_999" not in dup_recv.get(cs.DICT_KEY_ERROR, ""), dup_recv
+
+    preview = await registry.change_signature(
+        qualified_name=target,
+        new_params=["*", "a"],
+        dry_run=True,
+        include_details=True,
+        project=PROJECT,
+    )
+    expected_redacted = cs.MCP_DIFF_SENSITIVE_REDACTED.format(path="pkg/app.tfstate.py")
+    assert isinstance(preview, dict), preview
+    assert expected_redacted in preview.get("diff", ""), preview
+    assert "fake header" not in preview.get("diff", ""), preview
+    assert "return a" not in preview.get("diff", ""), preview
+    unmapped = preview.get(cs.KEY_UNMAPPED, [])
+    assert unmapped, preview
+    assert all("*vals" not in str(item.get("reason", "")) for item in unmapped), preview
+    assert all(expected_redacted in str(item.get("reason", "")) for item in unmapped)
+    assert _read(root, "pkg/app.tfstate.py") == src
+
+    monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_READS", True)
+    allowed = await registry.change_signature(
+        qualified_name=clean_target,
+        new_params=["*", "a"],
+        body_replacements={"return a": "return a + 1"},
+        include_details=True,
+        project=PROJECT,
+    )
+    assert isinstance(allowed, dict), allowed
+    assert allowed["applied"], allowed
+    assert "return a + 1" in _read(root, "pkg/app.tfstate.py")

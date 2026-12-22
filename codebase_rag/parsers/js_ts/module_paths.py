@@ -9,7 +9,6 @@ from typing import NamedTuple
 from loguru import logger
 
 from ... import constants as cs
-from ... import logs as ls
 from ...types_defs import JsonValue
 from ...utils.json_io import loads_json
 from ...utils.path_utils import is_regular_file, is_utf8_name, walk_tree
@@ -57,7 +56,7 @@ def _read_workspace_package_name(package_dir: Path, resolved_root: Path) -> str 
         return None
     if not isinstance(manifest_data, dict):
         return None
-    name = manifest_data.get(cs.JS_PACKAGE_NAME_KEY)
+    name = manifest_data.get("name")
     return name if isinstance(name, str) and name else None
 
 
@@ -87,7 +86,9 @@ def discover_js_workspace_packages(repo_path: Path) -> list[tuple[str, Path]]:
         if name := _read_workspace_package_name(package_dir, resolved_root):
             packages.append((name, package_dir))
             logger.debug(
-                ls.IMP_JS_WORKSPACE_PACKAGE, package=name, path=str(package_dir)
+                "JS workspace package: {package} -> {path}",
+                package=name,
+                path=str(package_dir),
             )
     # Deterministic order: longest name first, then lexicographic by name and
     # by directory, so two copies of one package (a vendored fork, an example

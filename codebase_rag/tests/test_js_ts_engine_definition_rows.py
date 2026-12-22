@@ -251,9 +251,16 @@ def written(monkeypatch: pytest.MonkeyPatch) -> Written:
         file_props: Mapping[str, GoFileProps],
         sink: IngestorProtocol,
         then: Callable[[frozenset[tuple[str, str]]], None] | None = None,
+        after_file_relationships: Callable[[str], None] | None = None,
     ) -> frozenset[tuple[str, str]]:
         made.made.append((sink, found))
-        return real(found, file_props, sink, then)
+        return real(
+            found,
+            file_props,
+            sink,
+            then,
+            after_file_relationships=after_file_relationships,
+        )
 
     monkeypatch.setattr(js_ts_engine, "write_definition_rows", recorded)
     return made
@@ -334,8 +341,9 @@ class TestTheIngestorCallsArePythons:
     ) -> None:
         files = _corpus(iter(written_snippets()), "s")
 
-        # The corpus must not shrink unnoticed.
-        assert _assert_calls_are_pythons(files, tmp_path, written) > 25000
+        # The corpus must not shrink unnoticed. #3958's consolidation of the
+        # suite left 24,328 calls; the floor sits some 13% under them.
+        assert _assert_calls_are_pythons(files, tmp_path, written) > 21000
 
     def test_on_generated_files(self, tmp_path: Path, written: Written) -> None:
         rng = random.Random(_SEED)  # noqa: S311 - a reproducible corpus, not a secret
@@ -378,8 +386,9 @@ class TestTheIngestorCallsArePythonsWithTheMembersOn:
     ) -> None:
         files = _corpus(iter(written_snippets()), "s")
 
-        # The corpus must not shrink unnoticed.
-        assert _assert_calls_are_pythons(files, tmp_path, written) > 35000
+        # The corpus must not shrink unnoticed. #3958's consolidation of the
+        # suite left 31,778 calls; the floor sits some 13% under them.
+        assert _assert_calls_are_pythons(files, tmp_path, written) > 27500
 
     def test_on_generated_files(
         self, tmp_path: Path, members_on: None, written: Written
@@ -685,6 +694,52 @@ class TestTheRunWritesTheEnginesRows:
             and edge[4] == "demo.foo.bar.Ctor.m"
         ]
         assert [edge[0] for edge in defines] == [cs.NodeLabel.METHOD]
+
+    def test_a_file_a_reingest_leaves_alone_edited_during_the_read_keeps_pythons(
+        self,
+        tmp_path: Path,
+        previewed: None,
+        monkeypatch: pytest.MonkeyPatch,
+        written: Written,
+    ) -> None:
+        # The re-ingest re-parses `foo/bar.ts` alone; `foo.ts`, whose `Ctor`
+        # the prototype method hangs off in the registry the re-ingest
+        # keeps, loses it while the engine reads the walk and gets it back
+        # after (review on #4003). Rows the engine built against its own
+        # registry would leave the method to its module, though the file
+        # they are for read as pass 2 parsed it: they stay pass 2's.
+        files = {
+            "foo.ts": "export class bar { Ctor() {} }\n",
+            "foo/bar.ts": (
+                "declare const Ctor: any;\nCtor.prototype.m = function () {};\n"
+            ),
+        }
+        repo = _repo(tmp_path / "repo", files)
+        real = GraphUpdater._read_js_ts_on_the_engine
+
+        def edited_during(updater: GraphUpdater) -> None:
+            _edited(repo, {"foo.ts": "export class bar {}\n"})
+            try:
+                real(updater)
+            finally:
+                _edited(repo, {"foo.ts": files["foo.ts"]})
+
+        with ExitStack() as held_open:
+            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            rust = Synced(repo, tmp_path / "rust", _SELECTION, held_open)
+            assert written.last(rust.held) == ["foo.ts", "foo/bar.ts"]
+            _edited(repo, {"foo/bar.ts": files["foo/bar.ts"] + "// edited\n"})
+            python.reingest(["foo/bar.ts"], [])
+            with monkeypatch.context() as racing:
+                racing.setattr(GraphUpdater, "_read_js_ts_on_the_engine", edited_during)
+                rust.reingest(["foo/bar.ts"], [])
+
+            assert written.last(rust.held) == []
+            _assert_same(python.graph, rust.graph, "graph")
+            # What the engine leaves alone it reads as the re-ingest found it.
+            rust.reingest(["foo/bar.ts"], [])
+            assert written.last(rust.held) == ["foo/bar.ts"]
+            _assert_same(python.graph, rust.graph, "graph")
 
     def test_a_file_the_engine_could_not_read_keeps_pass_2s_rows(
         self,

@@ -18,7 +18,7 @@
 //!   its export checks (`qn in function_registry`, which Python asks of the
 //!   whole project, other languages' names included) and its twins are the
 //!   project's. Bytes that changed since the pool read them are read as
-//!   they are, and the file's rows fall back to pass 2's.
+//!   an empty file, and the file's rows fall back to pass 2's.
 //! - **TypeScript's twins** register as Python's registry registers them
 //!   (`Registry::register_js_ts`).
 //! - **Parents.** Each class's `extends` and `implements` that the module's
@@ -42,7 +42,7 @@ use super::imports::{self, Imports, Request, Step, Target};
 use super::parents::{ClassParents, ParentRef};
 use super::reexports::Tables;
 use super::tables::{self, ExportStatement, Exports, Published};
-use super::{read_source, Grammar, Parsers, WalkRules};
+use super::{commonjs, read_source, Grammar, Parsers, WalkRules};
 use crate::engine::go::props::{Value, IS_EXPORTED, NAME};
 use crate::engine::merge::registry::last_part;
 use crate::engine::merge::{Held, Label, ProjectIndex, Registry};
@@ -74,9 +74,9 @@ pub struct Folded {
     pub language: String,
     pub module_qn: String,
     /// The md5 of the bytes read, as lowercase hex; empty when the file
-    /// changed between the pool's read and the fold's second one, which
-    /// matches no md5 pass 2 took, so its rows are pass 2's
-    /// (`kept_files`).
+    /// changed between the pool's read and the fold's second one, and was
+    /// read as an empty file, which matches no md5 pass 2 took, so its rows
+    /// are pass 2's (`kept_files`).
     pub digest: String,
     pub extracted: Extracted,
     /// Each class's `extends` and `implements` as the class pass named
@@ -125,7 +125,7 @@ pub fn fold(
     mut index: ProjectIndex,
     mut files: Vec<Read>,
     inputs: &Inputs<'_>,
-) -> (ProjectIndex, Vec<Folded>) {
+) -> Result<(ProjectIndex, Vec<Folded>), super::reexports::WalkBudgetExceeded> {
     for (held, label) in inputs.held.iter().cloned() {
         index.registry.hold_labelled(held, label);
     }
@@ -137,9 +137,9 @@ pub fn fold(
         .map(|file| fold_file(&mut index, file, inputs, &mut pending, &mut parsers))
         .collect();
     if inputs.index {
-        deferred_bases(&mut index, &folded, inputs, &pending);
+        deferred_bases(&mut index, &folded, inputs, &pending)?;
     }
-    (index, folded)
+    Ok((index, folded))
 }
 
 /// Whether the registry held any name the file asked about before it.
@@ -159,50 +159,28 @@ fn clashes(registry: &Registry, extracted: &Extracted) -> bool {
 /// the class pass named them, then its tables.
 fn fold_file(
     index: &mut ProjectIndex,
-    file: Read,
+    mut file: Read,
     inputs: &Inputs<'_>,
     pending: &mut Pending,
     parsers: &mut Parsers,
 ) -> Folded {
+    let reread = clashes(&index.registry, &file.extracted);
+    if reread {
+        read_again(&mut file, &index.registry, inputs, parsers);
+    }
     let Read {
         walk_index,
         path,
         language,
-        grammar,
+        grammar: _,
         module_qn,
-        mut digest,
+        digest,
         steps,
         exports,
         commonjs,
         symbols,
         mut extracted,
     } = file;
-    let reread = clashes(&index.registry, &extracted);
-    if reread {
-        // The bytes the pool parsed parse again to the same tree, which
-        // lives only while the file is read again. Bytes edited since, or
-        // gone, are read as they are now: the registry takes the names they
-        // make, the file's tables stay the first bytes', and the empty md5
-        // leaves its rows to pass 2.
-        let (source, again) = read_source(inputs.root, &path).unwrap_or_default();
-        if again != digest {
-            digest.clear();
-        }
-        if let Some(tree) = parsers
-            .of(grammar)
-            .and_then(|parser| parser.parse(&source, None))
-        {
-            extracted = extract::extract(
-                tree.root_node(),
-                &source,
-                grammar,
-                &path,
-                &module_qn,
-                inputs.rules,
-                Names::over(&index.registry),
-            );
-        }
-    }
     let resolve = |request: &Request| &inputs.targets[&(module_qn.clone(), request.clone())];
     let imports = imports::build(&module_qn, &steps, resolve);
     super::parents::resolve(&mut extracted.classes, &imports.mapping);
@@ -246,7 +224,6 @@ fn fold_file(
         .insert(module_qn.clone(), imports.mapping.clone());
     let table = tables::export_table(
         &module_qn,
-        &steps,
         &exports,
         commonjs.as_deref(),
         &imports.mapping,
@@ -265,6 +242,42 @@ fn fold_file(
         symbols,
         reread,
     }
+}
+
+/// `file` read again from the disk, over the registry as the walk left it.
+/// The bytes the pool parsed parse again to the same tree, which lives only
+/// while the file is read again. Bytes edited since, or gone, are read as
+/// an empty file: the new bytes' definitions beside the first bytes'
+/// imports could extend a base neither imports, so the file holds nothing
+/// in the run's index, and its empty md5 leaves its rows to pass 2.
+fn read_again(file: &mut Read, registry: &Registry, inputs: &Inputs<'_>, parsers: &mut Parsers) {
+    let (mut source, digest) = read_source(inputs.root, &file.path).unwrap_or_default();
+    let changed = digest != file.digest;
+    if changed {
+        source.clear();
+        file.digest.clear();
+    }
+    let Some(tree) = parsers
+        .of(file.grammar)
+        .and_then(|parser| parser.parse(&source, None))
+    else {
+        return;
+    };
+    let root = tree.root_node();
+    if changed {
+        file.steps = imports::read(root, file.grammar, &source);
+        (file.exports, file.symbols) = tables::read(root, &source);
+        file.commonjs = commonjs::published(root, &source);
+    }
+    file.extracted = extract::extract(
+        root,
+        &source,
+        file.grammar,
+        &file.path,
+        &file.module_qn,
+        inputs.rules,
+        Names::over(registry),
+    );
 }
 
 /// Where a file sits: its module and its place in the walk.
@@ -395,7 +408,7 @@ fn deferred_bases(
     folded: &[Folded],
     inputs: &Inputs<'_>,
     pending: &Pending,
-) {
+) -> Result<(), super::reexports::WalkBudgetExceeded> {
     let exports: HashMap<String, Exports> = folded
         .iter()
         .map(|file| (file.module_qn.clone(), file.exports.clone()))
@@ -418,15 +431,17 @@ fn deferred_bases(
             missing: inputs.missing,
             project_name: inputs.project_name,
         };
-        pending
+        let mut resolved = Vec::new();
+        for entry in pending
             .deferred
             .iter()
             .filter(|entry| index.registry.entry(&entry.child).is_some())
-            .filter_map(|entry| {
-                let parent = stage.resolve(entry)?;
-                Some((entry.child.clone(), entry.base_index, parent))
-            })
-            .collect()
+        {
+            if let Some(parent) = stage.resolve(entry)? {
+                resolved.push((entry.child.clone(), entry.base_index, parent));
+            }
+        }
+        resolved
     };
     for (child, base_index, parent) in named {
         if let Some(slot) = index
@@ -437,6 +452,7 @@ fn deferred_bases(
             *slot = parent;
         }
     }
+    Ok(())
 }
 
 /// The simple names a search for the files' bases asks for: each written

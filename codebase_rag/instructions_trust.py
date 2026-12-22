@@ -56,9 +56,7 @@ def _read_store(store: Path) -> dict[str, str]:
     except (OSError, ValueError) as e:
         # Unreadable is treated as empty: nothing is approved, so the worst
         # case is being asked again, never loading an unapproved file.
-        logger.warning(
-            logs.CGR_INSTRUCTIONS_STORE_UNREADABLE.format(path=store, error=e)
-        )
+        logger.warning(f"Ignoring unreadable instruction approvals {store}: {e}")
         return {}
     if not isinstance(data, dict):
         return {}
