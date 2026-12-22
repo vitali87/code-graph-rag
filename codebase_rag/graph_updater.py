@@ -147,7 +147,8 @@ from .parsers.go_call_sites import (
     GoFileEdit,
     GoFunctionBefore,
     HandedValue,
-    dropped_values,
+    changed_callbacks,
+    dropped_receivers,
     handed_functions,
     package_dir,
     read_go_edit,
@@ -11369,7 +11370,8 @@ class GraphUpdater:
             before = self._go_functions_before(self.ingestor, keys)
             before_imports = self._go_imports_before(self.ingestor, keys)
             handed: dict[str, tuple[HandedValue, ...]] = {}
-            dropped: set[tuple[str, str]] = set()
+            edits_by_key: list[tuple[str, GoFileEdit]] = []
+            candidates: set[tuple[str, str]] = set()
             for key in keys:
                 if (
                     edit := self._read_go_edit(key, known[key][0], before[key])
@@ -11385,8 +11387,13 @@ class GraphUpdater:
                     ),
                 )
                 handed[key] = tuple(handed_functions(edit, defined))
-                dropped |= dropped_values(key, edit, before[key])
-            receivers = self._flow_callback_receivers(self.ingestor, dropped)
+                edits_by_key.append((key, edit))
+                candidates |= changed_callbacks(key, edit, before[key])
+            receivers_by_cb = self._flow_callback_receivers(self.ingestor, candidates)
+            stale: set[str] = set()
+            for key, edit in edits_by_key:
+                stale |= dropped_receivers(key, edit, before[key], receivers_by_cb)
+            receivers = frozenset(stale)
         except Exception:
             if not self._is_full_build:
                 raise
@@ -11505,11 +11512,11 @@ class GraphUpdater:
 
     def _flow_callback_receivers(
         self, ingestor: QueryProtocol, callbacks: Collection[tuple[str, str]]
-    ) -> frozenset[str]:
-        """The files holding a flow edge into one of `callbacks`, as (path,
-        name)."""
+    ) -> dict[tuple[str, str], set[tuple[str, str]]]:
+        """Each callback `(path, name)` in `callbacks` mapped to the
+        `(receiver_path, receiver_name)` pairs holding a flow edge into it."""
         if not callbacks:
-            return frozenset()
+            return {}
         rows = ingestor.fetch_all(
             cs.CYPHER_FLOW_CALLBACK_RECEIVERS,
             {
@@ -11517,12 +11524,21 @@ class GraphUpdater:
                 cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
             },
         )
-        return frozenset(
-            caller
-            for row in rows
-            if isinstance(caller := row.get(cs.KEY_CALLER_PATH), str)
-            and (row.get(cs.KEY_TARGET_PATH), row.get(cs.KEY_TARGET_NAME)) in callbacks
-        )
+        grouped: dict[tuple[str, str], set[tuple[str, str]]] = {}
+        for row in rows:
+            caller = row.get(cs.KEY_CALLER_PATH)
+            caller_name = row.get(cs.KEY_NAME)
+            target_path = row.get(cs.KEY_TARGET_PATH)
+            target_name = row.get(cs.KEY_TARGET_NAME)
+            if (
+                isinstance(caller, str)
+                and isinstance(caller_name, str)
+                and isinstance(target_path, str)
+                and isinstance(target_name, str)
+                and (key := (target_path, target_name)) in callbacks
+            ):
+                grouped.setdefault(key, set()).add((caller, caller_name))
+        return grouped
 
     def _resolve_flow_definitions(
         self,

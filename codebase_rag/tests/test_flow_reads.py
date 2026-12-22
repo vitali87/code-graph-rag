@@ -223,6 +223,11 @@ def test_an_edited_go_files_functions_and_its_callbacks_receivers_are_read(
         for row in values
     ] == [("proj.q.q.Main", "p/p.go", "A")]
     assert [
-        (row[cs.KEY_CALLER_PATH], row[cs.KEY_TARGET_PATH], row[cs.KEY_TARGET_NAME])
+        (
+            row[cs.KEY_CALLER_PATH],
+            row[cs.KEY_NAME],
+            row[cs.KEY_TARGET_PATH],
+            row[cs.KEY_TARGET_NAME],
+        )
         for row in receivers
-    ] == [("p/p.go", "p/p.go", "A")]
+    ] == [("p/p.go", "Apply", "p/p.go", "A")]

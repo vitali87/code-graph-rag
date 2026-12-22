@@ -3366,12 +3366,15 @@ class _StatefulIngestor:
         raw_paths = params.get(cs.CYPHER_PARAM_PATHS)
         paths = set(raw_paths) if isinstance(raw_paths, list) else set()
         prefix = _str(params.get(cs.KEY_PROJECT_PREFIX))
-        found: set[tuple[str, str, str]] = set()
+        found: set[tuple[str, str, str, str]] = set()
         for (from_label, from_val), edges in self._out.items():
             receiver = self.nodes.get((from_label, from_val), {})
             caller_path = receiver.get(cs.KEY_PATH)
-            if not isinstance(caller_path, str) or not str(_text(from_val)).startswith(
-                prefix
+            caller_name = receiver.get(cs.KEY_NAME)
+            if (
+                not isinstance(caller_path, str)
+                or not isinstance(caller_name, str)
+                or not str(_text(from_val)).startswith(prefix)
             ):
                 continue
             for edge in edges:
@@ -3387,14 +3390,15 @@ class _StatefulIngestor:
                     and str(_text(to_val)).startswith(prefix)
                     and self.edge_props.get(edge, {}).get(cs.KEY_VIA_PARAM) is not None
                 ):
-                    found.add((caller_path, target_path, target_name))
+                    found.add((caller_path, caller_name, target_path, target_name))
         return [
             {
                 cs.KEY_CALLER_PATH: caller,
+                cs.KEY_NAME: caller_name,
                 cs.KEY_TARGET_PATH: target_path,
                 cs.KEY_TARGET_NAME: target_name,
             }
-            for caller, target_path, target_name in sorted(found)
+            for caller, caller_name, target_path, target_name in sorted(found)
         ]
 
     def _flow_go_import_rows(self, params: PropertyDict) -> list[ResultRow]:

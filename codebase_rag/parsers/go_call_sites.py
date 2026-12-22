@@ -39,7 +39,7 @@ every logger it has, where `fmt.Errorf` invokes none.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
@@ -64,11 +64,15 @@ class HandedValue(NamedTuple):
 
 
 class ChangedFunction(NamedTuple):
-    # A top-level function or method of the edited file: its name, and the
+    # A top-level function or method of the edited file: its name, the
     # functions its calls hand on (a bare name once for each package it may
-    # bind in).
+    # bind in), the import aliases (or None for a bare callee) of calls that
+    # pass candidate callbacks, and each (receiver_pkg, receiver_name,
+    # callback_pkg, callback_name) handoff whose receiver package is known.
     name: str
     handed: tuple[HandedValue, ...]
+    callee_aliases: frozenset[str | None] = frozenset()
+    handed_to: frozenset[tuple[str, str, str, str]] = frozenset()
 
     def hands_on(self, package: str, name: str) -> bool:
         """Whether one of the function's calls hands `package`'s function
@@ -76,6 +80,13 @@ class ChangedFunction(NamedTuple):
         return any(
             (value.package, value.name) == (package, name) for value in self.handed
         )
+
+    def hands_to(
+        self, receiver_package: str, receiver_name: str, package: str, name: str
+    ) -> bool:
+        """Whether one of the function's calls hands `package`'s `name` to
+        `receiver_package`'s `receiver_name`."""
+        return (receiver_package, receiver_name, package, name) in self.handed_to
 
 
 class GoFileEdit(NamedTuple):
@@ -115,9 +126,10 @@ def read_go_edit(
         name_node = declaration.child_by_field_name(cs.FIELD_NAME)
         if not (name := safe_decode_text(name_node)):
             continue
-        function = ChangedFunction(
-            name, _Reader(declaration, imports, own_package).handed()
-        )
+        handed, callee_aliases, handed_to = _Reader(
+            declaration, imports, own_package
+        ).scan()
+        function = ChangedFunction(name, handed, callee_aliases, handed_to)
         if digest in old_hashes:
             held.append((digest, function))
         else:
@@ -183,26 +195,85 @@ class _Reader:
         self._imports = imports
         self._own = own_package
 
-    def handed(self) -> tuple[HandedValue, ...]:
+    def scan(
+        self,
+    ) -> tuple[
+        tuple[HandedValue, ...],
+        frozenset[str | None],
+        frozenset[tuple[str, str, str, str]],
+    ]:
         found: list[HandedValue] = []
+        callee_aliases: set[str | None] = set()
+        handed_to: set[tuple[str, str, str, str]] = set()
         for call in _nodes(self._declaration, frozenset({cs.TS_GO_CALL_EXPRESSION})):
-            found.extend(self._call_values(call))
-        return tuple(found)
+            self._scan_call(call, found, callee_aliases, handed_to)
+        return tuple(found), frozenset(callee_aliases), frozenset(handed_to)
 
-    def _call_values(self, call: Node) -> list[HandedValue]:
+    def _scan_call(
+        self,
+        call: Node,
+        found: list[HandedValue],
+        callee_aliases: set[str | None],
+        handed_to: set[tuple[str, str, str, str]],
+    ) -> None:
         callee = call.child_by_field_name(cs.FIELD_FUNCTION)
         arguments = call.child_by_field_name(cs.FIELD_ARGUMENTS)
-        if callee is None or arguments is None or self._outside(callee):
-            return []
-        if not (callee_name := _member_name(callee)):
-            return []
+        if callee is None or arguments is None:
+            return
         # Counted as the call pass counts them (`callable_flow_scope._arguments`):
         # among the argument list's named children, a comment included.
-        return [
-            HandedValue(callee_name, position, package, name)
+        arg_values = [
+            (position, package, name)
             for position, argument in enumerate(arguments.named_children)
             for package, name in self._values(argument)
         ]
+        if not arg_values:
+            return
+        has_alias, alias = self._callee_alias(callee)
+        if has_alias:
+            callee_aliases.add(alias)
+        if self._outside(callee) or not (callee_name := _member_name(callee)):
+            return
+        callee_pkgs = self._callee_packages(callee)
+        for position, package, name in arg_values:
+            found.append(HandedValue(callee_name, position, package, name))
+            for callee_pkg in callee_pkgs:
+                handed_to.add((callee_pkg, callee_name, package, name))
+
+    @staticmethod
+    def _callee_alias(callee: Node) -> tuple[bool, str | None]:
+        """(True, alias) for a selector whose operand is an unshadowed identifier,
+        (True, None) for an unshadowed bare callee (affected by dot imports),
+        or (False, None) otherwise."""
+        if callee.type == cs.TS_GO_IDENTIFIER:
+            name = safe_decode_text(callee)
+            return (
+                (True, None)
+                if name and not binds_locally(callee, name)
+                else (False, None)
+            )
+        if callee.type != cs.TS_GO_SELECTOR_EXPRESSION:
+            return False, None
+        operand = callee.child_by_field_name(cs.FIELD_OPERAND)
+        if (
+            operand is not None
+            and operand.type == cs.TS_GO_IDENTIFIER
+            and (alias := safe_decode_text(operand))
+            and not binds_locally(operand, alias)
+        ):
+            return True, alias
+        return False, None
+
+    def _callee_packages(self, callee: Node) -> tuple[str, ...]:
+        """The project packages `callee` can bind in when statically known from
+        imports alone; empty for a selector on a local/expression receiver."""
+        if callee.type == cs.TS_GO_IDENTIFIER:
+            name = safe_decode_text(callee)
+            if name and not binds_locally(callee, name):
+                return (self._own, *self._imports.dotted)
+            return ()
+        pkg = self._package(callee)
+        return (pkg,) if pkg is not None else ()
 
     def _values(self, argument: Node) -> list[tuple[str, str]]:
         """The package and name of each project function `argument` may
@@ -297,6 +368,7 @@ def _function_rebound(
     old_named: Collection[tuple[str, str]],
     defined: Collection[tuple[str, str]],
     changed_packages: frozenset[str] | None,
+    changed_aliases: frozenset[str | None] | None,
 ) -> bool:
     handed_defined = {
         (value.package, value.name)
@@ -306,8 +378,14 @@ def _function_rebound(
     if any(pair not in old_named for pair in handed_defined):
         return True
     if changed_packages is not None:
-        return any(pkg in changed_packages for pkg, _name in handed_defined) or any(
+        if any(pkg in changed_packages for pkg, _name in handed_defined) or any(
             pkg in changed_packages for pkg, _name in old_named
+        ):
+            return True
+        return bool(
+            (handed_defined or old_named)
+            and changed_aliases
+            and (changed_aliases & function.callee_aliases)
         )
     return bool(handed_defined) and (
         len(handed_defined) > 1 or any(pair not in handed_defined for pair in old_named)
@@ -323,27 +401,32 @@ def rebound(
     """`edit` with each function whose code held counted as changed when its
     calls may hand on another function of the project (`defined`, as
     (package, name)) than before: it now hands on one it never named, or an
-    import binding of a package it touches changed (so swapping aliases
-    re-walks receivers even when the new callback was already referenced by
-    an assignment, CodeRabbit on PR #3986). When `before_imports` is absent,
-    falls back conservatively if stored references cannot distinguish a
-    handoff from an assignment. The others keep their fast path."""
+    import binding of a package it touches or calls through changed (so
+    swapping aliases or retargeting a receiver import re-walks receivers even
+    when the callback stays the same, CodeRabbit & Greptile on PR #3986). When
+    `before_imports` is absent, falls back conservatively if stored references
+    cannot distinguish a handoff from an assignment. The others keep their
+    fast path."""
     named: dict[str, set[tuple[str, str]]] = {}
     for function in before:
         named.setdefault(function.anchor_hash, set()).update(
             (package_dir(path), name) for path, name in function.values
         )
-    changed_packages: frozenset[str] | None = (
-        None
-        if before_imports is None
-        else frozenset(
-            pkg for _alias, pkg in (edit.imports ^ frozenset(before_imports))
-        )
+    import_diff = (
+        None if before_imports is None else edit.imports ^ frozenset(before_imports)
+    )
+    changed_packages = (
+        None if import_diff is None else frozenset(pkg for _alias, pkg in import_diff)
+    )
+    changed_aliases = (
+        None if import_diff is None else frozenset(alias for alias, _pkg in import_diff)
     )
     moved = {
         digest
         for digest, function in edit.held
-        if _function_rebound(function, named.get(digest, ()), defined, changed_packages)
+        if _function_rebound(
+            function, named.get(digest, ()), defined, changed_packages, changed_aliases
+        )
     }
     if not moved:
         return edit
@@ -382,3 +465,55 @@ def dropped_values(
             and not any(later.hands_on(package_dir(path), name) for later in now)
         )
     return dropped
+
+
+def changed_callbacks(
+    key: str, edit: GoFileEdit, before: Iterable[GoFunctionBefore]
+) -> set[tuple[str, str]]:
+    """The functions of other files, as (path, name), named as values by a
+    changed or rebound function of `key`."""
+    return {
+        (path, name)
+        for function in before
+        if function.anchor_hash not in edit.hashes
+        for path, name in function.values
+        if path != key
+    }
+
+
+def _stale_for_function(
+    key: str,
+    values: Collection[tuple[str, str]],
+    now: Collection[ChangedFunction],
+    receivers_by_callback: Mapping[tuple[str, str], Collection[tuple[str, str]]],
+) -> Iterator[str]:
+    for path, name in values:
+        if path == key:
+            continue
+        cb_pkg = package_dir(path)
+        for recv_path, recv_name in receivers_by_callback.get((path, name), ()):
+            if not any(
+                later.hands_to(package_dir(recv_path), recv_name, cb_pkg, name)
+                for later in now
+            ):
+                yield recv_path
+
+
+def dropped_receivers(
+    key: str,
+    edit: GoFileEdit,
+    before: Iterable[GoFunctionBefore],
+    receivers_by_callback: Mapping[tuple[str, str], Collection[tuple[str, str]]],
+) -> set[str]:
+    """Receiver files holding a flow edge into a callback named by a changed
+    or rebound function of `key` that no longer hands that callback to that
+    receiver (Greptile P1 on PR #3986)."""
+    stale: set[str] = set()
+    for function in before:
+        if function.anchor_hash in edit.hashes:
+            continue
+        now = [later for later in edit.changed if later.name == function.name]
+        stale.update(
+            _stale_for_function(key, function.values, now, receivers_by_callback)
+        )
+    return stale

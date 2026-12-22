@@ -417,3 +417,80 @@ def test_swapped_import_aliases_rebound_even_when_target_already_referenced() ->
         before_imports=prior_imports,
     )
     assert comment_only.changed == ()
+
+
+_RECEIVER_REBOUND = (
+    'package q\n\nimport (\n\trun "example.com/m/a"\n\t"example.com/m/h"\n)\n\n'
+    "func Use() int {\n\treturn run.Apply(h.Callback)\n}\n\n"
+    "func Keep() {\n\t_ = h.Callback\n}\n"
+)
+
+
+def test_receiver_import_change_rebinds_and_refreshes_old_receiver() -> None:
+    # Greptile P1 on PR #3986: moving `run` from package `a` to `b` (or to an
+    # external package) while `h.Callback` stays unchanged must still mark Use
+    # changed and drop `a.Apply` as a stale receiver.
+    from codebase_rag.parsers.go_call_sites import dropped_receivers
+
+    before = [
+        GoFunctionBefore(name, digest, frozenset({("h/h.go", "Callback")}))
+        for name, digest in zip(
+            ("Use", "Keep"), _ordered_hashes(_RECEIVER_REBOUND), strict=True
+        )
+    ]
+    defined = {("h", "Callback")}
+    prior_imports = frozenset({("run", "a"), ("h", "h")})
+    existing = {("h/h.go", "Callback"): {("a/a.go", "Apply")}}
+
+    moved_to_b = _RECEIVER_REBOUND.replace(
+        'run "example.com/m/a"', 'run "example.com/m/b"'
+    )
+    edit_b = rebound(
+        _edit(_RECEIVER_REBOUND, moved_to_b),
+        before,
+        defined,
+        before_imports=prior_imports,
+    )
+    assert [fn.name for fn in edit_b.changed] == ["Use"]
+    assert handed_functions(edit_b, defined) == [
+        HandedValue("Apply", 0, "h", "Callback")
+    ]
+    assert dropped_receivers("q/q.go", edit_b, before, existing) == {"a/a.go"}
+
+    moved_to_ext = _RECEIVER_REBOUND.replace('run "example.com/m/a"', 'run "fmt"')
+    edit_ext = rebound(
+        _edit(_RECEIVER_REBOUND, moved_to_ext),
+        before,
+        defined,
+        before_imports=prior_imports,
+    )
+    assert [fn.name for fn in edit_ext.changed] == ["Use"]
+    assert dropped_receivers("q/q.go", edit_ext, before, existing) == {"a/a.go"}
+
+
+def test_moved_handoff_drops_old_receiver_even_when_callback_stays_handed() -> None:
+    # Greptile P1 on PR #3986: changing `a.Apply(h.Callback)` to `b.Run(h.Callback)`
+    # still hands `h.Callback` on, so `dropped_receivers` must still refresh `a.Apply`.
+    from codebase_rag.parsers.go_call_sites import dropped_receivers
+
+    site = (
+        'package q\n\nimport (\n\t"example.com/m/a"\n\t"example.com/m/b"\n'
+        '\t"example.com/m/h"\n)\n\n'
+        "func Use() int {\n\treturn a.Apply(h.Callback)\n}\n"
+    )
+    before = [
+        GoFunctionBefore(
+            "Use", next(iter(_hashes(site))), frozenset({("h/h.go", "Callback")})
+        )
+    ]
+    existing = {("h/h.go", "Callback"): {("a/a.go", "Apply")}}
+
+    moved = site.replace("a.Apply(h.Callback)", "b.Run(h.Callback)")
+    assert dropped_receivers("q/q.go", _edit(site, moved), before, existing) == {
+        "a/a.go"
+    }
+
+    kept = site.replace(
+        "return a.Apply(h.Callback)", "_ = 1\n\treturn a.Apply(h.Callback)"
+    )
+    assert dropped_receivers("q/q.go", _edit(site, kept), before, existing) == set()

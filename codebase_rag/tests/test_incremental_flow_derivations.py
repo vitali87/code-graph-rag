@@ -994,6 +994,74 @@ def test_swapped_go_import_aliases_with_saved_reference_resync_receiver(
     assert ("proj.p.p.Apply", "proj.a.a.Callback") not in edges
 
 
+_GO_RECEIVER_RETARGET = {
+    "go.mod": _GO_WRAP["go.mod"],
+    "a/a.go": "package a\n\nfunc Apply(fn func() int) int {\n\treturn fn()\n}\n",
+    "b/b.go": (
+        "package b\n\nfunc Apply(fn func() int) int {\n\treturn fn()\n}\n\n"
+        "func Run(fn func() int) int {\n\treturn fn()\n}\n"
+    ),
+    "h/h.go": "package h\n\nfunc Callback() int { return 1 }\n",
+    "q/q.go": (
+        'package q\n\nimport (\n\trun "example.com/m/a"\n\t"example.com/m/h"\n)\n\n'
+        "func Use() int {\n\treturn run.Apply(h.Callback)\n}\n"
+    ),
+}
+
+
+@pytest.mark.usefixtures("treesitter_go")
+@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
+def test_go_receiver_import_change_moves_flow_edge_between_receivers(
+    temp_repo: Path, mode: str
+) -> None:
+    # Greptile P1 on PR #3986: keeping `run.Apply(h.Callback)` unchanged while
+    # moving `run` from package `a` to `b` must re-walk both `a.Apply` and
+    # `b.Apply` so the flow edge moves cleanly from `a.Apply` to `b.Apply`.
+    root = temp_repo / PROJECT
+    _materialise(root, _GO_RECEIVER_RETARGET)
+    assert ("proj.a.a.Apply", "proj.h.h.Callback") in _flow_edges(root)
+
+    retargeted = _GO_RECEIVER_RETARGET["q/q.go"].replace(
+        'run "example.com/m/a"', 'run "example.com/m/b"'
+    )
+    got = _late_flow_sync(root, {"q/q.go": retargeted}, mode)
+
+    assert got == {"a/a.go", "b/b.go", "q/q.go"}, sorted(got)
+    edges = _flow_edges(root)
+    assert ("proj.b.b.Apply", "proj.h.h.Callback") in edges
+    assert ("proj.a.a.Apply", "proj.h.h.Callback") not in edges
+
+
+@pytest.mark.usefixtures("treesitter_go")
+@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
+def test_go_moved_handoff_refreshes_old_and_new_receivers(
+    temp_repo: Path, mode: str
+) -> None:
+    # Greptile P1 on PR #3986: changing `a.Apply(h.Callback)` to
+    # `b.Run(h.Callback)` keeps handing `h.Callback` on, so the sync must still
+    # refresh `a/a.go` to drop the stale `a.Apply -> h.Callback` edge.
+    root = temp_repo / PROJECT
+    initial = {
+        **_GO_RECEIVER_RETARGET,
+        "q/q.go": (
+            'package q\n\nimport (\n\t"example.com/m/a"\n\t"example.com/m/b"\n'
+            '\t"example.com/m/h"\n)\n\n'
+            "var _ = b.Run\n\n"
+            "func Use() int {\n\treturn a.Apply(h.Callback)\n}\n"
+        ),
+    }
+    _materialise(root, initial)
+    assert ("proj.a.a.Apply", "proj.h.h.Callback") in _flow_edges(root)
+
+    moved = initial["q/q.go"].replace("a.Apply(h.Callback)", "b.Run(h.Callback)")
+    got = _late_flow_sync(root, {"q/q.go": moved}, mode)
+
+    assert got == {"a/a.go", "b/b.go", "q/q.go"}, sorted(got)
+    edges = _flow_edges(root)
+    assert ("proj.b.b.Run", "proj.h.h.Callback") in edges
+    assert ("proj.a.a.Apply", "proj.h.h.Callback") not in edges
+
+
 # Two functions sharing the simple name `run` invoke position 0 under
 # different parameter names (`cb` vs `fn`): both keyword names must be kept so
 # `wrap` forwarding via `run(fn=cb)` brings in `entry.py`.

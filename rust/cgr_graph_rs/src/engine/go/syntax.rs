@@ -129,6 +129,7 @@ names! {
         FIELD_OPERAND = "operand",
         FIELD_PACKAGE = "package",
         FIELD_PARAMETERS = "parameters",
+        FIELD_PATH = "path",
         FIELD_RECEIVER = "receiver",
         FIELD_RESULT = "result",
         FIELD_RIGHT = "right",

@@ -1596,6 +1596,7 @@ CYPHER_FLOW_CALLBACK_RECEIVERS = (
     "AND receiver.qualified_name STARTS WITH $project_prefix "
     "AND callback.qualified_name STARTS WITH $project_prefix "
     "RETURN DISTINCT receiver.path AS caller_path, "
+    "receiver.name AS name, "
     "callback.path AS target_path, callback.name AS target_name"
 )
 CYPHER_FLOW_GO_IMPORTS = (
