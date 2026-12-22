@@ -13449,6 +13449,25 @@ class GraphUpdater:
         self._reingest_pinned_sources[key] = raw
         return self._delombok_overlay.get(key, raw)
 
+    def _read_reingest_flow_source(
+        self,
+        planned_bytes: dict[str, bytes],
+        changed_keys: set[str],
+        key: str,
+    ) -> tuple[Path, bytes] | None:
+        if (path := self._member_file_on_disk(key)) is None:
+            return None
+        try:
+            raw = _read_planned_bytes(planned_bytes, key, path)
+        except OSError:
+            if not self._changes_only_js_config(changed_keys):
+                raise
+            self._mark_unreadable_for_retry([key])
+            return None
+        if raw is None:
+            return None
+        return path, self._delombok_overlay.get(key, raw)
+
     def _reingest_callable_flow_passers(
         self,
         present: dict[str, Path],
@@ -13459,7 +13478,8 @@ class GraphUpdater:
         """On-disk files the re-parse needs to re-derive a callable-flow edge
         out of a re-parsed file, beside `present` and the files it `joined`."""
         passers: dict[str, Path] = {}
-        taken = {*present, *gone, *joined}
+        changed_keys = {*present, *gone}
+        taken = {*changed_keys, *joined}
         # Raw bytes read while planning the flow closure: every file included in
         # the re-parse is pinned in `_reingest_pinned_sources` so interface
         # judgment, flow planning, parsing and hashing observe the same bytes.
@@ -13483,18 +13503,7 @@ class GraphUpdater:
             return queued
 
         def read(key: str) -> tuple[Path, bytes] | None:
-            if (path := self._member_file_on_disk(key)) is None:
-                return None
-            try:
-                raw = _read_planned_bytes(planned_bytes, key, path)
-            except OSError:
-                if not self._changes_only_js_config({*present, *gone}):
-                    raise
-                self._mark_unreadable_for_retry([key])
-                return None
-            if raw is None:
-                return None
-            return path, self._delombok_overlay.get(key, raw)
+            return self._read_reingest_flow_source(planned_bytes, changed_keys, key)
 
         initial = [
             (path, key, data)

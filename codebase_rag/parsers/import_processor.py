@@ -938,6 +938,17 @@ class _ActiveFrame:
     climbed: bool = False
 
 
+@dataclass
+class _ResolveState:
+    cfg: Path
+    walk: _ExtendsWalk
+    frames: list[_ActiveFrame]
+    above_by_id: dict[str, list[tuple[str, ...]]]
+    stack: list[tuple[Path, bool]]
+    climbed_hits: int
+    impure_events: int = 0
+
+
 def _own_base_url(config: Path, data: dict, repo_path: Path) -> str | None:
     options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
     if isinstance(options, dict) and options.get(cs.TS_BASE_URL_KEY):
@@ -1077,6 +1088,73 @@ class _ConfigReader:
             frames[-1], frame.base_url, frame.custom_conditions, has_unread, climbed
         )
 
+    def _apply_cached_summary(
+        self, state: _ResolveState, current: Path, summary: _ResolvedChain
+    ) -> None:
+        state.walk.visited.add(current)
+        if summary.has_unread:
+            self.unread.add(state.cfg)
+            self._unread_hits += 1
+        if summary.climbed:
+            state.walk.climbed = True
+            state.climbed_hits += 1
+            self._note_unproven(state.walk, state.cfg)
+        _merge_frame(
+            state.frames[-1],
+            summary.base_url,
+            summary.custom_conditions,
+            summary.has_unread,
+            summary.climbed,
+        )
+
+    def _visit_extends_node(self, state: _ResolveState, current: Path) -> None:
+        if (summary := self._summaries.get(current)) is not None:
+            self._apply_cached_summary(state, current, summary)
+            return
+        place = self._place(current)
+        if state.walk.ends_at(place, state.above_by_id.get(place.identity, ())):
+            state.impure_events += 1
+            self._note_unproven(state.walk, state.cfg)
+            return
+        state.walk.visited.add(current)
+        node_unread = self._unread_hits
+        node_climbed = state.climbed_hits
+        node_impure = state.impure_events
+        if not (cur_data := self.load(current, state.cfg)):
+            return
+        self._record_keys(current, cur_data)
+        if _climbs_above_root(cur_data, current, self.repo_path):
+            state.walk.climbed = True
+            state.climbed_hits += 1
+        self._note_unproven(state.walk, state.cfg)
+        cur_base_url = _own_base_url(current, cur_data, self.repo_path)
+        cur_conditions = _own_custom_conditions(cur_data)
+        bases = self._extends(cur_data, current, state.cfg)
+        if bases:
+            state.above_by_id.setdefault(place.identity, []).append(place.folders)
+            state.frames.append(
+                _ActiveFrame(
+                    path=current,
+                    place=place,
+                    base_url=cur_base_url,
+                    custom_conditions=cur_conditions,
+                    unread_hits=node_unread,
+                    climbed_hits=node_climbed,
+                    impure_events=node_impure,
+                )
+            )
+            state.stack.append((current, True))
+            state.stack.extend((base, False) for base in reversed(bases))
+            return
+        leaf_unread = self._unread_hits > node_unread
+        leaf_climbed = state.climbed_hits > node_climbed
+        self._summaries[current] = _ResolvedChain(
+            cur_base_url, cur_conditions, leaf_unread, leaf_climbed
+        )
+        _merge_frame(
+            state.frames[-1], cur_base_url, cur_conditions, leaf_unread, leaf_climbed
+        )
+
     def resolve(self, cfg: Path) -> _ResolvedChain:
         # Effective `baseUrl` and `customConditions` of `cfg`, resolved depth
         # first across `extends` (last-listed entry first). `cfg` itself is
@@ -1115,91 +1193,37 @@ class _ConfigReader:
             climbed_hits=climbed_hits,
             impure_events=0,
         )
-        frames: list[_ActiveFrame] = [root_frame]
-        above_by_id: dict[str, list[tuple[str, ...]]] = {
-            root_place.identity: [root_place.folders]
-        }
-        impure_events = 0
-        stack: list[tuple[Path, bool]] = [
-            (base, False) for base in reversed(self._extends(data, cfg, cfg))
-        ]
-        while stack:
-            current, is_leaving = stack.pop()
+        state = _ResolveState(
+            cfg=cfg,
+            walk=walk,
+            frames=[root_frame],
+            above_by_id={root_place.identity: [root_place.folders]},
+            stack=[(base, False) for base in reversed(self._extends(data, cfg, cfg))],
+            climbed_hits=climbed_hits,
+        )
+        while state.stack:
+            current, is_leaving = state.stack.pop()
             if is_leaving:
-                self._finish_frame(frames, above_by_id, impure_events, climbed_hits)
+                self._finish_frame(
+                    state.frames,
+                    state.above_by_id,
+                    state.impure_events,
+                    state.climbed_hits,
+                )
                 continue
-            if current in walk.visited:
-                impure_events += 1
+            if current in state.walk.visited:
+                state.impure_events += 1
                 continue
             if self._total_visits >= cs.TSCONFIG_EXTENDS_VISIT_BUDGET:
                 self.cut = True
                 _warn_extends_cut(cfg)
                 break
             self._total_visits += 1
-            if (summary := self._summaries.get(current)) is not None:
-                walk.visited.add(current)
-                if summary.has_unread:
-                    self.unread.add(cfg)
-                    self._unread_hits += 1
-                if summary.climbed:
-                    walk.climbed = True
-                    climbed_hits += 1
-                    self._note_unproven(walk, cfg)
-                _merge_frame(
-                    frames[-1],
-                    summary.base_url,
-                    summary.custom_conditions,
-                    summary.has_unread,
-                    summary.climbed,
-                )
-                continue
-            place = self._place(current)
-            if walk.ends_at(place, above_by_id.get(place.identity, ())):
-                impure_events += 1
-                self._note_unproven(walk, cfg)
-                continue
-            walk.visited.add(current)
-            node_unread = self._unread_hits
-            node_climbed = climbed_hits
-            node_impure = impure_events
-            if not (cur_data := self.load(current, cfg)):
-                continue
-            self._record_keys(current, cur_data)
-            if _climbs_above_root(cur_data, current, self.repo_path):
-                walk.climbed = True
-                climbed_hits += 1
-            self._note_unproven(walk, cfg)
-            cur_base_url = _own_base_url(current, cur_data, self.repo_path)
-            cur_conditions = _own_custom_conditions(cur_data)
-            bases = self._extends(cur_data, current, cfg)
-            if bases:
-                above_by_id.setdefault(place.identity, []).append(place.folders)
-                frames.append(
-                    _ActiveFrame(
-                        path=current,
-                        place=place,
-                        base_url=cur_base_url,
-                        custom_conditions=cur_conditions,
-                        unread_hits=node_unread,
-                        climbed_hits=node_climbed,
-                        impure_events=node_impure,
-                    )
-                )
-                stack.append((current, True))
-                stack.extend((base, False) for base in reversed(bases))
-            else:
-                leaf_unread = self._unread_hits > node_unread
-                leaf_climbed = climbed_hits > node_climbed
-                self._summaries[current] = _ResolvedChain(
-                    cur_base_url, cur_conditions, leaf_unread, leaf_climbed
-                )
-                _merge_frame(
-                    frames[-1], cur_base_url, cur_conditions, leaf_unread, leaf_climbed
-                )
-        while len(frames) > 1:
-            child = frames.pop()
+            self._visit_extends_node(state, current)
+        while len(state.frames) > 1:
+            child = state.frames.pop()
             _merge_frame(
-                frames[-1],
+                state.frames[-1],
                 child.base_url,
                 child.custom_conditions,
                 child.has_unread,
