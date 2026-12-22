@@ -4,6 +4,7 @@ from collections import defaultdict
 from collections.abc import (
     Awaitable,
     Callable,
+    Collection,
     ItemsView,
     Iterable,
     KeysView,
@@ -20,6 +21,7 @@ from typing import (
     NamedTuple,
     NotRequired,
     Protocol,
+    Self,
     TypedDict,
     runtime_checkable,
 )
@@ -1030,6 +1032,22 @@ class GoLinkParts(NamedTuple):
 # label, start qn, rel_type, end label, end qn, properties)`, each end found
 # by its qualified name.
 type GoCallRow = tuple[str, str, str, str, str, list[tuple[str, PropertyValue]]]
+# A Go file as the callable-flow closure reads it on the engine
+# (`go_engine.go_flow_scans`): each function as (name, parameters, invoked
+# positions, forwards as (callee, position, keyword, parameter), returned
+# names); the type names; the factories whose result its calls call; each
+# argument a call hands on as (callee, position, keyword, name or None); and
+# the locals it assigns. No Go argument has a keyword.
+type GoFlowFunction = tuple[
+    str, list[str], list[int], list[tuple[str, int, None, int]], list[str]
+]
+type GoFlowScan = tuple[
+    list[GoFlowFunction],
+    list[str],
+    list[str],
+    list[tuple[str, int, None, str | None]],
+    list[str],
+]
 # What `resolve_function_call` answers for a Go call, with its verdict.
 type GoCallee = tuple[tuple[NodeType, str] | None, EdgeResolution]
 
@@ -1757,6 +1775,70 @@ class KeysAndGetItem[KT, VT](Protocol):
     def __getitem__(self, key: KT, /) -> VT: ...
 
 
+class ModuleFilePaths(dict[str, Path]):
+    """`module_qn_to_file_path` that knows the qns each file holds.
+
+    Clearing a re-parsed file's state asks which module qns the file holds,
+    and read the whole map for it, twice for each file: a sync of
+    golang/tools that re-parsed 1,170 files compared millions of paths
+    (issue #3781). Every mutator keeps the index, as `FunctionLocations`
+    keeps its own, and `qns_at` answers from the map itself, so an index
+    entry the map no longer holds is never an answer, and one a qn moved
+    away from or a delete left behind costs nothing but its room.
+    """
+
+    def __init__(
+        self,
+        other: KeysAndGetItem[str, Path] | Iterable[tuple[str, Path]] = (),
+        /,
+    ) -> None:
+        super().__init__()
+        self._by_path: dict[Path, set[str]] = {}
+        self.update(other)
+
+    def qns_at(self, path: Path) -> set[str]:
+        """The qns the map holds at `path`, as `{qn for qn, held in
+        self.items() if held == path}` reads them."""
+        return {qn for qn in self._by_path.get(path, ()) if self.get(qn) == path}
+
+    def _index(self, qn: str, path: Path) -> None:
+        self._by_path.setdefault(path, set()).add(qn)
+
+    def __setitem__(self, qn: str, path: Path) -> None:
+        super().__setitem__(qn, path)
+        self._index(qn, path)
+
+    def __ior__(  # type: ignore[override]
+        self, other: KeysAndGetItem[str, Path] | Iterable[tuple[str, Path]]
+    ) -> Self:
+        self.update(other)
+        return self
+
+    def update(  # type: ignore[override]
+        self,
+        other: KeysAndGetItem[str, Path] | Iterable[tuple[str, Path]] = (),
+        /,
+        **named: Path,
+    ) -> None:
+        # dict.update bypasses __setitem__ on a subclass.
+        for qn, path in {**dict(other), **named}.items():
+            self[qn] = path
+
+    def setdefault(self, qn: str, default: Path) -> Path:  # type: ignore[override]
+        if qn not in self:
+            self[qn] = default
+        return self[qn]
+
+    def clear(self) -> None:
+        super().clear()
+        self._by_path.clear()
+
+    def __reduce__(self) -> tuple[type[Self], tuple[dict[str, Path]]]:
+        # A copy or a pickle is built through `__init__`, which makes the
+        # index, rather than filled in place on an instance without one.
+        return (type(self), (dict(self),))
+
+
 class FunctionLocations(dict[FunctionSpanKey, FunctionLocation]):
     """`function_locations` that knows which module each span came from.
 
@@ -1773,10 +1855,43 @@ class FunctionLocations(dict[FunctionSpanKey, FunctionLocation]):
     def __init__(self) -> None:
         super().__init__()
         self._by_module: dict[str, set[FunctionSpanKey]] = {}
+        # The keys each qualified name was recorded under: a re-parsed
+        # file's sweep asks of a few qns whether another module records
+        # them, where it read every span the project recorded for each file
+        # (issue #3781).
+        self._by_qn: dict[str, set[FunctionSpanKey]] = {}
 
     def __setitem__(self, key: FunctionSpanKey, value: FunctionLocation) -> None:
+        if (held := self.get(key)) is not None:
+            self._forget_qn(held.qualified_name, key)
         super().__setitem__(key, value)
         self._by_module.setdefault(key[0], set()).add(key)
+        self._by_qn.setdefault(value.qualified_name, set()).add(key)
+
+    def _forget_qn(self, qualified_name: str, key: FunctionSpanKey) -> None:
+        if (keys := self._by_qn.get(qualified_name)) is not None:
+            keys.discard(key)
+            if not keys:
+                del self._by_qn[qualified_name]
+
+    def recorded_by(self, modules: Collection[str]) -> set[str]:
+        """The qns the spans of `modules` record."""
+        return {
+            location.qualified_name
+            for module in modules
+            for key in self._by_module.get(module, ())
+            if (location := self.get(key)) is not None
+        }
+
+    def recorded_outside(self, qualified_name: str, modules: Collection[str]) -> bool:
+        """Whether a span of a module not among `modules` records
+        `qualified_name`."""
+        return any(
+            key[0] not in modules
+            and (location := self.get(key)) is not None
+            and location.qualified_name == qualified_name
+            for key in self._by_qn.get(qualified_name, ())
+        )
 
     def update(
         self,
@@ -1804,7 +1919,8 @@ class FunctionLocations(dict[FunctionSpanKey, FunctionLocation]):
     def drop_module(self, module_qn: str) -> None:
         """Forget every span record a module contributed, before it re-parses."""
         for key in self._by_module.pop(module_qn, ()):
-            super().pop(key, None)
+            if (held := super().pop(key, None)) is not None:
+                self._forget_qn(held.qualified_name, key)
 
 
 class CppClassLookup(NamedTuple):
@@ -2285,7 +2401,7 @@ NODE_SCHEMAS: tuple[NodeSchema, ...] = (
     ),
     NodeSchema(
         NodeLabel.MODULE,
-        "{qualified_name: string, name: string, path: string, absolute_path: string, docstring: string?, flow_covered: boolean?, generated: boolean?, generator: string?, go_package: string?, start_line: int?, end_line: int?, decorators: list[string]?, rust_cfg_test_mods: list[string]?, rust_ungated_mods: list[string]?, front_matter: list[string]?, broken_links: list[string]?, unresolved_specifiers: list[string]?, unresolved_references: list[string]?, interface_fingerprint: string?, php_namespace: string?}",
+        "{qualified_name: string, name: string, path: string, absolute_path: string, docstring: string?, flow_covered: boolean?, generated: boolean?, generator: string?, go_package: string?, start_line: int?, end_line: int?, decorators: list[string]?, rust_cfg_test_mods: list[string]?, rust_ungated_mods: list[string]?, front_matter: list[string]?, broken_links: list[string]?, unresolved_specifiers: list[string]?, unresolved_references: list[string]?, interface_fingerprint: string?, php_namespace: string?, python_runtime_reexports: list[string]?}",
     ),
     NodeSchema(
         NodeLabel.CLASS,

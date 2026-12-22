@@ -106,7 +106,7 @@ def test_a_directory_target_is_refused_before_the_scan(
     assert code == 1
     assert stdout == ""
     assert "".join(stderr.split()) == "".join(
-        cs.CLI_ERR_OUTPUT_IS_DIR.format(path=tmp_path).split()
+        f"Error: --output is a directory, not a file: {tmp_path}".split()
     )
     conn.assert_not_called()
 
@@ -123,7 +123,7 @@ def test_a_report_under_a_file_is_refused_before_the_scan(
     assert code == 1
     assert stdout == ""
     assert "".join(stderr.split()) == "".join(
-        cs.CLI_ERR_OUTPUT_PARENT_NOT_DIR.format(parent=blocker).split()
+        f"Error: --output cannot be created, this is not a directory: {blocker}".split()
     )
     conn.assert_not_called()
 

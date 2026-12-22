@@ -207,7 +207,7 @@ def dart_extension_on_type(node: Node) -> str | None:
     (`on p.Point` -> `p.Point`, `on List<T>` -> `List`)."""
     if node.type != cs.TS_DART_EXTENSION_DECLARATION:
         return None
-    return _written_type_after(node, cs.DART_EXTENSION_ON_KEYWORD)
+    return _written_type_after(node, "on")
 
 
 def dart_superclass_type(node: Node) -> str | None:
@@ -228,7 +228,7 @@ def dart_superclass_type(node: Node) -> str | None:
     )
     if superclass is None:
         return None
-    return _written_type_after(superclass, cs.DART_EXTENDS_KEYWORD)
+    return _written_type_after(superclass, "extends")
 
 
 def dart_exposes_library(directive: Node) -> bool:
@@ -243,20 +243,18 @@ def dart_exposes_library(directive: Node) -> bool:
 def dart_is_export(directive: Node) -> bool:
     """Is this an `export` directive? It hands its target's names to the
     library's importers but brings none into the library's own scope."""
-    return any(
-        child.type == cs.TS_DART_LIBRARY_EXPORT for child in directive.named_children
-    )
+    return any(child.type == "library_export" for child in directive.named_children)
 
 
 def dart_combinators(directive: Node) -> tuple[DartCombinator, ...]:
     """The `show` / `hide` clauses of an import or export, in source order."""
     return tuple(
         DartCombinator(
-            shows=node.children[0].type == cs.TS_DART_SHOW,
+            shows=node.children[0].type == "show",
             names=frozenset(decode_node_text(text) for text in _identifier_texts(node)),
         )
         for node in _walk_named(directive)
-        if node.type == cs.TS_DART_COMBINATOR and node.children
+        if node.type == "combinator" and node.children
     )
 
 
@@ -297,14 +295,20 @@ def _holds_only_type_arguments(selector: Node) -> bool:
     )
 
 
-def _skip_type_argument_selectors(node: Node | None) -> Node | None:
+def _skip_transparent_selectors(node: Node | None) -> Node | None:
     # `Box<int>.of(1);` in statement position is `Box` + selector(<int>) +
     # selector(.of) + selector((1)): a selector holding only type arguments
-    # is not a hop (local review).
+    # is not a hop. Nor is the postfix ! in a!.b!.m() (#3092).
     while (
         node is not None
         and node.type == cs.TS_DART_SELECTOR
-        and _holds_only_type_arguments(node)
+        and (
+            _holds_only_type_arguments(node)
+            or (
+                node.child_count == 1
+                and node.children[0].type == cs.TS_DART_NULL_ASSERTION
+            )
+        )
     ):
         node = node.prev_named_sibling
     return node
@@ -476,11 +480,11 @@ def _walk_chain(
     # type or constructor class; without it (cascade path) a call-result
     # receiver stays unresolvable.
     parts_rev: list[str] = []
-    node = _skip_type_argument_selectors(node)
+    node = _skip_transparent_selectors(node)
     while node is not None:
         if allow_calls and _selector_has_argument_part(node):
             parts_rev.append(_CALL_HOP)
-            node = _skip_type_argument_selectors(node.prev_named_sibling)
+            node = _skip_transparent_selectors(node.prev_named_sibling)
             continue
         if allow_calls and (
             class_name := _construction_receiver_class(node, allow_ambiguous)
@@ -498,7 +502,7 @@ def _walk_chain(
         parts_rev.append(part)
         if node.type == cs.TS_DART_IDENTIFIER:
             break
-        node = _skip_type_argument_selectors(node.prev_named_sibling)
+        node = _skip_transparent_selectors(node.prev_named_sibling)
     return list(reversed(parts_rev))
 
 
@@ -601,7 +605,7 @@ def dart_call_site_start(call_node: Node) -> Node:
     sites of their own instead of merging into one (bot review on PR
     #2782). Any other callee (`(f)(1)`) starts at the chain's first node.
     """
-    prev = call_node.prev_named_sibling
+    prev = _skip_transparent_selectors(call_node.prev_named_sibling)
     if prev is not None and prev.type == cs.TS_DART_IDENTIFIER:
         return prev
     if prev is not None and prev.type == cs.TS_DART_SELECTOR:
@@ -791,7 +795,7 @@ def dart_extract_uri(node: Node) -> str | None:
     stack = [node]
     while stack:
         current = stack.pop()
-        if current.type == cs.TS_DART_URI and current.text:
+        if current.type == "uri" and current.text:
             return decode_node_text(current.text).strip(cs.DART_QUOTE_CHARS)
         stack.extend(current.children)
     return None
@@ -831,7 +835,7 @@ def dart_import_prefix(import_node: Node) -> str | None:
         (
             node
             for node in _walk_named(import_node)
-            if node.type == cs.TS_DART_IMPORT_SPECIFICATION
+            if node.type == "import_specification"
         ),
         None,
     )
@@ -863,7 +867,7 @@ def dart_resolve_import(
         )
         if sep and rest and (lib_qn := packages.get(name)):
             return _dart_path_qn(lib_qn.split(cs.SEPARATOR_DOT), rest)
-    if uri.startswith(cs.DART_SCHEME_DART) or uri.startswith(cs.DART_SCHEME_PACKAGE):
+    if uri.startswith("dart:") or uri.startswith(cs.DART_SCHEME_PACKAGE):
         return uri
     return _dart_path_qn(module_qn.split(cs.SEPARATOR_DOT)[:-1], uri)
 
@@ -1042,7 +1046,7 @@ def dart_binding_name_and_rhs(node: Node) -> tuple[str | None, list[Node]]:
     name: str | None = None
     for child in node.children[:eq_index]:
         target = child
-        if target.type == cs.TS_DART_ASSIGNABLE_EXPRESSION:
+        if target.type == "assignable_expression":
             target = next(
                 (c for c in target.named_children if c.type == cs.TS_DART_IDENTIFIER),
                 target,

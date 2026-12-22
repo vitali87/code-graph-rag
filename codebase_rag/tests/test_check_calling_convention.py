@@ -555,3 +555,206 @@ def test_java_static_removed_and_private_break_their_callers(
     errors = _javac(temp_repo)
     assert "non-static method tax(int)" in errors
     assert "has private access" in errors
+
+
+@pytest.mark.parametrize(
+    ("receiver", "parameter", "verdict"),
+    [
+        ("b", "b: any", cs.DELTA_ARITY_UNKNOWN),
+        ("b", "b", cs.DELTA_ARITY_UNKNOWN),
+        ("a", "b: any", cs.DELTA_CONVENTION_INACCESSIBLE),
+    ],
+)
+def test_an_edited_member_call_needs_its_new_binding(
+    temp_repo: Path, receiver: str, parameter: str, verdict: str
+) -> None:
+    cart = (
+        "export class Cart {\n  scale(x: number): number {\n    return x * 2;\n  }\n}\n"
+    )
+    shop = (
+        'import { Cart } from "./cart";\n\n'
+        f"export function via({parameter}) {{\n"
+        "  const a = new Cart();\n  return a.scale(2);\n}\n"
+    )
+    files = {"cart.ts": cart, "shop.ts": shop}
+    store, updater = _index(temp_repo, files)
+    (temp_repo / "cart.ts").write_text(
+        cart.replace("  scale(", "  private scale("), encoding="utf-8"
+    )
+    (temp_repo / "shop.ts").write_text(
+        "\n" + shop.replace("return a.scale", f"return {receiver}.scale"),
+        encoding="utf-8",
+    )
+    delta = observe(
+        store.fetch_all,
+        PROJECT,
+        list(files),
+        lambda: updater.reingest(list(files)),
+        repo_root=temp_repo,
+    )
+    assert _verdicts(delta, "scale") == {"via": verdict}
+    assert has_findings(delta) == (verdict == cs.DELTA_CONVENTION_INACCESSIBLE)
+
+
+@pytest.mark.parametrize(
+    ("before_body", "after_shop", "verdict"),
+    [
+        pytest.param(
+            "def subtotal():\n    return Cart().total + 1\n",
+            "from cart import Cart\n\n\ndef subtotal():\n    return Cart().total + 1\n",
+            cs.DELTA_CONVENTION_READS_METHOD,
+            id="unchanged-construction-in-edited-file",
+        ),
+        pytest.param(
+            "def subtotal():\n    c = Cart()\n    return c.total + 1\n",
+            "from cart import Cart\n\n\ndef subtotal():\n    c = Cart()\n    return c.total + 1\n",
+            cs.DELTA_CONVENTION_READS_METHOD,
+            id="unchanged-sole-local-in-edited-file",
+        ),
+        pytest.param(
+            "def subtotal():\n    return Cart().total + 1\n",
+            "from other import Cart\n\n\ndef subtotal():\n    return Cart().total + 1\n",
+            cs.DELTA_ARITY_UNKNOWN,
+            id="rebound-import-downgrades",
+        ),
+        pytest.param(
+            "def subtotal():\n    return Cart().total + 1\n",
+            "from cart import Cart\nCart = object\n\ndef subtotal():\n    return Cart().total + 1\n",
+            cs.DELTA_ARITY_UNKNOWN,
+            id="shadowed-class-downgrades",
+        ),
+        pytest.param(
+            "def subtotal():\n    return Cart().total + 1\n",
+            "from cart import Cart\n\n\ndef other():\n    Cart = object\n    return Cart\n\n\ndef subtotal():\n    return Cart().total + 1\n",
+            cs.DELTA_CONVENTION_READS_METHOD,
+            id="sibling-local-binding-keeps-reads-method",
+        ),
+        pytest.param(
+            "def subtotal():\n    return Cart().total + 1\n",
+            "from cart import Cart\n\n\ndef mutate():\n    global Cart\n    Cart = object\n\n\ndef subtotal():\n    return Cart().total + 1\n",
+            cs.DELTA_ARITY_UNKNOWN,
+            id="sibling-global-mutation-downgrades",
+        ),
+    ],
+)
+def test_property_to_method_in_edited_caller_file_reestablishes_explicit_receiver(
+    temp_repo: Path, before_body: str, after_shop: str, verdict: str
+) -> None:
+    cart = CART_PY.replace(
+        "    def total(self):", "    @property\n    def total(self):"
+    )
+    other = "class Cart:\n    total = 1\n"
+    before_shop = f"from cart import Cart\n\n{before_body}"
+    files = {"cart.py": cart, "other.py": other, "shop.py": before_shop}
+    store, updater = _index(temp_repo, files)
+    (temp_repo / "cart.py").write_text(CART_PY, encoding="utf-8")
+    (temp_repo / "shop.py").write_text(after_shop, encoding="utf-8")
+    changed = ["cart.py", "shop.py"]
+    delta = observe(
+        store.fetch_all,
+        PROJECT,
+        changed,
+        lambda: updater.reingest(changed),
+        repo_root=temp_repo,
+    )
+    assert _verdicts(delta, "total") == {"subtotal": verdict}
+    assert has_findings(delta) == (verdict == cs.DELTA_CONVENTION_READS_METHOD)
+
+
+@pytest.mark.parametrize(
+    ("source", "site_line", "class_line", "import_line", "expected"),
+    [
+        pytest.param(
+            "class Cart:\n    pass\n\nx: int\n\ndef f():\n    return Cart()\n",
+            7,
+            1,
+            None,
+            True,
+            id="top-level-class-with-bare-annotation",
+        ),
+        pytest.param(
+            "class Cart:\n    pass\n\nclass Outer:\n    def m(self):\n        return Cart()\n",
+            6,
+            1,
+            None,
+            True,
+            id="class-method-reads-top-level-class",
+        ),
+        pytest.param(
+            "from cart import Cart\nfrom other import helper\nfn = lambda x: Cart()\n",
+            3,
+            None,
+            1,
+            True,
+            id="lambda-and-unrelated-import",
+        ),
+        pytest.param(
+            "from cart import Cart\nfrom other import *\ndef f():\n    return Cart()\n",
+            4,
+            None,
+            1,
+            False,
+            id="wildcard-import-invalidates",
+        ),
+        pytest.param(
+            "from cart import Cart\nxs = [Cart := object for _ in range(1)]\ndef f():\n    return Cart()\n",
+            4,
+            None,
+            1,
+            False,
+            id="comprehension-walrus-invalidates",
+        ),
+        pytest.param(
+            "from cart import Cart\ndef f(Cart):\n    return Cart()\n",
+            3,
+            None,
+            1,
+            False,
+            id="parameter-shadowing-invalidates",
+        ),
+        pytest.param(
+            "from cart import Cart\ndef f():\n    return [Cart() for Cart in range(1)]\n",
+            3,
+            None,
+            1,
+            False,
+            id="enclosing-comprehension-target-invalidates",
+        ),
+        pytest.param(
+            "class Cart:\n    pass\n",
+            2,
+            99,
+            None,
+            False,
+            id="mismatched-class-line",
+        ),
+        pytest.param(
+            "from cart import Cart\n",
+            1,
+            None,
+            99,
+            False,
+            id="mismatched-import-line",
+        ),
+    ],
+)
+def test_py_name_is_uniquely_bound_scopes_and_edge_cases(
+    source: str,
+    site_line: int,
+    class_line: int | None,
+    import_line: int | None,
+    expected: bool,
+) -> None:
+    import ast
+
+    from codebase_rag.structural_delta import _py_name_is_uniquely_bound
+
+    parsed = ast.parse(source)
+    result = _py_name_is_uniquely_bound(
+        parsed,
+        "Cart",
+        site_line,
+        class_line=class_line,
+        import_line=import_line,
+    )
+    assert result is expected

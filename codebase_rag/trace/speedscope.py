@@ -25,9 +25,8 @@ from .records import (
     CallRecord,
     FramePoint,
     TraceFormatError,
-    TraceHeader,
     read_bounded_trace_text,
-    write_trace_file,
+    write_trace_records,
 )
 
 if TYPE_CHECKING:
@@ -39,7 +38,7 @@ def _scoped_name(name: object, include: Sequence[str]) -> str | None:
     """The frame's assembly-stripped, argument-stripped dotted name, if in scope."""
     if not isinstance(name, str):
         return None
-    _assembly, separator, rest = name.partition(cs.TRACE_DOTNET_ASSEMBLY_SEPARATOR)
+    _assembly, separator, rest = name.partition("!")
     if not separator:
         return None
     args_start = rest.find("(")
@@ -237,12 +236,11 @@ def convert_speedscope(
         )
         for (caller, callee), count in edges.items()
     ]
-    header = TraceHeader(
-        version=cs.TRACE_FORMAT_VERSION,
+    return write_trace_records(
+        output,
+        records,
         language=cs.TRACE_LANGUAGE_DOTNET,
         repo_root="",
         tracer=cs.TRACE_TOOL_NAME_SPEEDSCOPE,
         sampled=sampled,
     )
-    write_trace_file(output, header, records)
-    return len(records)
