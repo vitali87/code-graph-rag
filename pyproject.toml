@@ -370,7 +370,7 @@ dev = [
 ]
 docs = [
     # Exact pin while Zensical is pre-1.0.
-    "zensical==0.1.6",
+    "zensical==0.1.7",
 ]
 fuzz = [
     "atheris>=2.3.0",

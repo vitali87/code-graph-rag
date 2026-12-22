@@ -7,8 +7,10 @@ import contextlib
 import json
 import os
 import shutil
+import stat
 import sys
 import threading
+import time
 from collections.abc import Callable, Generator
 from pathlib import Path, PureWindowsPath
 from typing import NamedTuple
@@ -77,7 +79,10 @@ needs_junctions = pytest.mark.skipif(
 )
 needs_fifo = pytest.mark.skipif(sys.platform == "win32", reason="named pipes are POSIX")
 
-_RUN_DEADLINE_SECONDS = 60
+# `--engine-mode both` runs Go type-checking and indexing three times per call,
+# which can exceed 60s under saturated CI shards without touching the pipe.
+_RUN_DEADLINE_SECONDS = 180
+_PIPE_POLL_SECONDS = 0.25
 _PIPE_RELEASES = 20
 _LOOKED_UP_MANIFESTS = [
     "go.mod",
@@ -250,6 +255,17 @@ def _run_within_deadline(updater: GraphUpdater, pipe: Path, **kwargs: bool) -> N
     _call_within_deadline(lambda: updater.run(**kwargs), pipe)
 
 
+def _unblock_pipe_reader(pipe: Path) -> bool:
+    try:
+        if not stat.S_ISFIFO(pipe.stat().st_mode):
+            return False
+        fd = os.open(pipe, os.O_WRONLY | os.O_NONBLOCK)
+    except OSError:
+        return False
+    os.close(fd)
+    return True
+
+
 def _call_within_deadline(work: Callable[[], object], pipe: Path) -> None:
     raised: list[BaseException] = []
 
@@ -261,15 +277,28 @@ def _call_within_deadline(work: Callable[[], object], pipe: Path) -> None:
 
     worker = threading.Thread(target=_run, daemon=True)
     worker.start()
-    worker.join(_RUN_DEADLINE_SECONDS)
-    if worker.is_alive():
+    deadline = time.monotonic() + _RUN_DEADLINE_SECONDS
+    opened_pipe = False
+    while worker.is_alive():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        worker.join(min(_PIPE_POLL_SECONDS, remaining))
+        if worker.is_alive() and _unblock_pipe_reader(pipe):
+            opened_pipe = True
+            break
+    if opened_pipe or worker.is_alive():
         for _ in range(_PIPE_RELEASES):
-            with contextlib.suppress(OSError):
-                os.close(os.open(pipe, os.O_WRONLY | os.O_NONBLOCK))
+            _unblock_pipe_reader(pipe)
             worker.join(1)
             if not worker.is_alive():
                 break
-        pytest.fail(f"the run was still blocked on the named pipe {pipe.name}")
+        if opened_pipe:
+            pytest.fail(f"the run opened the named pipe {pipe.name}")
+        pytest.fail(
+            f"the run did not finish within {_RUN_DEADLINE_SECONDS}s "
+            f"(named pipe {pipe.name})"
+        )
     if raised:
         raise raised[0]
 

@@ -42,8 +42,4 @@ cgr mcp-server
 
 See the [Installation](getting-started/installation.md) guide for full setup instructions.
 
-## Enterprise Services
-
-Code-Graph-RAG is open source and free to use. For organisations that need more, we offer **fully managed cloud-hosted solutions** and **on-premise deployments**.
-
-[View plans & pricing at code-graph-rag.com](https://code-graph-rag.com/enterprise){ .md-button }
+[Enterprise Services](https://code-graph-rag.com/enterprise){ .md-button }

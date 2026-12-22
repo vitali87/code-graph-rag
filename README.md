@@ -19,9 +19,6 @@
   <a href="https://sonarcloud.io/summary/overall?id=vitali87_code-graph-rag">
     <img src="https://sonarcloud.io/api/project_badges/measure?project=vitali87_code-graph-rag&metric=alert_status" alt="Quality Gate Status" />
   </a>
-  <a href="https://code-graph-rag.com">
-    <img src="https://img.shields.io/badge/Enterprise-Support%20%26%20Services-6366f1" alt="Enterprise Support" />
-  </a>
   <a href="https://pypi.org/project/code-graph-rag/">
     <img src="https://img.shields.io/pypi/v/code-graph-rag" alt="PyPI Version" />
   </a>
@@ -201,16 +198,7 @@ Code-Graph-RAG runs as an [MCP](https://modelcontextprotocol.io) server so Claud
 - [Building Binaries](docs/advanced/building-binaries.md)
 - [Troubleshooting](docs/advanced/troubleshooting.md)
 
-## Enterprise Services
-
-Code-Graph-RAG is open source and free to use. For organisations that need more, we offer **fully managed cloud-hosted solutions** and **on-premise deployments**:
-
-- **Cloud-Hosted Deployment**: Managed cloud infrastructure for both the graph database and the AI agent connection. Zero infrastructure overhead, so we handle scaling, updates, and availability while your team focuses on building.
-- **On-Premise & Air-Gapped Deployment**: Deploy Code-Graph-RAG entirely within your own environment, including air-gapped networks. Full data sovereignty for regulated industries and security-sensitive organisations.
-
-We also offer custom development, integration consulting, technical support contracts, and team training.
-
-**[View plans & pricing at code-graph-rag.com](https://code-graph-rag.com/enterprise)**
+**[Enterprise Services](https://code-graph-rag.com/enterprise)**
 
 ## Contributing
 
