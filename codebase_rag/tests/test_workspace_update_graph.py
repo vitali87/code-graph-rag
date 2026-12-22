@@ -221,3 +221,36 @@ def test_empty_workspace_and_non_update_chat_scoping(
     assert bare.exit_code == 1
     assert cs.CLI_ERR_START_REQUIRES_ACTION in _words(bare.output)
     sync.assert_not_called()
+
+
+def test_workspace_clean_without_update_graph_is_refused(
+    shop: tuple[Path, Path, Path],
+) -> None:
+    _, _, elsewhere = shop
+    create_workspace("empty")
+
+    with (
+        patch("codebase_rag.cli._maybe_start_stack") as start_stack,
+        patch("codebase_rag.cli._clean_database_only") as clean_only,
+        patch("codebase_rag.cli._run_graph_sync") as run_sync,
+    ):
+        for workspace_name in ("shop", "empty"):
+            res = runner.invoke(
+                app,
+                [
+                    "start",
+                    "--repo-path",
+                    str(elsewhere),
+                    "--workspace",
+                    workspace_name,
+                    "--clean",
+                    "--yes",
+                ],
+            )
+            assert res.exit_code == 1, res.output
+            assert "--clean" in click.unstyle(res.output)
+            assert "--workspace" in click.unstyle(res.output)
+
+        start_stack.assert_not_called()
+        clean_only.assert_not_called()
+        run_sync.assert_not_called()

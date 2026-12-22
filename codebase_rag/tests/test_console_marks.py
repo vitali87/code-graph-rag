@@ -68,6 +68,9 @@ def test_status_mark_encoding_fallback_and_split_codecs() -> None:
     assert status_mark(False, _SPLITS_THE_PAIR) == cs.HEALTH_MARK_FAIL_ASCII
 
 
+_PANEL_TITLE = "Query Results"
+
+
 def _render(cell_for: object) -> str:
     """The query result table's shape, rendered to a CP950 stream."""
     console = _console(_UNSUPPORTING)
@@ -76,7 +79,7 @@ def _render(cell_for: object) -> str:
     table.add_column("is_public")
     for name, flag in (("proj.a", True), ("proj.b", False)):
         table.add_row(name, cell_for(flag, console.encoding))  # type: ignore[operator]
-    console.print(Panel(table, title=cs.QUERY_RESULTS_PANEL_TITLE, expand=False))
+    console.print(Panel(table, title=_PANEL_TITLE, expand=False))
     console.file.flush()
     return console.file.buffer.getvalue().decode(_UNSUPPORTING)  # type: ignore[attr-defined]
 

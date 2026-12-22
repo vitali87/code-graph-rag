@@ -469,18 +469,17 @@ def _exit_if_output_unusable(output: str | None, update_graph: bool) -> None:
         _exit_if_unwritable(output)
 
 
-def _refuse_unsupported_workspace_update(
+def _refuse_unsupported_workspace_options(
     workspace_config: WorkspaceConfig | None,
-    update_graph: bool,
     *,
     clean: bool,
     output: str | None,
     interactive_setup: bool,
 ) -> None:
-    # Each is defined for one repository: `--clean` wipes the graph before
-    # that repository's sync, `-o` writes that sync's result, and the setup
-    # prompt asks about that repository's directories.
-    if workspace_config is None or not update_graph:
+    # Each is defined for one repository: `--clean` wipes the graph,
+    # `-o` writes one repository's sync result, and the setup prompt
+    # asks about one repository's directories.
+    if workspace_config is None:
         return
     for option, given in (
         ("--clean", clean),
@@ -489,15 +488,12 @@ def _refuse_unsupported_workspace_update(
     ):
         if given:
             _exit_with_error(
-                f"Error: {option} applies to one repository and cannot be combined with --workspace --update-graph. Run it with --repo-path <repository> instead."
+                f"Error: {option} applies to one repository and cannot be combined with --workspace. Run it with --repo-path <repository> instead."
             )
 
 
-def _refuse_empty_workspace(
-    workspace_config: WorkspaceConfig | None,
-    update_graph: bool,
-) -> None:
-    if workspace_config is None or workspace_config.repos or not update_graph:
+def _refuse_empty_workspace(workspace_config: WorkspaceConfig | None) -> None:
+    if workspace_config is None or workspace_config.repos:
         return
     _exit_with_error(
         f"Error: workspace '{workspace_config.name}' has no repositories, so there is nothing to sync. Add one with `cgr workspace add-repo {workspace_config.name} PATH`, or leave out --workspace."
@@ -1258,14 +1254,13 @@ def start(
     resolved_project_name = _start_project_name(project_name, resolved_repo)
 
     workspace_config = _load_workspace_or_exit(workspace)
-    _refuse_unsupported_workspace_update(
+    _refuse_unsupported_workspace_options(
         workspace_config,
-        update_graph,
         clean=clean,
         output=output,
         interactive_setup=interactive_setup,
     )
-    _refuse_empty_workspace(workspace_config, update_graph)
+    _refuse_empty_workspace(workspace_config)
 
     if not no_start_stack:
         _maybe_start_stack(skip_embeddings=no_embeddings)
