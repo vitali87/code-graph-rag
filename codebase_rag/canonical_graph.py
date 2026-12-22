@@ -27,7 +27,6 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from . import constants as cs
-from . import exceptions as ex
 from .types_defs import ExportRecord, JsonValue
 
 
@@ -79,7 +78,7 @@ def canonical_json(value: JsonValue) -> str:
 def _properties(record: ExportRecord, roots: Sequence[str]) -> dict[str, JsonValue]:
     properties = record.get(cs.KEY_PROPERTIES) or {}
     if not isinstance(properties, dict):
-        raise SystemExit(ex.CANONICAL_NO_PROPERTIES.format(record=record))
+        raise SystemExit(f"export record without a properties map: {record}")
     return {
         name: with_root_placeholder(value, roots)
         for name, value in properties.items()
@@ -114,12 +113,12 @@ def _node(node: JsonValue, roots: Sequence[str]) -> tuple[int, str, str]:
     own line."""
     node_id = node.get(cs.KEY_NODE_ID) if isinstance(node, dict) else None
     if not isinstance(node, dict) or not isinstance(node_id, int):
-        raise SystemExit(ex.CANONICAL_NO_NODE_ID.format(node=node))
+        raise SystemExit(f"export node without a node_id: {node}")
     labels = _labels(node)
     properties = _properties(node, roots)
     key_name = _key_name(labels)
     key = properties.pop(key_name, None) if key_name else None
-    label_text = cs.REFERENCE_LABEL_SEPARATOR.join(labels)
+    label_text = ":".join(labels)
     sep = cs.REFERENCE_FIELD_SEPARATOR
     name = sep.join((label_text, canonical_json(key)))
     line = sep.join(
@@ -136,17 +135,13 @@ def _node(node: JsonValue, roots: Sequence[str]) -> tuple[int, str, str]:
 def _edge(relationship: JsonValue, names: dict[int, str], roots: Sequence[str]) -> str:
     """A relationship's line, its ends named as `names` has them."""
     if not isinstance(relationship, dict):
-        raise SystemExit(
-            ex.CANONICAL_RELATIONSHIP_NOT_A_RECORD.format(relationship=relationship)
-        )
+        raise SystemExit(f"export relationship is not a record: {relationship}")
     from_id = relationship.get(cs.KEY_FROM_ID)
     to_id = relationship.get(cs.KEY_TO_ID)
     source_name = names.get(from_id) if isinstance(from_id, int) else None
     target_name = names.get(to_id) if isinstance(to_id, int) else None
     if source_name is None or target_name is None:
-        raise SystemExit(
-            ex.CANONICAL_UNKNOWN_ENDPOINT.format(relationship=relationship)
-        )
+        raise SystemExit(f"relationship to a node the export lacks: {relationship}")
     return cs.REFERENCE_FIELD_SEPARATOR.join(
         (
             cs.REFERENCE_EDGE_TAG,
@@ -172,7 +167,7 @@ def canonical(export: ExportRecord, source: Path) -> list[str]:
     nodes = export.get(cs.KEY_NODES)
     relationships = export.get(cs.KEY_RELATIONSHIPS)
     if not isinstance(nodes, list) or not isinstance(relationships, list):
-        raise SystemExit(ex.CANONICAL_NO_LISTS)
+        raise SystemExit("export without node and relationship lists")
     names: dict[int, str] = {}
     lines: list[str] = []
     # Every node first: an edge's line names its ends as their nodes' lines do.
@@ -230,7 +225,7 @@ def difference_in_order(expected: Sequence[str], actual: Sequence[str]) -> list[
     matcher = difflib.SequenceMatcher(a=expected, b=actual, autojunk=False)
     diff: list[str] = []
     for tag, start, end, actual_start, actual_end in matcher.get_opcodes():
-        if tag == cs.DIFF_OPCODE_EQUAL:
+        if tag == "equal":
             continue
         diff.extend(
             cs.REFERENCE_ONLY_EXPECTED.format(line=line) for line in expected[start:end]

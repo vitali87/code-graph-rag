@@ -42,7 +42,7 @@ class SqliteVectorHit(NamedTuple):
 def extensions_loadable() -> bool:
     # sqlite3 has no enable_load_extension unless CPython was configured with
     # --enable-loadable-sqlite-extensions, which some builds leave out.
-    return hasattr(sqlite3.Connection, cs.SQLITE_LOAD_EXTENSION_METHOD)
+    return hasattr(sqlite3.Connection, "enable_load_extension")
 
 
 def _float32(vector: Sequence[float]) -> bytes:
@@ -67,9 +67,11 @@ def open_sqlite_vector_client(path: Path) -> SqliteVectorClient:
         finally:
             # Left on, any SQL run later could load a library of its own.
             conn.enable_load_extension(False)
-        conn.execute(cs.SQLITE_VEC_PRAGMA_BUSY.format(ms=cs.SQLITE_VEC_BUSY_TIMEOUT_MS))
-        conn.execute(cs.SQLITE_VEC_PRAGMA_WAL)
-        conn.execute(cs.SQLITE_VEC_CREATE_META)
+        conn.execute(f"PRAGMA busy_timeout={cs.SQLITE_VEC_BUSY_TIMEOUT_MS}")
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS cgr_vector_meta(name TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
     except Exception:
         conn.close()
         raise
@@ -77,16 +79,25 @@ def open_sqlite_vector_client(path: Path) -> SqliteVectorClient:
 
 
 def _create_collection(conn: sqlite3.Connection, dim: int) -> None:
-    conn.execute(cs.SQLITE_VEC_CREATE_POINTS)
-    conn.execute(cs.SQLITE_VEC_CREATE_POINTS_PROJECT_INDEX)
-    conn.execute(cs.SQLITE_VEC_CREATE_VECTORS.format(dim=dim))
-    conn.execute(cs.SQLITE_VEC_UPSERT_META, (cs.SQLITE_VEC_META_DIMENSION, str(dim)))
+    conn.execute(
+        "\nCREATE TABLE cgr_vector_points(\n    id INTEGER PRIMARY KEY,\n    point_id TEXT NOT NULL UNIQUE,\n    node_id INTEGER NOT NULL,\n    qualified_name TEXT NOT NULL,\n    project TEXT NOT NULL\n)\n"
+    )
+    conn.execute("CREATE INDEX cgr_vector_points_project ON cgr_vector_points(project)")
+    conn.execute(
+        f"CREATE VIRTUAL TABLE cgr_vectors USING vec0(embedding float[{dim}] distance_metric=cosine)"
+    )
+    conn.execute(
+        "INSERT INTO cgr_vector_meta(name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+        (cs.SQLITE_VEC_META_DIMENSION, str(dim)),
+    )
 
 
 def _drop_collection(conn: sqlite3.Connection) -> None:
-    conn.execute(cs.SQLITE_VEC_DROP_VECTORS)
-    conn.execute(cs.SQLITE_VEC_DROP_POINTS)
-    conn.execute(cs.SQLITE_VEC_DELETE_META, (cs.SQLITE_VEC_META_DIMENSION,))
+    conn.execute("DROP TABLE IF EXISTS cgr_vectors")
+    conn.execute("DROP TABLE IF EXISTS cgr_vector_points")
+    conn.execute(
+        "DELETE FROM cgr_vector_meta WHERE name = ?", (cs.SQLITE_VEC_META_DIMENSION,)
+    )
 
 
 class SqliteVectorClient:
@@ -108,7 +119,7 @@ class SqliteVectorClient:
         # The connection's own context manager commits, or rolls back when
         # the block raises, so a failed batch leaves no half-written point.
         with self._lock, self._conn:
-            self._conn.execute(cs.SQLITE_VEC_BEGIN_WRITE)
+            self._conn.execute("BEGIN IMMEDIATE")
             yield self._conn
 
     def close(self) -> None:
@@ -119,7 +130,8 @@ class SqliteVectorClient:
         """The vectors' size, or None when the collection was never made."""
         with self._lock:
             row = self._conn.execute(
-                cs.SQLITE_VEC_SELECT_META, (cs.SQLITE_VEC_META_DIMENSION,)
+                "SELECT value FROM cgr_vector_meta WHERE name = ?",
+                (cs.SQLITE_VEC_META_DIMENSION,),
             ).fetchone()
         return None if row is None else int(row[0])
 
@@ -138,26 +150,31 @@ class SqliteVectorClient:
         with self._write() as conn:
             for row in rows:
                 conn.execute(
-                    cs.SQLITE_VEC_UPSERT_POINT,
+                    "INSERT INTO cgr_vector_points(point_id, node_id, qualified_name, project) VALUES (?, ?, ?, ?) ON CONFLICT(point_id) DO UPDATE SET node_id = excluded.node_id, qualified_name = excluded.qualified_name, project = excluded.project",
                     (row.point_id, row.node_id, row.qualified_name, project),
                 )
                 (rowid,) = conn.execute(
-                    cs.SQLITE_VEC_POINT_ROWID, (row.point_id,)
+                    "SELECT id FROM cgr_vector_points WHERE point_id = ?",
+                    (row.point_id,),
                 ).fetchone()
-                conn.execute(cs.SQLITE_VEC_DELETE_VECTOR, (rowid,))
+                conn.execute("DELETE FROM cgr_vectors WHERE rowid = ?", (rowid,))
                 # A zero vector has no direction, so its cosine distance is
                 # NULL, which vec0 ranks ahead of every real neighbour; kept
                 # out of the KNN table, it is stored but matches no query.
                 if any(row.vector):
                     conn.execute(
-                        cs.SQLITE_VEC_INSERT_VECTOR, (rowid, _float32(row.vector))
+                        "INSERT INTO cgr_vectors(rowid, embedding) VALUES (?, ?)",
+                        (rowid, _float32(row.vector)),
                     )
 
     def search(self, query: Sequence[float], limit: int) -> list[SqliteVectorHit]:
         """The `limit` nearest points, nearest first, by cosine distance."""
         k = min(limit, cs.SQLITE_VEC_MAX_K)
         with self._lock:
-            rows = self._conn.execute(cs.SQLITE_VEC_SEARCH, (_float32(query), k))
+            rows = self._conn.execute(
+                "\nWITH knn AS (\n    SELECT rowid, distance FROM cgr_vectors WHERE embedding MATCH ? AND k = ?\n)\nSELECT p.node_id, knn.distance, p.qualified_name\nFROM knn JOIN cgr_vector_points AS p ON p.id = knn.rowid\nORDER BY knn.distance\n",
+                (_float32(query), k),
+            )
             # A zero query has no direction either: every distance is NULL.
             return [
                 SqliteVectorHit(node_id, distance, qualified_name)
@@ -167,13 +184,17 @@ class SqliteVectorClient:
 
     def project_points(self, project: str) -> list[SqliteVectorPoint]:
         with self._lock:
-            rows = self._conn.execute(cs.SQLITE_VEC_PROJECT_POINTS, (project,))
+            rows = self._conn.execute(
+                "SELECT point_id, node_id FROM cgr_vector_points WHERE project = ?",
+                (project,),
+            )
             return [SqliteVectorPoint(*row) for row in rows]
 
     def points(self, point_ids: Sequence[str]) -> list[SqliteVectorPoint]:
         with self._lock:
             rows = self._conn.execute(
-                cs.SQLITE_VEC_POINTS_BY_ID, (json.dumps(list(point_ids)),)
+                "SELECT point_id, node_id FROM cgr_vector_points WHERE point_id IN (SELECT value FROM json_each(?))",
+                (json.dumps(list(point_ids)),),
             )
             return [SqliteVectorPoint(*row) for row in rows]
 
@@ -182,5 +203,11 @@ class SqliteVectorClient:
             return
         ids = json.dumps(list(point_ids))
         with self._write() as conn:
-            conn.execute(cs.SQLITE_VEC_DELETE_VECTORS_BY_POINT, (ids,))
-            conn.execute(cs.SQLITE_VEC_DELETE_POINTS, (ids,))
+            conn.execute(
+                "DELETE FROM cgr_vectors WHERE rowid IN (SELECT id FROM cgr_vector_points WHERE point_id IN (SELECT value FROM json_each(?)))",
+                (ids,),
+            )
+            conn.execute(
+                "DELETE FROM cgr_vector_points WHERE point_id IN (SELECT value FROM json_each(?))",
+                (ids,),
+            )

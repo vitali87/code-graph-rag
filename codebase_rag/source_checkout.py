@@ -24,6 +24,6 @@ def source_checkout_root(package_dir: Path) -> Path | None:
         return None
     if not isinstance(project, dict):
         return None
-    if project.get(cs.LANG_TOML_KEY_NAME) != cs.PACKAGE_NAME:
+    if project.get("name") != cs.PACKAGE_NAME:
         return None
     return root
