@@ -521,7 +521,6 @@ class IOAccessProcessor:
     ) -> None:
         if (cond := if_node.child_by_field_name(cs.TS_FIELD_CONDITION)) is not None:
             self._walk_py_nodes([cond], ctx, handles, locally_assigned, breaks)
-        reusable = handles.reusable_ids()
         fallthrough = handles.fork()
         arms: list[HandleEnv] = []
         if (body := if_node.child_by_field_name(cs.TS_FIELD_CONSEQUENCE)) is not None:
@@ -548,7 +547,7 @@ class IOAccessProcessor:
                 arms.append(arm)
         if not has_else:
             arms.append(fallthrough)
-        handles.merge_from(arms, reusable)
+        handles.merge_from(arms)
 
     def _walk_py_try(
         self,
@@ -558,7 +557,6 @@ class IOAccessProcessor:
         locally_assigned: set[str],
         breaks: list[HandleEnv] | None,
     ) -> None:
-        reusable = handles.reusable_ids()
         outer_journal = handles.journal
         before = handles.fork()
         except_entry = before.borrow()
@@ -583,7 +581,7 @@ class IOAccessProcessor:
                     except_entry.absorb(arm)
             elif child.type == cs.TS_PY_FINALLY_CLAUSE:
                 finally_clause = child
-        handles.merge_from([normal_exit, *except_arms], reusable)
+        handles.merge_from([normal_exit, *except_arms])
         if finally_clause is not None:
             self._walk_py_nodes(
                 [finally_clause], ctx, handles, locally_assigned, breaks
@@ -605,7 +603,6 @@ class IOAccessProcessor:
         )
         if header is not None:
             self._walk_py_nodes([header], ctx, handles, locally_assigned, breaks)
-        reusable = handles.reusable_ids()
         before = handles.fork()
         body_end = before.fork()
         loop_breaks: list[HandleEnv] = []
@@ -617,12 +614,12 @@ class IOAccessProcessor:
         body_nodes = [c for c in loop_node.children if c.id not in excluded_ids]
         self._walk_py_nodes(body_nodes, ctx, body_end, locally_assigned, loop_breaks)
         if else_clause is None:
-            handles.merge_from([before, body_end, *loop_breaks], reusable)
+            handles.merge_from([before, body_end, *loop_breaks])
             return
         else_handles = HandleEnv({}, journal=handles.journal)
         else_handles.merge_from([before, body_end])
         self._walk_py_nodes([else_clause], ctx, else_handles, locally_assigned, breaks)
-        handles.merge_from([else_handles, *loop_breaks], reusable)
+        handles.merge_from([else_handles, *loop_breaks])
 
     def _walk_py_branch(
         self,
@@ -647,12 +644,11 @@ class IOAccessProcessor:
         )
         if header is not None:
             self._walk_py_nodes([header], ctx, handles, locally_assigned, breaks)
-        reusable = handles.reusable_ids()
         before = handles.fork()
         arm = before.fork()
         rest = [c for c in node.children if header is None or c.id != header.id]
         self._walk_py_nodes(rest, ctx, arm, locally_assigned, breaks)
-        handles.merge_from([before, arm], reusable)
+        handles.merge_from([before, arm])
 
     @staticmethod
     def _apply_py_binding(

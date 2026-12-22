@@ -414,3 +414,103 @@ def conditional_break_before_rebind(items, cond):
         "resource::ENV::CBREAK_SECRET",
         "resource::FILE::/tmp/cbreak_cont",
     ) not in flows
+
+
+def test_print_isolates_break_snapshots_handles_walrus_rebinds_and_loop_backedges(
+    tmp_path: Path,
+) -> None:
+    source = """\
+import os
+
+
+def break_snapshot_isolated(items, cond):
+    for _ in items:
+        f = open("/tmp/before_if", "w")
+        if cond:
+            break
+        else:
+            f = open("/tmp/sibling_else", "w")
+    else:
+        f = open("/tmp/loop_else", "w")
+    print(os.getenv("BREAK_ISOLATED"), file=f)
+
+
+def walrus_rebind_to_none():
+    f = open("/tmp/walrus_old", "w")
+    _ = (f := None)
+    print(os.getenv("WALRUS_NONE"), file=f)
+
+
+def skippable_walrus_rebind_to_none(cond):
+    f = open("/tmp/walrus_skip_old", "w")
+    _ = cond and (f := None)
+    print(os.getenv("WALRUS_SKIP_NONE"), file=f)
+
+
+def walrus_rebind_to_non_handle(other):
+    f = open("/tmp/walrus_other_old", "w")
+    _ = (f := other)
+    print(os.getenv("WALRUS_OTHER"), file=f)
+
+
+def loop_rebind_after_print(items):
+    f = open("/tmp/iter_first", "w")
+    for _ in items:
+        print(os.getenv("LOOP_BACKEDGE"), file=f)
+        f = open("/tmp/iter_next", "w")
+
+
+def while_rebind_after_print(flag):
+    f = open("/tmp/while_first", "w")
+    while flag:
+        print(os.getenv("WHILE_BACKEDGE"), file=f)
+        f = open("/tmp/while_next", "w")
+
+
+def for_iterable_does_not_see_body():
+    f = open("/tmp/iter_header", "w")
+    for _ in [print(os.getenv("FOR_HEADER"), file=f)]:
+        f = open("/tmp/iter_body_only", "w")
+"""
+    edges = _edges(tmp_path, source)
+    flows = {(src, dst) for src, rel, dst in edges if rel == "FLOWS_TO"}
+
+    assert ("resource::ENV::BREAK_ISOLATED", "resource::FILE::/tmp/before_if") in flows
+    assert ("resource::ENV::BREAK_ISOLATED", "resource::FILE::/tmp/loop_else") in flows
+    assert (
+        "resource::ENV::BREAK_ISOLATED",
+        "resource::FILE::/tmp/sibling_else",
+    ) not in flows
+
+    assert ("resource::ENV::WALRUS_NONE", _STDOUT) in flows
+    assert (
+        "resource::ENV::WALRUS_NONE",
+        "resource::FILE::/tmp/walrus_old",
+    ) not in flows
+
+    assert ("resource::ENV::WALRUS_SKIP_NONE", _STDOUT) in flows
+    assert (
+        "resource::ENV::WALRUS_SKIP_NONE",
+        "resource::FILE::/tmp/walrus_skip_old",
+    ) in flows
+
+    assert (
+        "resource::ENV::WALRUS_OTHER",
+        "resource::FILE::/tmp/walrus_other_old",
+    ) not in flows
+    assert ("resource::ENV::WALRUS_OTHER", _STDOUT) not in flows
+
+    assert ("resource::ENV::LOOP_BACKEDGE", "resource::FILE::/tmp/iter_first") in flows
+    assert ("resource::ENV::LOOP_BACKEDGE", "resource::FILE::/tmp/iter_next") in flows
+
+    assert (
+        "resource::ENV::WHILE_BACKEDGE",
+        "resource::FILE::/tmp/while_first",
+    ) in flows
+    assert ("resource::ENV::WHILE_BACKEDGE", "resource::FILE::/tmp/while_next") in flows
+
+    assert ("resource::ENV::FOR_HEADER", "resource::FILE::/tmp/iter_header") in flows
+    assert (
+        "resource::ENV::FOR_HEADER",
+        "resource::FILE::/tmp/iter_body_only",
+    ) not in flows

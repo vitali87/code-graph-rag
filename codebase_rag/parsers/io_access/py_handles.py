@@ -424,7 +424,7 @@ def _is_py_except_group(node: Node) -> bool:
 
 
 def _merge_handle_key(
-    name: str, branches: list[HandleEnv], reusable: Collection[int]
+    name: str, branches: list[HandleEnv]
 ) -> tuple[set[HandleBinding], bool]:
     seen_ids: set[int] = set()
     sets: list[set[HandleBinding]] = []
@@ -436,12 +436,19 @@ def _merge_handle_key(
     if not sets:
         return set(), False
     best = max(sets, key=len)
-    is_owned = id(best) in reusable or any(
-        branch._data.get(name) is best and name in branch._owned for branch in branches
+    owner = next(
+        (
+            branch
+            for branch in branches
+            if branch._data.get(name) is best and name in branch._owned
+        ),
+        None,
     )
+    if owner is not None:
+        owner._owned.discard(name)
     if len(sets) == 1:
-        return best, is_owned
-    combined = best if is_owned else set(best)
+        return best, owner is not None
+    combined = best if owner is not None else set(best)
     for other in sets:
         if other is not best:
             combined.update(other)
@@ -488,9 +495,6 @@ class HandleEnv:
     def get(self, name: str) -> Collection[HandleBinding] | None:
         return self._data.get(name)
 
-    def reusable_ids(self) -> set[int]:
-        return {id(self._data[name]) for name in self._owned if name in self._data}
-
     def assign(self, name: str, bindings: Collection[HandleBinding]) -> None:
         self._data[name] = set(bindings)
         self._owned.add(name)
@@ -520,6 +524,7 @@ class HandleEnv:
         return HandleEnv(dict(self._data), set(), self._journal)
 
     def borrow(self, journal: HandleEnv | None = None) -> HandleEnv:
+        self._owned.clear()
         return HandleEnv(dict(self._data), set(), journal)
 
     def absorb(self, other: HandleEnv) -> None:
@@ -532,14 +537,12 @@ class HandleEnv:
         self._owned.difference_update(kept)
         return HandleEnv(kept, set())
 
-    def merge_from(
-        self, branches: list[HandleEnv], reusable: Collection[int] = ()
-    ) -> None:
+    def merge_from(self, branches: list[HandleEnv]) -> None:
         keys = {name for branch in branches for name in branch._data}
         merged_data: dict[str, set[HandleBinding]] = {}
         merged_owned: set[str] = set()
         for name in keys:
-            combined, owned = _merge_handle_key(name, branches, reusable)
+            combined, owned = _merge_handle_key(name, branches)
             if combined:
                 merged_data[name] = combined
                 if owned:
@@ -554,6 +557,7 @@ class _StreamWalkCtx(NamedTuple):
     target: Node
     import_map: dict[str, str]
     ctor_by_name: dict[str, HandleConstructor]
+    stop_byte: int
 
 
 class _StreamState:
@@ -601,9 +605,8 @@ class _StreamState:
 def _merge_stream_states(
     target: _StreamState,
     branches: list[_StreamState],
-    reusable: Collection[int] = (),
 ) -> None:
-    target.handles.merge_from([branch.handles for branch in branches], reusable)
+    target.handles.merge_from([branch.handles for branch in branches])
     merged_unset = set[str]().union(*(branch.unset for branch in branches))
     target.unset.clear()
     target.unset.update(merged_unset)
@@ -625,19 +628,23 @@ def _apply_stream_node(current: Node, ctx: _StreamWalkCtx, state: _StreamState) 
         return
     if (rebound := _rebound_name(current)) is not None:
         name, to_none = rebound
-        state.handles.pop(name)
+        skippable = (
+            current.type == cs.TS_PY_NAMED_EXPRESSION
+            and python_walrus_may_not_run(current)
+        )
+        if not skippable:
+            state.handles.pop(name)
         if to_none:
             state.unset.add(name)
             if state.unset_journal is not None:
                 state.unset_journal.add(name)
-        else:
+        elif not skippable:
             state.unset.discard(name)
 
 
 def _walk_stream_if(if_node: Node, ctx: _StreamWalkCtx, state: _StreamState) -> None:
     if (cond := if_node.child_by_field_name(cs.TS_FIELD_CONDITION)) is not None:
         _walk_stream_nodes([cond], ctx, state)
-    reusable = state.handles.reusable_ids()
     fallthrough = state.fork()
     arms: list[_StreamState] = []
     if (body := if_node.child_by_field_name(cs.TS_FIELD_CONSEQUENCE)) is not None:
@@ -660,7 +667,7 @@ def _walk_stream_if(if_node: Node, ctx: _StreamWalkCtx, state: _StreamState) -> 
             arms.append(arm)
     if not has_else:
         arms.append(fallthrough)
-    _merge_stream_states(state, arms, reusable)
+    _merge_stream_states(state, arms)
 
 
 def _walk_stream_try_body(
@@ -712,7 +719,6 @@ def _walk_stream_try(
     *,
     run_finally: bool = True,
 ) -> None:
-    reusable = state.handles.reusable_ids()
     outer_journal = state.handles.journal
     outer_unset = state.unset_journal
     try_end, except_entry = _walk_stream_try_body(try_node, ctx, state)
@@ -734,7 +740,7 @@ def _walk_stream_try(
     exits = [normal_exit, *except_arms]
     if not run_finally:
         exits.append(except_entry)
-    _merge_stream_states(state, exits, reusable)
+    _merge_stream_states(state, exits)
     if run_finally and finally_clause is not None:
         _walk_stream_nodes([finally_clause], ctx, state)
 
@@ -742,7 +748,7 @@ def _walk_stream_try(
 def _walk_stream_enclosing_try(
     try_node: Node, ctx: _StreamWalkCtx, state: _StreamState
 ) -> None:
-    target_byte = ctx.target.start_byte
+    target_byte = ctx.stop_byte
     enclosing = next(
         (
             c
@@ -758,11 +764,10 @@ def _walk_stream_enclosing_try(
         _walk_stream_nodes([enclosing], ctx, state)
         return
     if enclosing.type in _PY_EXCEPT_CLAUSES:
-        reusable = state.handles.reusable_ids()
         _try_end, except_entry = _walk_stream_try_body(try_node, ctx, state)
         if _is_py_except_group(enclosing):
             _walk_prior_except_groups(try_node, enclosing, ctx, except_entry, state)
-        _merge_stream_states(state, [except_entry], reusable)
+        _merge_stream_states(state, [except_entry])
         _walk_stream_nodes([enclosing], ctx, state)
         return
     if (body := try_node.child_by_field_name(cs.FIELD_BODY)) is not None:
@@ -791,7 +796,6 @@ def _walk_stream_match(
 ) -> None:
     if (subject := match_node.child_by_field_name(cs.FIELD_SUBJECT)) is not None:
         _walk_stream_nodes([subject], ctx, state)
-    reusable = state.handles.reusable_ids()
     before = state.fork()
     body = match_node.child_by_field_name(cs.FIELD_BODY)
     cases = (
@@ -809,7 +813,7 @@ def _walk_stream_match(
             exhaustive = True
     if not exhaustive:
         arms.append(before)
-    _merge_stream_states(state, arms, reusable)
+    _merge_stream_states(state, arms)
 
 
 _PY_LOOPS = frozenset({cs.TS_PY_FOR_STATEMENT, cs.TS_PY_WHILE_STATEMENT})
@@ -829,7 +833,6 @@ def _walk_stream_loop(
     )
     if header is not None:
         _walk_stream_nodes([header], ctx, state)
-    reusable = state.handles.reusable_ids()
     before = state.fork()
     loop_breaks: list[_StreamState] = []
     body_end = before.fork(breaks=loop_breaks, keep_breaks=False)
@@ -841,7 +844,7 @@ def _walk_stream_loop(
     body_nodes = [c for c in loop_node.named_children if c.id not in excluded_ids]
     _walk_stream_nodes(body_nodes, ctx, body_end)
     if else_clause is None:
-        _merge_stream_states(state, [before, body_end, *loop_breaks], reusable)
+        _merge_stream_states(state, [before, body_end, *loop_breaks])
         return
     else_state = _StreamState(
         HandleEnv({}, journal=state.handles.journal),
@@ -851,38 +854,56 @@ def _walk_stream_loop(
     )
     _merge_stream_states(else_state, [before, body_end])
     _walk_stream_nodes([else_clause], ctx, else_state)
-    _merge_stream_states(state, [else_state, *loop_breaks], reusable)
+    _merge_stream_states(state, [else_state, *loop_breaks])
 
 
 def _walk_stream_enclosing_loop(
     loop_node: Node, ctx: _StreamWalkCtx, state: _StreamState
 ) -> None:
-    else_clause = next(
-        (c for c in loop_node.named_children if c.type == cs.TS_PY_ELSE_CLAUSE),
-        None,
-    )
-    target_byte = ctx.target.start_byte
-    if else_clause is None or not (
-        else_clause.start_byte <= target_byte < else_clause.end_byte
-    ):
-        _walk_stream_nodes(list(loop_node.named_children), ctx, state)
-        return
     header_field = _PY_BRANCH_HEADERS.get(loop_node.type)
     header = (
         loop_node.child_by_field_name(header_field)
         if header_field is not None
         else None
     )
-    if header is not None:
+    else_clause = next(
+        (c for c in loop_node.named_children if c.type == cs.TS_PY_ELSE_CLAUSE),
+        None,
+    )
+    target_byte = ctx.stop_byte
+    in_else = (
+        else_clause is not None
+        and else_clause.start_byte <= target_byte < else_clause.end_byte
+    )
+    is_for = loop_node.type == cs.TS_PY_FOR_STATEMENT
+    if (
+        not in_else
+        and is_for
+        and header is not None
+        and header.start_byte <= target_byte < header.end_byte
+    ):
         _walk_stream_nodes([header], ctx, state)
-    reusable = state.handles.reusable_ids()
-    before = state.fork()
-    body_end = before.fork(breaks=[], keep_breaks=False)
+        return
+    if header is not None and (in_else or is_for):
+        _walk_stream_nodes([header], ctx, state)
     excluded_ids = {c.id for c in (header, else_clause) if c is not None}
     body_nodes = [c for c in loop_node.named_children if c.id not in excluded_ids]
-    _walk_stream_nodes(body_nodes, ctx, body_end)
-    _merge_stream_states(state, [before, body_end], reusable)
-    _walk_stream_nodes([else_clause], ctx, state)
+    before = state.fork()
+    body_end = before.fork(breaks=[], keep_breaks=False)
+    if in_else and else_clause is not None:
+        _walk_stream_nodes(body_nodes, ctx, body_end)
+        _merge_stream_states(state, [before, body_end])
+        _walk_stream_nodes([else_clause], ctx, state)
+        return
+    iter_nodes = (
+        [header, *body_nodes] if header is not None and not is_for else body_nodes
+    )
+    full_ctx = _StreamWalkCtx(
+        loop_node, ctx.import_map, ctx.ctor_by_name, loop_node.end_byte
+    )
+    _walk_stream_nodes(iter_nodes, full_ctx, body_end)
+    _merge_stream_states(state, [before, body_end])
+    _walk_stream_nodes(iter_nodes, ctx, state)
 
 
 def _walk_stream_branch(node: Node, ctx: _StreamWalkCtx, state: _StreamState) -> None:
@@ -904,12 +925,11 @@ def _walk_stream_branch(node: Node, ctx: _StreamWalkCtx, state: _StreamState) ->
     )
     if header is not None:
         _walk_stream_nodes([header], ctx, state)
-    reusable = state.handles.reusable_ids()
     before = state.fork()
     arm = before.fork()
     rest = [c for c in node.named_children if header is None or c.id != header.id]
     _walk_stream_nodes(rest, ctx, arm)
-    _merge_stream_states(state, [before, arm], reusable)
+    _merge_stream_states(state, [before, arm])
 
 
 def _step_completed_stream_node(
@@ -932,7 +952,7 @@ def _step_stream_node(
     state: _StreamState,
     stack: list[tuple[bool, Node]],
 ) -> None:
-    target_byte = ctx.target.start_byte
+    target_byte = ctx.stop_byte
     if current.type in PY_SCOPE_BOUNDARIES or current.start_byte >= target_byte:
         return
     if current.type == cs.TS_PY_BREAK_STATEMENT:
@@ -961,7 +981,7 @@ def _step_stream_node(
 def _walk_stream_nodes(
     seeds: list[Node], ctx: _StreamWalkCtx, state: _StreamState
 ) -> None:
-    # Walk the scope's own body up to `ctx.target.start_byte` in source order.
+    # Walk the scope's own body up to `ctx.stop_byte` in source order.
     # Completed branching statements merge each branch's exit bindings so
     # full-branch replacements drop prior handles; enclosing branches skip
     # sibling arms that cannot reach `ctx.target`.
@@ -993,7 +1013,7 @@ def _python_handles_before(
         if cs.SEPARATOR_DOT not in name:
             handles.pop(name)
     state = _StreamState(handles, set())
-    ctx = _StreamWalkCtx(node, import_map, ctor_by_name)
+    ctx = _StreamWalkCtx(node, import_map, ctor_by_name, node.start_byte)
     _walk_stream_nodes(scope_seed_nodes(scope), ctx, state)
     return state.handles.mapping, state.unset
 
@@ -1015,26 +1035,21 @@ def _sibling_branch(parent: Node, child: Node, node: Node) -> bool:
 
 
 def _rebound_name(node: Node) -> tuple[str, bool] | None:
-    # The name or attribute an assignment or `with ... as` rebinds, and
-    # whether it is rebound to `None`.
-    if node.type == cs.TS_PY_ASSIGNMENT:
-        target = node.child_by_field_name(cs.TS_FIELD_LEFT)
-        value = node.child_by_field_name(cs.TS_FIELD_RIGHT)
-    elif node.type == cs.TS_PY_AS_PATTERN:
-        alias = next(
-            (c for c in node.children if c.type == cs.TS_PY_AS_PATTERN_TARGET),
-            None,
-        )
-        target = alias.children[0] if alias and alias.children else None
-        value = None
-    else:
-        return None
+    # The name or attribute an assignment, walrus or `with ... as` rebinds,
+    # and whether it is rebound to `None`.
+    target = python_bound_target(node)
     if (
         target is None
         or target.type not in (cs.TS_PY_IDENTIFIER, cs.TS_PY_ATTRIBUTE)
         or target.text is None
     ):
         return None
+    if node.type == cs.TS_PY_ASSIGNMENT:
+        value = node.child_by_field_name(cs.TS_FIELD_RIGHT)
+    elif node.type == cs.TS_PY_NAMED_EXPRESSION:
+        value = node.child_by_field_name(cs.FIELD_VALUE)
+    else:
+        value = None
     to_none = value is not None and value.type == cs.TS_PY_NONE
     return target.text.decode(cs.ENCODING_UTF8), to_none
 
