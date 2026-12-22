@@ -6,6 +6,7 @@ from tree_sitter import Language, Node, QueryCursor
 
 from ... import constants as cs
 from ..utils import get_cached_query, safe_decode_text, sorted_captures
+from .commonjs_exports import LocalBindings
 
 if TYPE_CHECKING:
     from ...types_defs import (
@@ -710,7 +711,7 @@ def object_literal_binding(func_node: Node) -> str | None:
         return None
     if _overridden_later(obj, member):
         return None
-    return _object_holder_name(obj)
+    return _object_holder_name(obj, _member_key(member))
 
 
 def _member_key(member: Node) -> str | None:
@@ -752,7 +753,7 @@ def _computed_key(member: Node) -> bool:
     return key is not None and key.type == cs.TS_JS_COMPUTED_PROPERTY_NAME
 
 
-def _object_holder_name(obj: Node) -> str | None:
+def _object_holder_name(obj: Node, key: str | None) -> str | None:
     # The name the declarator or default export holding an object literal
     # (through any TS wrapper) binds it to; None for any other holder.
     holder = obj.parent
@@ -766,7 +767,7 @@ def _object_holder_name(obj: Node) -> str | None:
             name is not None
             and name.type == cs.TS_IDENTIFIER
             and (text := safe_decode_text(name))
-            and not _written_again(holder, text)
+            and not _written_again(holder, name, key)
         ):
             return text
         return None
@@ -777,77 +778,31 @@ def _object_holder_name(obj: Node) -> str | None:
     return None
 
 
-_WRITES = frozenset(
-    {cs.TS_JS_ASSIGNMENT_EXPRESSION, cs.TS_JS_AUGMENTED_ASSIGNMENT_EXPRESSION}
-)
-_WRITE_PATTERNS = frozenset(
-    {
-        cs.TS_OBJECT_PATTERN,
-        cs.TS_ARRAY_PATTERN,
-        cs.TS_PAIR_PATTERN,
-        cs.TS_REST_PATTERN,
-        cs.TS_ASSIGNMENT_PATTERN,
-        cs.TS_OBJECT_ASSIGNMENT_PATTERN,
-        cs.TS_PARENTHESIZED_EXPRESSION,
-    }
-)
-
-
-def _written_again(declarator: Node, name: str) -> bool:
-    # Whether the `let` or `var` the declarator binds is written anywhere in
-    # its file (`api = other`, `api += x`, `[api] = xs`, `api++`,
-    # `for (api in o)`): a call through the name may then reach another
-    # object (Greptile, PR #3118). A `const` is never written; a write to a
-    # local of the same name elsewhere only costs the binding.
+def _written_again(declarator: Node, identifier: Node, key: str | None) -> bool:
+    # Reassigning a `let` or `var` can replace every member. Even a `const`
+    # can lose an individual property, through `api.run = ...` or `delete`.
     declaration = declarator.parent
     kind = (
         declaration.child_by_field_name(cs.FIELD_KIND)
         if declaration is not None
         else None
     )
-    if kind is not None and kind.type == cs.JS_CONST_KEYWORD:
-        return False
     root = declarator
     while root.parent is not None:
         root = root.parent
-    return name in _file_written_names(root)
+    return _file_bindings(root).member_written(
+        identifier, key, mutable=kind is None or kind.type != cs.JS_CONST_KEYWORD
+    )
 
 
-# The files whose writes stay indexed: each caller's local introductions ask
-# about the file being processed.
+# Each caller's introductions ask about the literals around it. Reuse the
+# same scope and write indexes for every member of a tree.
 _WRITTEN_NAMES_CACHE_SIZE = 8
 
 
 @lru_cache(maxsize=_WRITTEN_NAMES_CACHE_SIZE)
-def _file_written_names(root: Node) -> frozenset[str]:
-    # Every plain name the file writes, collected once per tree: each
-    # caller's introductions ask about the literals around it.
-    names: set[str] = set()
-    pending = [root]
-    while pending:
-        node = pending.pop()
-        if node.type in _WRITES or node.type == cs.TS_JS_FOR_IN_STATEMENT:
-            target = node.child_by_field_name(cs.FIELD_LEFT)
-        elif node.type == cs.TS_JS_UPDATE_EXPRESSION:
-            target = node.child_by_field_name(cs.TS_FIELD_ARGUMENT)
-        else:
-            target = None
-        if target is not None:
-            names |= _written_names(target)
-        pending.extend(node.named_children)
-    return frozenset(names)
-
-
-def _written_names(target: Node) -> set[str]:
-    names: set[str] = set()
-    pending = [target]
-    while pending:
-        node = pending.pop()
-        if node.type in (cs.TS_IDENTIFIER, cs.TS_SHORTHAND_PROPERTY_IDENTIFIER_PATTERN):
-            names.add(safe_decode_text(node) or "")
-        elif node.type in _WRITE_PATTERNS:
-            pending.extend(node.named_children)
-    return names
+def _file_bindings(root: Node) -> LocalBindings:
+    return LocalBindings(root)
 
 
 def object_binding_qn(func_node: Node, member_qn: str) -> str | None:
