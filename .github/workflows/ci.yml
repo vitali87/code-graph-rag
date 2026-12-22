@@ -175,50 +175,21 @@ jobs:
     # healthy runs at 99% and turned main red with no test failing. Raising
     # the cap only moves the cliff as the suite grows, so each cell runs part
     # of it (`--shard`, split by file in codebase_rag/tests/suite_shards.py);
-    # the cap stays to bound a hang. Windows and macOS run it in quarters:
-    # shard 2/3 reached 40-45 min against the cap on Windows and macOS with
-    # coverage, cancelling healthy pull requests right as pytest finished.
-    # Hosted Ubuntu's py3.12 halves take about 20-30 min; Ubuntu py3.13 runs
-    # `--engine-mode both`, so shard 1/2 reached 50-55 min on cold disposable
-    # workers and timed out at 98% (runs #50249216292, #50573170303), so
-    # Ubuntu py3.13 runs in quarters too.
+    # the cap stays to bound a hang. Every OS/Python cell runs in quarters:
+    # Windows/macOS hit the 45 min cap in thirds, Ubuntu py3.13 (`--engine-mode
+    # both`) hit 50-55 min in halves (runs #50249216292, #50573170303), and
+    # Ubuntu py3.12 shard 2/2 reached 42-55 min and timed out at 65% under
+    # nested shadow testing (run #50906620576).
     timeout-minutes: ${{ startsWith(matrix.runner, 'cgr-aci-') && 55 || 45 }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ["3.12", "3.13"]
-        shard: ["1/2", "2/2", "1/4", "2/4", "3/4", "4/4"]
-        exclude:
-          - os: ubuntu-latest
-            python-version: "3.12"
-            shard: "1/4"
-          - os: ubuntu-latest
-            python-version: "3.12"
-            shard: "2/4"
-          - os: ubuntu-latest
-            python-version: "3.12"
-            shard: "3/4"
-          - os: ubuntu-latest
-            python-version: "3.12"
-            shard: "4/4"
-          - os: ubuntu-latest
-            python-version: "3.13"
-            shard: "1/2"
-          - os: ubuntu-latest
-            python-version: "3.13"
-            shard: "2/2"
-          - os: windows-latest
-            shard: "1/2"
-          - os: windows-latest
-            shard: "2/2"
-          - os: macos-latest
-            shard: "1/2"
-          - os: macos-latest
-            shard: "2/2"
+        shard: ["1/4", "2/4", "3/4", "4/4"]
         # The engine each cell indexes on (`--engine-mode`,
         # docs/reports/PHASE1_SEAMS.md, section 2). Each entry only adds the
-        # key to the cells it matches, so the matrix has 22 cells: the
+        # key to the cells it matches, so the matrix has 24 cells: the
         # 3.12 cells test the Python engine on every system, Windows and
         # macOS 3.13 the Rust engine, and Ubuntu 3.13, where the extra indexes
         # cost least, compares the two. While no language runs on Rust, `rust`
@@ -717,7 +688,7 @@ jobs:
       # every run of the type checker the Go tests below make, compared.
       - name: Run Go frontend tests
         run: |
-          uv run --no-sync pytest -n auto --tb=short -rs \
+          uv run --no-sync pytest -n auto --dist=load --tb=short -rs \
             -p codebase_rag.tests.go_types_parity --go-types-parity \
             codebase_rag/tests/test_engine_go_types.py \
             codebase_rag/tests/test_go_*.py \
@@ -818,7 +789,7 @@ jobs:
             'shutil\.which\("(go|dotnet|dotnet-trace|tsc|node|javac|java|lua|php|phpunit|cargo|dart)"|needs_tsc|needs_javac|oracle_available|go_available|java_available|cargo_available|lua_available|dotnet' \
             codebase_rag/tests --include='test_*.py' | sort)
           echo "${#files[@]} test files"
-          uv run --no-sync pytest -n auto -m "not integration" --tb=short -rs "${files[@]}"
+          uv run --no-sync pytest -n auto -m "not integration" --dist=load --tb=short -rs "${files[@]}"
 
       # The three Go evaluations (docs/reports/PHASE3_GO.md, section 9), on
       # Python and on the Rust engine under the preview: each scores the

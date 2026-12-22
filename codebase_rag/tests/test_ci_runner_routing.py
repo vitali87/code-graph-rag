@@ -78,35 +78,22 @@ def test_unit_suite_jobs_use_dist_load_and_ubuntu_py313_uses_quarters() -> None:
         (workflows_dir / "sonarcloud.yml").read_text(encoding="utf-8")
     )["jobs"]
 
-    unit_steps = [
-        (name, step.get("run", ""))
-        for name, job in (
-            ("ci:test-unit", ci_jobs["test-unit"]),
-            ("ci:test-unit-base", ci_jobs["test-unit-base"]),
-            ("sonarcloud", sonar_jobs["sonarcloud"]),
-        )
-        for step in job["steps"]
-        if 'pytest -n auto -m "not integration"' in (step.get("run") or "")
+    xdist_steps = [
+        (f"{wf}:{job_name}", step.get("run", ""))
+        for wf, jobs in (("ci", ci_jobs), ("sonarcloud", sonar_jobs))
+        for job_name, job in jobs.items()
+        for step in job.get("steps", [])
+        if "pytest -n auto" in (step.get("run") or "")
     ]
-    assert len(unit_steps) == 4
-    for name, script in unit_steps:
+    assert len(xdist_steps) == 6
+    for name, script in xdist_steps:
         assert "--dist=load" in script, (
             f"{name} must pass --dist=load so xdist loadgroup cannot deadlock on worker crashes"
         )
 
-    exclude = ci_jobs["test-unit"]["strategy"]["matrix"]["exclude"]
-    for half in ("1/2", "2/2"):
-        assert {
-            "os": HOSTED,
-            "python-version": "3.13",
-            "shard": half,
-        } in exclude
-    for quarter in ("1/4", "2/4", "3/4", "4/4"):
-        assert {
-            "os": HOSTED,
-            "python-version": "3.13",
-            "shard": quarter,
-        } not in exclude
+    matrix = ci_jobs["test-unit"]["strategy"]["matrix"]
+    assert matrix["shard"] == ["1/4", "2/4", "3/4", "4/4"]
+    assert "exclude" not in matrix
 
 
 def test_other_workflows_use_the_same_trust_check_and_limit_write_access() -> None:
