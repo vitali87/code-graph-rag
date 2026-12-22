@@ -526,3 +526,140 @@ fn a_drive_prefixed_manifest_target_names_no_module_outside_the_root() {
     let found = module(&scratch.0.join("repo"), "main.ts", "pkg");
     assert!(!found.contains("outside"), "{found}");
 }
+
+#[test]
+fn a_deep_acyclic_extends_chain_resolves_without_stack_overflow() {
+    let scratch = Scratch::new("resolve-deep-extends");
+    let depth = 1_500;
+    fs::write(
+        scratch.0.join("tsconfig.json"),
+        r#"{"extends": "./c0.json"}"#,
+    )
+    .unwrap();
+    for index in 0..depth {
+        let body = if index + 1 == depth {
+            r#"{"compilerOptions": {"baseUrl": "./src", "customConditions": ["deep"]}}"#.to_owned()
+        } else {
+            format!(r#"{{"extends": "./c{}.json"}}"#, index + 1)
+        };
+        fs::write(scratch.0.join(format!("c{index}.json")), body).unwrap();
+    }
+    fs::create_dir_all(scratch.0.join("src")).unwrap();
+    fs::write(scratch.0.join("src/widget.ts"), "").unwrap();
+    fs::write(scratch.0.join("main.ts"), "").unwrap();
+
+    let resolver = Resolver::load(&scratch.0, PROJECT);
+    assert_eq!(resolver.tsconfigs()[0].base_url.as_deref(), Some("./src/"));
+    assert!(resolver.tsconfigs()[0].custom_conditions.contains("deep"));
+    assert_eq!(
+        resolver
+            .resolve("main.ts", "widget", false)
+            .target
+            .module_qn,
+        "demo.src.widget"
+    );
+}
+
+#[test]
+fn a_diamond_extends_graph_is_linear_and_cycles_do_not_poison_siblings() {
+    // 25-layer diamond with neither option set: exponential without memoization.
+    let diamond = Scratch::new("resolve-diamond-extends");
+    let layers = 25;
+    fs::write(
+        diamond.0.join("tsconfig.json"),
+        r#"{"extends": ["./d0_a.json", "./d0_b.json"]}"#,
+    )
+    .unwrap();
+    for layer in 0..layers {
+        let body = if layer + 1 == layers {
+            "{}".to_owned()
+        } else {
+            format!(
+                r#"{{"extends": ["./d{}_a.json", "./d{}_b.json"]}}"#,
+                layer + 1,
+                layer + 1
+            )
+        };
+        fs::write(diamond.0.join(format!("d{layer}_a.json")), &body).unwrap();
+        fs::write(diamond.0.join(format!("d{layer}_b.json")), &body).unwrap();
+    }
+    let loaded = Resolver::load(&diamond.0, PROJECT);
+    assert_eq!(loaded.tsconfigs()[0].base_url, None);
+    assert!(loaded.tsconfigs()[0].custom_conditions.is_empty());
+
+    // A cycle-pruned lookup of `shared.json` via `a.json` must not cache None
+    // and poison `sub/tsconfig.json`'s later inheritance through `shared.json`.
+    let cyclic = tree(
+        "cycle-no-poison",
+        &[
+            ("tsconfig.json", r#"{"extends": "./a.json"}"#),
+            (
+                "a.json",
+                r#"{"extends": ["./winner.json", "./shared.json"]}"#,
+            ),
+            ("shared.json", r#"{"extends": "./a.json"}"#),
+            (
+                "winner.json",
+                r#"{"compilerOptions": {"baseUrl": "./src", "customConditions": ["win"]}}"#,
+            ),
+            ("sub/tsconfig.json", r#"{"extends": "../shared.json"}"#),
+        ],
+    );
+    let resolver = Resolver::load(&cyclic.0, PROJECT);
+    assert_eq!(resolver.tsconfigs().len(), 2);
+    for rules in resolver.tsconfigs() {
+        assert_eq!(rules.base_url.as_deref(), Some("./src/"));
+        assert!(rules.custom_conditions.contains("win"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_extends_target_records_the_resolved_in_repo_key() {
+    use std::os::unix::fs::symlink;
+
+    let shared = r#"{"compilerOptions": {"baseUrl": "../src"}}"#;
+    let scratch = tree(
+        "symlink-extends",
+        &[
+            ("tsconfig.json", r#"{"extends": "./link.json"}"#),
+            ("config/shared.json", shared),
+            ("src/util.ts", ""),
+        ],
+    );
+    symlink(
+        scratch.0.join("config/shared.json"),
+        scratch.0.join("link.json"),
+    )
+    .unwrap();
+
+    let resolver = Resolver::load(&scratch.0, PROJECT);
+    let reads: HashMap<String, Option<String>> = resolver.reads().into_iter().collect();
+    assert!(
+        !reads.contains_key("link.json"),
+        "reads should key by resolved target, not symlink: {reads:?}"
+    );
+    assert_eq!(
+        reads.get("config/shared.json").and_then(|d| d.as_deref()),
+        Some(md5_bytes(shared.as_bytes()).as_str())
+    );
+}
+
+#[test]
+fn a_config_extending_package_json_caches_the_first_read_digest() {
+    let version_a = r#"{"name": "demo", "compilerOptions": {"baseUrl": "./src"}}"#;
+    let version_b = r#"{"name": "demo", "compilerOptions": {"baseUrl": "./other"}}"#;
+    let scratch = tree("cached-read", &[("package.json", version_a)]);
+    let files = super::files::Files::new(&scratch.0);
+    let manifest = scratch.0.join("package.json");
+
+    assert_eq!(files.read_text(&manifest).as_deref(), Some(version_a));
+    fs::write(&manifest, version_b).unwrap();
+    assert_eq!(files.read_text(&manifest).as_deref(), Some(version_a));
+
+    let reads: HashMap<String, Option<String>> = files.reads().into_iter().collect();
+    assert_eq!(
+        reads.get("package.json").and_then(|d| d.as_deref()),
+        Some(md5_bytes(version_a.as_bytes()).as_str())
+    );
+}

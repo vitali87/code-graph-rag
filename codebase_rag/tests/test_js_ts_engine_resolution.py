@@ -98,7 +98,7 @@ def _python(
         module_qn = f"{_PROJECT}{cs.SEPARATOR_DOT}request{at}"
         processor.module_qn_to_file_path[module_qn] = repo / importer
         target = processor._resolve_js_import_target(specifier, module_qn, require)
-        processor._note_unresolved_js_specifier(module_qn, specifier)
+        processor._note_unresolved_js_specifier(module_qn, specifier, target)
         written_whole = (
             specifier.startswith(cs.PATH_CURRENT_DIR)
             and processor._strip_js_extension(specifier) != specifier

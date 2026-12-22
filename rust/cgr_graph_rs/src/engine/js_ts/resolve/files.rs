@@ -21,9 +21,11 @@ pub type Names = Arc<HashSet<String>>;
 
 pub struct Files {
     root: PathBuf,
+    real_root: PathBuf,
     regular: Mutex<HashMap<PathBuf, bool>>,
     folders: Mutex<HashMap<PathBuf, bool>>,
     listings: Mutex<HashMap<PathBuf, Option<Names>>>,
+    texts: Mutex<HashMap<PathBuf, Option<String>>>,
     reads: Mutex<BTreeMap<String, Option<String>>>,
 }
 
@@ -46,11 +48,14 @@ where
 
 impl Files {
     pub fn new(root: &Path) -> Files {
+        let real_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         Files {
             root: root.to_path_buf(),
+            real_root,
             regular: Mutex::default(),
             folders: Mutex::default(),
             listings: Mutex::default(),
+            texts: Mutex::default(),
             reads: Mutex::default(),
         }
     }
@@ -89,22 +94,43 @@ impl Files {
     }
 
     /// The text `Path.read_text(encoding="utf-8-sig")` gives for the file
-    /// at `path` (`jsonc::read_text`), the bytes read recorded by the path
-    /// from the root; None where Python's read raises.
+    /// at `path` (`jsonc::read_text`), cached per resolved file so every
+    /// consumer sees the same bytes and the bytes read are recorded under
+    /// the resolved in-repository path (matching the walk's identity) without
+    /// overwriting an earlier digest; None where Python's read raises.
     pub fn read_text(&self, path: &Path) -> Option<String> {
+        let canonical = fs::canonicalize(path).ok();
+        let cache_key = canonical.as_deref().unwrap_or(path);
+        if let Some(found) = self
+            .texts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(cache_key)
+        {
+            return found.clone();
+        }
         let bytes = fs::read(path).ok();
-        if let Some(key) = from_root(path, &self.root) {
+        let digest = bytes.as_deref().map(md5_bytes);
+        let record_key = canonical
+            .as_deref()
+            .and_then(|resolved| from_root(resolved, &self.real_root))
+            .filter(|key| key != ".")
+            .or_else(|| from_root(path, &self.root).filter(|key| key != "."));
+        if let Some(key) = record_key {
             self.reads
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(key, bytes.as_deref().map(md5_bytes));
+                .entry(key)
+                .or_insert(digest);
         }
-        super::jsonc::read_text(&bytes?)
+        let text = bytes.and_then(|raw| super::jsonc::read_text(&raw));
+        let mut texts = self.texts.lock().unwrap_or_else(PoisonError::into_inner);
+        texts.entry(cache_key.to_path_buf()).or_insert(text).clone()
     }
 
-    /// Each manifest and tsconfig read, by its path from the root, with the
-    /// md5 of the bytes read, None where it could not be read; in path
-    /// order.
+    /// Each manifest and tsconfig read, by its resolved in-repository path
+    /// from the root, with the md5 of the bytes read, None where it could
+    /// not be read; in path order.
     pub fn reads(&self) -> Vec<(String, Option<String>)> {
         self.reads
             .lock()

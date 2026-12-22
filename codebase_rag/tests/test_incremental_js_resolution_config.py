@@ -329,3 +329,67 @@ def test_a_config_reingest_reads_no_importer_that_is_now_a_link_out_of_the_repo(
 
     assert "src/app.ts" not in {*report.reparsed, *report.affected}
     assert "src/one/shared.ts" in report.affected
+
+
+def test_classifying_an_unrelated_edit_does_not_load_full_tsconfig_rules(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = temp_repo / "proj"
+    _materialise(
+        root,
+        {
+            "tsconfig.json": _json({"extends": "./configs/base.json"}),
+            "configs/base.json": _base_url("one"),
+            "main.py": "def run() -> int:\n    return 1\n",
+        },
+    )
+    updater = _updater(_StatefulIngestor(), root)
+
+    def fail_full_load(_repo_path: Path) -> object:
+        raise AssertionError(
+            "full tsconfig rules should not load for an unrelated edit"
+        )
+
+    monkeypatch.setattr(ip, "_load_tsconfig_index", fail_full_load)
+
+    assert not updater.factory.import_processor.reads_js_resolution_config("main.py")
+    assert updater.factory.import_processor.reads_js_resolution_config(
+        "configs/base.json"
+    )
+    assert updater.factory.import_processor._tsconfig_rules is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
+def test_a_config_reingest_rejects_waiters_beneath_a_linked_directory(
+    temp_repo: Path,
+) -> None:
+    root = temp_repo / "proj"
+    _materialise(
+        root,
+        {
+            **_ALIASED,
+            "shared/app.ts": "export function fromShared(): number {\n  return 7\n}\n",
+            "tsconfig.json": _alias_to("one"),
+        },
+    )
+    store = _StatefulIngestor()
+    updater = _updater(store, root)
+    updater.run(force=True)
+
+    # Replace `src/` with a directory symlink to `shared/` and re-ingest only
+    # `tsconfig.json`: the config waiter must not traverse `src/app.ts` through
+    # the linked directory.
+    src_dir = root / "src"
+    for child in sorted(src_dir.rglob("*"), reverse=True):
+        if child.is_file() or child.is_symlink():
+            child.unlink()
+        else:
+            child.rmdir()
+    src_dir.rmdir()
+    src_dir.symlink_to(root / "shared")
+    _write_after_cache(root, "tsconfig.json", _alias_to("two"))
+
+    report = updater.reingest(["tsconfig.json"])
+
+    assert "src/app.ts" not in {*report.reparsed, *report.affected}
+    assert "src/one/shared.ts" not in {*report.reparsed, *report.affected}

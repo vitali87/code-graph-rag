@@ -190,6 +190,17 @@ def js_ts_resolve(
     )
 
 
+def fold_available() -> bool:
+    """Whether the extension holds the fold (`js_ts_index`) and the frame's
+    naming it names a run's modules by."""
+    made = engine_frame.engine()
+    return (
+        made is not None
+        and engine_frame.naming_rules() is not None
+        and hasattr(made, cs.EG_RUST_JS_TS_INDEX)
+    )
+
+
 def js_ts_index(
     repo_path: Path,
     project_name: str,
@@ -616,11 +627,31 @@ def kept_files(
     return frozenset(kept)
 
 
+def moved_files(
+    folded: Sequence[JsTsFoldedFile],
+    parsed: Collection[str],
+    judged: Mapping[str, str],
+) -> frozenset[str]:
+    """The files the fold read that pass 2 did not re-parse (`parsed`, by
+    their path from the root) and whose bytes are not those the run judged
+    them by (`judged`, each file's md5): edited since, or never judged. The
+    registry the run keeps holds what the judged bytes define, and the rows
+    of every re-parsed file hang off it: a definition gone from one of these
+    for the read would leave a member of another file to its module."""
+    return frozenset(
+        found.file.path
+        for found in folded
+        if found.file.path not in parsed
+        and judged.get(found.file.path) != found.file.digest
+    )
+
+
 def write_definition_rows(
     found: Sequence[JsTsDefinitionRows],
     file_props: Mapping[str, GoFileProps],
     sink: IngestorProtocol,
     then: Callable[[frozenset[tuple[str, str]]], None] | None = None,
+    after_file_relationships: Callable[[str], None] | None = None,
 ) -> frozenset[tuple[str, str]]:
     """Write the engine's rows for JS/TS's files through `sink`: every
     file's node rows, each with what `file_props` holds for its file (by its
@@ -628,10 +659,12 @@ def write_definition_rows(
     then `then`, with each definition written, for what else must reach
     `sink` before them; then every relationship row, so that no batch flush
     writes an edge before a node it joins. Each member's row (a parameter's,
-    a field's, an enum variant's) carries its file's paths as a
-    definition's does. Returns each definition written, `(label, qualified
-    name)`: the deferred links Python resolves into them are the engine's
-    too (`JsTsRowsGate.replacing`)."""
+    a field's, an enum variant's) carries its file's paths as a definition's
+    does. When `after_file_relationships` is given, it is called with each
+    file's path after all of that file's relationships have been submitted.
+    Returns each definition written, `(label, qualified name)`: the deferred
+    links Python resolves into them are the engine's too
+    (`JsTsRowsGate.replacing`)."""
     written: set[tuple[str, str]] = set()
     for file in found:
         props = file_props.get(file.path, GoFileProps({}, {}))
@@ -665,6 +698,8 @@ def write_definition_rows(
                     link.start, link.rel_type, link.end, link.properties
                 )
             relationships += 1
+        if after_file_relationships is not None:
+            after_file_relationships(file.path)
     logger.debug(
         ls.JS_TS_ENGINE_DEFINITIONS_WRITTEN.format(
             files=len(found), nodes=len(written), relationships=relationships

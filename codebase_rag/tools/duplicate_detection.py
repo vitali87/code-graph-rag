@@ -43,7 +43,7 @@ def _group_heading(number: int, group: DuplicateGroup) -> str:
     # #2473), so one score would hide how far apart its links are.
     if low == high:
         return low
-    return cs.MSG_DUPLICATES_GROUP_RANGE.format(
+    return "{number}. {kind} ({similarity:.0%}-{max_similarity:.0%} similar):".format(
         number=number,
         kind=kind,
         similarity=group["similarity"],
@@ -67,7 +67,7 @@ def _format_groups(groups: list[DuplicateGroup], limit: int) -> list[str]:
     for number, group in enumerate(groups[:limit], start=1):
         lines.append(_group_heading(number, group))
         lines.extend(
-            cs.MSG_DUPLICATES_MEMBER.format(
+            "   - {qualified_name}  {path}:{start}-{end}".format(
                 qualified_name=member["qualified_name"],
                 path=member["path"],
                 start=member["start_line"],
@@ -77,7 +77,9 @@ def _format_groups(groups: list[DuplicateGroup], limit: int) -> list[str]:
         )
         lines.extend(_exact_subgroup_lines(group))
     if len(groups) > limit:
-        lines.append(cs.MSG_DUPLICATES_TRUNCATED.format(count=len(groups) - limit))
+        lines.append(
+            f"... {len(groups) - limit} more group(s); raise limit to see them."
+        )
     return lines
 
 
@@ -85,9 +87,9 @@ def _validation_error(threshold: float, min_size: int, limit: int) -> str | None
     if not 0 <= threshold <= 1:
         return cs.MSG_DUPLICATES_BAD_THRESHOLD.format(threshold=threshold)
     if min_size < 1:
-        return cs.MSG_DUPLICATES_BAD_MIN_SIZE.format(min_size=min_size)
+        return f"min_size must be at least 1; got {min_size}."
     if limit < 1:
-        return cs.MSG_DUPLICATES_BAD_LIMIT.format(limit=limit)
+        return f"limit must be at least 1; got {limit}."
     return None
 
 
@@ -100,20 +102,18 @@ def _render_report(
 ) -> str:
     groups = report.groups
     if not groups:
-        response = cs.MSG_DUPLICATES_NONE.format(
-            project=resolved, threshold=threshold, min_size=min_size
-        )
+        response = f"No duplicated functions or methods found in project '{resolved}' (threshold {threshold}, min size {min_size})."
     else:
         lines = [
-            cs.MSG_DUPLICATES_HEADER.format(count=len(groups), project=resolved),
+            f"Found {len(groups)} duplicate group(s) in project '{resolved}' (largest first; each function is in one group; 'exact' groups are certain copies, 'similar' groups link near-copies and carry a score range):",
             *_format_groups(groups, limit),
         ]
         response = "\n".join(lines)
     if report.skipped_symbols:
-        skipped_line = cs.MSG_DUPLICATES_SKIPPED.format(count=report.skipped_symbols)
+        skipped_line = f"{report.skipped_symbols} symbol(s) had no structural fingerprint and were not analyzed."
         response = f"{response}\n{skipped_line}"
     if report.truncated:
-        response = f"{response}\n{cs.MSG_DUPLICATES_GROUPS_TRUNCATED}"
+        response = f"{response}\n{'Similar-group enumeration reached its cap; some qualifying groups may be missing. Narrow the scan with a higher threshold or min_size.'}"
     return response
 
 
@@ -131,14 +131,18 @@ async def _find_duplicates(
         return te.ToolFailure(error)
     projects = await asyncio.to_thread(_project_names, ingestor)
     if not projects:
-        return te.ToolFailure(cs.MSG_DUPLICATES_NO_PROJECTS)
+        return te.ToolFailure(
+            "No projects are indexed in the graph; index a repository first."
+        )
     if project is not None and project not in projects:
         return te.ToolFailure(
             cs.MSG_DUPLICATES_UNKNOWN_PROJECT.format(project=project, projects=projects)
         )
     resolved = project or (projects[0] if len(projects) == 1 else None)
     if resolved is None:
-        return te.ToolFailure(cs.MSG_DUPLICATES_AMBIGUOUS.format(projects=projects))
+        return te.ToolFailure(
+            f"Multiple projects are indexed: {projects}. Pass project=<name> to pick one."
+        )
 
     logger.info(ls.DUPLICATES_SCANNING.format(project_name=resolved))
     config = default_duplicates_config(threshold=threshold, min_nodes=min_size)

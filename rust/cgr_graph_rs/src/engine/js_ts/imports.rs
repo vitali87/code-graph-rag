@@ -314,8 +314,11 @@ fn requires(declaration: Node<'_>, source: &[u8], steps: &mut Vec<Step>) {
     }
 }
 
-/// `_parse_js_reexport`: an export statement with a source string.
+/// `_parse_js_reexport`: an export statement with a `from` source. The
+/// string of `export default "./x"` or `export = "./x"` is the value it
+/// exports, and names no module.
 fn reexport(statement: Node<'_>, source: &[u8]) -> Option<Step> {
+    statement.child_by_field_name(sx::FIELD_SOURCE)?;
     let string = statement_source(statement)?;
     let mut parts = Vec::new();
     for child in children(statement) {

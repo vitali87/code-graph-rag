@@ -275,3 +275,56 @@ def test_a_lazy_import_is_still_an_import_edge(repo: _Repo) -> None:
     after = snapshot(repo.fetch_all, PROJECT, ["app/models.py"])
 
     assert f"{PROJECT}.app.db" in after.imports[f"{PROJECT}.app.models"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_cycles", "expected_scopes"),
+    [
+        pytest.param(
+            "from typing import TYPE_CHECKING as TC\n"
+            "class User:\n"
+            "    TC = True\n"
+            "    if TC:\n"
+            "        from app.db import save\n",
+            CYCLE,
+            {None},
+            id="class-local-flag-rebind",
+        ),
+        pytest.param(
+            "import typing as t\n"
+            "class User:\n"
+            "    import settings as t\n"
+            "    if t.TYPE_CHECKING:\n"
+            "        from app.db import save\n",
+            CYCLE,
+            {None},
+            id="class-local-module-rebind",
+        ),
+        pytest.param(
+            "from typing import TYPE_CHECKING as TC\n"
+            "class User:\n"
+            "    if TC:\n"
+            "        from app.db import save\n",
+            [],
+            {cs.ImportScope.TYPE_CHECKING_BLOCK.value},
+            id="class-inherits-module-flag",
+        ),
+        pytest.param(
+            "import typing as t\n"
+            "class User:\n"
+            "    if t.TYPE_CHECKING:\n"
+            "        from app.db import save\n",
+            [],
+            {cs.ImportScope.TYPE_CHECKING_BLOCK.value},
+            id="class-inherits-module-typing",
+        ),
+    ],
+)
+def test_class_local_rebind_of_module_typing_alias_makes_a_cycle(
+    repo: _Repo,
+    text: str,
+    expected_cycles: list[list[str]],
+    expected_scopes: set[str | None],
+) -> None:
+    assert repo.edit_models(text) == expected_cycles
+    assert repo.import_scopes() == expected_scopes

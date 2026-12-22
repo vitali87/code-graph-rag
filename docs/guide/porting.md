@@ -80,6 +80,10 @@ impl Shape {
 }
 ```
 
+To see just these counts, pipe the report through `jq .summary`.
+
+![cgr port check py rs pairs five Python and Rust definitions and flags two differences](../assets/demos/port-check.gif)
+
 `area` matches. `perimeter` differs on arity (two parameters against one).
 `Shape.describe` differs on its calls: the Python version calls `label` and
 the Rust one does not.

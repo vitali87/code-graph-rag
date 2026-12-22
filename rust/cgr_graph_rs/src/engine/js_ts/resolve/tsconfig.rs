@@ -79,6 +79,8 @@ pub fn load(files: &Files) -> Vec<Rules> {
     let loader = Loader {
         files,
         loaded: RefCell::default(),
+        base_url_cache: RefCell::default(),
+        conditions_cache: RefCell::default(),
     };
     let mut governed = HashSet::new();
     find(files)
@@ -215,6 +217,8 @@ fn aliases(data: &Node, directory: &str) -> Vec<Alias> {
 struct Loader<'f> {
     files: &'f Files,
     loaded: RefCell<HashMap<PathBuf, Option<Rc<Node>>>>,
+    base_url_cache: RefCell<HashMap<PathBuf, Option<String>>>,
+    conditions_cache: RefCell<HashMap<PathBuf, Option<BTreeSet<String>>>>,
 }
 
 impl Loader<'_> {
@@ -254,7 +258,7 @@ impl Loader<'_> {
         };
         let mut found = Vec::new();
         for entry in entries.into_iter().rev().filter_map(text) {
-            if !entry.starts_with(CURRENT) || holds_surrogate(entry) {
+            if !entry.starts_with(CURRENT) || holds_surrogate(entry) || entry.contains('\0') {
                 continue;
             }
             let mut target = lexical(&folder.join(entry));
@@ -273,61 +277,154 @@ impl Loader<'_> {
         found
     }
 
-    /// The first answer `read` gives for one of the files `cfg` extends,
-    /// each asked with `cfg` on the way down: the chain's answer, as
-    /// `_tsconfig_base_url` and `_tsconfig_custom_conditions` follow it.
-    fn inherited<T>(
+    /// Own `baseUrl` declared directly in `cfg`, if any.
+    fn own_base_url(&self, cfg: &Path, data: &Node) -> Option<String> {
+        let options = get(data, TS_COMPILER_OPTIONS_KEY).filter(|options| is_object(options))?;
+        declared_base_url(options)?;
+        let directory = directory_prefix(cfg, self.files.root())?;
+        Some(format!("{directory}{}", base_prefix(options)))
+    }
+
+    /// Own `customConditions` declared directly in `cfg`, if any.
+    fn own_custom_conditions(&self, _cfg: &Path, data: &Node) -> Option<BTreeSet<String>> {
+        let declared = get(data, TS_COMPILER_OPTIONS_KEY)
+            .filter(|options| is_object(options))
+            .and_then(|options| get(options, TS_CUSTOM_CONDITIONS_KEY));
+        match declared {
+            Some(Node::Array(items)) => {
+                Some(items.iter().filter_map(text).map(str::to_owned).collect())
+            }
+            _ => None,
+        }
+    }
+
+    /// Iterative depth-first `extends` traversal (last-entry-first) with
+    /// active-path cycle detection and memoization of path-independent results
+    /// (any result whose search never hit an ancestor above the frame).
+    fn resolve_option<T: Clone>(
         &self,
-        data: &Node,
-        cfg: &Path,
-        seen: &mut Vec<PathBuf>,
-        read: fn(&Self, &Path, &mut Vec<PathBuf>) -> Option<T>,
+        start: &Path,
+        own: fn(&Self, &Path, &Node) -> Option<T>,
+        cache: &RefCell<HashMap<PathBuf, Option<T>>>,
     ) -> Option<T> {
-        seen.push(cfg.to_path_buf());
-        let found = self
-            .extends(data, cfg)
-            .iter()
-            .find_map(|parent| read(self, parent, seen));
-        seen.pop();
-        found
+        struct Frame {
+            path: PathBuf,
+            parents: Vec<PathBuf>,
+            next: usize,
+            low_cycle: usize,
+        }
+
+        if let Some(cached) = cache.borrow().get(start) {
+            return cached.clone();
+        }
+        let Some(root_data) = self.load_full(start) else {
+            cache.borrow_mut().insert(start.to_path_buf(), None);
+            return None;
+        };
+        if let Some(found) = own(self, start, &root_data) {
+            cache
+                .borrow_mut()
+                .insert(start.to_path_buf(), Some(found.clone()));
+            return Some(found);
+        }
+        let mut active: HashMap<PathBuf, usize> = HashMap::new();
+        let mut stack: Vec<Frame> = vec![Frame {
+            path: start.to_path_buf(),
+            parents: self.extends(&root_data, start),
+            next: 0,
+            low_cycle: usize::MAX,
+        }];
+        active.insert(start.to_path_buf(), 0);
+
+        let mut returned: Option<(Option<T>, usize, usize)> = None;
+        loop {
+            if let Some((result, child_low, child_depth)) = returned.take() {
+                let Some(top) = stack.last_mut() else {
+                    return result;
+                };
+                if child_low < child_depth {
+                    top.low_cycle = top.low_cycle.min(child_low);
+                }
+                if let Some(found) = result {
+                    let frame = stack.pop().expect("top frame exists");
+                    let depth = stack.len();
+                    active.remove(&frame.path);
+                    if frame.low_cycle >= depth {
+                        cache.borrow_mut().insert(frame.path, Some(found.clone()));
+                    }
+                    returned = Some((Some(found), frame.low_cycle, depth));
+                    continue;
+                }
+            }
+
+            let Some(top) = stack.last_mut() else {
+                return None;
+            };
+            if top.next >= top.parents.len() {
+                let frame = stack.pop().expect("top frame exists");
+                let depth = stack.len();
+                active.remove(&frame.path);
+                if frame.low_cycle >= depth {
+                    cache.borrow_mut().insert(frame.path, None);
+                }
+                returned = Some((None, frame.low_cycle, depth));
+                continue;
+            }
+            let parent = top.parents[top.next].clone();
+            top.next += 1;
+
+            if let Some(&anc_depth) = active.get(&parent) {
+                top.low_cycle = top.low_cycle.min(anc_depth);
+                continue;
+            }
+            let cached = cache.borrow().get(&parent).cloned();
+            if let Some(cached) = cached {
+                if let Some(found) = cached {
+                    let frame = stack.pop().expect("top frame exists");
+                    let depth = stack.len();
+                    active.remove(&frame.path);
+                    if frame.low_cycle >= depth {
+                        cache.borrow_mut().insert(frame.path, Some(found.clone()));
+                    }
+                    returned = Some((Some(found), frame.low_cycle, depth));
+                }
+                continue;
+            }
+            let Some(data) = self.load_full(&parent) else {
+                cache.borrow_mut().insert(parent, None);
+                continue;
+            };
+            if let Some(found) = own(self, &parent, &data) {
+                cache.borrow_mut().insert(parent, Some(found.clone()));
+                let frame = stack.pop().expect("top frame exists");
+                let depth = stack.len();
+                active.remove(&frame.path);
+                if frame.low_cycle >= depth {
+                    cache.borrow_mut().insert(frame.path, Some(found.clone()));
+                }
+                returned = Some((Some(found), frame.low_cycle, depth));
+                continue;
+            }
+            let parents = self.extends(&data, &parent);
+            let depth = stack.len();
+            active.insert(parent.clone(), depth);
+            stack.push(Frame {
+                path: parent,
+                parents,
+                next: 0,
+                low_cycle: usize::MAX,
+            });
+        }
     }
 
     /// `_tsconfig_base_url`.
-    fn base_url(&self, cfg: &Path, seen: &mut Vec<PathBuf>) -> Option<String> {
-        if seen.iter().any(|on_the_way| on_the_way == cfg) {
-            return None;
-        }
-        let data = self.load_full(cfg)?;
-        if let Some(options) =
-            get(&data, TS_COMPILER_OPTIONS_KEY).filter(|options| is_object(options))
-        {
-            if declared_base_url(options).is_some() {
-                let directory = directory_prefix(cfg, self.files.root())?;
-                return Some(format!("{directory}{}", base_prefix(options)));
-            }
-        }
-        self.inherited(&data, cfg, seen, Self::base_url)
+    fn base_url(&self, cfg: &Path) -> Option<String> {
+        self.resolve_option(cfg, Self::own_base_url, &self.base_url_cache)
     }
 
     /// `_tsconfig_custom_conditions`.
-    fn custom_conditions(&self, cfg: &Path, seen: &mut Vec<PathBuf>) -> Option<BTreeSet<String>> {
-        if seen.iter().any(|on_the_way| on_the_way == cfg) {
-            return None;
-        }
-        let data = self.load_full(cfg)?;
-        let declared = get(&data, TS_COMPILER_OPTIONS_KEY)
-            .filter(|options| is_object(options))
-            .and_then(|options| get(options, TS_CUSTOM_CONDITIONS_KEY));
-        if let Some(Node::Array(declared)) = declared {
-            return Some(
-                declared
-                    .iter()
-                    .filter_map(text)
-                    .map(str::to_owned)
-                    .collect(),
-            );
-        }
-        self.inherited(&data, cfg, seen, Self::custom_conditions)
+    fn custom_conditions(&self, cfg: &Path) -> Option<BTreeSet<String>> {
+        self.resolve_option(cfg, Self::own_custom_conditions, &self.conditions_cache)
     }
 
     /// `_tsconfig_rules`: a file that governs no folder has its chain left
@@ -335,11 +432,9 @@ impl Loader<'_> {
     fn rules(&self, cfg: &Path, directory: String, governs: bool) -> Option<Rules> {
         let path = from_root(cfg, self.files.root())?;
         let data = self.load_full(cfg);
-        let base_url = governs
-            .then(|| self.base_url(cfg, &mut Vec::new()))
-            .flatten();
+        let base_url = governs.then(|| self.base_url(cfg)).flatten();
         let custom_conditions = governs
-            .then(|| self.custom_conditions(cfg, &mut Vec::new()))
+            .then(|| self.custom_conditions(cfg))
             .flatten()
             .unwrap_or_default();
         let aliases = data

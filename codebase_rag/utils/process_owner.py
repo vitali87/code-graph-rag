@@ -25,7 +25,7 @@ if sys.platform == cs.PLATFORM_WINDOWS:  # pragma: no cover - platform
 
     @cache
     def _kernel32() -> ctypes.WinDLL:
-        kernel32 = ctypes.WinDLL(cs.WINDOWS_KERNEL32, use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         # Declared rather than left to ctypes, which would pass and return
         # each HANDLE as a C int and cut a 64-bit handle short.
         kernel32.OpenProcess.argtypes = (
@@ -87,7 +87,7 @@ def process_host() -> str:
     containers with host networking share the host's while each keeps its own
     pid namespace, where the same pid is a different process.
     """
-    return cs.PROCESS_HOST_SEPARATOR.join(
+    return "|".join(
         (
             socket.gethostname(),
             _read_text(cs.PROCESS_BOOT_ID_PATH),

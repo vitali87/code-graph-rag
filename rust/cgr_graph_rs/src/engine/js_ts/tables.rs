@@ -235,18 +235,6 @@ fn export_statement(statement: Node<'_>, source: &[u8]) -> ExportStatement {
     }
 }
 
-/// `_js_inside_callable`.
-fn inside_function(node: Node<'_>) -> bool {
-    let mut current = node.parent();
-    while let Some(here) = current {
-        if kind_in(here, &FUNCTIONS) {
-            return true;
-        }
-        current = here.parent();
-    }
-    false
-}
-
 /// `_js_is_symbol_mint`: `Symbol(...)` or `Symbol.for(...)`.
 fn mints_symbol(value: Option<Node<'_>>, source: &[u8]) -> bool {
     let Some(function) = value
@@ -268,14 +256,14 @@ fn mints_symbol(value: Option<Node<'_>>, source: &[u8]) -> bool {
     }
 }
 
-/// The Symbol constant a declarator or a keyed value mints, if any.
+/// The Symbol constant a declarator or a keyed value outside every
+/// function mints, if any.
 fn symbol_constant(node: Node<'_>, source: &[u8]) -> Option<String> {
     if node.kind() == sx::VARIABLE_DECLARATOR {
         let target = node
             .child_by_field_name(sx::FIELD_NAME)
             .filter(|target| target.kind() == sx::IDENTIFIER)?;
-        if !mints_symbol(node.child_by_field_name(sx::FIELD_VALUE), source) || inside_function(node)
-        {
+        if !mints_symbol(node.child_by_field_name(sx::FIELD_VALUE), source) {
             return None;
         }
         return named(Some(target), source);
@@ -289,7 +277,7 @@ fn symbol_constant(node: Node<'_>, source: &[u8]) -> Option<String> {
         .or_else(|| node.child_by_field_name(sx::FIELD_PROPERTY))
         .filter(|key| key.kind() == sx::PROPERTY_IDENTIFIER)?;
     let value = node.child_by_field_name(sx::FIELD_VALUE)?;
-    if !mints_symbol(Some(value), source) || inside_function(node) {
+    if !mints_symbol(Some(value), source) {
         return None;
     }
     named(Some(key), source)
@@ -297,20 +285,28 @@ fn symbol_constant(node: Node<'_>, source: &[u8]) -> Option<String> {
 
 /// A file's export statements in the order the imports query captures
 /// them, and the names of the Symbol constants it mints, sorted.
+///
+/// Each node is held with whether a function is around it
+/// (`_js_inside_callable`), passed down the walk: asking each mint's
+/// ancestors instead costs a descent from the root per step, which a file
+/// minting many Symbols deep in nested blocks paid in the cube of its depth.
 pub fn read(root: Node<'_>, source: &[u8]) -> (Vec<ExportStatement>, Vec<String>) {
     let mut statements = Vec::new();
     let mut symbols = BTreeSet::new();
-    let mut pending = vec![root];
-    while let Some(node) = pending.pop() {
+    let mut pending = vec![(root, false)];
+    while let Some((node, in_function)) = pending.pop() {
         if node.is_named() {
             if node.kind() == sx::EXPORT_STATEMENT {
                 statements.push(export_statement(node, source));
             }
-            symbols.extend(symbol_constant(node, source));
+            if !in_function {
+                symbols.extend(symbol_constant(node, source));
+            }
         }
+        let below = in_function || kind_in(node, &FUNCTIONS);
         let mut found = children(node);
         found.reverse();
-        pending.extend(found);
+        pending.extend(found.into_iter().map(|child| (child, below)));
     }
     (statements, symbols.into_iter().collect())
 }

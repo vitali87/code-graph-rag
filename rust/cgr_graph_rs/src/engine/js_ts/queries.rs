@@ -28,7 +28,6 @@ pub enum Pass {
     PrototypeInheritance,
     PrototypeMethod,
     ObjectMethod,
-    MethodDefinition,
     ObjectArrow,
     AssignmentArrow,
     AssignmentFunction,
@@ -43,11 +42,10 @@ pub enum Pass {
 }
 
 impl Pass {
-    const ALL: [Pass; 15] = [
+    const ALL: [Pass; 14] = [
         Pass::PrototypeInheritance,
         Pass::PrototypeMethod,
         Pass::ObjectMethod,
-        Pass::MethodDefinition,
         Pass::ObjectArrow,
         Pass::AssignmentArrow,
         Pass::AssignmentFunction,
@@ -74,7 +72,6 @@ impl Pass {
             Pass::PrototypeInheritance => PROTOTYPE_INHERITANCE,
             Pass::PrototypeMethod => PROTOTYPE_METHOD,
             Pass::ObjectMethod => OBJECT_METHOD,
-            Pass::MethodDefinition => METHOD_DEFINITION,
             Pass::ObjectArrow => OBJECT_ARROW,
             Pass::AssignmentArrow => ASSIGNMENT_ARROW,
             Pass::AssignmentFunction => ASSIGNMENT_FUNCTION,
@@ -119,12 +116,6 @@ const OBJECT_METHOD: &str = r#"
 (pair
   key: (property_identifier) @method_name
   value: [(function_expression) (generator_function)] @method_function)
-"#;
-
-const METHOD_DEFINITION: &str = r#"
-(object
-  (method_definition
-    name: (property_identifier) @method_name) @method_function)
 "#;
 
 const OBJECT_ARROW: &str = r#"
@@ -212,7 +203,6 @@ pub const TEXTS: &[(&str, &str)] = &[
     ("JS_PROTOTYPE_INHERITANCE_QUERY", PROTOTYPE_INHERITANCE),
     ("JS_PROTOTYPE_METHOD_QUERY", PROTOTYPE_METHOD),
     ("JS_OBJECT_METHOD_QUERY", OBJECT_METHOD),
-    ("JS_METHOD_DEF_QUERY", METHOD_DEFINITION),
     ("JS_OBJECT_ARROW_QUERY", OBJECT_ARROW),
     ("JS_ASSIGNMENT_ARROW_QUERY", ASSIGNMENT_ARROW),
     ("JS_ASSIGNMENT_FUNCTION_QUERY", ASSIGNMENT_FUNCTION),

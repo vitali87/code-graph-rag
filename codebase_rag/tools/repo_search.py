@@ -116,7 +116,9 @@ def _resolve_search_dir(
     ):
         raise RepoSearchError(cs.REPO_SEARCH_OUTSIDE_ROOT.format(path=directory))
     if not target.is_dir():
-        raise RepoSearchError(cs.REPO_SEARCH_NOT_DIR.format(path=directory))
+        raise RepoSearchError(
+            f"Directory {directory!r} does not exist or is not a directory"
+        )
     return resolved_root, target
 
 
@@ -330,9 +332,7 @@ def _search_regex_subprocess(
         )
     except subprocess.TimeoutExpired as error:
         raise RepoSearchError(
-            cs.REPO_SEARCH_REGEX_TIMEOUT.format(
-                pattern=pattern, seconds=REGEX_SEARCH_TIMEOUT_SECONDS
-            )
+            f"Regular expression search for {pattern!r} exceeded {REGEX_SEARCH_TIMEOUT_SECONDS:.1f}s timeout; simplify the pattern or use literal search (regex=false)"
         ) from error
     if proc.returncode != 0:
         raise RepoSearchError(
@@ -357,7 +357,7 @@ def search_text(
     """Search repository text files deterministically for literal or regex matches."""
     opts = options or SearchTextOptions()
     if not pattern:
-        raise RepoSearchError(cs.REPO_SEARCH_EMPTY_PATTERN)
+        raise RepoSearchError("Search pattern must not be empty")
     if opts.max_results < 1:
         raise RepoSearchError(
             cs.REPO_SEARCH_LIMIT_INVALID.format(limit=opts.max_results)

@@ -44,6 +44,7 @@ use std::collections::{HashMap, HashSet};
 
 use tree_sitter::Node;
 
+use super::ancestry::Ancestry;
 use super::exports::Exports;
 use super::extras::{self, Extras};
 use super::facts::{self, Groups, Member, Members, Owner, Pending};
@@ -489,8 +490,8 @@ fn is_bodied_function(node: Node<'_>) -> bool {
 
 /// `is_method_node`: a class comes before the module or a bodied function
 /// on the way up.
-fn is_method_node(node: Node<'_>) -> bool {
-    let mut current = node.parent();
+fn is_method_node<'t>(node: Node<'t>, ancestry: &Ancestry<'t>) -> bool {
+    let mut current = ancestry.parent(node);
     while let Some(here) = current {
         if here.kind() == sx::PROGRAM {
             return false;
@@ -501,7 +502,7 @@ fn is_method_node(node: Node<'_>) -> bool {
         if is_bodied_function(here) {
             return false;
         }
-        current = here.parent();
+        current = ancestry.parent(here);
     }
     false
 }
@@ -524,39 +525,53 @@ fn belongs_directly(member: Node<'_>, class: Node<'_>) -> bool {
 
 /// `_value_binding_name`: the declarator's or field's name a value is
 /// bound to, through its wrappers.
-fn value_binding_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+fn value_binding_name<'t>(
+    node: Node<'t>,
+    source: &[u8],
+    ancestry: &Ancestry<'t>,
+) -> Option<String> {
     let mut node = node;
-    let mut parent = node.parent();
+    let mut parent = ancestry.parent(node);
     while let Some(wrapper) = parent.filter(|parent| kind_in(*parent, &BINDING_WRAPPERS)) {
         node = wrapper;
-        parent = wrapper.parent();
+        parent = ancestry.parent(wrapper);
     }
-    let parent = parent?;
-    if !holds(parent, sx::FIELD_VALUE, node) {
+    held_binding_name(parent?, node, source)
+}
+
+/// The declarator's or field's name `holder` binds `value` to.
+fn held_binding_name(holder: Node<'_>, value: Node<'_>, source: &[u8]) -> Option<String> {
+    if !holds(holder, sx::FIELD_VALUE, value) {
         return None;
     }
-    let name = parent
+    let name = holder
         .child_by_field_name(sx::FIELD_NAME)
         .filter(|name| name.kind() == sx::IDENTIFIER || name.kind() == sx::PROPERTY_IDENTIFIER)?;
     Some(text(name, source))
 }
 
 /// `arrow_binding_name`.
-pub(super) fn arrow_binding_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+pub(super) fn arrow_binding_name<'t>(
+    node: Node<'t>,
+    source: &[u8],
+    ancestry: &Ancestry<'t>,
+) -> Option<String> {
     let bound = matches!(
         node.kind(),
         sx::ARROW_FUNCTION | sx::FUNCTION_EXPRESSION | sx::GENERATOR_FUNCTION
     );
-    bound.then(|| value_binding_name(node, source)).flatten()
+    bound
+        .then(|| value_binding_name(node, source, ancestry))
+        .flatten()
 }
 
 /// `_is_default_export_value`: the value of an `export default`.
-fn is_default_export_value(node: Node<'_>) -> bool {
+fn is_default_export_value<'t>(node: Node<'t>, ancestry: &Ancestry<'t>) -> bool {
     let mut node = node;
-    let mut parent = node.parent();
+    let mut parent = ancestry.parent(node);
     while let Some(wrapper) = parent.filter(|parent| kind_in(*parent, &BINDING_WRAPPERS)) {
         node = wrapper;
-        parent = wrapper.parent();
+        parent = ancestry.parent(wrapper);
     }
     parent.is_some_and(|parent| {
         parent.kind() == sx::EXPORT_STATEMENT
@@ -569,14 +584,14 @@ fn is_default_export_value(node: Node<'_>) -> bool {
 
 /// `class_binding_name`: a class expression's own name, its binding's, the
 /// default export's, or its position's.
-fn class_binding_name(class: Node<'_>, source: &[u8]) -> String {
+fn class_binding_name<'t>(class: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> String {
     if let Some(name) = own_name(class, source) {
         return name;
     }
-    if let Some(bound) = value_binding_name(class, source) {
+    if let Some(bound) = value_binding_name(class, source, ancestry) {
         return bound;
     }
-    if is_default_export_value(class) {
+    if is_default_export_value(class, ancestry) {
         return DEFAULT_EXPORT.to_owned();
     }
     let start = class.start_position();
@@ -584,9 +599,9 @@ fn class_binding_name(class: Node<'_>, source: &[u8]) -> String {
 }
 
 /// `_js_get_name`: the name the FQN walk reads off a node, empty included.
-fn js_get_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+fn js_get_name<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> Option<String> {
     match node.kind() {
-        sx::CLASS => Some(class_binding_name(node, source)),
+        sx::CLASS => Some(class_binding_name(node, source, ancestry)),
         sx::FUNCTION_DECLARATION
         | sx::CLASS_DECLARATION
         | sx::METHOD_DEFINITION
@@ -597,16 +612,21 @@ fn js_get_name(node: Node<'_>, source: &[u8]) -> Option<String> {
 
 /// `scoped_name_parts(start, JS)`: the names of the named scopes from
 /// `start` out, outermost first.
-fn scoped_name_parts(start: Option<Node<'_>>, source: &[u8]) -> Vec<String> {
+fn scoped_name_parts<'t>(
+    start: Option<Node<'t>>,
+    source: &[u8],
+    ancestry: &Ancestry<'t>,
+) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = start;
     while let Some(here) = current {
         if kind_in(here, &NAMED_SCOPES) {
-            if let Some(name) = js_get_name(here, source).filter(|name| !name.is_empty()) {
+            if let Some(name) = js_get_name(here, source, ancestry).filter(|name| !name.is_empty())
+            {
                 parts.push(name);
             }
         }
-        current = here.parent();
+        current = ancestry.parent(here);
     }
     parts.reverse();
     parts
@@ -630,9 +650,14 @@ pub struct Identity {
 
 /// `_resolve_function_identity` for a named function; None for one with no
 /// name, which pass 2 holds back for its end-of-file flush.
-fn function_identity(node: Node<'_>, source: &[u8], module_qn: &str) -> Option<Identity> {
-    if let Some(name) = js_get_name(node, source).filter(|name| !name.is_empty()) {
-        let parts = scoped_name_parts(node.parent(), source);
+fn function_identity<'t>(
+    node: Node<'t>,
+    source: &[u8],
+    module_qn: &str,
+    ancestry: &Ancestry<'t>,
+) -> Option<Identity> {
+    if let Some(name) = js_get_name(node, source, ancestry).filter(|name| !name.is_empty()) {
+        let parts = scoped_name_parts(ancestry.parent(node), source, ancestry);
         let qualified_name = qualified(module_qn, &parts, &name);
         let simple = if name.starts_with(COMPUTED_OPEN) && name.ends_with(COMPUTED_CLOSE) {
             name
@@ -648,8 +673,8 @@ fn function_identity(node: Node<'_>, source: &[u8], module_qn: &str) -> Option<I
             name: simple,
         });
     }
-    let name = function_name(node, source).filter(|name| !name.is_empty())?;
-    let qualified_name = nested_parts(node, source).map_or_else(
+    let name = function_name(node, source, ancestry).filter(|name| !name.is_empty())?;
+    let qualified_name = nested_parts(node, source, ancestry).map_or_else(
         || qualified(module_qn, &[], &name),
         |parts| qualified(module_qn, &parts, &name),
     );
@@ -660,24 +685,28 @@ fn function_identity(node: Node<'_>, source: &[u8], module_qn: &str) -> Option<I
 }
 
 /// `_extract_function_name`: the `name` field's text, else the binding's.
-fn function_name(node: Node<'_>, source: &[u8]) -> Option<String> {
-    own_name(node, source).or_else(|| arrow_binding_name(node, source))
+fn function_name<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> Option<String> {
+    own_name(node, source).or_else(|| arrow_binding_name(node, source, ancestry))
 }
 
 /// `_get_name_from_function_ancestor`.
-fn ancestor_function_name(node: Node<'_>, source: &[u8]) -> Option<String> {
-    own_name(node, source).or_else(|| function_name(node, source))
+fn ancestor_function_name<'t>(
+    node: Node<'t>,
+    source: &[u8],
+    ancestry: &Ancestry<'t>,
+) -> Option<String> {
+    own_name(node, source).or_else(|| function_name(node, source, ancestry))
 }
 
 /// `_is_nested_within_class_member`: a member or function between `node`
 /// and its class.
-fn nested_within_member(node: Node<'_>, class: Node<'_>) -> bool {
-    let mut current = node.parent();
+fn nested_within_member<'t>(node: Node<'t>, class: Node<'t>, ancestry: &Ancestry<'t>) -> bool {
+    let mut current = ancestry.parent(node);
     while let Some(here) = current.filter(|here| !same(*here, class)) {
         if here.kind() == sx::METHOD_DEFINITION || kind_in(here, &FUNCTION_TYPES) {
             return true;
         }
-        current = here.parent();
+        current = ancestry.parent(here);
     }
     false
 }
@@ -685,23 +714,24 @@ fn nested_within_member(node: Node<'_>, class: Node<'_>) -> bool {
 /// `_collect_ancestor_path_parts`: the names of the functions and classes
 /// around a function, outermost first; None when it is a class's own member,
 /// whose name is then the module's.
-fn nested_parts(node: Node<'_>, source: &[u8]) -> Option<Vec<String>> {
+fn nested_parts<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> Option<Vec<String>> {
     let mut parts = Vec::new();
-    let mut current = node.parent();
+    let mut current = ancestry.parent(node);
     while let Some(here) = current.filter(|here| here.kind() != sx::PROGRAM) {
         let part = if kind_in(here, &FUNCTION_TYPES) {
-            ancestor_function_name(here, source)
+            ancestor_function_name(here, source, ancestry)
         } else if kind_in(here, &CLASSES) {
-            if !nested_within_member(node, here) {
+            if !nested_within_member(node, here, ancestry) {
                 return None;
             }
-            own_name(here, source)
-                .or_else(|| (here.kind() == sx::CLASS).then(|| class_binding_name(here, source)))
+            own_name(here, source).or_else(|| {
+                (here.kind() == sx::CLASS).then(|| class_binding_name(here, source, ancestry))
+            })
         } else {
             None
         };
         parts.extend(part);
-        current = here.parent();
+        current = ancestry.parent(here);
     }
     parts.reverse();
     Some(parts)
@@ -710,16 +740,21 @@ fn nested_parts(node: Node<'_>, source: &[u8]) -> Option<Vec<String>> {
 /// `resolve_class_identity`: the FQN walk's name for a class declaration,
 /// class expression or namespace, else the `name` field (or the declarator
 /// a class is bound by) under the classes around it.
-fn class_identity(node: Node<'_>, source: &[u8], module_qn: &str) -> Option<Identity> {
-    if let Some(name) = js_get_name(node, source).filter(|name| !name.is_empty()) {
-        let parts = scoped_name_parts(node.parent(), source);
+fn class_identity<'t>(
+    node: Node<'t>,
+    source: &[u8],
+    module_qn: &str,
+    ancestry: &Ancestry<'t>,
+) -> Option<Identity> {
+    if let Some(name) = js_get_name(node, source, ancestry).filter(|name| !name.is_empty()) {
+        let parts = scoped_name_parts(ancestry.parent(node), source, ancestry);
         return Some(Identity {
             qualified_name: qualified(module_qn, &parts, &name),
             name,
         });
     }
-    let name = class_name(node, source)?;
-    let parts = class_path(node, source);
+    let name = class_name(node, source, ancestry)?;
+    let parts = class_path(node, source, ancestry);
     Some(Identity {
         qualified_name: qualified(module_qn, &parts, &name),
         name,
@@ -728,11 +763,11 @@ fn class_identity(node: Node<'_>, source: &[u8], module_qn: &str) -> Option<Iden
 
 /// `extract_class_name`: the `name` field's text, else the first named
 /// identifier of a declarator around the class.
-fn class_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+fn class_name<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> Option<String> {
     if let Some(name) = own_name(node, source) {
         return Some(name);
     }
-    let mut current = node.parent();
+    let mut current = ancestry.parent(node);
     while let Some(here) = current {
         if here.kind() == sx::VARIABLE_DECLARATOR {
             let named = children(here)
@@ -744,21 +779,21 @@ fn class_name(node: Node<'_>, source: &[u8]) -> Option<String> {
                 return named;
             }
         }
-        current = here.parent();
+        current = ancestry.parent(here);
     }
     None
 }
 
 /// `build_module_path` with the classes: the `name` field of each class
 /// type around a declaration, outermost first.
-fn class_path(node: Node<'_>, source: &[u8]) -> Vec<String> {
+fn class_path<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> Vec<String> {
     let mut parts = Vec::new();
-    let mut current = node.parent();
+    let mut current = ancestry.parent(node);
     while let Some(here) = current {
         if kind_in(here, &CLASSES) {
             parts.extend(decoded(here.child_by_field_name(sx::FIELD_NAME), source));
         }
-        current = here.parent();
+        current = ancestry.parent(here);
     }
     parts.reverse();
     parts
@@ -1043,7 +1078,7 @@ fn stored_under_name(holder: Node<'_>, value: Node<'_>, source: &[u8]) -> Option
         });
         return decoded(target.flatten(), source);
     }
-    value_binding_name(value, source)
+    held_binding_name(holder, value, source)
 }
 
 /// `name_is_body_scoped`: a named function expression stored under another
@@ -1192,17 +1227,18 @@ impl Containment {
 /// `node`, registered as `qualified_name`, is written in, with the label
 /// pass 2 guesses for it; None for one its module holds. Namespaces and
 /// classes are passed over: only a function contains.
-pub(super) fn enclosing_parent(
-    file: &File<'_, '_>,
-    node: Node<'_>,
+pub(super) fn enclosing_parent<'t>(
+    file: &File<'t, '_>,
+    node: Node<'t>,
     qualified_name: &str,
 ) -> Option<(&'static str, String)> {
-    let mut current = node.parent();
+    let ancestry = &file.reader.ancestry;
+    let mut current = ancestry.parent(node);
     while let Some(here) = current.filter(|here| here.kind() != sx::PROGRAM) {
         if kind_in(here, &FUNCTION_TYPES) {
             return enclosing_function(file, here, qualified_name);
         }
-        current = here.parent();
+        current = ancestry.parent(here);
     }
     None
 }
@@ -1211,9 +1247,9 @@ pub(super) fn enclosing_parent(
 /// function's span under, when it did and that is another name; else the
 /// name the function would take, rebuilt from its node, when that is not
 /// the child's own.
-fn enclosing_function(
-    file: &File<'_, '_>,
-    function: Node<'_>,
+fn enclosing_function<'t>(
+    file: &File<'t, '_>,
+    function: Node<'t>,
     qualified_name: &str,
 ) -> Option<(&'static str, String)> {
     if let Some(recorded) = file.locations.get(&span(function)) {
@@ -1223,22 +1259,28 @@ fn enclosing_function(
             return Some((recorded.kind.label(), recorded.qualified_name.clone()));
         }
     }
-    let label = if is_method_node(function) {
+    let ancestry = &file.reader.ancestry;
+    let label = if is_method_node(function, ancestry) {
         Kind::Method
     } else {
         Kind::Function
     };
     let source = file.reader.source;
-    let identity = function_identity(function, source, file.module_qn)
-        .unwrap_or_else(|| anonymous_identity(function, source, file.module_qn));
+    let identity = function_identity(function, source, file.module_qn, ancestry)
+        .unwrap_or_else(|| anonymous_identity(function, source, file.module_qn, ancestry));
     (identity.qualified_name != qualified_name).then(|| (label.label(), identity.qualified_name))
 }
 
 /// `_resolve_generic_function` for a function with no name: its position's
 /// name under the functions and classes around it.
-fn anonymous_identity(node: Node<'_>, source: &[u8], module_qn: &str) -> Identity {
+fn anonymous_identity<'t>(
+    node: Node<'t>,
+    source: &[u8],
+    module_qn: &str,
+    ancestry: &Ancestry<'t>,
+) -> Identity {
     let name = anonymous_name(node);
-    let qualified_name = nested_parts(node, source).map_or_else(
+    let qualified_name = nested_parts(node, source, ancestry).map_or_else(
         || qualified(module_qn, &[], &name),
         |parts| qualified(module_qn, &parts, &name),
     );
@@ -1363,6 +1405,7 @@ pub fn extract<'r>(
             rules: rules.trees,
             siblings: docs::SiblingIndex::default(),
             exports: Exports::new(root, source),
+            ancestry: Ancestry::of(root),
         },
         names,
         locations: HashMap::new(),
@@ -1384,7 +1427,8 @@ pub fn extract<'r>(
     };
     functions(&mut file, &captures, &folded);
     for class in &captures.classes {
-        let Some(identity) = class_identity(*class, source, module_qn) else {
+        let Some(identity) = class_identity(*class, source, module_qn, &file.reader.ancestry)
+        else {
             continue;
         };
         let kind = Kind::of_class(*class);
@@ -1445,11 +1489,15 @@ fn functions<'t>(file: &mut File<'_, 't>, captures: &Captures<'t>, folded: &Hash
     let source = file.reader.source;
     let has_classes = !captures.classes.is_empty();
     for node in &captures.functions {
-        if (has_classes && is_method_node(*node)) || folded.contains(&node.start_byte()) {
+        if (has_classes && is_method_node(*node, &file.reader.ancestry))
+            || folded.contains(&node.start_byte())
+        {
             continue;
         }
-        let Some(identity) = function_identity(*node, source, file.module_qn) else {
-            let identity = anonymous_identity(*node, source, file.module_qn);
+        let Some(identity) =
+            function_identity(*node, source, file.module_qn, &file.reader.ancestry)
+        else {
+            let identity = anonymous_identity(*node, source, file.module_qn, &file.reader.ancestry);
             file.deferred.push((*node, identity));
             continue;
         };

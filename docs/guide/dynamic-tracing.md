@@ -200,6 +200,8 @@ cgr trace convert run.speedscope.json --include MyApp --workload smoke
 cgr trace ingest cgr-trace.jsonl --repo-path /path/to/your-repo
 ```
 
+![Collecting a .NET trace, converting it to speedscope and ingesting the delegate call from Program.Run to Program.Mix](../assets/demos/dynamic-tracing-dotnet.gif)
+
 To trace a **test run**, point the collector at a test assembly that executes
 its tests in-process (an xUnit v3 assembly runs as a plain executable:
 `dotnet-trace collect -- dotnet bin/Release/net8.0/MyTests.dll`). Do not wrap
@@ -299,6 +301,8 @@ lua -l cgr_trace main.lua
 cgr trace ingest cgr-trace.jsonl --repo-path /path/to/your-repo
 ```
 
+![The Lua trace records dispatch calling a function stored in a table. Ingestion adds the missing edge.](../assets/demos/dynamic-tracing-lua.gif)
+
 `CGR_TRACE_OUTPUT` overrides the output path. Functions dispatched through
 tables or metatables have no runtime name; they are recorded by definition
 site and resolved by line span, which is exactly how Lua's dynamic dispatch
@@ -326,6 +330,8 @@ dart bin/cgr_trace_collect.dart --repo /path/to/your-repo \
     --workload smoke -- /path/to/your-repo/main.dart
 cgr trace ingest cgr-trace.jsonl --repo-path /path/to/your-repo
 ```
+
+![The Dart collector samples main calling run and run calling mix. Ingestion resolves both calls.](../assets/demos/dynamic-tracing-dart.gif)
 
 Sampled stacks make dispatch through function values, callbacks, and
 `dynamic`-typed calls visible; counts are sample counts, not call counts,
@@ -541,6 +547,12 @@ cgr trace convert prod.pb.gz --format ebpf --repo-path /path/to/your-repo \
     --commit 1a2b3c4       `# warns if it differs from the repo HEAD`
 cgr trace ingest cgr-trace.jsonl --repo-path /path/to/your-repo
 ```
+
+This example uses a sample profile. The path map replaces the build directory
+with the local source directory, and `--label endpoint` keeps the request path
+as the workload. Seven samples contribute to one edge.
+
+![Converting a sample pprof file maps seven samples from handle to greet to the /api/greet workload](../assets/demos/dynamic-tracing-ebpf.gif)
 
 `--format ebpf` is required because eBPF profiles share Go pprof's gzipped
 protobuf magic. Three things differ from a `go test -cpuprofile`:
