@@ -25,6 +25,7 @@ from codebase_rag import constants as cs
 from codebase_rag.checkout_state import state_file
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.tests.conftest import is_module_delete
 from evals.cgr_graph import _StatefulIngestor
 
 
@@ -300,7 +301,7 @@ def test_a_single_file_under_unreadable_parent_is_not_deleted(
     deletes = [
         query
         for query, _params in _writes(spy)
-        if query in (cs.CYPHER_DELETE_MODULE, cs.CYPHER_DELETE_FILE)
+        if is_module_delete(query) or query == cs.CYPHER_DELETE_FILE
     ]
     assert not deletes, f"unreadable target under locked dir was deleted: {deletes}"
     assert ("Function", "proj.pkg.module_a.func_a") in store.nodes

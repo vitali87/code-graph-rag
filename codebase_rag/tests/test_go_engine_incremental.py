@@ -38,7 +38,7 @@ from pathlib import Path
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import engine_frame, go_engine, graph_updater, index_engine
+from codebase_rag import engine_frame, go_engine, graph_updater
 from codebase_rag.canonical_graph import canonical, difference
 from codebase_rag.capture import ALL_ENABLED, CaptureSelection
 from codebase_rag.config import settings
@@ -170,6 +170,23 @@ _CALLER_CHAIN = {
     ),
     "q/q.go": 'package q\n\nimport "example.com/m/box"\n\nfunc Q() {\n\tbox.F()\n}\n',
 }
+
+
+# c.go hands Run, in a package of its own, first Old, then New.
+_CALLER_OF_RUN = (
+    'package c\n\nimport (\n\t"example.com/m/h"\n\t"example.com/m/it"\n)\n\n'
+    "func Main() int { return it.Run(h.Old) }\n"
+)
+_CALLBACK_CHANGED: Corner = (
+    {
+        "it/it.go": "package it\n\nfunc Run(fn func() int) int {\n\treturn fn()\n}\n",
+        "h/h.go": (
+            "package h\n\nfunc Old() int { return 1 }\n\nfunc New() int { return 2 }\n"
+        ),
+        "c/c.go": _CALLER_OF_RUN,
+    },
+    {"c/c.go": _CALLER_OF_RUN.replace("h.Old", "h.New")},
+)
 
 
 def _notebook(language: str, source: str) -> str:
@@ -318,6 +335,25 @@ SYNC_CORNERS: dict[str, Corner] = {
         },
         _NOTEBOOK_GO_EDITED,
     ),
+    # c.go re-parses as a caller of the edited d.go and hands positive to
+    # Every, whose file the sync leaves alone: the edge Every holds into
+    # positive comes back as it was, from where Every calls pred.
+    "callback_to_an_unchanged_holder": (
+        {
+            "it/it.go": (
+                "package it\n\nfunc Every(xs []int, pred func(int) bool) bool {\n"
+                "\tfor _, x := range xs {\n\t\tif !pred(x) {\n\t\t\treturn false\n"
+                "\t\t}\n\t}\n\treturn true\n}\n"
+            ),
+            "c/c.go": (
+                'package c\n\nimport (\n\t"example.com/m/d"\n\t"example.com/m/it"\n)\n\n'
+                "func positive(x int) bool { return x > d.Base() }\n\n"
+                "func All(xs []int) bool { return it.Every(xs, positive) }\n"
+            ),
+            "d/d.go": "package d\n\nfunc Base() int { return 0 }\n",
+        },
+        {"d/d.go": "package d\n\n// edited\nfunc Base() int { return 0 }\n"},
+    ),
     # `q.Use` passes `p.A` to `p.Apply`, which invokes it: the callback edge
     # from Apply to A is p's, at Apply's call of `f`. A sync re-parses q
     # alone, so p keeps that edge as its last walk wrote it, and the engine
@@ -351,11 +387,6 @@ SYNC_CORNERS: dict[str, Corner] = {
 def _without_the_type_checker(monkeypatch: pytest.MonkeyPatch) -> None:
     # The names decide on these; the type checker's own case follows.
     monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-
-
-@pytest.fixture
-def go_previewed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(index_engine, "PREVIEW", frozenset({L.GO}))
 
 
 def _write(repo: Path, files: Mapping[str, str | None]) -> None:
@@ -647,6 +678,41 @@ class TestASyncIsPythons:
         rust.run(force=True)
 
         _assert_engines_agree(python, rust, fresh=True)
+
+    def test_a_callback_changed_for_an_unchanged_holder_is_pythons(
+        self, tmp_path: Path
+    ) -> None:
+        # c.go re-parses and hands Run another function; Run's file does not
+        # re-parse, as no Go edit says its calls changed. Python's registry
+        # then knows none of Run's invoked parameters and writes no edge from
+        # it. The engine's index reads every file, and without the guard in
+        # calls/flow.rs it wrote a second `Run -> New` with no site.
+        files, edit = _CALLBACK_CHANGED
+        repo = _repo(tmp_path / "repo", files)
+        python, rust = _synced(repo, tmp_path)
+
+        _write(repo, edit)
+        python.run()
+        rust.run()
+
+        _assert_engines_agree(python, rust)
+
+    @pytest.mark.xfail(strict=True, reason="no Go rule")
+    def test_a_callback_changed_for_an_unchanged_holder_is_a_fresh_index(
+        self, tmp_path: Path
+    ) -> None:
+        # Go has no interface fingerprint, so nothing tells this edit from a
+        # comment, and Run's file keeps its old edge to Old where a fresh
+        # index writes one to New (test_incremental_flow_derivations.py,
+        # `test_a_go_call_site_edit_keeps_its_receivers_edges`).
+        files, edit = _CALLBACK_CHANGED
+        repo = _repo(tmp_path / "repo", files)
+        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+
+        _write(repo, edit)
+        rust.run()
+
+        _assert_fresh(rust, tmp_path / "fresh")
 
 
 @pytest.mark.usefixtures("go_previewed")

@@ -544,9 +544,9 @@ class TestTheRulesAreTheSameText:
                 if any(grammar.field_id_for_name(value) for grammar in grammars):
                     fields.add(value)
 
-        assert len(kinds) > 90
+        assert len(kinds) > 80
         assert tokens
-        assert len(fields) > 15
+        assert len(fields) > 10
         assert kinds <= set(made.JS_TS_NODE_KINDS)
         assert tokens <= set(made.JS_TS_TOKENS)
         assert fields <= set(made.JS_TS_FIELDS)

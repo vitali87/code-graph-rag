@@ -3,18 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import pytest
-
 from codebase_rag.capture import resolve_capture
 from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.conftest import _MockIngestor, get_node_names
 from codebase_rag.utils.path_utils import derive_project_name
-
-
-@pytest.fixture(scope="module")
-def parsers_and_queries() -> tuple[dict, dict]:
-    return load_parsers()
 
 
 def _make_updater(

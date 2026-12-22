@@ -122,7 +122,7 @@ def receiver_class_path(call: Node, scope_cache: ScopeCache) -> ClassPath | None
     in it.
     """
     receiver = call.child_by_field_name(cs.FIELD_OBJECT)
-    while receiver is not None and receiver.type == cs.TS_PHP_PARENTHESIZED_EXPRESSION:
+    while receiver is not None and receiver.type == "parenthesized_expression":
         receiver = receiver.named_children[0] if receiver.named_children else None
     if receiver is None:
         return None
@@ -317,7 +317,7 @@ def _scope_variables(node: Node) -> list[Node]:
             stack.extend(
                 c
                 for c in current.named_children
-                if c.type == cs.TS_PHP_ANONYMOUS_FUNCTION_USE_CLAUSE
+                if c.type == "anonymous_function_use_clause"
             )
             continue
         stack.extend(current.named_children)

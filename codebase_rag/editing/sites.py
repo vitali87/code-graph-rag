@@ -143,3 +143,10 @@ def calls_starting_at(root: Node, row: int, col: int) -> list[Node]:
         if node.start_point[0] <= row <= node.end_point[0]:
             stack.extend(node.children)
     return calls
+
+
+def node_text(node: Node | None) -> str:
+    """UTF-8 text of a tree-sitter node, or empty string when absent."""
+    if node is None or node.text is None:
+        return ""
+    return node.text.decode(cs.ENCODING_UTF8, errors="replace")

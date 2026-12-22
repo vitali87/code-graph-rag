@@ -41,16 +41,13 @@ from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 from loguru import logger
 
-from .. import logs as ls
 from ..constants.embedded_graph import (
     EG_BUSY_TIMEOUT_MS,
     EG_CACHE_SIZE_KIB,
     EG_ERR_TIMEOUT,
     EG_MEMORY_PATH,
     EG_PRAGMAS,
-    EG_RUST_DECODE_ROWS,
     EG_RUST_READER,
-    EG_RUST_WRITER,
     EgDecode,
     EgSqlFn,
 )
@@ -155,7 +152,7 @@ type RowDecoder = Callable[
 
 @cache
 def _decoder() -> RowDecoder | None:
-    return getattr(rust_extension(), EG_RUST_DECODE_ROWS, None)
+    return getattr(rust_extension(), "decode_rows", None)
 
 
 # ------------------------------------------------------------------- files
@@ -263,7 +260,9 @@ class NativeGraph:
             try:
                 return work(writer)
             except RuntimeError as error:
-                logger.debug(ls.EG_NATIVE_WRITE_FAILED.format(error=error))
+                logger.debug(
+                    f"The Rust extension could not write a batch ({error}); the engine writes it"
+                )
                 return None
 
     def merge_nodes(
@@ -323,7 +322,7 @@ def _new_reader(path: str) -> Reader | None:
 
 
 def _new_writer(path: str) -> Writer | None:
-    make = getattr(rust_extension(), EG_RUST_WRITER, None)
+    make = getattr(rust_extension(), "Writer", None)
     if make is None:
         return None
     return make(

@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from ... import constants as cs
-from ... import logs as ls
 from ...config import settings
 from ...language_spec import get_language_for_extension
 from ...services import IngestorProtocol
@@ -1052,9 +1051,7 @@ def _parse_and_collect(collector: _Collector, compdb_dir: Path) -> None:
             )
         except ci.TranslationUnitLoadError:
             logger.warning(
-                ls.CPP_FRONTEND_TU_LOAD_FAILED.format(
-                    file=command.filename, directory=directory
-                )
+                f"C/C++ libclang frontend could not parse {command.filename} (compile directory {directory}); its macros, includes and aliases are skipped"
             )
             continue
         _walk(tu.cursor, collector)

@@ -55,9 +55,9 @@ class PhpHandler(BaseLanguageHandler):
         return [
             text
             for child in node.children
-            if child.type == cs.TS_PHP_ATTRIBUTE_LIST
+            if child.type == "attribute_list"
             for group in child.children
-            if group.type == cs.TS_PHP_ATTRIBUTE_GROUP
+            if group.type == "attribute_group"
             for attr in group.children
-            if attr.type == cs.TS_PHP_ATTRIBUTE and (text := safe_decode_text(attr))
+            if attr.type == "attribute" and (text := safe_decode_text(attr))
         ]
