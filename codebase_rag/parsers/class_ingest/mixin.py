@@ -1041,7 +1041,7 @@ class ClassIngestMixin:
         return False
 
     def _resolve_csharp_scoped_base(self, entry: DeferredInherit) -> str | None:
-        if entry.written_ref is None:
+        if entry.language != cs.SupportedLanguage.CSHARP or entry.written_ref is None:
             return None
         return bt.resolve_csharp_scoped_base(
             entry.written_ref,
@@ -1396,9 +1396,13 @@ class ClassIngestMixin:
         self, entry: DeferredInherit, resolved: tuple[str, bool] | None
     ) -> tuple[str, bool] | None:
         # The name lookup finds `PB` or `PB<T>`, whichever it meets first; the
-        # base's written arity picks the one C# binds (issue #2579). Only a C#
-        # base carries a written ref.
-        if resolved is None or resolved[1] or entry.written_ref is None:
+        # base's written arity picks the one C# binds (issue #2579).
+        if (
+            entry.language != cs.SupportedLanguage.CSHARP
+            or resolved is None
+            or resolved[1]
+            or entry.written_ref is None
+        ):
             return resolved
         arity = csharp_utils.split_type_ref(entry.written_ref)[1]
         twin = self._csharp_arity_index().twin(resolved[0], arity)

@@ -365,3 +365,21 @@ def test_commented_export_object_member_inherit_and_shadowed_static_receiver(
     assert (
         _targets(mock, cs.RelationshipType.INHERITS, "default_sub.DefaultSub") == set()
     )
+
+
+def test_ts_extends_ignores_global_csharp_class_in_mixed_repo(tmp_path: Path) -> None:
+    root = tmp_path / "tseq"
+    (root / "src").mkdir(parents=True)
+    (root / "cs").mkdir(parents=True)
+    (root / "cs" / "Base.cs").write_text("public class Base {}\n", encoding="utf-8")
+    (root / "src" / "base.ts").write_text("export class Base {}\n", encoding="utf-8")
+    (root / "src" / "child.ts").write_text(
+        'import { Base } from "./base";\nexport class Child extends Base {}\n',
+        encoding="utf-8",
+    )
+    mock = MagicMock()
+    updater = create_and_run_updater(root, mock, skip_if_missing="typescript")
+    if cs.SupportedLanguage.CSHARP not in updater.parsers:
+        pytest.skip("csharp parser not available")
+
+    assert _targets(mock, cs.RelationshipType.INHERITS, "child.Child") == {"base.Base"}
