@@ -1452,43 +1452,6 @@ def _body_function_nodes(
     return captures.get(cs.CAPTURE_FUNCTION, [])
 
 
-def _next_macro_token(token: Node) -> Node | None:
-    # The token after `token` in a macro's stream, comments skipped.
-    following = token.next_sibling
-    while following is not None and following.type in cs.RS_COMMENT_TYPES:
-        following = following.next_sibling
-    return following
-
-
-def _macro_turbofish_reaches_args(ident: Node) -> bool:
-    """Whether a macro-token identifier is a call, through any turbofish.
-
-    `make::<u64>()` in a macro is the flat stream `make :: < u64 > ( )`, so
-    the query's identifier-then-`(` shape missed it and every turbofish call
-    inside `assert!`/`println!` lost its edge (issue #3212). An identifier
-    followed by `::<` is a call only when the generic arguments close straight
-    into an argument group; `a::<B>::c()` continues the path instead. A
-    comment between them (`make::<u64> /* type */ ()`) is a token too.
-    """
-    scope = _next_macro_token(ident)
-    if scope is None or scope.type != cs.TS_RS_TOKEN_SCOPE:
-        return True
-    depth = 0
-    token = _next_macro_token(scope)
-    while token is not None:
-        depth += cs.RS_MACRO_ANGLE_DEPTH.get(token.type, 0)
-        if depth <= 0:
-            break
-        token = _next_macro_token(token)
-    if token is None or depth != 0 or (args := _next_macro_token(token)) is None:
-        return False
-    return (
-        args.type == cs.TS_RS_TOKEN_TREE
-        and args.child_count > 0
-        and args.children[0].type == cs.CHAR_PAREN_OPEN
-    )
-
-
 def _find_call_arguments_node(call_node: Node) -> Node | None:
     if call_node.type == cs.TS_GO_TYPE_CONVERSION_EXPRESSION and go_instantiated_callee(
         call_node
@@ -6212,16 +6175,11 @@ class CallProcessor:
         # Attribute arguments share the token_tree shape (`skip(self)` in
         # `#[instrument(skip(self))]`) but name no function; binding them
         # by bare name invented module-level CALLS (issue #2541).
-        # Expansion bodies are token trees. A literal function declaration
-        # inside one must not call the generated function it introduces.
-        previous = ident.prev_sibling
-        while previous and previous.type in cs.RS_COMMENT_TYPES:
-            previous = previous.prev_sibling
-        if previous and previous.type == cs.TS_RS_KEYWORD_FN:
-            return None
         if rs_utils.in_attribute_arguments(ident):
             return None
-        if not _macro_turbofish_reaches_args(ident):
+        # The query matches any name before a group, past the tokens between
+        # them, so `start: (0, 0)`, `matches!(x)` and `fn f()` reach here too.
+        if not rs_utils.is_macro_call(ident):
             return None
         name = self._macro_call_name(ident)
         if name and name.startswith(cs.RS_SELF_TYPE + cs.SEPARATOR_DOUBLE_COLON):

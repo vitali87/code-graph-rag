@@ -18,10 +18,14 @@ def _key(symbol: str, path: str) -> str:
     return path + _SEPARATOR + symbol if symbol.startswith(_LOCAL) else symbol
 
 
+def is_local(symbol: str) -> bool:
+    return _SEPARATOR in symbol
+
+
 def package(symbol: str) -> str:
     # Spaces in the first four parts of a global moniker are escaped by
     # doubling. A descriptor, including any disambiguators, follows them.
-    if _SEPARATOR in symbol:
+    if is_local(symbol):
         return ""
     parts = symbol.replace("  ", _SEPARATOR).split(" ", 4)
     if len(parts) != 5:
@@ -44,7 +48,7 @@ class Symbols:
     references: set[tuple[str, str]] = field(default_factory=set)
 
     def outside(self, symbol: str) -> bool:
-        if symbol in self.owners or symbol in self.definitions or _SEPARATOR in symbol:
+        if symbol in self.owners or symbol in self.definitions or is_local(symbol):
             return False
         if symbol in self.external:
             return True

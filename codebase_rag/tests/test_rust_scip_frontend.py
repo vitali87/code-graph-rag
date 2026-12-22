@@ -269,6 +269,176 @@ macro_rules! fixed { () => { fn /* name */ f() {} } }
     assert not any(target.endswith(".f") for _, target in _pairs(_graph(root), "CALLS"))
 
 
+_MACROS = """pub struct Buffer;
+impl Buffer {
+    pub fn contains(&self, _x: u8) -> bool { true }
+    pub fn grow<T>(&self) -> bool { true }
+}
+pub mod decoy { pub fn contains() {} pub fn len() {} pub fn grow() {} }
+fn run(all: &[Buffer]) {
+    let s = std::env::args().next().unwrap();
+    let b = all.iter().next().unwrap();
+    assert!(b.contains(1));
+    assert!(s.contains("x"), "{}", s.len());
+    assert!(b.grow::<u8>());
+    assert!(matches!(Some(1), Some(_)));
+    assert!(s.is_empty());
+}
+"""
+
+
+def _macro_index(source: str) -> bytes:
+    # What rust-analyzer 1.97.1 writes for `_MACROS`: a token inside a macro
+    # call has the occurrence of the expression it expands to.
+    index = pb.Index()
+    doc = index.documents.add(relative_path=_LIB, position_encoding=pb.UTF8)
+    local = "rust-analyzer cargo engine 0.1.0 impl#[Buffer]"
+    lines = source.splitlines()
+
+    def add(symbol: str, row: int, text: str, roles: int = 0) -> None:
+        col = lines[row].index(text)
+        doc.occurrences.add(
+            symbol=symbol, symbol_roles=roles, range=[row, col, col + len(text)]
+        )
+
+    for name, row in (("contains", 2), ("grow", 3)):
+        symbol = f"{local}{name}()."
+        doc.symbols.add(
+            symbol=symbol, display_name=name, kind=pb.SymbolInformation.Method
+        )
+        add(symbol, row, name, pb.Definition)
+    add(f"{local}contains().", 9, "contains")
+    std = "rust-analyzer cargo core 1.0.0 str/impl#[str]"
+    add(f"{std}contains().", 10, "contains")
+    add(f"{std}len().", 10, "len")
+    add(f"{local}grow().", 11, "grow")
+    add("rust-analyzer cargo core 1.0.0 option/Option#Some#", 12, "Some")
+    return index.SerializeToString()
+
+
+def _resolutions(graph: MagicMock, caller: str) -> set[tuple[str, str]]:
+    return {
+        (c.args[2][2], c.kwargs.get("properties", c.args[-1])["resolution"])
+        for c in get_relationships(graph, "CALLS")
+        if c.args[0][2] == caller
+    }
+
+
+def test_calls_inside_macros_take_the_compiler_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _repo(tmp_path / "proj", _MACROS)
+    facts = rust_facts(_macro_index(_MACROS), {_LIB: _MACROS.encode()})
+    monkeypatch.setattr(settings, "RUST_FRONTEND", cs.RustFrontend.SCIP)
+    monkeypatch.setattr(_TOOL, "run", MagicMock(return_value=facts))
+    assert _resolutions(_graph(root), "proj.src.lib.run") == {
+        ("proj.src.lib.Buffer.contains", cs.EdgeResolution.EXACT),
+        ("proj.src.lib.Buffer.grow", cs.EdgeResolution.EXACT),
+    }
+
+
+def test_a_call_through_a_local_value_binds_no_same_named_function(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = """mod decoy { pub fn at(_x: u8) -> u8 { 1 } pub fn cb(_x: u8) -> u8 { 1 } }
+fn run(cb: impl Fn(u8) -> u8) {
+    let at = |x: u8| x;
+    assert_eq!(at(1), cb(1));
+    fn nested(x: u8) -> u8 { x }
+    assert_eq!(nested(1), 1);
+}
+"""
+    index = pb.Index()
+    doc = index.documents.add(relative_path=_LIB, position_encoding=pb.UTF8)
+    lines = source.splitlines()
+    for number, (name, row) in enumerate((("cb", 1), ("at", 2), ("nested", 4))):
+        for line, roles in ((row, pb.Definition), (5 if name == "nested" else 3, 0)):
+            col = lines[line].index(name)
+            doc.occurrences.add(
+                symbol=f"local {number}",
+                symbol_roles=roles,
+                range=[line, col, col + len(name)],
+            )
+    root = _repo(tmp_path / "proj", source)
+    facts = rust_facts(index.SerializeToString(), {_LIB: source.encode()})
+    monkeypatch.setattr(settings, "RUST_FRONTEND", cs.RustFrontend.SCIP)
+    monkeypatch.setattr(_TOOL, "run", MagicMock(return_value=facts))
+    assert _resolutions(_graph(root), "proj.src.lib.run") == {
+        ("proj.src.lib.nested", cs.EdgeResolution.EXACT)
+    }
+
+
+def test_macro_tokens_that_are_not_calls_stay_unbound() -> None:
+    source = """macro_rules! fixed { () => { fn made() {} helper(); } }
+#[cfg(feature(made))]
+fn run() { assert!(made::<u8>::other()); assert!(made); assert!(fine()); }
+"""
+    facts = rust_facts(
+        _named_index(source, "made", "helper", "fine"), {_LIB: source.encode()}
+    )
+    assert {key[3] for key in facts.external_sites} == {"fine"}
+
+
+def _named_index(source: str, *names: str) -> bytes:
+    index = pb.Index()
+    doc = index.documents.add(relative_path=_LIB, position_encoding=pb.UTF8)
+    doc.symbols.add(symbol="rust-analyzer cargo engine 0.1.0 run().")
+    for row, line in enumerate(source.splitlines()):
+        for name in names:
+            start = line.find(name)
+            while start >= 0:
+                doc.occurrences.add(
+                    symbol=f"rust-analyzer cargo other 1.0.0 {name}().",
+                    range=[row, start, start + len(name)],
+                )
+                start = line.find(name, start + 1)
+    return index.SerializeToString()
+
+
+def _pinned_toolchain(monkeypatch: pytest.MonkeyPatch, *pinned: Path) -> None:
+    # A rustup shim runs the toolchain of its working directory, so it works
+    # where rust-toolchain.toml adds rust-analyzer and fails elsewhere.
+    def probe(args: list[str], *, cwd: Path | None, **_: bool | int) -> MagicMock:
+        if cwd not in pinned:
+            raise subprocess.CalledProcessError(1, args)
+        return MagicMock(stdout=f"{args[0]} 1.97.1\n".encode())
+
+    monkeypatch.setattr(rust.shutil, "which", lambda name: name)
+    monkeypatch.setattr(rust.subprocess, "run", MagicMock(side_effect=probe))
+
+
+@pytest.mark.parametrize("folder", [".", "native"])
+def test_toolchain_is_probed_where_the_repository_pins_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: str
+) -> None:
+    root = tmp_path / "proj"
+    crate = _repo(root / folder)
+    (crate / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.97.1"\n')
+    monkeypatch.setattr(settings, "RUST_FRONTEND", cs.RustFrontend.SCIP)
+    _pinned_toolchain(monkeypatch, crate)
+    monkeypatch.setattr(rust, "_workspaces", lambda *_: {crate})
+    facts = rust_facts(_output(), {_LIB: _GENERATOR.encode()})
+    read = MagicMock(return_value=facts)
+    monkeypatch.setattr(rust, "_workspace_facts", read)
+    assert rust.run_rust_frontend(root, []).checked_files == {_LIB}
+    read.assert_called_once()
+    assert rust.rust_fingerprint(root)[0] == "RUST_FRONTEND=scip"
+
+
+def test_no_working_toolchain_anywhere_in_the_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _repo(tmp_path / "proj")
+    (root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "stable"\n')
+    monkeypatch.setattr(settings, "RUST_FRONTEND", cs.RustFrontend.SCIP)
+    _pinned_toolchain(monkeypatch, tmp_path)
+    read = MagicMock()
+    monkeypatch.setattr(rust, "_workspace_facts", read)
+    assert rust.run_rust_frontend(root, []).is_empty()
+    read.assert_not_called()
+    assert rust.rust_fingerprint(root) == ["RUST_FRONTEND=treesitter"]
+
+
 @pytest.fixture
 def analyzer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     binary = os.getenv("CGR_TEST_RUST_ANALYZER")

@@ -235,7 +235,9 @@ RUST_FRONTEND=scip cgr start --repo-path /path/to/crate --update-graph
 
 `RUST_FRONTEND=auto` enables the same analysis when the tools are available.
 Both modes run the version probes, since a rustup shim alone can exist
-without a working analyzer. `RUST_FRONTEND=treesitter` disables the runner.
+without a working analyzer. The probes run in the repository, and in each
+folder with a `rust-toolchain.toml`, because the shim uses the toolchain
+that file names. `RUST_FRONTEND=treesitter` disables the runner.
 
 The runner uses `cargo metadata` to group selected crates by workspace and
 runs `rust-analyzer scip` once per workspace. Cargo and rust-analyzer can
@@ -247,8 +249,11 @@ resolution while other workspaces can still supply compiler facts.
 
 The [SCIP reader](https://github.com/sourcegraph/scip/blob/main/scip.proto)
 converts positions to byte columns and separates document-local symbols.
-Rust syntax selects call sites and locates the declarations behind `impl`
-blocks. This also works when the [emitter](https://github.com/rust-lang/rust/blob/1.97.1/src/tools/rust-analyzer/crates/rust-analyzer/src/cli/scip.rs)
+Rust syntax selects call sites, including those in macro arguments such as
+`assert!(a.b())`, and locates the declarations behind `impl` blocks. A call
+through a closure or function-typed parameter gets no `CALLS` edge. Code that
+rust-analyzer leaves out of its index, such as a module compiled for another
+platform, keeps the syntax-based edges and their `heuristic` label. This also works when the [emitter](https://github.com/rust-lang/rust/blob/1.97.1/src/tools/rust-analyzer/crates/rust-analyzer/src/cli/scip.rs)
 omits relationship records. An unambiguous macro expansion gets a node at
 the invocation or derive attribute with `generated` and `generator`
 properties. An item the analyzer never reports, or one without a unique

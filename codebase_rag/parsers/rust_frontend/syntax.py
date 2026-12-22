@@ -12,6 +12,7 @@ from codec import scip_pb2 as pb
 
 from ... import constants as cs
 from ..frontends.protocol import ResolvedCallSite, SemanticFacts
+from ..rs.utils import is_macro_call
 from ..scip.adapter import SourceMap, to_facts
 from ..scip.index import Symbols, read_index
 from ..scip.schema import Declaration, GeneratedItem, Point
@@ -51,6 +52,12 @@ def _ident(node: Node | None) -> Node | None:
 
 
 def call_name(node: Node) -> Node | None:
+    # A macro's arguments are loose tokens, so the call processor hands over
+    # the callee itself there.
+    return node if node.type == cs.TS_IDENTIFIER else _callee(node)
+
+
+def _callee(node: Node) -> Node | None:
     if node.type != cs.TS_RS_CALL_EXPRESSION:
         return None
     func = node.child_by_field_name(cs.FIELD_FUNCTION)
@@ -63,6 +70,21 @@ def _children(root: Node) -> Iterator[Node]:
         current = stack.pop()
         yield current
         if current.type not in (cs.TS_RS_MACRO_DEFINITION, cs.TS_RS_MACRO_INVOCATION):
+            stack.extend(reversed(current.named_children))
+
+
+def _macro_calls(invocation: Node) -> Iterator[Node]:
+    """The callees among the tokens passed to a macro (`assert!(a.b())`).
+
+    rust-analyzer maps each token of the arguments into the expansion, so a
+    callee written there has the same occurrence as one outside a macro.
+    """
+    stack = [n for n in invocation.named_children if n.type == cs.TS_RS_TOKEN_TREE]
+    while stack:
+        current = stack.pop()
+        if current.type == cs.TS_IDENTIFIER and is_macro_call(current):
+            yield current
+        elif current.type == cs.TS_RS_TOKEN_TREE:
             stack.extend(reversed(current.named_children))
 
 
@@ -352,7 +374,11 @@ def rust_facts(
                 _record_impl(file, item, syntax)
             elif item.type in (cs.TS_RS_MACRO_INVOCATION, cs.TS_RS_MACRO_DEFINITION):
                 _record_macro(file, item, index, syntax)
-            elif (token := call_name(item)) and (name := safe_decode_text(token)):
+                if item.type == cs.TS_RS_MACRO_INVOCATION:
+                    for token in _macro_calls(item):
+                        if name := safe_decode_text(token):
+                            syntax.source.calls[_point(file, token)] = name
+            elif (token := _callee(item)) and (name := safe_decode_text(token)):
                 syntax.source.calls[_point(file, token)] = name
     _generated(index, syntax)
     facts = to_facts(index, syntax.source)
