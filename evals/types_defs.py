@@ -205,3 +205,53 @@ class ParityDump(TypedDict):
     nodes: list[ParityNode]
     rels: list[ParityRelationship]
     params: dict[str, PropertyValue]
+
+
+# --- performance suite (issue #1374) -----------------------------------------
+class PerfRepo(TypedDict):
+    """One pinned repository of evals/performance_repos.json."""
+
+    name: str
+    repository: str
+    # For a reader: the release `commit` belongs to. Only the commit is used.
+    tag: str
+    commit: str
+    # The languages it is here for, as the reference environment names them.
+    languages: list[str]
+    tier: str
+
+
+class PerfSide(NamedTuple):
+    """One cgr install under test: what the report calls it, and its command."""
+
+    label: str
+    command: list[str]
+
+
+class PerfSample(TypedDict):
+    cpu_s: float
+    wall_s: float
+    rss_mib: float
+
+
+class PerfSideResult(TypedDict):
+    # By stage (PerfStage), one sample per round.
+    samples: dict[str, list[PerfSample]]
+    graph_mib: float
+    # Why the side stopped early; empty when it finished.
+    error: str
+
+
+class PerfResult(TypedDict):
+    name: str
+    commit: str
+    claimed: list[str]
+    # Modules in the graph by language, read from the graph rather than from
+    # the checkout: a language that did not load leaves none.
+    languages: dict[str, int]
+    nodes: int
+    edges: int
+    query: str
+    differing_lines: int
+    difference: list[str]
+    sides: dict[str, PerfSideResult]

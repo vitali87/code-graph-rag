@@ -1,0 +1,346 @@
+"""The performance suite times two cgr installs on large pinned repositories.
+
+`cgr` here is a stand-in script, so these tests hold what the suite does with
+an install's answers: what it times, when it calls two graphs the same, and
+what makes a run fail. The numbers themselves come from the CI workflow.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+from codebase_rag import constants as cs
+from evals import constants as ec
+from evals import performance as perf
+from evals.types_defs import PerfRepo, PerfResult, PerfSample, PerfSide
+
+ROOT = Path(__file__).parents[2]
+WORKFLOW = ROOT / ".github" / "workflows" / "performance.yml"
+needs_wait4 = pytest.mark.skipif(
+    sys.platform == "win32", reason="the suite reads a child's usage with os.wait4"
+)
+
+REPO = PerfRepo(
+    name="demo",
+    repository="example/demo",
+    tag="v1",
+    commit="0" * 40,
+    languages=["python"],
+    tier=ec.PerfTier.STANDARD,
+)
+
+FAKE = """#!{python}
+import json, pathlib, sys, time
+args = sys.argv[1:]
+with open({calls!r}, "a") as log:
+    log.write(json.dumps([{label!r}, *args]) + "\\n")
+if {fails!r} in args:
+    sys.exit("broken on purpose")
+if {hangs!r} in args:
+    time.sleep(60)
+if "export" in args and {export!r}:
+    pathlib.Path(args[args.index("-o") + 1]).write_text({export!r})
+"""
+
+
+def _export(root: Path, *functions: str, calls: int = 1) -> str:
+    nodes = [
+        {
+            "node_id": 1,
+            "labels": ["Module"],
+            "properties": {
+                "qualified_name": "demo.app",
+                "path": "app.py",
+                "absolute_path": f"{root}/app.py",
+            },
+        }
+    ] + [
+        {
+            "node_id": i,
+            "labels": ["Function"],
+            "properties": {"qualified_name": f"demo.app.{name}", "name": name},
+        }
+        for i, name in enumerate(functions, start=2)
+    ]
+    edges = [
+        {
+            "from_id": 1,
+            "to_id": len(functions) + 1,
+            "type": "CALLS",
+            "properties": {"line": line},
+        }
+        for line in range(calls)
+    ]
+    return json.dumps({"nodes": nodes, "relationships": edges})
+
+
+class _Bench:
+    def __init__(self, tmp_path: Path) -> None:
+        self.tmp = tmp_path
+        self.checkout = tmp_path / "demo"
+        self.checkout.mkdir()
+        self.calls_path = tmp_path / "calls.jsonl"
+
+    def cgr(
+        self,
+        label: str,
+        export: str | None = None,
+        fails: str = "-",
+        hangs: str = "-",
+    ) -> PerfSide:
+        script = self.tmp / f"cgr-{label}"
+        script.write_text(
+            FAKE.format(
+                python=sys.executable,
+                calls=str(self.calls_path),
+                label=label,
+                fails=fails,
+                hangs=hangs,
+                export=_export(self.checkout, "core", "main")
+                if export is None
+                else export,
+            ),
+            encoding=cs.ENCODING_UTF8,
+        )
+        script.chmod(0o755)
+        return PerfSide(label=label, command=[str(script)])
+
+    def run(self, *sides: PerfSide, rounds: int = 1, timeout_s: int = 30) -> PerfResult:
+        return perf.run_repo(REPO, self.checkout, sides, rounds, timeout_s)
+
+    def calls(self) -> list[list[str]]:
+        text = self.calls_path.read_text(encoding=cs.ENCODING_UTF8)
+        return [json.loads(line) for line in text.splitlines()]
+
+
+@pytest.fixture
+def bench(tmp_path: Path) -> _Bench:
+    return _Bench(tmp_path)
+
+
+# ------------------------------------------------------------------ manifest
+
+
+def test_the_repositories_cover_every_language_cgr_indexes() -> None:
+    # In the tier performance pull requests run: a language only the weekly
+    # tier holds would let its slowdown through.
+    standard = [r for r in perf.load_manifest() if r["tier"] == ec.PerfTier.STANDARD]
+    assert perf.uncovered_languages(standard) == []
+
+
+def test_a_language_with_no_repository_is_named() -> None:
+    without = [r for r in perf.load_manifest() if "nix" not in r["languages"]]
+    assert perf.uncovered_languages(without) == ["nix"]
+
+
+def test_every_repository_is_pinned_to_one_commit() -> None:
+    repos = perf.load_manifest()
+    assert len({r["name"] for r in repos}) == len(repos) > 20
+    for repo in repos:
+        assert re.fullmatch(r"[0-9a-f]{40}", repo["commit"]), repo["name"]
+        assert repo["tier"] in set(ec.PerfTier), repo["name"]
+    assert {"linux", "kubernetes", "django"} <= {r["name"] for r in repos}
+    assert sum(r["repository"].startswith("apache/") for r in repos) >= 3
+
+
+# -------------------------------------------------------------------- running
+
+
+@needs_wait4
+def test_each_side_is_timed_on_a_full_index_a_repeat_sync_and_a_query(
+    bench: _Bench,
+) -> None:
+    result = bench.run(bench.cgr("base"), bench.cgr("head"))
+
+    for side in ("base", "head"):
+        assert set(result["sides"][side]["samples"]) == set(ec.PerfStage)
+        (sample,) = result["sides"][side]["samples"][ec.PerfStage.INDEX]
+        assert sample["cpu_s"] > 0
+        assert sample["wall_s"] > 0
+        assert sample["rss_mib"] > 1
+    # The most called function, the worst case for the walk to its tests.
+    assert result["query"] == "demo.app.main"
+    assert result["languages"] == {"python": 1}
+    assert (result["nodes"], result["edges"]) == (3, 1)
+    assert perf.problems(result) == []
+
+
+@needs_wait4
+def test_later_rounds_swap_which_side_goes_first(bench: _Bench) -> None:
+    bench.run(bench.cgr("base"), bench.cgr("head"), rounds=2)
+
+    order = [call[0] for call in bench.calls() if "start" in call]
+    # Two syncs a visit: the index and the repeat.
+    assert order[::2] == ["base", "head", "head", "base"]
+
+
+@needs_wait4
+def test_a_long_index_is_not_repeated(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A second round of a 20-minute index costs an hour and moves the figure
+    # by less than the noise a short one has.
+    monkeypatch.setattr(ec, "PERF_LONG_INDEX_S", 0)
+    result = bench.run(bench.cgr("base"), bench.cgr("head"), rounds=3)
+    for side in result["sides"].values():
+        assert len(side["samples"][ec.PerfStage.INDEX]) == 1
+
+
+@needs_wait4
+def test_two_installs_that_build_different_graphs_fail(bench: _Bench) -> None:
+    other = bench.cgr("head", _export(bench.checkout, "core", "renamed"))
+    result = bench.run(bench.cgr("base"), other)
+
+    assert result["differing_lines"] == 4
+    assert any("renamed" in line for line in result["difference"])
+    (problem,) = perf.problems(result)
+    assert "demo" in problem and "4" in problem
+
+
+@needs_wait4
+def test_an_edge_recorded_twice_is_a_difference(bench: _Bench) -> None:
+    export = _export(bench.checkout, "core", "main", calls=1)
+    twice = json.loads(export)
+    twice["relationships"] *= 2
+    result = bench.run(bench.cgr("base", export), bench.cgr("head", json.dumps(twice)))
+    assert result["differing_lines"] == 1
+
+
+@needs_wait4
+@pytest.mark.parametrize("command", ["start", "export", "tests-reaching"])
+def test_an_install_that_fails_is_reported_and_the_other_still_runs(
+    bench: _Bench, command: str
+) -> None:
+    result = bench.run(bench.cgr("base", fails=command), bench.cgr("head"))
+
+    assert "broken on purpose" in result["sides"]["base"]["error"]
+    assert result["sides"]["head"]["error"] == ""
+    assert result["sides"]["head"]["samples"][ec.PerfStage.INDEX]
+    assert any("base" in problem for problem in perf.problems(result))
+
+
+@needs_wait4
+def test_an_install_that_exports_nothing_is_reported(bench: _Bench) -> None:
+    # Exit status 0 and no file: not an empty graph, and not equal to one.
+    result = bench.run(bench.cgr("base", export=""), bench.cgr("head"))
+    assert "export" in result["sides"]["base"]["error"]
+    assert perf.problems(result)
+
+
+@needs_wait4
+def test_an_index_that_never_ends_is_stopped_at_the_limit(bench: _Bench) -> None:
+    result = bench.run(bench.cgr("base", hangs="start"), timeout_s=1)
+    assert "1 s" in result["sides"]["base"]["error"]
+    assert perf.problems(result)
+
+
+@needs_wait4
+def test_a_language_the_run_indexed_nothing_of_fails(bench: _Bench) -> None:
+    # A missing grammar gives a language's files no nodes, which would read as
+    # a very fast index.
+    repo = PerfRepo(**{**REPO, "languages": ["python", "ruby"]})
+    result = perf.run_repo(repo, bench.checkout, [bench.cgr("base")], 1, 30)
+    (problem,) = perf.problems(result)
+    assert "ruby" in problem and "python" not in problem
+
+
+# ------------------------------------------------------------------ reporting
+
+
+def _result(name: str, base: list[float], head: list[float]) -> PerfResult:
+    def samples(cpu: list[float]) -> dict[str, list[PerfSample]]:
+        return {
+            stage: [PerfSample(cpu_s=s, wall_s=s, rss_mib=100.0) for s in cpu]
+            for stage in ec.PerfStage
+        }
+
+    return PerfResult(
+        name=name,
+        commit="0" * 40,
+        claimed=["python"],
+        languages={"python": 1},
+        nodes=10,
+        edges=20,
+        query="demo.main",
+        differing_lines=0,
+        difference=[],
+        sides={
+            label: {"samples": samples(cpu), "graph_mib": 1.0, "error": ""}
+            for label, cpu in (("base", base), ("head", head))
+        },
+    )
+
+
+def test_the_report_compares_the_least_cpu_time_of_each_side() -> None:
+    report = perf.report([_result("demo", base=[10.0, 14.0], head=[9.0, 5.0])])
+    row = next(line for line in report.splitlines() if "`demo`" in line)
+    assert "10.0" in row and "5.0" in row and "0.50x" in row
+    assert "14.0" not in row and "9.0" not in row
+
+
+def test_the_overall_ratio_is_not_carried_by_one_repository() -> None:
+    # A geometric mean: twice as fast on one and twice as slow on another is
+    # no progress, whichever of them is the larger.
+    report = perf.report(
+        [_result("big", [100.0], [50.0]), _result("small", [1.0], [2.0])]
+    )
+    overall = next(line for line in report.splitlines() if ec.PERF_OVERALL in line)
+    assert "1.00x" in overall
+
+
+def test_a_slower_repository_is_pointed_out_and_noise_is_not() -> None:
+    slower = perf.report([_result("demo", [10.0], [12.0])])
+    noise = perf.report([_result("demo", [10.0], [10.5])])
+    assert ec.PERF_WORSE_MARK in slower
+    rows = [line for line in noise.splitlines() if line.startswith("|")]
+    assert not any(ec.PERF_WORSE_MARK in row for row in rows)
+
+
+def test_the_legend_names_the_two_sides_in_the_order_the_cells_have() -> None:
+    legend = perf.report([_result("demo", [10.0], [12.0])]).splitlines()[-1]
+    assert legend.index("base") < legend.index("head")
+    assert "{" not in legend
+
+
+def test_a_report_over_no_results_fails(tmp_path: Path) -> None:
+    # Every job failing to upload would otherwise read as nothing wrong.
+    assert perf.report_files([], tmp_path / "report.md", expected=[]) == 1
+
+
+def test_a_repository_whose_job_left_no_result_fails(tmp_path: Path) -> None:
+    done = tmp_path / "demo.json"
+    done.write_text(json.dumps(_result("demo", [1.0], [1.0])), cs.ENCODING_UTF8)
+    out = tmp_path / "report.md"
+    assert perf.report_files([done], out, expected=["demo"]) == 0
+    assert perf.report_files([done], out, expected=["demo", "linux"]) == 1
+    assert "linux" in out.read_text(encoding=cs.ENCODING_UTF8)
+
+
+# ------------------------------------------------------------------- workflow
+
+
+def _job(name: str) -> dict:
+    return yaml.safe_load(WORKFLOW.read_text(encoding=cs.ENCODING_UTF8))["jobs"][name]
+
+
+def test_the_workflow_runs_on_performance_pull_requests_only() -> None:
+    condition = _job("repositories")["if"]
+    assert "startsWith(github.event.pull_request.title, 'perf')" in condition
+    assert "'performance'" in condition
+
+
+def test_the_workflow_installs_every_grammar_on_both_sides() -> None:
+    installs = [
+        step["run"]
+        for step in _job("measure")["steps"]
+        if "uv sync" in step.get("run", "")
+    ]
+    assert len(installs) == 1
+    assert cs.REFERENCE_EXTRA_FLAGS in installs[0]
+    assert "base" in installs[0] and "head" in installs[0]
