@@ -982,33 +982,36 @@ impl PyEngine {
         let unreadable = prepared.unreadable;
         let case = case_table.map(structure::CaseTable::new);
         let elements = elements.unwrap_or_default();
-        let (index, files, text, rows) = py.detach(|| {
-            let fold_inputs = js_ts_fold::Inputs {
-                index,
-                root: &root,
-                targets: &targets,
-                held,
-                others: &others,
-                missing: &missing,
-                project_name: &project_name,
-                rules: &walk_rules,
-            };
-            let (index, files) = js_ts_fold::fold(prepared.index, prepared.files, &fold_inputs);
-            let text = fold_inputs
-                .index
-                .then(|| js_ts_index_lines::text(&index, &files));
-            let rows = rows_paths.map(|paths| {
-                let inputs = js_ts_rows::RowInputs {
+        let (index, files, text, rows) = py
+            .detach(|| -> Result<_, String> {
+                let fold_inputs = js_ts_fold::Inputs {
+                    index,
                     root: &root,
+                    targets: &targets,
+                    held,
+                    others: &others,
+                    missing: &missing,
                     project_name: &project_name,
-                    elements: &elements,
-                    held: &held_labels,
-                    case: case.as_ref(),
+                    rules: &walk_rules,
                 };
-                js_ts_rows::rows(&index, &files, &inputs, &paths.into_iter().collect())
-            });
-            (index, files, text, rows)
-        });
+                let (index, files) = js_ts_fold::fold(prepared.index, prepared.files, &fold_inputs)
+                    .map_err(|error| error.to_string())?;
+                let text = fold_inputs
+                    .index
+                    .then(|| js_ts_index_lines::text(&index, &files));
+                let rows = rows_paths.map(|paths| {
+                    let inputs = js_ts_rows::RowInputs {
+                        root: &root,
+                        project_name: &project_name,
+                        elements: &elements,
+                        held: &held_labels,
+                        case: case.as_ref(),
+                    };
+                    js_ts_rows::rows(&index, &files, &inputs, &paths.into_iter().collect())
+                });
+                Ok((index, files, text, rows))
+            })
+            .map_err(PyRuntimeError::new_err)?;
         js_ts_index_tuple(py, index, files, text, unreadable, rows)
     }
 

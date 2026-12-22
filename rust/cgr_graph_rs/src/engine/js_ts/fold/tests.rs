@@ -169,7 +169,7 @@ fn folded_between(
         project_name: PROJECT,
         rules: &walk,
     };
-    fold(prepared.index, prepared.files, &fold_inputs)
+    fold(prepared.index, prepared.files, &fold_inputs).expect("fold exceeded walk budget")
 }
 
 fn names(folded: &Folded) -> Vec<String> {

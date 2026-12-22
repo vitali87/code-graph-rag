@@ -125,7 +125,7 @@ pub fn fold(
     mut index: ProjectIndex,
     mut files: Vec<Read>,
     inputs: &Inputs<'_>,
-) -> (ProjectIndex, Vec<Folded>) {
+) -> Result<(ProjectIndex, Vec<Folded>), super::reexports::WalkBudgetExceeded> {
     for (held, label) in inputs.held.iter().cloned() {
         index.registry.hold_labelled(held, label);
     }
@@ -137,9 +137,9 @@ pub fn fold(
         .map(|file| fold_file(&mut index, file, inputs, &mut pending, &mut parsers))
         .collect();
     if inputs.index {
-        deferred_bases(&mut index, &folded, inputs, &pending);
+        deferred_bases(&mut index, &folded, inputs, &pending)?;
     }
-    (index, folded)
+    Ok((index, folded))
 }
 
 /// Whether the registry held any name the file asked about before it.
@@ -408,7 +408,7 @@ fn deferred_bases(
     folded: &[Folded],
     inputs: &Inputs<'_>,
     pending: &Pending,
-) {
+) -> Result<(), super::reexports::WalkBudgetExceeded> {
     let exports: HashMap<String, Exports> = folded
         .iter()
         .map(|file| (file.module_qn.clone(), file.exports.clone()))
@@ -431,15 +431,17 @@ fn deferred_bases(
             missing: inputs.missing,
             project_name: inputs.project_name,
         };
-        pending
+        let mut resolved = Vec::new();
+        for entry in pending
             .deferred
             .iter()
             .filter(|entry| index.registry.entry(&entry.child).is_some())
-            .filter_map(|entry| {
-                let parent = stage.resolve(entry)?;
-                Some((entry.child.clone(), entry.base_index, parent))
-            })
-            .collect()
+        {
+            if let Some(parent) = stage.resolve(entry)? {
+                resolved.push((entry.child.clone(), entry.base_index, parent));
+            }
+        }
+        resolved
     };
     for (child, base_index, parent) in named {
         if let Some(slot) = index
@@ -450,6 +452,7 @@ fn deferred_bases(
             *slot = parent;
         }
     }
+    Ok(())
 }
 
 /// The simple names a search for the files' bases asks for: each written

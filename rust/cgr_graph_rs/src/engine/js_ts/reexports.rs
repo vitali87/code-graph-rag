@@ -203,6 +203,24 @@ type Id = usize;
 /// their size. Converging barrels keep a few hundred steps.
 const CUT_WALK_BUDGET: usize = 100_000;
 
+/// Maximum step entries and cut-walk reuse checks one lookup may perform
+/// before stopping as incomplete, so adversarial graphs cannot stall a
+/// lookup after `CUT_WALK_BUDGET` fills.
+pub const WALK_STEP_BUDGET: usize = 1_000_000;
+
+/// Error returned when a re-export lookup reaches `WALK_STEP_BUDGET`, letting
+/// callers fall back rather than treating the lookup as a missing export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WalkBudgetExceeded;
+
+impl std::fmt::Display for WalkBudgetExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JS/TS re-export lookup exceeded its work limit")
+    }
+}
+
+impl std::error::Error for WalkBudgetExceeded {}
+
 /// What a walk read of the path: whether it met a step on it, which cuts
 /// the walk there (`cut`), and which of the steps it met were on the path
 /// before the walk began (`met`), not entered by the walk itself.
@@ -366,6 +384,9 @@ pub struct Walk<'a> {
     /// How many steps the cut walks kept and taken again hold, against
     /// `CUT_WALK_BUDGET`.
     kept: usize,
+    /// Total step entries and cut-walk reuse checks charged against
+    /// `WALK_STEP_BUDGET`.
+    work: usize,
     /// How many steps the lookup entered, which reuse keeps to one per
     /// step where a cycle leaves every path's answer the same.
     #[cfg(test)]
@@ -385,6 +406,7 @@ impl<'a> Walk<'a> {
             settled: HashMap::new(),
             cut: HashMap::new(),
             kept: 0,
+            work: 0,
             #[cfg(test)]
             entered: 0,
             #[cfg(test)]
@@ -392,48 +414,72 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Where the import of `qualified_name` leads.
-    pub fn follow(&mut self, qualified_name: &str) -> String {
+    /// Where the import of `qualified_name` leads, or `Err(WalkBudgetExceeded)`
+    /// if the lookup reaches `WALK_STEP_BUDGET`.
+    pub fn try_follow(&mut self, qualified_name: &str) -> Result<String, WalkBudgetExceeded> {
         let mut frames = vec![Frame::new(qualified_name.to_owned())];
         while let Some(frame) = frames.last_mut() {
-            if let Some(nested) = self.run(frame) {
-                frames.push(Frame::new(nested));
-                continue;
+            match self.run(frame) {
+                Ok(Some(nested)) => {
+                    frames.push(Frame::new(nested));
+                    continue;
+                }
+                Ok(None) => {}
+                Err(exceeded) => {
+                    for active in &frames {
+                        for &place in &active.places {
+                            self.path[self.trail[place]] = false;
+                        }
+                    }
+                    return Err(exceeded);
+                }
             }
             let Some(done) = frames.pop() else {
                 break;
             };
             let (reached, walked) = self.finish(done);
             let Some(waiting) = frames.last_mut() else {
-                return reached;
+                return Ok(reached);
             };
             if let Some(nested) = self.deliver(waiting, reached, walked) {
                 frames.push(Frame::new(nested));
             }
         }
-        qualified_name.to_owned()
+        Ok(qualified_name.to_owned())
+    }
+
+    /// Where the import of `qualified_name` leads (test helper expecting the
+    /// lookup to finish within `WALK_STEP_BUDGET`).
+    #[cfg(test)]
+    pub fn follow(&mut self, qualified_name: &str) -> String {
+        self.try_follow(qualified_name)
+            .expect("re-export walk exceeded WALK_STEP_BUDGET")
     }
 
     /// The frame's walk carried on until it ends (None) or must wait for
     /// the walk of the name given.
-    fn run(&mut self, frame: &mut Frame) -> Option<String> {
+    fn run(&mut self, frame: &mut Frame) -> Result<Option<String>, WalkBudgetExceeded> {
         if !matches!(frame.wait, Wait::Running) {
-            return None;
+            return Ok(None);
         }
         loop {
             let step = &frame.step;
             if self.tables.registry.contains(&step.qn)
                 && (step.local || !self.exported_as_another(&step.qn))
             {
-                return None;
+                return Ok(None);
             }
-            if let Some((reached, end)) = self.recall(step) {
+            if let Some((reached, end)) = self.recall(step)? {
                 if let Some(reached) = reached {
                     frame.step = Step::export(reached);
                 }
                 frame.end = end;
-                return None;
+                return Ok(None);
             }
+            if self.work >= WALK_STEP_BUDGET {
+                return Err(WalkBudgetExceeded);
+            }
+            self.work += 1;
             let id = self.enter(step);
             frame.places.push(self.trail.len());
             self.trail.push(id);
@@ -442,12 +488,12 @@ impl<'a> Walk<'a> {
                 Next::Step(following) => {
                     frame.walks.push(Walked::default());
                     if !frame.take(following) {
-                        return None;
+                        return Ok(None);
                     }
                 }
                 Next::Walk(wait, nested) => {
                     frame.wait = wait;
-                    return Some(nested);
+                    return Ok(Some(nested));
                 }
             }
         }
@@ -484,37 +530,36 @@ impl<'a> Walk<'a> {
     /// what it read of the path: a settled walk, a cut walk whose every
     /// answer from the path would be the same, or `step` itself (None)
     /// when the path holds it.
-    fn recall(&mut self, step: &Step) -> Option<(Option<String>, Walked)> {
-        let &id = self.ids.get(step)?;
+    fn recall(
+        &mut self,
+        step: &Step,
+    ) -> Result<Option<(Option<String>, Walked)>, WalkBudgetExceeded> {
+        let Some(&id) = self.ids.get(step) else {
+            return Ok(None);
+        };
         if let Some(settled) = self.settled.get(&id) {
-            return Some((Some(settled.clone()), Walked::default()));
+            return Ok(Some((Some(settled.clone()), Walked::default())));
         }
-        if let Some(cut) = self.cut.get(&id).filter(|cut| self.reusable(cut)) {
-            self.kept += cut.size();
-            self.trail.extend_from_slice(cut.entered());
-            let walked = Walked {
-                cut: true,
-                met: cut.met.iter().copied().collect(),
-            };
-            let reached = cut.qn.clone();
-            self.grew();
-            return Some((Some(reached), walked));
+        if let Some(cut) = self.cut.get(&id) {
+            if is_reusable(&self.path, self.kept, &mut self.work, cut)? {
+                self.kept += cut.size();
+                self.trail.extend_from_slice(cut.entered());
+                let walked = Walked {
+                    cut: true,
+                    met: cut.met.iter().copied().collect(),
+                };
+                let reached = cut.qn.clone();
+                self.grew();
+                return Ok(Some((Some(reached), walked)));
+            }
         }
-        self.path[id].then(|| {
+        Ok(self.path[id].then(|| {
             let walked = Walked {
                 cut: true,
                 met: HashSet::from([id]),
             };
             (None, walked)
-        })
-    }
-
-    /// Within the budget, and every answer the path gives the cut walk the
-    /// same: it holds every step the walk met and none it entered.
-    fn reusable(&self, cut: &CutWalk) -> bool {
-        self.kept + cut.size() <= CUT_WALK_BUDGET
-            && cut.met.iter().all(|&met| self.path[met])
-            && !cut.entered().iter().any(|&entered| self.path[entered])
+        }))
     }
 
     /// The walk ended: each step it entered ends where it does and leaves
@@ -729,4 +774,37 @@ impl<'a> Walk<'a> {
             module,
         })
     }
+}
+
+/// Within the cache budget, and every answer the path gives the cut walk the
+/// same: it holds every step the walk met and none it entered, charging each
+/// path check against `WALK_STEP_BUDGET`.
+fn is_reusable(
+    path: &[bool],
+    kept: usize,
+    work: &mut usize,
+    cut: &CutWalk,
+) -> Result<bool, WalkBudgetExceeded> {
+    if kept + cut.size() > CUT_WALK_BUDGET {
+        return Ok(false);
+    }
+    for &met in &cut.met {
+        if *work >= WALK_STEP_BUDGET {
+            return Err(WalkBudgetExceeded);
+        }
+        *work += 1;
+        if !path[met] {
+            return Ok(false);
+        }
+    }
+    for &entered in cut.entered() {
+        if *work >= WALK_STEP_BUDGET {
+            return Err(WalkBudgetExceeded);
+        }
+        *work += 1;
+        if path[entered] {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }

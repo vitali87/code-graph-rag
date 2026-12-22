@@ -948,20 +948,35 @@ class _FactsRecorder:
             files: Collection[str] = frozenset(),
             written: Collection[tuple[str, str]] = frozenset(),
             members: bool = False,
+            *,
+            retain_replaced_relationships: bool = False,
         ) -> None:
             if gate is self.updater._js_ts_rows:
                 self.keep(gate)
-            release(gate, files, written, members)
+            release(
+                gate,
+                files,
+                written,
+                members,
+                retain_replaced_relationships=retain_replaced_relationships,
+            )
 
         def wrote(
             found: Sequence[JsTsDefinitionRows],
             file_props: Mapping[str, GoFileProps],
             sink: IngestorProtocol,
             then: Callable[[frozenset[tuple[str, str]]], None] | None = None,
+            after_file_relationships: Callable[[str], None] | None = None,
         ) -> frozenset[tuple[str, str]]:
             if sink is self.updater._sink:
                 self.engine.update((rows.path, rows) for rows in found)
-            return write(found, file_props, sink, then)
+            return write(
+                found,
+                file_props,
+                sink,
+                then,
+                after_file_relationships=after_file_relationships,
+            )
 
         patch.setattr(go_engine.GoFactsGate, "holding", held)
         patch.setattr(js_ts_engine.JsTsRowsGate, "release", released)
@@ -2424,3 +2439,49 @@ class TestThePreviewReadsBesidePass2:
         }
         assert (f"{_PROJECT}.a", f"{_PROJECT}.a.alpha") in defines
         assert (f"{_PROJECT}.b", f"{_PROJECT}.b.beta") in defines
+
+    def test_deeply_nested_typescript_mixin_extends_does_not_hit_recursion_limit(
+        self, tmp_path: Path
+    ) -> None:
+        # Review on #4003: 1,500 nested mixin calls in TypeScript `extends`
+        # must walk iteratively without hitting Python's recursion limit and
+        # keep depth-first parent order and source sites.
+        parsers, queries = load_parsers()
+        depth = 1500
+        nested = ("M(" * depth) + "Base" + (")" * depth)
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / "deep.ts").write_text(
+            f"class Base {{}}\n"
+            f"class First {{}}\n"
+            f"class Second {{}}\n"
+            f"class Third {{}}\n"
+            f"class Deep extends {nested} {{}}\n"
+            f"class Multi extends MixA(MixB(First, Second), Third) {{}}\n",
+            encoding="utf-8",
+        )
+        store = _StatefulIngestor()
+        updater = GraphUpdater(
+            ingestor=store,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            project_name=_PROJECT,
+            skip_embeddings=True,
+            state_dir=tmp_path / "state",
+        )
+        updater.run(force=True)
+
+        inherits = {
+            (edge[1], edge[4])
+            for edge in store.keyed_edges
+            if edge[2] == str(cs.RelationshipType.INHERITS)
+        }
+        assert (f"{_PROJECT}.deep.Deep", f"{_PROJECT}.deep.Base") in inherits
+        assert updater.factory.definition_processor.class_inheritance[
+            f"{_PROJECT}.deep.Multi"
+        ] == [
+            f"{_PROJECT}.deep.First",
+            f"{_PROJECT}.deep.Second",
+            f"{_PROJECT}.deep.Third",
+        ]

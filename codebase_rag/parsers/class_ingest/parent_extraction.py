@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -857,17 +857,18 @@ def _extract_mixin_parent_classes_with_sites(
     import_processor: ImportProcessor,
     resolve_to_qn: Callable[[str, str], str],
 ) -> list[tuple[str, SiteSpan | None]]:
-    arguments = find_child_by_type(call_expr_node, cs.TS_ARGUMENTS)
-    if arguments is None:
-        return []
     parent_classes: list[tuple[str, SiteSpan | None]] = []
-    for arg_child in arguments.children:
+    stack: list[Iterator[Node]] = []
+    if (arguments := find_child_by_type(call_expr_node, cs.TS_ARGUMENTS)) is not None:
+        stack.append(iter(arguments.children))
+    while stack:
+        arg_child = next(stack[-1], None)
+        if arg_child is None:
+            stack.pop()
+            continue
         if arg_child.type == cs.TS_CALL_EXPRESSION:
-            parent_classes.extend(
-                _extract_mixin_parent_classes_with_sites(
-                    arg_child, module_qn, import_processor, resolve_to_qn
-                )
-            )
+            if (nested := find_child_by_type(arg_child, cs.TS_ARGUMENTS)) is not None:
+                stack.append(iter(nested.children))
         elif (
             arg_child.type == cs.TS_IDENTIFIER
             and arg_child.text

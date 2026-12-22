@@ -236,14 +236,14 @@ pub struct Stage<'a> {
 impl Stage<'_> {
     /// `ImportProcessor.follow_js_reexports`: an import of a missing
     /// file's module goes nowhere.
-    fn follow(&self, qualified_name: &str) -> String {
+    fn follow(&self, qualified_name: &str) -> Result<String, super::reexports::WalkBudgetExceeded> {
         let module_qn = qualified_name
             .rfind(DOT)
             .map_or("", |at| &qualified_name[..at]);
         if self.missing.contains(module_qn) && !self.tables.modules.contains_key(module_qn) {
-            return qualified_name.to_owned();
+            return Ok(qualified_name.to_owned());
         }
-        Walk::new(self.tables).follow(qualified_name)
+        Walk::new(self.tables).try_follow(qualified_name)
     }
 
     fn mapped(&self, module_qn: &str, name: &str) -> Option<&String> {
@@ -252,27 +252,30 @@ impl Stage<'_> {
 
     /// `_resolve_deferred_parent_qn` for a JS/TS base: the name it takes,
     /// or None to keep the class pass's.
-    pub fn resolve(&self, entry: &Deferred) -> Option<String> {
+    pub fn resolve(
+        &self,
+        entry: &Deferred,
+    ) -> Result<Option<String>, super::reexports::WalkBudgetExceeded> {
         if entry.parent == entry.child {
-            return self.self_edge(entry);
+            return Ok(self.self_edge(entry));
         }
         if self.search.is_base(&entry.parent) {
-            return Some(entry.parent.clone());
+            return Ok(Some(entry.parent.clone()));
         }
-        let followed = self.follow(&entry.parent);
+        let followed = self.follow(&entry.parent)?;
         if followed != entry.child && self.search.is_base(&followed) {
-            return Some(followed);
+            return Ok(Some(followed));
         }
         let project_prefix = format!("{}{DOT}", self.project_name);
         let Some(tail) = entry.parent.strip_prefix(&project_prefix) else {
-            return Some(entry.parent.replace(DOUBLE_COLON, "."));
+            return Ok(Some(entry.parent.replace(DOUBLE_COLON, ".")));
         };
         let module_prefix = format!("{}{DOT}", entry.module_qn);
         let Some(raw) = entry.parent.strip_prefix(&module_prefix) else {
-            return self.unanchored(entry, tail);
+            return Ok(self.unanchored(entry, tail));
         };
-        if let Some(member) = self.namespace_member(raw, entry) {
-            return Some(member);
+        if let Some(member) = self.namespace_member(raw, entry)? {
+            return Ok(Some(member));
         }
         let resolved = self
             .imported_class(&entry.module_qn, raw)
@@ -280,9 +283,9 @@ impl Stage<'_> {
         if let Some(resolved) =
             resolved.filter(|found| *found != entry.child && self.search.is_base(found))
         {
-            return Some(resolved);
+            return Ok(Some(resolved));
         }
-        Some(externalized(raw))
+        Ok(Some(externalized(raw)))
     }
 
     /// `_import_mapped_class`: what a non-empty import map binds the name
@@ -302,15 +305,24 @@ impl Stage<'_> {
 
     /// `_js_ts_namespace_member`: `r.Base` with `r` an import binding is
     /// the member the module `r` names exports, when that is a base.
-    fn namespace_member(&self, raw: &str, entry: &Deferred) -> Option<String> {
-        let (head, tail) = raw.split_once(DOT)?;
-        let bound = self
+    fn namespace_member(
+        &self,
+        raw: &str,
+        entry: &Deferred,
+    ) -> Result<Option<String>, super::reexports::WalkBudgetExceeded> {
+        let Some((head, tail)) = raw.split_once(DOT) else {
+            return Ok(None);
+        };
+        let Some(bound) = self
             .mapped(&entry.module_qn, head)
-            .filter(|bound| !bound.is_empty())?;
+            .filter(|bound| !bound.is_empty())
+        else {
+            return Ok(None);
+        };
         let candidate = format!("{bound}{DOT}{tail}");
-        let member = self.follow(&candidate);
+        let member = self.follow(&candidate)?;
         let private = member == candidate && self.tables.private.contains(&member);
-        (member != entry.child && self.search.is_base(&member) && !private).then_some(member)
+        Ok((member != entry.child && self.search.is_base(&member) && !private).then_some(member))
     }
 
     /// `_resolve_unanchored_project_parent`: a project name its import

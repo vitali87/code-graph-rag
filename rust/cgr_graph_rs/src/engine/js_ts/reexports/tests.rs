@@ -778,3 +778,49 @@ fn the_walk_answers_as_pythons_on_random_barrel_graphs() {
         &differences[..differences.len().min(5)]
     );
 }
+
+#[test]
+fn a_diamond_chain_past_the_cut_walk_budget_stops_at_the_work_limit() {
+    // 30 converging diamonds whose back edge traverses a shared chain longer
+    // than CUT_WALK_BUDGET (review on #4003): once the cut-walk cache fills,
+    // the separate work limit stops the lookup cleanly as incomplete instead
+    // of re-walking the chain 2^30 times.
+    const DIAMONDS: usize = 30;
+    const TAIL: usize = CUT_WALK_BUDGET + 1;
+    let mut graph = Graph::default();
+    for k in 0..DIAMONDS {
+        let next = format!("proj.l{}", k + 1);
+        for side in ["a", "b"] {
+            let through = format!("proj.{side}{k}");
+            graph.star(&format!("proj.l{k}"), &through);
+            graph.star(&through, &next);
+        }
+    }
+    let last = format!("proj.l{DIAMONDS}");
+    graph.star(&last, "proj.c0");
+    for k in 0..TAIL {
+        let next = if k + 1 < TAIL {
+            format!("proj.c{}.Base", k + 1)
+        } else {
+            "proj.l0.Base".to_owned()
+        };
+        graph.reexport(&format!("proj.c{k}"), "Base", &next);
+    }
+    graph.star(&last, "proj.def");
+    graph.class("proj.def", "Base");
+
+    let private = HashSet::new();
+    let tables = Tables::new(
+        &graph.imports,
+        &graph.exports,
+        &graph.modules,
+        &graph.registry,
+        &private,
+    );
+    let started = Instant::now();
+    let outcome = Walk::new(&tables).try_follow("proj.l0.Base");
+    let elapsed = started.elapsed();
+
+    assert_eq!(outcome, Err(super::WalkBudgetExceeded));
+    assert!(elapsed < BUDGET, "{elapsed:?}");
+}
