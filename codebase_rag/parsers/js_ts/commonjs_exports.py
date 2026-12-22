@@ -194,6 +194,20 @@ def is_object_export_assignment(statement: Node) -> bool:
     return value is not None and value.type == cs.TS_OBJECT
 
 
+def is_js_binding_shadowed_at(root: Node, byte_offset: int, name: str) -> bool:
+    """Whether a parameter or local/block binding shadows `name` at `byte_offset`."""
+    node = root.descendant_for_byte_range(byte_offset, byte_offset)
+    if node is None:
+        return False
+    module = _Module(root)
+    scope: Node | None = node
+    while scope is not None and scope != root:
+        if scope.type in _SCOPES and name in module._names_bound_by(scope):
+            return True
+        scope = scope.parent
+    return False
+
+
 # A name and the scope (by `_key`) whose binding of it is an import.
 type _Binding = tuple[str, tuple[int, int, str]]
 
@@ -1737,6 +1751,8 @@ def _object_names(value: Node | None) -> dict[str, Node | None] | None:
         return None
     names: dict[str, Node | None] = {}
     for child in value.named_children:
+        if child.type == cs.TS_COMMENT:
+            continue
         if child.type == cs.TS_SHORTHAND_PROPERTY_IDENTIFIER:
             key, held = safe_decode_text(child), child
         elif child.type == cs.TS_PAIR:

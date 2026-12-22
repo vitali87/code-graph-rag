@@ -1104,10 +1104,18 @@ class ClassIngestMixin:
         """
         if entry.language not in cs.JS_TS_LANGUAGES:
             return None
+        written = entry.written_ref or ""
+        head = written.partition(cs.SEPARATOR_DOT)[0]
         is_member = bool(
-            entry.written_ref
-            and self.import_processor.is_js_member_import(
-                entry.module_qn, entry.written_ref
+            head
+            and (
+                self.import_processor.is_js_member_import(entry.module_qn, head)
+                or (
+                    cs.SEPARATOR_DOT in written
+                    and self.import_processor.binds_js_whole_module(
+                        entry.module_qn, head
+                    )
+                )
             )
         )
         followed = self.import_processor.follow_js_reexports(

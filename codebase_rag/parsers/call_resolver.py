@@ -44,6 +44,7 @@ from .go.interfaces import GoMethodSpec
 from .go.link_state import GoLinkState
 from .import_processor import ImportProcessor
 from .js_ts import utils as js_ts_utils
+from .js_ts.commonjs_exports import is_js_binding_shadowed_at
 from .js_ts.reexports import js_ts_module_qn
 from .lua import utils as lua_utils
 from .parameter_nodes import c_family_parameter_list
@@ -2768,6 +2769,36 @@ class CallResolver:
                 return True, result
         return False, None
 
+    def _js_receiver_is_shadowed(
+        self, module_qn: str, name: str, call_point: int | None
+    ) -> bool:
+        if call_point is None:
+            return False
+        file_path = self.type_inference.module_qn_to_file_path.get(module_qn)
+        if file_path is None:
+            return False
+        entry = self.type_inference.ast_cache.load(file_path)
+        if entry is None:
+            return False
+        return is_js_binding_shadowed_at(entry[0], call_point, name)
+
+    def _is_js_shadowed_import_receiver(self, call: _CallSite) -> bool:
+        if (
+            call.language not in cs.JS_TS_LANGUAGES
+            or call.call_point is None
+            or cs.SEPARATOR_DOT not in call.call_name
+        ):
+            return False
+        head = call.call_name.split(cs.SEPARATOR_DOT, 1)[0]
+        if call.local_var_types and head in call.local_var_types:
+            return False
+        target = self.import_processor.import_mapping.get(call.module_qn, {}).get(head)
+        if not target or not target.endswith(
+            (cs.IMPORT_DEFAULT_SUFFIX, cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX)
+        ):
+            return False
+        return self._js_receiver_is_shadowed(call.module_qn, head, call.call_point)
+
     def _resolve_local_name_or_self_method(
         self, call: _CallSite
     ) -> tuple[bool, tuple[str, str] | None]:
@@ -2776,7 +2807,11 @@ class CallResolver:
         # same-module, class, import and trie stages below would bind it to
         # the definition it shadows (issue #2666). Before the cache, whose
         # answers are caller-independent.
-        if self._is_python_local_name(call) or self._is_js_parameter_name(call):
+        if (
+            self._is_python_local_name(call)
+            or self._is_js_parameter_name(call)
+            or self._is_js_shadowed_import_receiver(call)
+        ):
             return True, None
         if (result := self._resolve_python_self_method(call)) is not None:
             return True, result
@@ -4992,7 +5027,7 @@ class CallResolver:
             return result
 
         if result := self._try_resolve_qualified_call(
-            call_name, import_map, module_qn, local_var_types, language
+            call_name, import_map, module_qn, local_var_types, language, call_point
         ):
             return result
 
@@ -7145,6 +7180,7 @@ class CallResolver:
         module_qn: str,
         local_var_types: dict[str, str] | None,
         language: cs.SupportedLanguage | None = None,
+        call_point: int | None = None,
     ) -> tuple[str, str] | None:
         if language == cs.SupportedLanguage.CSHARP:
             result, decided = self._resolve_csharp_qualified_call(
@@ -7168,12 +7204,12 @@ class CallResolver:
         if len(parts) == 2:
             if result := self._resolve_two_part_call(
                 parts,
-                call_name,
                 separator,
                 import_map,
                 module_qn,
                 local_var_types,
                 language,
+                call_point,
             ):
                 return result
 
@@ -8576,14 +8612,15 @@ class CallResolver:
     def _resolve_two_part_call(
         self,
         parts: list[str],
-        call_name: str,
         separator: str,
         import_map: dict[str, str],
         module_qn: str,
         local_var_types: dict[str, str] | None,
         language: cs.SupportedLanguage | None = None,
+        call_point: int | None = None,
     ) -> tuple[str, str] | None:
         object_name, method_name = parts
+        call_name = f"{object_name}{separator}{method_name}"
         # `Type::f()` with `Type` imported from an external crate calls that
         # crate's function; the import probe below would resolve the raw
         # path by its last segment to a same-named first-party type, and the
@@ -8607,7 +8644,13 @@ class CallResolver:
             return result
 
         if result := self._try_resolve_via_import(
-            object_name, method_name, separator, import_map, module_qn, language
+            object_name,
+            method_name,
+            separator,
+            import_map,
+            module_qn,
+            language,
+            call_point,
         ):
             return result
 
@@ -8886,6 +8929,7 @@ class CallResolver:
         import_map: dict[str, str],
         module_qn: str,
         language: cs.SupportedLanguage | None = None,
+        call_point: int | None = None,
     ) -> tuple[str, str] | None:
         if object_name not in import_map:
             return None
@@ -8898,8 +8942,12 @@ class CallResolver:
 
         target = import_map[object_name]
         is_js_member = self.import_processor.is_js_member_import(module_qn, object_name)
-        if language in cs.JS_TS_LANGUAGES and target.endswith(
-            (cs.IMPORT_DEFAULT_SUFFIX, cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX)
+        if (
+            language in cs.JS_TS_LANGUAGES
+            and target.endswith(
+                (cs.IMPORT_DEFAULT_SUFFIX, cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX)
+            )
+            and not self._js_receiver_is_shadowed(module_qn, object_name, call_point)
         ):
             # Both import Box = require("./box") and a default import can
             # name an exported class. Box.make() reads its static side.

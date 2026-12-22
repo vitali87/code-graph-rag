@@ -1,5 +1,6 @@
 """TypeScript's CommonJS import and export assignments (#3306)."""
 
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -301,3 +302,66 @@ def test_export_assignment_factory_return_resolves_in_declaring_module(
         "factory.Result.go",
         "other_result.Result.go",
     }
+
+
+def test_commented_export_object_member_inherit_and_shadowed_static_receiver(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "tseq"
+    (root / "src").mkdir(parents=True)
+    files = {
+        "src/box.ts": (
+            "class Box {\n"
+            "  static make() { return new Box(); }\n"
+            "  size() { return 1; }\n"
+            "}\n"
+            "export = Box;\n"
+        ),
+        "src/commented_obj.ts": (
+            "function helper() { return 1; }\n"
+            "export = {\n"
+            "  /* published helper */\n"
+            "  helper,\n"
+            "};\n"
+        ),
+        "src/base_obj.ts": (
+            "class DefaultBase { ping() { return 1; } }\n"
+            "export = { default: DefaultBase };\n"
+        ),
+        "src/member_sub.ts": (
+            'const { default: Base } = require("./base_obj");\n'
+            "export class MemberSub extends Base {}\n"
+        ),
+        "src/default_sub.ts": (
+            'import Base from "./base_obj";\nexport class DefaultSub extends Base {}\n'
+        ),
+        "src/shadow.ts": (
+            'import Box = require("./box");\n'
+            'import commented = require("./commented_obj");\n'
+            "export function ok() { return Box.make(); }\n"
+            "export function fromCommented() { return commented.helper(); }\n"
+            "export function shadowedParam(Box: unknown) { return (Box as any).make(); }\n"
+            "export function shadowedUntypedParam(Box) { return Box.make(); }\n"
+            "export function shadowedLocal() { let Box; return Box.make(); }\n"
+        ),
+    }
+    for rel, content in files.items():
+        (root / rel).write_text(content, encoding="utf-8")
+    mock = MagicMock()
+    create_and_run_updater(root, mock, skip_if_missing="typescript")
+
+    assert _targets(mock, cs.RelationshipType.CALLS, "shadow.ok") == {"box.Box.make"}
+    assert _targets(mock, cs.RelationshipType.CALLS, "shadow.fromCommented") == {
+        "commented_obj.helper"
+    }
+    assert (
+        _targets(mock, cs.RelationshipType.CALLS, "shadow.shadowedUntypedParam")
+        == set()
+    )
+    assert _targets(mock, cs.RelationshipType.CALLS, "shadow.shadowedLocal") == set()
+    assert _targets(mock, cs.RelationshipType.INHERITS, "member_sub.MemberSub") == {
+        "base_obj.DefaultBase"
+    }
+    assert (
+        _targets(mock, cs.RelationshipType.INHERITS, "default_sub.DefaultSub") == set()
+    )
