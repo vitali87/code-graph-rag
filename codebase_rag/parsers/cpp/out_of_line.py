@@ -306,6 +306,34 @@ def _header_declarations(source: bytes, path: Path) -> _Items:
     return _collect_declarations(tree.root_node)
 
 
+def _include_item(current: Node, conditional: bool) -> _Include | None:
+    spec = cpp_utils.cpp_include_spec(current)
+    if spec is None or spec[1]:
+        return None
+    return _Include(
+        _namespace_scope(current),
+        spec[0],
+        current.end_byte,
+        conditional,
+    )
+
+
+def _declaration_items(current: Node, conditional: bool) -> list[_Declaration]:
+    items: list[_Declaration] = []
+    namespace = current.type == cs.TS_NAMESPACE_DEFINITION
+    end_byte = current.start_byte if namespace else current.end_byte
+    base_scope = _namespace_scope(current)
+    for name, target in _declared_names(current):
+        scope = base_scope
+        # The C++17 spelling `namespace a::b` introduces both names.
+        for part in name.split(cs.SEPARATOR_DOUBLE_COLON):
+            items.append(
+                _Declaration(scope, part, end_byte, conditional, target, namespace)
+            )
+            scope = _join(scope, part)
+    return items
+
+
 def _collect_declarations(root: Node) -> _Items:
     found: list[_Declaration | _Include] = []
     # Skip class and function bodies. Process the remaining nodes in source
@@ -317,33 +345,10 @@ def _collect_declarations(root: Node) -> _Items:
             pending.extend(reversed(list(_possible_children(current, conditional))))
             continue
         if current.type == cs.TS_PREPROC_INCLUDE:
-            spec = cpp_utils.cpp_include_spec(current)
-            if spec is not None and not spec[1]:
-                found.append(
-                    _Include(
-                        _namespace_scope(current),
-                        spec[0],
-                        current.end_byte,
-                        conditional,
-                    )
-                )
+            if (include := _include_item(current, conditional)) is not None:
+                found.append(include)
             continue
-        for name, target in _declared_names(current):
-            namespace = current.type == cs.TS_NAMESPACE_DEFINITION
-            scope = _namespace_scope(current)
-            # The C++17 spelling `namespace a::b` introduces both names.
-            for part in name.split(cs.SEPARATOR_DOUBLE_COLON):
-                found.append(
-                    _Declaration(
-                        scope,
-                        part,
-                        current.start_byte if namespace else current.end_byte,
-                        conditional,
-                        target,
-                        namespace,
-                    )
-                )
-                scope = _join(scope, part)
+        found.extend(_declaration_items(current, conditional))
         if current.type in _NAMESPACE_SCOPE_CONTAINER_TYPES:
             pending.extend(
                 (child, conditional) for child in reversed(current.named_children)
