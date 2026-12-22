@@ -187,7 +187,24 @@ class MemgraphDialect:
         return "SHOW CONSTRAINT INFO;"
 
     def constraint_row_matches(self, row: ResultRow, label: str, prop: str) -> bool:
-        return row.get("label") == label and row.get("properties") == [prop]
+        return (
+            row.get("constraint type", "unique") == "unique"
+            and row.get("label") == label
+            and row.get("properties") == [prop]
+        )
+
+    @staticmethod
+    def show_indexes() -> str:
+        return "SHOW INDEX INFO;"
+
+    @staticmethod
+    def index_row_matches(row: ResultRow, label: str, prop: str) -> bool:
+        # Memgraph 3 reports a list of property paths, older versions a scalar.
+        return (
+            row.get("index type") == "label+property"
+            and row.get("label") == label
+            and row.get("property") in (prop, [prop])
+        )
 
     def constraint_row_name(self, row: ResultRow) -> str | None:
         # Memgraph drops by pattern, so it never needs one.
