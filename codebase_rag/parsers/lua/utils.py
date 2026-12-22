@@ -376,6 +376,21 @@ class LuaFactoryReturn(NamedTuple):
     constructor_sep: str | None = None
 
 
+def _constructor_return(
+    callee: Node, name: str, self_owner: str | None
+) -> LuaFactoryReturn | None:
+    parts = split_member_call(name)
+    if parts is None or parts[2] != cs.LUA_CONSTRUCTOR:
+        return None
+    if parts[0] == cs.KEYWORD_SELF:
+        owner = self_owner
+    elif not rebinds_locally(callee, parts[0]):
+        owner = parts[0]
+    else:
+        owner = None
+    return LuaFactoryReturn(owner, parts[1]) if owner else None
+
+
 def _returned_table(
     statement: Node, self_owner: str | None = None
 ) -> LuaFactoryReturn | None:
@@ -392,16 +407,7 @@ def _returned_table(
     if callee is None:
         return None
     if name := table_call_name(callee):
-        parts = split_member_call(name)
-        if parts is None or parts[2] != cs.LUA_CONSTRUCTOR:
-            return None
-        if parts[0] == cs.KEYWORD_SELF:
-            owner = self_owner
-        elif not rebinds_locally(callee, parts[0]):
-            owner = parts[0]
-        else:
-            owner = None
-        return LuaFactoryReturn(owner, parts[1]) if owner else None
+        return _constructor_return(callee, name, self_owner)
     if safe_decode_text(callee) == cs.LUA_SETMETATABLE:
         table = _setmetatable_table(call, self_owner)
         return LuaFactoryReturn(table) if table else None
