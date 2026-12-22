@@ -3860,7 +3860,7 @@ class CallProcessor:
         try:
             module_qn = self._module_qn(file_path, relative_path)
 
-            if language == cs.SupportedLanguage.CPP:
+            if language in _C_FAMILY_LANGUAGES:
                 sites = self.cpp_calls.pop(relative_path.as_posix(), {})
                 self._cpp_sites = cpp_calls.for_tree(
                     sites, root_node, module_qn, self.function_locations
@@ -7836,7 +7836,7 @@ class CallProcessor:
         # label the previous call node left behind (issue #1526).
         self._resolver.last_resolution = cs.EdgeResolution.EXACT
         self._resolver.last_bound_member = None
-        if ctx.is_cpp and (
+        if ctx.language in _C_FAMILY_LANGUAGES and (
             binding := self._cpp_sites.direct.get(cpp_calls.extent(call_node))
         ):
             if target := binding.target:
@@ -7846,6 +7846,25 @@ class CallProcessor:
                 )
                 self._ingest_resolved_call(ctx, call_node, name, target)
             return
+        if (
+            ctx.is_cpp
+            and call_node.type == cs.TS_CPP_NEW_EXPRESSION
+            and (
+                built := self._cpp_sites.constructions.get(cpp_calls.extent(call_node))
+            )
+            and built.target
+        ):
+            # The constructor names its class. The written name can also
+            # reach a nested class of the caller's own.
+            owner = built.target[1].rpartition(cs.SEPARATOR_DOT)[0]
+            if self._resolver.function_registry.get(owner) == NodeType.CLASS:
+                self._ingest_resolved_call(
+                    ctx,
+                    call_node,
+                    self._scan_call_name(ctx, call_node) or owner,
+                    (cs.NodeLabel.CLASS, owner),
+                )
+                return
         if (
             ctx.language in _C_FAMILY_LANGUAGES
             and call_node.type == cs.TS_CPP_CALL_EXPRESSION
@@ -12014,7 +12033,14 @@ class CallProcessor:
         ctor_rel: cs.RelationshipType = cs.RelationshipType.CALLS,
     ) -> None:
         if ctx.language == cs.SupportedLanguage.CPP:
-            self._emit_cpp_ctor_calls(ctx.caller_spec, callee_qn)
+            site = self._site_node
+            self._emit_cpp_ctor_calls(
+                ctx.caller_spec,
+                callee_qn,
+                selected=self._cpp_sites.constructions.get(cpp_calls.extent(site))
+                if site is not None and site.type == cs.TS_CPP_NEW_EXPRESSION
+                else None,
+            )
             return
         if ctx.language == cs.SupportedLanguage.SCALA:
             self._emit_scala_auxiliary_ctor_calls(ctx, class_variants)
@@ -12146,7 +12172,7 @@ class CallProcessor:
         callee_qn: str,
     ) -> bool:
         # A compiler-selected overload must not fan back out through variants.
-        if ctx.is_cpp and (
+        if ctx.language in _C_FAMILY_LANGUAGES and (
             binding := self._cpp_sites.direct.get(cpp_calls.extent(call_node))
         ):
             if target := binding.target:
@@ -14154,6 +14180,12 @@ class CallProcessor:
                 (target[0], cs.KEY_QUALIFIED_NAME, target[1]),
                 selected.properties(),
             )
+            if (
+                self._site_node is not None
+                and self._site_node.type == cs.TS_CPP_NEW_EXPRESSION
+            ):
+                # Nothing at a `new` says where, or if, the object dies.
+                self._resolution = cs.EdgeResolution.HEURISTIC
         for class_variant in registry.variants(class_qn):
             variant_type = registry.get(class_variant)
             if variant_type is not None and variant_type != NodeType.CLASS:

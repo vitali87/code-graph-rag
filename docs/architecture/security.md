@@ -81,7 +81,9 @@ and important external-tool paths include:
 
 - **C/C++:** `CPP_FRONTEND=hybrid` adds libclang parsing when the
   [`cpp` extra and compilation database](../guide/cpp-semantic-mode.md) are
-  available. `CPP_FRONTEND=treesitter` disables that layer.
+  available. It runs `clang -print-resource-dir` with the `clang` on `PATH`,
+  never a compiler the database names. `CPP_FRONTEND=treesitter` disables that
+  layer.
 - **C#:** the default is `CSHARP_FRONTEND=treesitter`. Explicitly selecting
   `auto`, `hybrid` or `roslyn` can enable the Roslyn path when the required
   toolchain is available. It runs `dotnet restore`, evaluates MSBuild files and

@@ -304,3 +304,169 @@ def test_conflicting_translation_units_leave_a_shared_site_to_the_parser(
     for order in (commands, list(reversed(commands))):
         path.write_text(json.dumps(order))
         assert _index(root, monkeypatch) == baseline
+
+
+def test_new_calls_the_constructor_the_compiler_selects(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = temp_repo / "demo"
+    root.mkdir()
+    (root / "box.cpp").write_text("""\
+struct Item {
+    Item(int n) {}
+    Item(double d) {}
+    ~Item() {}
+};
+template <class T> struct Holder { Holder(T v) {} };
+struct Plain { int x; };
+void use() {
+    Item* a = new Item(1);
+    Holder<int>* b = new Holder<int>(2);
+    int* c = new (new Plain) int(3);
+}
+""")
+    _commands(root, "box.cpp")
+    calls = {
+        name: props[cs.KEY_RESOLUTION] for name, props in _index(root, monkeypatch)
+    }
+    # Not `Item(double)`, and nothing for a class without a constructor. The
+    # destructor runs at some `delete`, if at all, which no `new` proves.
+    assert calls == {
+        "box.Item.~Item": cs.EdgeResolution.HEURISTIC,
+        "box.Item.Item": cs.EdgeResolution.EXACT,
+        "box.Holder.Holder": cs.EdgeResolution.EXACT,
+    }
+
+
+def test_a_constructor_in_a_placement_argument_is_not_the_one_new_runs(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = temp_repo / "demo"
+    root.mkdir()
+    (root / "box.cpp").write_text("""\
+struct Pool { Pool(int n) {} };
+void* operator new(decltype(sizeof(0)) size, Pool pool) { return nullptr; }
+void use() { int* c = new (Pool(1)) int(3); }
+""")
+    _commands(root, "box.cpp")
+    sites = {
+        (props[cs.KEY_LINE], props[cs.KEY_COL])
+        for name, props in _index(root, monkeypatch)
+        if name == "box.Pool.Pool"
+    }
+    assert sites == {(3, 27)}
+
+
+def test_a_call_written_in_a_macro_argument_has_its_own_target(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = temp_repo / "demo"
+    root.mkdir()
+    source = """\
+int pick(int v) { return v; }
+int pick(double v) { return 0; }
+#define CHECK(x) do { if (!(x)) pick(0.5); } while (0)
+#define TWICE(x) ((x) + (x))
+void use() {
+    CHECK(pick(1) == 1);
+    CHECK(TWICE(pick(2)));
+}
+"""
+    (root / "box.cpp").write_text(source)
+    _commands(root, "box.cpp")
+    lines = source.splitlines()
+    written = {
+        (name, props[cs.KEY_RESOLUTION])
+        for name, props in _index(root, monkeypatch)
+        if name.startswith("box.pick")
+        and cs.KEY_COL in props
+        and lines[props[cs.KEY_LINE] - 1][props[cs.KEY_COL] :].startswith("pick(")
+    }
+    # `pick(0.5)` is in the macro's body, so no argument calls `pick(double)`.
+    assert written == {("box.pick", cs.EdgeResolution.EXACT)}
+
+
+def test_a_c_call_joins_its_definition_in_another_language(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = temp_repo / "demo"
+    root.mkdir()
+    (root / "api.h").write_text(
+        '#ifdef __cplusplus\nextern "C" {\n#endif\nint api_open(int v);\n'
+        "#ifdef __cplusplus\n}\n#endif\n"
+    )
+    (root / "api.cpp").write_text(
+        '#include "api.h"\nextern "C" {\nint api_open(int v) { return v; }\n}\n'
+    )
+    (root / "other.c").write_text("static int api_open(int v) { return 0; }\n")
+    (root / "box.c").write_text(
+        '#include "api.h"\n#include <outside.h>\nvoid use(void) { api_open(1); lookalike(); }\n'
+    )
+    (root / "fake.c").write_text("void lookalike(void) {}\n")
+    system = temp_repo / "system"
+    system.mkdir()
+    (system / "outside.h").write_text("void lookalike(void);\n")
+    _commands(root, "box.c", "api.cpp", "other.c", flags=("-isystem", str(system)))
+    database = root / "compile_commands.json"
+    database.write_text(database.read_text().replace('"-std=c++17", ', ""))
+    calls = {n: p[cs.KEY_RESOLUTION] for n, p in _index(root, monkeypatch)}
+    # `lookalike` is declared outside the checkout, so its namesake is not it.
+    assert calls == {"api.api_open": cs.EdgeResolution.EXACT}
+
+
+def test_new_builds_the_class_the_compiler_names(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = temp_repo / "demo"
+    root.mkdir()
+    (root / "out.h").write_text(
+        "namespace db { namespace log { class Writer { public: explicit Writer(int n); }; } }\n"
+    )
+    (root / "out.cpp").write_text(
+        '#include "out.h"\nnamespace db { namespace log { Writer::Writer(int n) {} } }\n'
+    )
+    (root / "box.cpp").write_text("""\
+#include "out.h"
+namespace db {
+class Impl { struct Writer; void use(); };
+struct Impl::Writer { explicit Writer(int* n) {} };
+void Impl::use() { log::Writer* w = new log::Writer(1); }
+}
+""")
+    _commands(root, "box.cpp", "out.cpp")
+    monkeypatch.setattr(gu.settings, "CPP_FRONTEND", cs.CppFrontend.HYBRID)
+    sink = MagicMock()
+    run_updater(root, sink)
+    reached = {
+        (edge.args[1], edge.args[2][2])
+        for edge in sink.ensure_relationship_batch.call_args_list
+        if edge.args[0][2] == "demo.box.db.Impl.use"
+        and edge.args[1] in ("CALLS", "INSTANTIATES")
+    }
+    assert reached == {
+        ("INSTANTIATES", "demo.out.h.db.log.Writer"),
+        ("CALLS", "demo.out.h.db.log.Writer.Writer"),
+    }
+
+
+@pytest.mark.parametrize("mode", [cs.CppFrontend.TREESITTER, cs.CppFrontend.HYBRID])
+def test_an_array_of_pointers_builds_no_object(
+    mode: cs.CppFrontend, temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = temp_repo / "demo"
+    root.mkdir()
+    (root / "box.cpp").write_text("""\
+struct Item { Item() {} };
+void use(int n) { Item** list = new Item*[n]; }
+void fill(int n) { Item* list = new Item[n]; }
+""")
+    _commands(root, "box.cpp")
+    monkeypatch.setattr(gu.settings, "CPP_FRONTEND", mode)
+    sink = MagicMock()
+    run_updater(root, sink)
+    callers = {
+        edge.args[0][2]
+        for edge in sink.ensure_relationship_batch.call_args_list
+        if edge.args[1] in ("CALLS", "INSTANTIATES")
+    }
+    assert callers == {"demo.box.fill"}

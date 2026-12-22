@@ -638,12 +638,25 @@ def _return_type_path(type_node: Node) -> str | None:
     return cs.SEPARATOR_DOT.join(parts) if parts else None
 
 
+def _allocates_pointers(new_expression: Node) -> bool:
+    # The grammar ends `new Item*[n]` at the type and leaves the `*` to
+    # whatever follows. No object is built, and a real product cannot start
+    # with a `new`: its value is a pointer.
+    node: Node | None = new_expression
+    while node is not None and node.next_sibling is None:
+        node = node.parent
+    follows = node.next_sibling if node is not None else None
+    return follows is not None and (follows.text or b"").startswith(b"*")
+
+
 def new_expression_class_path(type_node: Node) -> str | None:
     # The dotted class path a `new_expression`'s `type` field constructs.
     # Shares the return-type reducer so template arguments reduce
     # structurally: `Outer<int>::Inner` -> "Outer.Inner" (a textual cut at
     # the first `<` would drop the `::Inner` suffix, issue #896 review), a
     # primitive type yields None and the allocation stays silent.
+    if type_node.parent is not None and _allocates_pointers(type_node.parent):
+        return None
     return _return_type_path(type_node)
 
 
