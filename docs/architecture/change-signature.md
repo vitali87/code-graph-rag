@@ -20,8 +20,22 @@ cgr change-signature myproj.pkg.util.helper 'times: int' 'text: str' --map times
 ```
 
 The MCP tool of the same name takes `qualified_name`, `new_params` (a list
-of strings) and the optional `mapping` (an object), `allow_heuristic`,
-`dry_run` and `project` fields, and returns the same report as JSON.
+of strings) and the optional `mapping`, `allow_heuristic`, `dry_run` and
+`project` fields. An unambiguous short name or dotted suffix is accepted.
+Set `include_details: false` for a short receipt with counts, verification
+status, and the transaction ID. Large apply reports use this form by default;
+`include_details: true` returns the full diff and site list. Preview returns
+the full plan by default.
+
+Use `body_replacements` to include body changes in the same transaction as
+the signature and every mapped caller. It maps each exact old snippet to its
+replacement. A snippet must match once inside a single Python function body,
+with no overrides, and the substitution must preserve line indentation.
+For example, `new_params: ["text", "total", "*", "pad_char: str"]`,
+`mapping: {"pad_char": "=\" \""}` and
+`body_replacements: {"return text + \" \" * n": "return text + pad_char * n"}`
+can change the padding implementation and all known callers together. Use
+`dry_run: true` first if you need to inspect the complete patch.
 
 Python and JavaScript definitions are supported. A definition in another
 language refuses, and the follow-up is issue #1908. A call site written in
@@ -81,10 +95,11 @@ parameter cannot follow a defaulted one. Spelling a kept parameter out
 again re-annotates it: `["a", "b: int = 0"]` writes `b: int = 0` into the
 header, and a literal mapped to it is checked against the new annotation.
 
-The header must consist of plain positional-or-keyword parameters. A
-definition with `*args`, `**kwargs`, a positional-only `/` or a keyword-only
-`*` marker refuses: those change how call sites bind and the mapping below
-cannot express them. A method's `self` or `cls` is kept in place and never
+Python accepts plain positional-or-keyword and keyword-only parameters.
+Use a separate `"*"` entry before the keyword-only parameters. Required
+keyword-only parameters may follow defaulted ones. Existing keyword-only
+parameters stay keyword-only if the list omits the separator. Variadic
+`*args`, `**kwargs`, and positional-only `/` still refuse. A method's `self` or `cls` is kept in place and never
 part of the list; a `@staticmethod` has no receiver and every parameter is
 listed. A method whose first parameter is named anything else refuses,
 since the receiver could not be told from the parameters and every bound
@@ -212,7 +227,9 @@ path, line, column and reason, when:
   `allow_heuristic` is false;
 - it carries no location, or its file cannot be read.
 
-Unlike `rename`, an unmapped site does not refuse the operation: the
+Edits involving keyword-only parameters and edits with explicit
+body replacements refuse to apply when a known caller is unmapped.
+In the legacy signature-edit path, an unmapped site does not refuse the operation: the
 definition still changes, and the list is what the caller (or the
 [postcondition contract](postcondition-contract.md)) checks. The contract
 requires every call site of the changed signature to read as mapped after

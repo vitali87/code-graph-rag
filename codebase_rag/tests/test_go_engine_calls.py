@@ -357,11 +357,6 @@ def _without_the_type_checker(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
 
 
-@pytest.fixture
-def go_previewed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(index_engine, "PREVIEW", frozenset({L.GO}))
-
-
 class Calls:
     """Each call pass a test's runs took from the engine, by the run's
     unresolved-references map: a run that never asked would compare Python

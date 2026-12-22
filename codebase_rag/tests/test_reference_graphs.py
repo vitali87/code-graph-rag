@@ -210,6 +210,8 @@ def test_env_isolation_selection_probe_and_command_resolution(
         ("PYTHON_FRONTEND", "jedi"),
         ("PATH_FOR_THE_INDEX", "kept"),
         ("CGR_INDEX_ENGINE", "python"),
+        ("PYTHONHASHSEED", "1"),
+        ("pythonhashseed", "1"),
         ("GIT_DIR", "/elsewhere/.git"),
         ("GIT_CONFIG_GLOBAL", "/g"),
     ]:
@@ -226,9 +228,12 @@ def test_env_isolation_selection_probe_and_command_resolution(
     assert "CGR_INDEX_ENGINE" not in env
     assert not (
         {n.upper() for n in env if n.islower()}
-        & {"SQLITE_GRAPH_PATH", "GO_FRONTEND", "CGR_HOME"}
+        & {"SQLITE_GRAPH_PATH", "GO_FRONTEND", "CGR_HOME", "PYTHONHASHSEED"}
     )
-    assert _index_env(tmp_path, None, "go=rust")["CGR_INDEX_ENGINE"] == "go=rust"
+    unseeded = _index_env(tmp_path, None, "go=rust")
+    assert unseeded["CGR_INDEX_ENGINE"] == "go=rust"
+    assert cs.REFERENCE_SEED_ENV not in unseeded
+    assert "pythonhashseed" not in unseeded
 
     git_env = reference_graphs._git_env()
     assert "GIT_DIR" not in git_env

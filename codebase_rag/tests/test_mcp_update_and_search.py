@@ -18,11 +18,6 @@ from codebase_rag.utils.path_utils import derive_project_name
 pytestmark = [pytest.mark.anyio]
 
 
-@pytest.fixture(params=["asyncio"])
-def anyio_backend(request: pytest.FixtureRequest) -> str:
-    return str(request.param)
-
-
 @pytest.fixture
 def temp_project_root(tmp_path: Path) -> Path:
     (tmp_path / "app.py").write_text("def main(): pass\n", encoding="utf-8")

@@ -9,7 +9,6 @@ from loguru import logger
 from tree_sitter import QueryCursor
 
 from ... import constants as cs
-from ... import logs as lg
 from ...types_defs import (
     ASTNode,
     FunctionRegistryTrieProtocol,
@@ -126,7 +125,7 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
                 language_obj, root_node, module_qn
             )
         except Exception as e:
-            logger.debug(lg.JS_PROTOTYPE_INHERITANCE_FAILED, error=e)
+            logger.debug("Failed to detect prototype inheritance: {error}", error=e)
 
     def _process_prototype_inheritance_captures(
         self, language_obj, root_node, module_qn
@@ -135,8 +134,8 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
         cursor = QueryCursor(query)
         captures = sorted_captures(cursor, root_node)
 
-        child_classes = captures.get(cs.CAPTURE_CHILD_CLASS, [])
-        parent_classes = captures.get(cs.CAPTURE_PARENT_CLASS, [])
+        child_classes = captures.get("child_class", [])
+        parent_classes = captures.get("parent_class", [])
 
         if child_classes and parent_classes:
             for child_node, parent_node in zip(child_classes, parent_classes):
@@ -167,7 +166,9 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
                 )
 
                 logger.debug(
-                    lg.JS_PROTOTYPE_INHERITANCE, child_qn=child_qn, parent_qn=parent_qn
+                    "Prototype inheritance: {child_qn} INHERITS {parent_qn}",
+                    child_qn=child_qn,
+                    parent_qn=parent_qn,
                 )
 
     def _ingest_prototype_method_assignments(
@@ -190,7 +191,7 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
                 language,
             )
         except Exception as e:
-            logger.debug(lg.JS_PROTOTYPE_METHODS_FAILED, error=e)
+            logger.debug("Failed to detect prototype methods: {error}", error=e)
 
     def _lexical_defines_fallback(
         self,
@@ -220,11 +221,14 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
         lang_config: LanguageSpec | None = None,
         language: cs.SupportedLanguage = cs.SupportedLanguage.JS,
     ):
-        method_query = get_cached_query(language_obj, cs.JS_PROTOTYPE_METHOD_QUERY)
+        method_query = get_cached_query(
+            language_obj,
+            '\n(assignment_expression\n  left: (member_expression\n    object: (member_expression\n      object: (identifier) @constructor_name\n      property: (property_identifier) @prototype_keyword (#eq? @prototype_keyword "prototype"))\n    property: (property_identifier) @method_name)\n  right: [(function_expression) (generator_function)] @method_function)\n',
+        )
         method_cursor = QueryCursor(method_query)
         method_captures = sorted_captures(method_cursor, root_node)
 
-        constructor_names = method_captures.get(cs.CAPTURE_CONSTRUCTOR_NAME, [])
+        constructor_names = method_captures.get("constructor_name", [])
         method_names = method_captures.get(cs.CAPTURE_METHOD_NAME, [])
         method_functions = method_captures.get(cs.CAPTURE_METHOD_FUNCTION, [])
 
@@ -254,7 +258,7 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
                     self.repo_path,
                 )
                 logger.debug(
-                    lg.JS_PROTOTYPE_METHOD_FOUND,
+                    "  Found Prototype Method: {method_name} (qn: {method_qn})",
                     method_name=method_name,
                     method_qn=method_qn,
                 )
@@ -285,7 +289,7 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
                 )
 
                 logger.debug(
-                    lg.JS_PROTOTYPE_METHOD_DEFINES,
+                    "Prototype method: {constructor_qn} DEFINES {method_qn}",
                     constructor_qn=constructor_qn,
                     method_qn=method_qn,
                 )
@@ -303,7 +307,10 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
 
         lang_config = queries[language].get(cs.QUERY_CONFIG)
         try:
-            for query_text in [cs.JS_OBJECT_METHOD_QUERY, cs.JS_METHOD_DEF_QUERY]:
+            for query_text in [
+                "\n(pair\n  key: (property_identifier) @method_name\n  value: [(function_expression) (generator_function)] @method_function)\n",
+                "\n(object\n  (method_definition\n    name: (property_identifier) @method_name) @method_function)\n",
+            ]:
                 self._process_object_method_query(
                     language_obj,
                     query_text,
@@ -313,7 +320,7 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
                     language,
                 )
         except Exception as e:
-            logger.debug(lg.JS_OBJECT_METHODS_DETECT_FAILED, error=e)
+            logger.debug("Failed to detect object literal methods: {error}", error=e)
 
     def _process_object_method_query(
         self,
@@ -351,7 +358,7 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
                     method_name_node, method_func_node, module_qn, lang_config, language
                 )
         except Exception as e:
-            logger.debug(lg.JS_OBJECT_METHODS_PROCESS_FAILED, error=e)
+            logger.debug("Failed to process object literal methods: {error}", error=e)
 
     def _process_single_object_method(
         self,
@@ -374,7 +381,7 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
             return
 
         method_qn = self._resolve_object_method_qn(
-            method_name_node, method_func_node, module_qn, method_name, lang_config
+            method_name_node, module_qn, method_name, lang_config
         )
 
         self._register_object_method(
@@ -384,14 +391,13 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
     def _resolve_object_method_qn(
         self,
         method_name_node: ASTNode,
-        method_func_node: ASTNode,
         module_qn: str,
         method_name: str,
         lang_config,
     ) -> str:
         if lang_config:
-            method_qn = self._build_object_method_qualified_name(
-                method_name_node, method_func_node, module_qn, method_name, lang_config
+            method_qn = self._build_object_member_qualified_name(
+                method_name_node, module_qn, method_name, lang_config
             )
             if method_qn is not None:
                 return method_qn
@@ -427,7 +433,9 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
         )
         self._mark_object_member(method_props, method_qn, method_func_node)
         logger.debug(
-            lg.JS_OBJECT_METHOD_FOUND, method_name=method_name, method_qn=method_qn
+            "  Found Object Method: {method_name} (qn: {method_qn})",
+            method_name=method_name,
+            method_qn=method_qn,
         )
         self.ingestor.ensure_node_batch(cs.NodeLabel.FUNCTION, method_props)
 
@@ -473,15 +481,17 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
             lang_config = queries[language].get(cs.QUERY_CONFIG)
 
             for query_text in [
-                cs.JS_OBJECT_ARROW_QUERY,
-                cs.JS_ASSIGNMENT_ARROW_QUERY,
-                cs.JS_ASSIGNMENT_FUNCTION_QUERY,
+                "\n(object\n  (pair\n    (property_identifier) @method_name\n    (arrow_function) @arrow_function))\n",
+                "\n(assignment_expression\n  (member_expression) @member_expr\n  (arrow_function) @arrow_function)\n",
+                "\n(assignment_expression\n  (member_expression) @member_expr\n  [(function_expression) (generator_function)] @function_expr)\n",
             ]:
                 self._process_arrow_query(
                     lang_query, query_text, root_node, module_qn, lang_config, language
                 )
         except Exception as e:
-            logger.debug(lg.JS_ASSIGNMENT_ARROW_DETECT_FAILED, error=e)
+            logger.debug(
+                "Failed to detect assignment arrow functions: {error}", error=e
+            )
 
     def _process_arrow_query(
         self,
@@ -498,9 +508,9 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
             captures = sorted_captures(cursor, root_node)
 
             method_names = captures.get(cs.CAPTURE_METHOD_NAME, [])
-            member_exprs = captures.get(cs.CAPTURE_MEMBER_EXPR, [])
-            arrow_functions = captures.get(cs.CAPTURE_ARROW_FUNCTION, [])
-            function_exprs = captures.get(cs.CAPTURE_FUNCTION_EXPR, [])
+            member_exprs = captures.get("member_expr", [])
+            arrow_functions = captures.get("arrow_function", [])
+            function_exprs = captures.get("function_expr", [])
 
             self._process_direct_arrow_functions(
                 method_names, arrow_functions, module_qn, lang_config, language
@@ -510,7 +520,7 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
                 arrow_functions,
                 module_qn,
                 lang_config,
-                lg.JS_ASSIGNMENT_ARROW_FOUND,
+                "  Found Assignment Arrow Function: {function_name} (qn: {function_qn})",
                 language,
             )
             self._process_member_expr_functions(
@@ -518,11 +528,13 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
                 function_exprs,
                 module_qn,
                 lang_config,
-                lg.JS_ASSIGNMENT_FUNC_EXPR_FOUND,
+                "  Found Assignment Function Expression: {function_name} (qn: {function_qn})",
                 language,
             )
         except Exception as e:
-            logger.debug(lg.JS_ASSIGNMENT_ARROW_QUERY_FAILED, error=e)
+            logger.debug(
+                "Failed to process assignment arrow functions query: {error}", error=e
+            )
 
     def _process_direct_arrow_functions(
         self,
@@ -549,7 +561,7 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
                 function_qn,
                 arrow_function,
                 module_qn,
-                lg.JS_OBJECT_ARROW_FOUND,
+                "  Found Object Arrow Function: {function_name} (qn: {function_qn})",
                 lang_config,
                 language,
                 object_member=True,
@@ -564,18 +576,18 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
         lang_config,
     ) -> str:
         if lang_config:
-            function_qn = self._build_object_arrow_qualified_name(
+            function_qn = self._build_object_member_qualified_name(
                 method_name_node, module_qn, function_name, lang_config
             )
             if function_qn is not None:
                 return function_qn
         return f"{module_qn}{cs.SEPARATOR_DOT}{function_name}"
 
-    def _build_object_arrow_qualified_name(
+    def _build_object_member_qualified_name(
         self,
         method_name_node: ASTNode,
         module_qn: str,
-        function_name: str,
+        member_name: str,
         lang_config: LanguageSpec,
     ) -> str | None:
         skip_types = (
@@ -588,7 +600,7 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
         path_parts = self._js_collect_ancestor_path_parts(
             method_name_node.parent, lang_config, skip_types
         )
-        return self._js_format_qualified_name(module_qn, path_parts, function_name)
+        return self._js_format_qualified_name(module_qn, path_parts, member_name)
 
     def _process_member_expr_functions(
         self,
@@ -726,23 +738,6 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
             self.function_registry, props, qualified_name, func_node
         )
 
-    def _is_static_method_in_class(self, method_node: ASTNode) -> bool:
-        if method_node.type == cs.TS_METHOD_DEFINITION:
-            parent = method_node.parent
-            if parent and parent.type == cs.TS_CLASS_BODY:
-                for child in method_node.children:
-                    if child.type == cs.TS_STATIC:
-                        return True
-        return False
-
-    def _is_method_in_class(self, method_node: ASTNode) -> bool:
-        current = method_node.parent
-        while current:
-            if current.type == cs.TS_CLASS_BODY:
-                return True
-            current = current.parent
-        return False
-
     def _is_export_inside_function(self, node: ASTNode) -> bool:
         return self._handler.is_export_inside_function(node)
 
@@ -763,26 +758,6 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
                     return str(safe_decode_text(left_child))
             current = current.parent
         return None
-
-    def _build_object_method_qualified_name(
-        self,
-        method_name_node: ASTNode,
-        _method_func_node: ASTNode,
-        module_qn: str,
-        method_name: str,
-        lang_config: LanguageSpec,
-    ) -> str | None:
-        skip_types = (
-            cs.TS_OBJECT,
-            cs.TS_VARIABLE_DECLARATOR,
-            cs.TS_LEXICAL_DECLARATION,
-            cs.TS_ASSIGNMENT_EXPRESSION,
-            cs.TS_PAIR,
-        )
-        path_parts = self._js_collect_ancestor_path_parts(
-            method_name_node.parent, lang_config, skip_types
-        )
-        return self._js_format_qualified_name(module_qn, path_parts, method_name)
 
     def _build_assignment_arrow_function_qualified_name(
         self,

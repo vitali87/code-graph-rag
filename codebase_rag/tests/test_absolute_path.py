@@ -4,7 +4,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.conftest import get_nodes, run_updater
 
 TS_CODE = (
@@ -23,11 +22,6 @@ TS_CODE = (
 CPP_MODULE_INTERFACE = "export module mymod;\nexport int add(int a, int b);\n"
 
 CPP_MODULE_IMPL = "module mymod;\nint add(int a, int b) { return a + b; }\n"
-
-
-@pytest.fixture(scope="module")
-def parsers_and_queries() -> tuple:
-    return load_parsers()
 
 
 @pytest.fixture

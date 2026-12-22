@@ -857,3 +857,167 @@ def test_a_package_json_read_for_its_name_is_not_read_again_for_its_exports(
     updater.run(force=False)
     fresh = _fresh_snapshot(temp_repo, {**files, "packages/b/package.json": renamed})
     assert _snapshot(store) == fresh, sorted(_snapshot(store)[1] ^ fresh[1])
+
+
+def test_unreadable_extends_directory_marks_extending_config_for_retry(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Greptile P1, PR #3983: if probing an `extends` target fails with EACCES
+    # (e.g. a temporarily unreadable folder under `node_modules`), `_ConfigReader`
+    # must mark the extending config unread so the next sync retries once
+    # access returns.
+    root = temp_repo / "proj"
+    base_rel = "node_modules/shared/base.json"
+    _materialise(
+        root,
+        {
+            base_rel: _json({"compilerOptions": {"baseUrl": "src"}}),
+            "tsconfig.json": _json({"extends": f"./{base_rel}"}),
+        },
+    )
+    blocked = root / base_rel
+    real_stat = Path.stat
+
+    def deny_base(self: Path, *args: object, **kwargs: object) -> os.stat_result:
+        if self == blocked:
+            raise PermissionError(13, "denied", str(self))
+        return real_stat(self)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "stat", deny_base)
+        index = ip._load_tsconfig_index(root)
+
+    assert "tsconfig.json" in index.unread
+    assert dict(index.base_urls)[""] is None
+
+    recovered = ip._load_tsconfig_index(root)
+    assert "tsconfig.json" not in recovered.unread
+    assert dict(recovered.base_urls)[""] == "node_modules/shared/src/"
+
+
+def test_shared_extends_chain_caches_reads_and_bounds_total_visits(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Greptile P1/P2, PR #3983: many sibling configs sharing one deep `extends`
+    # chain must read each file at most once per `_load_tsconfig_index` and
+    # reuse the cached base subchain without re-charging the visit budget.
+    root = temp_repo / "proj"
+    depth = 10
+    files: dict[str, str] = {
+        f"shared/c{i}.json": _json({"extends": f"./c{i + 1}.json"})
+        for i in range(depth - 1)
+    }
+    files[f"shared/c{depth - 1}.json"] = _json(
+        {"compilerOptions": {"baseUrl": "src", "customConditions": ["shared"]}}
+    )
+    siblings = 12
+    for idx in range(siblings):
+        files[f"pkg{idx}/tsconfig.json"] = _json({"extends": "../shared/c0.json"})
+    _materialise(root, files)
+
+    reads: list[Path] = []
+    real_read = ip._read_jsonc
+
+    def counted(path: Path) -> ip._JsoncRead:
+        reads.append(path)
+        return real_read(path)
+
+    monkeypatch.setattr(ip, "_read_jsonc", counted)
+    monkeypatch.setattr(cs, "TSCONFIG_EXTENDS_VISIT_BUDGET", 40)
+
+    index = ip._load_tsconfig_index(root)
+
+    assert not index.extends_cut
+    assert len(reads) == len(set(reads))
+    assert len(reads) <= len(files)
+    base_urls = dict(index.base_urls)
+    conditions = dict(index.custom_conditions)
+    for idx in range(siblings):
+        assert base_urls[f"pkg{idx}."] == "shared/src/"
+        assert conditions[f"pkg{idx}/"] == frozenset({"shared"})
+
+
+def test_exhausted_extends_budget_keeps_later_configs_own_settings(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Greptile P1, PR #3983: even when an earlier config's `extends` walk
+    # exhausts `TSCONFIG_EXTENDS_VISIT_BUDGET`, later configs must still read
+    # and keep settings written directly in their own files.
+    root = temp_repo / "proj"
+    depth = 12
+    files: dict[str, str] = {
+        f"deep/b{i}.json": _json({"extends": f"./b{i + 1}.json"})
+        for i in range(depth - 1)
+    }
+    files[f"deep/b{depth - 1}.json"] = _json({"compilerOptions": {"baseUrl": "far"}})
+    files["aaa/tsconfig.json"] = _json({"extends": "../deep/b0.json"})
+    files["zzy/base.json"] = _json({"compilerOptions": {"baseUrl": "ignored"}})
+    files["zzy/tsconfig.json"] = _json(
+        {
+            "extends": "./base.json",
+            "compilerOptions": {"baseUrl": "own", "customConditions": ["own-cond"]},
+        }
+    )
+    files["zzz/tsconfig.json"] = _json(
+        {"compilerOptions": {"baseUrl": "src", "customConditions": ["local"]}}
+    )
+    _materialise(root, files)
+
+    monkeypatch.setattr(cs, "TSCONFIG_EXTENDS_VISIT_BUDGET", 5)
+
+    index = ip._load_tsconfig_index(root)
+
+    assert index.extends_cut
+    base_urls = dict(index.base_urls)
+    conditions = dict(index.custom_conditions)
+    assert base_urls["zzz."] == "zzz/src/"
+    assert conditions["zzz/"] == frozenset({"local"})
+    assert base_urls["zzy."] == "zzy/own/"
+    assert conditions["zzy/"] == frozenset({"own-cond"})
+
+
+def test_cached_extends_summaries_respect_visit_budget(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Greptile P2 Security, PR #3983: many siblings listing many cached chain
+    # heads must not bypass `TSCONFIG_EXTENDS_VISIT_BUDGET` via cached summary
+    # hits, while later configs still retain settings declared directly in
+    # their own files.
+    root = temp_repo / "proj"
+    chains = 4
+    chain_len = 5
+    files: dict[str, str] = {}
+    heads: list[str] = []
+    for c in range(chains):
+        heads.append(f"../chains/c{c}_0.json")
+        for step in range(chain_len - 1):
+            files[f"chains/c{c}_{step}.json"] = _json(
+                {"extends": f"./c{c}_{step + 1}.json"}
+            )
+        files[f"chains/c{c}_{chain_len - 1}.json"] = _json(
+            {"compilerOptions": {"baseUrl": f"src{c}"}}
+        )
+    for idx in range(20):
+        files[f"pkg{idx:02d}/tsconfig.json"] = _json({"extends": heads})
+    files["zzz/tsconfig.json"] = _json(
+        {
+            "extends": heads,
+            "compilerOptions": {"baseUrl": "own", "customConditions": ["direct"]},
+        }
+    )
+    _materialise(root, files)
+
+    budget = 30
+    monkeypatch.setattr(cs, "TSCONFIG_EXTENDS_VISIT_BUDGET", budget)
+
+    reader = ip._ConfigReader(root)
+    rules = ip._load_tsconfig_rules(reader)
+    _ = ip._tsconfig_extended_keys(reader)
+
+    assert reader.cut
+    assert reader._total_visits <= budget
+    base_urls = dict(ip._ts_base_urls(rules))
+    conditions = dict(ip._ts_custom_conditions(rules))
+    assert base_urls["pkg00."] == f"chains/src{chains - 1}/"
+    assert base_urls["zzz."] == "zzz/own/"
+    assert conditions["zzz/"] == frozenset({"direct"})

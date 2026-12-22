@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from ... import constants as cs
-from ... import logs as ls
 from ...types_defs import (
     ASTNode,
     FunctionLocation,
@@ -290,10 +289,13 @@ class JavaTypeInferenceEngine(
             # its own names shadow them (bot review on PR #2991).
             self._seed_captures(scope_node, local_var_types, module_qn)
             self._collect_all_variable_types(scope_node, local_var_types, module_qn)
-            logger.debug(ls.JAVA_VAR_TYPE_MAP_BUILT, count=len(local_var_types))
+            logger.debug(
+                "Built Java variable type map with {count} entries",
+                count=len(local_var_types),
+            )
 
         except Exception as e:
-            logger.error(ls.JAVA_VAR_TYPE_MAP_FAILED, error=e)
+            logger.error("Failed to build Java variable type map: {error}", error=e)
 
         return local_var_types
 

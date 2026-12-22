@@ -890,7 +890,11 @@ class FunctionRegistryTrie:
             del node[part]
 
         is_endpoint = cs.TRIE_QN_KEY in node
-        has_children = any(not key.startswith(cs.TRIE_INTERNAL_PREFIX) for key in node)
+        # A child is any node below, named like a dunder (`__hidden__`) or
+        # not: only the endpoint's own keys hold anything else. Counting
+        # dunder-named parts out pruned a branch whose only definitions sat
+        # under one, which left them registered but out of the trie.
+        has_children = any(isinstance(below, dict) for below in node.values())
         return not has_children and not is_endpoint
 
     def _navigate_to_prefix(self, prefix: str) -> TrieNode | None:
@@ -1023,6 +1027,21 @@ class FunctionRegistryTrie:
     def find_with_prefix(self, prefix: str) -> list[tuple[QualifiedName, NodeType]]:
         node = self._navigate_to_prefix(prefix)
         return [] if node is None else self._collect_from_subtree(node)
+
+    def names_under(self, prefix: str) -> list[QualifiedName]:
+        """Every registered qn that is `prefix` or sits beneath it, read off
+        the trie: a part named like a dunder (`__init__`) is a child too,
+        which `find_with_prefix`'s walk passes over. An empty prefix names
+        every qn."""
+        node = self._navigate_to_prefix(prefix)
+        found: list[QualifiedName] = []
+        stack = [node] if node is not None else []
+        while stack:
+            current = stack.pop()
+            if isinstance(qualified_name := current.get(cs.TRIE_QN_KEY), str):
+                found.append(qualified_name)
+            stack.extend(child for child in current.values() if isinstance(child, dict))
+        return found
 
     def has_prefix(self, prefix: str) -> bool:
         """Whether anything is registered at or under `prefix`.
