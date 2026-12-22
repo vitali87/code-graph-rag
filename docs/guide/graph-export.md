@@ -103,10 +103,12 @@ version, capture configuration and project name.
 
 At the repository root, `cgr index` uses the repository name from the Git
 `origin` URL. For example, two clones of `org/catalog.git` called `main`
-and `review` both use `catalog`. Without a usable origin, or when exporting
-a subdirectory, it uses the directory name. In these defaults, a run of
-dots between words becomes an underscore. The manifest records the project
-name and omits the remote URL.
+and `review` both use `catalog`. The release image includes Git. On other
+installations, make sure `git` is on `PATH` so the indexer can read the origin.
+If Git is unavailable, the origin is unreadable or you export a subdirectory,
+the directory name becomes the default. In these defaults, a run of dots
+between words becomes an underscore. The manifest records the project name
+and omits the remote URL.
 
 Use `--project-name` to compare forks with different names, local copies,
 or a snapshot with the namespace of an existing live project.
