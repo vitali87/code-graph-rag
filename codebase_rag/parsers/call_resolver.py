@@ -5761,6 +5761,18 @@ class CallResolver:
             return self._decide_rust_module_item(
                 mapped, object_path[1:], item, module_qn
             )
+        return self._decide_rust_relative_or_library(
+            head, object_path, item, module_qn, caller_qn
+        )
+
+    def _decide_rust_relative_or_library(
+        self,
+        head: str,
+        object_path: list[str],
+        item: str,
+        module_qn: str,
+        caller_qn: str | None,
+    ) -> tuple[tuple[str, str] | None, bool]:
         base = self.import_processor._rust_resolve_relative(
             module_qn, list(object_path), module_qn
         )
