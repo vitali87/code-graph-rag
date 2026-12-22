@@ -1099,6 +1099,23 @@ class PythonVariableAnalyzerMixin(_VarBase):
             current = current.parent
         return None
 
+    @staticmethod
+    def _direct_method_of_class(
+        assignment: ASTNode, class_node: ASTNode
+    ) -> ASTNode | None:
+        left = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
+        if left is None or left.type != cs.TS_PY_ATTRIBUTE:
+            return None
+        method = assignment.parent
+        while method is not None and method.type not in _ALIAS_BOUNDARIES:
+            method = method.parent
+        if method is None or method.type != cs.TS_PY_FUNCTION_DEFINITION:
+            return None
+        parent = method.parent
+        if parent is not None and parent.type == cs.TS_PY_DECORATED_DEFINITION:
+            parent = parent.parent
+        return method if parent is not None and parent.parent == class_node else None
+
     def _assigned_member_types(
         self, class_node: ASTNode, module_qn: str
     ) -> dict[str, str]:
@@ -1110,18 +1127,9 @@ class PythonVariableAnalyzerMixin(_VarBase):
         self._self_assignment_cache[key] = None
         writes: dict[ASTNode, list[ASTNode]] = {}
         for assignment in self._assignment_nodes(class_node):
-            left = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
-            if left is None or left.type != cs.TS_PY_ATTRIBUTE:
-                continue
-            method = assignment.parent
-            while method is not None and method.type not in _ALIAS_BOUNDARIES:
-                method = method.parent
-            if method is None or method.type != cs.TS_PY_FUNCTION_DEFINITION:
-                continue
-            parent = method.parent
-            if parent is not None and parent.type == cs.TS_PY_DECORATED_DEFINITION:
-                parent = parent.parent
-            if parent is not None and parent.parent == class_node:
+            if (
+                method := self._direct_method_of_class(assignment, class_node)
+            ) is not None:
                 writes.setdefault(method, []).append(assignment)
 
         types: dict[str, set[str]] = {}
