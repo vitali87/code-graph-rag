@@ -6,6 +6,7 @@ import yaml
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
 HOSTED = "ubuntu-latest"
+HOSTED_SCAN = "ubuntu-24.04-arm"
 
 
 def test_only_linux_builds_and_tests_can_use_the_optional_pool() -> None:
@@ -126,7 +127,9 @@ def test_other_workflows_use_the_same_trust_check_and_limit_write_access() -> No
         assert {k for k, job in jobs.items() if job["runs-on"] == pool} == expected
         for name, job in jobs.items():
             if name not in expected:
-                assert job["runs-on"] == HOSTED
+                assert job["runs-on"] == (
+                    HOSTED_SCAN if workflow == "sonarcloud" else HOSTED
+                )
                 continue
             assert "secrets." not in str(job)
             permissions = job.get("permissions", config["permissions"])
@@ -140,7 +143,7 @@ def test_only_the_coverage_report_crosses_into_the_hosted_scan() -> None:
     scan = jobs["scan"]
     assert scan["needs"] == "sonarcloud"
     assert scan["name"] == "SonarCloud Analysis"
-    assert scan["runs-on"] == HOSTED
+    assert scan["runs-on"] == HOSTED_SCAN
     assert "secrets.SONAR_TOKEN" in str(scan["steps"][-1])
     upload = jobs["sonarcloud"]["steps"][-1]
     assert upload["uses"].startswith("actions/upload-artifact@")
