@@ -35,6 +35,7 @@ def mock_unixcoder() -> MagicMock:
     mock_model.parameters.return_value = iter([mock_param])
 
     mock_model.tokenize.return_value = [[1, 2, 3, 4, 5]]
+    mock_model.config.pad_token_id = 1
 
     return mock_model
 
