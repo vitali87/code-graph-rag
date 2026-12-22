@@ -138,6 +138,7 @@ class JavaTypeInferenceEngine(
         "_rel_to_module",
         "_family_picks",
         "_class_headers",
+        "_class_methods",
         "_supertype_walks",
         "_return_types",
     )
@@ -202,6 +203,7 @@ class JavaTypeInferenceEngine(
         self._lookup_cache: dict[str, str | None] = {}
         self._lookup_in_progress: set[str] = set()
         self._class_headers: dict[Path, JavaClassHeaders] = {}
+        self._class_methods: dict[str, dict[str, list[tuple[str, str]]]] = {}
         self._supertype_walks: dict[str, tuple[str, ...]] = {}
         # {(class qn, method, parameter types): its return type, or None}.
         # Kafka's client module asks for 4,352 of them 144,687 times.
@@ -213,6 +215,7 @@ class JavaTypeInferenceEngine(
         # A file re-parsed since the last call pass has a new tree to read
         # its class headers and implemented interfaces from.
         self._class_headers.clear()
+        self._class_methods.clear()
         self._supertype_walks.clear()
         self._return_types.clear()
 
