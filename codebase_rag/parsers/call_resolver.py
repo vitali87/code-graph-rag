@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import ast
+import bisect
 import re
+import sys
 from collections import defaultdict, deque
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from pathlib import Path, PurePath
@@ -19,6 +22,8 @@ from ..types_defs import (
     NodeType,
 )
 from ..utils import qn_markers
+from ..utils.source_encoding import grammar_bytes
+from .class_ingest.utils import bfs_mro, c3_linearize
 from .cpp import utils as cpp_utils
 from .csharp import utils as csharp_utils
 from .csharp.overloads import (
@@ -61,7 +66,15 @@ from .py.receiver_rebinding import instance_attribute_names
 from .rs import utils as rs_utils
 from .semantic_call_join import call_site_key, declared_location
 from .type_inference import TypeInferenceEngine
-from .utils import module_qn_for_entity, safe_decode_text
+from .utils import (
+    PythonStarRules,
+    _latest_first,
+    _star_binds,
+    follow_reexports,
+    module_qn_for_entity,
+    safe_decode_text,
+    strip_angle_type_arguments,
+)
 
 if TYPE_CHECKING:
     from .csharp.type_inference import CSharpTypeInferenceEngine
@@ -220,27 +233,12 @@ def _rust_assoc_path(call: _CallSite) -> tuple[list[str], str] | None:
         return None
     segments = [
         segment
-        for segment in _drop_angle_groups(name).split(cs.SEPARATOR_DOUBLE_COLON)
+        for segment in strip_angle_type_arguments(name).split(cs.SEPARATOR_DOUBLE_COLON)
         if segment
     ]
     if len(segments) < 2:
         return None
     return segments[:-1], segments[-1]
-
-
-def _drop_angle_groups(text: str) -> str:
-    if cs.CHAR_ANGLE_OPEN not in text:
-        return text
-    kept: list[str] = []
-    depth = 0
-    for char in text:
-        if char == cs.CHAR_ANGLE_OPEN:
-            depth += 1
-        elif char == cs.CHAR_ANGLE_CLOSE:
-            depth = max(0, depth - 1)
-        elif depth == 0:
-            kept.append(char)
-    return "".join(kept)
 
 
 def _trie_search_name(call_name: str) -> str:
@@ -426,6 +424,13 @@ class CallResolver:
         "_php_cased_index",
         "_php_fqcn_bases_cache",
         "_js_return_class_cache",
+        "_py_module_ast_cache",
+        "_py_module_line_starts_cache",
+        "_py_reexport_cache",
+        "_py_may_bind_cache",
+        "_py_module_cycle_cache",
+        "_py_local_import_names_cache",
+        "_py_possible_targets_cache",
     )
 
     def __init__(
@@ -449,6 +454,13 @@ class CallResolver:
         self.type_inference = type_inference
         self.class_inheritance = class_inheritance
         self._py_rel_to_module: dict[str, str] = {}
+        self._py_module_ast_cache: dict[str, ast.Module | None] = {}
+        self._py_module_line_starts_cache: dict[str, tuple[int, ...] | None] = {}
+        self._py_reexport_cache: dict[str, str | None] = {}
+        self._py_may_bind_cache: dict[tuple[str, str], bool] = {}
+        self._py_module_cycle_cache: dict[str, bool] = {}
+        self._py_local_import_names_cache: dict[str, frozenset[str]] = {}
+        self._py_possible_targets_cache: dict[str, tuple[frozenset[str], bool]] = {}
         # caller qn -> untyped parameters typed only by their name (#2608);
         # filled alongside python_shadowed_imports.
         self.python_name_typed_params: dict[str, frozenset[str]] = {}
@@ -678,18 +690,7 @@ class CallResolver:
         return class_qn
 
     def _mro(self, class_qn: str) -> list[str]:
-        # BFS over the inheritance graph, self first; guards cycles.
-        seen: set[str] = set()
-        order: list[str] = []
-        queue: deque[str] = deque([class_qn])
-        while queue:
-            cur = queue.popleft()
-            if cur in seen:
-                continue
-            seen.add(cur)
-            order.append(cur)
-            queue.extend(self.class_inheritance.get(cur, []))
-        return order
+        return bfs_mro(class_qn, self.class_inheritance)
 
     def record_callable_field_binding(
         self, class_qn: str, field: str, func_qn: str
@@ -727,11 +728,6 @@ class CallResolver:
         if len(classes) == 1:
             return self._field_bindings.get((next(iter(classes)), field), set()), True
         return set(), False
-
-    def callable_field_targets(
-        self, field: str, recv_type: str | None = None
-    ) -> set[str]:
-        return self.callable_field_targets_with_provenance(field, recv_type)[0]
 
     def _resolve_class_qn_from_type(
         self, var_type: str, import_map: dict[str, str], module_qn: str
@@ -856,6 +852,13 @@ class CallResolver:
         # old path and never learn the new one, and every JEDI fact
         # targeting the renamed file would miss its declared location.
         self._py_rel_to_module.clear()
+        self._py_module_ast_cache.clear()
+        self._py_module_line_starts_cache.clear()
+        self._py_reexport_cache.clear()
+        self._py_may_bind_cache.clear()
+        self._py_module_cycle_cache.clear()
+        self._py_local_import_names_cache.clear()
+        self._py_possible_targets_cache.clear()
         # The C# chained-receiver memo (issue #1800) is a resolution cache
         # like the rest and expires with them: it is keyed by byte span, and a
         # re-parsed file's spans name different code. Reached through the
@@ -929,7 +932,11 @@ class CallResolver:
             and language == cs.SupportedLanguage.RUST
             and not self._rust_crate_reaches(module_qn, result[1])
         ):
-            logger.debug(ls.CALL_RUST_OUTSIDE_CRATE, call_name=call_name, qn=result[1])
+            logger.debug(
+                "Dropped Rust call into a crate outside the caller's dependencies: {call_name} -> {qn}",
+                call_name=call_name,
+                qn=result[1],
+            )
             return None
         if result is not None and self._receiver_typed_by_name(call_name, caller_qn):
             # The receiver's class is only what its parameter's name spells
@@ -1118,7 +1125,15 @@ class CallResolver:
         if not call.caller_qn or cs.SEPARATOR_DOT in call.call_name:
             return False
         local = self.python_local_names.get(call.caller_qn)
-        return local is not None and call.call_name in local
+        if local is None or call.call_name not in local:
+            return False
+        if call.call_name in self._python_local_import_names(call.module_qn):
+            scope_kind, _ = self._py_scope_visible_import(
+                call.module_qn, call.call_name, call.caller_qn, call.call_point
+            )
+            if scope_kind == "local_import":
+                return False
+        return True
 
     def _is_js_parameter_name(self, call: _CallSite) -> bool:
         if not call.caller_qn or cs.SEPARATOR_DOT in call.call_name:
@@ -2002,7 +2017,11 @@ class CallResolver:
         if not candidates:
             return None
         qn = candidates[0]
-        logger.debug(ls.CALL_GO_SAME_PACKAGE, call_name=call_name, qn=qn)
+        logger.debug(
+            "Go same-package resolution: {call_name} -> {qn}",
+            call_name=call_name,
+            qn=qn,
+        )
         return self.function_registry[qn], qn
 
     def _go_build_variant_candidates(
@@ -2572,7 +2591,10 @@ class CallResolver:
         if handled:
             return result
         if self._untyped_receiver_guess_is_ambiguous(call):
-            logger.debug(ls.CALL_AMBIGUOUS_UNTYPED_RECEIVER, call_name=call_name)
+            logger.debug(
+                "Untyped receiver with several same-named candidates, not guessed: {call_name}",
+                call_name=call_name,
+            )
             self._remember_cacheable(cache_key, None)
             return None
 
@@ -3412,6 +3434,13 @@ class CallResolver:
             )
         ) or (call.language == cs.SupportedLanguage.JULIA and nested_caller):
             use_cache = False
+        if (
+            call.language == cs.SupportedLanguage.PYTHON
+            and self._python_call_is_position_dependent(
+                module_qn, caller_qn, call.call_name
+            )
+        ):
+            use_cache = False
         if not use_cache:
             return None
         # `new X()` and a bare `X()` in one module are different
@@ -3425,6 +3454,58 @@ class CallResolver:
             call.constructing,
             call.receiver,
         )
+
+    def _python_local_import_names(self, module_qn: str) -> frozenset[str]:
+        cache = getattr(self, "_py_local_import_names_cache", None)
+        if isinstance(cache, dict) and module_qn in cache:
+            return cache[module_qn]
+        parsed = self._python_module_ast(module_qn)
+        names = (
+            _py_collect_local_import_names(parsed)
+            if parsed is not None
+            else frozenset()
+        )
+        if isinstance(cache, dict):
+            cache[module_qn] = names
+        return names
+
+    def _python_has_scoped_import(self, module_qn: str, call_name: str) -> bool:
+        if (
+            cs.SEPARATOR_DOT not in call_name
+            and call_name in self._python_local_import_names(module_qn)
+        ):
+            return True
+        sites_map = getattr(self.import_processor, "_import_sites", None)
+        module_sites = (
+            sites_map.get(module_qn) if isinstance(sites_map, Mapping) else None
+        )
+        if isinstance(module_sites, Mapping):
+            site = module_sites.get(call_name)
+            if isinstance(site, Mapping) and site.get(cs.KEY_IMPORT_SCOPE):
+                return True
+        rebinds_map = getattr(self.import_processor, "python_import_rebinds", None)
+        return isinstance(rebinds_map, Mapping) and call_name in rebinds_map.get(
+            module_qn, ()
+        )
+
+    def _python_call_is_position_dependent(
+        self, module_qn: str, caller_qn: str | None, call_name: str
+    ) -> bool:
+        if self._python_has_scoped_import(module_qn, call_name):
+            return True
+        if cs.SEPARATOR_DOT in call_name:
+            return False
+        if (
+            caller_qn is None
+            or caller_qn == module_qn
+            or self.function_registry.get(caller_qn) == cs.NodeLabel.CLASS.value
+        ):
+            return True
+        parsed = self._python_module_ast(module_qn)
+        if parsed is None:
+            return False
+        state, _, count = _python_final_module_binding(parsed, call_name)
+        return count > 1 or state in ("uncertain", "def_then_star")
 
     def _resolve_structural_call(
         self, call: _CallSite
@@ -3617,7 +3698,12 @@ class CallResolver:
     ) -> tuple[bool, tuple[str, str] | None]:
         call_name, module_qn = call.call_name, call.module_qn
         if result := self._try_resolve_via_imports(
-            call_name, module_qn, call.local_var_types, call.language, call.caller_qn
+            call_name,
+            module_qn,
+            call.local_var_types,
+            call.language,
+            call.caller_qn,
+            call.call_point,
         ):
             self._remember_cacheable(cache_key, result)
             return True, result
@@ -3964,7 +4050,10 @@ class CallResolver:
             and self._rust_method_owner_matches(qn, owners, names, self_type)
         ]
         if not candidates:
-            logger.debug(ls.CALL_RUST_OWNER_UNRESOLVED, call_name=call.call_name)
+            logger.debug(
+                "No method of the type a Rust call names matches: {call_name}",
+                call_name=call.call_name,
+            )
             return None
         best = self._best_trie_candidate(candidates, call.module_qn)
         owner = best.rpartition(cs.SEPARATOR_DOT)[0]
@@ -4643,7 +4732,9 @@ class CallResolver:
         ):
             return False
         logger.debug(
-            ls.CALL_EXTERNAL_MODULE_RECEIVER, call_name=call_name, target=target
+            "Call on external module receiver, no first-party target: {call_name} (module {target})",
+            call_name=call_name,
+            target=target,
         )
         return True
 
@@ -4825,6 +4916,7 @@ class CallResolver:
         local_var_types: dict[str, str] | None,
         language: cs.SupportedLanguage | None = None,
         caller_qn: str | None = None,
+        call_point: int | None = None,
     ) -> tuple[str, str] | None:
         if language == cs.SupportedLanguage.JULIA and caller_qn:
             # A `using` inside a Julia `module` block binds only that block,
@@ -4866,7 +4958,7 @@ class CallResolver:
             ):
                 return result
         elif result := self._try_resolve_direct_import(
-            call_name, import_map, language, module_qn
+            call_name, import_map, language, module_qn, caller_qn, call_point
         ):
             return result
 
@@ -4887,7 +4979,7 @@ class CallResolver:
             return result
 
         return self._try_resolve_wildcard_imports(
-            call_name, import_map, language, module_qn
+            call_name, import_map, language, module_qn, caller_qn, call_point
         )
 
     def _php_target_for_namespace_import(
@@ -5114,7 +5206,7 @@ class CallResolver:
     def php_constructor(self, class_qn: str) -> tuple[str, str] | None:
         """The `__construct` a `new` of `class_qn` runs: the class's own, else
         the nearest one it inherits, which PHP runs in its place."""
-        return self._php_method(class_qn, cs.PHP_METHOD_CONSTRUCT)
+        return self._php_method(class_qn, "__construct")
 
     def _php_method(self, class_qn: str, method_name: str) -> tuple[str, str] | None:
         # PHP method names are ASCII case-insensitive, so a child's
@@ -5194,13 +5286,59 @@ class CallResolver:
             scopes.insert(0, prefix)
         return scopes
 
+    def _resolve_python_direct_target(
+        self, imported_qn: str, call_name: str
+    ) -> tuple[str, str] | None:
+        if imported_qn in self.function_registry and not (
+            self._python_has_conflicting_import(imported_qn)
+        ):
+            logger.debug(ls.CALL_DIRECT_IMPORT, call_name=call_name, qn=imported_qn)
+            return self.function_registry[imported_qn], imported_qn
+        target = self._follow_python_reexports(imported_qn)
+        if target is not None and target in self.function_registry:
+            logger.debug(ls.CALL_DIRECT_IMPORT, call_name=call_name, qn=target)
+            return self.function_registry[target], target
+        return None
+
+    def _try_resolve_python_scoped_direct_import(
+        self,
+        call_name: str,
+        language: cs.SupportedLanguage | None,
+        module_qn: str | None,
+        caller_qn: str | None,
+        call_point: int | None,
+    ) -> tuple[bool, tuple[str, str] | None]:
+        """Return `(handled, resolved)` for a bare Python call using scoped AST lookup."""
+        if (
+            language != cs.SupportedLanguage.PYTHON
+            or not module_qn
+            or cs.SEPARATOR_DOT in call_name
+        ):
+            return False, None
+        scope_kind, scoped_target = self._py_scope_visible_import(
+            module_qn, call_name, caller_qn, call_point
+        )
+        if (
+            scope_kind in ("local_import", "module_import")
+            and scoped_target is not None
+        ):
+            return True, self._resolve_python_direct_target(scoped_target, call_name)
+        return scope_kind != "fallback", None
+
     def _try_resolve_direct_import(
         self,
         call_name: str,
         import_map: dict[str, str],
         language: cs.SupportedLanguage | None = None,
         module_qn: str | None = None,
+        caller_qn: str | None = None,
+        call_point: int | None = None,
     ) -> tuple[str, str] | None:
+        handled, resolved = self._try_resolve_python_scoped_direct_import(
+            call_name, language, module_qn, caller_qn, call_point
+        )
+        if handled:
+            return resolved
         if call_name in import_map:
             imported_qn = import_map[call_name]
         elif (
@@ -5244,10 +5382,15 @@ class CallResolver:
         ):
             logger.debug(ls.CALL_DIRECT_IMPORT, call_name=call_name, qn=php_qn)
             return self.function_registry[php_qn], php_qn
-        if imported_qn in self.function_registry:
+        if imported_qn in self.function_registry and not (
+            language == cs.SupportedLanguage.PYTHON
+            and self._python_has_conflicting_import(imported_qn)
+        ):
             logger.debug(ls.CALL_DIRECT_IMPORT, call_name=call_name, qn=imported_qn)
             return self.function_registry[imported_qn], imported_qn
-        for target in self._module_import_targets(imported_qn, call_name, language):
+        for target in self._module_import_targets(
+            imported_qn, call_name, language, module_qn, caller_qn
+        ):
             if target in self.function_registry:
                 logger.debug(ls.CALL_DIRECT_IMPORT, call_name=call_name, qn=target)
                 return self.function_registry[target], target
@@ -5258,12 +5401,20 @@ class CallResolver:
         imported_qn: str,
         call_name: str,
         language: cs.SupportedLanguage | None,
+        module_qn: str | None = None,
+        caller_qn: str | None = None,
     ) -> Iterator[str]:
         """The definitions an import that names no definition stands for.
 
         In the order the call should try them; the caller keeps the first
         one that is registered.
         """
+        if language == cs.SupportedLanguage.PYTHON and (
+            target := self._python_reexport_target(
+                imported_qn, call_name, module_qn, caller_qn
+            )
+        ):
+            yield target
         if language == cs.SupportedLanguage.JULIA:
             # A Julia selected import (`using .api: alpha`) binds the local
             # name to the source MODULE; resolve the member exactly before
@@ -5296,6 +5447,1678 @@ class CallResolver:
         # `worker/index.ts`; `worker.ts` wins when both exist, as on disk.
         found = js_ts_module_qn(module_qn, self.type_inference.module_qn_to_file_path)
         return found or module_qn
+
+    def _python_module_imports(self, module_qn: str) -> Mapping[str, str] | None:
+        import_mapping = getattr(self.import_processor, "import_mapping", None)
+        if not isinstance(import_mapping, Mapping):
+            return None
+        module_imports = import_mapping.get(module_qn)
+        return module_imports if isinstance(module_imports, Mapping) else None
+
+    def _python_has_conflicting_import(self, imported_qn: str) -> bool:
+        module_qn, separator, name = imported_qn.rpartition(cs.SEPARATOR_DOT)
+        if not separator:
+            return False
+        module_imports = self._python_module_imports(module_qn)
+        if not module_imports:
+            return False
+        return name in module_imports or any(
+            key.startswith(cs.GLOB_ALL) for key in module_imports
+        )
+
+    def _python_module_path(self, module_qn: str) -> Path | None:
+        module_paths = getattr(self.type_inference, "module_qn_to_file_path", None)
+        if not isinstance(module_paths, Mapping):
+            return None
+        file_path = module_paths.get(module_qn)
+        return Path(file_path) if isinstance(file_path, Path | str) else None
+
+    def _python_module_ast(self, module_qn: str) -> ast.Module | None:
+        cache = getattr(self, "_py_module_ast_cache", None)
+        if isinstance(cache, dict) and module_qn in cache:
+            return cache[module_qn]
+        file_path = self._python_module_path(module_qn)
+        if file_path is None:
+            return None
+        line_starts: tuple[int, ...] | None = None
+        try:
+            raw = file_path.read_bytes()
+            parsed: ast.Module | None = ast.parse(raw)
+            view = grammar_bytes(raw, cs.SupportedLanguage.PYTHON, file_path)
+            starts = _py_line_starts(view)
+            line_starts = (
+                (3, *starts[1:]) if view.startswith(b"\xef\xbb\xbf") else starts
+            )
+        except (OSError, SyntaxError, ValueError, RecursionError):
+            parsed = None
+        if isinstance(cache, dict):
+            cache[module_qn] = parsed
+        starts_cache = getattr(self, "_py_module_line_starts_cache", None)
+        if isinstance(starts_cache, dict):
+            starts_cache[module_qn] = line_starts
+        return parsed
+
+    def _py_call_pos(
+        self, module_qn: str, call_point: int | None
+    ) -> tuple[int, int] | None:
+        if call_point is None:
+            return None
+        self._python_module_ast(module_qn)
+        starts_cache = getattr(self, "_py_module_line_starts_cache", None)
+        starts = starts_cache.get(module_qn) if isinstance(starts_cache, dict) else None
+        if not starts:
+            return None
+        line_idx = max(bisect.bisect_right(starts, call_point) - 1, 0)
+        return line_idx + 1, max(call_point - starts[line_idx], 0)
+
+    def _py_resolve_ast_from_module(
+        self, stmt: ast.ImportFrom, module_qn: str
+    ) -> str | None:
+        if stmt.level == 0:
+            if not stmt.module:
+                return None
+            return self.import_processor._resolve_python_base_module(stmt.module)
+        module_parts = module_qn.split(cs.SEPARATOR_DOT)
+        drop = (
+            stmt.level - 1
+            if self.import_processor._is_package_qn(module_qn)
+            else stmt.level
+        )
+        keep = max(len(module_parts) - drop, 0)
+        target_parts = module_parts[:keep]
+        if stmt.module:
+            target_parts.extend(stmt.module.split(cs.SEPARATOR_DOT))
+        if not target_parts:
+            return self.import_processor.project_name
+        return cs.SEPARATOR_DOT.join(target_parts)
+
+    def _py_resolve_ast_import_target(
+        self, stmt: ast.Import | ast.ImportFrom, name: str, module_qn: str
+    ) -> str | None:
+        if isinstance(stmt, ast.Import):
+            for alias in reversed(stmt.names):
+                bound = alias.asname or alias.name.split(cs.SEPARATOR_DOT)[0]
+                if bound == name:
+                    top = alias.name.split(cs.SEPARATOR_DOT, 1)[0]
+                    return self.import_processor._resolve_import_full_name(
+                        alias.name, top
+                    )
+            return None
+        for alias in reversed(stmt.names):
+            if alias.name != cs.GLOB_ALL and (alias.asname or alias.name) == name:
+                base = self._py_resolve_ast_from_module(stmt, module_qn)
+                return f"{base}{cs.SEPARATOR_DOT}{alias.name}" if base else None
+        return None
+
+    def _py_find_unique_body_import(
+        self, body: list[ast.stmt], name: str, module_qn: str
+    ) -> str | None:
+        for stmt in reversed(body):
+            if isinstance(stmt, ast.Import | ast.ImportFrom):
+                target = self._py_resolve_ast_import_target(stmt, name, module_qn)
+                if target is not None:
+                    return target
+        return None
+
+    def _py_star_stmt_shadows(
+        self,
+        stmt: ast.ImportFrom,
+        module_qn: str,
+        call_name: str,
+        python_stars: PythonStarRules | None,
+        visited: frozenset[str],
+    ) -> tuple[str | None, bool]:
+        if not _py_stmt_has_star(stmt):
+            return None, False
+        star_mod = self._py_resolve_ast_from_module(stmt, module_qn)
+        if star_mod is None:
+            return None, False
+        found, shadows, _ = self._follow_python_star_reexport(
+            star_mod, call_name, python_stars, visited
+        )
+        return found, shadows
+
+    def _py_global_writers_conflict(
+        self,
+        parsed: ast.Module,
+        module_qn: str,
+        call_name: str,
+        expected: tuple[str, str] | None,
+    ) -> bool:
+        if call_name not in self._python_local_import_names(module_qn):
+            return False
+        writers = _py_global_writer_fns(parsed, call_name)
+        if not writers:
+            return False
+        if expected is None:
+            return True
+        for writer in writers:
+            state, _, count = _python_body_binding(writer.body, call_name)
+            if state != "import" or count != 1:
+                return True
+            unique = self._py_unique_body_resolved_import(writer, module_qn, call_name)
+            if unique is None or unique[1] != expected:
+                return True
+        return False
+
+    def _py_nonlocal_writers_conflict(
+        self,
+        owner_fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        module_qn: str,
+        call_name: str,
+        expected: tuple[str, str] | None,
+    ) -> bool:
+        writers = _py_nested_nonlocal_writer_fns(owner_fn, call_name)
+        if not writers:
+            return False
+        if expected is None:
+            return True
+        for writer in writers:
+            state, _, count = _python_body_binding(writer.body, call_name)
+            if state != "import" or count != 1:
+                return True
+            unique = self._py_unique_body_resolved_import(writer, module_qn, call_name)
+            if unique is None or unique[1] != expected:
+                return True
+        return False
+
+    def _py_module_stmt_visible_import(
+        self,
+        parsed: ast.Module,
+        stmt: ast.Import | ast.ImportFrom,
+        module_qn: str,
+        call_name: str,
+        python_stars: PythonStarRules | None,
+    ) -> tuple[str, str | None] | None:
+        target = self._py_resolve_ast_import_target(stmt, call_name, module_qn)
+        if target is not None:
+            expected = self._resolve_python_direct_target(target, call_name)
+            if self._py_global_writers_conflict(parsed, module_qn, call_name, expected):
+                return "none", None
+            return "module_import", target
+        if not isinstance(stmt, ast.ImportFrom):
+            return None
+        visited = frozenset({f"{module_qn}{cs.SEPARATOR_DOT}{call_name}"})
+        found, shadows = self._py_star_stmt_shadows(
+            stmt, module_qn, call_name, python_stars, visited
+        )
+        return ("wildcard", found) if shadows else None
+
+    def _py_visible_import_in_stmts(
+        self,
+        parsed: ast.Module,
+        stmts: list[ast.stmt],
+        module_qn: str,
+        call_name: str,
+        *,
+        deferred_pos: tuple[int, int] | None = None,
+        check_init_rebind: bool = False,
+    ) -> tuple[str, str | None]:
+        state, _, binding_count = _python_body_binding(stmts, call_name)
+        if state not in ("import", "def_then_star"):
+            return "none", None
+        if binding_count > 1 and (
+            self._python_module_in_import_cycle(module_qn)
+            or (
+                check_init_rebind
+                and _py_deferred_can_run_before_rebind(stmts, call_name, deferred_pos)
+            )
+        ):
+            return "none", None
+        python_stars = getattr(self.import_processor, "python_star_rules", None)
+        for stmt in reversed(stmts):
+            if (
+                state == "def_then_star"
+                and isinstance(
+                    stmt, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+                )
+                and stmt.name == call_name
+            ):
+                break
+            if not isinstance(stmt, ast.Import | ast.ImportFrom):
+                continue
+            hit = self._py_module_stmt_visible_import(
+                parsed, stmt, module_qn, call_name, python_stars
+            )
+            if hit is not None:
+                return hit
+        return "none", None
+
+    def _py_module_visible_import(
+        self,
+        parsed: ast.Module,
+        module_qn: str,
+        call_name: str,
+        call_pos: tuple[int, int] | None = None,
+        *,
+        import_time: bool = False,
+    ) -> tuple[str, str | None]:
+        if not import_time or call_pos is None:
+            return self._py_visible_import_in_stmts(
+                parsed,
+                parsed.body,
+                module_qn,
+                call_name,
+                deferred_pos=call_pos,
+                check_init_rebind=True,
+            )
+        prefix, containing = _py_module_prefix_for_pos(parsed.body, call_pos)
+        if not isinstance(containing, _PY_COMPOUND_STMTS):
+            if (
+                containing is not None
+                and _py_expr_touch_conditional(containing, call_name) is not None
+            ):
+                return "none", None
+            return self._py_visible_import_in_stmts(
+                parsed, prefix, module_qn, call_name
+            )
+        targets, non_import, overwritten = self._py_reaching_body_bindings(
+            parsed.body, module_qn, call_name, call_pos
+        )
+        if not overwritten or non_import or len(targets) != 1:
+            return "none", None
+        expected = self._resolve_python_direct_target(targets[0], call_name)
+        if self._py_global_writers_conflict(parsed, module_qn, call_name, expected):
+            return "none", None
+        return "module_import", targets[0]
+
+    def _py_match_module_import(
+        self,
+        parsed: ast.Module,
+        module_qn: str,
+        call_name: str,
+        unique: tuple[str, tuple[str, str]],
+    ) -> tuple[str, str | None]:
+        mod_kind, mod_target = self._py_module_visible_import(
+            parsed, module_qn, call_name
+        )
+        if mod_kind != "module_import" or mod_target is None:
+            return "none", None
+        if self._resolve_python_direct_target(mod_target, call_name) == unique[1]:
+            return "local_import", unique[0]
+        return "none", None
+
+    def _py_unique_body_resolved_import(
+        self,
+        fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        module_qn: str,
+        call_name: str,
+    ) -> tuple[str, tuple[str, str]] | None:
+        target = self._py_find_unique_body_import(fn.body, call_name, module_qn)
+        if target is None:
+            return None
+        resolved = self._resolve_python_direct_target(target, call_name)
+        return (target, resolved) if resolved is not None else None
+
+    def _py_reaching_compound_step(
+        self,
+        stmts: list[ast.stmt],
+        module_qn: str,
+        call_name: str,
+        state: tuple[list[str], bool, bool],
+    ) -> tuple[list[str], bool, bool]:
+        extra = self._py_body_import_targets(stmts, module_qn, call_name)
+        non_import = (
+            state[1]
+            or _py_scope_has_non_import_binding(stmts, call_name)
+            or _py_scope_defines_name(stmts, call_name)
+        )
+        merged = list(dict.fromkeys([*state[0], *extra]))
+        return merged, non_import, state[2]
+
+    def _py_reaching_stmt_step(
+        self,
+        stmt: ast.stmt,
+        module_qn: str,
+        call_name: str,
+        state: tuple[list[str], bool, bool],
+    ) -> tuple[list[str], bool, bool]:
+        if isinstance(stmt, ast.Import | ast.ImportFrom):
+            target = self._py_resolve_ast_import_target(stmt, call_name, module_qn)
+            if target is not None:
+                return [target], False, True
+            if isinstance(stmt, ast.ImportFrom) and _py_stmt_has_star(stmt):
+                return state[0], True, state[2]
+            return state
+        if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            if stmt.name == call_name:
+                return [], True, True
+            if _py_def_header_touches_module_name(stmt, call_name):
+                return state[0], True, state[2]
+            return state
+        if isinstance(stmt, _PY_COMPOUND_STMTS):
+            return self._py_reaching_compound_step([stmt], module_qn, call_name, state)
+        if _py_stmt_definitely_overwrites(stmt, call_name):
+            return [], True, True
+        if _py_stmt_touches_module_name(stmt, call_name):
+            return state[0], True, state[2]
+        return state
+
+    def _py_descend_compound_pos(
+        self,
+        stmt: ast.stmt,
+        module_qn: str,
+        call_name: str,
+        call_pos: tuple[int, int],
+        cur: tuple[list[str], bool, bool],
+    ) -> tuple[list[str], bool, bool]:
+        eager, conservative, branch, bind_kind = _py_compound_branch_for_pos(
+            stmt, call_pos, call_name
+        )
+        if eager:
+            cur = self._py_reaching_body_bindings(
+                eager, module_qn, call_name, None, cur
+            )
+        if conservative:
+            cur = self._py_reaching_compound_step(
+                conservative, module_qn, call_name, cur
+            )
+        cur = _py_apply_expr_bind_kind(cur, bind_kind)
+        if branch:
+            cur = self._py_reaching_body_bindings(
+                branch, module_qn, call_name, call_pos, cur
+            )
+        return cur
+
+    def _py_reaching_body_bindings(
+        self,
+        body: list[ast.stmt],
+        module_qn: str,
+        call_name: str,
+        call_pos: tuple[int, int] | None,
+        state: tuple[list[str], bool, bool] | None = None,
+    ) -> tuple[list[str], bool, bool]:
+        cur = state if state is not None else ([], False, False)
+        for stmt in body:
+            start = _py_node_start(stmt)
+            if call_pos is not None and start is not None and start > call_pos:
+                break
+            if call_pos is not None and _py_stmt_contains_pos(stmt, call_pos):
+                if isinstance(stmt, _PY_COMPOUND_STMTS):
+                    cur = self._py_descend_compound_pos(
+                        stmt, module_qn, call_name, call_pos, cur
+                    )
+                else:
+                    cur = _py_apply_expr_bind_kind(
+                        cur, _py_expr_touch_conditional(stmt, call_name)
+                    )
+                break
+            cur = self._py_reaching_stmt_step(stmt, module_qn, call_name, cur)
+        return cur
+
+    def _py_class_suite_import(
+        self,
+        body: list[ast.stmt],
+        module_qn: str,
+        call_name: str,
+        call_pos: tuple[int, int] | None,
+    ) -> tuple[str, str | None] | None:
+        if call_pos is None:
+            return None
+        class_body = _py_enclosing_class_body(body, call_pos)
+        if class_body is None:
+            return None
+        targets, non_import, overwritten = self._py_reaching_body_bindings(
+            class_body, module_qn, call_name, call_pos
+        )
+        if overwritten:
+            if not non_import and len(targets) == 1:
+                return "local_import", targets[0]
+            return "none", None
+        if targets or non_import:
+            return "none", None
+        return None
+
+    def _py_local_single_import(
+        self,
+        fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        module_qn: str,
+        call_name: str,
+        call_pos: tuple[int, int] | None,
+    ) -> str | None:
+        if call_pos is None:
+            state, _, count = _python_body_binding(fn.body, call_name)
+            if state != "import" or count != 1:
+                return None
+            return self._py_find_unique_body_import(fn.body, call_name, module_qn)
+        targets, non_import, overwritten = self._py_reaching_body_bindings(
+            fn.body, module_qn, call_name, call_pos
+        )
+        if not overwritten or non_import or len(targets) != 1:
+            return None
+        return targets[0]
+
+    def _py_enclosing_local_step(
+        self,
+        fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        module_qn: str,
+        call_name: str,
+        required: tuple[str, tuple[str, str]] | None,
+        call_pos: tuple[int, int] | None,
+    ) -> tuple[bool, tuple[str, str | None] | None]:
+        state, _, _ = _python_body_binding(fn.body, call_name)
+        has_param = _py_func_has_param(fn, call_name)
+        if state == "none" and not has_param:
+            return False, None
+        target = self._py_local_single_import(fn, module_qn, call_name, call_pos)
+        if target is None:
+            return True, ("none", None)
+        resolved = self._resolve_python_direct_target(target, call_name)
+        if self._py_nonlocal_writers_conflict(fn, module_qn, call_name, resolved):
+            return True, ("none", None)
+        if required is not None and resolved != required[1]:
+            return True, ("none", None)
+        return True, ("local_import", target)
+
+    def _py_enclosing_fn_step(
+        self,
+        parsed: ast.Module,
+        fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        module_qn: str,
+        call_name: str,
+        required: tuple[str, tuple[str, str]] | None,
+        call_pos: tuple[int, int] | None,
+    ) -> tuple[bool, tuple[str, str | None] | None, tuple[str, tuple[str, str]] | None]:
+        outer = _py_func_declares_outer(fn, call_name)
+        if outer is None:
+            done, result = self._py_enclosing_local_step(
+                fn, module_qn, call_name, required, call_pos
+            )
+            return done, result, required
+        state, _, count = _python_body_binding(fn.body, call_name)
+        if state == "none":
+            if outer == "nonlocal":
+                return False, None, required
+            if required is None:
+                return True, None, None
+            return (
+                True,
+                self._py_match_module_import(parsed, module_qn, call_name, required),
+                None,
+            )
+        if state != "import" or count != 1:
+            return True, ("none", None), None
+        unique = self._py_unique_body_resolved_import(fn, module_qn, call_name)
+        if unique is None or (required is not None and unique[1] != required[1]):
+            return True, ("none", None), None
+        if outer == "nonlocal":
+            return False, None, unique
+        return (
+            True,
+            self._py_match_module_import(parsed, module_qn, call_name, unique),
+            None,
+        )
+
+    def _py_enclosing_scope_import(
+        self,
+        parsed: ast.Module,
+        module_qn: str,
+        caller_qn: str,
+        call_name: str,
+        call_pos: tuple[int, int] | None,
+    ) -> tuple[tuple[str, str | None] | None, bool]:
+        located, enclosing, base_body, lambdas = _py_enclosing_with_closures(
+            parsed, module_qn, caller_qn, call_pos
+        )
+        if not located:
+            if call_name in self._python_local_import_names(
+                module_qn
+            ) or call_name in self.python_local_names.get(caller_qn, ()):
+                return ("none", None), False
+            return None, False
+        if any(_py_func_has_param(lam, call_name) for lam in lambdas):
+            return ("none", None), False
+        if (
+            cls_result := self._py_class_suite_import(
+                base_body, module_qn, call_name, call_pos
+            )
+        ) is not None:
+            return cls_result, False
+        required: tuple[str, tuple[str, str]] | None = None
+        for idx, fn in enumerate(reversed(enclosing)):
+            fn_pos = call_pos if (idx == 0 and not lambdas) else None
+            done, result, required = self._py_enclosing_fn_step(
+                parsed, fn, module_qn, call_name, required, fn_pos
+            )
+            if done:
+                return result, False
+        if required is not None:
+            return ("none", None), False
+        return None, (not enclosing and not lambdas)
+
+    def _py_scope_visible_import(
+        self,
+        module_qn: str,
+        call_name: str,
+        caller_qn: str | None,
+        call_point: int | None = None,
+    ) -> tuple[str, str | None]:
+        """Resolve which Python import (if any) is visible to `caller_qn` for
+        bare `call_name` without leaking function-local imports across siblings."""
+        if self._python_module_path(module_qn) is None:
+            return "fallback", None
+        parsed = self._python_module_ast(module_qn)
+        if parsed is None:
+            return "none", None
+        call_pos = self._py_call_pos(module_qn, call_point)
+        local, import_time = self._py_enclosing_scope_import(
+            parsed, module_qn, caller_qn or module_qn, call_name, call_pos
+        )
+        if local is not None:
+            return local
+        return self._py_module_visible_import(
+            parsed, module_qn, call_name, call_pos, import_time=import_time
+        )
+
+    def _py_caller_shadows_module_import(
+        self, parsed: ast.Module, module_qn: str, caller_qn: str, call_name: str
+    ) -> bool:
+        located, enclosing = _py_enclosing_defs_located(parsed, module_qn, caller_qn)
+        if not located:
+            return call_name in self.python_local_names.get(caller_qn, ())
+        return _py_enclosing_scope_state(enclosing, call_name) != "none"
+
+    def _py_module_has_ambiguous_import(
+        self,
+        module_qn: str,
+        call_name: str,
+        caller_qn: str | None,
+        call_pos: tuple[int, int] | None = None,
+    ) -> bool:
+        parsed = self._python_module_ast(module_qn)
+        if parsed is None:
+            return False
+        if caller_qn and self._py_caller_shadows_module_import(
+            parsed, module_qn, caller_qn, call_name
+        ):
+            return False
+        state, _, binding_count = _python_final_module_binding(parsed, call_name)
+        if binding_count > 1 and (
+            self._python_module_in_import_cycle(module_qn)
+            or _py_deferred_can_run_before_rebind(parsed.body, call_name, call_pos)
+        ):
+            return True
+        return state == "uncertain" and any(
+            _py_import_effect(stmt, call_name) is not None
+            for stmt in _py_module_scope_imports(parsed)
+        )
+
+    def _py_stmt_next_targets(
+        self,
+        stmt: ast.Import | ast.ImportFrom,
+        module_qn: str,
+        name: str,
+        python_stars: PythonStarRules | None,
+    ) -> tuple[list[str], bool]:
+        next_qns: list[str] = []
+        unresolved = False
+        target = self._py_resolve_ast_import_target(stmt, name, module_qn)
+        if target is not None:
+            next_qns.append(target)
+        if not (isinstance(stmt, ast.ImportFrom) and _py_stmt_has_star(stmt)):
+            return next_qns, unresolved
+        star_mod = self._py_resolve_ast_from_module(stmt, module_qn)
+        if star_mod is None:
+            return next_qns, True
+        status = self._python_star_export_status(star_mod, name, python_stars)
+        if status == "exclude":
+            return next_qns, unresolved
+        if status == "unknown":
+            unresolved = True
+        next_qns.append(f"{star_mod}{cs.SEPARATOR_DOT}{name}")
+        return next_qns, unresolved
+
+    def _py_can_shortcut_reexport(self, imported_qn: str) -> bool:
+        module_qn, sep, name = imported_qn.rpartition(cs.SEPARATOR_DOT)
+        if not sep:
+            return True
+        parsed = self._python_module_ast(module_qn)
+        if parsed is None:
+            return True
+        _, _, count = _python_final_module_binding(parsed, name)
+        return count <= 1 or not _py_deferred_can_run_before_rebind(
+            parsed.body, name, None
+        )
+
+    def _py_expand_possible_target(
+        self, imported_qn: str, python_stars: PythonStarRules | None
+    ) -> tuple[set[str], list[str], bool]:
+        exact = (
+            self._follow_python_reexports(imported_qn)
+            if self._py_can_shortcut_reexport(imported_qn)
+            else None
+        )
+        if exact is not None:
+            if exact in self.function_registry:
+                return {exact}, [], False
+            return set(), [], True
+        module_qn, sep, name = imported_qn.rpartition(cs.SEPARATOR_DOT)
+        if not sep:
+            return set(), [], True
+        parsed = self._python_module_ast(module_qn)
+        if parsed is None:
+            found = {imported_qn} if imported_qn in self.function_registry else set()
+            next_qns, _ = self._py_fallback_import_entries(module_qn, name)
+            return found, next_qns, True
+        found: set[str] = set()
+        if imported_qn in self.function_registry and _py_module_scope_defines_name(
+            parsed, name
+        ):
+            found.add(imported_qn)
+        unresolved = _py_module_has_non_import_binding(parsed, name)
+        next_qns: list[str] = []
+        for stmt in _py_module_scope_imports(parsed):
+            stmt_next, stmt_unres = self._py_stmt_next_targets(
+                stmt, module_qn, name, python_stars
+            )
+            next_qns.extend(stmt_next)
+            unresolved |= stmt_unres
+        return found, next_qns, unresolved
+
+    def _collect_python_possible_targets(
+        self, entry_qn: str
+    ) -> tuple[frozenset[str], bool]:
+        cache = getattr(self, "_py_possible_targets_cache", None)
+        if isinstance(cache, dict) and entry_qn in cache:
+            return cache[entry_qn]
+        python_stars = getattr(self.import_processor, "python_star_rules", None)
+        found: set[str] = set()
+        unresolved = False
+        seen: set[str] = {entry_qn}
+        queue: deque[str] = deque([entry_qn])
+        while queue:
+            current = queue.popleft()
+            if isinstance(cache, dict) and current in cache:
+                cached_found, cached_unres = cache[current]
+                found.update(cached_found)
+                unresolved |= cached_unres
+                continue
+            step_found, next_qns, step_unres = self._py_expand_possible_target(
+                current, python_stars
+            )
+            found.update(step_found)
+            unresolved |= step_unres
+            for nxt in next_qns:
+                if nxt not in seen:
+                    seen.add(nxt)
+                    queue.append(nxt)
+        result = (frozenset(found), unresolved)
+        if isinstance(cache, dict):
+            cache[entry_qn] = result
+        return result
+
+    def _py_wildcard_stmt_entry(
+        self,
+        stmt: ast.ImportFrom,
+        module_qn: str,
+        call_name: str,
+        python_stars: PythonStarRules | None,
+        visited: frozenset[str],
+    ) -> tuple[str | None, bool, bool, bool]:
+        if not _py_stmt_has_star(stmt):
+            return None, False, False, False
+        star_mod = self._py_resolve_ast_from_module(stmt, module_qn)
+        if star_mod is None:
+            return None, True, False, False
+        status = self._python_star_export_status(star_mod, call_name, python_stars)
+        if status == "exclude":
+            return None, False, False, False
+        exact_star, shadows, _ = self._follow_python_star_reexport(
+            star_mod, call_name, python_stars, visited
+        )
+        if not shadows:
+            return None, False, False, False
+        entry = f"{star_mod}{cs.SEPARATOR_DOT}{call_name}"
+        is_exact = exact_star is not None
+        return (
+            entry,
+            status == "unknown",
+            (status == "include" or is_exact),
+            is_exact,
+        )
+
+    def _py_visible_wildcard_step(
+        self,
+        stmt: ast.stmt,
+        module_qn: str,
+        call_name: str,
+        python_stars: PythonStarRules | None,
+        visited: frozenset[str],
+    ) -> tuple[str | None, bool, bool, bool]:
+        if (
+            isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+            and stmt.name == call_name
+        ):
+            return f"{module_qn}{cs.SEPARATOR_DOT}{call_name}", False, True, False
+        if not isinstance(stmt, ast.Import | ast.ImportFrom):
+            return None, False, False, False
+        target = self._py_resolve_ast_import_target(stmt, call_name, module_qn)
+        if target is not None:
+            return target, False, True, False
+        if not isinstance(stmt, ast.ImportFrom):
+            return None, False, False, False
+        return self._py_wildcard_stmt_entry(
+            stmt, module_qn, call_name, python_stars, visited
+        )
+
+    def _py_visible_wildcard_entries(
+        self, stmts: list[ast.stmt], module_qn: str, call_name: str
+    ) -> tuple[list[str], bool]:
+        python_stars = getattr(self.import_processor, "python_star_rules", None)
+        visited = frozenset({f"{module_qn}{cs.SEPARATOR_DOT}{call_name}"})
+        entries: list[str] = []
+        unresolved = False
+        for stmt in reversed(stmts):
+            entry, stmt_unres, stop, is_exact = self._py_visible_wildcard_step(
+                stmt, module_qn, call_name, python_stars, visited
+            )
+            if is_exact and not entries and not unresolved:
+                return [], False
+            unresolved |= stmt_unres
+            if entry is not None:
+                entries.append(entry)
+            if stop:
+                break
+        return entries, unresolved
+
+    def _py_all_global_writer_entries(
+        self, parsed: ast.Module, module_qn: str, call_name: str
+    ) -> tuple[list[str], bool]:
+        if call_name not in self._python_local_import_names(module_qn):
+            return [], False
+        entries: list[str] = []
+        unresolved = False
+        for writer in _py_global_writer_fns(parsed, call_name):
+            step_entries, step_unres, _ = self._py_scope_write_entries(
+                writer, module_qn, call_name
+            )
+            entries.extend(step_entries)
+            unresolved |= step_unres
+        return entries, unresolved
+
+    def _py_outer_owner_entries(
+        self,
+        fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        module_qn: str,
+        call_name: str,
+        call_pos: tuple[int, int] | None,
+    ) -> tuple[list[str], bool] | None:
+        state, _, _ = _python_body_binding(fn.body, call_name)
+        has_param = _py_func_has_param(fn, call_name)
+        if state == "none" and not has_param:
+            return None
+        if call_pos is None:
+            entries = self._py_body_import_targets(fn.body, module_qn, call_name)
+            unresolved = has_param or state not in ("none", "import")
+        else:
+            targets, non_import, overwritten = self._py_reaching_body_bindings(
+                fn.body, module_qn, call_name, call_pos
+            )
+            entries = list(targets)
+            unresolved = non_import or (has_param and not overwritten)
+        for writer in _py_nested_nonlocal_writer_fns(fn, call_name):
+            step_entries, step_unres, _ = self._py_scope_write_entries(
+                writer, module_qn, call_name
+            )
+            entries.extend(step_entries)
+            unresolved |= step_unres
+        return entries, unresolved
+
+    def _py_scope_write_entries(
+        self,
+        fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        module_qn: str,
+        call_name: str,
+    ) -> tuple[list[str], bool, bool]:
+        state, _, _ = _python_body_binding(fn.body, call_name)
+        if state == "none":
+            return [], False, False
+        entries = self._py_body_import_targets(fn.body, module_qn, call_name)
+        return entries, state != "import", True
+
+    def _py_class_suite_entries(
+        self,
+        body: list[ast.stmt],
+        module_qn: str,
+        call_name: str,
+        call_pos: tuple[int, int] | None,
+    ) -> tuple[list[str], bool, bool]:
+        if call_pos is None:
+            return [], False, False
+        class_body = _py_enclosing_class_body(body, call_pos)
+        if class_body is None:
+            return [], False, False
+        return self._py_reaching_body_bindings(
+            class_body, module_qn, call_name, call_pos
+        )
+
+    def _py_finalize_global_entries(
+        self,
+        parsed: ast.Module,
+        module_qn: str,
+        call_name: str,
+        entries: list[str],
+        unresolved: bool,
+    ) -> tuple[list[str], bool]:
+        g_entries, g_unres = self._py_all_global_writer_entries(
+            parsed, module_qn, call_name
+        )
+        all_entries = [*entries, *g_entries]
+        all_unres = unresolved or g_unres
+        if all_entries or all_unres:
+            all_entries.append(f"{module_qn}{cs.SEPARATOR_DOT}{call_name}")
+        return all_entries, all_unres
+
+    def _py_walk_enclosing_entries(
+        self,
+        parsed: ast.Module,
+        enclosing: list[ast.FunctionDef | ast.AsyncFunctionDef],
+        module_qn: str,
+        call_name: str,
+        call_pos: tuple[int, int] | None,
+    ) -> tuple[list[str], bool, bool]:
+        entries: list[str] = []
+        unresolved = False
+        for idx, fn in enumerate(reversed(enclosing)):
+            outer = _py_func_declares_outer(fn, call_name)
+            if outer is None:
+                owner = self._py_outer_owner_entries(
+                    fn, module_qn, call_name, call_pos if idx == 0 else None
+                )
+                if owner is not None:
+                    return [*entries, *owner[0]], (unresolved or owner[1]), True
+                continue
+            step_entries, step_unres, _ = self._py_scope_write_entries(
+                fn, module_qn, call_name
+            )
+            entries.extend(step_entries)
+            unresolved |= step_unres
+            if outer == "global":
+                g_entries, g_unres = self._py_finalize_global_entries(
+                    parsed, module_qn, call_name, entries, unresolved
+                )
+                return g_entries, g_unres, True
+        return entries, unresolved, False
+
+    def _py_global_nonlocal_entries(
+        self,
+        parsed: ast.Module,
+        module_qn: str,
+        caller_qn: str,
+        call_name: str,
+        call_pos: tuple[int, int] | None,
+    ) -> tuple[list[str], bool]:
+        located, enclosing, base_body, lambdas = _py_enclosing_with_closures(
+            parsed, module_qn, caller_qn, call_pos
+        )
+        if not located:
+            return [], False
+        if any(_py_func_has_param(lam, call_name) for lam in lambdas):
+            return [], True
+        cls_entries, cls_unres, cls_overwritten = self._py_class_suite_entries(
+            base_body, module_qn, call_name, call_pos
+        )
+        if cls_overwritten:
+            return cls_entries, cls_unres
+        fn_entries, fn_unres, stopped = self._py_walk_enclosing_entries(
+            parsed,
+            enclosing,
+            module_qn,
+            call_name,
+            None if lambdas else call_pos,
+        )
+        entries = [*cls_entries, *fn_entries]
+        unresolved = cls_unres or fn_unres
+        if not stopped and (cls_entries or cls_unres):
+            entries.append(f"{module_qn}{cs.SEPARATOR_DOT}{call_name}")
+        return entries, unresolved
+
+    def _py_body_import_targets(
+        self, body: list[ast.stmt], module_qn: str, call_name: str
+    ) -> list[str]:
+        targets: list[str] = []
+        for stmt in _py_scope_imports(body):
+            target = self._py_resolve_ast_import_target(stmt, call_name, module_qn)
+            if target is not None:
+                targets.append(target)
+        return targets
+
+    def _py_module_global_fallback_entries(
+        self,
+        parsed: ast.Module,
+        module_qn: str,
+        caller_qn: str | None,
+        call_name: str,
+    ) -> tuple[list[str], bool] | None:
+        if caller_qn and self._py_caller_shadows_module_import(
+            parsed, module_qn, caller_qn, call_name
+        ):
+            return None
+        g_entries, g_unres = self._py_all_global_writer_entries(
+            parsed, module_qn, call_name
+        )
+        has_mod_import = g_unres and any(
+            _py_import_effect(stmt, call_name) is not None
+            for stmt in _py_module_scope_imports(parsed)
+        )
+        if g_entries or has_mod_import:
+            return [*g_entries, f"{module_qn}{cs.SEPARATOR_DOT}{call_name}"], g_unres
+        return None
+
+    def _py_import_time_entries(
+        self,
+        parsed: ast.Module,
+        module_qn: str,
+        caller_qn: str | None,
+        call_name: str,
+        call_pos: tuple[int, int] | None,
+    ) -> tuple[list[str], bool] | None:
+        if call_pos is None:
+            return None
+        located, enclosing, _, lambdas = _py_enclosing_with_closures(
+            parsed, module_qn, caller_qn or module_qn, call_pos
+        )
+        if not located or enclosing or lambdas:
+            return None
+        targets, non_import, _ = self._py_reaching_body_bindings(
+            parsed.body, module_qn, call_name, call_pos
+        )
+        if not targets:
+            return [], False
+        entries = list(targets)
+        if non_import:
+            entries.append(f"{module_qn}{cs.SEPARATOR_DOT}{call_name}")
+        return entries, non_import
+
+    def _py_visible_module_stmts(
+        self,
+        parsed: ast.Module,
+        module_qn: str,
+        caller_qn: str | None,
+        call_pos: tuple[int, int] | None,
+    ) -> list[ast.stmt]:
+        if call_pos is None:
+            return parsed.body
+        located, enclosing, _, lambdas = _py_enclosing_with_closures(
+            parsed, module_qn, caller_qn or module_qn, call_pos
+        )
+        if located and not enclosing and not lambdas:
+            prefix, containing = _py_module_prefix_for_pos(parsed.body, call_pos)
+            if not isinstance(containing, _PY_COMPOUND_STMTS):
+                return prefix
+        return parsed.body
+
+    def _py_unmapped_scope_entries(
+        self,
+        parsed: ast.Module,
+        module_qn: str,
+        caller_qn: str | None,
+        call_name: str,
+        call_pos: tuple[int, int] | None,
+    ) -> tuple[list[str], bool]:
+        if caller_qn:
+            scoped_entries, scoped_unres = self._py_global_nonlocal_entries(
+                parsed, module_qn, caller_qn, call_name, call_pos
+            )
+            if scoped_entries or scoped_unres:
+                return scoped_entries, scoped_unres
+        else:
+            cls_entries, cls_unres, cls_overwritten = self._py_class_suite_entries(
+                parsed.body, module_qn, call_name, call_pos
+            )
+            if cls_overwritten:
+                return cls_entries, cls_unres
+            if cls_entries or cls_unres:
+                return (
+                    [*cls_entries, f"{module_qn}{cs.SEPARATOR_DOT}{call_name}"],
+                    cls_unres,
+                )
+        global_fallback = self._py_module_global_fallback_entries(
+            parsed, module_qn, caller_qn, call_name
+        )
+        if global_fallback is not None:
+            return global_fallback
+        import_time = self._py_import_time_entries(
+            parsed, module_qn, caller_qn, call_name, call_pos
+        )
+        if import_time is not None:
+            return import_time
+        if self._py_module_has_ambiguous_import(
+            module_qn, call_name, caller_qn, call_pos
+        ):
+            return [f"{module_qn}{cs.SEPARATOR_DOT}{call_name}"], False
+        return [], False
+
+    def _py_fallback_import_entries(
+        self, module_qn: str, call_name: str
+    ) -> tuple[list[str], bool]:
+        entries: list[str] = []
+        has_star = False
+        module_imports = self.import_processor.import_mapping.get(module_qn)
+        if module_imports:
+            if (direct := module_imports.get(call_name)) is not None:
+                entries.append(direct)
+            for key, target in module_imports.items():
+                if key.startswith(cs.GLOB_ALL):
+                    has_star = True
+                    entries.append(f"{target}{cs.SEPARATOR_DOT}{call_name}")
+        rebinds = getattr(self.import_processor, "python_import_rebinds", None)
+        if isinstance(rebinds, Mapping):
+            alts = rebinds.get(module_qn, {}).get(call_name)
+            if alts:
+                entries.extend(sorted(alts))
+        return list(dict.fromkeys(entries)), has_star
+
+    def _py_ambiguous_entries(
+        self,
+        call_name: str,
+        module_qn: str,
+        caller_qn: str | None,
+        call_point: int | None = None,
+    ) -> tuple[list[str], bool]:
+        scope_kind, scoped_target = self._py_scope_visible_import(
+            module_qn, call_name, caller_qn, call_point
+        )
+        if (
+            scope_kind in ("local_import", "module_import")
+            and scoped_target is not None
+        ):
+            if self._resolve_python_direct_target(scoped_target, call_name) is not None:
+                return [], False
+            return [scoped_target], False
+        parsed = self._python_module_ast(module_qn)
+        if parsed is None:
+            return self._py_fallback_import_entries(module_qn, call_name)
+        call_pos = self._py_call_pos(module_qn, call_point)
+        if scope_kind == "wildcard":
+            stmts = self._py_visible_module_stmts(
+                parsed, module_qn, caller_qn, call_pos
+            )
+            return self._py_visible_wildcard_entries(stmts, module_qn, call_name)
+        if scope_kind == "none":
+            return self._py_unmapped_scope_entries(
+                parsed, module_qn, caller_qn, call_name, call_pos
+            )
+        return [], False
+
+    def python_ambiguous_import_targets(
+        self,
+        call_name: str,
+        module_qn: str,
+        caller_qn: str | None,
+        call_point: int | None = None,
+    ) -> tuple[tuple[str, str], ...] | None:
+        """All possible targets when an ambiguous Python re-export (import cycle,
+        branched rebind, wildcard, or global/nonlocal write) cannot resolve to
+        one exact definition."""
+        if cs.SEPARATOR_DOT in call_name:
+            return None
+        if caller_qn and self._resolve_enclosing_scope(
+            call_name, caller_qn, module_qn, cs.SupportedLanguage.PYTHON
+        ):
+            return None
+        entries, entry_unresolved = self._py_ambiguous_entries(
+            call_name, module_qn, caller_qn, call_point
+        )
+        if not entries:
+            return None
+        candidates: set[str] = set()
+        for entry_qn in entries:
+            found, _ = self._collect_python_possible_targets(entry_qn)
+            candidates.update(found)
+        own_def = f"{module_qn}{cs.SEPARATOR_DOT}{call_name}"
+        if not candidates or (
+            candidates == {own_def} and entries == [own_def] and not entry_unresolved
+        ):
+            return None
+        return tuple((self.function_registry[qn], qn) for qn in sorted(candidates))
+
+    @staticmethod
+    def _import_site_line(module_sites: Mapping[str, object], key: str) -> int | None:
+        site = module_sites.get(key)
+        line = site.get(cs.KEY_LINE) if isinstance(site, Mapping) else None
+        return line if isinstance(line, int) else None
+
+    def _python_star_after_def(
+        self,
+        module_qn: str,
+        name: str,
+        def_line: int,
+        module_imports: Mapping[str, str],
+        python_stars: PythonStarRules | None,
+        visited: frozenset[str],
+    ) -> tuple[str | None, bool, bool]:
+        sites_map = getattr(self.import_processor, "_import_sites", None)
+        module_sites = (
+            sites_map.get(module_qn) if isinstance(sites_map, Mapping) else None
+        )
+        if not isinstance(module_sites, Mapping):
+            return None, True, False
+        order = (
+            python_stars.binding_order.get(module_qn)
+            if python_stars is not None
+            else None
+        )
+        hit_cycle = False
+        for key, target in _latest_first(module_imports, order):
+            if not key.startswith(cs.GLOB_ALL):
+                continue
+            line = self._import_site_line(module_sites, key)
+            if line is None:
+                return None, True, hit_cycle
+            if line <= def_line:
+                continue
+            found, shadows, cycle = self._follow_python_star_reexport(
+                target, name, python_stars, visited
+            )
+            hit_cycle = hit_cycle or cycle
+            if shadows:
+                return found, True, hit_cycle
+        return None, False, hit_cycle
+
+    def _python_caller_shadowed_by_wildcard(
+        self, module_qn: str, call_name: str
+    ) -> bool:
+        caller_imports = self._python_module_imports(module_qn)
+        if not caller_imports:
+            return False
+        python_stars = getattr(self.import_processor, "python_star_rules", None)
+        order = (
+            python_stars.binding_order.get(module_qn)
+            if python_stars is not None
+            else None
+        )
+        visited = frozenset({f"{module_qn}{cs.SEPARATOR_DOT}{call_name}"})
+        for key, target in _latest_first(caller_imports, order):
+            if key == call_name:
+                return False
+            if not key.startswith(cs.GLOB_ALL):
+                continue
+            _, shadows, _ = self._follow_python_star_reexport(
+                target, call_name, python_stars, visited
+            )
+            if shadows:
+                return True
+        return False
+
+    def _py_ast_import_dep_targets(
+        self, stmt: ast.Import | ast.ImportFrom, module_qn: str
+    ) -> list[str]:
+        if isinstance(stmt, ast.Import):
+            return [
+                self.import_processor._resolve_import_full_name(
+                    alias.name, alias.name.split(cs.SEPARATOR_DOT, 1)[0]
+                )
+                for alias in stmt.names
+            ]
+        base = self._py_resolve_ast_from_module(stmt, module_qn)
+        if not base:
+            return []
+        targets = [base]
+        for alias in stmt.names:
+            if alias.name != cs.GLOB_ALL:
+                targets.append(f"{base}{cs.SEPARATOR_DOT}{alias.name}")
+        return targets
+
+    def _python_module_import_targets(self, module_qn: str) -> list[str]:
+        if (parsed := self._python_module_ast(module_qn)) is not None:
+            targets: list[str] = []
+            for stmt in _py_init_scope_imports(parsed):
+                targets.extend(self._py_ast_import_dep_targets(stmt, module_qn))
+            return targets
+        targets = []
+        if module_imports := self._python_module_imports(module_qn):
+            targets.extend(module_imports.values())
+        rebinds_map = getattr(self.import_processor, "python_import_rebinds", None)
+        if isinstance(rebinds_map, Mapping):
+            for vals in rebinds_map.get(module_qn, {}).values():
+                targets.extend(vals)
+        return targets
+
+    @staticmethod
+    def _add_python_import_deps(
+        module_qn: str,
+        target: str,
+        module_paths: Mapping[str, object],
+        deps: set[str],
+    ) -> None:
+        prefix = target
+        matched_direct = False
+        while prefix:
+            if prefix in module_paths and prefix != module_qn:
+                if not matched_direct or not module_qn.startswith(
+                    f"{prefix}{cs.SEPARATOR_DOT}"
+                ):
+                    deps.add(prefix)
+                matched_direct = True
+            elif prefix == module_qn and prefix in module_paths:
+                matched_direct = True
+            prefix, sep, _ = prefix.rpartition(cs.SEPARATOR_DOT)
+            if not sep:
+                break
+
+    def _python_module_direct_deps(self, module_qn: str) -> set[str]:
+        module_paths = getattr(self.type_inference, "module_qn_to_file_path", None)
+        if not isinstance(module_paths, Mapping) or not module_paths:
+            return set()
+        deps: set[str] = set()
+        for target in self._python_module_import_targets(module_qn):
+            self._add_python_import_deps(module_qn, target, module_paths, deps)
+        return deps
+
+    def _python_module_in_import_cycle(self, module_qn: str) -> bool:
+        """Whether `module_qn` can reach itself via repository module imports,
+        making multi-binding module globals depend on import order."""
+        cache = getattr(self, "_py_module_cycle_cache", None)
+        if isinstance(cache, dict) and module_qn in cache:
+            return cache[module_qn]
+        seen: set[str] = set()
+        queue = deque(self._python_module_direct_deps(module_qn))
+        in_cycle = False
+        while queue:
+            current = queue.popleft()
+            if current == module_qn:
+                in_cycle = True
+                break
+            if current in seen:
+                continue
+            seen.add(current)
+            queue.extend(self._python_module_direct_deps(current))
+        if isinstance(cache, dict):
+            cache[module_qn] = in_cycle
+        return in_cycle
+
+    def _python_caller_overrides_reexport(
+        self, module_qn: str, call_name: str, caller_qn: str | None = None
+    ) -> bool:
+        if self._python_module_path(module_qn) is not None:
+            parsed = self._python_module_ast(module_qn)
+            if parsed is None:
+                return True
+            if caller_qn:
+                local_state = _py_caller_scope_state(
+                    parsed, module_qn, caller_qn, call_name
+                )
+                if local_state == "import":
+                    return False
+                if local_state != "none":
+                    return True
+            state, _, _ = _python_final_module_binding(parsed, call_name)
+            if state not in ("import", "none"):
+                return True
+        return self._python_caller_shadowed_by_wildcard(module_qn, call_name)
+
+    def _python_reexport_target(
+        self,
+        imported_qn: str,
+        call_name: str,
+        module_qn: str | None,
+        caller_qn: str | None = None,
+    ) -> str | None:
+        # A named import can address a package's re-export rather than a
+        # definition. Follow Python's latest-binding order (including star
+        # re-exports) and keep conditional rebinds ambiguous unless every
+        # branch reaches the same registered definition.
+        if module_qn and self._python_caller_overrides_reexport(
+            module_qn, call_name, caller_qn
+        ):
+            return None
+        rebinds_map = getattr(self.import_processor, "python_import_rebinds", None)
+        caller_rebinds = (
+            rebinds_map.get(module_qn, {}).get(call_name, ())
+            if module_qn and isinstance(rebinds_map, Mapping)
+            else ()
+        )
+        candidates = {imported_qn, *caller_rebinds}
+        resolved: set[str] = set()
+        for candidate in candidates:
+            dest = self._follow_python_reexports(candidate)
+            if dest is None:
+                return None
+            resolved.add(dest)
+        return next(iter(resolved)) if len(resolved) == 1 else None
+
+    def _python_reexport_hop_allows_import(self, module_qn: str, name: str) -> bool:
+        """Whether an unregistered re-export hop leaves `name` bound by a
+        top-level import rather than a later assignment, deletion, branch, or
+        circular rebinding."""
+        if self._python_module_path(module_qn) is None:
+            return True
+        parsed = self._python_module_ast(module_qn)
+        if parsed is None:
+            return False
+        state, _, binding_count = _python_final_module_binding(parsed, name)
+        if state != "import":
+            return False
+        return not (
+            binding_count > 1 and self._python_module_in_import_cycle(module_qn)
+        )
+
+    def _resolve_registered_python_binding(
+        self,
+        imported_qn: str,
+        module_qn: str,
+        name: str,
+        module_imports: Mapping[str, str] | None,
+        python_stars: PythonStarRules | None,
+        next_visited: frozenset[str],
+    ) -> tuple[str | None, bool, bool]:
+        """Resolve a registered Python definition when the module is walked as
+        a re-export or also imports the name. Returns `(target, decided, cycle)`."""
+        has_conflict = bool(
+            module_imports
+            and (
+                name in module_imports
+                or any(key.startswith(cs.GLOB_ALL) for key in module_imports)
+            )
+        )
+        if not has_conflict and self._python_module_path(module_qn) is None:
+            return imported_qn, True, False
+        parsed = self._python_module_ast(module_qn)
+        if parsed is None:
+            return None, True, False
+        state, def_line, binding_count = _python_final_module_binding(parsed, name)
+        if binding_count > 1 and self._python_module_in_import_cycle(module_qn):
+            return None, True, False
+        if state == "def":
+            return imported_qn, True, False
+        if state == "def_then_star" and module_imports:
+            found, shadowed, cycle = self._python_star_after_def(
+                module_qn, name, def_line, module_imports, python_stars, next_visited
+            )
+            return (found if shadowed else imported_qn), True, cycle
+        if state == "import":
+            return None, False, False
+        return None, True, False
+
+    def _resolve_python_hop_binding(
+        self,
+        imported_qn: str,
+        module_qn: str,
+        name: str,
+        module_imports: Mapping[str, str] | None,
+        python_stars: PythonStarRules | None,
+        next_visited: frozenset[str],
+    ) -> tuple[str | None, bool, bool]:
+        if imported_qn in self.function_registry:
+            return self._resolve_registered_python_binding(
+                imported_qn, module_qn, name, module_imports, python_stars, next_visited
+            )
+        if not module_imports or not self._python_reexport_hop_allows_import(
+            module_qn, name
+        ):
+            return None, True, False
+        return None, False, False
+
+    def _follow_python_star_stmt(
+        self,
+        stmt: ast.ImportFrom,
+        module_qn: str,
+        name: str,
+        python_stars: PythonStarRules | None,
+        next_visited: frozenset[str],
+    ) -> tuple[str | None, bool, bool]:
+        if not _py_stmt_has_star(stmt):
+            return None, False, False
+        star_mod = self._py_resolve_ast_from_module(stmt, module_qn)
+        if star_mod is None:
+            return None, False, False
+        return self._follow_python_star_reexport(
+            star_mod, name, python_stars, next_visited
+        )
+
+    def _walk_python_ast_reexport_imports(
+        self,
+        parsed: ast.Module,
+        module_qn: str,
+        name: str,
+        python_stars: PythonStarRules | None,
+        next_visited: frozenset[str],
+    ) -> tuple[str | None, bool]:
+        hit_cycle = False
+        for stmt in reversed(parsed.body):
+            if not isinstance(stmt, ast.Import | ast.ImportFrom):
+                continue
+            target = self._py_resolve_ast_import_target(stmt, name, module_qn)
+            if target is not None:
+                found, cycle = self._follow_python_reexports_walk(target, next_visited)
+                return found, hit_cycle or cycle
+            if not isinstance(stmt, ast.ImportFrom):
+                continue
+            found, shadows, cycle = self._follow_python_star_stmt(
+                stmt, module_qn, name, python_stars, next_visited
+            )
+            hit_cycle = hit_cycle or cycle
+            if shadows:
+                return found, hit_cycle
+        return None, hit_cycle
+
+    def _walk_python_reexport_imports(
+        self,
+        module_qn: str,
+        name: str,
+        module_imports: Mapping[str, str],
+        python_stars: PythonStarRules | None,
+        next_visited: frozenset[str],
+    ) -> tuple[str | None, bool]:
+        if parsed := self._python_module_ast(module_qn):
+            return self._walk_python_ast_reexport_imports(
+                parsed, module_qn, name, python_stars, next_visited
+            )
+        order = (
+            python_stars.binding_order.get(module_qn)
+            if python_stars is not None
+            else None
+        )
+        hit_cycle = False
+        for key, target in _latest_first(module_imports, order):
+            if key == name:
+                found, cycle = self._follow_python_named_reexport(
+                    module_qn, name, target, next_visited
+                )
+                return found, hit_cycle or cycle
+            if not key.startswith(cs.GLOB_ALL):
+                continue
+            found, shadows, cycle = self._follow_python_star_reexport(
+                target, name, python_stars, next_visited
+            )
+            hit_cycle = hit_cycle or cycle
+            if shadows:
+                return found, hit_cycle
+        return None, hit_cycle
+
+    def _compute_python_reexport(
+        self,
+        imported_qn: str,
+        module_qn: str,
+        name: str,
+        next_visited: frozenset[str],
+    ) -> tuple[str | None, bool]:
+        module_imports = self._python_module_imports(module_qn)
+        python_stars = getattr(self.import_processor, "python_star_rules", None)
+        target, decided, hit_cycle = self._resolve_python_hop_binding(
+            imported_qn, module_qn, name, module_imports, python_stars, next_visited
+        )
+        if decided or not module_imports:
+            return target, hit_cycle
+        return self._walk_python_reexport_imports(
+            module_qn, name, module_imports, python_stars, next_visited
+        )
+
+    def _follow_python_reexports_walk(
+        self, imported_qn: str, visited: frozenset[str] = frozenset()
+    ) -> tuple[str | None, bool]:
+        module_qn, separator, name = imported_qn.rpartition(cs.SEPARATOR_DOT)
+        if not separator:
+            return (
+                imported_qn if imported_qn in self.function_registry else None
+            ), False
+        if imported_qn in visited:
+            return None, True
+        cache = getattr(self, "_py_reexport_cache", None)
+        if isinstance(cache, dict) and imported_qn in cache:
+            return cache[imported_qn], False
+        result, hit_cycle = self._compute_python_reexport(
+            imported_qn, module_qn, name, visited | {imported_qn}
+        )
+        if not hit_cycle and isinstance(cache, dict):
+            cache[imported_qn] = result
+        return result, hit_cycle
+
+    def _follow_python_reexports(
+        self, imported_qn: str, visited: frozenset[str] = frozenset()
+    ) -> str | None:
+        result, _ = self._follow_python_reexports_walk(imported_qn, visited)
+        return result
+
+    def _follow_python_named_reexport(
+        self,
+        module_qn: str,
+        name: str,
+        target: str,
+        visited: frozenset[str],
+    ) -> tuple[str | None, bool]:
+        rebinds_map = getattr(self.import_processor, "python_import_rebinds", None)
+        rebinds = (
+            rebinds_map.get(module_qn, {}).get(name, ())
+            if isinstance(rebinds_map, Mapping)
+            else ()
+        )
+        resolved: set[str] = set()
+        hit_cycle = False
+        for candidate in {target, *rebinds}:
+            dest, cycle = self._follow_python_reexports_walk(candidate, visited)
+            hit_cycle = hit_cycle or cycle
+            if dest is None:
+                return None, hit_cycle
+            resolved.add(dest)
+        return (next(iter(resolved)) if len(resolved) == 1 else None), hit_cycle
+
+    def _python_star_export_status(
+        self, source: str, name: str, python_stars: PythonStarRules | None
+    ) -> str:
+        """Classify whether `from source import *` exports `name`:
+        `include` (listed in literal `__all__`), `exclude` (omitted by literal
+        `__all__` or private with proven-absent `__all__`), `public` (public
+        name with proven-absent `__all__`), or `unknown` (dynamic, unreadable,
+        or external `__all__`)."""
+        if python_stars is not None and source in python_stars.exports:
+            return (
+                "include"
+                if _star_binds(source, name, python_stars.exports)
+                else "exclude"
+            )
+        module_paths = getattr(self.type_inference, "module_qn_to_file_path", None)
+        if not isinstance(module_paths, Mapping) or not module_paths:
+            return "exclude" if name.startswith(cs.PY_PRIVATE_PREFIX) else "public"
+        if source not in module_paths:
+            return "unknown"
+        parsed = self._python_module_ast(source)
+        if parsed is None or _py_module_may_define_dunder_all(parsed):
+            return "unknown"
+        return "exclude" if name.startswith(cs.PY_PRIVATE_PREFIX) else "public"
+
+    def _compute_python_module_may_bind(
+        self,
+        source: str,
+        name: str,
+        target_qn: str,
+        python_stars: PythonStarRules | None,
+        visited: frozenset[str],
+    ) -> tuple[bool, bool]:
+        if target_qn in self.function_registry:
+            return True, False
+        module_imports = self._python_module_imports(source)
+        if module_imports and name in module_imports:
+            return True, False
+        module_paths = getattr(self.type_inference, "module_qn_to_file_path", None)
+        if not isinstance(module_paths, Mapping) or not module_paths:
+            return False, False
+        if source not in module_paths:
+            return True, False
+        parsed = self._python_module_ast(source)
+        if parsed is None or _py_ast_directly_binds_name(parsed, name):
+            return True, False
+        if not module_imports:
+            return False, False
+        return self._python_stars_may_bind(
+            module_imports, name, python_stars, visited | {target_qn}
+        )
+
+    def _python_module_may_bind_walk(
+        self,
+        source: str,
+        name: str,
+        python_stars: PythonStarRules | None,
+        visited: frozenset[str],
+    ) -> tuple[bool, bool]:
+        """Whether `source` (with no literal `__all__` excluding `name`) may
+        bind `name` directly, transitively via star import, or because its
+        source is unavailable. Returns `(may_bind, hit_cycle)`."""
+        target_qn = f"{source}{cs.SEPARATOR_DOT}{name}"
+        if target_qn in visited:
+            return True, True
+        cache_key = (source, name)
+        cache = getattr(self, "_py_may_bind_cache", None)
+        if isinstance(cache, dict) and cache_key in cache:
+            return cache[cache_key], False
+        may_bind, hit_cycle = self._compute_python_module_may_bind(
+            source, name, target_qn, python_stars, visited
+        )
+        if not hit_cycle and isinstance(cache, dict):
+            cache[cache_key] = may_bind
+        return may_bind, hit_cycle
+
+    def _python_stars_may_bind(
+        self,
+        module_imports: Mapping[str, str],
+        name: str,
+        python_stars: PythonStarRules | None,
+        visited: frozenset[str],
+    ) -> tuple[bool, bool]:
+        hit_cycle = False
+        for key, target in module_imports.items():
+            if not key.startswith(cs.GLOB_ALL):
+                continue
+            status = self._python_star_export_status(target, name, python_stars)
+            if status == "exclude":
+                continue
+            if status == "include":
+                return True, hit_cycle
+            may_bind, cycle = self._python_module_may_bind_walk(
+                target, name, python_stars, visited
+            )
+            if may_bind:
+                return True, hit_cycle or cycle
+            hit_cycle = hit_cycle or cycle
+        return False, hit_cycle
+
+    def _follow_python_star_reexport(
+        self,
+        source: str,
+        name: str,
+        python_stars: PythonStarRules | None,
+        visited: frozenset[str],
+    ) -> tuple[str | None, bool, bool]:
+        status = self._python_star_export_status(source, name, python_stars)
+        if status == "exclude":
+            return None, False, False
+        if status == "unknown":
+            may_bind, mb_cycle = self._python_module_may_bind_walk(
+                source, name, python_stars, visited
+            )
+            return None, may_bind, mb_cycle
+        found, cycle = self._follow_python_reexports_walk(
+            f"{source}{cs.SEPARATOR_DOT}{name}", visited
+        )
+        if found is not None:
+            return found, True, cycle
+        if status == "include":
+            return None, True, cycle
+        may_bind, mb_cycle = self._python_module_may_bind_walk(
+            source, name, python_stars, visited
+        )
+        return None, may_bind, cycle or mb_cycle
 
     def _try_resolve_qualified_call(
         self,
@@ -5440,19 +7263,22 @@ class CallResolver:
                 return True
         return False
 
-    def _has_separator(self, call_name: str) -> bool:
-        return (
-            cs.SEPARATOR_DOT in call_name
-            or cs.SEPARATOR_DOUBLE_COLON in call_name
-            or cs.CHAR_COLON in call_name
+    def _try_python_wildcard_import(
+        self,
+        call_name: str,
+        module_qn: str,
+        caller_qn: str | None,
+        call_point: int | None,
+    ) -> tuple[bool, tuple[str, str] | None]:
+        scope_kind, scoped_target = self._py_scope_visible_import(
+            module_qn, call_name, caller_qn, call_point
         )
-
-    def _get_separator(self, call_name: str) -> str:
-        if cs.SEPARATOR_DOUBLE_COLON in call_name:
-            return cs.SEPARATOR_DOUBLE_COLON
-        if cs.CHAR_COLON in call_name:
-            return cs.CHAR_COLON
-        return cs.SEPARATOR_DOT
+        if scope_kind == "wildcard":
+            if scoped_target is not None and scoped_target in self.function_registry:
+                self.last_resolution = cs.EdgeResolution.HEURISTIC
+                return True, (self.function_registry[scoped_target], scoped_target)
+            return True, None
+        return scope_kind != "fallback", None
 
     def _try_resolve_wildcard_imports(
         self,
@@ -5460,6 +7286,8 @@ class CallResolver:
         import_map: dict[str, str],
         language: cs.SupportedLanguage | None = None,
         module_qn: str | None = None,
+        caller_qn: str | None = None,
+        call_point: int | None = None,
     ) -> tuple[str, str] | None:
         map_id = id(import_map)
         if map_id not in self._wildcard_cache:
@@ -5473,6 +7301,16 @@ class CallResolver:
             return None
         if language == cs.SupportedLanguage.RUST:
             return self._try_rust_globs(call_name, wildcards, module_qn)
+        if (
+            language == cs.SupportedLanguage.PYTHON
+            and module_qn
+            and cs.SEPARATOR_DOT not in call_name
+        ):
+            handled, py_result = self._try_python_wildcard_import(
+                call_name, module_qn, caller_qn, call_point
+            )
+            if handled:
+                return py_result
         for _, imported_qn in wildcards:
             if result := self._try_wildcard_qns(call_name, imported_qn):
                 self.last_resolution = cs.EdgeResolution.HEURISTIC
@@ -5578,7 +7416,11 @@ class CallResolver:
 
         for wildcard_qn in potential_qns:
             if wildcard_qn in self.function_registry:
-                logger.debug(ls.CALL_WILDCARD, call_name=call_name, qn=wildcard_qn)
+                logger.debug(
+                    "Wildcard-resolved call: {call_name} -> {qn}",
+                    call_name=call_name,
+                    qn=wildcard_qn,
+                )
                 return self.function_registry[wildcard_qn], wildcard_qn
         return None
 
@@ -6255,7 +8097,9 @@ class CallResolver:
                 # module's qn; the module never binds its key (issue #2435).
                 return None
             logger.debug(
-                ls.CALL_SAME_MODULE, call_name=call_name, qn=same_module_func_qn
+                "Same-module resolution: {call_name} -> {qn}",
+                call_name=call_name,
+                qn=same_module_func_qn,
             )
             return self.function_registry[same_module_func_qn], same_module_func_qn
         return None
@@ -6476,7 +8320,11 @@ class CallResolver:
             )
 
         best_candidate_qn = self._best_trie_candidate(possible_matches, module_qn)
-        logger.debug(ls.CALL_TRIE_FALLBACK, call_name=call_name, qn=best_candidate_qn)
+        logger.debug(
+            "Trie-based fallback resolution: {call_name} -> {qn}",
+            call_name=call_name,
+            qn=best_candidate_qn,
+        )
         self.last_resolution = cs.EdgeResolution.HEURISTIC
         return self.function_registry[best_candidate_qn], best_candidate_qn
 
@@ -7023,7 +8871,7 @@ class CallResolver:
 
         if inherited := self._resolve_inherited_method(class_qn, method_name):
             logger.debug(
-                ls.CALL_TYPE_INFERRED_INHERITED,
+                "Type-inferred inherited object method resolved: {call_name} -> {method_qn} (via {obj}:{var_type})",
                 call_name=call_name,
                 method_qn=inherited[1],
                 obj=object_name,
@@ -7115,13 +8963,30 @@ class CallResolver:
 
         if method_qn in self.function_registry:
             logger.debug(
-                ls.CALL_IMPORT_STATIC, call_name=call_name, method_qn=method_qn
+                "Import-resolved static call: {call_name} -> {method_qn}",
+                call_name=call_name,
+                method_qn=method_qn,
             )
             return self.function_registry[method_qn], method_qn
         if result := self._try_resolve_js_namespace_member(
             target, method_name, language
         ):
             return result
+        if language == cs.SupportedLanguage.PYTHON:
+            followed = follow_reexports(
+                method_qn,
+                self.import_processor.python_runtime_exports,
+                self.function_registry,
+                python_stars=self.import_processor.python_runtime_star_rules,
+            )
+            if followed != method_qn and followed in self.function_registry:
+                logger.debug(
+                    "Import-resolved static call: {call_name} -> {method_qn}",
+                    call_name=call_name,
+                    method_qn=followed,
+                )
+                return self.function_registry[followed], followed
+            return None
         return self._try_resolve_package_member(class_qn, method_name)
 
     def _try_resolve_js_namespace_member(
@@ -7178,7 +9043,11 @@ class CallResolver:
     ) -> tuple[str, str] | None:
         for qn in lua_utils.member_spellings(owner_qn, member, separator):
             if qn in self.function_registry:
-                logger.debug(ls.CALL_LUA_TABLE_MEMBER, call_name=call_name, qn=qn)
+                logger.debug(
+                    "Lua table-member resolution: {call_name} -> {qn}",
+                    call_name=call_name,
+                    qn=qn,
+                )
                 return self.function_registry[qn], qn
         return None
 
@@ -7200,28 +9069,12 @@ class CallResolver:
             f"{project_name}{cs.SEPARATOR_DOT}"
         ):
             return None
-        member_depth = package_qn.count(cs.SEPARATOR_DOT) + 2
         if language == cs.SupportedLanguage.LUA:
-            members = self.function_registry.find_with_prefix(package_qn)
-            candidates = [
-                qn
-                for qn, _ in members
-                if qn.count(cs.SEPARATOR_DOT) == member_depth
-                and qn.rsplit(cs.SEPARATOR_DOT, 1)[-1] == member_name
-            ]
-            # A Lua module's returned table holds `M.add` one segment below
-            # the file, like a Go file's function, but its colon-method
-            # `M:method` is that one segment itself (issue #2481).
-            candidates += [
-                qn
-                for qn, _ in members
-                if qn.count(cs.SEPARATOR_DOT) == member_depth - 1
-                and qn.rsplit(cs.SEPARATOR_DOT, 1)[-1].partition(
-                    cs.LUA_METHOD_SEPARATOR
-                )[2]
-                == member_name
-            ]
+            candidates = self.function_registry.lua_module_members(
+                package_qn, member_name
+            )
         else:
+            member_depth = package_qn.count(cs.SEPARATOR_DOT) + 2
             candidates = [
                 qn
                 for qn in self.function_registry.find_with_prefix_and_suffix(
@@ -7235,7 +9088,11 @@ class CallResolver:
         member_qn = min(candidates)
         if len(candidates) > 1:
             self.last_resolution = cs.EdgeResolution.HEURISTIC
-        logger.debug(ls.CALL_PACKAGE_MEMBER, member=member_name, qn=member_qn)
+        logger.debug(
+            "Package-member resolved call: {member} -> {qn}",
+            member=member_name,
+            qn=member_qn,
+        )
         return self.function_registry[member_qn], member_qn
 
     def _resolve_imported_class_qn(
@@ -7320,7 +9177,9 @@ class CallResolver:
         method_qn = f"{module_qn}.{method_name}"
         if method_qn in self.function_registry:
             logger.debug(
-                ls.CALL_OBJECT_METHOD, call_name=call_name, method_qn=method_qn
+                "Object method resolved: {call_name} -> {method_qn}",
+                call_name=call_name,
+                method_qn=method_qn,
             )
             return self.function_registry[method_qn], method_qn
         return None
@@ -7344,7 +9203,7 @@ class CallResolver:
                 method_qn = f"{class_qn}.{method_name}"
                 if method_qn in self.function_registry:
                     logger.debug(
-                        ls.CALL_INSTANCE_ATTR,
+                        "Instance-resolved self-attribute call: {call_name} -> {method_qn} (via {attr_ref}:{var_type})",
                         call_name=call_name,
                         method_qn=method_qn,
                         attr_ref=attribute_ref,
@@ -7443,7 +9302,7 @@ class CallResolver:
 
         if inherited_method := self._resolve_inherited_method(class_qn, method_name):
             logger.debug(
-                ls.CALL_INSTANCE_INHERITED,
+                "Instance-resolved inherited call: {call_name} -> {method_qn} (via {class_name}:{var_type})",
                 call_name=call_name,
                 method_qn=inherited_method[1],
                 class_name=class_name,
@@ -8483,7 +10342,7 @@ class CallResolver:
             return False
         prefix = call_name.split(cs.SEPARATOR_DOT, 1)[0]
         typed = local_var_types.get(prefix) if local_var_types else None
-        if typed and typed != cs.DART_DYNAMIC_TYPE:
+        if typed and typed != "dynamic":
             return False
         return bool(
             self._dart_prefix_targets(prefix, module_qn)
@@ -8968,7 +10827,7 @@ class CallResolver:
 
             if method_qn in self.function_registry:
                 logger.debug(
-                    ls.CALL_CHAINED,
+                    "Resolved chained call: {call_name} -> {method_qn} (via {obj_expr}:{obj_type})",
                     call_name=call_name,
                     method_qn=method_qn,
                     obj_expr=object_expr,
@@ -8980,7 +10839,7 @@ class CallResolver:
                 full_object_type, final_method
             ):
                 logger.debug(
-                    ls.CALL_CHAINED_INHERITED,
+                    "Resolved chained inherited call: {call_name} -> {method_qn} (via {obj_expr}:{obj_type})",
                     call_name=call_name,
                     method_qn=inherited_method[1],
                     obj_expr=object_expr,
@@ -9031,16 +10890,23 @@ class CallResolver:
 
         current_class_qn = class_context
         if not current_class_qn:
-            logger.debug(ls.CALL_SUPER_NO_CONTEXT, call_name=call_name)
+            logger.debug(
+                "No class context provided for super() call: {call_name}",
+                call_name=call_name,
+            )
             return None
 
         if current_class_qn not in self.class_inheritance:
-            logger.debug(ls.CALL_SUPER_NO_INHERITANCE, class_qn=current_class_qn)
+            logger.debug(
+                "No inheritance info for class {class_qn}", class_qn=current_class_qn
+            )
             return None
 
         parent_classes = self.class_inheritance[current_class_qn]
         if not parent_classes:
-            logger.debug(ls.CALL_SUPER_NO_PARENTS, class_qn=current_class_qn)
+            logger.debug(
+                "No parent classes found for {class_qn}", class_qn=current_class_qn
+            )
             return None
 
         if result := self._resolve_inherited_method(
@@ -9048,14 +10914,14 @@ class CallResolver:
         ):
             callee_type, parent_method_qn = result
             logger.debug(
-                ls.CALL_SUPER_RESOLVED,
+                "Resolved super() call: {call_name} -> {method_qn}",
                 call_name=call_name,
                 method_qn=parent_method_qn,
             )
             return callee_type, parent_method_qn
 
         logger.debug(
-            ls.CALL_SUPER_UNRESOLVED,
+            "Could not resolve super() call: {call_name} in parents of {class_qn}",
             call_name=call_name,
             class_qn=current_class_qn,
         )
@@ -9282,51 +11148,15 @@ class CallResolver:
         return None if holders.isdisjoint(order) else order
 
     def _c3_mro(self, class_qn: str) -> list[str]:
-        # Python's linearisation (C3). A hierarchy it rejects (a cycle, or
-        # bases in an order no class could have) cannot have been defined,
-        # so the breadth-first order stands in for it.
-        memo: dict[str, list[str] | None] = {}
-
-        def linearise(cls: str, active: frozenset[str]) -> list[str] | None:
-            if cls in memo:
-                return memo[cls]
-            if cls in active:
-                return None
-            bases = [
+        # Python's linearisation (C3), falling back to breadth-first on cycles
+        # or inconsistent base hierarchies.
+        return c3_linearize(
+            class_qn,
+            lambda cls: [
                 self._follow_reexports(base)
                 for base in self.class_inheritance.get(cls, [])
-            ]
-            sequences: list[list[str]] = []
-            for base in bases:
-                if (base_order := linearise(base, active | {cls})) is None:
-                    return None
-                sequences.append(list(base_order))
-            sequences.append(bases)
-            if (order := self._c3_merge(cls, sequences)) is not None:
-                memo[cls] = order
-            return order
-
-        return linearise(class_qn, frozenset()) or [
-            self._follow_reexports(qn) for qn in self._mro(class_qn)
-        ]
-
-    @staticmethod
-    def _c3_merge(class_qn: str, sequences: list[list[str]]) -> list[str] | None:
-        order = [class_qn]
-        while sequences := [seq for seq in sequences if seq]:
-            head = next(
-                (
-                    seq[0]
-                    for seq in sequences
-                    if not any(seq[0] in other[1:] for other in sequences)
-                ),
-                None,
-            )
-            if head is None:
-                return None
-            order.append(head)
-            sequences = [seq[1:] if seq[0] == head else seq for seq in sequences]
-        return order
+            ],
+        ) or [self._follow_reexports(qn) for qn in self._mro(class_qn)]
 
     def _resolve_inherited_method(
         self, class_qn: str, method_name: str, own_members: bool = True
@@ -9483,28 +11313,6 @@ class CallResolver:
 
         return None
 
-    def _calculate_import_distance(
-        self, candidate_qn: str, caller_module_qn: str
-    ) -> int:
-        caller_parts = caller_module_qn.split(cs.SEPARATOR_DOT)
-        candidate_parts = candidate_qn.split(cs.SEPARATOR_DOT)
-
-        common_prefix = 0
-        for i in range(min(len(caller_parts), len(candidate_parts))):
-            if caller_parts[i] == candidate_parts[i]:
-                common_prefix += 1
-            else:
-                break
-
-        base_distance = max(len(caller_parts), len(candidate_parts)) - common_prefix
-
-        if candidate_qn.startswith(
-            cs.SEPARATOR_DOT.join(caller_parts[:-1]) + cs.SEPARATOR_DOT
-        ):
-            base_distance -= 1
-
-        return base_distance
-
     def _import_distance_fast(
         self,
         candidate_qn: str,
@@ -9611,7 +11419,9 @@ class CallResolver:
                 else cs.TEXT_UNKNOWN
             )
             logger.debug(
-                ls.CALL_JAVA_RESOLVED, call_text=call_text, method_qn=result[1]
+                "Java method call resolved: {call_text} -> {method_qn}",
+                call_text=call_text,
+                method_qn=result[1],
             )
 
         return result
@@ -9741,3 +11551,963 @@ def _place_may_bind(qn: str, call_name: str, place: str) -> bool:
         or _qn_under(qn, place)
         or (name == call_name and _qn_within(qn, owner))
     )
+
+
+def _py_node_binds_module_name(node: ast.AST, name: str) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id == name and isinstance(node.ctx, ast.Store | ast.Del)
+    if isinstance(node, ast.alias):
+        return (
+            node.name == cs.GLOB_ALL
+            or (node.asname or node.name.split(cs.SEPARATOR_DOT)[0]) == name
+        )
+    if isinstance(
+        node,
+        ast.FunctionDef
+        | ast.AsyncFunctionDef
+        | ast.ClassDef
+        | ast.ExceptHandler
+        | ast.MatchAs
+        | ast.MatchStar,
+    ):
+        return node.name == name
+    return isinstance(node, ast.MatchMapping) and node.rest == name
+
+
+def _py_arg_header_exprs(args: ast.arguments) -> list[ast.AST]:
+    exprs: list[ast.AST] = [*args.defaults]
+    exprs.extend(default for default in args.kw_defaults if default is not None)
+    all_args = [
+        *args.posonlyargs,
+        *args.args,
+        *args.kwonlyargs,
+        *(arg for arg in (args.vararg, args.kwarg) if arg is not None),
+    ]
+    exprs.extend(arg.annotation for arg in all_args if arg.annotation is not None)
+    return exprs
+
+
+def _py_def_time_children(
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda,
+) -> list[ast.AST]:
+    """Expressions evaluated in the enclosing scope when `node` is defined."""
+    if isinstance(node, ast.Lambda):
+        return _py_arg_header_exprs(node.args)
+    if isinstance(node, ast.ClassDef):
+        return [*node.decorator_list, *node.bases, *node.keywords]
+    exprs: list[ast.AST] = [*node.decorator_list, *_py_arg_header_exprs(node.args)]
+    if node.returns is not None:
+        exprs.append(node.returns)
+    return exprs
+
+
+def _py_class_body_declares_global(node: ast.ClassDef, name: str) -> bool:
+    """Whether an import-time class body declares `global <name>`."""
+    stack: list[ast.AST] = list(node.body)
+    while stack:
+        current = stack.pop()
+        if isinstance(current, ast.Global) and name in current.names:
+            return True
+        if isinstance(current, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            continue
+        stack.extend(ast.iter_child_nodes(current))
+    return False
+
+
+def _py_ann_assign_exprs(node: ast.AnnAssign) -> list[ast.AST]:
+    exprs: list[ast.AST] = [node.annotation]
+    if not isinstance(node.target, ast.Name):
+        exprs.extend(ast.iter_child_nodes(node.target))
+    return exprs
+
+
+def _py_nodes_touch_module_name(nodes: Iterable[ast.AST], name: str) -> bool:
+    """Whether evaluating `nodes` in module scope (excluding deferred function
+    bodies) may bind, import, star-import, or delete `name`."""
+    stack: list[ast.AST] = list(nodes)
+    while stack:
+        node = stack.pop()
+        if _py_node_binds_module_name(node, name):
+            return True
+        if isinstance(
+            node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda
+        ):
+            if isinstance(node, ast.ClassDef) and _py_class_body_declares_global(
+                node, name
+            ):
+                return True
+            stack.extend(_py_def_time_children(node))
+            continue
+        if isinstance(node, ast.AnnAssign) and node.value is None:
+            stack.extend(_py_ann_assign_exprs(node))
+            continue
+        stack.extend(ast.iter_child_nodes(node))
+    return False
+
+
+def _py_stmt_touches_module_name(stmt: ast.stmt, name: str) -> bool:
+    """Whether `stmt` (executing in module scope, without entering deferred
+    function bodies) may bind, import, star-import, or delete `name`."""
+    return _py_nodes_touch_module_name((stmt,), name)
+
+
+def _py_def_header_touches_module_name(
+    stmt: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda, name: str
+) -> bool:
+    """Whether a top-level def/class binds `name` via definition-time header
+    expressions (decorators, defaults, annotations, class bases/keywords) or a
+    `global <name>` inside an import-time class body."""
+    if isinstance(stmt, ast.ClassDef) and _py_class_body_declares_global(stmt, name):
+        return True
+    return _py_nodes_touch_module_name(_py_def_time_children(stmt), name)
+
+
+def _py_import_effect(stmt: ast.Import | ast.ImportFrom, name: str) -> str | None:
+    has_star = False
+    for alias in stmt.names:
+        if alias.name == cs.GLOB_ALL:
+            has_star = True
+        elif (alias.asname or alias.name.split(cs.SEPARATOR_DOT)[0]) == name:
+            return "import"
+    return "star" if has_star else None
+
+
+def _py_apply_import_binding(
+    stmt: ast.Import | ast.ImportFrom,
+    name: str,
+    state: str,
+    def_line: int,
+    count: int,
+) -> tuple[str, int, int]:
+    effect = _py_import_effect(stmt, name)
+    if effect == "import":
+        return "import", 0, count + 1
+    if effect == "star":
+        if state in ("def", "def_then_star"):
+            return "def_then_star", def_line, count + 1
+        if state != "uncertain":
+            return "import", 0, count + 1
+        return state, def_line, count + 1
+    return state, def_line, count
+
+
+def _python_body_binding(body: Iterable[ast.stmt], name: str) -> tuple[str, int, int]:
+    """Return `(state, def_line, binding_count)` for `name` across a scope body."""
+    state = "none"
+    def_line = 0
+    count = 0
+    for stmt in body:
+        if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            if stmt.name == name:
+                state, def_line, count = (
+                    "def",
+                    stmt.end_lineno or stmt.lineno,
+                    count + 1,
+                )
+            elif _py_def_header_touches_module_name(stmt, name):
+                state, def_line, count = "uncertain", 0, count + 1
+        elif isinstance(stmt, ast.Import | ast.ImportFrom):
+            state, def_line, count = _py_apply_import_binding(
+                stmt, name, state, def_line, count
+            )
+        elif _py_stmt_touches_module_name(stmt, name):
+            state, def_line, count = "uncertain", 0, count + 1
+    return state, def_line, count
+
+
+def _python_final_module_binding(parsed: ast.Module, name: str) -> tuple[str, int, int]:
+    """Return `(state, def_line, binding_count)` for `name`'s final module binding."""
+    return _python_body_binding(parsed.body, name)
+
+
+_PY_COMPOUND_STMTS = (
+    ast.If,
+    ast.Try,
+    ast.TryStar,
+    ast.For,
+    ast.AsyncFor,
+    ast.While,
+    ast.With,
+    ast.AsyncWith,
+    ast.Match,
+)
+
+
+def _py_line_starts(raw: bytes) -> tuple[int, ...]:
+    starts = [0]
+    idx = raw.find(b"\n")
+    while idx != -1:
+        starts.append(idx + 1)
+        idx = raw.find(b"\n", idx + 1)
+    return tuple(starts)
+
+
+def _py_node_start(node: ast.AST) -> tuple[int, int] | None:
+    lineno = getattr(node, "lineno", None)
+    if not isinstance(lineno, int):
+        return None
+    col = getattr(node, "col_offset", 0)
+    return lineno, col if isinstance(col, int) else 0
+
+
+def _py_node_end(node: ast.AST) -> tuple[int, int] | None:
+    start = _py_node_start(node)
+    if start is None:
+        return None
+    end_line = getattr(node, "end_lineno", None)
+    end_col = getattr(node, "end_col_offset", None)
+    if isinstance(end_line, int) and isinstance(end_col, int):
+        return end_line, end_col
+    return (end_line if isinstance(end_line, int) else start[0]), sys.maxsize
+
+
+def _py_stmt_contains_pos(node: ast.AST, call_pos: tuple[int, int]) -> bool:
+    start = _py_node_start(node)
+    end = _py_node_end(node)
+    return start is not None and end is not None and start <= call_pos <= end
+
+
+def _py_stmts_contain_pos(stmts: list[ast.stmt], call_pos: tuple[int, int]) -> bool:
+    return bool(stmts) and any(_py_stmt_contains_pos(stmt, call_pos) for stmt in stmts)
+
+
+def _py_apply_expr_bind_kind(
+    cur: tuple[list[str], bool, bool], bind_kind: str | None
+) -> tuple[list[str], bool, bool]:
+    if bind_kind == "definite":
+        return [], True, True
+    if bind_kind == "conditional":
+        return cur[0], True, cur[2]
+    return cur
+
+
+def _py_expr_touch_conditional(expr: ast.AST, name: str) -> str | None:
+    return "conditional" if _py_nodes_touch_module_name((expr,), name) else None
+
+
+def _py_target_binds_name(target: ast.AST, name: str) -> bool:
+    """Whether assigning or deleting `target` unconditionally binds/deletes `name`."""
+    stack: list[ast.AST] = [target]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Name):
+            if node.id == name:
+                return True
+        elif isinstance(node, ast.Tuple | ast.List):
+            stack.extend(node.elts)
+        elif isinstance(node, ast.Starred):
+            stack.append(node.value)
+    return False
+
+
+def _py_stmt_definitely_overwrites(stmt: ast.stmt, name: str) -> bool:
+    """Whether completing `stmt` unconditionally binds or deletes `name`."""
+    if isinstance(stmt, ast.Assign | ast.Delete):
+        return any(_py_target_binds_name(target, name) for target in stmt.targets)
+    if isinstance(stmt, ast.AnnAssign):
+        return stmt.value is not None and _py_target_binds_name(stmt.target, name)
+    if isinstance(stmt, ast.AugAssign):
+        return _py_target_binds_name(stmt.target, name)
+    if isinstance(stmt, ast.TypeAlias):
+        return stmt.name.id == name
+    return False
+
+
+def _py_with_expr_kind(expr: ast.AST, name: str, kind: str | None) -> str | None:
+    if kind is not None or _py_nodes_touch_module_name((expr,), name):
+        return "conditional"
+    return None
+
+
+def _py_with_item_kind(
+    item: ast.withitem, call_pos: tuple[int, int], name: str, kind: str | None
+) -> tuple[bool, str | None]:
+    if _py_stmt_contains_pos(item.context_expr, call_pos):
+        return True, _py_with_expr_kind(item.context_expr, name, kind)
+    kind = _py_with_expr_kind(item.context_expr, name, kind)
+    if item.optional_vars is None:
+        return False, kind
+    if _py_stmt_contains_pos(item.optional_vars, call_pos):
+        return True, _py_with_expr_kind(item.optional_vars, name, kind)
+    if _py_target_binds_name(item.optional_vars, name):
+        return True, "definite"
+    return False, _py_with_expr_kind(item.optional_vars, name, kind)
+
+
+def _py_with_binds_before_pos(
+    stmt: ast.With | ast.AsyncWith, call_pos: tuple[int, int], name: str
+) -> str | None:
+    kind: str | None = None
+    for item in stmt.items:
+        done, kind = _py_with_item_kind(item, call_pos, name, kind)
+        if done:
+            return kind
+    return kind
+
+
+def _py_pattern_binds_name(pattern: ast.pattern, name: str) -> bool:
+    for node in ast.walk(pattern):
+        if isinstance(node, ast.MatchAs | ast.MatchStar) and node.name == name:
+            return True
+        if isinstance(node, ast.MatchMapping) and node.rest == name:
+            return True
+    return False
+
+
+def _py_pattern_is_total_capture(pattern: ast.pattern, name: str) -> bool:
+    """Whether binding `name` in `pattern` implies the whole pattern succeeded
+    (cannot bind `name` and still fall through without a guard)."""
+    if isinstance(pattern, ast.MatchAs):
+        return pattern.pattern is None and pattern.name == name
+    if (
+        isinstance(pattern, ast.MatchMapping)
+        and len(pattern.patterns) == 1
+        and pattern.rest is None
+    ):
+        inner = pattern.patterns[0]
+        return (
+            isinstance(inner, ast.MatchAs)
+            and inner.pattern is None
+            and inner.name == name
+        )
+    return False
+
+
+def _py_handler_type_touches_name(handler: ast.ExceptHandler, name: str) -> bool:
+    return handler.type is not None and _py_nodes_touch_module_name(
+        (handler.type,), name
+    )
+
+
+def _py_try_handler_bind_kind(
+    stmt: ast.Try | ast.TryStar,
+    idx: int,
+    handler: ast.ExceptHandler,
+    name: str,
+) -> tuple[list[ast.stmt], str | None]:
+    conservative = list(stmt.body)
+    earlier_touch = _py_handler_type_touches_name(handler, name)
+    for earlier in stmt.handlers[:idx]:
+        if _py_handler_type_touches_name(earlier, name):
+            earlier_touch = True
+        if isinstance(stmt, ast.TryStar):
+            conservative.extend(earlier.body)
+            earlier_touch = earlier_touch or earlier.name == name
+    if handler.name == name:
+        return conservative, "definite"
+    if earlier_touch:
+        return conservative, "conditional"
+    return conservative, None
+
+
+def _py_try_branch_for_pos(
+    stmt: ast.Try | ast.TryStar, call_pos: tuple[int, int], name: str
+) -> tuple[list[ast.stmt], list[ast.stmt], list[ast.stmt], str | None]:
+    if _py_stmts_contain_pos(stmt.body, call_pos):
+        return [], [], stmt.body, None
+    for idx, handler in enumerate(stmt.handlers):
+        if _py_stmts_contain_pos(handler.body, call_pos):
+            conservative, bind_kind = _py_try_handler_bind_kind(
+                stmt, idx, handler, name
+            )
+            return [], conservative, handler.body, bind_kind
+    if _py_stmts_contain_pos(stmt.orelse, call_pos):
+        return stmt.body, [], stmt.orelse, None
+    if _py_stmts_contain_pos(stmt.finalbody, call_pos):
+        prefix = [
+            *stmt.body,
+            *(s for h in stmt.handlers for s in h.body),
+            *stmt.orelse,
+        ]
+        any_handler_touch = any(
+            h.name == name or _py_handler_type_touches_name(h, name)
+            for h in stmt.handlers
+        )
+        return (
+            [],
+            prefix,
+            stmt.finalbody,
+            ("conditional" if any_handler_touch else None),
+        )
+    return [], [stmt], [], None
+
+
+def _py_match_case_leaks_binding(case: ast.match_case, name: str) -> bool:
+    if case.guard is not None and _py_nodes_touch_module_name((case.guard,), name):
+        return True
+    if not _py_pattern_binds_name(case.pattern, name):
+        return False
+    return case.guard is not None or not _py_pattern_is_total_capture(
+        case.pattern, name
+    )
+
+
+def _py_match_case_bind_kind(
+    case: ast.match_case, name: str, prior_kind: str | None
+) -> str | None:
+    if _py_pattern_binds_name(case.pattern, name):
+        return "definite"
+    if prior_kind is not None:
+        return "conditional"
+    if case.guard is not None and _py_nodes_touch_module_name((case.guard,), name):
+        return "conditional"
+    return None
+
+
+def _py_match_branch_for_pos(
+    stmt: ast.Match, call_pos: tuple[int, int], name: str
+) -> tuple[list[ast.stmt], str | None]:
+    prior_kind = _py_expr_touch_conditional(stmt.subject, name)
+    if _py_stmt_contains_pos(stmt.subject, call_pos):
+        return [], prior_kind
+    for case in stmt.cases:
+        if _py_stmts_contain_pos(case.body, call_pos):
+            return case.body, _py_match_case_bind_kind(case, name, prior_kind)
+        if case.guard is not None and _py_stmt_contains_pos(case.guard, call_pos):
+            return [], _py_match_case_bind_kind(case, name, prior_kind)
+        if _py_match_case_leaks_binding(case, name):
+            prior_kind = "conditional"
+    return [], prior_kind
+
+
+def _py_compound_branch_for_pos(
+    stmt: ast.stmt, call_pos: tuple[int, int], name: str
+) -> tuple[list[ast.stmt], list[ast.stmt], list[ast.stmt], str | None]:
+    """Return `(eager_prefix, conservative_prefix, branch_body, bind_kind)` for
+    a compound statement containing `call_pos`."""
+    if isinstance(stmt, ast.For | ast.AsyncFor | ast.While):
+        return [], [stmt], [], None
+    if isinstance(stmt, ast.If):
+        test_kind = _py_expr_touch_conditional(stmt.test, name)
+        if _py_stmt_contains_pos(stmt.test, call_pos):
+            return [], [], [], test_kind
+        if _py_stmts_contain_pos(stmt.body, call_pos):
+            return [], [], stmt.body, test_kind
+        branch = stmt.orelse if _py_stmts_contain_pos(stmt.orelse, call_pos) else []
+        return [], [], branch, test_kind
+    if isinstance(stmt, ast.With | ast.AsyncWith):
+        branch = stmt.body if _py_stmts_contain_pos(stmt.body, call_pos) else []
+        return [], [], branch, _py_with_binds_before_pos(stmt, call_pos, name)
+    if isinstance(stmt, ast.Try | ast.TryStar):
+        return _py_try_branch_for_pos(stmt, call_pos, name)
+    if isinstance(stmt, ast.Match):
+        branch, bind_kind = _py_match_branch_for_pos(stmt, call_pos, name)
+        return [], [], branch, bind_kind
+    return [], [], [], None
+
+
+def _py_last_binding_index(stmts: list[ast.stmt], name: str) -> int:
+    last = -1
+    for idx, stmt in enumerate(stmts):
+        if _py_stmt_touches_module_name(stmt, name):
+            last = idx
+    return last
+
+
+def _py_node_has_init_exec(node: ast.AST) -> bool:
+    stack: list[ast.AST] = [node]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            if not isinstance(cur, ast.Lambda) and cur.decorator_list:
+                return True
+            stack.extend(_py_def_time_children(cur))
+            continue
+        if isinstance(
+            cur,
+            ast.Call
+            | ast.Await
+            | ast.With
+            | ast.AsyncWith
+            | ast.For
+            | ast.AsyncFor
+            | ast.While
+            | ast.Raise,
+        ):
+            return True
+        if isinstance(cur, ast.ClassDef) and (
+            cur.decorator_list or cur.bases or cur.keywords
+        ):
+            return True
+        stack.extend(ast.iter_child_nodes(cur))
+    return False
+
+
+def _py_deferred_can_run_before_rebind(
+    stmts: list[ast.stmt], name: str, call_pos: tuple[int, int] | None
+) -> bool:
+    last_idx = _py_last_binding_index(stmts, name)
+    if last_idx <= 0:
+        return False
+    if call_pos is None:
+        return any(_py_node_has_init_exec(stmt) for stmt in stmts[:last_idx])
+    top_idx = next(
+        (
+            idx
+            for idx, stmt in enumerate(stmts)
+            if _py_stmt_contains_pos(stmt, call_pos)
+        ),
+        -1,
+    )
+    if top_idx < 0 or top_idx >= last_idx:
+        return False
+    return any(_py_node_has_init_exec(stmt) for stmt in stmts[top_idx:last_idx])
+
+
+def _py_class_body_contains_pos(cls: ast.ClassDef, call_pos: tuple[int, int]) -> bool:
+    if not cls.body:
+        return False
+    body_start = _py_node_start(cls.body[0])
+    body_end = _py_node_end(cls) or _py_node_end(cls.body[-1])
+    return (
+        body_start is not None
+        and body_end is not None
+        and body_start <= call_pos <= body_end
+    )
+
+
+def _py_find_child_class_for_pos(
+    stmts: list[ast.stmt], call_pos: tuple[int, int]
+) -> tuple[ast.ClassDef | None, bool]:
+    """Return `(child_class, entered_func)` for `call_pos` inside `stmts`."""
+    stack: list[ast.AST] = list(stmts)
+    while stack:
+        node = stack.pop()
+        if not _py_stmt_contains_pos(node, call_pos):
+            continue
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            return None, True
+        if isinstance(node, ast.ClassDef):
+            return (
+                node if _py_class_body_contains_pos(node, call_pos) else None
+            ), False
+        stack.extend(ast.iter_child_nodes(node))
+    return None, False
+
+
+def _py_enclosing_class_body(
+    body: list[ast.stmt], call_pos: tuple[int, int]
+) -> list[ast.stmt] | None:
+    """If `call_pos` lies directly inside a class suite within `body` (without
+    entering a function or lambda), return that innermost class's body."""
+    class_body: list[ast.stmt] | None = None
+    stmts = body
+    while True:
+        found_cls, entered_func = _py_find_child_class_for_pos(stmts, call_pos)
+        if entered_func:
+            return None
+        if found_cls is None:
+            return class_body
+        class_body = found_cls.body
+        stmts = found_cls.body
+
+
+def _py_find_child_fn_or_lambda(
+    nodes: Iterable[ast.AST], call_pos: tuple[int, int]
+) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | None, bool]:
+    """Return `(child_scope, is_lambda)` when `call_pos` lies inside a nested
+    function or lambda body within `nodes` (defaults stay in enclosing scope)."""
+    stack: list[ast.AST] = list(nodes)
+    while stack:
+        node = stack.pop()
+        if not _py_stmt_contains_pos(node, call_pos):
+            continue
+        if isinstance(
+            node, ast.FunctionDef | ast.AsyncFunctionDef
+        ) and _py_stmts_contain_pos(node.body, call_pos):
+            return node, False
+        if isinstance(node, ast.Lambda) and _py_stmt_contains_pos(node.body, call_pos):
+            return node, True
+        stack.extend(ast.iter_child_nodes(node))
+    return None, False
+
+
+def _py_nested_closures_at_pos(
+    body: Iterable[ast.AST], call_pos: tuple[int, int] | None
+) -> tuple[list[ast.FunctionDef | ast.AsyncFunctionDef], list[ast.Lambda]]:
+    """Any nested `def`/`async def` and `lambda` bodies enclosing `call_pos`."""
+    if call_pos is None:
+        return [], []
+    nested_fns: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    nested_lambdas: list[ast.Lambda] = []
+    nodes: Iterable[ast.AST] = body
+    while True:
+        child, is_lambda = _py_find_child_fn_or_lambda(nodes, call_pos)
+        if child is None:
+            return nested_fns, nested_lambdas
+        if is_lambda and isinstance(child, ast.Lambda):
+            nested_lambdas.append(child)
+            nodes = (child.body,)
+        elif isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+            nested_fns.append(child)
+            nodes = child.body
+
+
+def _py_enclosing_with_closures(
+    parsed: ast.Module,
+    module_qn: str,
+    caller_qn: str,
+    call_pos: tuple[int, int] | None,
+) -> tuple[
+    bool,
+    list[ast.FunctionDef | ast.AsyncFunctionDef],
+    list[ast.stmt],
+    list[ast.Lambda],
+]:
+    located, enclosing = _py_enclosing_defs_located(parsed, module_qn, caller_qn)
+    if not located:
+        return False, [], parsed.body, []
+    base_body = enclosing[-1].body if enclosing else parsed.body
+    extra_fns, lambdas = _py_nested_closures_at_pos(base_body, call_pos)
+    if extra_fns:
+        enclosing = [*enclosing, *extra_fns]
+        base_body = enclosing[-1].body
+    return True, enclosing, base_body, lambdas
+
+
+def _py_module_prefix_for_pos(
+    body: list[ast.stmt], call_pos: tuple[int, int]
+) -> tuple[list[ast.stmt], ast.stmt | None]:
+    """Return `(prefix_stmts, containing_stmt)` for an import-time call at `call_pos`."""
+    prefix: list[ast.stmt] = []
+    for stmt in body:
+        start = _py_node_start(stmt)
+        if start is not None and start > call_pos:
+            break
+        if _py_stmt_contains_pos(stmt, call_pos):
+            return prefix, stmt
+        prefix.append(stmt)
+    return prefix, None
+
+
+def _py_scope_defs(
+    body: Iterable[ast.stmt], name: str
+) -> list[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef]:
+    defs: list[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef] = []
+    stack: list[ast.AST] = list(reversed(list(body)))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            if node.name == name:
+                defs.append(node)
+            continue
+        if isinstance(node, ast.Lambda):
+            continue
+        stack.extend(reversed(list(ast.iter_child_nodes(node))))
+    return defs
+
+
+def _py_def_matches_line(
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+    target_line: int,
+    target_col: int | None,
+) -> bool:
+    line_ok = node.lineno == target_line or (
+        bool(node.decorator_list) and node.decorator_list[0].lineno == target_line
+    )
+    return line_ok and (target_col is None or node.col_offset == target_col)
+
+
+def _py_def_pos(
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+) -> tuple[int, int]:
+    return (node.lineno, node.col_offset)
+
+
+def _py_find_named_def(
+    body: Iterable[ast.stmt], part: str
+) -> ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None:
+    raw_name, has_marker, marker = part.partition(cs.DUP_QN_MARKER)
+    defs = _py_scope_defs(body, raw_name)
+    if not defs:
+        return None
+    if has_marker:
+        line_str, _, col_str = marker.partition(cs.DUP_QN_COLUMN_MARKER)
+        if not line_str.isdigit():
+            return None
+        target_line = int(line_str)
+        target_col = int(col_str) if col_str.isdigit() else None
+        matches = [
+            node for node in defs if _py_def_matches_line(node, target_line, target_col)
+        ]
+        return matches[0] if len(matches) == 1 else None
+    return min(defs, key=_py_def_pos)
+
+
+def _py_stmt_has_star(stmt: ast.ImportFrom) -> bool:
+    return any(alias.name == cs.GLOB_ALL for alias in stmt.names)
+
+
+def _py_enclosing_defs_located(
+    parsed: ast.Module, module_qn: str, caller_qn: str
+) -> tuple[bool, list[ast.FunctionDef | ast.AsyncFunctionDef]]:
+    if caller_qn == module_qn:
+        return True, []
+    prefix = f"{module_qn}{cs.SEPARATOR_DOT}"
+    if not caller_qn.startswith(prefix):
+        return False, []
+    body: list[ast.stmt] = parsed.body
+    enclosing: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    for part in caller_qn[len(prefix) :].split(cs.SEPARATOR_DOT):
+        node = _py_find_named_def(body, part)
+        if node is None:
+            return False, []
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            enclosing.append(node)
+        body = node.body
+    return True, enclosing
+
+
+def _py_enclosing_defs(
+    parsed: ast.Module, module_qn: str, caller_qn: str
+) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    return _py_enclosing_defs_located(parsed, module_qn, caller_qn)[1]
+
+
+def _py_scope_imports(body: Iterable[ast.stmt]) -> list[ast.Import | ast.ImportFrom]:
+    """Every import statement executing in `body` (including `if`/`try`
+    branches, excluding deferred function/class/lambda bodies)."""
+    imports: list[ast.Import | ast.ImportFrom] = []
+    stack: list[ast.AST] = list(body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            imports.append(node)
+            continue
+        if isinstance(
+            node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda
+        ):
+            continue
+        stack.extend(ast.iter_child_nodes(node))
+    return imports
+
+
+def _py_init_scope_imports(parsed: ast.Module) -> list[ast.Import | ast.ImportFrom]:
+    """Every import statement that can execute during module initialization
+    (including top-level branches and class suites, excluding deferred
+    function and lambda bodies)."""
+    imports: list[ast.Import | ast.ImportFrom] = []
+    stack: list[ast.AST] = list(parsed.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            imports.append(node)
+            continue
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            continue
+        stack.extend(ast.iter_child_nodes(node))
+    return imports
+
+
+def _py_module_scope_imports(parsed: ast.Module) -> list[ast.Import | ast.ImportFrom]:
+    return _py_scope_imports(parsed.body)
+
+
+def _py_scope_has_non_import_binding(body: Iterable[ast.stmt], name: str) -> bool:
+    """Whether `body` binds or deletes `name` outside plain `def`/`class`
+    and `import` statements (e.g. assignment, walrus, `del`, or class `global`)."""
+    stack: list[ast.AST] = list(body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            continue
+        if isinstance(
+            node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda
+        ):
+            if _py_def_header_touches_module_name(node, name):
+                return True
+            continue
+        if isinstance(node, ast.AnnAssign) and node.value is None:
+            stack.extend(_py_ann_assign_exprs(node))
+            continue
+        if _py_node_binds_module_name(node, name):
+            return True
+        stack.extend(ast.iter_child_nodes(node))
+    return False
+
+
+def _py_module_has_non_import_binding(parsed: ast.Module, name: str) -> bool:
+    return _py_scope_has_non_import_binding(parsed.body, name)
+
+
+def _py_scope_defines_name(body: Iterable[ast.stmt], name: str) -> bool:
+    stack: list[ast.AST] = list(body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            if node.name == name:
+                return True
+            continue
+        if isinstance(node, ast.Lambda):
+            continue
+        stack.extend(ast.iter_child_nodes(node))
+    return False
+
+
+def _py_module_scope_defines_name(parsed: ast.Module, name: str) -> bool:
+    """Whether module scope (including `if`/`try` branches) declares `def`/`class` `name`."""
+    return _py_scope_defines_name(parsed.body, name)
+
+
+def _py_import_bound_names(stmt: ast.Import | ast.ImportFrom) -> set[str]:
+    if isinstance(stmt, ast.Import):
+        return {a.asname or a.name.split(cs.SEPARATOR_DOT)[0] for a in stmt.names}
+    return {a.asname or a.name for a in stmt.names if a.name != cs.GLOB_ALL}
+
+
+def _py_arg_names(args: ast.arguments) -> set[str]:
+    return {
+        *(p.arg for p in args.posonlyargs),
+        *(p.arg for p in args.args),
+        *(p.arg for p in args.kwonlyargs),
+        *(p.arg for p in (args.vararg, args.kwarg) if p is not None),
+    }
+
+
+def _py_collect_local_import_names(parsed: ast.Module) -> frozenset[str]:
+    """Every name imported inside a function/class, declared global/nonlocal,
+    or bound as a lambda parameter."""
+    names: set[str] = set()
+    for node in ast.walk(parsed):
+        if isinstance(node, ast.Lambda):
+            names.update(_py_arg_names(node.args))
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            for child in ast.walk(node):
+                if isinstance(child, ast.Import | ast.ImportFrom):
+                    names.update(_py_import_bound_names(child))
+                elif isinstance(child, ast.Global | ast.Nonlocal):
+                    names.update(child.names)
+    return frozenset(names)
+
+
+def _py_global_writer_fns(
+    parsed: ast.Module, name: str
+) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    return [
+        node
+        for node in ast.walk(parsed)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        and _py_func_declares_outer(node, name) == "global"
+        and _python_body_binding(node.body, name)[0] != "none"
+    ]
+
+
+def _py_nonlocal_fn_action(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, name: str
+) -> tuple[bool, bool]:
+    """Return `(is_writer, descend_body)` for a nested function inside `name`'s owner."""
+    outer = _py_func_declares_outer(node, name)
+    state, _, _ = _python_body_binding(node.body, name)
+    if outer == "global":
+        return False, False
+    if outer == "nonlocal":
+        return state != "none", True
+    shadows = state != "none" or _py_func_has_param(node, name)
+    return False, not shadows
+
+
+def _py_nested_nonlocal_writer_fns(
+    owner_fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str
+) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    writers: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    stack: list[ast.AST] = list(owner_fn.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            is_writer, descend = _py_nonlocal_fn_action(node, name)
+            if is_writer:
+                writers.append(node)
+            if descend:
+                stack.extend(node.body)
+            continue
+        if isinstance(node, ast.Lambda):
+            continue
+        stack.extend(ast.iter_child_nodes(node))
+    return writers
+
+
+def _py_func_declares_outer(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str
+) -> str | None:
+    stack: list[ast.AST] = list(fn.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Global) and name in node.names:
+            return "global"
+        if isinstance(node, ast.Nonlocal) and name in node.names:
+            return "nonlocal"
+        if isinstance(
+            node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda
+        ):
+            continue
+        stack.extend(ast.iter_child_nodes(node))
+    return None
+
+
+def _py_func_has_param(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda, name: str
+) -> bool:
+    return name in _py_arg_names(fn.args)
+
+
+def _py_enclosing_scope_state(
+    enclosing: list[ast.FunctionDef | ast.AsyncFunctionDef], name: str
+) -> str:
+    for fn in reversed(enclosing):
+        outer = _py_func_declares_outer(fn, name)
+        state, _, _ = _python_body_binding(fn.body, name)
+        if outer in ("global", "nonlocal"):
+            if state != "none":
+                return "uncertain"
+            if outer == "global":
+                return "none"
+            continue
+        if state != "none":
+            return state
+        if _py_func_has_param(fn, name):
+            return "uncertain"
+    return "none"
+
+
+def _py_caller_scope_state(
+    parsed: ast.Module, module_qn: str, caller_qn: str, name: str
+) -> str:
+    """Return the innermost enclosing function's binding state for `name`:
+    `import` (local import shadows module scope), `none` (reads module scope),
+    or another state when locally bound."""
+    return _py_enclosing_scope_state(
+        _py_enclosing_defs(parsed, module_qn, caller_qn), name
+    )
+
+
+def _py_ast_directly_binds_name(parsed: ast.Module, name: str) -> bool:
+    """Whether `parsed` binds or mutates `name` directly at module scope
+    (excluding plain top-level `from ... import *`)."""
+    for stmt in parsed.body:
+        if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            if stmt.name == name or _py_def_header_touches_module_name(stmt, name):
+                return True
+        elif isinstance(stmt, ast.Import | ast.ImportFrom):
+            if _py_import_effect(stmt, name) == "import":
+                return True
+        elif _py_stmt_touches_module_name(stmt, name):
+            return True
+    return False
+
+
+def _py_node_mentions_dunder_all(node: ast.AST) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id == cs.PY_DUNDER_ALL
+    if isinstance(node, ast.Constant):
+        return node.value == cs.PY_DUNDER_ALL
+    if isinstance(node, ast.alias):
+        return cs.PY_DUNDER_ALL in {node.name, node.asname}
+    return (
+        isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+        and node.name == cs.PY_DUNDER_ALL
+    )
+
+
+def _py_module_may_define_dunder_all(parsed: ast.Module) -> bool:
+    """Whether `parsed` mentions or could dynamically define `__all__`."""
+    return any(_py_node_mentions_dunder_all(node) for node in ast.walk(parsed))

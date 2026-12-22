@@ -12,6 +12,7 @@ import os
 import socket
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -693,6 +694,7 @@ def test_unanswered_or_hung_child_blocks_auth_check_and_reaps_process(
     guarded_stack: StackManager,
     debug_records: list[tuple[str, str]],
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     # Timed-out anonymous probes raise; login check returns False; partial stderr (bytes or str) reaches debug log.
     for printed in (
@@ -773,8 +775,17 @@ def test_unanswered_or_hung_child_blocks_auth_check_and_reaps_process(
     assert answers == []
 
     # Real hanging child process is killed, reaped, and its stderr reaches debug log.
+    # Wait for the child to flush stderr before subprocess.run starts its 1.0s
+    # timeout clock so slow Python startup under CI load cannot kill it first.
     debug_records.clear()
-    hangs = "import sys, time\nsys.stderr.write('mg_raw_transport_recv: partial\\n')\nsys.stderr.flush()\ntime.sleep(60)"
+    ready = tmp_path / "probe_ready"
+    hangs = (
+        "import pathlib, sys, time\n"
+        "sys.stderr.write('mg_raw_transport_recv: partial\\n')\n"
+        "sys.stderr.flush()\n"
+        f"pathlib.Path({str(ready)!r}).write_text('1', encoding='utf-8')\n"
+        "time.sleep(60)"
+    )
     monkeypatch.setattr(
         health, "_mgclient_probe_command", lambda: [sys.executable, "-c", hangs]
     )
@@ -785,10 +796,16 @@ def test_unanswered_or_hung_child_blocks_auth_check_and_reaps_process(
     def _track_popen(*args: list[str], **kwargs: object) -> subprocess.Popen[str]:
         proc = real_popen(*args, **kwargs)
         started.append(proc)
+        deadline = time.monotonic() + 30.0
+        while (
+            not ready.exists() and proc.poll() is None and time.monotonic() < deadline
+        ):
+            time.sleep(0.01)
         return proc
 
     monkeypatch.setattr(subprocess, "Popen", _track_popen)
     assert not health._bolt_reachable(LOOPBACK, 7687, LOGIN)
+    assert ready.exists()
     assert len(started) == 1
     assert started[0].returncode not in (None, 0)
     assert _noise(debug_records) == ["DEBUG"]
