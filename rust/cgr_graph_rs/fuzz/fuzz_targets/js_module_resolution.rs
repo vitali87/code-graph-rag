@@ -153,7 +153,7 @@ fn specifier(input: &mut Input<'_>) -> String {
     }
     let mut out = (*input.pick(SPECIFIERS)).to_owned();
     if input.bool() {
-        out.push_str(input.pick(&["/a", "/src/a", ".js", "/", "/*"]));
+        out.push_str(*input.pick(&["/a", "/src/a", ".js", "/", "/*"]));
     }
     out
 }
