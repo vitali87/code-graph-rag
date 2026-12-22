@@ -45,14 +45,38 @@ def test_unit_runner_override_applies_only_to_ubuntu() -> None:
 
 def test_semantic_jobs_avoid_archiving_large_wheels_on_disposable_workers() -> None:
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-    for name in ("typecheck", "test-unit"):
+    sonar_jobs = yaml.safe_load(
+        WORKFLOW.with_name("sonarcloud.yml").read_text(encoding="utf-8")
+    )["jobs"]
+    for name, job, expected in (
+        (
+            "typecheck",
+            jobs["typecheck"],
+            "${{ runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' }}",
+        ),
+        (
+            "test-unit",
+            jobs["test-unit"],
+            "${{ runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' }}",
+        ),
+        (
+            "test-integration",
+            jobs["test-integration"],
+            "${{ github.ref == 'refs/heads/main' }}",
+        ),
+        (
+            "sonarcloud",
+            sonar_jobs["sonarcloud"],
+            "${{ runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' }}",
+        ),
+    ):
         setup = next(
             step["with"]
-            for step in jobs[name]["steps"]
+            for step in job["steps"]
             if step.get("uses", "").startswith("astral-sh/setup-uv@")
         )
-        assert setup["enable-cache"] is True
-        assert setup["save-cache"] == "${{ runner.environment != 'self-hosted' }}"
+        assert setup["enable-cache"] is True, name
+        assert setup["save-cache"] == expected, name
 
 
 def test_go_timeout_follows_runner_selection() -> None:

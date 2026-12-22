@@ -55,7 +55,7 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
-          save-cache: ${{ runner.environment != 'self-hosted' }}
+          save-cache: ${{ runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' }}
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
 
       - name: Set up Python
@@ -78,9 +78,19 @@ jobs:
           fi
 
       # This job runs the same unit suite as ci.yml, so it hits the same
-      # embedding-model download and the same 429s (issue #1092).
+      # embedding-model download and the same 429s (issue #1092). Only main
+      # writes the 934 MB cache entry; PRs restore from main without writing
+      # unshareable per-PR copies that evict main's cache past the 10 GB cap.
       - name: Cache HuggingFace hub
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/huggingface
+          key: hf-unixcoder-base-${{ runner.os }}-v1
+
+      - name: Restore HuggingFace hub cache
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/huggingface
           key: hf-unixcoder-base-${{ runner.os }}-v1
@@ -96,17 +106,18 @@ jobs:
             echo "embedding model already cached locally"
             exit 0
           fi
-          for attempt in 1 2 3 4 5; do
+          for attempt in 1 2 3 4 5 6; do
             if uv run --no-sync python -c "
           from huggingface_hub import snapshot_download
           snapshot_download('microsoft/unixcoder-base')
           "; then
               exit 0
             fi
-            echo "prefetch attempt $attempt failed; retrying"
-            sleep $((attempt * 20))
+            delay=$((attempt * 15 + RANDOM % 15))
+            echo "prefetch attempt $attempt failed; retrying in ${delay}s"
+            sleep "$delay"
           done
-          echo "could not fetch the embedding model after 5 attempts"
+          echo "could not fetch the embedding model after 6 attempts"
           exit 1
 
       # PEP 669 sys.monitoring (Python 3.12+): records identical line coverage
