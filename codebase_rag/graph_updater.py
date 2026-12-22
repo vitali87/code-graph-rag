@@ -24,7 +24,7 @@ from collections.abc import (
 )
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Concatenate, NamedTuple, Self, cast
@@ -436,13 +436,38 @@ def _under_any_project(qualified_name: object, projects: Sequence[str]) -> bool:
     )
 
 
-def _log_embedding_progress(embedded_count: int, total: int) -> None:
-    if (
-        embedded_count > 0
-        and embedded_count % settings.EMBEDDING_PROGRESS_INTERVAL == 0
-    ):
-        logger.debug(
-            "Generated {done}/{total} embeddings", done=embedded_count, total=total
+@dataclass(slots=True)
+class _EmbeddingProgress:
+    total: int
+    started: float
+    reported: int = 0
+    last_info: float | None = None
+
+    def report(self, processed: int, saved: int) -> None:
+        # The pass can skip source rows and the store can reject a batch.
+        # Estimate the remaining work from rows scanned, not vectors saved.
+        if (
+            processed >= self.total
+            or processed - self.reported < settings.EMBEDDING_PROGRESS_INTERVAL
+        ):
+            return
+        now = time.monotonic()
+        self.reported = processed
+        remaining = (now - self.started) * (self.total - processed) / processed
+        if (
+            self.last_info is None
+            or now - self.last_info >= cs.EMBEDDING_PROGRESS_MIN_SECONDS
+        ):
+            self.last_info = now
+            log = logger.info
+        else:
+            log = logger.debug
+        log(
+            "Embedding progress {done}/{total} processed, {saved} saved, ETA {eta}",
+            done=processed,
+            total=self.total,
+            saved=saved,
+            eta=timedelta(seconds=round(remaining)),
         )
 
 
@@ -11578,16 +11603,19 @@ class GraphUpdater:
                 if deleted_key not in deleted_set:
                     self.remove_file_from_state(deleted_path)
                     self._delete_module_entities(deleted_key)
-                if isinstance(self.ingestor, QueryProtocol):
-                    # Keyed on the absolute path: a sibling project's File
-                    # node can share the relative path (issue #897). The
-                    # entry's own identity, as the File was indexed: a file
-                    # replaced by a link resolves to the link's target, whose
-                    # File this deleted instead (#2451 review).
-                    self.ingestor.execute_write(
-                        cs.CYPHER_DELETE_FILE,
-                        {cs.KEY_PATH: cached_file_identity_posix(deleted_path)},
-                    )
+                self._drop_file_node(deleted_path)
+
+    def _drop_file_node(self, path: Path) -> None:
+        if not isinstance(self.ingestor, QueryProtocol):
+            return
+        # Use the entry's own identity, even when a link replaced it
+        # (#2451). A regular file still on disk has only left this project's
+        # walk. Another project can still keep it in the same Folder (#3650).
+        identity = cached_file_identity_posix(path)
+        if not path_utils.is_symlink_entry(path) and path_utils.is_regular_file(path):
+            self._release_entry(self.ingestor, identity, cs.NodeLabel.FILE)
+        else:
+            self.ingestor.execute_write(cs.CYPHER_DELETE_FILE, {cs.KEY_PATH: identity})
 
     def _write_file_plan(
         self,
@@ -13651,15 +13679,7 @@ class GraphUpdater:
             self._delete_module_entities(key)
             # A deleted file invalidates the same layout caches reparse does.
             _reset_layout_caches(import_processor, path)
-            if isinstance(self.ingestor, QueryProtocol):
-                # Keyed on the absolute path: a sibling project's File node
-                # can share the relative path (issue #897). The entry's own
-                # identity, as the File was indexed: a file replaced by a
-                # link resolves to the link's target (#2451 review).
-                self.ingestor.execute_write(
-                    cs.CYPHER_DELETE_FILE,
-                    {cs.KEY_PATH: cached_file_identity_posix(path)},
-                )
+            self._drop_file_node(path)
 
     def _reingest_reparse(
         self, reparse: dict[str, Path], gone: dict[str, Path]
@@ -14652,26 +14672,26 @@ class GraphUpdater:
                 elif delete_query == cs.CYPHER_DELETE_PACKAGE_BY_QN:
                     self._delete_package(ingestor, orphan.key, orphan.absolute_path)
                 elif orphan.unadmitted:
-                    self._release_folder(ingestor, orphan.key)
+                    self._release_entry(ingestor, orphan.key, cs.NodeLabel.FOLDER)
                 else:
                     ingestor.execute_write(delete_query, {cs.KEY_PATH: orphan.key})
         return len(orphans)
 
-    def _release_folder(self, ingestor: QueryProtocol, absolute_path: str) -> None:
-        """Drop this project's hold on a Folder its walk no longer admits.
-
-        The Folder goes only when no other project still claims it: one keyed
-        on its absolute path is shared by every project over these files, and
-        a DETACH DELETE took it, with every Module it holds, out of a project
-        that still admits the directory (#2884 review).
-        """
+    def _release_entry(
+        self, ingestor: QueryProtocol, absolute_path: str, label: cs.NodeLabel
+    ) -> None:
+        """Release this project's claim, deleting only an unshared entry."""
         params: PropertyParams = {
             cs.KEY_PATH: absolute_path,
             cs.KEY_PROJECT_NAME: self.project_name,
             cs.KEY_PROJECT_PREFIX: f"{self.project_name}{cs.SEPARATOR_DOT}",
         }
-        ingestor.execute_write(cq.CYPHER_RELEASE_FOLDER, params)
-        ingestor.execute_write(cq.CYPHER_DELETE_UNCLAIMED_FOLDER, params)
+        if label == cs.NodeLabel.FOLDER:
+            ingestor.execute_write(cq.CYPHER_RELEASE_FOLDER, params)
+            ingestor.execute_write(cq.CYPHER_DELETE_UNCLAIMED_FOLDER, params)
+        else:
+            ingestor.execute_write(cq.CYPHER_RELEASE_FILE, params)
+            ingestor.execute_write(cq.CYPHER_DELETE_UNCLAIMED_FILE, params)
 
     def _delete_package(
         self, ingestor: QueryProtocol, qualified_name: str, absolute_path: str
@@ -14927,7 +14947,11 @@ class GraphUpdater:
             return
 
         try:
-            from .embedder import embed_code_batch, get_embedding_cache
+            from .embedder import (
+                _embeddings_on_cpu,
+                embed_code_batch,
+                get_embedding_cache,
+            )
             from .vector_store import (
                 close_qdrant_client,
                 delete_stale_embeddings,
@@ -14970,6 +14994,12 @@ class GraphUpdater:
             expected: dict[int, EmbeddingSymbol] = {}
             pending: list[tuple[int, EmbeddingSymbol, str]] = []
             flush_at = settings.QDRANT_BATCH_SIZE
+            if len(results) > flush_at and _embeddings_on_cpu():
+                logger.info(
+                    "Embedding on CPU can take a long time for large repositories."
+                    " Use --no-embeddings to skip this pass."
+                )
+            progress = _EmbeddingProgress(len(results), time.monotonic())
             project_name = self.project_name
 
             def store(points: list[EmbeddingPoint]) -> int:
@@ -14980,14 +15010,14 @@ class GraphUpdater:
                     pending, expected, stored_ids, embed_code_batch, store
                 )
 
-            for row in results:
+            for processed, row in enumerate(results, start=1):
                 candidate = self._embedding_candidate(row)
                 if candidate is None:
                     continue
                 pending.append(candidate)
                 if len(pending) >= flush_at:
                     embedded_count += flush()
-                    _log_embedding_progress(embedded_count, len(results))
+                    progress.report(processed, embedded_count)
 
             embedded_count += flush()
 
