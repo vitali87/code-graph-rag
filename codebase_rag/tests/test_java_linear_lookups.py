@@ -2,8 +2,9 @@
 
 The variable map walked its scope once per kind of declaration, a lookup of a
 name in a file walked the whole file again for each name, and a nested type was
-found by listing every definition of the module. The bounds below count nodes
-and rows, never time, so they hold on any machine.
+found by listing every definition of the module. A method's return type was read
+from its file again for every call to it. The bounds below count nodes and rows,
+never time, so they hold on any machine.
 """
 
 from __future__ import annotations
@@ -171,6 +172,54 @@ def test_an_edited_file_is_read_from_its_new_tree(tmp_path: Path) -> None:
     assert engine._lookup_variable_type("in", MODULE) == "Stream"
 
 
+RETURNS = """
+class Till {
+  Coin change(int cents) { return null; }
+  Note change(String label) { return null; }
+}
+"""
+
+
+def test_a_return_type_is_read_from_its_file_once(tmp_path: Path) -> None:
+    tree = _Tree(RETURNS)
+    engine, _, _ = _engine(tmp_path, {MODULE: _Counted(tree.root)})
+    till = f"{MODULE}.Till"
+    assert engine._find_method_return_type(till, "change", ("int",)) == "Coin"
+    assert engine._find_method_return_type(till, "refund") is None
+    _Counted.opened = 0
+
+    assert engine._find_method_return_type(till, "change", ("int",)) == "Coin"
+    # That a class has no such method is remembered too.
+    assert engine._find_method_return_type(till, "refund") is None
+
+    assert _Counted.opened == 0
+
+
+def test_a_return_type_is_not_another_overloads_or_another_files(
+    tmp_path: Path,
+) -> None:
+    other = _Tree("class Till { Card change(int cents) { return null; } }")
+    engine, _, _ = _engine(tmp_path, {MODULE: _Tree(RETURNS).root, OTHER: other.root})
+    find = engine._find_method_return_type
+    assert find(f"{MODULE}.Till", "change", ("int",)) == "Coin"
+
+    assert find(f"{MODULE}.Till", "change", ("String",)) == "Note"
+    assert find(f"{OTHER}.Till", "change", ("int",)) == "Card"
+    assert find(f"{MODULE}.Till", "refund", ("int",)) is None
+
+
+def test_a_return_type_an_edit_changed_is_read_again(tmp_path: Path) -> None:
+    engine, _, loaded = _engine(tmp_path, {MODULE: _Tree(RETURNS).root})
+    till = f"{MODULE}.Till"
+    assert engine._find_method_return_type(till, "change", ("int",)) == "Coin"
+
+    (path,) = loaded
+    loaded[path] = _Tree(RETURNS.replace("Coin", "Token")).root
+    engine.reset_resolution_memos()
+
+    assert engine._find_method_return_type(till, "change", ("int",)) == "Token"
+
+
 def _register(registry: FunctionRegistryTrie, **kinds: NodeType) -> None:
     for name, kind in kinds.items():
         registry[f"{MODULE}.{name.replace('__', '.')}"] = kind
@@ -216,6 +265,18 @@ def test_a_name_that_is_no_single_nested_type_stays_unresolved(tmp_path: Path) -
     assert engine._module_local_type("Crate", MODULE) is None
     assert engine._module_local_type("Pallet", MODULE) is None
     assert engine._module_local_type("ot", MODULE) is None
+
+
+def test_a_type_under_a_double_underscore_name_counts(tmp_path: Path) -> None:
+    # Listing the module left these out: the registry's tree reads a segment
+    # named like its own keys as one of them.
+    engine, registry, _ = _engine(tmp_path, {})
+    registry[f"{MODULE}.__Shop.Slot"] = NodeType.CLASS
+    assert engine._module_local_type("Slot", MODULE) == f"{MODULE}.__Shop.Slot"
+
+    # So a second type of the name leaves it unresolved, as two others would.
+    registry[f"{MODULE}.Shop.Slot"] = NodeType.CLASS
+    assert engine._module_local_type("Slot", MODULE) is None
 
 
 def test_the_kept_walks_are_few() -> None:
