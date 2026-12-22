@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 from functools import lru_cache
 from pathlib import Path
 from types import ModuleType
@@ -202,6 +203,7 @@ def _parse_embedding_rows(response: httpx.Response, expected: int) -> list[list[
 
 if has_torch() and has_transformers():
     _LAZY_TORCH_EXPORTS = frozenset({"torch", "np", "UniXcoder"})
+    _LAZY_IMPORT_LOCK = threading.Lock()
 
     def _ensure_torch_stack() -> None:
         # Defer importing torch, numpy, and transformers until local UniXcoder
@@ -209,18 +211,21 @@ if has_torch() and has_transformers():
         # avoiding ~700 MB RSS overhead for OpenAI-only callers and non-ML
         # test workers.
         module_globals = globals()
-        if "torch" not in module_globals:
-            import torch as torch_mod
+        if _LAZY_TORCH_EXPORTS.issubset(module_globals):
+            return
+        with _LAZY_IMPORT_LOCK:
+            if "torch" not in module_globals:
+                import torch as torch_mod
 
-            module_globals["torch"] = torch_mod
-        if "np" not in module_globals:
-            import numpy as np_mod
+                module_globals["torch"] = torch_mod
+            if "np" not in module_globals:
+                import numpy as np_mod
 
-            module_globals["np"] = np_mod
-        if "UniXcoder" not in module_globals:
-            from .unixcoder import UniXcoder as unixcoder_cls
+                module_globals["np"] = np_mod
+            if "UniXcoder" not in module_globals:
+                from .unixcoder import UniXcoder as unixcoder_cls
 
-            module_globals["UniXcoder"] = unixcoder_cls
+                module_globals["UniXcoder"] = unixcoder_cls
 
     def __getattr__(name: str) -> ModuleType | type[UniXcoder]:
         if name in _LAZY_TORCH_EXPORTS:

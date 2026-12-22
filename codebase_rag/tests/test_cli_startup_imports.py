@@ -168,6 +168,27 @@ def test_embedder_and_vector_store_defer_heavy_ml_and_backend_imports() -> None:
         "        raise AssertionError('expected AttributeError')\n",
         (),
     )
+    # Concurrent cold Milvus initialization must serialize the temporary
+    # MILVUS_URI mask so the original environment value is always restored.
+    _loaded_by(
+        "import os, threading\n"
+        "os.environ['MILVUS_URI'] = './concurrent_milvus.db'\n"
+        "import codebase_rag.vector_store as vs\n"
+        "barrier = threading.Barrier(4)\n"
+        "errors = []\n"
+        "def worker():\n"
+        "    try:\n"
+        "        barrier.wait()\n"
+        "        _ = vs.MilvusClient\n"
+        "    except Exception as exc:\n"
+        "        errors.append(exc)\n"
+        "threads = [threading.Thread(target=worker) for _ in range(4)]\n"
+        "for t in threads: t.start()\n"
+        "for t in threads: t.join()\n"
+        "assert not errors, errors\n"
+        "assert os.environ.get('MILVUS_URI') == './concurrent_milvus.db'\n",
+        (),
+    )
     # In-process check so coverage observes the unknown-attribute error path
     # without triggering any heavy lazy import.
     import pytest

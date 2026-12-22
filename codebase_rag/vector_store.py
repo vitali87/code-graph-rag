@@ -3,6 +3,7 @@ from __future__ import annotations
 import atexit
 import json
 import os
+import threading
 import time
 import uuid
 from collections.abc import (
@@ -153,6 +154,7 @@ _BUNDLED_QDRANT_PROBED = False
 
 _QDRANT_EXPORTS = frozenset({"QdrantClient", "Distance", "PointStruct", "VectorParams"})
 _MILVUS_EXPORTS = frozenset({"DataType", "MilvusClient"})
+_LAZY_IMPORT_LOCK = threading.Lock()
 
 
 def _ensure_qdrant() -> None:
@@ -162,15 +164,18 @@ def _ensure_qdrant() -> None:
     module_globals = globals()
     if _QDRANT_EXPORTS.issubset(module_globals) or not has_qdrant_client():
         return
-    from qdrant_client import QdrantClient as qdrant_client_cls
-    from qdrant_client.models import Distance as distance_cls
-    from qdrant_client.models import PointStruct as point_struct_cls
-    from qdrant_client.models import VectorParams as vector_params_cls
+    with _LAZY_IMPORT_LOCK:
+        if _QDRANT_EXPORTS.issubset(module_globals) or not has_qdrant_client():
+            return
+        from qdrant_client import QdrantClient as qdrant_client_cls
+        from qdrant_client.models import Distance as distance_cls
+        from qdrant_client.models import PointStruct as point_struct_cls
+        from qdrant_client.models import VectorParams as vector_params_cls
 
-    module_globals.setdefault("QdrantClient", qdrant_client_cls)
-    module_globals.setdefault("Distance", distance_cls)
-    module_globals.setdefault("PointStruct", point_struct_cls)
-    module_globals.setdefault("VectorParams", vector_params_cls)
+        module_globals.setdefault("QdrantClient", qdrant_client_cls)
+        module_globals.setdefault("Distance", distance_cls)
+        module_globals.setdefault("PointStruct", point_struct_cls)
+        module_globals.setdefault("VectorParams", vector_params_cls)
 
 
 @contextmanager
@@ -204,15 +209,20 @@ def _milvus_uri_shown_to_pymilvus_only_if_a_server() -> Generator[None]:
 def _ensure_milvus() -> None:
     # Defer importing pymilvus (which pulls in pandas, pyarrow, and gRPC)
     # until Milvus is actually used or patched via module attribute.
+    # Serialized by _LAZY_IMPORT_LOCK so concurrent first-use threads cannot
+    # overlap _milvus_uri_shown_to_pymilvus_only_if_a_server()'s env masking.
     module_globals = globals()
     if _MILVUS_EXPORTS.issubset(module_globals) or not has_pymilvus():
         return
-    with _milvus_uri_shown_to_pymilvus_only_if_a_server():
-        from pymilvus import DataType as data_type_cls
-        from pymilvus import MilvusClient as milvus_client_cls
+    with _LAZY_IMPORT_LOCK:
+        if _MILVUS_EXPORTS.issubset(module_globals) or not has_pymilvus():
+            return
+        with _milvus_uri_shown_to_pymilvus_only_if_a_server():
+            from pymilvus import DataType as data_type_cls
+            from pymilvus import MilvusClient as milvus_client_cls
 
-    module_globals.setdefault("DataType", data_type_cls)
-    module_globals.setdefault("MilvusClient", milvus_client_cls)
+        module_globals.setdefault("DataType", data_type_cls)
+        module_globals.setdefault("MilvusClient", milvus_client_cls)
 
 
 def __getattr__(
