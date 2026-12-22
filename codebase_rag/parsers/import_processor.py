@@ -2081,6 +2081,37 @@ def _php_use_group(use_node: Node) -> tuple[str, list[Node]] | None:
     return cs.SEPARATOR_DOT.join(parts), clauses
 
 
+def _php_use_clause_path(clause: Node, prefix: str) -> str | None:
+    qn_node = next(
+        (c for c in clause.named_children if c.type == cs.TS_PHP_QUALIFIED_NAME),
+        None,
+    )
+    if qn_node is not None:
+        # A leading separator makes a name absolute. It adds no namespace
+        # component, and `use \Foo` has no module prefix, just like `use Foo`.
+        imported_path = safe_decode_with_fallback(qn_node).lstrip(
+            cs.PHP_NAMESPACE_SEPARATOR
+        )
+        if not imported_path or (
+            not prefix and cs.PHP_NAMESPACE_SEPARATOR not in imported_path
+        ):
+            return None
+        return imported_path.replace(cs.PHP_NAMESPACE_SEPARATOR, cs.SEPARATOR_DOT)
+    if not prefix:
+        return None
+    alias_node = clause.child_by_field_name(cs.FIELD_ALIAS)
+    alias_at = alias_node.start_byte if alias_node is not None else None
+    name_node = next(
+        (
+            child
+            for child in clause.named_children
+            if child.type == cs.TS_PHP_NAME and child.start_byte != alias_at
+        ),
+        None,
+    )
+    return safe_decode_with_fallback(name_node) or None
+
+
 def _php_use_clause_binding(clause: Node, prefix: str = "") -> tuple[str, str] | None:
     """Return (imported dotted path, local name) for one `use` clause.
 
@@ -2088,30 +2119,8 @@ def _php_use_clause_binding(clause: Node, prefix: str = "") -> tuple[str, str] |
     name is a class only under that prefix: a top-level `use Foo` has never
     been bound.
     """
-    qn_node = next(
-        (c for c in clause.named_children if c.type == cs.TS_PHP_QUALIFIED_NAME),
-        None,
-    )
-    if qn_node is not None:
-        imported_path = safe_decode_with_fallback(qn_node)
-        if not imported_path:
-            return None
-        imported_path = imported_path.replace("\\", cs.SEPARATOR_DOT)
-    elif prefix:
-        alias_node = clause.child_by_field_name(cs.FIELD_ALIAS)
-        alias_at = alias_node.start_byte if alias_node is not None else None
-        name_node = next(
-            (
-                child
-                for child in clause.named_children
-                if child.type == cs.TS_PHP_NAME and child.start_byte != alias_at
-            ),
-            None,
-        )
-        imported_path = safe_decode_with_fallback(name_node)
-        if not imported_path:
-            return None
-    else:
+    imported_path = _php_use_clause_path(clause, prefix)
+    if not imported_path:
         return None
     if prefix:
         imported_path = f"{prefix}{cs.SEPARATOR_DOT}{imported_path}"
