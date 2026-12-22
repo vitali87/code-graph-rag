@@ -332,19 +332,13 @@ EDIT_INVALID_MODE = "Invalid file mode {mode!r} in edit history."
 # Mode of the exclusively created temp sibling before the target's mode is
 # copied onto it: owner-only, so nothing reads staged bytes mid-write.
 EDIT_TEMP_FILE_MODE = 0o600
-# Approvals of repositories' .cgr.md files, under CGR_HOME (issue #3456).
-TRUSTED_INSTRUCTIONS_FILENAME = "trusted_instructions.json"
 ENV_CGR_HOME = "CGR_HOME"
-TRUST_STORE_FILE_MODE = 0o600
-TRUST_STORE_DIR_MODE = 0o700
-# Size caps for repository-supplied instruction and ignore files.
-CGR_INSTRUCTIONS_MAX_BYTES = 64 * 1024
+# Size cap for repository-supplied ignore files.
 CGR_IGNORE_FILE_MAX_BYTES = 1024 * 1024
 # Read only from the environment cgr starts with, never from `.env` in the
 # working directory, which usually belongs to the repository being analysed.
 ENVIRONMENT_ONLY_SETTINGS = frozenset(
     {
-        "CGR_TRUST_PROJECT_INSTRUCTIONS",
         "CGR_ALLOW_SENSITIVE_READS",
         "CGR_ALLOW_SENSITIVE_WRITES",
     }

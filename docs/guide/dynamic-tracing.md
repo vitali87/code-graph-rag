@@ -47,9 +47,8 @@ pytest --cgr-trace
 *Recorded on pytest-dev/pluggy, with code-graph-rag installed in the project's test environment.*
 
 The overlay leaves the project's dependencies untouched; installing the package
-adds cgr's own dependencies (pydantic-ai and the rest) to the test
-environment. The `cgr trace ingest` step below runs with the `cgr` you already
-have on your PATH.
+adds cgr's own dependencies to the test environment. The `cgr trace ingest` step
+below runs with the `cgr` you already have on your PATH.
 
 This writes `cgr-trace.jsonl` (override with `--cgr-trace-output PATH`). Each
 test's node id is attached to the calls it triggered, so an edge in the graph

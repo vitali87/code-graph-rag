@@ -17,7 +17,7 @@ from collections.abc import Callable, Generator
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from loguru import logger
@@ -263,7 +263,6 @@ def graphs(
             side_effect=lambda _batch: instances[settings.MEMGRAPH_PORT],
         ),
         patch("codebase_rag.cli.StackManager") as manager,
-        patch("codebase_rag.cli._update_and_validate_models"),
         patch("codebase_rag.cli.clear_all_embeddings"),
         patch("codebase_rag.cli.delete_project_embeddings"),
     ):
@@ -914,7 +913,6 @@ class TestEverySyncRecordsItsTime:
         registry = MCPToolsRegistry(
             project_root=str(repo),
             ingestor=graphs[THIS_GRAPH],
-            cypher_gen=MagicMock(),
         )
 
         registry._update_repository_sync()

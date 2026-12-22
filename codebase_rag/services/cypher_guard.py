@@ -1,20 +1,20 @@
-"""Keep LLM-generated Cypher read-only.
+"""Keep untrusted Cypher queries read-only.
 
-A generated query is untrusted: the model that writes it reads repository
-content, so a prompt injection can steer it. Two layers stand between it
-and the database:
+Two layers stand between an untrusted Cypher query (for example from MCP
+`run_cypher`) and the database:
 
-* Text checks (`services.llm`) reject write keywords and disallowed
-  procedure CALLs. They run on `mask_literals_and_comments` output, so a
-  keyword inside a string literal is not a false positive and a procedure
-  name hidden behind backticks or a comment is still seen.
+* Text checks in this module reject write keywords, memory-limit overrides,
+  unbounded variable-length paths, and disallowed procedure CALLs. They run
+  on `mask_literals_and_comments` output, so a keyword inside a string
+  literal is not a false positive and a procedure name hidden behind
+  backticks or a comment is still seen.
 * The engine itself, via `MemgraphIngestor.fetch_read_only`: the query is
   planned with EXPLAIN and `check_plan` refuses it unless every operator the
-  planner reports is a known read operator and every procedure is allowed. The plan names what will
-  actually execute, whatever the query text looks like. Neo4j also runs the
-  query in a READ access-mode session, but its driver documents that mode
-  as routing, not access control, so the plan check is the boundary on
-  both engines.
+  planner reports is a known read operator and every procedure is allowed.
+  The plan names what will actually execute, whatever the query text looks
+  like. Neo4j also runs the query in a READ access-mode session, but its
+  driver documents that mode as routing, not access control, so the plan
+  check is the boundary on both engines.
 """
 
 from __future__ import annotations
@@ -28,6 +28,77 @@ from .. import exceptions as ex
 _BACKTICK = cs.CYPHER_BACKTICK
 _PLAN_OPERATOR = re.compile("[A-Za-z]+")
 _PLAN_PROCEDURE = re.compile("CallProcedure<([^>]*)>")
+_COMMENT_OR_WS = r"(?:\s|//[^\n]*|/\*.*?\*/)+"
+
+
+def _build_keyword_pattern(keyword: str) -> re.Pattern[str]:
+    parts = keyword.split()
+    if len(parts) == 1:
+        return re.compile(rf"\b{re.escape(parts[0])}\b")
+    joined = _COMMENT_OR_WS.join(re.escape(p) for p in parts)
+    return re.compile(rf"\b{joined}\b", re.DOTALL)
+
+
+_CYPHER_DANGEROUS_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    (kw, _build_keyword_pattern(kw)) for kw in cs.CYPHER_DANGEROUS_KEYWORDS
+]
+
+# Relationship bracket openers (`-[...]` and `<-[...]`), variable-length
+# bounds after `*`, and quantified relationship suffixes (`]->+`, `]->*`,
+# `]->{1,}`, `]->{1,500}`, and undirected/incoming equivalents). Brackets are
+# matched with a nesting-aware scan so list literals inside predicates
+# (`-[r:R WHERE 1 IN [1]]->+`) do not terminate the bracket early.
+_REL_BRACKET_OPEN = re.compile(r"-\s*\[")
+_VARLEN_BOUNDS = re.compile(r"\s*(\d*)\s*(\.\.\s*(\d*))?")
+_REL_ARROW_QUANTIFIER = re.compile(r"\s*->?\s*(?:([+*])|\{([0-9,\s]*)\})")
+# Match a Cypher relationship between node patterns inside a QPP:
+# `(a)-[:R]->(b)`, `(a)<-[:R]-(b)`, `(a)-[:R]-(b)`, `(a)-->(b)`, `(a)<--(b)`,
+# `(a)--(b)`. Uses `-{2}` rather than a literal HTML-comment closer so static
+# HTML-filter heuristics do not flag a Cypher arrow.
+_QPP_BARE_REL_PATTERN = re.compile(r"\)\s*<?-{2}>?\s*\(")
+_QPP_NODE_REL_OPEN = re.compile(r"\)\s*<?-\s*\[")
+_QPP_REL_CLOSE_NODE = re.compile(r"\s*->?\s*\(")
+_QPP_QUANTIFIER_PATTERN = re.compile(r"\s*(?:([+*])|\{([0-9,\s]*)\})")
+_QPP_PRECEDING_KEYWORDS = frozenset(
+    {
+        "MATCH",
+        "OPTIONAL",
+        "WHERE",
+        "AND",
+        "OR",
+        "XOR",
+        "NOT",
+        "CASE",
+        "WHEN",
+        "THEN",
+        "ELSE",
+        "RETURN",
+        "WITH",
+        "DISTINCT",
+        "AS",
+        "BY",
+        "IN",
+        "ON",
+        "UNION",
+        "UNWIND",
+        "YIELD",
+        "CALL",
+        "EXISTS",
+        "SHORTEST",
+        "ALL",
+        "ANY",
+        "GROUPS",
+        "PATH",
+        "PATHS",
+    }
+)
+_PRECEDING_IDENTIFIER = re.compile(r"([A-Za-z_]\w*)\s*$")
+_MEMORY_LIMIT_CLAUSE_PATTERN = _build_keyword_pattern("QUERY MEMORY LIMIT")
+# Runs on masked text, where comments are spaces and backtick identifiers
+# are bare, so `CALL /*x*/ `mg.x`()` is seen as `CALL mg.x()`. Whitespace
+# around the dots is legal Cypher and removed before the allowlist check.
+_PROCEDURE_CALL_PATTERN = re.compile(r"\bCALL\s+(\w+(?:\s*\.\s*\w+)*)", re.IGNORECASE)
+_WHITESPACE = re.compile(r"\s+")
 
 
 def _preserve_span(query: str, start: int, end: int) -> str:
@@ -136,10 +207,169 @@ def _backtick_identifier(query: str, start: int) -> tuple[int, str]:
 
 
 def is_allowed_procedure(name: str) -> bool:
-    """Whether a generated query may CALL this procedure."""
+    """Whether a read-only query may CALL this procedure."""
     return name not in cs.CYPHER_DENIED_PROCEDURES and name.startswith(
         tuple(cs.CYPHER_ALLOWED_PROCEDURE_PREFIXES)
     )
+
+
+def validate_cypher_read_only(query: str) -> None:
+    upper_query = mask_literals_and_comments(query).upper()
+    for keyword, pattern in _CYPHER_DANGEROUS_PATTERNS:
+        if pattern.search(upper_query):
+            raise ex.ReadOnlyQueryError(
+                f"Destructive Cypher query rejected (found '{keyword}'): {query}"
+            )
+
+
+def validate_no_memory_limit_override(query: str) -> None:
+    upper_query = mask_literals_and_comments(query).upper()
+    if _MEMORY_LIMIT_CLAUSE_PATTERN.search(upper_query):
+        raise ex.ReadOnlyQueryError(
+            f"QUERY MEMORY LIMIT clause is not allowed; query rejected: {query}"
+        )
+
+
+def _check_quantifier_bounds(
+    star_or_plus: str | None,
+    braced_body: str | None,
+    query: str,
+) -> None:
+    if star_or_plus is not None:
+        raise ex.ReadOnlyQueryError(ex.CYPHER_UNBOUNDED_PATH.format(query=query))
+    if braced_body is None:
+        return
+    parts = [part.strip() for part in braced_body.split(",")]
+    if len(parts) > 2 or any(part and not part.isdigit() for part in parts):
+        return
+    lower_raw = parts[0]
+    upper_raw = parts[1] if len(parts) == 2 else parts[0]
+    if not upper_raw or int(upper_raw) > cs.CYPHER_MAX_PATH_HOPS:
+        raise ex.ReadOnlyQueryError(ex.CYPHER_UNBOUNDED_PATH.format(query=query))
+    if lower_raw and int(lower_raw) > cs.CYPHER_MAX_PATH_HOPS:
+        raise ex.ReadOnlyQueryError(ex.CYPHER_UNBOUNDED_PATH.format(query=query))
+
+
+def _match_brackets(text: str) -> dict[int, int]:
+    """Map each `[` index to its matching `]` index in linear time."""
+    stack: list[int] = []
+    pairs: dict[int, int] = {}
+    for idx, ch in enumerate(text):
+        if ch == "[":
+            stack.append(idx)
+        elif ch == "]" and stack:
+            pairs[stack.pop()] = idx
+    return pairs
+
+
+def _first_top_level_star(body: str) -> int:
+    """Return the first `*` outside nested `[...]` / `{...}` in a bracket body."""
+    depth = 0
+    for idx, ch in enumerate(body):
+        if ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth = max(0, depth - 1)
+        elif ch == "*" and depth == 0:
+            return idx
+    return -1
+
+
+def _check_varlen_bounds(body: str, star_idx: int, query: str) -> None:
+    bounds = _VARLEN_BOUNDS.match(body, star_idx + 1)
+    if bounds is None:
+        lower_str = ""
+        upper_str = ""
+    else:
+        lower_str = bounds.group(1)
+        upper_str = bounds.group(3) if bounds.group(2) else bounds.group(1)
+    if not upper_str or int(upper_str) > cs.CYPHER_MAX_PATH_HOPS:
+        raise ex.ReadOnlyQueryError(ex.CYPHER_UNBOUNDED_PATH.format(query=query))
+    if lower_str and int(lower_str) > cs.CYPHER_MAX_PATH_HOPS:
+        raise ex.ReadOnlyQueryError(ex.CYPHER_UNBOUNDED_PATH.format(query=query))
+
+
+def _is_function_call_open(masked: str, open_idx: int) -> bool:
+    # A Cypher QPP can follow punctuation or a clause keyword (`MATCH ((a)...)+`),
+    # whereas an arbitrary identifier right before `(` (`size((a)...)*2`) is a call.
+    match = _PRECEDING_IDENTIFIER.search(masked, 0, open_idx)
+    return match is not None and match.group(1).upper() not in _QPP_PRECEDING_KEYWORDS
+
+
+def _has_qpp_relationship(
+    masked: str, start: int, end: int, bracket_pairs: dict[int, int]
+) -> bool:
+    if _QPP_BARE_REL_PATTERN.search(masked, start, end):
+        return True
+    for match in _QPP_NODE_REL_OPEN.finditer(masked, start, end):
+        rel_close = bracket_pairs.get(match.end() - 1)
+        if (
+            rel_close is not None
+            and rel_close < end
+            and _QPP_REL_CLOSE_NODE.match(masked, rel_close + 1, end)
+        ):
+            return True
+    return False
+
+
+def _check_qpp_span(
+    masked: str,
+    open_idx: int,
+    close_idx: int,
+    bracket_pairs: dict[int, int],
+    query: str,
+) -> None:
+    inner = masked[open_idx + 1 : close_idx]
+    if not inner.lstrip().startswith("("):
+        return
+    if _is_function_call_open(masked, open_idx):
+        return
+    if not _has_qpp_relationship(masked, open_idx + 1, close_idx, bracket_pairs):
+        return
+    if quant := _QPP_QUANTIFIER_PATTERN.match(masked, close_idx + 1):
+        _check_quantifier_bounds(quant.group(1), quant.group(2), query)
+
+
+def _check_quantified_path_patterns(
+    masked: str, bracket_pairs: dict[int, int], query: str
+) -> None:
+    stack: list[int] = []
+    for idx, ch in enumerate(masked):
+        if ch == "(":
+            stack.append(idx)
+        elif ch == ")" and stack:
+            _check_qpp_span(masked, stack.pop(), idx, bracket_pairs, query)
+
+
+def validate_no_unbounded_paths(query: str) -> None:
+    # Masked text, so a `*` inside a string literal or a backtick name is never
+    # read as the operator, nor a `]` in one as the bracket closing. A bare
+    # `*`, an open range (`*1..`, `*..`), a huge upper bound (> CYPHER_MAX_PATH_HOPS),
+    # a quantified relationship, or a quantified path pattern without a small
+    # upper bound is refused.
+    masked = mask_literals_and_comments(query, unquote_identifiers=False)
+    bracket_pairs = _match_brackets(masked)
+    for match in _REL_BRACKET_OPEN.finditer(masked):
+        open_idx = match.end() - 1
+        close_idx = bracket_pairs.get(open_idx)
+        if close_idx is None:
+            continue
+        body = masked[open_idx + 1 : close_idx]
+        star_idx = _first_top_level_star(body)
+        if star_idx != -1:
+            _check_varlen_bounds(body, star_idx, query)
+        if quant := _REL_ARROW_QUANTIFIER.match(masked, close_idx + 1):
+            _check_quantifier_bounds(quant.group(1), quant.group(2), query)
+    _check_quantified_path_patterns(masked, bracket_pairs, query)
+
+
+def validate_call_procedures(query: str) -> None:
+    for match in _PROCEDURE_CALL_PATTERN.finditer(mask_literals_and_comments(query)):
+        name = _WHITESPACE.sub("", match.group(1))
+        if not is_allowed_procedure(name):
+            raise ex.ReadOnlyQueryError(
+                f"CALL to procedure '{name}' is outside the read-only MAGE allowlist. Query rejected: {query}"
+            )
 
 
 class PlanOperator(NamedTuple):
@@ -201,11 +431,11 @@ def check_plan(operators: list[PlanOperator], query: str) -> None:
                 operator.procedure
             ):
                 raise ex.ReadOnlyQueryError(
-                    f"Refused to run a generated query: the database plans a CALL to procedure '{operator.procedure or operator.name}', which is outside the read-only allowlist. Query rejected: {query}"
+                    f"Refused to run a query: the database plans a CALL to procedure '{operator.procedure or operator.name}', which is outside the read-only allowlist. Query rejected: {query}"
                 )
         elif not _is_read_operator(operator.name):
             raise ex.ReadOnlyQueryError(
-                f"Refused to run a generated query: the database plans the operation '{operator.name}', which is not known to be read-only. Query rejected: {query}"
+                f"Refused to run a query: the database plans the operation '{operator.name}', which is not known to be read-only. Query rejected: {query}"
             )
 
 

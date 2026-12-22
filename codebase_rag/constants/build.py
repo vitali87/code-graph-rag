@@ -56,8 +56,8 @@ REGEX_SEARCH_CHILD_ARG = "--regex-search-child"
 # interpreter's module links GNU Readline (GPL-3.0-or-later), and PyInstaller
 # collects it whenever anything imports it (the stdlib `site` and `pdb`,
 # `websockets.cli`), which put `libreadline.so.8` inside the MIT-licensed
-# one-file binary. Every importer guards the import, and interactive input
-# goes through prompt_toolkit, so nothing loses behaviour without it.
+# one-file binary. Every importer guards the import, so nothing loses
+# behaviour without it.
 # `sqlite3` is bundled: the embedded graph, cgr's default backend, is a
 # SQLite file. Its library carries a notice entry (SQLite is public domain).
 PYINSTALLER_EXCLUDED_MODULES = ["logfire", "readline"]
@@ -80,17 +80,10 @@ VERSION_SPLIT_EQ = "=="
 VERSION_SPLIT_LT = "<"
 
 PYINSTALLER_PACKAGES: list["PyInstallerPackage"] = [
-    PyInstallerPackage(
-        name="pydantic_ai",
-        collect_all=True,
-        collect_data=True,
-        hidden_import="pydantic_ai_slim",
-    ),
     PyInstallerPackage(name="rich", collect_all=True),
     PyInstallerPackage(name="typer", collect_all=True),
     PyInstallerPackage(name="loguru", collect_all=True),
     PyInstallerPackage(name="protobuf", collect_all=True),
-    PyInstallerPackage(name="genai_prices", collect_all=True),
     # The embedded graph's Rust half, loaded by name (embedded_graph/
     # extension.py), so PyInstaller never sees an import of it.
     PyInstallerPackage(name="cgr_graph_rs", collect_all=True),

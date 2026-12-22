@@ -21,10 +21,6 @@ HEALTH_ENGINE_NAMES = {
 HEALTH_CHECK_GRAPH_INTEGRITY_FAILED = "Graph structural integrity violations"
 HEALTH_CHECK_GRAPH_INTEGRITY_SEPARATOR = "; "
 
-HEALTH_CHECK_MODEL_MISCONFIGURED = "{role} model not configured"
-HEALTH_CHECK_MODEL_MISCONFIGURED_MSG = "Provider and model must be set together"
-HEALTH_MODEL_ROLE_NAMES = {"orchestrator": "Orchestrator", "cypher": "Cypher"}
-
 # Pass/fail marks, shared by every table that prints one: `cgr doctor`
 # (#1910) and the query result table (#1914) both reach the terminal's
 # codec through these names, and they are defined here ONCE so the two

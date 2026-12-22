@@ -516,9 +516,7 @@ async def test_cli_and_mcp_importers_through_reexports_parity(tmp_path: Path) ->
     ingestor.fetch_all = MagicMock(side_effect=_fetch_for(EDGES, budget=1000))
     ingestor.list_projects.return_value = [P, EXTRA]
     with patch("codebase_rag.mcp.tools.load_parsers", return_value=({}, {})):
-        reg = MCPToolsRegistry(
-            project_root=str(tmp_path), ingestor=ingestor, cypher_gen=MagicMock()
-        )
+        reg = MCPToolsRegistry(project_root=str(tmp_path), ingestor=ingestor)
 
     schema = reg._tools[cs.MCPToolName.IMPORTERS].input_schema
     assert (

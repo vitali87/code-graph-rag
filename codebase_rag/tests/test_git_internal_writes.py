@@ -111,9 +111,7 @@ def test_mcp_refuses_git_writes_even_when_sensitive_writes_allowed(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_WRITES", True)
-    registry = MCPToolsRegistry(
-        project_root=str(repo), ingestor=MagicMock(), cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(repo), ingestor=MagicMock())
     assert ".git" in asyncio.run(registry.write_file(".git/config", _payload(repo)))
     assert ".git" in asyncio.run(
         registry.surgical_replace_code(
@@ -125,9 +123,7 @@ def test_mcp_refuses_git_writes_even_when_sensitive_writes_allowed(
     if shutil.which("git") is not None and os.name != "nt":
         real_repo = tmp_path / "checkout"
         _git("init", "-q", str(real_repo), cwd=tmp_path)
-        reg2 = MCPToolsRegistry(
-            project_root=str(real_repo), ingestor=MagicMock(), cypher_gen=MagicMock()
-        )
+        reg2 = MCPToolsRegistry(project_root=str(real_repo), ingestor=MagicMock())
         asyncio.run(reg2.write_file(".git/config", _payload(real_repo)))
         cgr_config.load_ignore_patterns(real_repo)
         assert not (real_repo / MARKER).exists()
@@ -150,9 +146,7 @@ def test_relocated_gitdir_and_worktrees_are_protected(
     assert is_git_internal(sep / "git-meta" / "config", sep)
 
     monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_WRITES", True)
-    registry = MCPToolsRegistry(
-        project_root=str(sep), ingestor=MagicMock(), cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(sep), ingestor=MagicMock())
     assert ".git" in asyncio.run(registry.write_file("git-meta/config", _payload(sep)))
     assert (sep / "git-meta" / "config").read_text(encoding="utf-8") == ORIGINAL_CONFIG
 
@@ -239,9 +233,7 @@ def test_fallback_without_git_and_older_git_relative_output(
     assert not is_git_internal(root / "src" / "app.py", root)
 
     monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_WRITES", True)
-    registry = MCPToolsRegistry(
-        project_root=str(root), ingestor=MagicMock(), cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(root), ingestor=MagicMock())
     assert ".git" in asyncio.run(registry.write_file("meta-lib/config", _payload(root)))
     assert (meta / "config").read_text(encoding="utf-8") == ORIGINAL_CONFIG
 

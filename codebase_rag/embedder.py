@@ -11,7 +11,7 @@ from loguru import logger
 
 from . import constants as cs
 from . import exceptions as ex
-from .config import API_KEY_INFO, normalised_credential, settings
+from .config import normalised_credential, settings
 from .utils.dependencies import has_torch, has_transformers
 
 
@@ -120,9 +120,7 @@ def _openai_client() -> httpx.Client:
     headers: dict[str, str] = {}
     api_key = normalised_credential(
         settings.OPENAI_EMBEDDING_API_KEY
-    ) or normalised_credential(
-        os.environ.get(API_KEY_INFO[cs.Provider.OPENAI]["env_var"])
-    )
+    ) or normalised_credential(os.environ.get(cs.ENV_OPENAI_API_KEY))
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     return httpx.Client(

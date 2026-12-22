@@ -28,7 +28,7 @@ from codebase_rag.duplicates import (
     collect_duplicates,
     default_duplicates_config,
 )
-from codebase_rag.tools.duplicate_detection import create_find_duplicates_tool
+from codebase_rag.tools.duplicate_detection import find_duplicate_code
 from codebase_rag.types_defs import DuplicateGroup, PropertyValue, ResultRow
 from codebase_rag.utils.terminal_console import terminal_aware_console
 
@@ -192,9 +192,9 @@ class TestReport:
         assert rows["w.T.testNulls"] == rows["w.T.testDeep"] == ""
 
     def test_agent_tool_reports_the_range_and_the_exact_copies(self) -> None:
-        tool = create_find_duplicates_tool(FakeIngestor(_gson_shape()))
-
-        response = asyncio.run(tool.function(project="proj"))
+        response = asyncio.run(
+            find_duplicate_code(FakeIngestor(_gson_shape()), project="proj")
+        )
 
         assert "(82%-100% similar)" in response
         assert (

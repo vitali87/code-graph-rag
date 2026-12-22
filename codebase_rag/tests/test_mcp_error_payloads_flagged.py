@@ -12,14 +12,12 @@ threshold) (issues #2802 and #2785).
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag.mcp import server as mcp_server
 from codebase_rag.mcp.tools import MCPToolsRegistry
 from codebase_rag.tests.test_mcp_tool_errors_flagged import _call, _text
 
@@ -33,12 +31,6 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (root / "lib.py").write_text("def helper(a):\n    return a\n", encoding="utf-8")
     monkeypatch.setenv(cs.MCPEnvVar.TARGET_REPO_PATH, str(root))
     return root
-
-
-@pytest.fixture
-def no_llm() -> Iterator[None]:
-    with patch.object(mcp_server, "LazyCypherGenerator", MagicMock()):
-        yield
 
 
 _ERROR = "Path is outside the repository: ../outside.py"
@@ -72,7 +64,6 @@ _ERROR = "Path is outside the repository: ../outside.py"
 )
 async def test_an_error_beside_other_fields_is_flagged(
     repo: Path,
-    no_llm: None,
     method: str,
     tool: str,
     arguments: dict[str, object],
@@ -108,7 +99,7 @@ async def test_an_error_beside_other_fields_is_flagged(
     ],
 )
 async def test_a_text_tool_refusal_is_flagged(
-    repo: Path, no_llm: None, tool: str, arguments: dict[str, object], named: str
+    repo: Path, tool: str, arguments: dict[str, object], named: str
 ) -> None:
     pytest.importorskip("ast_grep_py")
     result = await _call(tool, arguments)
@@ -153,7 +144,6 @@ async def test_a_text_tool_refusal_is_flagged(
 )
 async def test_a_success_is_not_flagged(
     repo: Path,
-    no_llm: None,
     method: str,
     tool: str,
     arguments: dict[str, object],

@@ -82,9 +82,7 @@ class _Graph:
 
 def _registry(tmp_path: Path, graph: _Graph) -> MCPToolsRegistry:
     with patch("codebase_rag.mcp.tools.load_parsers", return_value=({}, {})):
-        return MCPToolsRegistry(
-            project_root=str(tmp_path), ingestor=graph, cypher_gen=MagicMock()
-        )
+        return MCPToolsRegistry(project_root=str(tmp_path), ingestor=graph)
 
 
 async def _ask(registry: MCPToolsRegistry, tool: cs.MCPToolName) -> object:

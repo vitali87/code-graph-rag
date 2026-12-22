@@ -4,11 +4,9 @@ import os
 from pathlib import Path
 
 from loguru import logger
-from pydantic_ai import Tool
 
 from .. import exceptions as ex
 from .. import tool_errors as te
-from . import tool_descriptions as td
 
 
 class DirectoryLister:
@@ -56,11 +54,3 @@ class DirectoryLister:
             raise PermissionError(ex.ACCESS_DENIED)
 
         return safe_path
-
-
-def create_directory_lister_tool(directory_lister: DirectoryLister) -> Tool:
-    return Tool(
-        function=directory_lister.list_directory_contents,
-        name=td.AgenticToolName.LIST_DIRECTORY,
-        description=td.DIRECTORY_LISTER,
-    )

@@ -130,9 +130,7 @@ def test_start_with_workspace_scoping_and_unknown(tmp_path: Path) -> None:
 
     with (
         patch("codebase_rag.cli.connect_memgraph") as mock_connect,
-        patch("codebase_rag.cli._update_and_validate_models"),
         patch("codebase_rag.cli._run_graph_sync") as mock_sync,
-        patch("codebase_rag.cli.main_single_query") as mock_single,
     ):
         mock_connect.return_value.__enter__ = MagicMock(return_value=MagicMock())
         mock_connect.return_value.__exit__ = MagicMock(return_value=False)
@@ -144,8 +142,8 @@ def test_start_with_workspace_scoping_and_unknown(tmp_path: Path) -> None:
                 str(repo_a),
                 "--workspace",
                 "mono",
-                "--ask-agent",
-                "hi",
+                "--update-graph",
+                "--no-start-stack",
             ],
         )
         assert res.exit_code == 0, res.output
@@ -155,10 +153,6 @@ def test_start_with_workspace_scoping_and_unknown(tmp_path: Path) -> None:
             for c in mock_sync.call_args_list
         }
         assert provenance == {wr_a.project_name: False, "proj_b": True}
-        assert mock_single.call_args.kwargs["active_projects"] == [
-            wr_a.project_name,
-            "proj_b",
-        ]
 
         bad = runner.invoke(
             app,
@@ -168,9 +162,8 @@ def test_start_with_workspace_scoping_and_unknown(tmp_path: Path) -> None:
                 str(tmp_path),
                 "--workspace",
                 "doesnotexist",
-                "--ask-agent",
-                "hi",
-                "--no-sync",
+                "--update-graph",
+                "--no-start-stack",
             ],
         )
         assert bad.exit_code != 0

@@ -11,7 +11,6 @@ import click
 import pytest
 from dotenv import load_dotenv
 from pydantic import ValidationError
-from pydantic_settings import EnvSettingsSource
 from typer.testing import CliRunner
 
 from codebase_rag import cli, config
@@ -19,14 +18,7 @@ from codebase_rag import constants as cs
 
 _CLI = "from codebase_rag.cli import app; app()"
 _TIMEOUT_SECONDS = 120
-_LIST_SETTINGS = (
-    "SHELL_COMMAND_ALLOWLIST",
-    "SHELL_READ_ONLY_COMMANDS",
-    "SHELL_SAFE_GIT_SUBCOMMANDS",
-    "SHELL_NONINTERACTIVE_READ_COMMANDS",
-)
 _VARIABLES = (
-    *_LIST_SETTINGS,
     "MEMGRAPH_HOST",
     "MEMGRAPH_PORT",
     "MEMGRAPH_BATCH_SIZE",
@@ -37,17 +29,11 @@ _VARIABLES = (
     "CGR_INDEX_ENGINE",
 )
 _A_COMMAND = ("delete-project", "--name", "demo")
-_NOT_JSON = '\'ls,cat\' is not a JSON list, such as ["ls", "cat"].'
 _WINDOWS_VARIABLE_LIMIT = 32_767
 _WINDOWS_REFUSAL = (
     f"the environment variable is longer than {_WINDOWS_VARIABLE_LIMIT} characters"
 )
-_TOO_LONG_FOR_WINDOWS = "[" * 100_000
-_TOO_DEEP = "[" * 30_000
-_NESTED_TOO_DEEPLY = (
-    "'[[[[[[[[[[[[...[[[[[[[[[[[[[' is nested too deeply to read as a JSON "
-    'list, such as ["ls", "cat"].'
-)
+_TOO_LONG_FOR_WINDOWS = "x" * 100_000
 _CLI_WITH_WINDOWS_LIMIT = f"""
 import os
 _store = os._Environ.__setitem__
@@ -182,39 +168,24 @@ def test_cli_starts_for_meta_flags_and_reports_invalid_settings(
             "Error: Invalid value for CGR_INDEX_ENGINE in the environment: "
             "'fortran' is not an engine; use one of auto, python, rust.",
         ),
-        (
-            {"SHELL_COMMAND_ALLOWLIST": "ls,cat"},
-            "Error: Invalid value for SHELL_COMMAND_ALLOWLIST in the environment: "
-            f"{_NOT_JSON}",
-        ),
     ]:
         res = _cgr(tmp_path, *_A_COMMAND, env=env)
         assert res.returncode == 2
         assert res.stderr.strip() == expected
         assert "Traceback" not in res.stdout + res.stderr
 
-    # Deeply nested JSON list and OS-refused env length both allow --version/--help.
-    for dotenv_val, expected_msg in [
-        (
-            f"SHELL_COMMAND_ALLOWLIST={_TOO_DEEP}",
-            f"Error: Invalid value for SHELL_COMMAND_ALLOWLIST in ./.env: {_NESTED_TOO_DEEPLY}",
-        ),
-        (
-            f"SHELL_COMMAND_ALLOWLIST={_TOO_LONG_FOR_WINDOWS}\nMEMGRAPH_PORT=7688",
-            "Error: Invalid value for SHELL_COMMAND_ALLOWLIST in ./.env: "
-            f"the operating system refused it ({_WINDOWS_REFUSAL}).",
-        ),
-    ]:
-        v = _cgr(
-            tmp_path, "--version", dotenv=dotenv_val, script=_CLI_WITH_WINDOWS_LIMIT
-        )
-        c = _cgr(
-            tmp_path, *_A_COMMAND, dotenv=dotenv_val, script=_CLI_WITH_WINDOWS_LIMIT
-        )
-        assert v.returncode == 0, v.stderr
-        assert c.returncode == 2, c.stderr
-        assert c.stderr.strip() == expected_msg
-        assert "Traceback" not in v.stdout + v.stderr + c.stdout + c.stderr
+    # OS-refused env length still allows --version/--help and reports the refusal on a command.
+    dotenv_val = f"MEMGRAPH_HOST={_TOO_LONG_FOR_WINDOWS}\nMEMGRAPH_PORT=7688"
+    expected_msg = (
+        "Error: Invalid value for MEMGRAPH_HOST in ./.env: "
+        f"the operating system refused it ({_WINDOWS_REFUSAL})."
+    )
+    v = _cgr(tmp_path, "--version", dotenv=dotenv_val, script=_CLI_WITH_WINDOWS_LIMIT)
+    c = _cgr(tmp_path, *_A_COMMAND, dotenv=dotenv_val, script=_CLI_WITH_WINDOWS_LIMIT)
+    assert v.returncode == 0, v.stderr
+    assert c.returncode == 2, c.stderr
+    assert c.stderr.strip() == expected_msg
+    assert "Traceback" not in v.stdout + v.stderr + c.stdout + c.stderr
 
 
 def test_merge_dotenv_semantics_and_os_refusals(
@@ -362,105 +333,43 @@ def test_load_settings_fallbacks_aliases_and_refusals(
         assert problem in errs[0]
 
 
-def test_os_refused_and_non_json_list_settings(
+def test_os_refused_dotenv_settings(
     clean_env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     os_msg = (
-        "Invalid value for SHELL_COMMAND_ALLOWLIST in ./.env: "
+        "Invalid value for MEMGRAPH_PORT in ./.env: "
         f"the operating system refused it ({_WINDOWS_REFUSAL})."
     )
-    default_allowlist = config.AppConfig.model_fields[
-        "SHELL_COMMAND_ALLOWLIST"
-    ].get_default(call_default_factory=True)
+    default_port = config.AppConfig.model_fields["MEMGRAPH_PORT"].get_default(
+        call_default_factory=True
+    )
 
     # OS-refused reported once even when .env value is also invalid.
     _write_dotenv(
         clean_env,
-        f"SHELL_COMMAND_ALLOWLIST={_TOO_LONG_FOR_WINDOWS}",
+        f"MEMGRAPH_PORT={_TOO_LONG_FOR_WINDOWS}",
         "MEMGRAPH_HOST=db.internal",
     )
     loaded, errors = config.load_settings(
-        frozenset(os.environ), {"SHELL_COMMAND_ALLOWLIST": os_msg}
+        frozenset(os.environ), {"MEMGRAPH_PORT": os_msg}
     )
     assert errors == (os_msg,)
     assert loaded.MEMGRAPH_HOST == "db.internal"
 
     # OS-refused valid .env falls back to default and coexists with other validation errors.
-    _write_dotenv(clean_env, 'SHELL_COMMAND_ALLOWLIST=["ls"]')
-    monkeypatch.setenv("MEMGRAPH_PORT", "abc")
+    _write_dotenv(clean_env, "MEMGRAPH_PORT=7688")
+    monkeypatch.setenv("CGR_SKIP_EMBEDDINGS", "maybe")
     loaded, errors = config.load_settings(
-        frozenset(os.environ), {"SHELL_COMMAND_ALLOWLIST": os_msg}
+        frozenset(os.environ), {"MEMGRAPH_PORT": os_msg}
     )
-    assert loaded.SHELL_COMMAND_ALLOWLIST == default_allowlist
-    assert loaded.MEMGRAPH_PORT == 7687
+    assert loaded.MEMGRAPH_PORT == default_port
+    assert loaded.SKIP_EMBEDDINGS is False
     assert errors == (
         os_msg,
-        "Invalid value for MEMGRAPH_PORT in the environment: 'abc' is not a valid integer.",
+        "Invalid value for CGR_SKIP_EMBEDDINGS in the environment: 'maybe' is not a valid boolean.",
     )
-    monkeypatch.delenv("MEMGRAPH_PORT")
+    monkeypatch.delenv("CGR_SKIP_EMBEDDINGS")
     (clean_env / ".env").unlink()
-
-    # Non-JSON list setting in env & .env keeps other settings and coexists with other errors.
-    monkeypatch.setenv("SHELL_COMMAND_ALLOWLIST", "ls,cat")
-    monkeypatch.setenv("MEMGRAPH_PORT", "abc")
-    monkeypatch.setenv("MEMGRAPH_HOST", "db.internal")
-    loaded, errors = config.load_settings(frozenset(os.environ))
-    assert loaded.MEMGRAPH_HOST == "db.internal"
-    assert loaded.MEMGRAPH_PORT == 7687
-    assert loaded.SHELL_COMMAND_ALLOWLIST == default_allowlist
-    assert sorted(e.split(" in ")[0] for e in errors) == [
-        "Invalid value for MEMGRAPH_PORT",
-        "Invalid value for SHELL_COMMAND_ALLOWLIST",
-    ]
-    for name in ("SHELL_COMMAND_ALLOWLIST", "MEMGRAPH_PORT", "MEMGRAPH_HOST"):
-        monkeypatch.delenv(name)
-
-    _write_dotenv(
-        clean_env, "SHELL_COMMAND_ALLOWLIST=ls,cat", "MEMGRAPH_HOST=db.internal"
-    )
-    loaded, errors = config.load_settings(frozenset(os.environ))
-    assert loaded.MEMGRAPH_HOST == "db.internal"
-    assert errors == (
-        f"Invalid value for SHELL_COMMAND_ALLOWLIST in ./.env: {_NOT_JSON}",
-    )
-
-    # Deeply nested JSON list falls back; decodable nested list fails type check.
-    _write_dotenv(
-        clean_env,
-        f"SHELL_COMMAND_ALLOWLIST={_TOO_DEEP}",
-        "MEMGRAPH_HOST=db.internal",
-    )
-    loaded, errors = config.load_settings(frozenset(os.environ))
-    assert errors == (
-        f"Invalid value for SHELL_COMMAND_ALLOWLIST in ./.env: {_NESTED_TOO_DEEPLY}",
-    )
-    assert loaded.SHELL_COMMAND_ALLOWLIST == default_allowlist
-    assert loaded.MEMGRAPH_HOST == "db.internal"
-    (clean_env / ".env").unlink()
-
-    monkeypatch.setenv("SHELL_COMMAND_ALLOWLIST", '[["ls"]]')
-    _, errors = config.load_settings(frozenset(os.environ))
-    assert len(errors) == 1
-    assert _NESTED_TOO_DEEPLY not in errors[0]
-    monkeypatch.delenv("SHELL_COMMAND_ALLOWLIST")
-
-    # All complex list settings match _LIST_SETTINGS and honour valid JSON lists + Python lists.
-    source = EnvSettingsSource(config.AppConfig)
-    list_settings = {
-        name
-        for name, field in config.AppConfig.model_fields.items()
-        if source.field_is_complex(field)
-    }
-    assert list_settings == set(_LIST_SETTINGS)
-    for name in _LIST_SETTINGS:
-        monkeypatch.setenv(name, '["ls", "cat"]')
-        loaded, errors = config.load_settings(frozenset(os.environ))
-        monkeypatch.delenv(name)
-        assert errors == ()
-        assert getattr(loaded, name) == frozenset({"ls", "cat"})
-    assert config.AppConfig(SHELL_COMMAND_ALLOWLIST=["ls"]).SHELL_COMMAND_ALLOWLIST == (
-        frozenset({"ls"})
-    )
 
 
 def test_strict_app_config_and_cli_gates(
@@ -470,11 +379,6 @@ def test_strict_app_config_and_cli_gates(
     with pytest.raises(ValidationError, match="MEMGRAPH_PORT"):
         config.AppConfig()
     monkeypatch.delenv("MEMGRAPH_PORT")
-
-    monkeypatch.setenv("SHELL_COMMAND_ALLOWLIST", "ls,cat")
-    with pytest.raises(ValueError, match="SHELL_COMMAND_ALLOWLIST"):
-        config.AppConfig()
-    monkeypatch.delenv("SHELL_COMMAND_ALLOWLIST")
 
     runner = CliRunner()
     flag_err = runner.invoke(

@@ -40,7 +40,6 @@ class TestCgrShimExports:
 
         assert cgr.MemgraphIngestor is MemgraphIngestor
 
-    def test_cypher_generator_is_canonical_class(self) -> None:
-        from codebase_rag.services.llm import CypherGenerator
-
-        assert cgr.CypherGenerator is CypherGenerator
+    def test_cypher_generator_not_exported(self) -> None:
+        assert not hasattr(cgr, "CypherGenerator")
+        assert "CypherGenerator" not in cgr.__all__

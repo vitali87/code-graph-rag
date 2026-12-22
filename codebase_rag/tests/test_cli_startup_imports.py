@@ -1,17 +1,13 @@
-"""Importing the CLI must not load the LLM or vector-store stack (issue #2253)."""
+"""Importing the CLI must not load the vector-store or parser stack (issue #2253)."""
 
+import importlib.util
 import os
 import subprocess
 import sys
-from unittest.mock import patch
 
-from codebase_rag import cli
-
-_LLM_PACKAGES = ("pydantic_ai", "anthropic", "openai", "google.genai")
 _VECTOR_PACKAGES = ("qdrant_client", "pymilvus", "sqlite_vec")
-_DEFERRED_MODULES = ("logfire", "prompt_toolkit", "codebase_rag.parsers")
-_HEAVY_PACKAGES = _LLM_PACKAGES + _VECTOR_PACKAGES + _DEFERRED_MODULES
-_PROVIDER_SDKS = ("anthropic", "openai", "google.genai")
+_DEFERRED_MODULES = ("logfire", "codebase_rag.parsers")
+_HEAVY_PACKAGES = _VECTOR_PACKAGES + _DEFERRED_MODULES
 _TIMEOUT_SECONDS = 120
 
 
@@ -43,8 +39,7 @@ def _loaded_by(
 def test_probe_detects_heavy_and_deferred_packages() -> None:
     statement = (
         "import importlib.util\n"
-        "import pydantic_ai.models.anthropic, pydantic_ai.models.google, pydantic_ai.models.openai\n"
-        "import codebase_rag.main, codebase_rag.graph_updater\n"
+        "import codebase_rag.graph_updater\n"
         "if importlib.util.find_spec('qdrant_client'): import codebase_rag.vector_store\n"
         "if importlib.util.find_spec('logfire'):\n"
         "    from pydantic_settings import BaseSettings\n"
@@ -52,8 +47,9 @@ def test_probe_detects_heavy_and_deferred_packages() -> None:
         "    S()\n"
     )
     loaded = _loaded_by(statement)
-    for pkg in (*_LLM_PACKAGES, "prompt_toolkit", "codebase_rag.parsers"):
-        assert pkg in loaded, pkg
+    assert "codebase_rag.parsers" in loaded
+    if importlib.util.find_spec("qdrant_client"):
+        assert "qdrant_client" in loaded
 
 
 def test_cli_startup_version_graph_query_and_env_defaults() -> None:
@@ -67,7 +63,8 @@ def test_cli_startup_version_graph_query_and_env_defaults() -> None:
         "import codebase_rag.cli\n"
         "assert os.environ['PYDANTIC_AI_NO_BANNER'] == '1'\n"
         "res = CliRunner().invoke(codebase_rag.cli.app, ['--version'])\n"
-        "assert res.exit_code == 0 and 'code-graph-rag version' in res.output\n"
+        "assert res.exit_code == 0\n"
+        "assert 'code-graph-rag version' in res.output\n"
         "from codebase_rag import graph_cli\n"
         "with patch('codebase_rag.cli_runtime.MemgraphIngestor') as ing:\n"
         "    graph_cli._project_and_fetch('proj', Path('.'))\n"
@@ -91,18 +88,3 @@ def test_cli_startup_version_graph_query_and_env_defaults() -> None:
         "assert 'PYDANTIC_DISABLE_PLUGINS' not in os.environ\n"
         "assert 'PYDANTIC_AI_NO_BANNER' not in os.environ\n"
     )
-
-    # CLI wrapper delegates to codebase_rag.main.
-    sentinel = object()
-    with patch("codebase_rag.main.main_single_query", return_value=sentinel) as real:
-        assert cli.main_single_query("repo", 7, "q", active_projects=["p"]) is sentinel
-    real.assert_called_once_with("repo", 7, "q", active_projects=["p"])
-
-
-def test_provider_module_defers_sdk_imports() -> None:
-    assert _loaded_by("import codebase_rag.providers.base", _PROVIDER_SDKS) == []
-    assert _loaded_by(
-        "from codebase_rag.providers.base import OpenAIProvider\n"
-        "OpenAIProvider(api_key='sk-test').create_model('gpt-4o')",
-        _PROVIDER_SDKS,
-    ) == ["openai"]

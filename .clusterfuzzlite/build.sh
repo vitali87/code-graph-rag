@@ -118,26 +118,12 @@ fi
 # (`PYINSTALLER_PACKAGES` in codebase_rag/constants/build.py).
 HIDDEN_IMPORTS="$HIDDEN_IMPORTS --collect-all=cgr_graph_rs"
 
-# `shell_command` imports pydantic_ai, and that chain reads its own package
-# metadata at import time (`importlib.metadata.version`), which PyInstaller
-# does not bundle by default -- the target then dies with
-# `PackageNotFoundError: No package metadata was found for genai_prices`
-# before fuzzing anything. Ship the metadata for the packages in the chain.
-METADATA=""
-for dist in genai_prices pydantic_ai pydantic_ai_slim pydantic_graph logfire; do
-  if python3 -c "import importlib.metadata as m; m.version('$dist')" 2>/dev/null; then
-    METADATA="$METADATA --copy-metadata=$dist"
-  fi
-done
-echo "Copying metadata:$METADATA"
-
 for harness in "$SRC/code-graph-rag"/fuzz/fuzz_*.py; do
   # --paths makes the repo root importable to the frozen target too, so the
   # bundled analysis picks up `evals` rather than only the installed packages.
   compile_python_fuzzer "$harness" \
     --paths="$SRC/code-graph-rag" \
-    $HIDDEN_IMPORTS \
-    $METADATA
+    $HIDDEN_IMPORTS
 done
 
 # Every target must survive being started, not merely built: both failure

@@ -2,5 +2,5 @@
 isError: true
 --- text
 {
-  "error": "run_cypher is disabled under --workspace to preserve workspace isolation; use the workspace-scoped tools or query_code_graph"
+  "error": "run_cypher is disabled under --workspace to preserve workspace isolation; use the workspace-scoped tools instead"
 }

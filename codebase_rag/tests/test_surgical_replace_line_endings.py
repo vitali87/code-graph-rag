@@ -14,8 +14,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag.mcp.tools import MCPToolsRegistry, _plain_function
-from codebase_rag.tools.file_editor import FileEditor, create_file_editor_tool
+from codebase_rag.mcp.tools import MCPToolsRegistry
+from codebase_rag.tools.file_editor import FileEditor
 
 pytestmark = [pytest.mark.anyio]
 
@@ -107,18 +107,15 @@ def test_replace_refuses_ambiguous_overlapping_and_missing_targets(
 async def test_tool_and_mcp_report_ambiguity_and_unique_success(
     tmp_path: Path,
 ) -> None:
-    tool = _plain_function(create_file_editor_tool(_editor(tmp_path, {"dup.py": DUP})))
+    editor = _editor(tmp_path, {"dup.py": DUP})
 
-    ambiguous = await tool(
-        file_path="dup.py", target_code="    total = 0", replacement_code="    x = 1"
-    )
-    assert ambiguous != cs.MSG_SURGICAL_SUCCESS.format(path="dup.py")
-    assert "2 times" in ambiguous
-    assert "lines 2, 7" in ambiguous
+    ambiguous = editor.apply_code_block("dup.py", "    total = 0", "    x = 1")
+    assert not ambiguous.success
+    assert ambiguous.error_message is not None
+    assert "2 times" in ambiguous.error_message
+    assert "lines 2, 7" in ambiguous.error_message
 
-    registry = MCPToolsRegistry(
-        project_root=str(tmp_path), ingestor=MagicMock(), cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(tmp_path), ingestor=MagicMock())
     mcp_res = await registry.surgical_replace_code(
         file_path="dup.py", target_code="    total = 0", replacement_code="    x = 1"
     )
@@ -126,7 +123,6 @@ async def test_tool_and_mcp_report_ambiguity_and_unique_success(
     assert "lines 2, 7" in mcp_res
     assert (tmp_path / "dup.py").read_bytes() == DUP
 
-    unique = await tool(
-        file_path="dup.py", target_code="def x():", replacement_code="def z():"
-    )
-    assert unique == cs.MSG_SURGICAL_SUCCESS.format(path="dup.py")
+    unique = editor.apply_code_block("dup.py", "def x():", "def z():")
+    assert unique.success
+    assert unique.error_message is None

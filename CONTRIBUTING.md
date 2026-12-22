@@ -252,14 +252,13 @@ even when nothing crashed, so an alert closes on the first night its crash
 is gone. A PR job whose fuzzing found nothing still passes when that upload
 fails, as it does when another workflow has used up the API's rate limit.
 
-There are five targets:
+There are four targets:
 
 | Harness | What it drives | What it asserts |
 | --- | --- | --- |
 | `fuzz_parse_source.py` | a tree-sitter parse for a fuzzer-chosen language (through preprocessor recovery for C, C++ and C#, as indexing does), then every query and the name extraction over the tree | no pass raises, and no extracted name is silently truncated by an invalid byte beside it |
 | `fuzz_incremental_update.py` | `GraphUpdater.reingest` over a fuzzer-chosen edit plan: truncate, splice, rewrite, delete, recreate, new file, rename, move | the resulting graph equals a clean full index of the same tree |
-| `fuzz_shell_command.py` | the production `EXECUTE_SHELL` gates: the pre-spawn screen in default and YOLO mode, the approval gate and the non-interactive confinement gate | no gate raises; an allowed command spawns only segments allowed on their own; no prefix launders a structurally refused suffix; `xargs` never makes a refused command allowed; re-quoting never changes a verdict; non-interactive runs stay read-only and inside the project root |
-| `fuzz_cypher_guard.py` | the read-only guard on generated Cypher: masking, validation and both plan parsers | write keywords, disallowed procedures and unbounded paths are refused wherever they hide, and a plan holding a write operator is refused |
+| `fuzz_cypher_guard.py` | the read-only guard on Cypher queries: masking, validation and both plan parsers | write keywords, disallowed procedures and unbounded paths are refused wherever they hide, and a plan holding a write operator is refused |
 | `fuzz_dependency_manifest.py` | `parse_dependencies` over every manifest format | exactly the declared dependencies are reported, all as strings, and none is invented from a decoy or a wrong-typed section |
 
 To run one locally:

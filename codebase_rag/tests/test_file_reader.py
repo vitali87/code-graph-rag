@@ -1,17 +1,12 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
-from pydantic_ai import Tool
 
 from codebase_rag import constants as cs
 from codebase_rag.schemas import FileReadResult
-from codebase_rag.tools.file_reader import (
-    FileReader,
-    create_file_reader_tool,
-)
+from codebase_rag.tools.file_reader import FileReader, read_file_text
 
 pytestmark = [pytest.mark.anyio]
 
@@ -107,19 +102,8 @@ async def test_read_file_success_and_error_cases(
     assert dir_res.error_message is not None
 
 
-async def test_create_file_reader_tool(
-    file_reader: FileReader, sample_text_file: Path
-) -> None:
-    tool = create_file_reader_tool(file_reader)
-    assert isinstance(tool, Tool)
-    assert tool.description is not None
-    assert "read" in tool.description.lower()
-
-    ok = await tool.function(
-        MagicMock(tool_call_approved=False), file_path="sample.txt"
-    )
+async def test_read_file_text(file_reader: FileReader, sample_text_file: Path) -> None:
+    ok = await read_file_text(file_reader, "sample.txt")
     assert "Hello, World!" in ok
-    err = await tool.function(
-        MagicMock(tool_call_approved=False), file_path="nonexistent.txt"
-    )
+    err = await read_file_text(file_reader, "nonexistent.txt")
     assert "Error:" in err

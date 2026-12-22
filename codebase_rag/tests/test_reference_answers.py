@@ -437,8 +437,6 @@ def test_recorded_answers_manifest_surface_coverage_and_ci_job() -> None:
         cs.MCPToolName.ANNOTATE,
         cs.MCPToolName.DELETE_GLOSS,
         cs.MCPToolName.CHECK,
-        cs.MCPToolName.ASK_AGENT,
-        cs.MCPToolName.QUERY_CODE_GRAPH,
         cs.MCPToolName.SEMANTIC_SEARCH,
         cs.MCPToolName.EXPLAIN_TRACEBACK,
         cs.MCPToolName.RANK_ROOT_CAUSES,

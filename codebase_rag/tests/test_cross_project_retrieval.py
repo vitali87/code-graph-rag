@@ -231,9 +231,7 @@ def test_mcp_project_naming_and_server_scope(
     repo = tmp_path / "backend"
     repo.mkdir()
     derived = derive_project_name(repo)
-    registry = MCPToolsRegistry(
-        project_root=str(repo), ingestor=MagicMock(), cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(repo), ingestor=MagicMock())
     with patch("codebase_rag.mcp.tools.GraphUpdater") as updater_cls:
         registry._index_repository_sync()
         registry.ingestor.delete_project.assert_called_once_with(derived)
@@ -247,8 +245,7 @@ def test_mcp_project_naming_and_server_scope(
 
     with (
         patch.object(srv, "MemgraphIngestor"),
-        patch.object(srv, "LazyCypherGenerator") as cypher_cls,
-        patch.object(srv, "create_mcp_tools_registry"),
+        patch.object(srv, "create_mcp_tools_registry") as registry_factory,
     ):
         srv.create_server()
-    assert cypher_cls.call_args.kwargs.get("active_projects") == [derived]
+    assert Path(registry_factory.call_args.kwargs["project_root"]) == repo.resolve()

@@ -12,7 +12,6 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
@@ -687,16 +686,6 @@ class ConsolePrintOptions(TypedDict, total=False):
     new_line_start: bool
 
 
-class ModelConfigKwargs(TypedDict, total=False):
-    api_key: str | None
-    endpoint: str | None
-    project_id: str | None
-    region: str | None
-    provider_type: str | None
-    thinking_budget: int | None
-    service_account_file: str | None
-
-
 class GraphMetadata(TypedDict):
     total_nodes: int
     total_relationships: int
@@ -730,11 +719,6 @@ class GraphSummary(TypedDict):
     node_labels: dict[str, int]
     relationship_types: dict[str, int]
     metadata: GraphMetadata
-
-
-class QueryJsonOutput(TypedDict):
-    query: str
-    response: str
 
 
 class EmbeddingQueryResult(TypedDict):
@@ -894,10 +878,6 @@ class JavaStaticImport(NamedTuple):
 
     class_path: str
     member: str | None
-
-
-class CancelledResult(NamedTuple):
-    cancelled: bool
 
 
 class GraphRowsPage[Row](TypedDict):
@@ -1231,104 +1211,11 @@ class ProjectIndex(NamedTuple):
     js: JsProjectIndex
 
 
-class AgentLoopUI(NamedTuple):
-    status_message: str
-    cancelled_log: str
-    approval_prompt: str
-    denial_default: str
-    panel_title: str
-
-
-OPTIMIZATION_LOOP_UI = AgentLoopUI(
-    status_message="[bold green]Agent is analysing codebase... (Press Ctrl+C to cancel)[/bold green]",
-    cancelled_log="ASSISTANT: [Analysis was cancelled]",
-    approval_prompt="Do you approve this optimisation?",
-    denial_default="User rejected this optimisation without feedback",
-    panel_title="[bold green]Optimisation Agent[/bold green]",
-)
-
-CHAT_LOOP_UI = AgentLoopUI(
-    status_message="[bold green]Thinking... (Press Ctrl+C to cancel)[/bold green]",
-    cancelled_log="ASSISTANT: [Thinking was cancelled]",
-    approval_prompt="Do you approve this change?",
-    denial_default="User rejected this change without feedback",
-    panel_title="[bold green]Assistant[/bold green]",
-)
-
-
 class LanguageImport(NamedTuple):
     lang_key: SupportedLanguage
     module_path: str
     attr_name: str
     submodule_name: SupportedLanguage
-
-
-class ToolNames(NamedTuple):
-    query_graph: str
-    read_file: str
-    semantic_search: str
-    create_file: str
-    edit_file: str
-    shell_command: str
-    # Whether semantic_search is actually registered. The MCP path omits it when
-    # the vector backend is unavailable, and the prompt must not tell the model
-    # to start with a tool that is absent from its schema (issue #1201).
-    has_semantic_search: bool = True
-
-
-class ConfirmationToolNames(NamedTuple):
-    replace_code: str
-    create_file: str
-    shell_command: str
-    structural_replace: str
-
-
-class ReplaceCodeArgs(TypedDict, total=False):
-    file_path: str
-    target_code: str
-    replacement_code: str
-
-
-class CreateFileArgs(TypedDict, total=False):
-    file_path: str
-    content: str
-
-
-class ShellCommandArgs(TypedDict, total=False):
-    command: str
-
-
-class ReadFileArgs(TypedDict, total=False):
-    file_path: str
-
-
-class StructuralReplaceArgs(TypedDict, total=False):
-    pattern: str
-    rewrite: str
-    language: str
-    dry_run: bool
-
-
-@dataclass
-class RawToolArgs:
-    file_path: str = ""
-    target_code: str = ""
-    replacement_code: str = ""
-    content: str = ""
-    command: str = ""
-    pattern: str = ""
-    rewrite: str = ""
-    language: str = ""
-    dry_run: bool = True
-
-
-ToolArgs = (
-    ReplaceCodeArgs
-    | CreateFileArgs
-    | ShellCommandArgs
-    | ReadFileArgs
-    | StructuralReplaceArgs
-)
 
 
 class LanguageQueries(TypedDict):
@@ -1373,13 +1260,6 @@ class MCPToolSchema(NamedTuple):
     name: str
     description: str
     inputSchema: MCPInputSchema
-
-
-class QueryResultDict(TypedDict, total=False):
-    query_used: str
-    results: list[ResultRow]
-    summary: str
-    error: str
 
 
 class CodeSnippetResultDict(TypedDict, total=False):
@@ -2193,11 +2073,6 @@ LanguageFamily = frozenset[SupportedLanguage]
 # {bare module qn: {language family: its file's module qn}} for a stem whose
 # files carry their extension, the name each family's importers land on.
 StemSiblingModules = dict[str, dict[LanguageFamily, str]]
-
-
-# A write tool's post-write step (issue #2916): the written paths in, a note
-# for the tool's result out ("" for nothing to say).
-AfterWrite = Callable[[list[str]], Awaitable[str]]
 
 
 class ReingestReport(NamedTuple):

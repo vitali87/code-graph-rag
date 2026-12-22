@@ -25,8 +25,8 @@ from codebase_rag.checkout_state import state_file
 from codebase_rag.config import settings
 from codebase_rag.go_type_checker import engine_go_run, go_type_event_text
 from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.ignore_setup import detect_excludable_directories
 from codebase_rag.language_spec import has_other_language_sibling
-from codebase_rag.main import detect_excludable_directories
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers import java_generated
 from codebase_rag.parsers.contracts import discover_contract_operations

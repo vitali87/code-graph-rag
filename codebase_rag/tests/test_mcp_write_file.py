@@ -11,9 +11,7 @@ pytestmark = [pytest.mark.anyio]
 
 @pytest.fixture
 def mcp_registry(tmp_path: Path) -> MCPToolsRegistry:
-    return MCPToolsRegistry(
-        project_root=str(tmp_path), ingestor=MagicMock(), cypher_gen=MagicMock()
-    )
+    return MCPToolsRegistry(project_root=str(tmp_path), ingestor=MagicMock())
 
 
 async def test_write_file_creates_overwrites_subdirs_unicode_and_large_content(

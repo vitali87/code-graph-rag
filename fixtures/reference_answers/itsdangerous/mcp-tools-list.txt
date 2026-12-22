@@ -788,23 +788,6 @@
   {
     "inputSchema": {
       "properties": {
-        "natural_language_query": {
-          "type": "string"
-        },
-        "project": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "natural_language_query"
-      ],
-      "type": "object"
-    },
-    "name": "query_code_graph"
-  },
-  {
-    "inputSchema": {
-      "properties": {
         "qualified_name": {
           "type": "string"
         }
@@ -1062,20 +1045,6 @@
       "type": "object"
     },
     "name": "get_function_source"
-  },
-  {
-    "inputSchema": {
-      "properties": {
-        "question": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "question"
-      ],
-      "type": "object"
-    },
-    "name": "ask_agent"
   },
   {
     "inputSchema": {

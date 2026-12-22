@@ -37,9 +37,7 @@ def _registry(
     ingestor.list_projects.return_value = [graph.project]
     if reported:
         ingestor.ensure_constraints.return_value = purged
-    registry = MCPToolsRegistry(
-        project_root=str(root), ingestor=ingestor, cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(root), ingestor=ingestor)
     writes: list[tuple[str, bool]] = []
 
     def persist(project: str, incomplete: bool, *, writing: bool = True) -> bool:

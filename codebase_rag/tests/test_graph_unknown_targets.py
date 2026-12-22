@@ -439,9 +439,7 @@ def registry(graph: FakeGraph, tmp_path: Path) -> MCPToolsRegistry:
     ingestor.list_projects.side_effect = lambda: sorted(graph.roots)
     ingestor.list_project_roots.side_effect = lambda: dict(graph.roots)
     with patch("codebase_rag.mcp.tools.load_parsers", return_value=({}, {})):
-        return MCPToolsRegistry(
-            project_root=str(tmp_path), ingestor=ingestor, cypher_gen=MagicMock()
-        )
+        return MCPToolsRegistry(project_root=str(tmp_path), ingestor=ingestor)
 
 
 class TestMcp:
@@ -493,12 +491,7 @@ def _server_with(
     with (
         patch.object(mcp_server, "setup_logging"),
         patch.object(mcp_server, "MemgraphIngestor"),
-        patch.object(mcp_server, "LazyCypherGenerator"),
         patch.object(mcp_server, "create_mcp_tools_registry", return_value=tools),
-        patch.object(
-            type(mcp_server.settings), "active_orchestrator_config", MagicMock()
-        ),
-        patch.object(type(mcp_server.settings), "active_cypher_config", MagicMock()),
     ):
         server, _ = mcp_server.create_server()
 

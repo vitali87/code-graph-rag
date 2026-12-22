@@ -77,7 +77,7 @@ async def test_tools_refuse_replacement_after_resolution(
     reader = FileReader(files=files)
     writer = FileWriter(files=files)
     editor = FileEditor(files=files)
-    registry = MCPToolsRegistry(str(root), MagicMock(), MagicMock())
+    registry = MCPToolsRegistry(str(root), MagicMock())
     swaps = swap_after_resolution(monkeypatch, root, outside, leaf=leaf)
     target = "race/target.py"
     try:
@@ -207,7 +207,7 @@ def test_read_modify_write_keeps_original_file_handle(
 
 async def test_mcp_file_tools_share_pinned_root(workspace: tuple[Path, Path]) -> None:
     root, _ = workspace
-    registry = MCPToolsRegistry(str(root), MagicMock(), MagicMock())
+    registry = MCPToolsRegistry(str(root), MagicMock())
     try:
         assert registry.file_reader.files is registry.project_files
         assert registry.file_writer.files is registry.project_files
@@ -230,8 +230,8 @@ async def test_mcp_read_file_does_not_repin_replaced_root(
         name="ws",
         repos=[WorkspaceRepo(path=str(root), project_name="proj__1111")],
     )
-    registry = MCPToolsRegistry(str(root), MagicMock(), MagicMock())
-    ws_registry = MCPToolsRegistry(str(root), MagicMock(), MagicMock(), workspace=ws)
+    registry = MCPToolsRegistry(str(root), MagicMock())
+    ws_registry = MCPToolsRegistry(str(root), MagicMock(), workspace=ws)
     try:
         saved_root = root.with_name("saved-project")
         root.rename(saved_root)
@@ -252,7 +252,7 @@ async def test_mcp_write_and_undo_refuse_replaced_root_and_rollback_uses_pinned_
     workspace: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root, _ = workspace
-    registry = MCPToolsRegistry(str(root), MagicMock(), MagicMock())
+    registry = MCPToolsRegistry(str(root), MagicMock())
     try:
         saved_root = root.with_name("saved-project")
         if sys.platform != "win32":
@@ -309,7 +309,7 @@ async def test_mcp_write_and_surgical_edit_through_in_root_symlink(
     real_file = root / "race" / "target.py"
     alias = root / "alias.py"
     alias.symlink_to(real_file)
-    registry = MCPToolsRegistry(str(root), MagicMock(), MagicMock())
+    registry = MCPToolsRegistry(str(root), MagicMock())
     try:
         written = await registry.write_file("alias.py", "value = 1\n")
         assert "Error:" not in written
@@ -342,7 +342,7 @@ async def test_unsupported_platform_refuses_all_file_operations(
     reader = FileReader(files=files)
     writer = FileWriter(files=files)
     editor = FileEditor(files=files)
-    registry = MCPToolsRegistry(str(root), MagicMock(), MagicMock())
+    registry = MCPToolsRegistry(str(root), MagicMock())
     try:
         read = await reader.read_file("race/target.py")
         assert read.error_message

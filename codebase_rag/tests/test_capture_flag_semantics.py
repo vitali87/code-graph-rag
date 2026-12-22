@@ -37,10 +37,7 @@ def no_env_capture(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def sync() -> Generator[MagicMock, None, None]:
-    with (
-        patch("codebase_rag.cli._run_graph_sync") as run_graph_sync,
-        patch("codebase_rag.cli._update_and_validate_models"),
-    ):
+    with patch("codebase_rag.cli._run_graph_sync") as run_graph_sync:
         yield run_graph_sync
 
 

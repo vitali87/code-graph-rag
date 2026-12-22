@@ -667,9 +667,7 @@ def registry(tmp_path: Path) -> MCPToolsRegistry:
     ingestor.fetch_all = MagicMock(side_effect=fake_fetch_all)
     ingestor.list_projects.return_value = [P, "other"]
     with patch("codebase_rag.mcp.tools.load_parsers", return_value=({}, {})):
-        reg = MCPToolsRegistry(
-            project_root=str(tmp_path), ingestor=ingestor, cypher_gen=MagicMock()
-        )
+        reg = MCPToolsRegistry(project_root=str(tmp_path), ingestor=ingestor)
     return reg
 
 
@@ -726,14 +724,6 @@ async def test_mcp_errors_are_reported_not_raised(registry: MCPToolsRegistry) ->
     result = await registry.importers(f"{P}.util", project=P)
     assert isinstance(result, dict)
     assert "down" in result["error"]
-
-
-def test_query_code_graph_description_points_at_the_deterministic_tools() -> None:
-    from codebase_rag.tools import tool_descriptions as td
-
-    text = td.MCP_TOOLS[cs.MCPToolName.QUERY_CODE_GRAPH]
-    for name in ("resolve", "definition", "callers", "tests_reaching"):
-        assert name in text
 
 
 # --- cgr graph --------------------------------------------------------------------

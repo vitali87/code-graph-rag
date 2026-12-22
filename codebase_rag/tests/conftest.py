@@ -24,7 +24,7 @@ from codebase_rag import constants as rag_cs
 from codebase_rag import engine_frame, graph_audit
 from codebase_rag.capture import CaptureSelection
 from codebase_rag.checkout_state import state_file
-from codebase_rag.config import ModelConfig, settings
+from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.language_spec import LANGUAGE_SPECS, get_language_for_extension
 from codebase_rag.parser_loader import load_parsers
@@ -121,18 +121,6 @@ class MockNode:
 
     def child_by_field_name(self, name: str) -> MockNode | None:
         return self.node_fields.get(name)
-
-
-def patch_active_model(
-    monkeypatch: pytest.MonkeyPatch, name: str, config: ModelConfig | None
-) -> None:
-    # pydantic keeps private attributes out of the instance __dict__, and
-    # pytest 9.2's monkeypatch.setattr restores from that __dict__, so its undo
-    # deletes the attribute and every later test reading it fails. Patching
-    # the dict pydantic keeps them in restores the value it found.
-    private = settings.__pydantic_private__
-    assert private is not None
-    monkeypatch.setitem(private, name, config)
 
 
 def create_mock_node(
@@ -397,7 +385,6 @@ def _pin_csharp_frontend_treesitter(monkeypatch: pytest.MonkeyPatch) -> None:
     # run a real MSBuild workspace load in any unit test whose fixture carries
     # a .csproj. Tests pin pure tree-sitter and opt into Roslyn explicitly.
     from codebase_rag import constants as cs
-    from codebase_rag.config import settings
 
     monkeypatch.setattr(settings, "CSHARP_FRONTEND", cs.CSharpFrontend.TREESITTER)
 
@@ -468,9 +455,6 @@ def _isolate_vector_stores(
 def _isolate_home(patch: pytest.MonkeyPatch, factory: pytest.TempPathFactory) -> Path:
     home = factory.mktemp("cgr-home-iso")
     _isolate_setting(patch, rag_cs.ENV_CGR_HOME, home)
-    # The trust store's home when the working directory's `.env` sets
-    # CGR_HOME (`_trust_store`): the user's own, read at import.
-    patch.setattr(cgr_config, "_DEFAULT_CGR_HOME", home)
     return home
 
 
@@ -521,7 +505,6 @@ def _pin_graph_backend(monkeypatch: pytest.MonkeyPatch) -> None:
     # DDL, Memgraph plan rows -- and predate the embedded default (issue
     # #386), so they keep that backend, whatever a developer's .env says.
     # The embedded engine's tests choose it explicitly.
-    from codebase_rag.config import settings
     from codebase_rag.graph_dialects import DIALECT_MEMGRAPH
 
     monkeypatch.setattr(settings, "GRAPH_BACKEND", DIALECT_MEMGRAPH)
@@ -531,7 +514,6 @@ def _pin_graph_backend(monkeypatch: pytest.MonkeyPatch) -> None:
 def _pin_vector_backend(monkeypatch: pytest.MonkeyPatch) -> None:
     # Likewise the vector fakes model Qdrant and predate the `sqlite` default,
     # so they keep that backend; the other backends' tests choose theirs.
-    from codebase_rag.config import settings
     from codebase_rag.constants import VectorStoreBackend
 
     monkeypatch.setattr(settings, "VECTOR_STORE_BACKEND", VectorStoreBackend.QDRANT)

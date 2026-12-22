@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.vitali87/code-graph-rag",
   "title": "Code-Graph-RAG",
-  "description": "Knowledge-graph RAG for multi-language codebases: index, query and edit code in natural language.",
+  "description": "Code knowledge graph for multi-language codebases: deterministic graph queries, semantic search, and AST-safe refactoring over MCP.",
   "websiteUrl": "https://code-graph-rag.com",
   "repository": {
     "url": "https://github.com/vitali87/code-graph-rag",
@@ -27,43 +27,18 @@
       ],
       "environmentVariables": [
         {
-          "name": "ORCHESTRATOR_PROVIDER",
-          "description": "LLM provider for the orchestrator agent (openai, anthropic, google, azure, cohere, ollama)",
-          "default": "ollama"
-        },
-        {
-          "name": "ORCHESTRATOR_MODEL",
-          "description": "Model name for the orchestrator agent",
-          "default": "llama3.2"
-        },
-        {
-          "name": "ORCHESTRATOR_API_KEY",
-          "description": "API key for the orchestrator LLM provider (not needed for the default local ollama provider)",
-          "isSecret": true
-        },
-        {
-          "name": "CYPHER_PROVIDER",
-          "description": "LLM provider for Cypher query generation (openai, anthropic, google, azure, cohere, ollama)",
-          "default": "ollama"
-        },
-        {
-          "name": "CYPHER_MODEL",
-          "description": "Model name for Cypher query generation",
-          "default": "llama3.2"
-        },
-        {
-          "name": "CYPHER_API_KEY",
-          "description": "API key for the Cypher LLM provider (not needed for the default local ollama provider)",
-          "isSecret": true
+          "name": "GRAPH_BACKEND",
+          "description": "Graph database backend: sqlite (embedded, default), memgraph, or neo4j",
+          "default": "sqlite"
         },
         {
           "name": "MEMGRAPH_HOST",
-          "description": "Hostname of the Memgraph database",
+          "description": "Hostname of the Memgraph database (when GRAPH_BACKEND=memgraph)",
           "default": "localhost"
         },
         {
           "name": "MEMGRAPH_PORT",
-          "description": "Port of the Memgraph database",
+          "description": "Port of the Memgraph database (when GRAPH_BACKEND=memgraph)",
           "default": "7687"
         },
         {

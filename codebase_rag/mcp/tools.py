@@ -1,5 +1,4 @@
 import asyncio
-import functools
 import itertools
 import json
 import os
@@ -14,8 +13,6 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 from mcp.types import ToolAnnotations
-from pydantic_ai import Agent, DeferredToolRequests, Tool
-from pydantic_ai.tools import ToolFuncPlain
 
 from codebase_rag import constants as cs
 from codebase_rag import cypher_queries as cq
@@ -41,40 +38,30 @@ from codebase_rag.secure_files import ProjectFiles
 from codebase_rag.services import QueryProtocol
 from codebase_rag.services.gloss_cleanup import prune_orphaned_glosses
 from codebase_rag.services.graph_service import MemgraphIngestor
-from codebase_rag.services.llm import (
-    CypherQueryGenerator,
-    create_rag_orchestrator,
-    run_to_text_answer,
-)
 from codebase_rag.services.provenance import head_commit
 from codebase_rag.sync_guard import retire_stranded_runs, run_owner, stranded_runs
 from codebase_rag.sync_lock import repo_sync_lock
 from codebase_rag.tools import tool_descriptions as td
 from codebase_rag.tools.ast_grep_service import AstGrepService
-from codebase_rag.tools.code_retrieval import (
-    CodeRetriever,
-    create_code_retrieval_tool,
+from codebase_rag.tools.code_retrieval import CodeRetriever
+from codebase_rag.tools.directory_lister import DirectoryLister
+from codebase_rag.tools.duplicate_detection import (
+    find_duplicate_code as run_find_duplicate_code,
 )
-from codebase_rag.tools.codebase_query import create_query_tool
-from codebase_rag.tools.directory_lister import (
-    DirectoryLister,
-    create_directory_lister_tool,
-)
-from codebase_rag.tools.duplicate_detection import create_find_duplicates_tool
-from codebase_rag.tools.file_editor import FileEditor, create_file_editor_tool
-from codebase_rag.tools.file_reader import (
-    FileReader,
-    create_file_reader_tool,
-    read_file_text,
-)
-from codebase_rag.tools.file_writer import FileWriter, create_file_writer_tool
+from codebase_rag.tools.file_editor import FileEditor
+from codebase_rag.tools.file_reader import FileReader, read_file_text
+from codebase_rag.tools.file_writer import FileWriter
 from codebase_rag.tools.semantic_search import (
-    create_get_function_source_tool,
+    get_function_source_by_id,
     semantic_code_search,
+    semantic_search_functions,
 )
-from codebase_rag.tools.shell_command import ShellCommander, create_shell_command_tool
-from codebase_rag.tools.structural_editor import create_structural_editor_tool
-from codebase_rag.tools.structural_search import create_structural_search_tool
+from codebase_rag.tools.structural_editor import (
+    structural_replace as run_structural_replace,
+)
+from codebase_rag.tools.structural_search import (
+    structural_search as run_structural_search,
+)
 from codebase_rag.types_defs import (
     CodeSnippetResultDict,
     DeleteProjectErrorResult,
@@ -89,7 +76,6 @@ from codebase_rag.types_defs import (
     MCPInputSchemaProperty,
     MCPToolSchema,
     PropertyValue,
-    QueryResultDict,
     ReingestReport,
     ReingestToolResult,
     ResultRow,
@@ -98,7 +84,6 @@ from codebase_rag.types_defs import (
 )
 from codebase_rag.utils.dependencies import has_ast_grep, has_semantic_dependencies
 from codebase_rag.utils.path_utils import derive_project_name, nested_project_names
-from codebase_rag.utils.terminal_console import terminal_aware_console
 from codebase_rag.vector_store import clear_all_embeddings, delete_project_embeddings
 from codebase_rag.workspaces import WorkspaceConfig, WorkspaceRepo
 
@@ -192,7 +177,7 @@ def _read_file_slice(
 # NON-readers instead, so a new tool is guarded by default and
 # `test_every_graph_reader_is_guarded` fails if one is neither.
 # The tools that do NOT read the code graph: lifecycle and project
-# management, plain file and text operations, and the agent passthrough.
+# management, and plain file and text operations.
 # Named this way round deliberately. The graph readers are then everything
 # else, so a tool added to `MCPToolName` counts as a reader until someone
 # says otherwise, and `test_every_graph_reader_is_guarded` fails until it is
@@ -236,7 +221,6 @@ _NOT_GRAPH_READERS = frozenset(
         cs.MCPToolName.SEARCH_TEXT,
         cs.MCPToolName.STRUCTURAL_SEARCH,
         cs.MCPToolName.STRUCTURAL_REPLACE,
-        cs.MCPToolName.ASK_AGENT,
     }
 )
 
@@ -335,13 +319,6 @@ async def _run_in_thread[**P, T](
     if cancelled:
         raise asyncio.CancelledError
     return result
-
-
-def _plain_function(tool: Tool) -> ToolFuncPlain[...]:
-    # pydantic-ai types `function` as taking a RunContext or not; every tool
-    # this registry calls directly is built without one, which this states
-    # once instead of at each call site.
-    return tool.function
 
 
 def _parse_error_lead(
@@ -559,12 +536,10 @@ class MCPToolsRegistry:
         self,
         project_root: str,
         ingestor: MemgraphIngestor,
-        cypher_gen: CypherQueryGenerator,
         workspace: WorkspaceConfig | None = None,
     ) -> None:
         self.project_root = project_root
         self.ingestor = ingestor
-        self.cypher_gen = cypher_gen
         self.workspace = workspace
         self._ingestor_lock = asyncio.Lock()
         self._live_updater: GraphUpdater | None = None
@@ -585,54 +560,13 @@ class MCPToolsRegistry:
         self.file_reader = FileReader(files=self.project_files)
         self.file_writer = FileWriter(files=self.project_files)
         self.directory_lister = DirectoryLister(project_root=project_root)
-        self.shell_commander = ShellCommander(project_root=project_root)
         self.ast_grep_service = AstGrepService(project_root=project_root)
-
-        self._stderr_console = terminal_aware_console(file=sys.stderr)
-        self._query_tool = create_query_tool(
-            ingestor=ingestor, cypher_gen=cypher_gen, console=self._stderr_console
-        )
-        self._code_tool = create_code_retrieval_tool(code_retriever=self.code_retriever)
-        self._last_surgical_bases: dict[str, bytes | None] | None = None
-        self._file_editor_tool = self._build_file_editor_tool()
-        self._file_reader_tool = create_file_reader_tool(file_reader=self.file_reader)
-        self._file_writer_tool = create_file_writer_tool(file_writer=self.file_writer)
-        self._directory_lister_tool = create_directory_lister_tool(
-            directory_lister=self.directory_lister
-        )
-        self._shell_command_tool = create_shell_command_tool(
-            shell_commander=self.shell_commander
-        )
-        self._structural_search_tool = create_structural_search_tool(
-            service=self.ast_grep_service
-        )
         self._structural_written: list[str] = []
-        self._structural_editor_tool = create_structural_editor_tool(
-            service=self.ast_grep_service, on_changes=self._note_structural_changes
-        )
         self._structural_available = has_ast_grep()
+        self._function_source_roots_cache: dict[str, dict[str, str | None]] = {}
 
-        self._find_duplicates_tool = create_find_duplicates_tool(self.ingestor)
-        self._function_source_tool = create_get_function_source_tool(self.ingestor)
-        # Apply workspace allow-list once so both direct MCP handlers and ask_agent share it.
-        self._code_tool = self._workspace_scoped_by_name(self._code_tool)
-        self._function_source_tool = self._workspace_scoped_by_node(
-            self._function_source_tool
-        )
-
-        self._rag_agent: Agent[None, str | DeferredToolRequests] | None = None
-
-        self._semantic_search_tool = None
-        self._semantic_search_available = False
-
-        if has_semantic_dependencies():
-            from codebase_rag.tools.semantic_search import (
-                create_semantic_search_tool,
-            )
-
-            self._semantic_search_tool = create_semantic_search_tool(self.ingestor)
-            self._semantic_search_available = True
-        else:
+        self._semantic_search_available = has_semantic_dependencies()
+        if not self._semantic_search_available:
             logger.info(lg.MCP_SEMANTIC_NOT_AVAILABLE)
 
         self._tools: dict[str, ToolMetadata] = self._build_tools()
@@ -1025,14 +959,6 @@ class MCPToolsRegistry:
                 [P.TARGET],
                 with_project=True,
             ),
-            T.QUERY_CODE_GRAPH: self._tool(
-                T.QUERY_CODE_GRAPH,
-                self.query_code_graph,
-                {P.NATURAL_LANGUAGE_QUERY: _prop(td.MCP_PARAM_NATURAL_LANGUAGE_QUERY)},
-                [P.NATURAL_LANGUAGE_QUERY],
-                with_project=True,
-                project_desc=td.MCP_PARAM_PROJECT,
-            ),
             T.GET_CODE_SNIPPET: self._tool(
                 T.GET_CODE_SNIPPET,
                 self.get_code_snippet,
@@ -1198,12 +1124,6 @@ class MCPToolsRegistry:
             },
             returns_json=False,
         )
-        tools[T.ASK_AGENT] = self._tool(
-            T.ASK_AGENT,
-            self.ask_agent,
-            {P.QUESTION: _prop(td.MCP_PARAM_QUESTION)},
-            [P.QUESTION],
-        )
         tools[T.FLOW_VERDICT] = self._tool(
             T.FLOW_VERDICT,
             self.flow_verdict,
@@ -1237,65 +1157,6 @@ class MCPToolsRegistry:
             with_project=True,
         )
         return tools
-
-    def _agent_query_tool(self) -> Tool:
-        """The graph-query tool the agent gets: the workspace's, if any.
-
-        The pre-built tool is bound to the project this server's root
-        derives to, which a workspace need not contain, so through
-        `ask_agent` it answered for a project outside the allow-list (bot
-        review on PR #1972). With a workspace the tool is bound to the
-        workspace default; without a default it refuses naming the choices,
-        the same answer `query_code_graph` gives a bare request.
-        """
-        if self.workspace is None:
-            return self._query_tool
-        default, scope_error = self._workspace_scope(None)
-        # The workspace allow-list says which projects are SERVED, not which
-        # are INDEXED. Every other project-taking tool meets the graph's own
-        # unknown-project check later; this one binds the query tool up
-        # front, so a served-but-unindexed default produced an empty answer
-        # where the others refuse (Copilot, PR #1972).
-        if scope_error is None and default is not None:
-            indexed = self.ingestor.list_projects()
-            if default not in indexed:
-                scope_error = self._unknown_project_error(default, sorted(indexed))
-                default = None
-        if scope_error is None and default is not None:
-            return create_query_tool(
-                ingestor=self.ingestor,
-                cypher_gen=self.cypher_gen,
-                console=self._stderr_console,
-                project_name=default,
-            )
-
-        def refuse(natural_language_query: str) -> str:
-            return str(scope_error)
-
-        return Tool(
-            refuse, name=td.AgenticToolName.QUERY_GRAPH, description=td.CODEBASE_QUERY
-        )
-
-    def _workspace_scoped_tool(self, tool: Tool) -> Tool:
-        """`tool` with its `project` argument held to the workspace allow-list
-        and default, for the agent; a no-op without a workspace. `wraps`
-        keeps the signature, which is the tool's schema."""
-        if self.workspace is None:
-            return tool
-        original = _plain_function(tool)
-
-        @functools.wraps(original)
-        async def scoped(*args: object, **kwargs: object) -> object:
-            requested = kwargs.get(cs.MCPParamName.PROJECT)
-            project, scope_error = self._workspace_scope(
-                requested if isinstance(requested, str) else None
-            )
-            if scope_error is not None:
-                return scope_error
-            kwargs[cs.MCPParamName.PROJECT] = project
-            return await original(*args, **kwargs)
-
-        return Tool(scoped, name=tool.name, description=tool.description)
 
     def _workspace_name_refusal(
         self, qualified_name: str, indexed: list[str] | None = None
@@ -1356,87 +1217,6 @@ class MCPToolsRegistry:
         return cs.MCP_WORKSPACE_SOURCE_UNPROVEN.format(
             name=qualified_name, project=owner, workspace=self.workspace.name
         )
-
-    def _workspace_scoped_by_name(self, tool: Tool) -> Tool:
-        """`tool`, taking a qualified name, refusing one outside the
-        workspace; a no-op without a workspace."""
-        if self.workspace is None:
-            return tool
-        original = _plain_function(tool)
-
-        @functools.wraps(original)
-        async def scoped(
-            qualified_name: str, *args: object, **kwargs: object
-        ) -> object:
-            # The refusal reads the graph: off the event loop, which the
-            # direct handler holds under the ingestor lock (bot review).
-            refusal = await _run_in_thread(
-                self._workspace_source_refusal, qualified_name
-            )
-            if refusal is not None:
-                return refusal
-            return await original(qualified_name, *args, **kwargs)
-
-        return Tool(scoped, name=tool.name, description=tool.description)
-
-    def _workspace_scoped_by_node(self, tool: Tool) -> Tool:
-        """`tool`, taking a node id, refusing a node whose definition is
-        outside the workspace: the id is resolved to its qualified name first
-        (one read, only under a workspace); an id that resolves to nothing
-        is left to the tool, which reports it unavailable."""
-        if self.workspace is None:
-            return tool
-        original = _plain_function(tool)
-
-        @functools.wraps(original)
-        async def scoped(node_id: int, *args: object, **kwargs: object) -> object:
-            rows = await _run_in_thread(
-                self.ingestor.fetch_all,
-                cq.CYPHER_GET_FUNCTION_SOURCE_LOCATION,
-                {cs.KEY_NODE_ID: node_id},
-            )
-            name = rows[0].get(cs.KEY_QUALIFIED_NAME) if rows else None
-            if isinstance(name, str):
-                refusal = await _run_in_thread(self._workspace_source_refusal, name)
-                if refusal is not None:
-                    return refusal
-            return await original(node_id, *args, **kwargs)
-
-        return Tool(scoped, name=tool.name, description=tool.description)
-
-    @property
-    def rag_agent(self) -> Agent[None, str | DeferredToolRequests]:
-        if self._rag_agent is None:
-            tools = [
-                self._agent_query_tool(),
-                self._code_tool,
-                self._file_reader_tool,
-                self._file_writer_tool,
-                self._file_editor_tool,
-                self._shell_command_tool,
-                self._directory_lister_tool,
-                # The same instances the direct MCP tools use: a second copy
-                # would give the orchestrator its own roots cache and let the
-                # two routes disagree about a project indexed mid-session.
-                # Under a workspace the project-taking ones are wrapped so
-                # the agent cannot reach outside the allow-list (#1972).
-                self._function_source_tool,
-                self._workspace_scoped_tool(self._find_duplicates_tool),
-            ]
-            if self._semantic_search_tool is not None:
-                tools.append(self._workspace_scoped_tool(self._semantic_search_tool))
-            if self._structural_available:
-                tools.append(self._structural_search_tool)
-                tools.append(self._structural_editor_tool)
-            self._rag_agent, _ = create_rag_orchestrator(
-                tools=tools, project_root=Path(self.project_root)
-            )
-        return self._rag_agent
-
-    # Setter lets tests inject a mock agent without triggering LLM init
-    @rag_agent.setter
-    def rag_agent(self, value: Agent[None, str | DeferredToolRequests]) -> None:
-        self._rag_agent = value
 
     async def flow_verdict(
         self,
@@ -2649,7 +2429,7 @@ class MCPToolsRegistry:
     async def semantic_search(
         self, natural_language_query: str, top_k: int = 5, project: str | None = None
     ) -> str:
-        assert self._semantic_search_tool is not None
+        assert self._semantic_search_available
         logger.info(lg.MCP_SEMANTIC_SEARCH.format(query=natural_language_query))
         # The underlying tool already accepted `project` and passes it to
         # `search_embeddings`, which filters in the vector store. Only this
@@ -2676,8 +2456,11 @@ class MCPToolsRegistry:
                 self._incomplete_refusal, search_project, cs.MCPToolName.SEMANTIC_SEARCH
             ):
                 return refusal
-            result = await _plain_function(self._semantic_search_tool)(
-                query=natural_language_query, top_k=top_k, project=project
+            result = await semantic_search_functions(
+                self.ingestor,
+                query=natural_language_query,
+                top_k=top_k,
+                project=project,
             )
         return str(result)
 
@@ -2710,7 +2493,8 @@ class MCPToolsRegistry:
             # The same default the other graph tools take (issue #2757). Left
             # as None, the tool refused on any multi-project graph with every
             # project's name.
-            result = await _plain_function(self._find_duplicates_tool)(
+            result = await run_find_duplicate_code(
+                self.ingestor,
                 project=dup_project,
                 threshold=threshold,
                 min_size=min_size,
@@ -2770,6 +2554,16 @@ class MCPToolsRegistry:
         ):
             return None, refusal
         if node_id is not None:
+            if self.workspace is not None:
+                rows = self.ingestor.fetch_all(
+                    cq.CYPHER_GET_FUNCTION_SOURCE_LOCATION,
+                    {cs.KEY_NODE_ID: node_id},
+                )
+                name = rows[0].get(cs.KEY_QUALIFIED_NAME) if rows else None
+                if isinstance(name, str) and (
+                    (refusal := self._workspace_source_refusal(name)) is not None
+                ):
+                    return None, te.ToolFailure(refusal)
             return node_id, None
         assert qualified_name is not None
         return self._resolve_function_source_node_id(qualified_name)
@@ -2797,16 +2591,18 @@ class MCPToolsRegistry:
             if err is not None:
                 return err
             assert resolved_id is not None
-            result = await _plain_function(self._function_source_tool)(
-                node_id=resolved_id
+            result = await get_function_source_by_id(
+                self.ingestor,
+                resolved_id,
+                roots_cache=self._function_source_roots_cache,
             )
         if isinstance(result, te.ToolFailure):
             return result
         return str(result)
 
     async def structural_search(self, pattern: str, language: str | None = None) -> str:
-        result = await _plain_function(self._structural_search_tool)(
-            pattern=pattern, language=language
+        result = await run_structural_search(
+            self.ast_grep_service, pattern=pattern, language=language
         )
         if isinstance(result, te.ToolFailure):
             return result
@@ -2823,8 +2619,13 @@ class MCPToolsRegistry:
         # rebuild cannot land between the two (issue #1525).
         async with self._ingestor_lock:
             self._structural_written = []
-            result = await _plain_function(self._structural_editor_tool)(
-                pattern=pattern, rewrite=rewrite, language=language, dry_run=dry_run
+            result = await run_structural_replace(
+                self.ast_grep_service,
+                pattern=pattern,
+                rewrite=rewrite,
+                language=language,
+                dry_run=dry_run,
+                on_changes=self._note_structural_changes,
             )
             written = list(self._structural_written)
             if isinstance(result, te.ToolFailure):
@@ -2972,49 +2773,6 @@ class MCPToolsRegistry:
             + "\n"
             + json.dumps(delta, indent=cs.MCP_JSON_INDENT)
         )
-
-    async def ask_agent(self, question: str) -> dict[str, str]:
-        logger.info(lg.MCP_ASK_AGENT.format(question=question))
-        try:
-            # The agent is given the RAW tool objects (self._query_tool,
-            # self._code_tool, the semantic search tool), not the locked
-            # handler methods on this class -- so its graph reads bypass every
-            # wrapper below. The lock therefore has to be taken here, around
-            # the whole run: an agent answer assembled from two graph
-            # generations is wrong in a way no single tool call would reveal.
-            #
-            # Held for the full run rather than per tool call, because the
-            # answer is composed ACROSS calls. Serialising each call
-            # individually would still let a rebuild land between them, which
-            # is the case this is meant to exclude.
-            async with self._ingestor_lock:
-                # Guarded HERE, not in a wrapper, precisely because the agent
-                # holds the raw tools: there is no wrapper of ours between it
-                # and the graph. And inside the lock like every other reader,
-                # so a rebuild cannot land between the check and the run.
-                # An agent answer is composed across several tool calls and
-                # comes back with no sign that the definitions behind it were
-                # missing, so a partial graph is worse here than for a single
-                # read -- the caller cannot tell (Greptile, PR #1547).
-                project = derive_project_name(Path(self.project_root))
-                if (
-                    refusal := self._incomplete_refusal(
-                        project, cs.MCPToolName.ASK_AGENT
-                    )
-                ) is not None:
-                    return {cs.DICT_KEY_ERROR: refusal}
-                # No operator to ask: an edit or a non-read-only command is
-                # denied, and the model answers without it.
-                answer = await run_to_text_answer(
-                    self.rag_agent,
-                    question,
-                    approve=False,
-                    denial=cs.MCP_ASK_AGENT_APPROVAL_DENIED,
-                )
-            return {"output": answer}
-        except Exception as e:
-            logger.error(lg.MCP_ASK_AGENT_ERROR.format(error=e))
-            return {"error": cs.MCP_ASK_AGENT_ERROR.format(error=e)}
 
     # --- deterministic graph queries (issue #1523) -------------------------------
 
@@ -4180,10 +3938,11 @@ class MCPToolsRegistry:
         nested_projects: tuple[str, ...],
         has_other_projects: bool,
     ) -> str | None:
-        from codebase_rag.services.llm import (
-            _validate_call_procedures,
-            _validate_cypher_read_only,
-            _validate_no_unbounded_paths,
+        from codebase_rag.services.cypher_guard import (
+            validate_call_procedures,
+            validate_cypher_read_only,
+            validate_no_memory_limit_override,
+            validate_no_unbounded_paths,
         )
 
         if not query:
@@ -4191,9 +3950,10 @@ class MCPToolsRegistry:
         if limit < 1 or limit > 1000:
             return cs.MCP_RUN_CYPHER_LIMIT_INVALID.format(limit=limit)
         try:
-            _validate_cypher_read_only(query)
-            _validate_no_unbounded_paths(query)
-            _validate_call_procedures(query)
+            validate_cypher_read_only(query)
+            validate_no_memory_limit_override(query)
+            validate_no_unbounded_paths(query)
+            validate_call_procedures(query)
         except Exception as error:  # noqa: BLE001
             return str(error)
         return self._cypher_scope_refusal(
@@ -4389,7 +4149,7 @@ class MCPToolsRegistry:
             target,
             budget_tokens,
             source_root,
-            search=search if self._semantic_search_tool is not None else None,
+            search=search if self._semantic_search_available else None,
             source_warning=source_warning,
         )
 
@@ -5393,96 +5153,6 @@ class MCPToolsRegistry:
             payload, dry_run=dry_run, include_details=include_details
         )
 
-    async def query_code_graph(
-        self, natural_language_query: str, project: str | None = None
-    ) -> QueryResultDict:
-        logger.info(lg.MCP_QUERY_CODE_GRAPH.format(query=natural_language_query))
-        try:
-            # The workspace allow-list and default first (issue #1494), then
-            # the graph's own check: a typo returning zero rows is
-            # indistinguishable from a genuine empty result.
-            project, scope_error = self._workspace_scope(project)
-            if scope_error is not None:
-                return QueryResultDict(
-                    error=scope_error,
-                    query_used=cs.QUERY_NOT_AVAILABLE,
-                    results=[],
-                    summary=scope_error,
-                )
-            if project is not None:
-                known = await _run_in_thread(self.ingestor.list_projects)
-                if project not in known:
-                    unknown = self._unknown_project_error(project, known)
-                    return QueryResultDict(
-                        error=unknown,
-                        query_used=cs.QUERY_NOT_AVAILABLE,
-                        results=[],
-                        summary=unknown,
-                    )
-            # The same refusal the eight `_graph_query` tools apply. This one
-            # does not share that path -- it binds a per-request query tool
-            # below -- so the check is repeated here rather than inherited.
-            project_name = project or derive_project_name(Path(self.project_root))
-            # Per REQUEST, not per process: one HTTP server hosts several
-            # projects, and a scope fixed at startup would force a process
-            # each (issue #1494). The pre-built `_query_tool` has its project
-            # bound at construction, so a scoped request gets a tool of its
-            # own -- which runs the evidence guard and the row filter BEFORE
-            # its row cap and token truncation. Filtering here instead spent
-            # the caps on foreign rows and left `summary` describing rows the
-            # caller never received (issue #1508).
-            query_tool = (
-                self._query_tool
-                if project is None
-                else create_query_tool(
-                    ingestor=self.ingestor,
-                    cypher_gen=self.cypher_gen,
-                    console=self._stderr_console,
-                    project_name=project,
-                )
-            )
-            # Serialise against index/update, which delete and rebuild the
-            # graph under this lock; an interleaved read mixes generations.
-            # The guard is evaluated in the SAME lock scope as the read: an
-            # earlier version checked under `_refusal_under_lock`, released
-            # the lock and reacquired it here, so an update could mark the
-            # graph incomplete in the gap and the approved query still ran
-            # (Greptile, PR #1547).
-            async with self._ingestor_lock:
-                if refusal := await _run_in_thread(
-                    self._incomplete_refusal,
-                    project_name,
-                    cs.MCPToolName.QUERY_CODE_GRAPH,
-                ):
-                    return QueryResultDict(
-                        error=refusal,
-                        query_used=cs.QUERY_NOT_AVAILABLE,
-                        results=[],
-                        summary=refusal,
-                    )
-                graph_data = await _plain_function(query_tool)(natural_language_query)
-            result_dict: QueryResultDict = graph_data.model_dump()
-            # The error key marks a scoping refusal; absent it means success,
-            # so a None must not leak into the wire shape as a present key.
-            if graph_data.error is None:
-                result_dict.pop(cs.MCP_KEY_ERROR, None)
-            logger.info(
-                lg.MCP_QUERY_RESULTS.format(
-                    count=len(result_dict.get(cs.DICT_KEY_RESULTS, []))
-                )
-            )
-            return result_dict
-        except Exception as e:
-            logger.exception(lg.MCP_ERROR_QUERY.format(error=e))
-            return QueryResultDict(
-                error=str(e),
-                query_used=cs.QUERY_NOT_AVAILABLE,
-                results=[],
-                summary=cs.MCP_TOOL_EXEC_ERROR.format(
-                    name=cs.MCPToolName.QUERY_CODE_GRAPH, error=e
-                ),
-            )
-
     async def get_code_snippet(self, qualified_name: str) -> CodeSnippetResultDict:
         logger.info(lg.MCP_GET_CODE_SNIPPET.format(name=qualified_name))
         try:
@@ -5500,14 +5170,15 @@ class MCPToolsRegistry:
                     return CodeSnippetResultDict(
                         error=refusal, found=False, error_message=refusal
                     )
-                snippet = await _plain_function(self._code_tool)(
-                    qualified_name=qualified_name
-                )
-                if isinstance(snippet, str):
-                    # The workspace guard answered instead of the retriever.
-                    return CodeSnippetResultDict(
-                        error=snippet, found=False, error_message=snippet
+                if self.workspace is not None:
+                    ws_refusal = await _run_in_thread(
+                        self._workspace_source_refusal, qualified_name
                     )
+                    if ws_refusal is not None:
+                        return CodeSnippetResultDict(
+                            error=ws_refusal, found=False, error_message=ws_refusal
+                        )
+                snippet = await self.code_retriever.find_code_snippet(qualified_name)
                 result: CodeSnippetResultDict | None = snippet.model_dump()
                 if result is None:
                     return CodeSnippetResultDict(
@@ -5590,33 +5261,6 @@ class MCPToolsRegistry:
                 self._record_external_write(target[0], target[1], bases)
             return bases, cs.MSG_SURGICAL_SUCCESS.format(path=file_path)
 
-    def _build_file_editor_tool(self) -> Tool:
-        base = create_file_editor_tool(file_editor=self.file_editor)
-
-        async def replace_code_surgically(
-            file_path: str, target_code: str, replacement_code: str
-        ) -> str:
-            bases, outcome = await _run_in_thread(
-                self._surgical_replace_and_record,
-                file_path,
-                target_code,
-                replacement_code,
-            )
-            self._last_surgical_bases = bases
-            return outcome
-
-        return Tool(
-            function=replace_code_surgically,
-            name=base.name,
-            description=base.description,
-            requires_approval=base.requires_approval,
-        )
-
-    def _take_last_surgical_bases(self) -> dict[str, bytes | None] | None:
-        bases = self._last_surgical_bases
-        self._last_surgical_bases = None
-        return bases
-
     async def surgical_replace_code(
         self, file_path: str, target_code: str, replacement_code: str
     ) -> str:
@@ -5625,16 +5269,12 @@ class MCPToolsRegistry:
             return refused
         try:
             async with self._ingestor_lock:
-                self._last_surgical_bases = None
-                try:
-                    outcome = await _plain_function(self._file_editor_tool)(
-                        file_path=file_path,
-                        target_code=target_code,
-                        replacement_code=replacement_code,
-                    )
-                    bases = self._take_last_surgical_bases()
-                finally:
-                    self._last_surgical_bases = None
+                bases, outcome = await _run_in_thread(
+                    self._surgical_replace_and_record,
+                    file_path,
+                    target_code,
+                    replacement_code,
+                )
                 if isinstance(outcome, te.ToolFailure):
                     return outcome
                 delta_paths = list(bases) if bases else [file_path]
@@ -6228,11 +5868,11 @@ class MCPToolsRegistry:
         if root_error is not None or target_root is None:
             return te.failure(root_error or "")
         try:
-            if target_root.resolve() == Path(self.project_root).resolve():
-                return _plain_function(self._directory_lister_tool)(
-                    directory_path=directory_path
-                )
-            lister = DirectoryLister(project_root=str(target_root))
+            lister = (
+                self.directory_lister
+                if target_root.resolve() == Path(self.project_root).resolve()
+                else DirectoryLister(project_root=str(target_root))
+            )
             return await _run_in_thread(lister.list_directory_contents, directory_path)
         except Exception as e:
             logger.error(lg.MCP_ERROR_LIST_DIR.format(error=e))
@@ -6274,12 +5914,10 @@ def tool_annotations(name: str) -> ToolAnnotations:
 def create_mcp_tools_registry(
     project_root: str,
     ingestor: MemgraphIngestor,
-    cypher_gen: CypherQueryGenerator,
     workspace: WorkspaceConfig | None = None,
 ) -> MCPToolsRegistry:
     return MCPToolsRegistry(
         project_root=project_root,
         ingestor=ingestor,
-        cypher_gen=cypher_gen,
         workspace=workspace,
     )

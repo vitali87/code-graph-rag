@@ -3080,162 +3080,6 @@
       ]
     },
     {
-      "command": "cgr optimize",
-      "hidden": false,
-      "params": [
-        {
-          "name": "language",
-          "kind": "argument",
-          "flags": [
-            "language"
-          ],
-          "type": "str",
-          "nargs": 1,
-          "choices": null,
-          "bounds": null,
-          "path": null,
-          "required": true,
-          "multiple": false,
-          "is_flag": false,
-          "hidden": false,
-          "default": null,
-          "envvar": []
-        },
-        {
-          "name": "repo_path",
-          "kind": "option",
-          "flags": [
-            "--repo-path"
-          ],
-          "type": "str",
-          "nargs": 1,
-          "choices": null,
-          "bounds": null,
-          "path": null,
-          "required": false,
-          "multiple": false,
-          "is_flag": false,
-          "hidden": false,
-          "default": null,
-          "envvar": []
-        },
-        {
-          "name": "reference_document",
-          "kind": "option",
-          "flags": [
-            "--reference-document"
-          ],
-          "type": "str",
-          "nargs": 1,
-          "choices": null,
-          "bounds": null,
-          "path": null,
-          "required": false,
-          "multiple": false,
-          "is_flag": false,
-          "hidden": false,
-          "default": null,
-          "envvar": []
-        },
-        {
-          "name": "orchestrator",
-          "kind": "option",
-          "flags": [
-            "--orchestrator"
-          ],
-          "type": "str",
-          "nargs": 1,
-          "choices": null,
-          "bounds": null,
-          "path": null,
-          "required": false,
-          "multiple": false,
-          "is_flag": false,
-          "hidden": false,
-          "default": null,
-          "envvar": []
-        },
-        {
-          "name": "cypher",
-          "kind": "option",
-          "flags": [
-            "--cypher"
-          ],
-          "type": "str",
-          "nargs": 1,
-          "choices": null,
-          "bounds": null,
-          "path": null,
-          "required": false,
-          "multiple": false,
-          "is_flag": false,
-          "hidden": false,
-          "default": null,
-          "envvar": []
-        },
-        {
-          "name": "no_confirm",
-          "kind": "option",
-          "flags": [
-            "--no-confirm"
-          ],
-          "type": "boolean",
-          "nargs": 1,
-          "choices": null,
-          "bounds": null,
-          "path": null,
-          "required": false,
-          "multiple": false,
-          "is_flag": true,
-          "hidden": false,
-          "default": false,
-          "envvar": []
-        },
-        {
-          "name": "no_instructions",
-          "kind": "option",
-          "flags": [
-            "--no-instructions"
-          ],
-          "type": "boolean",
-          "nargs": 1,
-          "choices": null,
-          "bounds": null,
-          "path": null,
-          "required": false,
-          "multiple": false,
-          "is_flag": true,
-          "hidden": false,
-          "default": false,
-          "envvar": []
-        },
-        {
-          "name": "batch_size",
-          "kind": "option",
-          "flags": [
-            "--batch-size"
-          ],
-          "type": "int range",
-          "nargs": 1,
-          "choices": null,
-          "bounds": {
-            "min": 1,
-            "max": null,
-            "min_open": false,
-            "max_open": false,
-            "clamp": false
-          },
-          "path": null,
-          "required": false,
-          "multiple": false,
-          "is_flag": false,
-          "hidden": false,
-          "default": null,
-          "envvar": []
-        }
-      ]
-    },
-    {
       "command": "cgr port check",
       "hidden": false,
       "params": [
@@ -3844,78 +3688,6 @@
           "envvar": []
         },
         {
-          "name": "orchestrator",
-          "kind": "option",
-          "flags": [
-            "--orchestrator"
-          ],
-          "type": "str",
-          "nargs": 1,
-          "choices": null,
-          "bounds": null,
-          "path": null,
-          "required": false,
-          "multiple": false,
-          "is_flag": false,
-          "hidden": false,
-          "default": null,
-          "envvar": []
-        },
-        {
-          "name": "cypher",
-          "kind": "option",
-          "flags": [
-            "--cypher"
-          ],
-          "type": "str",
-          "nargs": 1,
-          "choices": null,
-          "bounds": null,
-          "path": null,
-          "required": false,
-          "multiple": false,
-          "is_flag": false,
-          "hidden": false,
-          "default": null,
-          "envvar": []
-        },
-        {
-          "name": "no_confirm",
-          "kind": "option",
-          "flags": [
-            "--no-confirm"
-          ],
-          "type": "boolean",
-          "nargs": 1,
-          "choices": null,
-          "bounds": null,
-          "path": null,
-          "required": false,
-          "multiple": false,
-          "is_flag": true,
-          "hidden": false,
-          "default": false,
-          "envvar": []
-        },
-        {
-          "name": "no_instructions",
-          "kind": "option",
-          "flags": [
-            "--no-instructions"
-          ],
-          "type": "boolean",
-          "nargs": 1,
-          "choices": null,
-          "bounds": null,
-          "path": null,
-          "required": false,
-          "multiple": false,
-          "is_flag": true,
-          "hidden": false,
-          "default": false,
-          "envvar": []
-        },
-        {
           "name": "batch_size",
           "kind": "option",
           "flags": [
@@ -4012,68 +3784,10 @@
           "envvar": []
         },
         {
-          "name": "ask_agent",
-          "kind": "option",
-          "flags": [
-            "-a",
-            "--ask-agent"
-          ],
-          "type": "str",
-          "nargs": 1,
-          "choices": null,
-          "bounds": null,
-          "path": null,
-          "required": false,
-          "multiple": false,
-          "is_flag": false,
-          "hidden": false,
-          "default": null,
-          "envvar": []
-        },
-        {
-          "name": "output_format",
-          "kind": "option",
-          "flags": [
-            "--output-format"
-          ],
-          "type": "choice",
-          "nargs": 1,
-          "choices": [
-            "table",
-            "json"
-          ],
-          "bounds": null,
-          "path": null,
-          "required": false,
-          "multiple": false,
-          "is_flag": false,
-          "hidden": false,
-          "default": "table",
-          "envvar": []
-        },
-        {
           "name": "no_start_stack",
           "kind": "option",
           "flags": [
             "--no-start-stack"
-          ],
-          "type": "boolean",
-          "nargs": 1,
-          "choices": null,
-          "bounds": null,
-          "path": null,
-          "required": false,
-          "multiple": false,
-          "is_flag": true,
-          "hidden": false,
-          "default": false,
-          "envvar": []
-        },
-        {
-          "name": "no_sync",
-          "kind": "option",
-          "flags": [
-            "--no-sync"
           ],
           "type": "boolean",
           "nargs": 1,
@@ -4103,24 +3817,6 @@
           "is_flag": true,
           "hidden": false,
           "default": false,
-          "envvar": []
-        },
-        {
-          "name": "projects",
-          "kind": "option",
-          "flags": [
-            "--projects"
-          ],
-          "type": "str",
-          "nargs": 1,
-          "choices": null,
-          "bounds": null,
-          "path": null,
-          "required": false,
-          "multiple": false,
-          "is_flag": false,
-          "hidden": false,
-          "default": null,
           "envvar": []
         },
         {
@@ -5366,28 +5062,6 @@
       "needs_extra": null
     },
     {
-      "name": "ask_agent",
-      "input_schema": {
-        "properties": {
-          "question": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "question"
-        ],
-        "type": "object"
-      },
-      "annotations": {
-        "read_only_hint": true,
-        "destructive_hint": false,
-        "idempotent_hint": false,
-        "open_world_hint": false
-      },
-      "served_read_only": true,
-      "needs_extra": null
-    },
-    {
       "name": "callees",
       "input_schema": {
         "properties": {
@@ -6361,31 +6035,6 @@
       "needs_extra": null
     },
     {
-      "name": "query_code_graph",
-      "input_schema": {
-        "properties": {
-          "natural_language_query": {
-            "type": "string"
-          },
-          "project": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "natural_language_query"
-        ],
-        "type": "object"
-      },
-      "annotations": {
-        "read_only_hint": true,
-        "destructive_hint": false,
-        "idempotent_hint": false,
-        "open_world_hint": false
-      },
-      "served_read_only": true,
-      "needs_extra": null
-    },
-    {
       "name": "rank_root_causes",
       "input_schema": {
         "properties": {
@@ -6892,16 +6541,6 @@
   ],
   "settings": [
     {
-      "name": "AGENT_RETRIES",
-      "env": [
-        "AGENT_RETRIES"
-      ],
-      "env_only": false,
-      "type": "int",
-      "constraints": {},
-      "default": 3
-    },
-    {
       "name": "ALLOW_SENSITIVE_READS",
       "env": [
         "CGR_ALLOW_SENSITIVE_READS"
@@ -7022,16 +6661,6 @@
       "default": "<computed>"
     },
     {
-      "name": "CONTEXT_COMPACTION_ENABLED",
-      "env": [
-        "CGR_CONTEXT_COMPACTION_ENABLED"
-      ],
-      "env_only": false,
-      "type": "bool",
-      "constraints": {},
-      "default": true
-    },
-    {
       "name": "CPP_FRONTEND",
       "env": [
         "CPP_FRONTEND"
@@ -7050,96 +6679,6 @@
       "type": "CSharpFrontend",
       "constraints": {},
       "default": "treesitter"
-    },
-    {
-      "name": "CYPHER_API_KEY",
-      "env": [
-        "CYPHER_API_KEY"
-      ],
-      "env_only": false,
-      "type": "str | None",
-      "constraints": {},
-      "default": null
-    },
-    {
-      "name": "CYPHER_ENDPOINT",
-      "env": [
-        "CYPHER_ENDPOINT"
-      ],
-      "env_only": false,
-      "type": "str | None",
-      "constraints": {},
-      "default": null
-    },
-    {
-      "name": "CYPHER_MODEL",
-      "env": [
-        "CYPHER_MODEL"
-      ],
-      "env_only": false,
-      "type": "str",
-      "constraints": {},
-      "default": ""
-    },
-    {
-      "name": "CYPHER_PROJECT_ID",
-      "env": [
-        "CYPHER_PROJECT_ID"
-      ],
-      "env_only": false,
-      "type": "str | None",
-      "constraints": {},
-      "default": null
-    },
-    {
-      "name": "CYPHER_PROVIDER",
-      "env": [
-        "CYPHER_PROVIDER"
-      ],
-      "env_only": false,
-      "type": "str",
-      "constraints": {},
-      "default": ""
-    },
-    {
-      "name": "CYPHER_PROVIDER_TYPE",
-      "env": [
-        "CYPHER_PROVIDER_TYPE"
-      ],
-      "env_only": false,
-      "type": "GoogleProviderType | None",
-      "constraints": {},
-      "default": null
-    },
-    {
-      "name": "CYPHER_REGION",
-      "env": [
-        "CYPHER_REGION"
-      ],
-      "env_only": false,
-      "type": "str",
-      "constraints": {},
-      "default": "us-central1"
-    },
-    {
-      "name": "CYPHER_SERVICE_ACCOUNT_FILE",
-      "env": [
-        "CYPHER_SERVICE_ACCOUNT_FILE"
-      ],
-      "env_only": false,
-      "type": "str | None",
-      "constraints": {},
-      "default": null
-    },
-    {
-      "name": "CYPHER_THINKING_BUDGET",
-      "env": [
-        "CYPHER_THINKING_BUDGET"
-      ],
-      "env_only": false,
-      "type": "int | None",
-      "constraints": {},
-      "default": null
     },
     {
       "name": "EMBEDDING_DEVICE",
@@ -7254,16 +6793,6 @@
       "type": "int",
       "constraints": {},
       "default": 3000
-    },
-    {
-      "name": "LITELLM_HEALTH_TIMEOUT",
-      "env": [
-        "LITELLM_HEALTH_TIMEOUT"
-      ],
-      "env_only": false,
-      "type": "float",
-      "constraints": {},
-      "default": 5.0
     },
     {
       "name": "LOMBOK_JAR",
@@ -7458,18 +6987,6 @@
       "default": 768
     },
     {
-      "name": "MODEL_MAX_TOKENS",
-      "env": [
-        "MODEL_MAX_TOKENS"
-      ],
-      "env_only": false,
-      "type": "int",
-      "constraints": {
-        "gt": 0
-      },
-      "default": 8192
-    },
-    {
       "name": "NEO4J_DATABASE",
       "env": [
         "NEO4J_DATABASE"
@@ -7508,26 +7025,6 @@
       "type": "str | None",
       "constraints": {},
       "default": null
-    },
-    {
-      "name": "OLLAMA_BASE_URL",
-      "env": [
-        "OLLAMA_BASE_URL"
-      ],
-      "env_only": false,
-      "type": "str",
-      "constraints": {},
-      "default": "http://localhost:11434"
-    },
-    {
-      "name": "OLLAMA_HEALTH_TIMEOUT",
-      "env": [
-        "OLLAMA_HEALTH_TIMEOUT"
-      ],
-      "env_only": false,
-      "type": "float",
-      "constraints": {},
-      "default": 5.0
     },
     {
       "name": "OPENAI_EMBEDDING_API_KEY",
@@ -7594,106 +7091,6 @@
         "gt": 0
       },
       "default": 60.0
-    },
-    {
-      "name": "ORCHESTRATOR_API_KEY",
-      "env": [
-        "ORCHESTRATOR_API_KEY"
-      ],
-      "env_only": false,
-      "type": "str | None",
-      "constraints": {},
-      "default": null
-    },
-    {
-      "name": "ORCHESTRATOR_ENDPOINT",
-      "env": [
-        "ORCHESTRATOR_ENDPOINT"
-      ],
-      "env_only": false,
-      "type": "str | None",
-      "constraints": {},
-      "default": null
-    },
-    {
-      "name": "ORCHESTRATOR_MODEL",
-      "env": [
-        "ORCHESTRATOR_MODEL"
-      ],
-      "env_only": false,
-      "type": "str",
-      "constraints": {},
-      "default": ""
-    },
-    {
-      "name": "ORCHESTRATOR_OUTPUT_RETRIES",
-      "env": [
-        "ORCHESTRATOR_OUTPUT_RETRIES"
-      ],
-      "env_only": false,
-      "type": "int",
-      "constraints": {},
-      "default": 100
-    },
-    {
-      "name": "ORCHESTRATOR_PROJECT_ID",
-      "env": [
-        "ORCHESTRATOR_PROJECT_ID"
-      ],
-      "env_only": false,
-      "type": "str | None",
-      "constraints": {},
-      "default": null
-    },
-    {
-      "name": "ORCHESTRATOR_PROVIDER",
-      "env": [
-        "ORCHESTRATOR_PROVIDER"
-      ],
-      "env_only": false,
-      "type": "str",
-      "constraints": {},
-      "default": ""
-    },
-    {
-      "name": "ORCHESTRATOR_PROVIDER_TYPE",
-      "env": [
-        "ORCHESTRATOR_PROVIDER_TYPE"
-      ],
-      "env_only": false,
-      "type": "GoogleProviderType | None",
-      "constraints": {},
-      "default": null
-    },
-    {
-      "name": "ORCHESTRATOR_REGION",
-      "env": [
-        "ORCHESTRATOR_REGION"
-      ],
-      "env_only": false,
-      "type": "str",
-      "constraints": {},
-      "default": "us-central1"
-    },
-    {
-      "name": "ORCHESTRATOR_SERVICE_ACCOUNT_FILE",
-      "env": [
-        "ORCHESTRATOR_SERVICE_ACCOUNT_FILE"
-      ],
-      "env_only": false,
-      "type": "str | None",
-      "constraints": {},
-      "default": null
-    },
-    {
-      "name": "ORCHESTRATOR_THINKING_BUDGET",
-      "env": [
-        "ORCHESTRATOR_THINKING_BUDGET"
-      ],
-      "env_only": false,
-      "type": "int | None",
-      "constraints": {},
-      "default": null
     },
     {
       "name": "PYTHON_FRONTEND",
@@ -7824,30 +7221,6 @@
       "default": 4096
     },
     {
-      "name": "QUERY_RESULT_MAX_TOKENS",
-      "env": [
-        "QUERY_RESULT_MAX_TOKENS"
-      ],
-      "env_only": false,
-      "type": "int",
-      "constraints": {
-        "gt": 0
-      },
-      "default": 16000
-    },
-    {
-      "name": "QUERY_RESULT_ROW_CAP",
-      "env": [
-        "QUERY_RESULT_ROW_CAP"
-      ],
-      "env_only": false,
-      "type": "int",
-      "constraints": {
-        "gt": 0
-      },
-      "default": 500
-    },
-    {
       "name": "QUERY_TIMEOUT_S",
       "env": [
         "QUERY_TIMEOUT_S"
@@ -7868,100 +7241,6 @@
       "type": "bool",
       "constraints": {},
       "default": false
-    },
-    {
-      "name": "SHELL_COMMAND_ALLOWLIST",
-      "env": [
-        "SHELL_COMMAND_ALLOWLIST"
-      ],
-      "env_only": false,
-      "type": "frozenset[str]",
-      "constraints": {},
-      "default": [
-        "awk",
-        "cat",
-        "cp",
-        "cut",
-        "echo",
-        "find",
-        "git",
-        "head",
-        "ls",
-        "mkdir",
-        "mv",
-        "mypy",
-        "pre-commit",
-        "pwd",
-        "pytest",
-        "rg",
-        "rm",
-        "rmdir",
-        "ruff",
-        "sed",
-        "sort",
-        "tail",
-        "tee",
-        "tr",
-        "uniq",
-        "uv",
-        "wc",
-        "xargs"
-      ]
-    },
-    {
-      "name": "SHELL_COMMAND_TIMEOUT",
-      "env": [
-        "SHELL_COMMAND_TIMEOUT"
-      ],
-      "env_only": false,
-      "type": "int",
-      "constraints": {},
-      "default": 30
-    },
-    {
-      "name": "SHELL_NONINTERACTIVE_READ_COMMANDS",
-      "env": [
-        "SHELL_NONINTERACTIVE_READ_COMMANDS"
-      ],
-      "env_only": false,
-      "type": "frozenset[str]",
-      "constraints": {},
-      "default": [
-        "cat",
-        "cut",
-        "find",
-        "head",
-        "ls",
-        "rg",
-        "sort",
-        "tail",
-        "uniq",
-        "wc"
-      ]
-    },
-    {
-      "name": "SHELL_READ_ONLY_COMMANDS",
-      "env": [
-        "SHELL_READ_ONLY_COMMANDS"
-      ],
-      "env_only": false,
-      "type": "frozenset[str]",
-      "constraints": {},
-      "default": [
-        "echo",
-        "pwd",
-        "tr"
-      ]
-    },
-    {
-      "name": "SHELL_SAFE_GIT_SUBCOMMANDS",
-      "env": [
-        "SHELL_SAFE_GIT_SUBCOMMANDS"
-      ],
-      "env_only": false,
-      "type": "frozenset[str]",
-      "constraints": {},
-      "default": []
     },
     {
       "name": "SKIP_EMBEDDINGS",
@@ -8032,16 +7311,6 @@
       "type": "str",
       "constraints": {},
       "default": "."
-    },
-    {
-      "name": "TRUST_PROJECT_INSTRUCTIONS",
-      "env": [
-        "CGR_TRUST_PROJECT_INSTRUCTIONS"
-      ],
-      "env_only": true,
-      "type": "bool",
-      "constraints": {},
-      "default": false
     },
     {
       "name": "VECTOR_STORE_BACKEND",
@@ -10508,23 +9777,6 @@
   ],
   "python_sdk": [
     {
-      "name": "CypherGenerator",
-      "signature": "(active_projects: 'list[str] | None' = None) -> 'None'",
-      "is_async": false,
-      "members": [
-        {
-          "name": "generate",
-          "signature": "(self, natural_language_query: 'str') -> 'str'",
-          "is_async": true
-        },
-        {
-          "name": "repair",
-          "signature": "(self, natural_language_query: 'str', failed_query: 'str', error: 'str') -> 'str'",
-          "is_async": true
-        }
-      ]
-    },
-    {
       "name": "GraphLoader",
       "signature": "(file_path: str)",
       "is_async": false,
@@ -10691,16 +9943,6 @@
       "is_async": false,
       "members": [
         {
-          "name": "active_cypher_config",
-          "signature": "<property>",
-          "is_async": false
-        },
-        {
-          "name": "active_orchestrator_config",
-          "signature": "<property>",
-          "is_async": false
-        },
-        {
           "name": "graph_db_file",
           "signature": "<property>",
           "is_async": false
@@ -10711,16 +9953,6 @@
           "is_async": false
         },
         {
-          "name": "ollama_endpoint",
-          "signature": "<property>",
-          "is_async": false
-        },
-        {
-          "name": "parse_model_string",
-          "signature": "(self, model_string: 'str') -> 'tuple[str, str]'",
-          "is_async": false
-        },
-        {
           "name": "qdrant_set_without_backend",
           "signature": "<property>",
           "is_async": false
@@ -10728,16 +9960,6 @@
         {
           "name": "resolve_batch_size",
           "signature": "(self, batch_size: 'int | None') -> 'int'",
-          "is_async": false
-        },
-        {
-          "name": "set_cypher",
-          "signature": "(self, provider: 'str', model: 'str', **kwargs: 'Unpack[ModelConfigKwargs]') -> 'None'",
-          "is_async": false
-        },
-        {
-          "name": "set_orchestrator",
-          "signature": "(self, provider: 'str', model: 'str', **kwargs: 'Unpack[ModelConfigKwargs]') -> 'None'",
           "is_async": false
         },
         {

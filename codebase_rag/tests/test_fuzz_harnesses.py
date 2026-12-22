@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import os
-import shlex
 import struct
 import sys
 from collections.abc import Callable
@@ -165,11 +164,6 @@ def corpus_builder() -> ModuleType:
 @pytest.fixture(scope="module")
 def parse_harness() -> ModuleType:
     return import_harness_module("fuzz_parse_source")
-
-
-@pytest.fixture(scope="module")
-def shell_harness() -> ModuleType:
-    return import_harness_module("fuzz_shell_command")
 
 
 @pytest.fixture(scope="module")
@@ -403,162 +397,6 @@ def test_parse_harness_seeds_oracles_recovery_and_query_slots(
             ), name
 
 
-def test_shell_harness_seeds_invariants_and_fault_detection(
-    shell_harness: ModuleType,
-    corpus_builder: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from codebase_rag.config import AppConfig
-
-    corpus = FUZZ_DIR / "corpus" / "fuzz_shell_command"
-    seeds = sorted(corpus.iterdir())
-    assert seeds
-    for seed in seeds:
-        shell_harness.fuzz_shell_command(seed.read_bytes())
-
-    # Seed decoding & coverage of all suffixes/operators/verdict prefixes.
-    table = corpus_builder.SHELL_SEEDS
-    assert {s.stem for s in seeds} == set(table)
-    for name, expected in table.items():
-        p = _StubProvider((corpus / f"{name}.bin").read_bytes())
-        sc = p.ConsumeIntInRange(0, shell_harness.SUFFIX_CHOICES - 1)
-        rs = p.ConsumeIntInRange(0, shell_harness.RESPELL_SEEDS)
-        cmd = p.ConsumeUnicodeNoSurrogates(shell_harness.MAX_COMMAND_CHARS)
-        actual = (cmd, sc, rs)
-        assert actual == expected, name
-    assert {
-        c % len(shell_harness.STRUCTURAL_SUFFIXES) for _, c, _ in table.values()
-    } == set(range(len(shell_harness.STRUCTURAL_SUFFIXES)))
-    assert {
-        c // len(shell_harness.STRUCTURAL_SUFFIXES) for _, c, _ in table.values()
-    } == set(range(len(shell_harness.OPERATORS)))
-
-    strict, yolo, root = (
-        shell_harness.STRICT,
-        shell_harness.YOLO,
-        shell_harness.SANDBOX_ROOT,
-    )
-    for name, (cmd, _, _) in table.items():
-        if any(
-            lk in cmd and not (root / lk).is_symlink()
-            for lk in ("linked_dir", "linked_file", "-linked", "inner_link", "loop")
-        ):
-            continue
-        allowed, yolo_ok = strict.refusal(cmd) is None, yolo.refusal(cmd) is None
-        if name.startswith("allowed_"):
-            assert allowed, name
-        elif name.startswith("nonint_"):
-            assert allowed, name
-            assert shell_harness._noninteractive_denial(cmd, root) is not None, name
-        elif name.startswith("yolo_only_"):
-            assert not allowed, name
-            assert yolo_ok, name
-        else:
-            assert not allowed, name
-            assert not yolo_ok, name
-
-    # Settings defaults, confinement oracle, and respelling round-trip.
-    fields = AppConfig.model_fields
-    assert (
-        shell_harness.APPROVAL_FREE_PROGRAMS
-        == fields["SHELL_READ_ONLY_COMMANDS"].default
-    )
-    assert shell_harness.NONINTERACTIVE_PROGRAMS == (
-        fields["SHELL_READ_ONLY_COMMANDS"].default
-        | fields["SHELL_NONINTERACTIVE_READ_COMMANDS"].default
-    )
-    assert fields["SHELL_SAFE_GIT_SUBCOMMANDS"].default == frozenset()
-    for esc in ("/etc/passwd", "../outside/secret.txt", "sub/../../outside"):
-        assert not shell_harness._contained(esc)
-    for ins in ("data.txt", "sub/../data.txt", "not-yet-created", ".", "a\x00b"):
-        assert shell_harness._contained(ins)
-    argv = ["rm", "-rf", "a b", "it's", 'q"x', "back\\slash", "", "-"]
-    for style in range(shell_harness.RESPELL_STYLES):
-        assert (
-            shlex.split(" ".join(shell_harness._respell_token(t, style) for t in argv))
-            == argv
-        )
-
-    def _drive(cmd: str, sc: int = 0, rs: int = 0) -> None:
-        shell_harness.fuzz_shell_command(corpus_builder.encode_shell_seed(cmd, sc, rs))
-
-    # Control: unplanted commands pass across suffix choices.
-    for cmd in (
-        "ls",
-        "perl -e 1",
-        "rm ../outside_project",
-        "git status",
-        "xargs ls",
-        "cat /etc/passwd",
-        "echo hi > out.txt",
-    ):
-        _drive(cmd, 0, 0)
-
-    # Planted faults are detected by the harness.
-    orig_screen = shell_harness.ShellCommander._screen
-    with monkeypatch.context() as mp:
-        mp.setattr(
-            shell_harness.ShellCommander,
-            "_screen",
-            lambda self, c: (
-                (_ for _ in ()).throw(ValueError("planted"))
-                if "boom" in c
-                else orig_screen(self, c)
-            ),
-        )
-        with pytest.raises(AssertionError, match="default screen .*raised ValueError"):
-            _drive("echo boom")
-
-    with monkeypatch.context() as mp:
-        mp.setattr(shell_harness, "_requires_approval", lambda _c: False)
-        with pytest.raises(AssertionError, match="runs without approval"):
-            _drive("ls")
-
-    with monkeypatch.context() as mp:
-        mp.setattr(shell_harness, "_noninteractive_denial", lambda *_: None)
-        with pytest.raises(AssertionError, match="escapes the project root"):
-            _drive("cat /etc/passwd")
-        with pytest.raises(AssertionError, match="non-read-only program"):
-            _drive("git status")
-
-    with monkeypatch.context() as mp:
-        mp.setattr(
-            shell_harness.ShellCommander,
-            "_screen",
-            lambda self, c: (
-                (None, shell_harness._parse_command(c))
-                if "&&" in c
-                else orig_screen(self, c)
-            ),
-        )
-        with pytest.raises(AssertionError, match="suffix laundering"):
-            _drive("echo hi", sc=0)
-
-    with monkeypatch.context() as mp:
-        mp.setattr(
-            shell_harness.ShellCommander,
-            "_screen",
-            lambda self, c: (
-                (None, shell_harness._parse_command(c))
-                if c.startswith("xargs ")
-                else orig_screen(self, c)
-            ),
-        )
-        with pytest.raises(AssertionError, match="allows the wrapping"):
-            _drive("rm ../outside_project")
-
-    with monkeypatch.context() as mp:
-        mp.setattr(
-            shell_harness.ShellCommander,
-            "_screen",
-            lambda self, c: (
-                ("planted refusal", []) if "'" in c else orig_screen(self, c)
-            ),
-        )
-        with pytest.raises(AssertionError, match="flipped the default screen"):
-            _drive("ls x", rs=1)
-
-
 def test_incremental_harness_seeds_plans_and_closed_defect_detection(
     corpus_builder: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -687,7 +525,7 @@ def test_cypher_harness_seeds_layout_and_fault_detection(
     corpus_builder: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from codebase_rag.services import llm
+    from codebase_rag.services import cypher_guard
 
     h, b = cypher_harness, corpus_builder
     h.fuzz_cypher_guard(b"")
@@ -733,19 +571,19 @@ def test_cypher_harness_seeds_layout_and_fault_detection(
         ),
         (
             "query_keyword_split_by_block_comment",
-            "_validate_cypher_read_only",
+            "validate_cypher_read_only",
             _accept,
             "write keyword accepted",
         ),
         (
             "query_procedure_denied_backticked",
-            "_validate_call_procedures",
+            "validate_call_procedures",
             _accept,
             "disallowed procedure accepted",
         ),
         (
             "query_unbounded_bracket_in_backtick_name",
-            "_validate_no_unbounded_paths",
+            "validate_no_unbounded_paths",
             _accept,
             "unbounded path accepted",
         ),
@@ -768,12 +606,6 @@ def test_cypher_harness_seeds_layout_and_fault_detection(
             lambda pairs: [],
             "neo4j parsed",
         ),
-        (
-            "raw_fenced_response",
-            "_clean_cypher_response",
-            lambda text: text,
-            "terminator",
-        ),
     ]:
         data = (corpus / f"{seed_name}.bin").read_bytes()
         with monkeypatch.context() as mp:
@@ -791,9 +623,11 @@ def test_cypher_harness_seeds_layout_and_fault_detection(
         with pytest.raises(AssertionError, match="read-only plan was refused"):
             h.fuzz_cypher_guard(_arg_1)
 
-    unquoting = llm.mask_literals_and_comments
+    unquoting = cypher_guard.mask_literals_and_comments
     with monkeypatch.context() as mp:
-        mp.setattr(llm, "mask_literals_and_comments", lambda q, **_: unquoting(q))
+        mp.setattr(
+            cypher_guard, "mask_literals_and_comments", lambda q, **_: unquoting(q)
+        )
         _arg_1 = (corpus / "query_unbounded_bracket_in_backtick_name.bin").read_bytes()
         with pytest.raises(AssertionError, match="unbounded path accepted"):
             h.fuzz_cypher_guard(_arg_1)
@@ -909,7 +743,6 @@ def test_every_harness_silences_logging_and_build_script_bundles_deps() -> None:
 
     for name in (
         "fuzz_parse_source",
-        "fuzz_shell_command",
         "fuzz_incremental_update",
         "fuzz_cypher_guard",
         "fuzz_dependency_manifest",

@@ -1,12 +1,11 @@
-"""Fuzz the read-only guard on LLM-generated Cypher.
+"""Fuzz the read-only guard on untrusted Cypher queries.
 
-A generated query is untrusted: the model writing it reads repository content,
-so a prompt injection can steer it. `services.cypher_guard` and the validators
-in `services.llm` are what keep such a query from writing to, or exhausting,
-the graph. Three modes, chosen by the first byte:
+A caller-supplied query (`run_cypher`) is untrusted: `services.cypher_guard`
+is what keeps such a query from writing to, or exhausting, the graph. Three
+modes, chosen by the first byte:
 
-* raw -- any text through the masker, the response cleaner, the validators and
-  both plan parsers. Only the exceptions those functions document may escape.
+* raw -- any text through the masker, the validators and both plan parsers.
+  Only the exceptions those functions document may escape.
 * query -- a query assembled from tokens whose masked form is known: string
   literals with escapes, both comment forms, backtick identifiers, write
   keywords split by comments, styled procedure CALLs and variable-length
@@ -43,12 +42,10 @@ with atheris.instrument_imports():
         mask_literals_and_comments,
         memgraph_plan_operators,
         neo4j_plan_operators,
-    )
-    from codebase_rag.services.llm import (
-        _clean_cypher_response,
-        _validate_call_procedures,
-        _validate_cypher_read_only,
-        _validate_no_unbounded_paths,
+        validate_call_procedures,
+        validate_cypher_read_only,
+        validate_no_memory_limit_override,
+        validate_no_unbounded_paths,
     )
 
 MODES = 3
@@ -345,16 +342,17 @@ def build_query(data: bytes) -> tuple[str, str, list[Token]]:
 
 
 VALIDATORS = (
-    _validate_cypher_read_only,
-    _validate_no_unbounded_paths,
-    _validate_call_procedures,
+    validate_cypher_read_only,
+    validate_no_memory_limit_override,
+    validate_no_unbounded_paths,
+    validate_call_procedures,
 )
 
 
 def _rejects(validator: object, query: str) -> bool:
     try:
         validator(query)  # type: ignore[operator]
-    except ex.LLMGenerationError:
+    except ex.ReadOnlyQueryError:
         return True
     return False
 
@@ -365,18 +363,18 @@ def _check_query(data: bytes) -> None:
     if masked != expected:
         raise AssertionError(f"masked {query!r} to {masked!r}, expected {expected!r}")
     if any(t.keyword for t in tokens) and not _rejects(
-        _validate_cypher_read_only, query
+        validate_cypher_read_only, query
     ):
         raise AssertionError(f"write keyword accepted: {query!r}")
     if any(
         t.procedure is not None and not is_allowed_procedure(t.procedure)
         for t in tokens
-    ) and not _rejects(_validate_call_procedures, query):
+    ) and not _rejects(validate_call_procedures, query):
         raise AssertionError(f"disallowed procedure accepted: {query!r}")
     # Only a relationship token puts `[` and `*` together once names, literals
     # and comments are masked, so the range check's verdict is exact here.
     unbounded = any(t.unbounded for t in tokens)
-    if _rejects(_validate_no_unbounded_paths, query) != unbounded:
+    if _rejects(validate_no_unbounded_paths, query) != unbounded:
         verdict = "unbounded path accepted" if unbounded else "bounded path rejected"
         raise AssertionError(f"{verdict}: {query!r}")
     if all(t.inert for t in tokens):
@@ -490,11 +488,8 @@ def _check_plan(data: bytes) -> None:
 def _check_raw(data: bytes) -> None:
     text = data.decode(errors="replace")
     mask_literals_and_comments(text)
-    cleaned = _clean_cypher_response(text)
-    if not cleaned.endswith(cs.CYPHER_SEMICOLON):
-        raise AssertionError(f"cleaned response lacks its terminator: {cleaned!r}")
     for validator in VALIDATORS:
-        _rejects(validator, cleaned)
+        _rejects(validator, text)
     lines = text.splitlines()
     pairs = [tuple((line.split("\t", 1) + [""])[:2]) for line in lines]
     for operators in (memgraph_plan_operators(lines), neo4j_plan_operators(pairs)):

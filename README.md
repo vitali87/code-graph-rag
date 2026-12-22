@@ -42,20 +42,13 @@
 
 # Code-Graph-RAG
 
-Code-Graph-RAG parses a multi-language codebase with Tree-sitter, sharpened by compiler-grade frontends and runtime traces where available, builds a knowledge graph of its structure in an embedded graph database that needs no server, and lets you query, edit, and optimise that code in plain English. It works across a monorepo of mixed languages under one unified graph schema.
+Code-Graph-RAG parses a multi-language codebase with Tree-sitter, sharpened by compiler-grade frontends and runtime traces where available, builds a knowledge graph of its structure in an embedded graph database that needs no server, and exposes deterministic graph queries, semantic search, and AST-safe refactoring over the CLI, Python SDK, and MCP. It works across a monorepo of mixed languages under one unified graph schema.
 
 <p align="center">
   <b>1. Index:</b> <code>cgr start --update-graph</code> parses a repository into a knowledge graph (sped up)
 </p>
 <p align="center">
   <img src="./assets/demo-indexing.gif" alt="cgr parsing the code-graph-rag repository into a knowledge graph, then printing node and relationship counts">
-</p>
-
-<p align="center">
-  <b>2. Ask:</b> <code>cgr start</code> answers questions and edits code, grounded in that graph
-</p>
-<p align="center">
-  <img src="./assets/demo.gif" alt="cgr agent answering questions about the indexed repository">
 </p>
 
 ## Latest News 🔥
@@ -72,11 +65,10 @@ See [NEWS.md](NEWS.md) for the full history.
 
 Point Code-Graph-RAG at a repository and it reads every source file, extracts functions, classes, methods, modules, and the relationships between them, and stores the result as an interconnected graph. Once the graph exists you can:
 
-- Ask questions about the codebase in natural language and get answers grounded in the real structure.
-- Retrieve the actual source of any function, class, or method by name or by intent.
-- Edit code through the agent with AST-based surgical patching and a diff preview before anything changes.
-- Optimise code against language best practices or your own coding standards.
-- Find dead code by walking call and reference edges from entry points.
+- Query callers, callees, implementors, overrides, importers, and tests reaching any symbol deterministically from the CLI (`cgr graph`) or MCP (`cgr mcp-server`).
+- Retrieve the actual source of any function, class, or method by qualified name or semantic similarity.
+- Refactor code safely with graph-verified edits (`cgr rename`, `cgr change-signature`, `cgr move`, `cgr extract`, `cgr inline`, symbol CRUD, and surgical AST patching).
+- Find dead code by walking call and reference edges from entry points, and detect structural duplicates.
 - Search and rewrite structurally by AST pattern with ast-grep.
 - Overlay runtime behaviour: trace a test run (or pull production eBPF profiles) with `cgr trace` and merge the calls that actually happened into the graph, exposing dispatch that static analysis cannot see.
 
@@ -85,12 +77,12 @@ Point Code-Graph-RAG at a repository and it reads every source file, extracts fu
 The system has two components:
 
 1. **Multi-language parser.** A Tree-sitter based parser reads the codebase and ingests functions, classes, methods, modules, and their relationships into the graph under a single language-agnostic schema. Where a toolchain is available, compiler-grade frontends layer exact facts on top (libclang for C/C++, `go/types` for Go, and opt-in Roslyn, `javac` and Jedi for C#, Java and Python), and [dynamic tracing](docs/guide/dynamic-tracing.md) merges calls observed at runtime. Tree-sitter stays the backbone: a trace only sees code that ran, and a compiler frontend only covers what its toolchain can build.
-2. **RAG system** (`codebase_rag/`). An interactive CLI that turns natural language into Cypher queries, retrieves matching code, and drives AI-powered editing and optimisation.
+2. **Query, refactoring, and MCP layer** (`codebase_rag/`). Serves deterministic Cypher and graph queries, semantic search, and graph-verified code edits through the `cgr` CLI, Python SDK, and an [MCP server](docs/guide/mcp-server.md) for external AI assistants such as Claude Code.
 
 ```
 Source Code -> Tree-sitter Parser -> AST Analysis -> Knowledge Graph
                                                              |
-User Query -> AI Model (Cypher Gen) -> Cypher Query -> Graph Results -> Response
+CLI / SDK / MCP Client -> Graph & Refactoring Tools -> Results / Safe Edits
 ```
 
 The graph is stored in an embedded SQLite file by default. Memgraph and Neo4j are opt-in backends that run the same Cypher; [Graph Backends](docs/architecture/embedded-graph.md) compares them.
@@ -149,9 +141,10 @@ You also need Python 3.12+ and `ripgrep`. The graph lives in an embedded SQLite 
 ## Quick Start
 
 ```bash
-# Parse a repository into the graph, then query it
+# Parse a repository into the graph, then query it or serve MCP tools
 cgr start --repo-path /path/to/repo --update-graph
-cgr start --repo-path /path/to/repo
+cgr graph resolve main --repo-path /path/to/repo
+cgr mcp-server
 ```
 
 The graph is written to `~/.cgr/graph.sqlite` (set `SQLITE_GRAPH_PATH` to move it).
@@ -182,8 +175,6 @@ Code-Graph-RAG runs as an [MCP](https://modelcontextprotocol.io) server so Claud
 
 **User Guide**
 - [CLI Reference](docs/guide/cli-reference.md)
-- [Interactive Querying](docs/guide/interactive-querying.md)
-- [Code Optimisation](docs/guide/code-optimization.md)
 - [Dead Code Detection](docs/guide/dead-code.md)
 - [Dynamic Call Tracing](docs/guide/dynamic-tracing.md)
 - [Graph Export](docs/guide/graph-export.md)
@@ -202,7 +193,6 @@ Code-Graph-RAG runs as an [MCP](https://modelcontextprotocol.io) server so Claud
 **Python SDK**
 - [Overview](docs/sdk/overview.md)
 - [Graph Loader](docs/sdk/graph-loader.md)
-- [Cypher Generator](docs/sdk/cypher-generator.md)
 - [Semantic Search](docs/sdk/semantic-search.md)
 
 **Advanced**

@@ -34,41 +34,29 @@ Each `Project` node records the repository root it was indexed from
 file, which is what allows cross-project retrieval from any working
 directory.
 
-## Querying across projects
+## Working across projects
 
-`cgr start` scopes queries to the selected repository by default. To query
-several projects in one session:
+Group several repositories into a saved workspace to sync, export, inspect, or serve them together over MCP:
 
 ```bash
-# Explicit list of project names
-cgr start --repo-path ~/services/user-service --projects "user-service__a1b2c3d4,order-service__e5f6a7b8"
-
-# Or a saved workspace
 cgr workspace create backend
 cgr workspace add-repo backend ~/services/user-service
 cgr workspace add-repo backend ~/services/order-service
-cgr start --workspace backend
+cgr start --workspace backend --update-graph
+cgr export --workspace backend -o backend.json
+cgr stats --workspace backend
 ```
 
 ![cgr workspace create, add-repo and show for the backend workspace, cgr export --workspace backend, and cgr stats --workspace backend counting both projects](../assets/demos/multi-project-workspace.gif)
 
-*`cgr start --workspace backend` opens the LLM chat and is not part of the recording.*
-
-`--projects` overrides `--project-name`; `--workspace` expands to every
-repository saved in the workspace. See `cgr help workspace` for the full
-workspace command set.
+`--workspace` expands to every repository saved in the workspace. See `cgr help workspace` for the full workspace command set, and [Serving a workspace](mcp-server.md#serving-a-workspace) to expose a workspace to an MCP client with `cgr mcp-server --workspace backend`.
 
 `cgr start --workspace backend --update-graph` syncs each of the workspace's
-repositories under its own project name, then opens the assistant scoped to
-the workspace, which `-a`, `--output-format` and `--projects` reach as they
-do without `--update-graph`; `--no-sync` is refused. `--repo-path` and the
-current directory play no part in it.
-`--clean`, `-o` and `--interactive-setup` apply to one repository, so they are
-refused with `--workspace --update-graph`. A sync of your home directory or
-the filesystem root is refused unless you pass `--yes`. A workspace with no
-repositories is refused too, since it has nothing to sync and no project to
-scope the assistant to; without `--update-graph`, `--projects` can still name
-the projects to chat about.
+repositories under its own project name. `--repo-path` and the current directory
+play no part in it. `--clean`, `-o` and `--interactive-setup` apply to one
+repository, so they are refused with `--workspace --update-graph`. A sync of
+your home directory or the filesystem root is refused unless you pass `--yes`.
+A workspace with no repositories is refused too, since it has nothing to sync.
 
 A workspace is saved as `~/.cgr/workspaces/<name>.toml`, so its name is an
 identifier, not a path: it starts with a letter or digit, uses only
