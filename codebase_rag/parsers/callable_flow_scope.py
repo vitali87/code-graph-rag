@@ -846,25 +846,35 @@ class FlowCallees:
             return
         calls = flow.calls
         assigned_triggers = flow.language not in CALL_SITE_FINGERPRINT_LANGUAGES
+        self._want_handed_receivers(calls, assigned_triggers, changed, functions)
+        if changed:
+            self._want_forward_receivers(flow)
+
+    def _want_handed_receivers(
+        self,
+        calls: FileCalls,
+        assigned_triggers: bool,
+        changed: bool,
+        functions: Collection[str],
+    ) -> None:
         for handed in calls.handed:
-            if (
-                (assigned_triggers and handed.name in calls.assigned)
-                or changed
-                and (handed.name is None or handed.name in functions)
-            ):
+            by_assigned = assigned_triggers and handed.name in calls.assigned
+            by_changed = changed and (handed.name is None or handed.name in functions)
+            if by_assigned or by_changed:
                 slot = (
                     handed.position if handed.position is not None else handed.keyword
                 )
                 self._want([(handed.callee, _Need.RECEIVER, slot)])
-        if changed:
-            for fn in flow.functions:
-                for forward in fn.forwards:
-                    slot = (
-                        forward.position
-                        if forward.position is not None
-                        else forward.keyword
-                    )
-                    self._want([(forward.callee, _Need.RECEIVER, slot)])
+
+    def _want_forward_receivers(self, flow: FileFlowFunctions) -> None:
+        for fn in flow.functions:
+            for forward in fn.forwards:
+                slot = (
+                    forward.position
+                    if forward.position is not None
+                    else forward.keyword
+                )
+                self._want([(forward.callee, _Need.RECEIVER, slot)])
 
     def noted(self, key: str) -> bool:
         return key in self._seen
@@ -1320,7 +1330,7 @@ def _collect_scope_aliases(
         if bound := state.bound_by_scope.get(cur):
             bound_text = state.bound_text_by_scope.get(cur, {})
             for variable in called_names & bound.keys():
-                aliased |= bound[variable]
+                aliased.update(bound[variable])
                 bindings.update((variable, ft) for ft in bound_text.get(variable, ()))
         cur = state.parent_scope.get(cur)
 
@@ -1819,16 +1829,16 @@ class FlowState:
             if pairs
         }
         field_calls: dict[str, JsonValue] = {
-            key: list[JsonValue](sorted(names))
+            key: [*sorted(names)]
             for key, names in sorted(self.field_calls.items())
             if names
         }
         field_ctors: dict[str, JsonValue] = {
             cls_qn: {
                 "path": meta.path,
-                "params": list[JsonValue](meta.params),
-                "param_attrs": {k: v for k, v in sorted(meta.param_attrs)},
-                "bases": list[JsonValue](meta.bases),
+                "params": [*meta.params],
+                "param_attrs": dict[str, JsonValue](sorted(meta.param_attrs)),
+                "bases": [*meta.bases],
             }
             for cls_qn, meta in sorted(self.field_ctors.items())
         }

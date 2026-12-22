@@ -10245,6 +10245,15 @@ class GraphUpdater:
             deleted_keys.add(scan.single_gone_key)
         return deleted_keys
 
+    def _reset_for_full_build(self, is_full_build: bool) -> None:
+        # Before the parse, which re-records every pair a full build holds.
+        if is_full_build:
+            self.factory.definition_processor.reset_interface_implementers()
+            # A rebuild reads the JS/TS resolution rules as a fresh index
+            # does: a held updater's were read on an earlier run, and a
+            # tsconfig or package.json may have changed since.
+            self.factory.import_processor.reset_js_resolution_rules()
+
     def _process_files(self, force: bool = False) -> None:
         self.factory.import_processor.reset_rust_path_caches()
         self.factory.import_processor.reset_java_path_caches()
@@ -10259,13 +10268,7 @@ class GraphUpdater:
         )
         is_full_build = frame_baseline.full_build
         self._is_full_build = is_full_build
-        # Before the parse, which re-records every pair a full build holds.
-        if is_full_build:
-            self.factory.definition_processor.reset_interface_implementers()
-            # A rebuild reads the JS/TS resolution rules as a fresh index
-            # does: a held updater's were read on an earlier run, and a
-            # tsconfig or package.json may have changed since.
-            self.factory.import_processor.reset_js_resolution_rules()
+        self._reset_for_full_build(is_full_build)
 
         eligible_files = self._filter_eligible_to_known_dirs(
             self._collect_eligible_files()
@@ -11420,6 +11423,27 @@ class GraphUpdater:
             )
         return changed
 
+    def _scan_one_go_cpp_file(
+        self,
+        key: str,
+        path: Path,
+        read_bytes: Callable[[str, Path], bytes | None] | None,
+        cache: dict[str, tuple[bytes, FileFlowFunctions | None]],
+    ) -> tuple[FileFlowFunctions, CallSiteScan | None] | None:
+        lang = self._tree_sitter_language(path)
+        if lang not in CALL_SITE_FINGERPRINT_LANGUAGES:
+            return None
+        data = read_bytes(key, path) if read_bytes is not None else _read_bytes(path)
+        if data is None:
+            return None
+        flow = self._scan_flow_file(path, key, data, cache)
+        if flow is None:
+            return None
+        sites = flow.call_sites()
+        if sites is None and (root := self._parse_tree(path, lang, data)) is not None:
+            sites = extract_file_calls(root, lang)
+        return flow, sites
+
     def _scan_go_cpp_edited(
         self,
         all_edited: Mapping[str, Path],
@@ -11429,24 +11453,14 @@ class GraphUpdater:
         scanned: dict[str, FileFlowFunctions] = {}
         call_sites: dict[str, CallSiteScan] = {}
         for key, path in all_edited.items():
-            lang = self._tree_sitter_language(path)
-            if lang not in CALL_SITE_FINGERPRINT_LANGUAGES:
+            if (
+                result := self._scan_one_go_cpp_file(key, path, read_bytes, cache)
+            ) is None:
                 continue
-            data = (
-                read_bytes(key, path) if read_bytes is not None else _read_bytes(path)
-            )
-            if data is None:
-                continue
-            if (flow := self._scan_flow_file(path, key, data, cache)) is not None:
-                scanned[key] = flow
-                sites = flow.call_sites()
-                if (
-                    sites is None
-                    and (root := self._parse_tree(path, lang, data)) is not None
-                ):
-                    sites = extract_file_calls(root, lang)
-                if sites is not None:
-                    call_sites[key] = sites
+            flow, sites = result
+            scanned[key] = flow
+            if sites is not None:
+                call_sites[key] = sites
         return scanned, call_sites
 
     def _go_cpp_call_site_changed(
@@ -12848,27 +12862,7 @@ class GraphUpdater:
         )
         self._flow_reparsed_files = list(files)
         go_on_the_engine = self._go_calls_on_the_engine()
-        for file_path, language in files:
-            # Neither pre-pass reads Go, and a Go file whose calls the engine
-            # walks is not parsed again for them.
-            if go_on_the_engine is not None and language == cs.SupportedLanguage.GO:
-                continue
-            root_node = self._ast_for(file_path)
-            if root_node is None:
-                continue
-            # These pre-passes resolve calls too, as their file's language
-            # (issue #3954).
-            with self.function_registry.in_language(language):
-                self.factory.call_processor.collect_callable_field_bindings(
-                    file_path,
-                    root_node,
-                    language,
-                    self.queries,
-                    func_class_captures_cache=captures_cache,
-                )
-                self.factory.call_processor.collect_js_symbol_bindings(
-                    file_path, root_node, language
-                )
+        self._run_call_prepasses(files, go_on_the_engine, captures_cache)
         # Bindings are pending until every file's ctor metadata (param order,
         # param->attribute renames) is in: a construction site may be scanned
         # before the file defining its class. Symbol-keyed installations wait
@@ -12908,12 +12902,7 @@ class GraphUpdater:
             # Do not re-add it.
             #
             # Uncached files were always walked, so the walk is now uniform.
-            if language in CALL_SITE_FINGERPRINT_LANGUAGES:
-                key = cached_relative_path(file_path, self.repo_path).as_posix()
-                if key not in self._flow_call_sites_this_run:
-                    self._flow_call_sites_this_run[key] = extract_file_calls(
-                        root_node, language
-                    )
+            self._record_call_site_fingerprint(file_path, root_node, language)
             self.factory.call_processor.process_calls_in_file(
                 file_path,
                 root_node,
@@ -12926,6 +12915,45 @@ class GraphUpdater:
         self.factory.call_processor.finalize_callable_param_flow()
         self.factory.call_processor.finalize_flow()
         self.factory.call_processor.finalize_dispatch()
+
+    def _run_call_prepasses(
+        self,
+        files: list[tuple[Path, cs.SupportedLanguage]],
+        go_on_the_engine: list[Path] | None,
+        captures_cache: dict[Path, dict[str, list[Node]]],
+    ) -> None:
+        for file_path, language in files:
+            # Neither pre-pass reads Go, and a Go file whose calls the engine
+            # walks is not parsed again for them.
+            if go_on_the_engine is not None and language == cs.SupportedLanguage.GO:
+                continue
+            root_node = self._ast_for(file_path)
+            if root_node is None:
+                continue
+            # These pre-passes resolve calls too, as their file's language
+            # (issue #3954).
+            with self.function_registry.in_language(language):
+                self.factory.call_processor.collect_callable_field_bindings(
+                    file_path,
+                    root_node,
+                    language,
+                    self.queries,
+                    func_class_captures_cache=captures_cache,
+                )
+                self.factory.call_processor.collect_js_symbol_bindings(
+                    file_path, root_node, language
+                )
+
+    def _record_call_site_fingerprint(
+        self, file_path: Path, root_node: Node, language: cs.SupportedLanguage
+    ) -> None:
+        if language not in CALL_SITE_FINGERPRINT_LANGUAGES:
+            return
+        key = cached_relative_path(file_path, self.repo_path).as_posix()
+        if key not in self._flow_call_sites_this_run:
+            self._flow_call_sites_this_run[key] = extract_file_calls(
+                root_node, language
+            )
 
     # --- Scoped re-ingest (issue #1524) --------------------------------------
 
