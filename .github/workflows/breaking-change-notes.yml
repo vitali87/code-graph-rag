@@ -19,7 +19,11 @@ concurrency:
 jobs:
   breaking-change-notes:
     name: Breaking Change Notes
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ vars.CI_LINUX_POOL == 'cgr-aci' && github.actor == github.repository_owner &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+          format('cgr-aci-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Checkout repository
