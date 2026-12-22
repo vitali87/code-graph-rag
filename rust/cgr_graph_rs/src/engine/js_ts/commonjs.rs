@@ -57,13 +57,28 @@ const FUNCTIONS: [&str; 6] = [
     sx::METHOD_DEFINITION,
 ];
 const INVOKABLE: [&str; 2] = [sx::FUNCTION_EXPRESSION, sx::ARROW_FUNCTION];
-const SCOPES: [&str; 11] = [
+const VAR_SCOPE_BOUNDARIES: [&str; 10] = [
     sx::FUNCTION_DECLARATION,
     sx::GENERATOR_FUNCTION_DECLARATION,
     sx::FUNCTION_EXPRESSION,
     sx::GENERATOR_FUNCTION,
     sx::ARROW_FUNCTION,
     sx::METHOD_DEFINITION,
+    sx::CLASS_STATIC_BLOCK,
+    sx::INTERNAL_MODULE,
+    sx::MODULE,
+    sx::AMBIENT_DECLARATION,
+];
+const SCOPES: [&str; 14] = [
+    sx::FUNCTION_DECLARATION,
+    sx::GENERATOR_FUNCTION_DECLARATION,
+    sx::FUNCTION_EXPRESSION,
+    sx::GENERATOR_FUNCTION,
+    sx::ARROW_FUNCTION,
+    sx::METHOD_DEFINITION,
+    sx::CLASS_STATIC_BLOCK,
+    sx::INTERNAL_MODULE,
+    sx::MODULE,
     sx::STATEMENT_BLOCK,
     sx::SWITCH_BODY,
     sx::CATCH_CLAUSE,
@@ -632,12 +647,9 @@ fn rebinds_module_name(node: Node<'_>, root: Node<'_>) -> bool {
     if same(node.parent(), root) || !kind_in(node, &declares) {
         return false;
     }
-    if nearest_function(node).is_some() {
-        return false;
-    }
     let mut current = node.parent();
     while let Some(here) = current {
-        if here.kind() == sx::ARROW_FUNCTION {
+        if kind_in(here, &VAR_SCOPE_BOUNDARIES) {
             return false;
         }
         current = here.parent();
@@ -669,6 +681,15 @@ fn reassigned_names(node: Node<'_>, root: Node<'_>, source: &[u8], out: &mut Vec
 fn is_written(node: Node<'_>) -> bool {
     let (mut child, mut parent) = outermost(node);
     while let Some(pattern) = parent.filter(|parent| kind_in(*parent, &PATTERNS)) {
+        let non_target = (matches!(
+            pattern.kind(),
+            sx::ASSIGNMENT_PATTERN | sx::OBJECT_ASSIGNMENT_PATTERN
+        ) && !same(pattern.child_by_field_name(sx::FIELD_LEFT), child))
+            || (pattern.kind() == sx::PAIR_PATTERN
+                && !same(pattern.child_by_field_name(sx::FIELD_VALUE), child));
+        if non_target {
+            return false;
+        }
         child = pattern;
         parent = pattern.parent();
     }
