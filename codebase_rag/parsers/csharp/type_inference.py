@@ -90,6 +90,7 @@ from .utils import (
     collection_element_text,
     declared_namespace,
     generic_arity_of_type_text,
+    inheritable_members_by_type,
     leaf_type_segment,
     lifts_in_scope,
     local_binder,
@@ -1696,13 +1697,46 @@ class CSharpTypeInferenceEngine:
             current = current.parent
         return False
 
-    def _has_partial_member(self, class_qn: str | None, name: str) -> bool:
+    def _has_accessible_inherited_member(self, base_qn: str, name: str) -> bool:
+        if (
+            name not in self.class_field_types.get(base_qn, ())
+            or self.function_registry.get(base_qn) == NodeType.INTERFACE
+        ):
+            return False
+        namespaced = self.csharp_class_namespaced.get(base_qn)
+        module_qn = self.csharp_class_owner_module.get(base_qn)
+        file_path = self.module_qn_to_file_path.get(module_qn) if module_qn else None
+        if (
+            namespaced
+            and file_path is not None
+            and (cached := self.ast_cache.load(file_path)) is not None
+        ):
+            arity = self.csharp_class_generic_arity.get(base_qn, 0)
+            accessible = inheritable_members_by_type(cached[0]).get((namespaced, arity))
+            if accessible is not None:
+                return name in accessible
+        return True
+
+    def _has_shadowing_member(self, class_qn: str | None, name: str) -> bool:
         if not class_qn:
             return False
-        return any(
-            name in self.class_field_types.get(part, ())
-            for part in self.csharp_partial_groups.get(class_qn) or (class_qn,)
+        own = self.csharp_partial_groups.get(class_qn) or (class_qn,)
+        if any(name in self.class_field_types.get(part, ()) for part in own):
+            return True
+        seen = set(own)
+        queue = deque(
+            base for part in own for base in self.class_inheritance.get(part, ())
         )
+        while queue:
+            current = queue.popleft()
+            for part in self.csharp_partial_groups.get(current) or (current,):
+                if part in seen:
+                    continue
+                seen.add(part)
+                if self._has_accessible_inherited_member(part, name):
+                    return True
+                queue.extend(self.class_inheritance.get(part, ()))
+        return False
 
     def build_variable_type_map(
         self, scope_node: Node, class_context: str | None = None
@@ -1719,11 +1753,12 @@ class CSharpTypeInferenceEngine:
             and (body := _enclosing_type_body(scope_node))
             and (owner := body.parent)
         ):
+            shadowed = bound_locals | set(value_binders_at(scope_node))
             for name, typ in primary_parameter_types(owner):
                 if (
                     name not in types
-                    and name not in bound_locals
-                    and not self._has_partial_member(class_context, name)
+                    and name not in shadowed
+                    and not self._has_shadowing_member(class_context, name)
                 ):
                     types[name] = typ
         return types
