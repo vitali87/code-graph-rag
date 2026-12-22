@@ -47,6 +47,7 @@
 
 pub mod ancestry;
 pub mod bases;
+pub mod bindings;
 pub mod commonjs;
 pub mod docs;
 pub mod exports;
