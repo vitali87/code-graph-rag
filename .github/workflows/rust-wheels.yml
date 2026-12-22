@@ -52,7 +52,7 @@ jobs:
           fi
           # `shims` holds the path crates compiled into the library beside
           # `src` (Cargo.toml, `[patch.crates-io]`).
-          if git diff --quiet "$BASE"...HEAD -- "$CRATE/src" "$CRATE/shims" "$CRATE/Cargo.toml" "$CRATE/Cargo.lock"; then
+          if git diff --quiet "$BASE"...HEAD -- "$CRATE/src" "$CRATE/shims" "$CRATE/build.rs" "$CRATE/Cargo.toml" "$CRATE/Cargo.lock"; then
             echo "The library is unchanged."
             exit 0
           fi
@@ -130,11 +130,19 @@ jobs:
           retention-days: 7
 
   macos:
-    name: Wheel universal2-apple-darwin
+    name: Wheel ${{ matrix.target }}
     runs-on: macos-15
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            deployment-target: "11.0"
+          - target: x86_64-apple-darwin
+            deployment-target: "10.13"
     env:
-      MACOSX_DEPLOYMENT_TARGET: "10.13"
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.deployment-target }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -155,22 +163,33 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install the targets and the build tools
+      - name: Install the target and the build tools
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          rustup target add "$TARGET"
           uv sync --frozen --only-group rust-wheels
 
-      # One wheel for Apple silicon and Intel Macs alike.
+      # A wheel per architecture: one for both is twice the download and
+      # twice the disk, half of it for a machine the user does not have.
+      # Without --strip, as the crate's build.rs has the linker strip.
       - name: Build the wheel
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          uv run --no-sync maturin build --release --strip \
+          uv run --no-sync maturin build --release \
             --manifest-path "$CRATE/Cargo.toml" \
-            --target universal2-apple-darwin --out dist
+            --target "$TARGET" --out dist
+
+      # macos-15 loads a library macOS 27 refuses, so the tests below would
+      # not notice one.
+      - name: Check that macOS 27 can load the library
+        run: python3 scripts/check_macho_alignment.py dist/*.whl
 
       - name: Upload the wheel
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cgr-graph-rs-universal2-apple-darwin
+          name: cgr-graph-rs-${{ matrix.target }}
           path: dist/*.whl
           retention-days: 7
 
@@ -230,9 +249,9 @@ jobs:
           - os: ubuntu-24.04-arm
             wheel: aarch64-unknown-linux-gnu
           - os: macos-15
-            wheel: universal2-apple-darwin
+            wheel: aarch64-apple-darwin
           - os: macos-15-intel
-            wheel: universal2-apple-darwin
+            wheel: x86_64-apple-darwin
           - os: windows-latest
             wheel: x86_64-pc-windows-msvc
     steps:
