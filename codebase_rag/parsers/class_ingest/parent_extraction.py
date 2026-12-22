@@ -804,16 +804,32 @@ def _mixin_written_refs(call_expr_node: Node) -> list[str]:
     return refs
 
 
+def _first_extends_ref(extends_clause: Node) -> str | None:
+    for grandchild in extends_clause.children:
+        if grandchild.type in cs.JS_TS_PARENT_REF_TYPES and (
+            name := safe_decode_text(grandchild)
+        ):
+            return name
+    return None
+
+
+def _ts_heritage_clause_names(clause: Node | None) -> list[str]:
+    if clause is None:
+        return []
+    names: list[str] = []
+    for child in clause.named_children:
+        type_node = _ts_heritage_type_node(child)
+        if type_node is not None and (name := safe_decode_text(type_node)):
+            names.append(name)
+    return names
+
+
 def _js_ts_heritage_refs(class_heritage_node: Node) -> list[str]:
     refs: list[str] = []
     for child in class_heritage_node.children:
         if child.type == cs.TS_EXTENDS_CLAUSE:
-            for grandchild in child.children:
-                if grandchild.type in cs.JS_TS_PARENT_REF_TYPES and (
-                    name := safe_decode_text(grandchild)
-                ):
-                    refs.append(name)
-                    break
+            if name := _first_extends_ref(child):
+                refs.append(name)
             break
         if not is_preceded_by_extends(child, class_heritage_node):
             continue
@@ -832,18 +848,17 @@ def js_ts_base_refs(class_node: Node) -> tuple[list[str], list[str]]:
     implemented: list[str] = []
     if class_heritage := find_child_by_type(class_node, cs.TS_CLASS_HERITAGE):
         inherited.extend(_js_ts_heritage_refs(class_heritage))
-        if implements := find_child_by_type(class_heritage, "implements_clause"):
-            for child in implements.named_children:
-                type_node = _ts_heritage_type_node(child)
-                if type_node is not None and (name := safe_decode_text(type_node)):
-                    implemented.append(name)
-    if class_node.type == cs.TS_INTERFACE_DECLARATION and (
-        extends_clause := find_child_by_type(class_node, "extends_type_clause")
-    ):
-        for child in extends_clause.named_children:
-            type_node = _ts_heritage_type_node(child)
-            if type_node is not None and (name := safe_decode_text(type_node)):
-                inherited.append(name)
+        implemented.extend(
+            _ts_heritage_clause_names(
+                find_child_by_type(class_heritage, "implements_clause")
+            )
+        )
+    if class_node.type == cs.TS_INTERFACE_DECLARATION:
+        inherited.extend(
+            _ts_heritage_clause_names(
+                find_child_by_type(class_node, "extends_type_clause")
+            )
+        )
     return inherited, implemented
 
 

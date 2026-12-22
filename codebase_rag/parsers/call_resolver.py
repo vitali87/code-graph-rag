@@ -8921,6 +8921,31 @@ class CallResolver:
         instance, static = sides
         return instance or (registered and not static)
 
+    def _try_resolve_js_default_class_member(
+        self,
+        target: str,
+        method_name: str,
+        module_qn: str,
+        object_name: str,
+        call_point: int | None,
+        is_js_member: bool,
+    ) -> tuple[str, str] | None:
+        if not target.endswith(
+            (cs.IMPORT_DEFAULT_SUFFIX, cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX)
+        ) or self._js_receiver_is_shadowed(module_qn, object_name, call_point):
+            return None
+        # Both import Box = require("./box") and a default import can
+        # name an exported class. Box.make() reads its static side.
+        exported = self.import_processor.follow_js_default_import(
+            target,
+            self.type_inference.module_qn_to_file_path,
+            self.function_registry,
+            member=is_js_member,
+        )
+        if self.function_registry.get(exported) != cs.NodeLabel.CLASS:
+            return None
+        return self._js_static_member_target(exported, method_name)
+
     def _try_resolve_via_import(
         self,
         object_name: str,
@@ -8942,25 +8967,12 @@ class CallResolver:
 
         target = import_map[object_name]
         is_js_member = self.import_processor.is_js_member_import(module_qn, object_name)
-        if (
-            language in cs.JS_TS_LANGUAGES
-            and target.endswith(
-                (cs.IMPORT_DEFAULT_SUFFIX, cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX)
+        if language in cs.JS_TS_LANGUAGES and (
+            member := self._try_resolve_js_default_class_member(
+                target, method_name, module_qn, object_name, call_point, is_js_member
             )
-            and not self._js_receiver_is_shadowed(module_qn, object_name, call_point)
         ):
-            # Both import Box = require("./box") and a default import can
-            # name an exported class. Box.make() reads its static side.
-            exported = self.import_processor.follow_js_default_import(
-                target,
-                self.type_inference.module_qn_to_file_path,
-                self.function_registry,
-                member=is_js_member,
-            )
-            if self.function_registry.get(exported) == cs.NodeLabel.CLASS and (
-                member := self._js_static_member_target(exported, method_name)
-            ):
-                return member
+            return member
         if (
             language == cs.SupportedLanguage.RUST
             and cs.SEPARATOR_DOUBLE_COLON not in target

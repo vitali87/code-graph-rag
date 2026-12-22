@@ -7239,6 +7239,38 @@ class ImportProcessor:
             return module_qn
         return f"{module_qn}{cs.SEPARATOR_DOT}{cs.JS_INDEX_STEM}"
 
+    def _record_js_default_import(
+        self,
+        child: Node,
+        clause_node: Node,
+        source_module: str,
+        current_module: str,
+        is_aliased_scheme: bool,
+        is_package: bool,
+    ) -> None:
+        statement = clause_node.parent or clause_node
+        imported_name = safe_decode_with_fallback(child)
+        is_require = clause_node.type == cs.TS_IMPORT_REQUIRE_CLAUSE
+        suffix = (
+            cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX
+            if is_require
+            else cs.IMPORT_DEFAULT_SUFFIX
+        )
+        site_name = (
+            cs.TS_EXPORT_ASSIGNMENT_TOKEN if is_require else cs.TS_EXPORT_DEFAULT
+        )
+        self.import_mapping[current_module][imported_name] = f"{source_module}{suffix}"
+        self._record_import_site(current_module, imported_name, statement, site_name)
+        self._note_js_bare_import(current_module, imported_name, is_aliased_scheme)
+        self._note_js_package_import(current_module, imported_name, is_package)
+        self._note_js_member_import(current_module, imported_name, False)
+        logger.debug(
+            "JS default import: {name} -> {module}{suffix}",
+            name=imported_name,
+            module=source_module,
+            suffix=suffix,
+        )
+
     def _parse_js_import_clause(
         self,
         clause_node: Node,
@@ -7252,34 +7284,13 @@ class ImportProcessor:
         statement = clause_node.parent or clause_node
         for child in clause_node.children:
             if child.type == cs.TS_IDENTIFIER:
-                imported_name = safe_decode_with_fallback(child)
-                is_require = clause_node.type == cs.TS_IMPORT_REQUIRE_CLAUSE
-                suffix = (
-                    cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX
-                    if is_require
-                    else cs.IMPORT_DEFAULT_SUFFIX
-                )
-                site_name = (
-                    cs.TS_EXPORT_ASSIGNMENT_TOKEN
-                    if is_require
-                    else cs.TS_EXPORT_DEFAULT
-                )
-                self.import_mapping[current_module][imported_name] = (
-                    f"{source_module}{suffix}"
-                )
-                self._record_import_site(
-                    current_module, imported_name, statement, site_name
-                )
-                self._note_js_bare_import(
-                    current_module, imported_name, is_aliased_scheme
-                )
-                self._note_js_package_import(current_module, imported_name, is_package)
-                self._note_js_member_import(current_module, imported_name, False)
-                logger.debug(
-                    "JS default import: {name} -> {module}{suffix}",
-                    name=imported_name,
-                    module=source_module,
-                    suffix=suffix,
+                self._record_js_default_import(
+                    child,
+                    clause_node,
+                    source_module,
+                    current_module,
+                    is_aliased_scheme,
+                    is_package,
                 )
 
             elif child.type == cs.TS_NAMED_IMPORTS:
