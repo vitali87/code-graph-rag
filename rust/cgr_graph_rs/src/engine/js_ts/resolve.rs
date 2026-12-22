@@ -478,38 +478,34 @@ fn requests(file: &Read) -> impl Iterator<Item = &Request> {
 
 impl Engine {
     /// Every request `files` make, resolved by `resolver` on the pool.
+    /// Keyed by importing file path (not `module_qn`) so colliding module
+    /// names still resolve relative specifiers from each file's own directory.
     pub fn js_ts_fold_targets(&self, resolver: &Resolver, files: &[Read]) -> FoldTargets {
         let mut ordered: Vec<&Read> = files.iter().collect();
         ordered.sort_by_key(|file| file.walk_index);
-        let mut asked: Vec<(&str, &str, &Request)> = Vec::new();
+        let mut asked: Vec<(&str, &Request)> = Vec::new();
         let mut seen = HashSet::new();
         for file in &ordered {
             for request in requests(file) {
-                if seen.insert((file.module_qn.as_str(), request)) {
-                    asked.push((file.path.as_str(), file.module_qn.as_str(), request));
+                if seen.insert((file.path.as_str(), request)) {
+                    asked.push((file.path.as_str(), request));
                 }
             }
         }
-        let answers = self.map_ordered(&asked, |(path, _, request)| {
+        let answers = self.map_ordered(&asked, |(path, request)| {
             resolver.resolve(path, &request.specifier, request.require)
         });
-        let resolved: HashMap<(&str, &Request), Resolved> = asked
-            .iter()
-            .map(|(_, module_qn, request)| (*module_qn, *request))
-            .zip(answers)
-            .collect();
+        let resolved: HashMap<(&str, &Request), Resolved> =
+            asked.iter().copied().zip(answers).collect();
         let in_order: Vec<(&str, &Request)> = ordered
             .iter()
-            .flat_map(|file| requests(file).map(|request| (file.module_qn.as_str(), request)))
+            .flat_map(|file| requests(file).map(|request| (file.path.as_str(), request)))
             .collect();
         let missing = missing_marks(&in_order, &resolved);
         let targets = resolved
             .iter()
-            .map(|(&(module_qn, request), found)| {
-                (
-                    (module_qn.to_owned(), request.clone()),
-                    found.target.clone(),
-                )
+            .map(|(&(path, request), found)| {
+                ((path.to_owned(), request.clone()), found.target.clone())
             })
             .collect();
         FoldTargets { targets, missing }

@@ -54,7 +54,6 @@ from codebase_rag.tests.test_ts_barrel_reexport_calls import (
     ISSUE_FILES,
     LOCAL_FILES,
     NEGATIVE_FILES,
-    UNNAMED_EXPORT_FILES,
     WIDGET_FILES,
 )
 from codebase_rag.tests.test_ts_reexport_visibility import (
@@ -74,6 +73,16 @@ _INDEX = "index.txt"
 # What no module of these repositories exports, so a table holding it was
 # not built from their sources.
 _MARKER = f"{_PROJECT}.nowhere.marker"
+_UNNAMED_EXPORT_FILES = {
+    "src/anon.ts": "export default function () {\n  return 1;\n}\n",
+    "src/expr.ts": "const base = 40;\n\nexport default base + 2;\n",
+    "src/blank.ts": 'export { gone } from "";\n',
+    "src/listed.ts": (
+        "function first(): number {\n  return 1;\n}\n\n"
+        "function last(): number {\n  return 2;\n}\n\n"
+        "export { first, /* middle was removed */ last as final };\n"
+    ),
+}
 
 # The repositories whose tables the call pass and the deferred bases read:
 # the barrel tests', the re-export visibility tests', the CommonJS and
@@ -85,7 +94,7 @@ REPOSITORIES: dict[str, Mapping[str, str | bytes]] = {
     "barrel_local": LOCAL_FILES,
     "barrel_negative": NEGATIVE_FILES,
     "barrel_widget": WIDGET_FILES,
-    "barrel_unnamed": UNNAMED_EXPORT_FILES,
+    "barrel_unnamed": _UNNAMED_EXPORT_FILES,
     "visibility_private_import": {
         "router.ts": ROUTER_TS,
         "barrel.ts": PRIVATE_IMPORT_BARREL_TS,
@@ -433,3 +442,71 @@ class TestWithoutThePreview:
 
         assert handed == []
         assert _tables(updater)[0]
+
+
+class TestHandBackGuardsAndScopedSkip:
+    def test_unchanged_file_digest_drift_and_resolution_change_withhold_hand_back(
+        self, tmp_path: Path, previewed: None
+    ) -> None:
+        repo = _repo(tmp_path / "repo", ISSUE_FILES)
+        updater = _updater(repo, tmp_path / "state", _SELECTION)
+        updater.run(force=True)
+        parts = updater.js_ts_engine_index
+        assert parts is not None
+        modules = updater.factory.definition_processor.module_qn_to_file_path
+        matching = {folded.file.path: folded.file.digest for folded in parts.files}
+
+        assert js_ts_engine.exports_read_as_pass_2(
+            parts, {}, modules, repo, judged=matching, resolution_changed=False
+        )
+        # Drift on an unchanged file pass 2 did not reparse withholds hand-back.
+        drifted = {**matching, parts.files[0].file.path: "0" * 32}
+        assert not js_ts_engine.exports_read_as_pass_2(
+            parts, {}, modules, repo, judged=drifted, resolution_changed=False
+        )
+        # Missing judged digest for an unchanged file also withholds hand-back.
+        incomplete = {
+            k: v for k, v in matching.items() if k != parts.files[0].file.path
+        }
+        assert not js_ts_engine.exports_read_as_pass_2(
+            parts, {}, modules, repo, judged=incomplete, resolution_changed=False
+        )
+        # Changed resolution input withholds hand-back even when source hashes match.
+        assert not js_ts_engine.exports_read_as_pass_2(
+            parts, {}, modules, repo, judged=matching, resolution_changed=True
+        )
+        assert js_ts_engine.resolution_reads_changed(
+            [("package.json", "aaaa")], {"package.json": "bbbb"}
+        ) == ["package.json"]
+
+    def test_unrelated_scoped_reingest_skips_js_ts_fold(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, previewed: None
+    ) -> None:
+        repo = _repo(
+            tmp_path / "repo",
+            {
+                **ISSUE_FILES,
+                "main.py": "def run() -> int:\n    return 1\n",
+            },
+        )
+        updater = _updater(repo, tmp_path / "state", _SELECTION)
+        updater.run(force=True)
+
+        calls: list[Path] = []
+        real_index = js_ts_engine.js_ts_index
+        signature = inspect.signature(real_index)
+
+        def recording(*args: object, **kwargs: object) -> JsTsIndexParts:
+            bound = signature.bind(*args, **kwargs)
+            if bound.arguments["imports"] is updater.factory.import_processor:
+                calls.append(bound.arguments["repo_path"])
+            return real_index(*args, **kwargs)
+
+        monkeypatch.setattr(js_ts_engine, "js_ts_index", recording)
+        (repo / "main.py").write_text(
+            "def run() -> int:\n    return 2\n", encoding=cs.ENCODING_UTF8
+        )
+        report = updater.reingest(["main.py"])
+
+        assert report.reparsed == ("main.py",)
+        assert calls == []

@@ -719,21 +719,43 @@ def _js_export(export: JsTsExport) -> JsExport:
             return JsExport(export.target, local=False)
 
 
+def resolution_reads_changed(
+    resolution_reads: Sequence[tuple[str, str | None]],
+    hashes: Mapping[str, str] | None,
+) -> list[str]:
+    """Paths whose digest in `resolution_reads` disagrees with the walk
+    snapshot `hashes` (excluding files the walk did not hash, or that both
+    sides found unreadable)."""
+    if hashes is None:
+        return []
+    return sorted(
+        path
+        for path, digest in resolution_reads
+        if (walked := hashes.get(path)) is not None
+        and (None if walked == cs.HASH_CACHE_UNREADABLE else walked) != digest
+    )
+
+
 def exports_read_as_pass_2(
     parts: JsTsIndexParts,
     parsed: Mapping[str, str | None],
     modules: Mapping[str, Path],
     repo_path: Path,
+    judged: Mapping[str, str] | None = None,
+    resolution_changed: bool = False,
 ) -> bool:
     """Whether the engine's export tables can stand for the run's: it read
     every JS/TS file of the walk, each file of `parsed` (by its path from
     the root, with the md5 of the bytes pass 2 parsed) as pass 2 parsed it,
-    and named each module the file the run's module map (`modules`) names.
-    Otherwise the tables name definitions by other bytes or other names than
-    the registries they are read against, which are still pass 2's, and the
-    run keeps pass 2's tables, as it keeps its rows (`kept_files`). A digest
-    missing on either side matches nothing."""
-    if parts.unreadable:
+    every unchanged file against `judged`, all resolution inputs matching the
+    walk (`not resolution_changed`), and named each module the file the run's
+    module map (`modules`) names. Otherwise the tables name definitions by
+    other bytes, rules or names than the registries they are read against,
+    which are still pass 2's, and the run keeps pass 2's tables, as it keeps
+    its rows (`kept_files`). A digest missing on either side matches nothing."""
+    if parts.unreadable or resolution_changed:
+        return False
+    if judged is not None and moved_files(parts.files, parsed, judged):
         return False
     for folded in parts.files:
         path = folded.file.path

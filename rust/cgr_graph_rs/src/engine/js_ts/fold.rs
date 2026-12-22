@@ -181,7 +181,7 @@ fn fold_file(
         symbols,
         mut extracted,
     } = file;
-    let resolve = |request: &Request| &inputs.targets[&(module_qn.clone(), request.clone())];
+    let resolve = |request: &Request| &inputs.targets[&(path.clone(), request.clone())];
     let imports = imports::build(&module_qn, &steps, resolve);
     super::parents::resolve(&mut extracted.classes, &imports.mapping);
     let at = Placed {

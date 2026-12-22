@@ -2392,6 +2392,8 @@ class GraphUpdater:
         # (`_check_js_ts_resolution_reads`). None for a re-ingest, which
         # hashes the files it was handed alone.
         self._js_ts_walk_hashes: FileHashCache | None = None
+        self._js_ts_resolution_changed = False
+        self._pending_js_config_hashes: dict[str, str] | None = None
         # Whether this run or re-ingest folds its JS/TS files on the engine,
         # decided before its first write (`_js_ts_preview_ready`).
         self._js_ts_preview = False
@@ -3673,6 +3675,7 @@ class GraphUpdater:
         run, nothing."""
         files, self._js_ts_engine_walk = self._js_ts_engine_walk, None
         hashes, self._js_ts_walk_hashes = self._js_ts_walk_hashes, None
+        self._js_ts_resolution_changed = False
         self.js_ts_engine_files = None
         self.js_ts_engine_index = None
         if files is None or not self._js_ts_on_the_engine():
@@ -3718,14 +3721,16 @@ class GraphUpdater:
             return
         self.js_ts_engine_index = parts
         self.js_ts_engine_files = [folded.file for folded in parts.files]
-        self._check_js_ts_resolution_reads(parts, files, hashes)
+        self._js_ts_resolution_changed = self._check_js_ts_resolution_reads(
+            parts, files, hashes
+        )
 
     def _check_js_ts_resolution_reads(
         self,
         parts: JsTsIndexParts,
         files: Sequence[tuple[Path, str]],
         hashes: FileHashCache | None,
-    ) -> None:
+    ) -> bool:
         """Mark the run's JS/TS files to be read again when a manifest or
         tsconfig the engine's module resolution read is not what the run's
         walk hashed (`hashes`): edited in between, its rules are not those of
@@ -3733,17 +3738,10 @@ class GraphUpdater:
         JS/TS files a manifest or tsconfig governs, so the next run reads them
         all again and resolves them by what is on disk then. A file the walk
         did not hash, or one it could not read and the engine could not
-        either, is no difference."""
-        if hashes is None:
-            return
-        changed = sorted(
-            path
-            for path, digest in parts.resolution_reads
-            if (walked := hashes.get(path)) is not None
-            and (None if walked == cs.HASH_CACHE_UNREADABLE else walked) != digest
-        )
+        either, is no difference. Returns True when any read differed."""
+        changed = js_ts_engine.resolution_reads_changed(parts.resolution_reads, hashes)
         if not changed:
-            return
+            return False
         logger.warning(
             ls.JS_TS_RESOLUTION_READ_CHANGED, count=len(changed), path=changed[0]
         )
@@ -3754,6 +3752,7 @@ class GraphUpdater:
                 if get_language_for_extension(path.suffix) in cs.JS_TS_LANGUAGES
             )
         )
+        return True
 
     def _hand_back_js_ts_exports(self) -> None:
         """Take the Rust engine's JS/TS export tables, ESM default exports
@@ -3761,8 +3760,9 @@ class GraphUpdater:
         walk recorded for every JS/TS module it folded (js_ts_engine.py),
         before stage 6's deferred bases and the call pass follow a re-export
         through them; on a run whose files the engine read otherwise than
-        pass 2 parsed them, or that it did not fold, Python's own. Read
-        before the rows are written, which takes pass 2's digests."""
+        pass 2 parsed them, or whose resolution inputs changed, or that it did
+        not fold, Python's own. Read before the rows are written, which takes
+        pass 2's digests."""
         parts = self.js_ts_engine_index
         if parts is None:
             return
@@ -3775,11 +3775,102 @@ class GraphUpdater:
             parsed,
             self.factory.definition_processor.module_qn_to_file_path,
             self.repo_path,
+            judged=self._js_ts_judged,
+            resolution_changed=self._js_ts_resolution_changed,
         ):
             handed = js_ts_engine.hand_back_exports(
                 parts, self.factory.import_processor
             )
             logger.debug(ls.JS_TS_ENGINE_EXPORTS_HANDED_BACK.format(modules=handed))
+
+    def _reingest_needs_js_ts_fold(self, keys: Iterable[str]) -> bool:
+        """Whether a scoped re-ingest affects any JS/TS file or resolution
+        config and therefore needs a JS/TS engine fold."""
+        if not self._js_ts_preview:
+            return False
+        imports = self.factory.import_processor
+        return any(
+            get_language_for_extension(PurePosixPath(key).suffix) in cs.JS_TS_LANGUAGES
+            or imports.reads_js_resolution_config(key)
+            for key in keys
+        )
+
+    def _js_excluded_config_state_path(self) -> Path:
+        return self.state_dir / cs.JS_CONFIG_STATE_FILENAME
+
+    def _js_excluded_config_digest(self, key: str) -> str:
+        path = self.repo_path / key
+        if not path_utils.is_regular_file(path):
+            return ""
+        try:
+            return hashlib.md5(path.read_bytes(), usedforsecurity=False).hexdigest()
+        except OSError:
+            return cs.HASH_CACHE_UNREADABLE
+
+    def _js_excluded_config_hashes(self) -> dict[str, str]:
+        extended = self.factory.import_processor._js_extended_config_keys()
+        return {
+            key: self._js_excluded_config_digest(key)
+            for key in sorted(extended)
+            if self._reingest_ignored(self.repo_path / key)
+        }
+
+    def _changed_excluded_js_configs(self) -> set[str]:
+        previous = _load_hash_cache(self._js_excluded_config_state_path())
+        if not previous:
+            return set()
+        return {
+            key
+            for key, digest in previous.items()
+            if self._js_excluded_config_digest(key) != digest
+        }
+
+    def _persist_js_excluded_config_hashes(self, current: dict[str, str]) -> None:
+        state_path = self._js_excluded_config_state_path()
+        if current:
+            _save_hash_cache(state_path, current)
+        elif state_path.exists():
+            state_path.unlink(missing_ok=True)
+
+    def _reingest_skipped_js_configs(self, skipped: Collection[str]) -> set[str]:
+        if not skipped:
+            return set()
+        imports = self.factory.import_processor
+        return {key for key in skipped if imports.reads_js_resolution_config(key)}
+
+    def _reingest_js_ts_walk(
+        self,
+        keys: Collection[str],
+        go_walked: list[tuple[Path, str]] | None,
+    ) -> list[tuple[Path, str]] | None:
+        if not self._reingest_needs_js_ts_fold(keys):
+            return None
+        return go_walked if go_walked is not None else self._walked_files()
+
+    def _reingest_js_ts_walk_hashes(
+        self,
+        hashes: FileHashCache,
+        reparse: Mapping[str, Path],
+        gone: Mapping[str, Path],
+        skipped_js_configs: Collection[str],
+    ) -> FileHashCache:
+        untouched = {
+            key: digest
+            for key, digest in hashes.items()
+            if key not in reparse and key not in gone
+        }
+        excluded = _load_hash_cache(self._js_excluded_config_state_path())
+        for key, digest in excluded.items():
+            if key not in skipped_js_configs and digest:
+                untouched[key] = digest
+        return untouched
+
+    def _reingest_refresh_js_config_hashes(self, touched_keys: Collection[str]) -> None:
+        imports = self.factory.import_processor
+        if self._js_excluded_config_state_path().exists() or any(
+            imports.reads_js_resolution_config(key) for key in touched_keys
+        ):
+            self._persist_js_excluded_config_hashes(self._js_excluded_config_hashes())
 
     def _js_ts_member_groups(self) -> JsTsMemberGroups:
         """The capture groups the run writes JS/TS's members for, which the
@@ -4703,6 +4794,8 @@ class GraphUpdater:
         self._go_engine_files = None
         self._js_ts_engine_walk = None
         self._js_ts_walk_hashes = None
+        self._js_ts_resolution_changed = False
+        self._pending_js_config_hashes = None
         self._go_engine_index = None
         self._go_engine_calls = None
         self._forget_go_rows()
@@ -5114,6 +5207,9 @@ class GraphUpdater:
                 self.state_dir / cs.DELOMBOK_STATE_FILENAME,
                 self._delombok_state_candidate,
             )
+        if self._pending_js_config_hashes is not None and self._single_file is None:
+            self._persist_js_excluded_config_hashes(self._pending_js_config_hashes)
+            self._pending_js_config_hashes = None
 
         # The parser fingerprint commits here too, for the same reason
         # (issue #1634). `_reparse_all_if_parser_changed` compares the stored stamp
@@ -7899,18 +7995,17 @@ class GraphUpdater:
         import_processor = self.factory.import_processor
         if not any(import_processor.reads_js_resolution_config(key) for key in keys):
             return set()
-        import_processor.reset_js_resolution_rules()
         if not isinstance(self.ingestor, QueryProtocol):
+            import_processor.reset_js_resolution_rules()
             return set()
         try:
             rows = self._project_module_rows()
-        except Exception:
+        except Exception as exc:
             logger.warning(ls.PRUNE_QUERY_FAILED, label="JS/TS modules")
-            return set()
-        # With the registry unread, ownership falls back to the prefix rule,
-        # as for the Lean modules above: wait on none.
+            raise RuntimeError(ls.REINGEST_MODULE_PATHS_UNKNOWN) from exc
         if self._registry_unread:
-            return set()
+            raise RuntimeError(ls.REINGEST_MODULE_PATHS_UNKNOWN)
+        import_processor.reset_js_resolution_rules()
         return {
             path
             for row in rows
@@ -10341,6 +10436,8 @@ class GraphUpdater:
             return True
         if self._embeddings_owed():
             return True
+        if self._changed_excluded_js_configs():
+            return True
         # Nothing on disk changes when only the exclusion set does, so no
         # hash or directory mtime below can see it: a file excluded by a CLI
         # flag alone would keep the Module, Class and Method nodes the last
@@ -10562,10 +10659,15 @@ class GraphUpdater:
         held = self._interface_stable_modules(
             _interface_sources(scan.changed_entries, {*deleted_before_parse, *siblings})
         )
+        changed_excluded_js = (
+            set() if is_full_build else self._changed_excluded_js_configs()
+        )
         waiters = {
             # First: it reads the JS/TS resolution rules again when a config
             # changed, before any lookup below resolves a specifier by them.
-            *self._js_resolution_config_waiters({*present, *deleted_before_parse}),
+            *self._js_resolution_config_waiters(
+                {*present, *deleted_before_parse, *changed_excluded_js}
+            ),
             *self._unresolved_importer_keys(added_keys),
             *self._unresolved_reference_waiters(added_entries, modified_entries),
             *self._dart_package_waiters({*present, *deleted_before_parse}),
@@ -10829,6 +10931,9 @@ class GraphUpdater:
             raise first_failure
 
         self._js_ts_judged = dict(scan.new_hashes)
+        self._stash_js_excluded_config_hashes(
+            is_full_build, {*present, *deleted_before_parse, *changed_excluded_js}
+        )
         # Deferred to the post-flush commit point in `run` (issue #1615).
         self._stash_pending_caches(
             cache_path,
@@ -10838,6 +10943,24 @@ class GraphUpdater:
             chosen.cache_mtime,
         )
         self._stash_parser_fingerprint(scan, is_full_build)
+
+    def _stash_js_excluded_config_hashes(
+        self, is_full_build: bool, touched_keys: Collection[str]
+    ) -> None:
+        if self._single_file is not None:
+            return
+        imports = self.factory.import_processor
+        should_refresh = (
+            is_full_build
+            or self._js_excluded_config_state_path().exists()
+            or any(imports.reads_js_resolution_config(key) for key in touched_keys)
+        )
+        if not should_refresh:
+            return
+        current = self._js_excluded_config_hashes()
+        self._pending_js_config_hashes = current
+        if self._js_ts_walk_hashes is not None and current:
+            self._js_ts_walk_hashes = {**self._js_ts_walk_hashes, **current}
 
     def _clear_uncached_reparse_state(
         self, filepath: Path, is_new: bool, pre_cleared: set[Path]
@@ -13883,6 +14006,7 @@ class GraphUpdater:
         gone: dict[str, Path],
         created: set[str] | None = None,
         stable: Mapping[str, str] | None = None,
+        extra_config_keys: Collection[str] = (),
     ) -> dict[str, Path]:
         # Files whose bindings the change can move (one level, from the
         # graph's own edges) plus any file whose delombok overlay changed.
@@ -13905,7 +14029,7 @@ class GraphUpdater:
         ]
         waiters = {
             # First, as on the batch path: it reads the rules again.
-            *self._js_resolution_config_waiters(keys),
+            *self._js_resolution_config_waiters((*keys, *extra_config_keys)),
             *self._unresolved_importer_keys(sorted(present)),
             *self._unresolved_reference_waiters(created_entries, modified_entries),
             *self._dart_package_waiters(keys),
@@ -14344,7 +14468,8 @@ class GraphUpdater:
                 "Re-ingest skipped path(s) the ignore rules exclude: {paths}",
                 paths=sorted(skipped),
             )
-        if not present and not gone:
+        skipped_js_configs = self._reingest_skipped_js_configs(skipped)
+        if not present and not gone and not skipped_js_configs:
             return ReingestReport((), (), (), tuple(sorted(skipped)), 0.0)
 
         # Everything up to the inbound-edge capture issues no delete and no
@@ -14400,13 +14525,16 @@ class GraphUpdater:
             # with them, and its callers with it (#3947).
             named = self._reingest_name_partners(present, gone, survivors, known_paths)
             affected = self._reingest_dependents(
-                {**present, **survivors, **named}, gone, created=created, stable=held
+                {**present, **survivors, **named},
+                gone,
+                created=created,
+                stable=held,
+                extra_config_keys=skipped_js_configs,
             )
             affected.update(named)
             # Go's same-folder rule names the files beside the changed ones
             # from the walk when Go's index is the engine's.
-            walked = self._reingest_walk()
-            go_walked = walked if self._go_on_the_engine() else None
+            go_walked = self._walked_files() if self._go_on_the_engine() else None
             affected.update(
                 self._reingest_go_package_files(
                     {*present, *gone, *survivors, *affected}, go_walked
@@ -14421,6 +14549,9 @@ class GraphUpdater:
                 )
             )
             all_keys = sorted({*present, *gone, *survivors, *affected})
+            js_ts_walked = self._reingest_js_ts_walk(
+                (*all_keys, *skipped_js_configs), go_walked
+            )
             captured = self._capture_inbound_edges(all_keys)
             captured_trace = self._capture_trace_edges(all_keys)
         except Exception as exc:
@@ -14454,7 +14585,7 @@ class GraphUpdater:
         # of every walked Go file at stage 6, its link, and its calls of the
         # re-parsed ones (go_engine.py).
         self._go_engine_files = go_walked
-        self._js_ts_engine_walk = walked if self._js_ts_preview else None
+        self._js_ts_engine_walk = js_ts_walked
         self._js_ts_walk_hashes = None
 
         # Past the caller's refusal point, so this may finally WRITE. Re-deriving
@@ -14498,6 +14629,10 @@ class GraphUpdater:
                 key=lambda item: walk_position(item[0]),
             )
         )
+        if js_ts_walked is not None:
+            self._js_ts_walk_hashes = self._reingest_js_ts_walk_hashes(
+                hashes, reparse, gone, skipped_js_configs
+            )
         if go_walked is not None:
             go_walked = _with_unwalked_go_files(go_walked, reparse)
             self._go_engine_files = go_walked
@@ -14561,6 +14696,7 @@ class GraphUpdater:
         # A Go file the engine holds no read of wrote no rows: not current.
         self._mark_unreadable_for_retry(sorted(self._go_unread_ahead()))
         self._reingest_update_hashes(cache_path, hashes, reparse, parsed, gone)
+        self._reingest_refresh_js_config_hashes((*present, *gone, *skipped_js_configs))
 
         report = ReingestReport(
             # `parsed`, not `present`: a file that became unreadable between

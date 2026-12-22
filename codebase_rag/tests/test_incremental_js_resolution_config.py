@@ -228,27 +228,76 @@ def test_a_sync_after_a_resolution_config_change_matches_a_fresh_index(
     assert synced == fresh, sorted(synced[1] ^ fresh[1])
 
 
-class _Reads(NamedTuple):
-    tsconfig_searches: list[Path]
-    workspace_walks: list[Path]
+class _Reads:
+    def __init__(self) -> None:
+        self.tsconfig_searches: list[Path] = []
+        self.workspace_walks: list[Path] = []
+        self.target: ip.ImportProcessor | None = None
+
+    def track(self, processor: ip.ImportProcessor) -> None:
+        self.target = processor
+
+    def clear(self) -> None:
+        self.tsconfig_searches.clear()
+        self.workspace_walks.clear()
 
 
 @pytest.fixture
 def counted_reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
-    reads = _Reads([], [])
+    reads = _Reads()
+    active: list[ip.ImportProcessor] = []
     find_tsconfigs = ip._find_tsconfig_files
     discover_packages = ip.discover_js_workspace_packages
+    orig_tsconfig_rules = ip.ImportProcessor.tsconfig_rules.fget
+    orig_extended_keys = ip.ImportProcessor._js_extended_config_keys
+    orig_workspace_packages = ip.ImportProcessor.js_workspace_packages.fget
+    assert orig_tsconfig_rules is not None
+    assert orig_workspace_packages is not None
 
     def counted_find(repo_path: Path) -> list[Path]:
-        reads.tsconfig_searches.append(repo_path)
+        if reads.target is None or (active and active[-1] is reads.target):
+            reads.tsconfig_searches.append(repo_path)
         return find_tsconfigs(repo_path)
 
     def counted_discover(repo_path: Path) -> list[tuple[str, Path]]:
-        reads.workspace_walks.append(repo_path)
+        if reads.target is None or (active and active[-1] is reads.target):
+            reads.workspace_walks.append(repo_path)
         return discover_packages(repo_path)
+
+    def wrapped_tsconfig_rules(self: ip.ImportProcessor) -> ip._TsconfigIndex:
+        active.append(self)
+        try:
+            return orig_tsconfig_rules(self)
+        finally:
+            active.pop()
+
+    def wrapped_extended_keys(self: ip.ImportProcessor) -> frozenset[str]:
+        active.append(self)
+        try:
+            return orig_extended_keys(self)
+        finally:
+            active.pop()
+
+    def wrapped_workspace_packages(self: ip.ImportProcessor) -> list[tuple[str, Path]]:
+        active.append(self)
+        try:
+            return orig_workspace_packages(self)
+        finally:
+            active.pop()
 
     monkeypatch.setattr(ip, "_find_tsconfig_files", counted_find)
     monkeypatch.setattr(ip, "discover_js_workspace_packages", counted_discover)
+    monkeypatch.setattr(
+        ip.ImportProcessor, "tsconfig_rules", property(wrapped_tsconfig_rules)
+    )
+    monkeypatch.setattr(
+        ip.ImportProcessor, "_js_extended_config_keys", wrapped_extended_keys
+    )
+    monkeypatch.setattr(
+        ip.ImportProcessor,
+        "js_workspace_packages",
+        property(wrapped_workspace_packages),
+    )
     return reads
 
 
@@ -261,7 +310,9 @@ _UNRELATED_EDITS = {
 }
 
 
-def _indexed_project(temp_repo: Path) -> tuple[Path, GraphUpdater]:
+def _indexed_project(
+    temp_repo: Path, counted_reads: _Reads | None = None
+) -> tuple[Path, GraphUpdater]:
     root = temp_repo / "proj"
     _materialise(
         root,
@@ -275,6 +326,8 @@ def _indexed_project(temp_repo: Path) -> tuple[Path, GraphUpdater]:
         },
     )
     updater = _updater(_StatefulIngestor(), root)
+    if counted_reads is not None:
+        counted_reads.track(updater.factory.import_processor)
     updater.run(force=True)
     return root, updater
 
@@ -286,12 +339,11 @@ def _indexed_project(temp_repo: Path) -> tuple[Path, GraphUpdater]:
 def test_a_sync_with_no_config_change_reads_no_config_and_reparses_no_extra_file(
     temp_repo: Path, counted_reads: _Reads, edit: tuple[str, str], mode: str
 ) -> None:
-    root, updater = _indexed_project(temp_repo)
+    root, updater = _indexed_project(temp_repo, counted_reads)
     # The index read both, so none read below is one the sync skipped.
     assert counted_reads.tsconfig_searches
     assert counted_reads.workspace_walks
-    counted_reads.tsconfig_searches.clear()
-    counted_reads.workspace_walks.clear()
+    counted_reads.clear()
 
     rel, text = edit
     _write_after_cache(root, rel, text)
@@ -302,7 +354,8 @@ def test_a_sync_with_no_config_change_reads_no_config_and_reparses_no_extra_file
         report = updater.reingest([rel])
         reparsed = {*report.reparsed, *report.affected}
 
-    assert counted_reads == _Reads([], [])
+    assert counted_reads.tsconfig_searches == []
+    assert counted_reads.workspace_walks == []
     assert reparsed == {rel}
 
 
@@ -393,3 +446,106 @@ def test_a_config_reingest_rejects_waiters_beneath_a_linked_directory(
 
     assert "src/app.ts" not in {*report.reparsed, *report.affected}
     assert "src/one/shared.ts" not in {*report.reparsed, *report.affected}
+
+
+@pytest.mark.parametrize("mode", ["run", "reingest"])
+@pytest.mark.parametrize("failure", ["query_error", "registry_unread"])
+def test_a_failed_module_lookup_aborts_config_sync_without_committing(
+    temp_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    failure: str,
+) -> None:
+    root = temp_repo / "proj"
+    _materialise(root, {**_ALIASED, "tsconfig.json": _alias_to("one")})
+    store = _StatefulIngestor()
+    updater = _updater(store, root)
+    updater.run(force=True)
+    before = _snapshot(store)
+
+    _write_after_cache(root, "tsconfig.json", _alias_to("two"))
+    failing = _updater(store, root)
+    if failure == "query_error":
+
+        def fail_rows() -> list[dict[str, object]]:
+            raise RuntimeError("transient db error")
+
+        monkeypatch.setattr(failing, "_project_module_rows", fail_rows)
+    else:
+
+        def mark_unread() -> list[dict[str, object]]:
+            failing._registry_unread = True
+            return []
+
+        monkeypatch.setattr(failing, "_project_module_rows", mark_unread)
+
+    with pytest.raises(RuntimeError):
+        if mode == "run":
+            failing.run(force=False)
+        else:
+            failing.reingest(["tsconfig.json"])
+
+    # Neither the graph nor the hash cache committed the config edit, so the
+    # next healthy sync still picks up the change and refreshes `src/app.ts`.
+    assert _snapshot(store) == before
+    _updater(store, root).run(force=False)
+
+    clean_root = temp_repo / "clean" / "proj"
+    clean_root.parent.mkdir()
+    _materialise(clean_root, {**_ALIASED, "tsconfig.json": _alias_to("two")})
+    clean = _StatefulIngestor()
+    _updater(clean, clean_root).run(force=True)
+    assert _snapshot(store) == _snapshot(clean)
+
+
+@pytest.mark.parametrize("mode", ["run", "reingest"])
+def test_an_excluded_inherited_config_refreshes_importers_without_indexing_itself(
+    temp_repo: Path, mode: str
+) -> None:
+    files = {
+        "src/one/shared.ts": _helper(1),
+        "src/two/shared.ts": _helper(2),
+        "src/app.ts": (
+            "import { helper } from 'shared'\n\n"
+            "export function main(): number {\n  return helper()\n}\n"
+        ),
+        "tsconfig.json": _json({"extends": "./settings/base.json"}),
+        "settings/base.json": _base_url("one"),
+    }
+    root = temp_repo / "proj"
+    _materialise(root, files)
+    store = _StatefulIngestor()
+    parsers, queries = load_parsers()
+    excludes = frozenset({"settings"})
+
+    def make_updater(ingestor: _StatefulIngestor, repo_root: Path) -> GraphUpdater:
+        return GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo_root,
+            parsers=parsers,
+            queries=queries,
+            project_name="proj",
+            exclude_paths=excludes,
+        )
+
+    make_updater(store, root).run(force=True)
+    before = _snapshot(store)
+
+    _write_after_cache(root, "settings/base.json", _base_url("two"))
+    if mode == "run":
+        make_updater(store, root).run(force=False)
+    else:
+        report = make_updater(store, root).reingest(["settings/base.json"])
+        assert "settings/base.json" in report.skipped
+        assert "src/app.ts" in report.affected
+
+    clean_root = temp_repo / "clean" / "proj"
+    clean_root.parent.mkdir()
+    _materialise(clean_root, {**files, "settings/base.json": _base_url("two")})
+    clean = _StatefulIngestor()
+    make_updater(clean, clean_root).run(force=True)
+
+    synced, fresh = _snapshot(store), _snapshot(clean)
+    assert before != fresh
+    assert synced == fresh, sorted(synced[1] ^ fresh[1])
+    assert all("settings/base.json" not in str(node) for node in store.nodes.values())

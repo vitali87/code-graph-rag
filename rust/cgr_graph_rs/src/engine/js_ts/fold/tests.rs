@@ -152,7 +152,7 @@ fn folded_between(
                 .filter_map(|export| export.request.as_ref()),
         );
         for request in requests {
-            let key = (file.module_qn.clone(), request.clone());
+            let key = (file.path.clone(), request.clone());
             targets.insert(key, target(&file.module_qn, request));
         }
     }
@@ -701,5 +701,125 @@ fn a_fold_for_the_rows_alone_walks_no_deferred_base_through_the_barrels() {
     assert_eq!(
         index.parents.get("proj.c.C"),
         Some(&vec!["proj.l0.Base".to_owned()])
+    );
+}
+
+#[test]
+fn colliding_module_names_report_dropped_claim_as_unreadable() {
+    let scratch = Scratch::new("fold-colliding-claims");
+    let files = [
+        ("a.b/c.ts", "export const one = 1;\n"),
+        ("a/b.c.ts", "export const two = 2;\n"),
+        ("a/b/c.ts", "export const three = 3;\n"),
+    ];
+    let claims = claimed(&scratch, &files);
+    let naming = naming();
+    let ignore = IgnoreRules::new([""; 0], [""; 0]);
+    let inputs = NamingInputs {
+        root: &scratch.0,
+        project_name: PROJECT,
+        rules: &ignore,
+        naming: &naming,
+        dot_suffix: false,
+    };
+    let trees = rules();
+    let walk = WalkRules {
+        trees: &trees,
+        interface: None,
+        groups: Groups::default(),
+    };
+    let prepared = Engine::new(1)
+        .unwrap()
+        .js_ts_prepare(claims, &inputs, &walk)
+        .unwrap();
+
+    assert!(
+        prepared.unreadable.iter().any(|path| path == "a/b.c.ts"),
+        "dropped claim must be reported as unreadable: {:?}",
+        prepared.unreadable
+    );
+}
+
+#[test]
+fn files_with_same_module_qn_resolve_imports_from_their_own_directory() {
+    let scratch = Scratch::new("fold-same-qn-resolve");
+    let files = [
+        (
+            "x/y/a.ts",
+            "import { v } from './dep';\nexport const first = v;\n",
+        ),
+        ("x/y/dep.ts", "export const v = 1;\n"),
+        (
+            "x/y.a.ts",
+            "import { v } from './dep';\nexport const second = v;\n",
+        ),
+        ("x/dep.ts", "export const v = 2;\n"),
+    ];
+    for (path, source) in &files {
+        let full = scratch.0.join(path);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(full, source).unwrap();
+    }
+    let trees = rules();
+    let walk = WalkRules {
+        trees: &trees,
+        interface: None,
+        groups: Groups::default(),
+    };
+    let engine = Engine::new(1).unwrap();
+    let mut parsers = super::super::Parsers::default();
+    let mut read_files = Vec::new();
+    for (walk_index, (path, _)) in files.iter().enumerate() {
+        let lang = "typescript";
+        let claimed = super::super::Claimed {
+            walk_index,
+            path,
+            language: lang,
+            grammar: super::super::Grammar::TypeScript,
+        };
+        // Give both importers the exact same colliding module_qn.
+        let module_qn = if *path == "x/y/a.ts" || *path == "x/y.a.ts" {
+            "proj.x.y.a.ts"
+        } else if *path == "x/y/dep.ts" {
+            "proj.x.y.dep"
+        } else {
+            "proj.x.dep"
+        };
+        let parts = super::super::read_parts(
+            &mut parsers,
+            &scratch.0,
+            &claimed,
+            module_qn,
+            &walk,
+            &super::super::Live::default(),
+        )
+        .unwrap();
+        read_files.push(super::Read {
+            walk_index,
+            path: (*path).to_owned(),
+            language: lang.to_owned(),
+            grammar: super::super::Grammar::TypeScript,
+            module_qn: module_qn.to_owned(),
+            digest: parts.digest,
+            steps: parts.steps,
+            exports: parts.exports,
+            commonjs: parts.commonjs,
+            symbols: parts.symbols,
+            extracted: parts.extracted,
+        });
+    }
+    let resolver = super::super::resolve::Resolver::load(&scratch.0, PROJECT);
+    let fold_targets = engine.js_ts_fold_targets(&resolver, &read_files);
+    let dep_req = Request {
+        specifier: "./dep".to_owned(),
+        require: false,
+    };
+    assert_eq!(
+        fold_targets.targets[&("x/y/a.ts".to_owned(), dep_req.clone())].module_qn,
+        "proj.x.y.dep"
+    );
+    assert_eq!(
+        fold_targets.targets[&("x/y.a.ts".to_owned(), dep_req)].module_qn,
+        "proj.x.dep"
     );
 }

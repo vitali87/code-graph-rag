@@ -514,7 +514,7 @@ impl Engine {
                 let files = assembled(&named, parts);
                 let unreadable = family
                     .iter()
-                    .filter(|file| failed.contains(file.path))
+                    .filter(|file| failed.contains(file.path) || !module_of.contains_key(file.path))
                     .map(|file| file.path.to_owned())
                     .collect();
                 return Ok(Prepared {
