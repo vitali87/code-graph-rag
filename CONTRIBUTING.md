@@ -888,42 +888,16 @@ def save_item(item):
 
 Never use `# type: ignore` comments, `cast()`, `Any` type, or `object` as a type hint. These provide no useful type information. Fix the underlying type issue using proper typing, type narrowing, specific union types (e.g., `str | int | bool | None`), or TypedDict for dict values.
 
-#### No Hardcoded Strings
+#### Shared Strings and Constants
 
-All repeated string literals should be constants or StrEnum members:
+Extract repeated string literals, public schema values, or dynamically looked-up names into `constants/` or `StrEnum` members. Do **not** create single-use constants or log templates that only add indirection; inline one-off log messages and error strings at their call site.
 
 ```python
-# Bad
-if node.type == "predicate_definition":
-    ...
-artifact_type = "srg_v1"
-
-# Good
+# Good - reused constant or StrEnum
 if node.type == ElementType.PREDICATE:
     ...
-artifact_type = ARTIFACT_SRG
-```
-
-#### Almost No Strings in Code Files
-
-Files that are NOT `config.py`, `models.py`, `constants.py`, `logs.py`, or CLI modules should have almost no string literals. Move all strings to:
-
-- `logs.py` - all log messages (info, debug, warning, error, success)
-- `constants.py` - non-log constants, StrEnums, format strings
-- `tool_descriptions.py` - tool/function descriptions (for tools modules)
-- `config.py` - configuration defaults
-
-```python
-# Bad - strings in service/tool files
+# Good - one-off log message inline
 logger.info(f"Processing file: {path}")
-description = "Reads file content from disk."
-
-# Good - import from dedicated modules
-from .. import logs
-from . import tool_descriptions as td
-
-logger.info(logs.PROCESSING_FILE.format(path=path))
-description = td.FILE_READER
 ```
 
 #### Function Signatures Use Proper Types

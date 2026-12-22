@@ -23,17 +23,13 @@ def documented_node_properties() -> dict[str, dict[str, bool]]:
     parsed: dict[str, dict[str, bool]] = {}
     for schema in NODE_SCHEMAS:
         props: dict[str, bool] = {}
-        for entry in schema.properties.strip(cs.SCHEMA_PROPS_BRACES).split(
-            cs.CHAR_COMMA
-        ):
+        for entry in schema.properties.strip("{}").split(cs.CHAR_COMMA):
             # A trailing comma or stray whitespace in a schema string must
             # not register an empty-named required property.
             if not (entry := entry.strip()):
                 continue
             name, _, type_part = entry.partition(cs.CHAR_COLON)
-            props[name.strip()] = not type_part.strip().endswith(
-                cs.SCHEMA_OPTIONAL_SUFFIX
-            )
+            props[name.strip()] = not type_part.strip().endswith("?")
         parsed[schema.label.value] = props
     return parsed
 
@@ -126,13 +122,7 @@ def find_dangling_relationships(
         violations.append(
             AuditViolation(
                 cs.AuditCheck.DANGLING_RELATIONSHIP,
-                cs.AUDIT_DETAIL_DANGLING.format(
-                    from_label=from_label,
-                    from_key=from_key,
-                    rel_type=rel.rel_type,
-                    to_label=to_label,
-                    to_key=to_key,
-                ),
+                f"({from_label} '{from_key}')-[:{rel.rel_type}]->({to_label} '{to_key}') references a nonexistent node and would be dropped by the database",
             )
         )
     return violations
@@ -159,9 +149,7 @@ def find_property_violations(
                 violations.append(
                     AuditViolation(
                         cs.AuditCheck.UNDOCUMENTED_PROPERTY,
-                        cs.AUDIT_DETAIL_UNDOCUMENTED_PROPERTY.format(
-                            label=node.label, key=key, prop=prop
-                        ),
+                        f"{node.label} '{key}' has undocumented property '{prop}'",
                     )
                 )
         for prop, required in schema_props.items():
@@ -169,9 +157,7 @@ def find_property_violations(
                 violations.append(
                     AuditViolation(
                         cs.AuditCheck.MISSING_REQUIRED_PROPERTY,
-                        cs.AUDIT_DETAIL_MISSING_REQUIRED.format(
-                            label=node.label, key=key, prop=prop
-                        ),
+                        f"{node.label} '{key}' is missing required property '{prop}'",
                     )
                 )
     return violations
@@ -217,7 +203,7 @@ def collect_live_violations(
         violations.append(
             AuditViolation(
                 cs.AuditCheck.ORPHAN_NODE,
-                cs.AUDIT_DETAIL_ORPHAN_COUNT.format(
+                "{count} {label} node(s) have no relationships".format(
                     count=row["orphans"], label=row["label"]
                 ),
             )
@@ -255,7 +241,7 @@ def collect_live_violations(
             violations.append(
                 AuditViolation(
                     cs.AuditCheck.UNDOCUMENTED_PROPERTY,
-                    cs.AUDIT_DETAIL_UNDOCUMENTED_PROPERTY_LIVE.format(
+                    "{label} nodes carry undocumented property '{prop}'".format(
                         label=row["label"], prop=row["key"]
                     ),
                 )
@@ -280,9 +266,7 @@ def _missing_required_violations(
             violations.append(
                 AuditViolation(
                     cs.AuditCheck.MISSING_REQUIRED_PROPERTY,
-                    cs.AUDIT_DETAIL_MISSING_REQUIRED_LIVE.format(
-                        count=count, label=label
-                    ),
+                    f"{count} {label} node(s) are missing required properties",
                 )
             )
     return violations

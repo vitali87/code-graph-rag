@@ -82,7 +82,7 @@ def lean_declared_fields(class_node: Node) -> list[DeclaredField]:
     out: list[DeclaredField] = []
     if class_node.type != cs.TS_LEAN_STRUCTURE:
         return out
-    for member in class_node.children_by_field_name(cs.LEAN_FIELD_FIELDS):
+    for member in class_node.children_by_field_name("fields"):
         type_name = lean_utils.lean_text(member.child_by_field_name(cs.LEAN_FIELD_TYPE))
         for name_node in lean_utils.lean_binder_names(member):
             name = lean_utils.lean_node_name(name_node)
@@ -389,9 +389,7 @@ def _java_members(body: Node) -> list[Node]:
 # language does.
 
 _JS_KEYWORDS = frozenset({cs.TS_STATIC})
-_TS_KEYWORDS = frozenset(
-    {cs.TS_STATIC, cs.TS_READONLY, "abstract", "declare", "override"}
-)
+_TS_KEYWORDS = frozenset({cs.TS_STATIC, "readonly", "abstract", "declare", "override"})
 _TS_PARAMETER_TYPES = frozenset({"required_parameter", "optional_parameter"})
 
 
@@ -776,14 +774,12 @@ def _csharp_record_parameter(param: Node) -> DeclaredField | None:
 # for `static const`, a `static_final_declaration_list`. Each list entry's text
 # includes an initializer (`n = 1`), so the name is its first identifier.
 
-_DART_KEYWORDS = frozenset(
-    {cs.TS_STATIC, cs.TS_DART_CONST_BUILTIN, cs.TS_DART_FINAL_BUILTIN, cs.TS_DART_LATE}
-)
+_DART_KEYWORDS = frozenset({cs.TS_STATIC, "const_builtin", "final_builtin", "late"})
 _DART_NAME_LISTS = frozenset(
-    {cs.TS_DART_INITIALIZED_IDENTIFIER_LIST, cs.TS_DART_STATIC_FINAL_DECLARATION_LIST}
+    {cs.TS_DART_INITIALIZED_IDENTIFIER_LIST, "static_final_declaration_list"}
 )
 _DART_NAME_ENTRIES = frozenset(
-    {cs.TS_DART_INITIALIZED_IDENTIFIER, cs.TS_DART_STATIC_FINAL_DECLARATION}
+    {cs.TS_DART_INITIALIZED_IDENTIFIER, "static_final_declaration"}
 )
 
 
@@ -866,9 +862,7 @@ _SCALA_FIELD_MEMBERS = frozenset(
 
 def scala_declared_fields(class_node: Node) -> list[DeclaredField]:
     out: list[DeclaredField] = _scala_constructor_fields(class_node)
-    body = next(
-        (c for c in class_node.children if c.type == cs.TS_SCALA_TEMPLATE_BODY), None
-    )
+    body = next((c for c in class_node.children if c.type == "template_body"), None)
     if body is None:
         return out
     for member in body.children:
@@ -949,7 +943,7 @@ def _scala_constructor_field(param: Node, is_case: bool) -> DeclaredField | None
 _PHP_MODIFIER_NODES = frozenset(
     {
         cs.TS_PHP_VISIBILITY_MODIFIER,
-        cs.TS_PHP_STATIC_MODIFIER,
+        "static_modifier",
         "readonly_modifier",
         "var_modifier",
     }
@@ -977,7 +971,7 @@ def php_declared_fields(class_node: Node) -> list[DeclaredField]:
         return []
     out: list[DeclaredField] = _php_promoted_properties(class_node)
     for member in body.children:
-        if member.type == cs.TS_PHP_PROPERTY_DECLARATION:
+        if member.type == "property_declaration":
             out.extend(_php_property_fields(member))
     return out
 
@@ -989,7 +983,7 @@ def _php_property_fields(member: Node) -> list[DeclaredField]:
     type_name = _type_text(member.child_by_field_name(cs.FIELD_TYPE))
     out: list[DeclaredField] = []
     for element in member.children:
-        if element.type != cs.TS_PHP_PROPERTY_ELEMENT:
+        if element.type != "property_element":
             continue
         name_node = _php_element_name_node(element)
         name = _php_property_name(name_node)
