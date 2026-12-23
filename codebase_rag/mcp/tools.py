@@ -302,6 +302,15 @@ _CAPTURE_READ_BY: dict[cs.MCPToolName, frozenset[cs.RelationshipType]] = {
 }
 
 
+async def _finish_shielded[T](work: asyncio.Future[T]) -> None:
+    try:
+        await asyncio.wait((work,))
+    except asyncio.CancelledError:
+        if not work.done():
+            await _finish_shielded(work)
+        raise
+
+
 async def _await_to_completion[T](awaitable: Awaitable[T]) -> T:
     """Await `awaitable` in its own task so a cancelled request cannot outrun it.
 
@@ -312,28 +321,20 @@ async def _await_to_completion[T](awaitable: Awaitable[T]) -> T:
     every later call.
     """
     work = asyncio.ensure_future(awaitable)
-    cancellation: asyncio.CancelledError | None = None
     # anyio cancels a task again on every pass of the event loop until it
     # leaves the scope, which kept the loop spinning for as long as the work
     # ran. Shielded, the scope's cancellation waits for the checkpoint below;
-    # the loop here is for a plain `Task.cancel()`, which no shield holds back.
-    with anyio.CancelScope(shield=True):
-        while not work.done():
-            try:
-                await asyncio.wait((work,))
-            except asyncio.CancelledError as exc:
-                if work.cancelled():
-                    raise
-                cancellation = exc
-    # The caller of a cancelled request gets its cancellation, not the failure
-    # of work it no longer waits for (bot review on PR #2987); that failure
-    # stays attached as the cancellation's cause.
-    failure = work.exception()
+    # `_finish_shielded` drains a plain `Task.cancel()`, which no shield holds
+    # back, and re-raises it once `work` finishes.
     try:
+        with anyio.CancelScope(shield=True):
+            await _finish_shielded(work)
         await checkpoint_if_cancelled()
-        if cancellation is not None:
-            raise cancellation
     except asyncio.CancelledError as exc:
+        # The caller of a cancelled request gets its cancellation, not the
+        # failure of work it no longer waits for (bot review on PR #2987);
+        # that failure stays attached as the cancellation's cause.
+        failure = None if work.cancelled() else work.exception()
         if failure is not None:
             raise exc from failure
         raise
