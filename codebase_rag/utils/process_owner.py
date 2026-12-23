@@ -143,13 +143,19 @@ def process_host() -> str:
     and the machine's own id for the hostname, which macOS takes from the
     network it joins and so can change under a running process.
     """
+    machine = _macos_machine()
+    boot = _read_text(cs.PROCESS_BOOT_ID_PATH) or _macos_boot_session()
+    namespace = _read_link(cs.PROCESS_PID_NAMESPACE_PATH)
+    if not namespace and machine and boot:
+        namespace = cs.MACOS_HARDWARE_MARKER
     return cs.PROCESS_HOST_SEPARATOR.join(
-        (
-            _macos_machine() or socket.gethostname(),
-            _read_text(cs.PROCESS_BOOT_ID_PATH) or _macos_boot_session(),
-            _read_link(cs.PROCESS_PID_NAMESPACE_PATH),
-        )
+        (machine or socket.gethostname(), boot, namespace)
     )
+
+
+def legacy_macos_process_host() -> str:
+    """Hostname-only host string written on macOS before boot-session tracking."""
+    return cs.PROCESS_HOST_SEPARATOR.join((socket.gethostname(), "", ""))
 
 
 @cache
@@ -220,4 +226,5 @@ def recorded_process_has_exited(host: str, pid: int) -> bool:
         and recorded[0] == machine
         and bool(recorded[1])
         and recorded[1] != session
+        and recorded[2] == cs.MACOS_HARDWARE_MARKER
     )

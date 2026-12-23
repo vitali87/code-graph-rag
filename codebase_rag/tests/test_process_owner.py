@@ -339,3 +339,103 @@ def test_the_machine_id_is_stable_and_not_the_raw_hardware_uuid(
 
     assert machine and machine == process_owner._macos_machine()
     assert "-" not in machine and "|" not in machine
+
+
+@pytest.mark.usefixtures("fresh_identity")
+@pytest.mark.parametrize(
+    "spoofed_host",
+    [
+        "mac-a|BOOT-1|pid:[4026531836]",
+        "mac-a|BOOT-1|",
+    ],
+    ids=["linux-pid-namespace", "hostname-fallback"],
+)
+def test_cross_boot_recovery_rejects_non_hardware_mac_records(
+    spoofed_host: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _boot_session(monkeypatch, "BOOT-2", machine="mac-a")
+
+    assert _stranded_from(spoofed_host, _gone_pid()) == []
+
+
+@pytest.mark.usefixtures("fresh_identity")
+def test_retire_stranded_runs_matches_owner_token_for_cli_markers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from codebase_rag import cypher_queries as cq
+    from codebase_rag.sync_guard import retire_stranded_runs
+
+    _boot_session(monkeypatch, "BOOT-1", machine="mac-a")
+    host = process_host()
+    gone = _gone_pid()
+    store = MagicMock()
+    store.fetch_all.return_value = [
+        {
+            cs.KEY_RUN_ID: cs.CLI_SYNC_RUN_ID,
+            cs.KEY_OWNER_HOST: host,
+            cs.KEY_OWNER_PID: gone,
+            cs.KEY_OWNER_TOKEN: "old-token",
+        }
+    ]
+    found = stranded_runs(store, "proj", "mcp-own")
+    assert found == [StrandedRun(cs.CLI_SYNC_RUN_ID, host, gone, "old-token")]
+
+    retire_stranded_runs(store, "proj", found)
+    store.execute_write.assert_called_once_with(
+        cq.CYPHER_RETIRE_STRANDED_RUN_WITH_TOKEN,
+        {
+            cs.KEY_PROJECT_NAME: "proj",
+            cs.KEY_RUN_ID: cs.CLI_SYNC_RUN_ID,
+            cs.KEY_OWNER_HOST: host,
+            cs.KEY_OWNER_PID: gone,
+            cs.KEY_OWNER_TOKEN: "old-token",
+        },
+    )
+
+
+@pytest.mark.usefixtures("fresh_identity")
+def test_macos_stopped_sync_token_accepts_legacy_hostname_and_earlier_boot(
+    running_pid: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from codebase_rag import cli
+
+    monkeypatch.setattr(cli.sys, "platform", cs.PLATFORM_MACOS)
+    monkeypatch.setattr(process_owner.socket, "gethostname", lambda: "my-mac.local")
+    _boot_session(monkeypatch, "BOOT-1", machine="mac-a")
+    earlier = process_host()
+    _boot_session(monkeypatch, "BOOT-2", machine="mac-a")
+    gone = _gone_pid()
+
+    # Pre-upgrade hostname-only marker clears when its PID exited, stays while live.
+    legacy = process_owner.legacy_macos_process_host()
+    assert (
+        cli._stopped_sync_token(
+            {
+                cs.KEY_OWNER_HOST: legacy,
+                cs.KEY_OWNER_PID: gone,
+                cs.KEY_OWNER_TOKEN: "tok-legacy",
+            }
+        )
+        == "tok-legacy"
+    )
+    assert (
+        cli._stopped_sync_token(
+            {
+                cs.KEY_OWNER_HOST: legacy,
+                cs.KEY_OWNER_PID: running_pid,
+                cs.KEY_OWNER_TOKEN: "tok-live",
+            }
+        )
+        is None
+    )
+    # Earlier-boot marker on the same physical Mac clears even if its PID was reused.
+    assert (
+        cli._stopped_sync_token(
+            {
+                cs.KEY_OWNER_HOST: earlier,
+                cs.KEY_OWNER_PID: running_pid,
+                cs.KEY_OWNER_TOKEN: "tok-earlier",
+            }
+        )
+        == "tok-earlier"
+    )

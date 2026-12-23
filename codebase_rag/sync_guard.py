@@ -295,6 +295,7 @@ class StrandedRun(NamedTuple):
     run_id: str
     owner_host: str
     owner_pid: int
+    owner_token: str | None = None
 
 
 def run_owner() -> dict[str, PropertyValue]:
@@ -322,7 +323,9 @@ def _stopped_run(row: ResultRow) -> StrandedRun | None:
         or not recorded_process_has_exited(host, pid)
     ):
         return None
-    return StrandedRun(run_id, host, pid)
+    raw_token = row.get(cs.KEY_OWNER_TOKEN)
+    token = raw_token if isinstance(raw_token, str) else None
+    return StrandedRun(run_id, host, pid, token)
 
 
 def stranded_runs(
@@ -379,20 +382,23 @@ def _retire_markers(
     """Delete each run's marker while it still names the exited process.
 
     The CLI sync's run id is shared, so a CLI writer that started since has
-    marked the node under its own process and keeps it. Returns the error
-    that stopped it, if any.
+    marked the node under its own process (and fresh owner token) and keeps it.
+    Returns the error that stopped it, if any.
     """
     try:
         for run in runs:
-            ingestor.execute_write(
-                cq.CYPHER_RETIRE_STRANDED_RUN,
-                {
-                    cs.KEY_PROJECT_NAME: project_name,
-                    cs.KEY_RUN_ID: run.run_id,
-                    cs.KEY_OWNER_HOST: run.owner_host,
-                    cs.KEY_OWNER_PID: run.owner_pid,
-                },
-            )
+            params: dict[str, PropertyValue] = {
+                cs.KEY_PROJECT_NAME: project_name,
+                cs.KEY_RUN_ID: run.run_id,
+                cs.KEY_OWNER_HOST: run.owner_host,
+                cs.KEY_OWNER_PID: run.owner_pid,
+            }
+            if run.owner_token is not None:
+                query = cq.CYPHER_RETIRE_STRANDED_RUN_WITH_TOKEN
+                params[cs.KEY_OWNER_TOKEN] = run.owner_token
+            else:
+                query = cq.CYPHER_RETIRE_STRANDED_RUN
+            ingestor.execute_write(query, params)
     except Exception as exc:
         return exc
     return None
