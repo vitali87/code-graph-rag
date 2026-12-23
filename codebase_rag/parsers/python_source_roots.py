@@ -11,6 +11,8 @@ from ..utils.path_utils import (
     is_enterable_dir,
     is_regular_file,
     is_utf8_name,
+    should_keep_dir,
+    should_skip_path,
     walk_tree,
 )
 
@@ -170,26 +172,40 @@ def _pyproject_roots(
     return _package_dir_remaps(current / cs.PYPROJECT_PATH, repo_path)
 
 
-def _walkable(dirnames: list[str]) -> list[str]:
+def _walkable(
+    dirnames: list[str],
+    dir_prefix: str = "",
+    exclude_paths: frozenset[str] | None = None,
+    unignore_paths: frozenset[str] | None = None,
+) -> list[str]:
     # A folder the walk leaves out for its name is no source root either: its
     # dotted path would reach the graph, which cannot store it (#3722).
     return sorted(
         d
         for d in dirnames
-        if d not in cs.IGNORE_PATTERNS
-        and not d.startswith(cs.SEPARATOR_DOT)
+        if not d.startswith(cs.SEPARATOR_DOT)
         and is_utf8_name(d)
+        and should_keep_dir(d, dir_prefix, exclude_paths, unignore_paths)
     )
 
 
 def _collect_pyproject_import_targets(
-    current: Path, repo_path: Path, roots: set[Path], names: set[str]
+    current: Path,
+    repo_path: Path,
+    roots: set[Path],
+    names: set[str],
+    exclude_paths: frozenset[str] | None = None,
+    unignore_paths: frozenset[str] | None = None,
 ) -> None:
     remaps, dirs = _package_layout(current / cs.PYPROJECT_PATH)
     for name, rel in [*remaps.items(), *(("", place) for place in dirs)]:
         if (target := _remap_target(current, rel, repo_path)) is None:
             continue
         directory, _ = target
+        if directory != repo_path and should_skip_path(
+            directory, repo_path, exclude_paths, unignore_paths, is_file=False
+        ):
+            continue
         if not name:
             roots.add(directory)
         else:
@@ -197,7 +213,11 @@ def _collect_pyproject_import_targets(
 
 
 def _collect_root_module_names(
-    repo_path: Path, roots: set[Path], modules: dict[Path, list[str]]
+    repo_path: Path,
+    roots: set[Path],
+    modules: dict[Path, list[str]],
+    exclude_paths: frozenset[str] | None = None,
+    unignore_paths: frozenset[str] | None = None,
 ) -> set[str]:
     names: set[str] = set()
     for directory, files in modules.items():
@@ -209,7 +229,10 @@ def _collect_root_module_names(
         for parent in directory.parents:
             if parent in roots:
                 top = directory.relative_to(parent).parts[0]
-                if is_regular_file(parent / top / cs.INIT_PY):
+                init_py = parent / top / cs.INIT_PY
+                if is_regular_file(init_py) and not should_skip_path(
+                    init_py, repo_path, exclude_paths, unignore_paths, is_file=True
+                ):
                     names.add(top)
             if parent == repo_path:
                 break
@@ -227,7 +250,29 @@ def _inside_package(directory: Path, repo_path: Path) -> bool:
         candidate = candidate.parent
 
 
-def python_import_paths(repo_path: Path) -> tuple[list[str], frozenset[str]]:
+def _python_sources(
+    current: Path,
+    filenames: list[str],
+    repo_path: Path,
+    exclude_paths: frozenset[str] | None,
+    unignore_paths: frozenset[str] | None,
+) -> list[str]:
+    return [
+        f
+        for f in filenames
+        if f.endswith(cs.EXT_PY)
+        and is_utf8_name(f)
+        and not should_skip_path(
+            current / f, repo_path, exclude_paths, unignore_paths, is_file=True
+        )
+    ]
+
+
+def python_import_paths(
+    repo_path: Path,
+    exclude_paths: frozenset[str] | None = None,
+    unignore_paths: frozenset[str] | None = None,
+) -> tuple[list[str], frozenset[str]]:
     """Filesystem search paths and import names, even for a caller-only refresh.
 
     A named package-dir alias need not be importable by adding a directory.
@@ -237,9 +282,13 @@ def python_import_paths(repo_path: Path) -> tuple[list[str], frozenset[str]]:
     names: set[str] = set()
     modules: dict[Path, list[str]] = {}
     for dirpath, dirnames, filenames in walk_tree(repo_path):
-        dirnames[:] = _walkable(dirnames)
         current = Path(dirpath)
-        sources = [f for f in filenames if f.endswith(cs.EXT_PY) and is_utf8_name(f)]
+        rel = current.relative_to(repo_path)
+        dir_prefix = "" if rel == Path(cs.PATH_CURRENT_DIR) else f"{rel.as_posix()}/"
+        dirnames[:] = _walkable(dirnames, dir_prefix, exclude_paths, unignore_paths)
+        sources = _python_sources(
+            current, filenames, repo_path, exclude_paths, unignore_paths
+        )
         if sources:
             modules[current] = sources
         if (
@@ -250,10 +299,22 @@ def python_import_paths(repo_path: Path) -> tuple[list[str], frozenset[str]]:
             roots.add(current.parent)
         if current.name == cs.LANG_SRC_DIR and not _inside_package(current, repo_path):
             roots.add(current)
-        if cs.PYPROJECT_PATH in filenames:
-            _collect_pyproject_import_targets(current, repo_path, roots, names)
+        if cs.PYPROJECT_PATH in filenames and not should_skip_path(
+            current / cs.PYPROJECT_PATH,
+            repo_path,
+            exclude_paths,
+            unignore_paths,
+            is_file=True,
+        ):
+            _collect_pyproject_import_targets(
+                current, repo_path, roots, names, exclude_paths, unignore_paths
+            )
     paths = sorted(roots, key=lambda path: (len(path.parts), path))
-    names.update(_collect_root_module_names(repo_path, roots, modules))
+    names.update(
+        _collect_root_module_names(
+            repo_path, roots, modules, exclude_paths, unignore_paths
+        )
+    )
     return [str(path) for path in paths], frozenset(names)
 
 

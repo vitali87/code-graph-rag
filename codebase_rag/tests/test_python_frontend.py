@@ -368,3 +368,78 @@ def test_python_frontend_failure_leaves_heuristics_in_charge(
     GraphUpdater._run_python_frontend(updater)
     assert sites == {}
     assert externals == set()
+
+
+def test_excluded_declared_source_root_preserves_external_verdict(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.setuptools.packages.find]\nwhere = ["vendor_py"]\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "vendor_py").mkdir()
+    (tmp_path / "vendor_py/click.py").write_text(
+        "def echo(s): return s\n", encoding="utf-8"
+    )
+    caller = tmp_path / "caller.py"
+    caller.write_text('import click\nclick.echo("hi")\n', encoding="utf-8")
+
+    facts = run_python_frontend(
+        tmp_path, [caller], exclude_paths=frozenset({"vendor_py"})
+    )
+    assert ("caller.py", 2, 6, "echo") in facts.external_sites
+    assert ("caller.py", 2, 6, "echo") not in facts.resolved_call_sites
+
+
+def test_excluded_package_dir_remap_preserves_external_verdict(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.setuptools.package-dir]\nclick = "excluded_impl"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "excluded_impl").mkdir()
+    (tmp_path / "excluded_impl/__init__.py").write_text(
+        "def echo(s): return s\n", encoding="utf-8"
+    )
+    caller = tmp_path / "caller.py"
+    caller.write_text('import click\nclick.echo("hi")\n', encoding="utf-8")
+
+    facts = run_python_frontend(
+        tmp_path, [caller], exclude_paths=frozenset({"excluded_impl"})
+    )
+    assert ("caller.py", 2, 6, "echo") in facts.external_sites
+    assert ("caller.py", 2, 6, "echo") not in facts.resolved_call_sites
+
+
+def test_updater_passes_exclude_paths_to_python_frontend(tmp_path: Path) -> None:
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text(
+        '[tool.setuptools.packages.find]\nwhere = ["vendor_py"]\n',
+        encoding="utf-8",
+    )
+    (repo / "vendor_py").mkdir()
+    (repo / "vendor_py/click.py").write_text(
+        "def echo(s): return s\n", encoding="utf-8"
+    )
+    (repo / "other.py").write_text("def echo(s): return s\n", encoding="utf-8")
+    (repo / "caller.py").write_text(
+        'import click\nclick.echo("hi")\n', encoding="utf-8"
+    )
+    parsers, queries = load_parsers()
+    ingestor = MagicMock()
+    updater = GraphUpdater(
+        ingestor=ingestor,
+        repo_path=repo,
+        parsers=parsers,
+        queries=queries,
+        exclude_paths=frozenset({"vendor_py"}),
+    )
+    updater.run(force=True)
+    calls = {
+        (c.args[0][2], c.args[2][2])
+        for c in ingestor.ensure_relationship_batch.call_args_list
+        if c.args[1] == cs.RelationshipType.CALLS
+    }
+    assert ("proj.caller", "proj.other.echo") not in calls
