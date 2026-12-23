@@ -164,3 +164,95 @@ def test_the_provider_registry_loads_no_llm_package() -> None:
         "assert unknown_provider_message('litelm_proxy') is not None\n"
     )
     assert _loaded_by(statement, _LLM_PACKAGES) == []
+
+
+def test_embedder_and_vector_store_defer_heavy_ml_and_backend_imports() -> None:
+    heavy = (
+        "torch",
+        "transformers",
+        "qdrant_client",
+        "pymilvus",
+        "grpc",
+        "pandas",
+        "pyarrow",
+    )
+    assert (
+        _loaded_by(
+            "import codebase_rag.embedder\n"
+            "import codebase_rag.vector_store\n"
+            "import codebase_rag.tests.test_unixcoder_unit\n",
+            heavy,
+        )
+        == []
+    )
+    # Empty indexing runs (such as unit tests with mock ingestors) must not
+    # load torch or optional vector-store client SDKs during the embeddings pass.
+    assert (
+        _loaded_by(
+            "import tempfile\n"
+            "from pathlib import Path\n"
+            "from unittest.mock import MagicMock\n"
+            "from codebase_rag.graph_updater import GraphUpdater\n"
+            "from codebase_rag.parser_loader import load_parsers\n"
+            "parsers, queries = load_parsers()\n"
+            "with tempfile.TemporaryDirectory() as tmp:\n"
+            "    root = Path(tmp)\n"
+            "    (root / 'a.py').write_text('x = 1\\n', encoding='utf-8')\n"
+            "    ing = MagicMock()\n"
+            "    ing.fetch_all.return_value = []\n"
+            "    GraphUpdater(ingestor=ing, repo_path=root, parsers=parsers, queries=queries).run()\n",
+            heavy,
+        )
+        == []
+    )
+    # Accessing optional attributes lazily still resolves them when installed
+    # (and returns None cleanly when absent), while unknown names still raise.
+    _loaded_by(
+        "import codebase_rag.embedder as emb\n"
+        "import codebase_rag.vector_store as vs\n"
+        "from codebase_rag.utils.dependencies import (\n"
+        "    has_pymilvus, has_qdrant_client, has_torch, has_transformers\n"
+        ")\n"
+        "assert (vs.QdrantClient is not None) == has_qdrant_client()\n"
+        "assert (vs.MilvusClient is not None) == has_pymilvus()\n"
+        "if has_torch() and has_transformers():\n"
+        "    assert emb.torch is not None and emb.UniXcoder is not None\n"
+        "for mod in (emb, vs):\n"
+        "    try:\n"
+        "        getattr(mod, '_nonexistent_lazy_attr')\n"
+        "    except AttributeError:\n"
+        "        pass\n"
+        "    else:\n"
+        "        raise AssertionError('expected AttributeError')\n",
+        (),
+    )
+    # Concurrent cold Milvus initialization must serialize the temporary
+    # MILVUS_URI mask so the original environment value is always restored.
+    _loaded_by(
+        "import os, threading\n"
+        "os.environ['MILVUS_URI'] = './concurrent_milvus.db'\n"
+        "import codebase_rag.vector_store as vs\n"
+        "barrier = threading.Barrier(4)\n"
+        "errors = []\n"
+        "def worker():\n"
+        "    try:\n"
+        "        barrier.wait()\n"
+        "        _ = vs.MilvusClient\n"
+        "    except Exception as exc:\n"
+        "        errors.append(exc)\n"
+        "threads = [threading.Thread(target=worker) for _ in range(4)]\n"
+        "for t in threads: t.start()\n"
+        "for t in threads: t.join()\n"
+        "assert not errors, errors\n"
+        "assert os.environ.get('MILVUS_URI') == './concurrent_milvus.db'\n",
+        (),
+    )
+    # In-process check so coverage observes the unknown-attribute error path
+    # without triggering any heavy lazy import.
+    import pytest
+
+    from codebase_rag import embedder, vector_store
+
+    for mod in (embedder, vector_store):
+        with pytest.raises(AttributeError):
+            getattr(mod, "_nonexistent_lazy_attr")
