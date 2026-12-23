@@ -38,6 +38,13 @@ jobs:
       security-events: write
       contents: read
     with:
+      runs-on: &docker-runner >-
+        ${{ vars.CI_DOCKER_POOL == 'cgr-aci-docker' && github.actor == github.repository_owner &&
+            github.ref_type != 'tag' &&
+            ((github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+             github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+             (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+            format('cgr-aci-{0}-d{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
       scan-args: |-
         -r
         ./
@@ -49,6 +56,7 @@ jobs:
       security-events: write
       contents: read
     with:
+      runs-on: *docker-runner
       scan-args: |-
         -r
         ./
