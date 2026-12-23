@@ -5337,6 +5337,42 @@ class CallResolver:
             return True, self._resolve_python_direct_target(scoped_target, call_name)
         return scope_kind != "fallback", None
 
+    def _lookup_direct_import_binding(
+        self,
+        call_name: str,
+        import_map: dict[str, str],
+        language: cs.SupportedLanguage | None,
+    ) -> tuple[str, str] | None:
+        if call_name in import_map:
+            return call_name, import_map[call_name]
+        if (
+            language == cs.SupportedLanguage.PHP
+            and (folded_key := self._php_import_key(call_name, import_map)) is not None
+        ):
+            # PHP records `import_map` under the DECLARATION spelling, so a
+            # call written `FORMAT()` against `use function App\Text\format`
+            # misses this lookup entirely and never reaches the folded
+            # binding-kind gate below. Reported on #1484 after an earlier fix
+            # addressed only the gate: the exact-case map lookup in FRONT of
+            # it is where the miss actually happens.
+            return folded_key, import_map[folded_key]
+        return None
+
+    def _resolve_rust_named_reexport(
+        self, imported_qn: str, module_qn: str | None
+    ) -> tuple[str, str] | None:
+        if cs.SEPARATOR_DOT not in imported_qn:
+            return None
+        published = self._follow_rust_scope_item(
+            imported_qn,
+            {imported_qn},
+            via_glob_from=module_qn,
+            glob_viewers=(module_qn,) if module_qn is not None else (),
+        )[0]
+        if published and published[0] == cs.NodeLabel.FUNCTION:
+            return published
+        return None
+
     def _try_resolve_direct_import(
         self,
         call_name: str,
@@ -5351,22 +5387,10 @@ class CallResolver:
         )
         if handled:
             return resolved
-        if call_name in import_map:
-            imported_qn = import_map[call_name]
-        elif (
-            language == cs.SupportedLanguage.PHP
-            and (folded_key := self._php_import_key(call_name, import_map)) is not None
-        ):
-            # PHP records `import_map` under the DECLARATION spelling, so a
-            # call written `FORMAT()` against `use function App\Text\format`
-            # misses this lookup entirely and never reaches the folded
-            # binding-kind gate below. Reported on #1484 after an earlier fix
-            # addressed only the gate: the exact-case map lookup in FRONT of
-            # it is where the miss actually happens.
-            imported_qn = import_map[folded_key]
-            call_name = folded_key
-        else:
+        binding = self._lookup_direct_import_binding(call_name, import_map, language)
+        if binding is None:
             return None
+        call_name, imported_qn = binding
         # Gated on the CALLER's language AND on the import being a
         # `use function` binding.
         #
@@ -5403,18 +5427,8 @@ class CallResolver:
         # A named use can import a function the source publishes through
         # further named or glob re-exports. Follow the same scope chain
         # as a qualified call before falling back to the name alone.
-        if (
-            language == cs.SupportedLanguage.RUST
-            and cs.SEPARATOR_DOT in imported_qn
-            and (
-                published := self._follow_rust_scope_item(
-                    imported_qn,
-                    {imported_qn},
-                    via_glob_from=module_qn,
-                    glob_viewers=(module_qn,) if module_qn is not None else (),
-                )[0]
-            )
-            and published[0] == cs.NodeLabel.FUNCTION
+        if language == cs.SupportedLanguage.RUST and (
+            published := self._resolve_rust_named_reexport(imported_qn, module_qn)
         ):
             return published
         for target in self._module_import_targets(
