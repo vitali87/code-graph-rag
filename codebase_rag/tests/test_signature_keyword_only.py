@@ -265,7 +265,8 @@ def test_valid_nested_call_in_mapped_argument_is_applied(temp_repo: Path) -> Non
         reingest=updater.reingest,
     )
     assert report.applied, report
-    assert report.verdict is not None and report.verdict.ok
+    assert report.verdict is not None
+    assert report.verdict.ok
     assert not report.unmapped
     expected = fixture | {
         "pkg/util.py": fixture["pkg/util.py"].replace(
