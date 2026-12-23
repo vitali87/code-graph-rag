@@ -1,4 +1,4 @@
-"""Keep CI's optional worker pool away from privileged and platform-specific jobs."""
+"""Keep CI's optional worker pool away from privileged jobs and untrusted changes."""
 
 from pathlib import Path
 
@@ -6,6 +6,7 @@ import yaml
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
 HOSTED = "ubuntu-latest"
+WINDOWS = "windows-latest"
 HOSTED_SCAN = "ubuntu-24.04-arm"
 
 
@@ -30,13 +31,36 @@ def test_only_linux_builds_and_tests_can_use_the_optional_pool() -> None:
             assert job["runs-on"] == HOSTED
 
 
+def _windows_route(linux: str) -> str:
+    return (
+        linux.replace("CI_LINUX_POOL", "CI_WINDOWS_POOL")
+        .replace("'cgr-aci'", "'cgr-aci-win'")
+        .replace("cgr-aci-{0}-{1}", "cgr-aci-{0}-w{1}")
+        .replace(HOSTED, WINDOWS)
+    )
+
+
 def test_unit_runner_override_applies_only_to_ubuntu() -> None:
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     unit = jobs["test-unit"]
     overrides = [
         item for item in unit["strategy"]["matrix"]["include"] if "runner" in item
     ]
-    assert overrides == [{"os": HOSTED, "runner": jobs["lint"]["runs-on"]}]
+    linux = jobs["lint"]["runs-on"]
+    assert [item for item in overrides if item["runner"] == linux] == [
+        {"os": HOSTED, "runner": linux}
+    ]
+    assert overrides == [
+        {"os": HOSTED, "runner": linux},
+        {"os": WINDOWS, "runner": _windows_route(linux)},
+    ]
+    for step in unit["steps"]:
+        if "secrets." in str(step):
+            assert step["uses"].startswith("codecov/codecov-action@")
+            assert step["if"] == (
+                "always() && matrix.os == 'macos-latest' && matrix.python-version == '3.12'"
+            )
+    assert set(unit.get("permissions", {}).values()) <= {"read"}
     assert unit["runs-on"] == "${{ matrix.runner || matrix.os }}"
     assert unit["timeout-minutes"] == (
         "${{ startsWith(matrix.runner, 'cgr-aci-') && 55 || 45 }}"
@@ -176,8 +200,11 @@ def test_platform_and_release_jobs_stay_hosted() -> None:
         jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
         matrix = jobs[job]["strategy"]["matrix"]["include"]
         assert jobs[job]["runs-on"] == "${{ matrix.runner || matrix.os }}"
-        assert [item["os"] for item in matrix if "runner" in item] == [HOSTED]
+        assert [item["os"] for item in matrix if "runner" in item] == [HOSTED, WINDOWS]
         route = next(item["runner"] for item in matrix if "runner" in item)
+        windows = next(item["runner"] for item in matrix if item["os"] == WINDOWS)
+        assert windows == _windows_route(route)
+        assert "secrets." not in str(jobs[job])
         assert "github.ref_type != 'tag'" in route
         assert "github.actor == github.repository_owner" in route
         assert (
@@ -188,6 +215,8 @@ def test_platform_and_release_jobs_stay_hosted() -> None:
         if workflow == "rust-wheels":
             assert "github.workflow == 'Rust Wheels' && !inputs.ref" in route
             assert jobs["version"]["runs-on"] == jobs["linux"]["runs-on"] == route
+            assert jobs["windows"]["runs-on"] == windows
+            assert "secrets." not in str(jobs["windows"])
             assert jobs["test-musl"]["runs-on"] == "${{ matrix.os }}"
         else:
             assert jobs["build"]["permissions"] == {"contents": "read"}

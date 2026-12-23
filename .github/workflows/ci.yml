@@ -209,6 +209,12 @@ jobs:
           # Keep matrix.os stable for check names, coverage and engine selection.
           - os: ubuntu-latest
             runner: *linux-runner
+          - os: windows-latest
+            runner: >-
+              ${{ vars.CI_WINDOWS_POOL == 'cgr-aci-win' && github.actor == github.repository_owner &&
+                  (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+                   (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+                  format('cgr-aci-{0}-w{1}', github.run_id, github.run_attempt) || 'windows-latest' }}
           - python-version: "3.12"
             engine-mode: python
           - python-version: "3.13"
