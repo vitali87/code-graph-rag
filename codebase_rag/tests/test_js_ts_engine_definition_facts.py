@@ -239,7 +239,7 @@ def _assert_same_lists(python: Pending, rust: Pending) -> None:
 
 def _edited(repo: Path, files: Mapping[str, str]) -> None:
     for rel, text in files.items():
-        (repo / rel).write_text(text, encoding=cs.ENCODING_UTF8)
+        (repo / rel).write_bytes(text.encode(cs.ENCODING_UTF8))
 
 
 def _with_capture(monkeypatch: pytest.MonkeyPatch, captured: CaptureSelection) -> None:
