@@ -677,7 +677,9 @@ def _read_jsonc_with_digest(path: Path) -> tuple[dict | None, str]:
         return None, cs.HASH_CACHE_UNREADABLE
     digest = hashlib.md5(raw, usedforsecurity=False).hexdigest()
     try:
-        text = raw.decode(cs.ENCODING_UTF8_SIG)
+        text = (
+            raw.decode(cs.ENCODING_UTF8_SIG).replace("\r\n", "\n").replace("\r", "\n")
+        )
     except UnicodeDecodeError:
         _warn_unparseable_tsconfig(path, stat.st_mtime_ns)
         return None, digest
@@ -832,15 +834,30 @@ def _with_tsconfig_extension(path: Path) -> Path:
     return path.with_name(f"{path.name}{cs.TSCONFIG_EXTENSION}")
 
 
-def _tsconfig_extends(data: dict, cfg: Path, repo_path: Path) -> list[Path]:
+def _probe_jsonc_cached(path: Path, reads: _JsoncReadCache | None) -> bool:
+    if reads is None:
+        return is_regular_file(path)
+    if path not in reads:
+        reads[path] = _read_jsonc_with_digest(path)
+    return bool(reads[path][1])
+
+
+def _tsconfig_extends(
+    data: dict,
+    cfg: Path,
+    repo_path: Path,
+    reads: _JsoncReadCache | None = None,
+) -> list[Path]:
     # The in-repo configs `cfg` extends, last (most overriding) first.
     found: list[Path] = []
     for target in _tsconfig_extends_entries(data, cfg):
-        # `is_regular_file`, as in `_find_tsconfig_files`: a base in a folder
+        # `is_regular_file` / cached probe never raises: a base in a folder
         # cgr may not enter is not followed, where `Path.is_file` raised (#3748).
-        if not is_regular_file(target):
+        # Probing through `reads` also records absence so a base appearing mid-run
+        # cannot be stamped as already resolved by `_scan_tsconfig_extended`.
+        if not _probe_jsonc_cached(target, reads):
             target = _with_tsconfig_extension(target)
-        if is_regular_file(target) and target.is_relative_to(repo_path):
+        if _probe_jsonc_cached(target, reads) and target.is_relative_to(repo_path):
             found.append(target)
     return found
 
@@ -882,7 +899,7 @@ def _scan_tsconfig_extended(
             continue
         seen.add(cfg)
         _collect_extended_candidates(keys, data, cfg, repo_path)
-        pending.extend(_tsconfig_extends(data, cfg, repo_path))
+        pending.extend(_tsconfig_extends(data, cfg, repo_path, cache))
     digests = {
         key: (
             cache[path][1]
@@ -913,7 +930,7 @@ def _tsconfig_base_url(
     options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
     if isinstance(options, dict) and _declared_base_url(options) is not None:
         return _tsconfig_dir_prefix(cfg, repo_path) + _tsconfig_base_prefix(options)
-    for parent in _tsconfig_extends(data, cfg, repo_path):
+    for parent in _tsconfig_extends(data, cfg, repo_path, reads):
         if (
             base := _tsconfig_base_url(parent, repo_path, seen | {cfg}, reads)
         ) is not None:
@@ -956,7 +973,7 @@ def _tsconfig_custom_conditions(
         declared := options.get(cs.TS_CUSTOM_CONDITIONS_KEY), list
     ):
         return frozenset(c for c in declared if isinstance(c, str))
-    for parent in _tsconfig_extends(data, cfg, repo_path):
+    for parent in _tsconfig_extends(data, cfg, repo_path, reads):
         inherited = _tsconfig_custom_conditions(parent, repo_path, seen | {cfg}, reads)
         if inherited is not None:
             return inherited
@@ -1054,6 +1071,8 @@ class _TsconfigIndex(NamedTuple):
     extended_keys: frozenset[str]
     # Digests captured when the rule loader read each extended config.
     extended_digests: dict[str, str]
+    # Non-empty digests of every tsconfig/extended config Pass 2 read.
+    observed_digests: dict[str, str]
 
 
 def _load_tsconfig_index(repo_path: Path) -> _TsconfigIndex:
@@ -1063,6 +1082,11 @@ def _load_tsconfig_index(repo_path: Path) -> _TsconfigIndex:
     extended_keys, extended_digests = _scan_tsconfig_extended(
         repo_path, reads=reads, found=found
     )
+    observed_digests = {
+        path.relative_to(repo_path).as_posix(): digest
+        for path, (_data, digest) in reads.items()
+        if digest and path.is_relative_to(repo_path)
+    }
     return _TsconfigIndex(
         configs,
         [alias for rules in configs for alias in rules.aliases],
@@ -1070,6 +1094,7 @@ def _load_tsconfig_index(repo_path: Path) -> _TsconfigIndex:
         _ts_custom_conditions(configs),
         extended_keys,
         extended_digests,
+        observed_digests,
     )
 
 
@@ -8443,6 +8468,12 @@ class ImportProcessor:
         if self._tsconfig_rules is not None:
             return dict(self._tsconfig_rules.extended_digests)
         return dict(self._ensure_extended_config_scan()[1])
+
+    def js_observed_config_digests(self) -> dict[str, str]:
+        """Non-empty digests of every tsconfig/extended base Pass 2 read."""
+        if self._tsconfig_rules is None:
+            return {}
+        return dict(self._tsconfig_rules.observed_digests)
 
     def reads_js_resolution_config(self, key: str) -> bool:
         """Whether the rules a JS/TS import resolves by are read from the file

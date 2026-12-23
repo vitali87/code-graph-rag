@@ -103,6 +103,7 @@ def prepare_state_dir(repo_path: Path, *, adopt: bool = True) -> Path:
         for name in sorted(
             cs.CGR_STATE_FILENAMES
             - cs.CGR_STATE_LOCK_FILENAMES
+            - cs.CGR_STATE_NEVER_ADOPTED_FILENAMES
             - {cs.EDIT_HISTORY_FILENAME}
         )
         if _adopt(repo_path / name, directory / name)

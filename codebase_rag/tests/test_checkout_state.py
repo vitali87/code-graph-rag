@@ -52,7 +52,11 @@ SOURCES = {
 _CURRENT = b'{"pkg/util.py": "current"}'
 _PUBLISHED = b'{"pkg/util.py": "published by a sync"}'
 _UTIL_BY_AN_OLDER_CGR = "def helper():\n    return 7\n"
-_MOVED = sorted(cs.CGR_STATE_FILENAMES - cs.CGR_STATE_LOCK_FILENAMES)
+_MOVED = sorted(
+    cs.CGR_STATE_FILENAMES
+    - cs.CGR_STATE_LOCK_FILENAMES
+    - cs.CGR_STATE_NEVER_ADOPTED_FILENAMES
+)
 _MOVED_AS_IS = sorted(set(_MOVED) - {cs.EDIT_HISTORY_FILENAME})
 
 
@@ -106,7 +110,10 @@ def _as_an_older_cgr_left_it(repo: Path) -> dict[str, bytes]:
     for name in cs.CGR_STATE_FILENAMES:
         if not (directory / name).is_file():
             continue
-        if name == cs.SYNC_LOCK_FILENAME:
+        if (
+            name == cs.SYNC_LOCK_FILENAME
+            or name in cs.CGR_STATE_NEVER_ADOPTED_FILENAMES
+        ):
             (directory / name).unlink()
         else:
             os.replace(directory / name, repo / name)

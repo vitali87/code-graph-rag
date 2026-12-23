@@ -689,3 +689,86 @@ def test_excluded_config_persists_digest_resolved_against_across_mid_run_edit(
     synced, fresh = _snapshot(store), _snapshot(clean)
     assert before_follow_up != fresh
     assert synced == fresh, sorted(synced[1] ^ fresh[1])
+
+
+def test_excluded_config_ledger_is_never_adopted_and_rejects_outside_paths(
+    temp_repo: Path,
+) -> None:
+    outside = temp_repo / "secret.txt"
+    outside.write_text("top secret\n", encoding="utf-8")
+    root = temp_repo / "proj"
+    root.mkdir()
+    (root / "src").mkdir()
+    (root / "src" / "a.ts").write_text("export const x = 1\n", encoding="utf-8")
+    # Contributor-planted ledger in checkout root must never be adopted.
+    planted = root / cs.JS_CONFIG_STATE_FILENAME
+    planted.write_text(json.dumps({"../secret.txt": "fake"}), encoding="utf-8")
+
+    store = _StatefulIngestor()
+    updater = _updater(store, root)
+    assert not (updater.state_dir / cs.JS_CONFIG_STATE_FILENAME).exists()
+    assert updater._js_excluded_config_digest("../secret.txt") == ""
+    assert updater._js_excluded_config_digest(str(outside)) == ""
+
+
+def test_corrupt_excluded_config_ledger_triggers_refresh_not_in_sync(
+    temp_repo: Path,
+) -> None:
+    files = {
+        "src/one/shared.ts": _helper(1),
+        "src/two/shared.ts": _helper(2),
+        "src/app.ts": (
+            "import { helper } from 'shared'\n\n"
+            "export function main(): number {\n  return helper()\n}\n"
+        ),
+        "tsconfig.json": _json({"extends": "./settings/base.json"}),
+        "settings/base.json": _base_url("one"),
+    }
+    root = temp_repo / "proj"
+    _materialise(root, files)
+    store = _StatefulIngestor()
+    parsers, queries = load_parsers()
+    excludes = frozenset({"settings"})
+
+    def make_updater() -> GraphUpdater:
+        return GraphUpdater(
+            ingestor=store,
+            repo_path=root,
+            parsers=parsers,
+            queries=queries,
+            project_name="proj",
+            exclude_paths=excludes,
+        )
+
+    make_updater().run(force=True)
+    # Corrupt the ledger and edit the excluded base: sync must still refresh.
+    state_file(root, cs.JS_CONFIG_STATE_FILENAME).write_text(
+        "{truncated", encoding="utf-8"
+    )
+    _write_after_cache(root, "settings/base.json", _base_url("two"))
+    make_updater().run(force=False)
+
+    clean_root = temp_repo / "clean" / "proj"
+    clean_root.parent.mkdir()
+    _materialise(clean_root, {**files, "settings/base.json": _base_url("two")})
+    clean = _StatefulIngestor()
+    GraphUpdater(
+        ingestor=clean,
+        repo_path=clean_root,
+        parsers=parsers,
+        queries=queries,
+        project_name="proj",
+        exclude_paths=excludes,
+    ).run(force=True)
+    assert _snapshot(store) == _snapshot(clean)
+
+
+def test_cached_jsonc_reader_handles_crlf_and_cr_comments(tmp_path: Path) -> None:
+    cfg = tmp_path / "tsconfig.json"
+    cfg.write_bytes(
+        b'{\r\n  // line comment\r\n  "compilerOptions": {\r    // lone CR\r    "baseUrl": "src"\r\n  }\r\n}\r\n'
+    )
+    reads: dict[Path, tuple[dict | None, str]] = {}
+    parsed = ip._load_jsonc(cfg, reads)
+    assert parsed == {"compilerOptions": {"baseUrl": "src"}}
+    assert reads[cfg][1] != ""

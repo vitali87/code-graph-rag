@@ -390,6 +390,12 @@ CGR_STATE_FILENAMES_FOLDED: frozenset[str] = frozenset(
 CGR_STATE_LOCK_FILENAMES: frozenset[str] = frozenset(
     {EDIT_LOCK_FILENAME, SYNC_LOCK_FILENAME}
 )
+# State files introduced after checkout state moved under CGR_HOME: still in
+# CGR_STATE_FILENAMES so walks and tools ignore them, but never adopted from a
+# repository working tree (prevents untrusted committed files injecting state).
+CGR_STATE_NEVER_ADOPTED_FILENAMES: frozenset[str] = frozenset(
+    {JS_CONFIG_STATE_FILENAME}
+)
 CGR_STATE_DIRNAME = "state"
 # Edit transactions (issue #1528).
 EDIT_HISTORY_LIMIT = 50

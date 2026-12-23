@@ -3825,10 +3825,15 @@ class GraphUpdater:
         return self.state_dir / cs.JS_CONFIG_STATE_FILENAME
 
     def _js_excluded_config_digest(self, key: str) -> str:
+        rel = PurePosixPath(key)
+        if not key or rel.is_absolute() or cs.PATH_PARENT_DIR in rel.parts:
+            return ""
         path = self.repo_path / key
-        if not path_utils.is_regular_file(path):
+        if path_utils.is_symlink_entry(path) or not path_utils.is_regular_file(path):
             return ""
         try:
+            if not path.resolve().is_relative_to(self.repo_path.resolve()):
+                return ""
             return hashlib.md5(path.read_bytes(), usedforsecurity=False).hexdigest()
         except OSError:
             return cs.HASH_CACHE_UNREADABLE
@@ -3856,8 +3861,30 @@ class GraphUpdater:
         if present:
             self._js_ts_walk_hashes = {**self._js_ts_walk_hashes, **present}
 
+    @staticmethod
+    def _load_excluded_js_config_hashes(state_path: Path) -> dict[str, str] | None:
+        if not state_path.is_file():
+            return {}
+        try:
+            raw = loads_json(state_path.read_text(encoding=cs.ENCODING_UTF8))
+        except (OSError, UnicodeDecodeError, ValueError):
+            return None
+        if not isinstance(raw, dict):
+            return None
+        entries: dict[str, str] = {}
+        for k, v in raw.items():
+            if not isinstance(k, str) or not isinstance(v, str):
+                return None
+            entries[k] = v
+        return entries
+
     def _changed_excluded_js_configs(self) -> set[str]:
-        previous = _load_hash_cache(self._js_excluded_config_state_path())
+        state_path = self._js_excluded_config_state_path()
+        previous = self._load_excluded_js_config_hashes(state_path)
+        if previous is None:
+            # Existing ledger is unreadable or corrupted: force a JS/TS rule
+            # refresh rather than silently declaring the checkout in sync.
+            return {cs.TSCONFIG_FILENAMES[0]}
         if not previous:
             return set()
         return {
@@ -3869,7 +3896,7 @@ class GraphUpdater:
     def _persist_js_excluded_config_hashes(self, current: dict[str, str]) -> None:
         state_path = self._js_excluded_config_state_path()
         if current:
-            _save_hash_cache(state_path, current)
+            _publish_hash_cache(state_path, current, observed_at=None)
         elif state_path.exists():
             state_path.unlink(missing_ok=True)
 
@@ -11005,16 +11032,19 @@ class GraphUpdater:
     ) -> None:
         if self._single_file is not None:
             return
+        observed = self.factory.import_processor.js_observed_config_digests()
         if not self._should_refresh_js_excluded_config_hashes(
             touched_keys, is_full_build=is_full_build
         ):
             self._merge_js_ts_walk_excluded_hashes(
                 _load_hash_cache(self._js_excluded_config_state_path())
             )
+            self._merge_js_ts_walk_excluded_hashes(observed)
             return
         current = self._js_excluded_config_hashes()
         self._pending_js_config_hashes = current
         self._merge_js_ts_walk_excluded_hashes(current)
+        self._merge_js_ts_walk_excluded_hashes(observed)
 
     def _clear_uncached_reparse_state(
         self, filepath: Path, is_new: bool, pre_cleared: set[Path]
@@ -14728,6 +14758,9 @@ class GraphUpdater:
                 self._merge_js_ts_walk_excluded_hashes(
                     self._js_excluded_config_hashes()
                 )
+            self._merge_js_ts_walk_excluded_hashes(
+                self.factory.import_processor.js_observed_config_digests()
+            )
             self._reingest_resolve(reparse, captured)
         finally:
             self._reingest_rows_then_trace_edges(captured_trace, gone.keys())
