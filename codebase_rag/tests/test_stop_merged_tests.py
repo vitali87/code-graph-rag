@@ -31,7 +31,7 @@ class TestMergedTests(unittest.TestCase):
             "base": {"ref": "main"},
             "created_at": "10:00",
             "merged_at": "12:00",
-            "merge_commit_sha": "merged",
+            "node_id": "PR_7",
         }
         self.run_info = {
             "event": "pull_request",
@@ -66,7 +66,16 @@ class TestMergedTests(unittest.TestCase):
                 return self.run_info | {"status": final, "run_attempt": retry}
             return self.run_info
 
-        with patch.dict(self.run_merge.__globals__, {"api": api}), patch("time.sleep"):
+        with (
+            patch.dict(
+                self.run_merge.__globals__,
+                {
+                    "api": api,
+                    "merge_oid": lambda node: "merged" if node == "PR_7" else "other",
+                },
+            ),
+            patch("time.sleep"),
+        ):
             self.run_merge("merged")
         return posts
 
@@ -106,7 +115,7 @@ class TestMergedTests(unittest.TestCase):
                 self.assertEqual(self.calls(), [])
         for field, value in (
             ("merged_at", None),
-            ("merge_commit_sha", "another"),
+            ("node_id", "PR_other"),
             ("base", {"ref": "other"}),
         ):
             with patch.dict(self.pr, {field: value}):
