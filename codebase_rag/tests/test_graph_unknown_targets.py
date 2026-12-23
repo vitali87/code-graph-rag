@@ -563,7 +563,8 @@ async def test_mcp_natural_names_do_not_guess_or_cross_projects(
         assert isinstance(ambiguous, dict)
         error = ambiguous[cs.DICT_KEY_ERROR]
         assert "ambiguous" in error.lower()
-        assert TOTAL in error and second in error
+        assert TOTAL in error
+        assert second in error
         assert TWIN not in error
         unknown = await handler("app.wrong.total", project=P)
         assert isinstance(unknown, dict)
