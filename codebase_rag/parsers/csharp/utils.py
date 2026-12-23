@@ -1557,6 +1557,25 @@ def primary_parameter_types(type_node: Node) -> tuple[tuple[str, str], ...]:
     return tuple((name, typ) for name, typ in parameters.items() if name not in members)
 
 
+def primary_parameter_written_type(type_node: Node, name: str) -> str | None:
+    """Written type text of an unshadowed class or struct primary parameter."""
+    if type_node.type not in (
+        cs.TS_CSHARP_CLASS_DECLARATION,
+        cs.TS_CSHARP_STRUCT_DECLARATION,
+    ):
+        return None
+    param_list = _primary_parameters(type_node)
+    if param_list is None or name in build_field_type_map(type_node):
+        return None
+    for child in param_list.named_children:
+        if (
+            child.type == cs.TS_CSHARP_PARAMETER
+            and _text(child.child_by_field_name(cs.FIELD_NAME)) == name
+        ):
+            return _text(child.child_by_field_name(cs.FIELD_TYPE))
+    return None
+
+
 def _declarator_names(field: Node) -> Iterator[str | None]:
     """The name of each declarator of a field or event field declaration."""
     for declaration in field.named_children:

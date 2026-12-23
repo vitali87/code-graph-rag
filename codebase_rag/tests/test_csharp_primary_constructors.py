@@ -268,3 +268,71 @@ public class IgnoresImplicitPrivate(Logger logger) : ImplicitPrivateBase {
         and dst == "Audit.Log(string)"
         for src, dst, _ in calls
     )
+
+
+def test_primary_parameter_ignores_method_generic_parameter_of_same_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gu.settings, "CSHARP_FRONTEND", cs.CSharpFrontend.TREESITTER)
+    _write(
+        tmp_path,
+        "GenericShadow.cs",
+        """
+namespace Acme;
+public class Audit { public void Log(string m) {} }
+public class Logger { public void Log(string m) {} }
+public class Service(Logger logger) {
+    public void Run<Logger>() where Logger : Audit {
+        logger.Log("concrete");
+    }
+}
+public class GenericService<T>(T item) where T : Logger {
+    public void Run<T>() where T : Audit {
+        item.Log("class-t");
+    }
+}
+""",
+    )
+    graph = _index(tmp_path, MagicMock())
+    calls = {
+        (src.split(".Acme.")[-1], dst.split(".Acme.")[-1], props["resolution"])
+        for src, rel, dst, props in graph.edges
+        if rel == "CALLS"
+    }
+    assert ("Service.Run", "Logger.Log(string)", "exact") in calls
+    assert ("GenericService.Run", "Logger.Log(string)", "exact") in calls
+    assert not any(
+        src in {"Service.Run", "GenericService.Run"} and dst == "Audit.Log(string)"
+        for src, dst, _ in calls
+    )
+
+
+def test_primary_parameter_closed_generic_overload_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gu.settings, "CSHARP_FRONTEND", cs.CSharpFrontend.TREESITTER)
+    _write(
+        tmp_path,
+        "ClosedGeneric.cs",
+        """
+namespace Acme;
+public interface IStore<T> {
+    void Save(T item);
+    void Save(object item);
+}
+public class Service(IStore<string> store) {
+    public void Put(object obj) => store.Save(obj);
+}
+""",
+    )
+    graph = _index(tmp_path, MagicMock())
+    calls = {
+        (src.split(".Acme.")[-1], dst.split(".Acme.")[-1], props["resolution"])
+        for src, rel, dst, props in graph.edges
+        if rel == "CALLS"
+    }
+    assert ("Service.Put(object)", "IStore.Save(object)", "exact") in calls
+    assert not any(
+        src == "Service.Put(object)" and dst == "IStore.Save(T)"
+        for src, dst, _ in calls
+    )

@@ -96,6 +96,7 @@ from .utils import (
     local_binder,
     nullable_lifts,
     primary_parameter_types,
+    primary_parameter_written_type,
     signature_type_name,
     split_type_ref,
     strip_generic_arguments,
@@ -3500,13 +3501,22 @@ class CSharpTypeInferenceEngine:
     ) -> str | None:
         # The type name an element or a local, parameter or field receiver
         # is declared with, read where it is written (`_named_at`).
+        scope = receiver
         if receiver.type == cs.TS_CSHARP_ELEMENT_ACCESS_EXPRESSION:
             held = self._element_type(receiver, local_var_types, module_qn, caller_qn)
+        elif local_result := self._local_result_type(
+            receiver, local_var_types, module_qn, caller_qn
+        ):
+            held = local_result
         else:
-            held = self._local_result_type(
-                receiver, local_var_types, module_qn, caller_qn
-            ) or self._identifier_receiver_type(receiver, local_var_types, caller_qn)
-        return self._named_at(held, receiver, module_qn) if held else None
+            held = self._identifier_receiver_type(receiver, local_var_types, caller_qn)
+            if (
+                held
+                and receiver.type == cs.TS_CSHARP_IDENTIFIER
+                and (name := safe_decode_text(receiver))
+            ):
+                scope = self._type_scope_for_identifier(receiver, name)
+        return self._named_at(held, scope, module_qn) if held else None
 
     def _named_at(self, type_name: str, node: Node, module_qn: str) -> str | None:
         # A type a receiver is of, by the name it is written with where
@@ -4632,7 +4642,8 @@ class CSharpTypeInferenceEngine:
         # receiver may itself be a type name (a static call `Foo.Bar()`).
         type_name = local_var_types.get(name)
         if type_name is not None:
-            return self._type_at(type_name, receiver, module_qn)
+            scope = self._type_scope_for_identifier(receiver, name)
+            return self._type_at(type_name, scope, module_qn)
         # A `var` local a call initializes is of the type the call returns,
         # as a chained call's receiver is (Greptile review of PR 2814).
         if result := self._call_result(
@@ -4654,7 +4665,8 @@ class CSharpTypeInferenceEngine:
             return None
         if class_qn := self._containing_class_qn(caller_qn):
             if ftype := self._field_type(class_qn, name):
-                return self._type_at(ftype, receiver, module_qn)
+                scope = _enclosing_type_body(receiver) or receiver
+                return self._type_at(ftype, scope, module_qn)
         return self._type_name_to_qn(name, module_qn)
 
     def _qualified_type_name_to_qn(
@@ -5812,7 +5824,9 @@ class CSharpTypeInferenceEngine:
         shape = self.csharp_generic_shapes.get(class_qn)
         if shape is None or not shape.parameters:
             return {}
-        written = self._written_receiver_type(call.receiver)
+        written = self._written_receiver_type(
+            call.receiver, self._containing_class_qn(call.caller_qn)
+        )
         if not written:
             return self._own_bindings(call, class_qn, shape.parameters)
         arguments = type_arguments(signature_type_name(written))
@@ -5845,11 +5859,50 @@ class CSharpTypeInferenceEngine:
         tokens = _own_type_tokens(call.node)
         return {p: tokens[p] for p in parameters if p in tokens}
 
-    def _written_receiver_type(self, receiver: Node) -> str | None:
+    def _is_in_static_member(self, node: Node, body: Node) -> bool:
+        current: Node | None = node
+        while current is not None and current.parent is not body:
+            current = current.parent
+        return current is not None and self._is_static_member(current)
+
+    def _primary_parameter_written_type(
+        self, receiver: Node, body: Node, name: str, class_qn: str | None
+    ) -> str | None:
+        owner = body.parent
+        if owner is None or self._is_in_static_member(receiver, body):
+            return None
+        if value_binder_at(receiver, name) is not None:
+            return None
+        if self._has_shadowing_member(class_qn, name):
+            return None
+        return primary_parameter_written_type(owner, name)
+
+    def _type_scope_for_identifier(self, receiver: Node, name: str) -> Node:
+        # A primary-constructor parameter is typed in its declaring type's
+        # scope, never reinterpreted by a method's generic type parameters.
+        if value_binder_at(receiver, name) is not None:
+            return receiver
+        current = receiver.parent
+        while current is not None:
+            if current.type == cs.TS_CSHARP_DECLARATION_LIST:
+                return current
+            if current.type == cs.TS_CSHARP_BLOCK and self._block_local_type(
+                current, name
+            ):
+                return receiver
+            if self._parameter_type(current, name) is not None:
+                return receiver
+            current = current.parent
+        return receiver
+
+    def _written_receiver_type(
+        self, receiver: Node, class_qn: str | None = None
+    ) -> str | None:
         # The type a receiver is written with: a construction's own type, or
         # the declared type of the parameter or local it names (a `var`
         # local's construction). Searched outward through the enclosing
-        # blocks and callables, stopping at the type body.
+        # blocks and callables, and to an unshadowed primary parameter on
+        # the enclosing class or struct.
         while (
             receiver.type == cs.TS_PARENTHESIZED_EXPRESSION and receiver.named_children
         ):
@@ -5862,7 +5915,9 @@ class CSharpTypeInferenceEngine:
         current = receiver.parent
         while name and current is not None:
             if current.type == cs.TS_CSHARP_DECLARATION_LIST:
-                return None
+                return self._primary_parameter_written_type(
+                    receiver, current, name, class_qn
+                )
             if current.type == cs.TS_CSHARP_BLOCK and (
                 declared := self._block_local_type(current, name)
             ):
