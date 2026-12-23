@@ -187,4 +187,4 @@ def test_an_alias_to_a_file_that_is_not_utf8_names_no_module(tmp_path: Path) -> 
         repo_path=tmp_path, project_name="proj", ingestor=None, function_registry=None
     )
 
-    assert processor._ts_alias_module_qn("@admin") is None
+    assert processor._ts_alias_module_rel("@admin") is None
