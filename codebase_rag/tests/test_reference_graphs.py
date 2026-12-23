@@ -458,7 +458,10 @@ def test_ci_workflow_installs_extras_and_checks_every_engine() -> None:
     steps = workflow["jobs"]["reference-graphs"]["steps"]
     flags = [arg for extra in cs.REFERENCE_EXTRAS for arg in ("--extra", extra)]
     installs = [
-        shlex.split(s["run"]) for s in steps if s.get("run", "").startswith("uv sync")
+        shlex.split(line)
+        for s in steps
+        for line in s.get("run", "").splitlines()
+        if line.strip().startswith("uv sync")
     ]
     assert installs == [["uv", "sync", *flags]]
     assert shlex.split(cs.REFERENCE_INSTALL) == ["uv", "sync", *flags]

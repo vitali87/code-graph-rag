@@ -4,17 +4,16 @@ description: "The embedded SQLite graph that cgr uses by default, how it runs Cy
 
 # Graph Backends
 
-Code-Graph-RAG stores its knowledge graph in one of three engines, chosen with
-`GRAPH_BACKEND`:
+Use `GRAPH_BACKEND` to choose where Code-Graph-RAG stores the knowledge graph.
 
 | Backend | `GRAPH_BACKEND` | Needs | Install |
 |---|---|---|---|
 | Embedded graph (default) | `sqlite` | nothing: a file under `~/.cgr` | included |
 | Memgraph | `memgraph` | Docker, the bundled stack (`cgr daemon up`) | `code-graph-rag[memgraph]` |
 | Neo4j 5 | `neo4j` | a Neo4j server you run | `code-graph-rag[neo4j]` |
+| [ArcadeDB](#run-arcadedb-locally) | `arcadedb` | ArcadeDB with the Bolt plugin | `code-graph-rag[neo4j]` |
 
-All three take the same Cypher: the ingestor, the query tools and the
-LLM-generated queries are unchanged between them. The engine-specific
+All four use Cypher for writes and reads. The engine-specific
 statements (index and constraint DDL, memory limits, the procedure catalogue
 in the prompt) live in `codebase_rag/graph_dialects.py` and
 `codebase_rag/prompts.py`.
@@ -221,6 +220,50 @@ grammar is compiled into the wheel (`codebase_rag/parsers/native_trees.py`
 says how, and what guards it).
 The Python functions stay the reference, as everywhere else in the
 extension.
+
+## Run ArcadeDB locally
+
+For a disposable graph, use the open-source ArcadeDB server with its
+[Bolt plugin](https://docs.arcadedb.com/arcadedb/how-to/connectivity/bolt).
+The example needs Docker and OpenSSL. It publishes only the Bolt port on
+loopback and creates a database named `cgr`. Stop any other server using
+port 7687 or choose a different host port in both the mapping and the URI.
+
+```bash
+uv tool install "code-graph-rag[treesitter-full,neo4j]"
+export GRAPH_BACKEND=arcadedb
+export ARCADEDB_URI=bolt://127.0.0.1:7687
+export ARCADEDB_DATABASE=cgr ARCADEDB_USERNAME=cgruser
+export ARCADEDB_PASSWORD="$(openssl rand -hex 24)"
+
+export ARCADEDB_SETTINGS="-Darcadedb.server.rootPassword=$(openssl rand -hex 24) \
+-Darcadedb.server.plugins=Bolt:com.arcadedb.bolt.BoltProtocolPlugin \
+-Darcadedb.server.defaultDatabases=cgr[cgruser:${ARCADEDB_PASSWORD}:admin]"
+docker run --name cgr-arcade --rm -d -p 127.0.0.1:7687:7687 \
+  --env ARCADEDB_SETTINGS arcadedata/arcadedb:26.12.1
+unset ARCADEDB_SETTINGS
+```
+
+When `docker logs cgr-arcade` reports `ArcadeDB Server started`, point `cgr`
+at your repository in the same shell.
+
+```bash
+cgr start --repo-path . --update-graph --no-start-stack --no-embeddings
+cgr status
+```
+
+`docker stop cgr-arcade` removes this test graph. For a persistent server,
+configure storage and accounts on that server, then set the four
+[`ARCADEDB_*` connection settings](../getting-started/configuration.md#system-settings)
+and `GRAPH_BACKEND`. The bundled stack does not manage ArcadeDB.
+
+Indexing creates constraints and indexes, so the database account needs
+schema and data write access. The ingestor serializes batches because two
+edge types can update the same vertex. Generated queries run in a Bolt read
+session. The guard recognizes the read steps in ArcadeDB 26.12.1 plans and
+refuses procedure calls and unknown steps. A server upgrade that changes
+the plan format can therefore block generated queries until the guard
+recognizes the new format.
 
 ## Switching backends
 

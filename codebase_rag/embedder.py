@@ -3,9 +3,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 from collections.abc import Iterator
 from functools import lru_cache
 from pathlib import Path
+from types import ModuleType
+from typing import TYPE_CHECKING
 
 import httpx
 from loguru import logger
@@ -14,6 +17,13 @@ from . import constants as cs
 from . import exceptions as ex
 from .config import API_KEY_INFO, normalised_credential, settings
 from .utils.dependencies import has_torch, has_transformers
+
+if TYPE_CHECKING:
+    import numpy as np
+    import torch
+    from numpy.typing import NDArray
+
+    from .unixcoder import UniXcoder
 
 
 def _cache_namespace() -> str:
@@ -211,13 +221,39 @@ def _batches_by_width(
 
 
 if has_torch() and has_transformers():
-    import numpy as np
-    import torch
-    from numpy.typing import NDArray
+    _LAZY_TORCH_EXPORTS = frozenset({"torch", "np", "UniXcoder"})
+    _LAZY_IMPORT_LOCK = threading.Lock()
 
-    from .unixcoder import UniXcoder
+    def _ensure_torch_stack() -> None:
+        # Defer importing torch, numpy, and transformers until local UniXcoder
+        # embeddings are actually invoked (or patched via module attribute),
+        # avoiding ~700 MB RSS overhead for OpenAI-only callers and non-ML
+        # test workers.
+        module_globals = globals()
+        if _LAZY_TORCH_EXPORTS.issubset(module_globals):
+            return
+        with _LAZY_IMPORT_LOCK:
+            if "torch" not in module_globals:
+                import torch as torch_mod
+
+                module_globals["torch"] = torch_mod
+            if "np" not in module_globals:
+                import numpy as np_mod
+
+                module_globals["np"] = np_mod
+            if "UniXcoder" not in module_globals:
+                from .unixcoder import UniXcoder as unixcoder_cls
+
+                module_globals["UniXcoder"] = unixcoder_cls
+
+    def __getattr__(name: str) -> ModuleType | type[UniXcoder]:
+        if name in _LAZY_TORCH_EXPORTS:
+            _ensure_torch_stack()
+            return globals()[name]
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
     def _device_available(device: cs.EmbeddingDevice) -> bool:
+        _ensure_torch_stack()
         match device:
             case cs.EmbeddingDevice.CUDA:
                 return torch.cuda.is_available()
@@ -227,6 +263,7 @@ if has_torch() and has_transformers():
                 return True
 
     def _select_device(*, warn: bool = True) -> cs.EmbeddingDevice:
+        _ensure_torch_stack()
         if (override := settings.EMBEDDING_DEVICE) is not None:
             if _device_available(override):
                 return override
@@ -243,6 +280,7 @@ if has_torch() and has_transformers():
     _batches_since_cache_drop = 0
 
     def _sync_after_batch(device: torch.device | str) -> None:
+        _ensure_torch_stack()
         # MPS wedges inside Metal's waitUntilCompleted when command buffers
         # accumulate across thousands of batches (issue #689); draining the
         # stream after every batch keeps each command buffer short-lived,
@@ -259,6 +297,7 @@ if has_torch() and has_transformers():
 
     @lru_cache(maxsize=1)
     def get_model() -> UniXcoder:
+        _ensure_torch_stack()
         model = UniXcoder(cs.UNIXCODER_MODEL)
         model.eval()
         device = _select_device()
@@ -274,6 +313,7 @@ if has_torch() and has_transformers():
         return model
 
     def _unixcoder_embed_code(code: str, max_length: int | None) -> list[float]:
+        _ensure_torch_stack()
         if max_length is None:
             max_length = settings.EMBEDDING_MAX_LENGTH
         model = get_model()
@@ -290,6 +330,7 @@ if has_torch() and has_transformers():
     def _unixcoder_embed_batch(
         snippets: list[str], max_length: int | None, batch_size: int
     ) -> list[list[float]]:
+        _ensure_torch_stack()
         if max_length is None:
             max_length = settings.EMBEDDING_MAX_LENGTH
         model = get_model()

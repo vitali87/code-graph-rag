@@ -119,7 +119,7 @@ Get your MiniMax API key from the [MiniMax Platform](https://platform.minimax.io
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `GRAPH_BACKEND` | `sqlite` | Graph engine: `sqlite` (embedded, no server), `memgraph` or `neo4j`. Memgraph needs the `memgraph` extra (`uv pip install 'code-graph-rag[memgraph]'`) and the bundled stack (`cgr daemon up`); Neo4j needs the `neo4j` extra and is configured with the `NEO4J_*` variables below, and a Neo4j server is yours to run. See [Graph Backends](../architecture/embedded-graph.md). |
+| `GRAPH_BACKEND` | `sqlite` | Choose `sqlite` for a local file, `memgraph` for the bundled stack, or `neo4j` or `arcadedb` for a server you run. Install the `memgraph` extra for Memgraph and the `neo4j` extra for either Neo4j or ArcadeDB. See [Graph Backends](../architecture/embedded-graph.md). |
 | `SQLITE_GRAPH_PATH` | `$CGR_HOME/graph.sqlite` | The embedded graph's file, shared by every indexed project as one Memgraph instance is |
 | `CGR_VECTOR_STORE_BACKEND` | `sqlite` | Where semantic search keeps its vectors: `sqlite`, a file needing no server (sqlite-vec, in the `semantic` extra), `qdrant` or `milvus` (the `milvus` extra). See [Semantic Search](../sdk/semantic-search.md). |
 | `SQLITE_VECTOR_PATH` | `$CGR_HOME/vectors.sqlite` | The `sqlite` vector store's file, beside the embedded graph's |
@@ -132,6 +132,10 @@ Get your MiniMax API key from the [MiniMax Platform](https://platform.minimax.io
 | `NEO4J_USERNAME` | _(unset)_ | Neo4j username; leave unset for an unauthenticated server |
 | `NEO4J_PASSWORD` | _(unset)_ | Neo4j password |
 | `NEO4J_DATABASE` | `neo4j` | Neo4j database name |
+| `ARCADEDB_URI` | `bolt://localhost:7687` | [ArcadeDB Bolt endpoint](../architecture/embedded-graph.md#run-arcadedb-locally) without credentials. Use `bolt+s://` for TLS with a trusted certificate. |
+| `ARCADEDB_USERNAME` | _(unset)_ | Database user required for ArcadeDB |
+| `ARCADEDB_PASSWORD` | _(unset)_ | Password for the ArcadeDB user |
+| `ARCADEDB_DATABASE` | `cgr` | Existing ArcadeDB database name |
 | `TARGET_REPO_PATH` | `.` | Default repository path |
 | `CGR_HOME` | `~/.cgr` | cgr's own directory: the bundled stack, workspaces, and each checkout's sync and edit state under `state/` (hash cache, exclusion stamp, parser fingerprint, edit history), which is kept out of the indexed repository. See [cgr's own state](../advanced/ignore-patterns.md#cgrs-own-state). |
 | `CPP_FRONTEND` | `hybrid` | C/C++ frontend mode: `treesitter`, `libclang`, or `hybrid`. The libclang-backed modes require the [`cpp` extra and a compilation database](../guide/cpp-semantic-mode.md). |
