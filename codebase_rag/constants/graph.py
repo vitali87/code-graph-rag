@@ -1824,21 +1824,17 @@ CYPHER_DISPATCH_METHODS_FOR_CLASSES = (
 # `ClassQn.method` strings; a target whose qualified name merely shares a
 # prefix (`Foo.getaway` for prefix `Foo.get`) never matches, because the
 # remainder after the prefix must be empty or a duplicate marker.
-# Expand names once per distinct target instead of evaluating every prefix
-# for every CALLS edge.  The caller query only sees the matching exact qns.
-CYPHER_DISPATCH_TARGET_NAMES = (
-    "MATCH (target) WHERE target.qualified_name STARTS WITH $project_prefix "
-    "RETURN DISTINCT target.qualified_name AS target_qn"
-)
+# Return distinct target/path pairs from a single graph read. Matching a
+# target once in Python avoids the nested prefix loop without letting a
+# concurrent writer add a matching target between two graph reads.
 CYPHER_DISPATCH_CALLER_PATHS = (
     "MATCH (caller)-[:CALLS]->(target) "
     "WHERE caller.path IS NOT NULL AND NOT caller.path IN $paths "
     "AND caller.qualified_name STARTS WITH $project_prefix "
     "AND target.qualified_name STARTS WITH $project_prefix "
-    "AND target.qualified_name IN $qns "
-    "RETURN DISTINCT caller.path AS caller_path"
+    "RETURN DISTINCT target.qualified_name AS target_qn, caller.path AS caller_path"
 )
-# Retain the original single read if the faster two-stage lookup fails.
+# Retain the original query if the faster lookup exceeds the backend budget.
 CYPHER_DISPATCH_CALLER_PATHS_FALLBACK = (
     "MATCH (caller)-[:CALLS]->(target) "
     "WHERE caller.path IS NOT NULL AND NOT caller.path IN $paths "

@@ -952,13 +952,15 @@ def dispatch_caller_rows(
     changed_keys: list[str],
     prefixes: Collection[str],
 ) -> list[ResultRow]:
-    """Expand dispatch names once; use exact names in the edge lookup.
+    """Match each distinct target once over a single graph read.
 
     The previous query evaluated ANY(prefix ...) for every CALLS edge,
     including edges to the same target.  A name matches if it is itself a
     prefix or if a prefix ends immediately before an @ in that name.  Check
     every @, not just the first: a duplicate outer class can itself carry
-    an @ marker.  The edge query retains the original path and project guards.
+    an @ marker. Read target/path pairs together because independently locked
+    checkouts may share a graph namespace. The query retains the original
+    path and project guards.
     """
     if not prefixes:
         return []
@@ -967,7 +969,7 @@ def dispatch_caller_rows(
             fetch_all, project_prefix, changed_keys, prefixes
         )
     except Exception:
-        # The fast lookup adds a read that can exceed a backend's budget.
+        # The fast lookup can exceed a backend's result budget.
         # Do not mistake that failure for an empty dependency set.
         logger.warning(ls.DISPATCH_CALLER_FALLBACK)
         return fetch_all(
@@ -988,30 +990,28 @@ def _dispatch_exact_caller_rows(
 ) -> list[ResultRow]:
     wanted = set(prefixes)
     rows = fetch_all(
-        cs.CYPHER_DISPATCH_TARGET_NAMES, {cs.KEY_PROJECT_PREFIX: project_prefix}
-    )
-    qns = sorted(
-        {
-            name
-            for row in rows
-            if isinstance(name := row.get(cs.KEY_TARGET_QN), str)
-            and (
-                name in wanted
-                or any(
-                    name[:index] in wanted
-                    for index, char in enumerate(name)
-                    if char == cs.DUP_QN_MARKER
-                )
-            )
-        }
-    )
-    if not qns:
-        return []
-    return fetch_all(
         cs.CYPHER_DISPATCH_CALLER_PATHS,
         {
             cs.CYPHER_PARAM_PATHS: changed_keys,
             cs.KEY_PROJECT_PREFIX: project_prefix,
-            cs.KEY_QNS: qns,
         },
     )
+    names = {name for row in rows if isinstance(name := row.get(cs.KEY_TARGET_QN), str)}
+    qns = {
+        name
+        for name in names
+        if name in wanted
+        or any(
+            name[:index] in wanted
+            for index, char in enumerate(name)
+            if char == cs.DUP_QN_MARKER
+        )
+    }
+    paths = {
+        path
+        for row in rows
+        if isinstance(name := row.get(cs.KEY_TARGET_QN), str)
+        and name in qns
+        and isinstance(path := row.get(cs.KEY_CALLER_PATH), str)
+    }
+    return [{cs.KEY_CALLER_PATH: path} for path in sorted(paths)]

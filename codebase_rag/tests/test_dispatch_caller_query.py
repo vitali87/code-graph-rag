@@ -82,23 +82,20 @@ def test_dispatch_caller_rows_exact_duplicate_and_scope(tmp_path: Path) -> None:
         } == expected
         assert not dispatch_caller_rows(store.fetch_all, "proj.", [], {"proj.A.g"})
 
-        for failed_query in (
-            cs.CYPHER_DISPATCH_TARGET_NAMES,
+        attempted: list[str] = []
+
+        def fetch(query: str, params: PropertyParams | None) -> list[ResultRow]:
+            attempted.append(query)
+            if query == cs.CYPHER_DISPATCH_CALLER_PATHS:
+                raise RuntimeError("injected query budget failure")
+            return store.fetch_all(query, params)
+
+        rows = dispatch_caller_rows(fetch, "proj.", ["changed.py"], targets)
+        assert {row[cs.KEY_CALLER_PATH] for row in rows} == expected
+        assert attempted == [
             cs.CYPHER_DISPATCH_CALLER_PATHS,
-        ):
-            attempted: list[str] = []
-
-            def fetch(
-                query: str, params: PropertyParams | None, failure: str = failed_query
-            ) -> list[ResultRow]:
-                attempted.append(query)
-                if query == failure:
-                    raise RuntimeError("injected query budget failure")
-                return store.fetch_all(query, params)
-
-            rows = dispatch_caller_rows(fetch, "proj.", ["changed.py"], targets)
-            assert {row[cs.KEY_CALLER_PATH] for row in rows} == expected
-            assert attempted[-1] == cs.CYPHER_DISPATCH_CALLER_PATHS_FALLBACK
+            cs.CYPHER_DISPATCH_CALLER_PATHS_FALLBACK,
+        ]
 
 
 @pytest.mark.parametrize("mode", ["sync", "reingest"])
@@ -132,9 +129,9 @@ def test_dispatch_refresh_falls_back_on_target_query_failure(
     errors: list[str] = []
 
     def fetch(query: str, params: PropertyParams | None) -> list[ResultRow]:
-        if query == cs.CYPHER_DISPATCH_TARGET_NAMES:
+        if query == cs.CYPHER_DISPATCH_CALLER_PATHS:
             errors.append(query)
-            raise RuntimeError("injected enumeration failure")
+            raise RuntimeError("injected caller lookup failure")
         return real_fetch(query, params)
 
     monkeypatch.setattr(updater, "_graph_rows", fetch)
@@ -151,3 +148,39 @@ def test_dispatch_refresh_falls_back_on_target_query_failure(
         for edge in expected[1] - before[1]
     )
     assert _snapshot(store) == expected
+
+
+def test_dispatch_caller_lookup_uses_one_snapshot(tmp_path: Path) -> None:
+    with _embedded_graph(tmp_path / "graph.sqlite") as store:
+
+        def publish(path: str, target: str) -> None:
+            caller = f"proj.{path}.run"
+            store.ensure_node_batch(
+                cs.NodeLabel.FUNCTION,
+                {cs.KEY_QUALIFIED_NAME: caller, cs.KEY_PATH: path},
+            )
+            store.ensure_node_batch(
+                cs.NodeLabel.METHOD,
+                {cs.KEY_QUALIFIED_NAME: target, cs.KEY_PATH: "target.py"},
+            )
+            store.ensure_relationship_batch(
+                (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, caller),
+                cs.RelationshipType.CALLS,
+                (cs.NodeLabel.METHOD, cs.KEY_QUALIFIED_NAME, target),
+            )
+            store.flush_all()
+
+        publish("early.py", "proj.A.get")
+        attempted: list[str] = []
+
+        def fetch(query: str, params: PropertyParams | None) -> list[ResultRow]:
+            attempted.append(query)
+            if query == cs.CYPHER_DISPATCH_CALLER_PATHS:
+                # A writer in the shared project commits before the edge read.
+                # A preceding name-only read cannot see this new @ target.
+                publish("late.py", "proj.A.get@19")
+            return store.fetch_all(query, params)
+
+        rows = dispatch_caller_rows(fetch, "proj.", [], {"proj.A.get"})
+        assert {row[cs.KEY_CALLER_PATH] for row in rows} == {"early.py", "late.py"}
+        assert attempted == [cs.CYPHER_DISPATCH_CALLER_PATHS]

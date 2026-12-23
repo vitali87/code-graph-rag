@@ -2121,15 +2121,6 @@ class _StatefulIngestor:
                     and from_label == cs.NodeLabel.CLASS.value
                     and _str(from_val) in wanted
                 ]
-            case cs.CYPHER_DISPATCH_TARGET_NAMES:
-                prefix = _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
-                names = {
-                    value
-                    for props in self.nodes.values()
-                    if isinstance(value := props.get(cs.KEY_QUALIFIED_NAME), str)
-                    and value.startswith(prefix)
-                }
-                return [{cs.KEY_TARGET_QN: qn} for qn in sorted(names)]
             case (
                 cs.CYPHER_DISPATCH_CALLER_PATHS
                 | cs.CYPHER_DISPATCH_CALLER_PATHS_FALLBACK
@@ -2142,11 +2133,11 @@ class _StatefulIngestor:
                 )
                 prefix = str(params.get(cs.KEY_PROJECT_PREFIX, "")) if params else ""
                 fallback = query == cs.CYPHER_DISPATCH_CALLER_PATHS_FALLBACK
-                param_key = cs.CYPHER_PARAM_TARGET_PREFIXES if fallback else cs.KEY_QNS
-                raw_prefixes = params.get(param_key) if params else None
+                raw_prefixes = (params or {}).get(cs.CYPHER_PARAM_TARGET_PREFIXES)
                 target_prefixes: set[str] = (
                     set(raw_prefixes) if isinstance(raw_prefixes, list) else set()
                 )
+                pairs: set[tuple[str, str]] = set()
                 callers: set[str] = set()
                 for edge in self.keyed_edges:
                     from_label, from_val, rel_type, _to_label, to_val, _site = edge
@@ -2162,21 +2153,20 @@ class _StatefulIngestor:
                         or caller_path in excluded
                         or not _str(from_val).startswith(prefix)
                         or not target_qn.startswith(prefix)
-                        or not (
-                            target_qn in target_prefixes
-                            or (
-                                fallback
-                                and any(
-                                    target_qn.startswith(
-                                        target_prefix + cs.DUP_QN_MARKER
-                                    )
-                                    for target_prefix in target_prefixes
-                                )
-                            )
-                        )
                     ):
                         continue
-                    callers.add(caller_path)
+                    if not fallback:
+                        pairs.add((target_qn, caller_path))
+                    elif target_qn in target_prefixes or any(
+                        target_qn.startswith(target_prefix + cs.DUP_QN_MARKER)
+                        for target_prefix in target_prefixes
+                    ):
+                        callers.add(caller_path)
+                if not fallback:
+                    return [
+                        {cs.KEY_TARGET_QN: target, cs.KEY_CALLER_PATH: path}
+                        for target, path in sorted(pairs)
+                    ]
                 return [{cs.KEY_CALLER_PATH: path} for path in sorted(callers)]
             case cs.CYPHER_DISPATCH_BASE_PATHS:
                 # Mirrors CYPHER_DISPATCH_BASE_PATHS (issue #3338): the
