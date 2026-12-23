@@ -63,7 +63,8 @@ def test_unit_runner_override_applies_only_to_ubuntu() -> None:
     assert set(unit.get("permissions", {}).values()) <= {"read"}
     assert unit["runs-on"] == "${{ matrix.runner || matrix.os }}"
     assert unit["timeout-minutes"] == (
-        "${{ startsWith(matrix.runner, 'cgr-aci-') && 55 || 45 }}"
+        "${{ startsWith(matrix.runner, 'cgr-aci-') &&\n"
+        "    (matrix.os == 'windows-latest' && 120 || 55) || 45 }}"
     )
 
 

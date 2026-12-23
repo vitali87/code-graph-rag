@@ -191,7 +191,12 @@ jobs:
     # both`) hit 50-55 min in halves (runs #50249216292, #50573170303), and
     # Ubuntu py3.12 shard 2/2 reached 42-55 min and timed out at 65% under
     # nested shadow testing (run #50906620576).
-    timeout-minutes: ${{ startsWith(matrix.runner, 'cgr-aci-') && 55 || 45 }}
+    # On a slow ACI Windows host the native Rust build and test setup
+    # alone took 26 minutes, and the 55-minute limit stopped pytest at 42%.
+    # The listener stops after 140 minutes, leaving 20 minutes for cleanup.
+    timeout-minutes: >-
+      ${{ startsWith(matrix.runner, 'cgr-aci-') &&
+          (matrix.os == 'windows-latest' && 120 || 55) || 45 }}
     # ACI updates NTFS access times on read opens. Keep the cache parity
     # cases on hosted Windows in the same required matrix, on both Pythons.
     env:
