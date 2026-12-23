@@ -473,24 +473,26 @@ def _init_param_bindings(
     return bindings
 
 
+def _bind_none_keys(node: Node, bindings: dict[str, Node | None]) -> None:
+    for key in _target_keys(node):
+        bindings[key] = None
+
+
 def _bind_param_identifiers(
     param: Node, lang: cs.SupportedLanguage, bindings: dict[str, Node | None]
 ) -> None:
     if lang == _L.GO:
         for name in param.children_by_field_name(cs.FIELD_NAME):
-            for key in _target_keys(name):
-                bindings[key] = None
+            _bind_none_keys(name, bindings)
         return
     target = param.child_by_field_name(cs.FIELD_PATTERN) or param.child_by_field_name(
         cs.FIELD_NAME
     )
     if target is not None:
-        for key in _target_keys(target):
-            bindings[key] = None
+        _bind_none_keys(target, bindings)
         return
     if lang in _JS:
-        for key in _target_keys(param):
-            bindings[key] = None
+        _bind_none_keys(param, bindings)
         return
     for child in param.named_children:
         if child.type == cs.TS_IDENTIFIER:
@@ -535,6 +537,17 @@ def _assignment_targets(node: Node) -> tuple[list[Node], Node | None]:
     return [left], rhs
 
 
+def _resolve_simple_binding(
+    rhs: Node | None, bindings: dict[str, Node | None]
+) -> Node | None:
+    value = _one(rhs)
+    if value is not None and value.type == cs.TS_IDENTIFIER:
+        ident = safe_decode_text(value) or ""
+        if ident in bindings:
+            return bindings[ident]
+    return value
+
+
 def _record_binding(
     node: Node,
     end: int,
@@ -553,11 +566,7 @@ def _record_binding(
     is_block = _is_block_declaration(node, lang)
     if len(targets) == 1 and targets[0].type in _SIMPLE_TARGETS:
         key = safe_decode_text(targets[0]) or ""
-        value = _one(rhs)
-        if value is not None and value.type == cs.TS_IDENTIFIER:
-            ident = safe_decode_text(value) or ""
-            if ident in bindings:
-                value = bindings[ident]
+        value = _resolve_simple_binding(rhs, bindings)
         _set_binding(key, value, end, is_block, bindings, expires)
         return
     bound_value = (
@@ -567,9 +576,8 @@ def _record_binding(
         and _js_require_target(rhs) is not None
         else None
     )
-    for target in targets:
-        for key in _target_keys(target):
-            _set_binding(key, bound_value, end, is_block, bindings, expires)
+    for key in (k for target in targets for k in _target_keys(target)):
+        _set_binding(key, bound_value, end, is_block, bindings, expires)
 
 
 def _is_registration_call(
@@ -1008,6 +1016,24 @@ class GrpcBindings:
         if stem and (op := self._operation(stem, method, ctx.lang)):
             yield RpcEdge(source, stem, op)
 
+    def _skip_java_body(self, caller: Node, imports: Mapping[str, str]) -> bool:
+        return (
+            _GRPC not in (caller.text or b"")
+            and not any(_GRPC.decode() in target for target in imports.values())
+            and not self._root_token_flags(caller)[1]
+        )
+
+    @staticmethod
+    def _expire_bindings(
+        expires: list[_Expiry], bindings: dict[str, Node | None], pos: int
+    ) -> None:
+        while expires and expires[-1][0] <= pos:
+            _, key, had_key, old = expires.pop()
+            if had_key:
+                bindings[key] = old
+            else:
+                bindings.pop(key, None)
+
     def edges(
         self,
         caller: Node,
@@ -1023,12 +1049,7 @@ class GrpcBindings:
             return
         if source[0] == cs.NodeLabel.METHOD and lang in (_L.PYTHON, _L.JAVA):
             yield from self._subclass(caller, source, imports)
-        if (
-            lang == _L.JAVA
-            and _GRPC not in (caller.text or b"")
-            and not any(_GRPC.decode() in target for target in imports.values())
-            and not self._root_token_flags(caller)[1]
-        ):
+        if lang == _L.JAVA and self._skip_java_body(caller, imports):
             return
         ctx = _BindingCtx(
             lang,
@@ -1039,12 +1060,7 @@ class GrpcBindings:
         )
         expires: list[_Expiry] = []
         for node, end in _visits(caller, lang, has_own_pass):
-            while expires and expires[-1][0] <= node.start_byte:
-                _, key, had_key, old = expires.pop()
-                if had_key:
-                    ctx.bindings[key] = old
-                else:
-                    ctx.bindings.pop(key, None)
+            self._expire_bindings(expires, ctx.bindings, node.start_byte)
             if node.type not in _CALLS:
                 _record_binding(node, end, lang, ctx.bindings, expires)
                 continue
