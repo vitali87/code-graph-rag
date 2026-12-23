@@ -308,6 +308,17 @@ def inherited_python_handles(
     }
 
 
+def _advance_scope_walk(node: Node, stack: list[Node]) -> bool:
+    if node.type in PY_SCOPE_BOUNDARIES:
+        return False
+    if node.type == cs.TS_PY_LAMBDA:
+        if (params := node.child_by_field_name(cs.FIELD_PARAMETERS)) is not None:
+            stack.append(params)
+        return False
+    stack.extend(node.children)
+    return True
+
+
 def _collect_scope_var_handles(
     scope_node: Node,
     import_map: dict[str, str],
@@ -323,13 +334,8 @@ def _collect_scope_var_handles(
     stack = list(scope_seed_nodes(scope_node))
     while stack:
         node = stack.pop()
-        if node.type in PY_SCOPE_BOUNDARIES:
+        if not _advance_scope_walk(node, stack):
             continue
-        if node.type == cs.TS_PY_LAMBDA:
-            if (params := node.child_by_field_name(cs.FIELD_PARAMETERS)) is not None:
-                stack.append(params)
-            continue
-        stack.extend(node.children)
         target = python_bound_target(node)
         if target is None or target.text is None or _annotates_only(node):
             continue
@@ -359,26 +365,25 @@ _PY_BRANCH_HEADERS: dict[str, str] = {
 }
 
 
+def _is_conditional_branch_child(parent: Node, child: Node) -> bool:
+    if parent.type not in _PY_BRANCHING:
+        return False
+    if parent.type == cs.TS_PY_TRY_STATEMENT and child.type == cs.TS_PY_FINALLY_CLAUSE:
+        return False
+    header_field = _PY_BRANCH_HEADERS.get(parent.type)
+    header = (
+        parent.child_by_field_name(header_field) if header_field is not None else None
+    )
+    return header is None or header.id != child.id
+
+
 def python_binding_is_conditional(node: Node, scope_node: Node) -> bool:
     if node.type == cs.TS_PY_NAMED_EXPRESSION and python_walrus_may_not_run(node):
         return True
     child, parent = node, node.parent
     while parent is not None and parent != scope_node:
-        if parent.type in _PY_BRANCHING:
-            if (
-                parent.type == cs.TS_PY_TRY_STATEMENT
-                and child.type == cs.TS_PY_FINALLY_CLAUSE
-            ):
-                child, parent = parent, parent.parent
-                continue
-            header_field = _PY_BRANCH_HEADERS.get(parent.type)
-            header = (
-                parent.child_by_field_name(header_field)
-                if header_field is not None
-                else None
-            )
-            if header is None or header.id != child.id:
-                return True
+        if _is_conditional_branch_child(parent, child):
+            return True
         child, parent = parent, parent.parent
     return False
 
@@ -1054,6 +1059,46 @@ def _rebound_name(node: Node) -> tuple[str, bool] | None:
     return target.text.decode(cs.ENCODING_UTF8), to_none
 
 
+def _collect_stream_targets(
+    call_node: Node,
+    sink: IOSink,
+    import_map: dict[str, str],
+    ctor_by_name: dict[str, HandleConstructor],
+) -> list[tuple[ResourceKind, str]]:
+    default = sink.kind, literal_target(call_node, sink.target_arg, sink.target_kw)
+    args = call_node.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
+    stream = (
+        None
+        if args is None or sink.stream_kw is None
+        else keyword_value(args, sink.stream_kw)
+    )
+    if stream is None or stream.type == cs.TS_PY_NONE:
+        return [default]
+    scope = _python_scope(call_node)
+    if stream.text is None or scope is None:
+        return []
+    name = stream.text.decode(cs.ENCODING_UTF8)
+    # A local of the same name (`err = open(...)` after `from sys import
+    # stderr as err`) is not the standard stream.
+    head = name.split(cs.SEPARATOR_DOT, 1)[0]
+    std = registry_match(PY_STD_STREAMS, name, import_map)
+    if std is not None and not python_name_shadowed_at(
+        scope, head, call_node.start_byte
+    ):
+        return [(std, DYNAMIC_TARGET)]
+    handles, unset = _python_handles_before(scope, call_node, import_map, ctor_by_name)
+    targets = [
+        (b.kind, b.identity)
+        for b in sorted(
+            handles.get(name, frozenset()),
+            key=lambda b: (b.kind.value, b.identity),
+        )
+    ]
+    if name in unset and default not in targets:
+        targets.append(default)
+    return targets
+
+
 def python_stream_targets(
     call_node: Node,
     sink: IOSink,
@@ -1066,38 +1111,7 @@ def python_stream_targets(
     # cannot name (a parameter, an attribute of an unknown object) yields ():
     # the write is real, but claiming stdout for it would be wrong. The
     # bindings are read only when the stream is not a standard one.
-    default = sink.kind, literal_target(call_node, sink.target_arg, sink.target_kw)
-    args = call_node.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
-    stream = (
-        None
-        if args is None or sink.stream_kw is None
-        else keyword_value(args, sink.stream_kw)
-    )
-    if stream is None or stream.type == cs.TS_PY_NONE:
-        return (default,)
-    scope = _python_scope(call_node)
-    if stream.text is None or scope is None:
-        return ()
-    name = stream.text.decode(cs.ENCODING_UTF8)
-    # A local of the same name (`err = open(...)` after `from sys import
-    # stderr as err`) is not the standard stream.
-    head = name.split(cs.SEPARATOR_DOT, 1)[0]
-    std = registry_match(PY_STD_STREAMS, name, import_map)
-    if std is not None and not python_name_shadowed_at(
-        scope, head, call_node.start_byte
-    ):
-        return ((std, DYNAMIC_TARGET),)
-    handles, unset = _python_handles_before(scope, call_node, import_map, ctor_by_name)
-    targets = [
-        (b.kind, b.identity)
-        for b in sorted(
-            handles.get(name, frozenset()),
-            key=lambda b: (b.kind.value, b.identity),
-        )
-    ]
-    if name in unset and default not in targets:
-        targets.append(default)
-    return tuple(targets)
+    return tuple(_collect_stream_targets(call_node, sink, import_map, ctor_by_name))
 
 
 def python_stream_target(
