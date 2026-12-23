@@ -735,3 +735,118 @@ async def test_mcp_dotted_lookup_sees_cpp_overload_markers_without_picking_first
     assert isinstance(canonical, dict)
     assert canonical["found"] is True
     assert canonical["qualified_name"] == first
+
+
+async def test_mcp_shorthand_reuses_verified_ownership_for_caller_walk(
+    graph: FakeGraph, registry: MCPToolsRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = "app"
+    graph.roots[project] = "/repos/app"
+    graph.roots["app.v2"] = "/repos/app-v2"
+    target = "app.mod.helper"
+    local = "app.mod.caller"
+    foreign = "app.v2.mod.caller"
+    parent = "app.mod.parent"
+    foreign_parent = "app.v2.mod.parent"
+    for node in (target, local, foreign, parent, foreign_parent):
+        monkeypatch.setitem(NODES, node, "Function")
+    calls = [
+        (local, target),
+        (foreign, target),
+        (parent, local),
+        (foreign_parent, foreign),
+    ]
+    monkeypatch.setattr(sys.modules[__name__], "CALLS", calls)
+    owner_reads = 0
+
+    def flaky_fetch(
+        query: str, params: PropertyParams | None = None
+    ) -> list[ResultRow]:
+        nonlocal owner_reads
+        if query == cq.CYPHER_LIST_PROJECTS:
+            owner_reads += 1
+            if owner_reads > 1:
+                raise RuntimeError("second project list read unavailable")
+        if query == cq.CYPHER_GRAPH_CALLERS_OF:
+            assert params is not None
+            frontier = params[cs.KEY_QNS]
+            assert isinstance(frontier, list)
+            return [
+                {**_row(src), cs.KEY_TO_QN: dst, cs.KEY_LINE: 2}
+                for src, dst in calls
+                if dst in frontier
+            ]
+        return graph(query, params)
+
+    registry.ingestor.fetch_all = MagicMock(side_effect=flaky_fetch)
+    result = await registry.callers("mod.helper", depth=2, project=project)
+    assert isinstance(result, list), result
+    assert [r["qualified_name"] for r in result] == [local, parent]
+    assert owner_reads == 1
+
+
+async def test_mcp_shorthand_uses_verified_ownership_in_unknown_suggestions(
+    graph: FakeGraph, registry: MCPToolsRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = "app"
+    graph.roots[project] = "/repos/app"
+    graph.roots["app.v2"] = "/repos/app-v2"
+    local = "app.mod.helper"
+    foreign = "app.v2.mod.helper"
+    for node in (local, foreign):
+        monkeypatch.setitem(NODES, node, "Function")
+    owner_reads = 0
+
+    def flaky_fetch(
+        query: str, params: PropertyParams | None = None
+    ) -> list[ResultRow]:
+        nonlocal owner_reads
+        if query == cq.CYPHER_LIST_PROJECTS:
+            owner_reads += 1
+            if owner_reads > 1:
+                raise RuntimeError("second project list read unavailable")
+        return graph(query, params)
+
+    registry.ingestor.fetch_all = MagicMock(side_effect=flaky_fetch)
+    result = await registry.callers("wrong.helper", project=project)
+    assert isinstance(result, dict)
+    assert local in result[cs.DICT_KEY_ERROR]
+    assert foreign not in result[cs.DICT_KEY_ERROR]
+    assert owner_reads == 1
+
+
+def test_default_resolver_keeps_legacy_dotted_suffix_tier(
+    graph: FakeGraph, registry: MCPToolsRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = f"{P}.mod.Widget.run"
+    second = f"{P}.mod.Widget.run@18"
+    for node in (first, second):
+        monkeypatch.setitem(NODES, node, "Method")
+    assert graph_query.resolve_one(graph, P, "Widget.run") == [first]
+    assert registry._resolve_signature_target(P, "Widget.run") == (first, None)
+    assert graph_query.resolve_one(graph, P, "Widget.run", strict_ownership=True) == [
+        first,
+        second,
+    ]
+
+
+def test_signature_shorthand_preserves_legacy_tier_on_project_list_failure(
+    graph: FakeGraph, registry: MCPToolsRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = "app"
+    graph.roots[project] = "/repos/app"
+    graph.roots["app.v2"] = "/repos/app-v2"
+    local = "app.mod.Widget.run"
+    foreign = "app.v2.mod.Widget.run@18"
+    for node in (local, foreign):
+        monkeypatch.setitem(NODES, node, "Method")
+
+    def flaky_fetch(
+        query: str, params: PropertyParams | None = None
+    ) -> list[ResultRow]:
+        if query == cq.CYPHER_LIST_PROJECTS:
+            raise RuntimeError("project list unavailable")
+        return graph(query, params)
+
+    registry.ingestor.fetch_all = MagicMock(side_effect=flaky_fetch)
+    assert registry._resolve_signature_target(project, "Widget.run") == (local, None)
