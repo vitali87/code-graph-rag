@@ -11431,17 +11431,33 @@ class GraphUpdater:
             yield
             return
         self._flow_reads = FlowReads(
-            self.ingestor.fetch_all, self.project_name + cs.SEPARATOR_DOT
+            self.ingestor.fetch_all,
+            self.project_name + cs.SEPARATOR_DOT,
+            self._longer_registered_projects(),
         )
         try:
             yield
         finally:
             self._flow_reads = None
 
+    def _longer_registered_projects(self) -> tuple[str, ...]:
+        prefix = f"{self.project_name}{cs.SEPARATOR_DOT}"
+        return tuple(
+            sorted(
+                name
+                for name in self._registered_project_names()
+                if name.startswith(prefix)
+            )
+        )
+
     def _held_flow_reads(self, ingestor: QueryProtocol) -> FlowReads:
         if self._flow_reads is not None:
             return self._flow_reads
-        return FlowReads(ingestor.fetch_all, self.project_name + cs.SEPARATOR_DOT)
+        return FlowReads(
+            ingestor.fetch_all,
+            self.project_name + cs.SEPARATOR_DOT,
+            self._longer_registered_projects(),
+        )
 
     def _flow_callee_names(self, keys: list[str]) -> list[str]:
         """The names of what the files at `keys` reach, from their edges."""

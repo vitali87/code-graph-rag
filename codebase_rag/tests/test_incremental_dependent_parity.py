@@ -233,3 +233,64 @@ def test_reingest_aborts_before_delete_when_intermediate_flow_peer_is_missing(
     actual = sync._snapshot(store)
     expected = sync._clean(root, capture)
     assert actual == expected, sync._diff(actual, expected)
+
+
+def test_sync_ignores_flow_peers_from_longer_registered_project_name(
+    tmp_path: Path,
+) -> None:
+    from codebase_rag.graph_updater import GraphUpdater
+    from codebase_rag.parser_loader import load_parsers
+
+    svc_root = tmp_path / "svc"
+    v2_root = tmp_path / "svc_v2"
+    capture = resolve_capture(["+FLOWS_TO", "+READS_FROM", "+WRITES_TO"])
+    sync._materialise(
+        svc_root,
+        {
+            "a.py": 'import os\ndef read_env():\n    return os.getenv("A")\n',
+        },
+    )
+    sync._materialise(
+        v2_root,
+        {
+            "a.py": 'import os\ndef read_v2():\n    return os.getenv("V2")\n',
+            "b.py": "from a import read_v2\ndef load():\n    return open(read_v2()).read()\n",
+        },
+    )
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    GraphUpdater(
+        store,
+        svc_root,
+        parsers,
+        queries,
+        project_name="svc",
+        capture=capture,
+        skip_embeddings=True,
+    ).run(force=True)
+    GraphUpdater(
+        store,
+        v2_root,
+        parsers,
+        queries,
+        project_name="svc.v2",
+        capture=capture,
+        skip_embeddings=True,
+    ).run(force=True)
+
+    sync._edit_after_cache(
+        svc_root,
+        {"a.py": 'import os\ndef read_env():\n    return os.getenv("A_NEW")\n'},
+    )
+    # b.py exists only in svc.v2, never in svc: editing svc/a.py must not
+    # treat svc.v2's a.py -> b.py flow as a missing local peer of svc.
+    GraphUpdater(
+        store,
+        svc_root,
+        parsers,
+        queries,
+        project_name="svc",
+        capture=capture,
+        skip_embeddings=True,
+    ).run()
+    assert not (svc_root / "b.py").exists()

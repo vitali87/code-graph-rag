@@ -191,3 +191,73 @@ def test_data_flow_peers_include_both_directions_but_only_connected_files() -> N
     assert reads.flow_peers(["d", "c"]) == {"a", "b"}
     assert reads.flow_peers(["e"]) == {"f"}
     assert asked == [cs.CYPHER_FLOW_FILE_PAIRS]
+
+
+@pytest.mark.parametrize("kind", ["double", "embedded"])
+def test_flow_peers_exclude_edges_owned_by_longer_project_prefix(
+    kind: str, temp_repo: Path
+) -> None:
+    from codebase_rag.capture import resolve_capture
+
+    svc_root = temp_repo / "svc"
+    v2_root = temp_repo / "svc_v2"
+    svc_root.mkdir()
+    v2_root.mkdir()
+    (svc_root / "a.py").write_text(
+        'import os\ndef read_env():\n    return os.getenv("A")\n', encoding="utf-8"
+    )
+    (svc_root / "c.py").write_text(
+        "from a import read_env\ndef use_env():\n    return open(read_env()).read()\n",
+        encoding="utf-8",
+    )
+    (v2_root / "a.py").write_text(
+        'import os\ndef read_v2():\n    return os.getenv("V2")\n', encoding="utf-8"
+    )
+    (v2_root / "b.py").write_text(
+        "from a import read_v2\ndef use_v2():\n    return open(read_v2()).read()\n",
+        encoding="utf-8",
+    )
+
+    parsers, queries = load_parsers()
+    capture = resolve_capture(["+FLOWS_TO", "+READS_FROM"])
+
+    def index_both(store: QueryProtocol) -> None:
+        GraphUpdater(
+            store,
+            svc_root,
+            parsers,
+            queries,
+            project_name="svc",
+            capture=capture,
+            skip_embeddings=True,
+        ).run(force=True)
+        GraphUpdater(
+            store,
+            v2_root,
+            parsers,
+            queries,
+            project_name="svc.v2",
+            capture=capture,
+            skip_embeddings=True,
+        ).run(force=True)
+
+    if kind == "double":
+        store: QueryProtocol = _StatefulIngestor()
+        index_both(store)
+        reads = FlowReads(store.fetch_all, "svc.", longer_project_prefixes=("svc.v2",))
+        assert reads.flow_peers(["a.py"]) == {"c.py"}
+        return
+
+    with MemgraphIngestor(
+        host="unused",
+        port=0,
+        dialect=get_dialect(DIALECT_SQLITE),
+        sqlite_path=str(temp_repo / "longer_prefix.sqlite"),
+    ) as embedded:
+        embedded.ensure_constraints()
+        index_both(embedded)
+        embedded.flush_all()
+        reads = FlowReads(
+            embedded.fetch_all, "svc.", longer_project_prefixes=("svc.v2",)
+        )
+        assert reads.flow_peers(["a.py"]) == {"c.py"}

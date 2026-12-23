@@ -34,6 +34,7 @@ class FlowReads:
     __slots__ = (
         "_fetch",
         "_params",
+        "_flow_pair_params",
         "_into",
         "_out_of",
         "_flow_peers",
@@ -41,9 +42,18 @@ class FlowReads:
         "_callables",
     )
 
-    def __init__(self, fetch: Fetch, project_prefix: str) -> None:
+    def __init__(
+        self,
+        fetch: Fetch,
+        project_prefix: str,
+        longer_project_prefixes: Collection[str] = (),
+    ) -> None:
         self._fetch = fetch
         self._params: PropertyDict = {cs.KEY_PROJECT_PREFIX: project_prefix}
+        self._flow_pair_params: PropertyDict = {
+            cs.KEY_PROJECT_PREFIX: project_prefix,
+            cs.KEY_LONGER_PROJECT_PREFIXES: list(longer_project_prefixes),
+        }
         # The edges by the target's path, and by the caller's.
         self._flow_peers: dict[str, set[str]] | None = None
         self._into: dict[str, list[_Edge]] | None = None
@@ -63,7 +73,7 @@ class FlowReads:
             return set()
         if self._flow_peers is None:
             peers: dict[str, set[str]] = {}
-            for row in self._fetch(cs.CYPHER_FLOW_FILE_PAIRS, self._params):
+            for row in self._fetch(cs.CYPHER_FLOW_FILE_PAIRS, self._flow_pair_params):
                 source, target = row.get(cs.KEY_PATH), row.get(cs.KEY_TARGET_PATH)
                 if isinstance(source, str) and isinstance(target, str):
                     peers.setdefault(source, set()).add(target)

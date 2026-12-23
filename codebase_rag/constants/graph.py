@@ -1565,6 +1565,12 @@ CYPHER_FLOW_FILE_PAIRS = (
     "WHERE a.path IS NOT NULL AND b.path IS NOT NULL AND a.path <> b.path "
     "AND a.qualified_name STARTS WITH $project_prefix "
     "AND b.qualified_name STARTS WITH $project_prefix "
+    "AND ALL(longer_project IN $longer_project_prefixes "
+    "WHERE a.qualified_name <> longer_project "
+    "AND NOT a.qualified_name STARTS WITH (longer_project + '.')) "
+    "AND ALL(longer_project IN $longer_project_prefixes "
+    "WHERE b.qualified_name <> longer_project "
+    "AND NOT b.qualified_name STARTS WITH (longer_project + '.')) "
     "RETURN DISTINCT a.path AS path, b.path AS target_path"
 )
 CYPHER_FLOW_REFERENCES = (
