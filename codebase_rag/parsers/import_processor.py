@@ -2315,6 +2315,7 @@ class ImportProcessor:
         "_is_local_module_cached",
         "_is_local_java_import_cached",
         "_java_source_root_prefix_cached",
+        "_java_module_prefixes",
         "java_generated_roots",
         "_project_named_package",
         "_map_py_source_root",
@@ -2655,31 +2656,13 @@ class ImportProcessor:
                 for ext in cs.PY_EXTENSIONS
             )
 
+        self._java_module_prefixes: dict[str, str] = {}
         # Annotation-processor roots (#1140); mutated via `set_java_generated_roots`.
         self.java_generated_roots: tuple[tuple[str, ...], ...] = ()
 
         @lru_cache(maxsize=4096)
         def _java_source_root_prefix_cached(import_path: str) -> str | None:
-            # Probe full path + class-file ancestors (static/nested members) under each Java root (#1121, #3750).
-            parts = import_path.split(cs.SEPARATOR_DOT)
-            for root in (
-                (),
-                *cs.JAVA_MAVEN_SOURCE_ROOTS,
-                *self.java_generated_roots,
-            ):
-                base = repo_path.joinpath(*root)
-                if os.path.isdir(base.joinpath(*parts)) or any(
-                    is_regular_file(
-                        base.joinpath(
-                            *parts[: end - 1], f"{parts[end - 1]}{cs.EXT_JAVA}"
-                        )
-                    )
-                    for end in range(len(parts), 0, -1)
-                ):
-                    return (
-                        cs.SEPARATOR_DOT.join(root) + cs.SEPARATOR_DOT if root else ""
-                    )
-            return None
+            return self._resolve_java_source_root_prefix(import_path)
 
         def _is_local_java_import_cached(import_path: str) -> bool:
             return _java_source_root_prefix_cached(import_path) is not None
@@ -2689,6 +2672,33 @@ class ImportProcessor:
         self._java_source_root_prefix_cached = _java_source_root_prefix_cached
 
         load_persistent_cache()
+
+    def _resolve_java_source_root_prefix(self, import_path: str) -> str | None:
+        # Probe full path + class-file ancestors (static/nested members) under each Java root (#1121, #3750).
+        parts = import_path.split(cs.SEPARATOR_DOT)
+        for root in (
+            (),
+            *cs.JAVA_MAVEN_SOURCE_ROOTS,
+            *self.java_generated_roots,
+        ):
+            base = self.repo_path.joinpath(*root)
+            if os.path.isdir(base.joinpath(*parts)) or any(
+                is_regular_file(
+                    base.joinpath(*parts[: end - 1], f"{parts[end - 1]}{cs.EXT_JAVA}")
+                )
+                for end in range(len(parts), 0, -1)
+            ):
+                return cs.SEPARATOR_DOT.join(root) + cs.SEPARATOR_DOT if root else ""
+        # Nested modules are indexed by their complete targets. Avoid
+        # probing every subproject for every external import (#3122).
+        candidate = import_path
+        while candidate:
+            if prefix := self._java_module_prefixes.get(candidate):
+                return prefix
+            candidate = candidate.rpartition(cs.SEPARATOR_DOT)[0]
+        return self._java_module_prefixes.get(
+            f"{import_path}{cs.SEPARATOR_DOT}{cs.IMPORTED_NAME_WILDCARD}"
+        )
 
     def __del__(self) -> None:
         try:
@@ -4998,7 +5008,9 @@ class ImportProcessor:
             return f"{self.project_name}{cs.SEPARATOR_DOT}{prefix}{import_path}"
         return import_path
 
-    def _java_owning_module_qn(self, full_name: str) -> str:
+    def _java_owning_module_qn(
+        self, full_name: str, known_module_paths: Mapping[str, str] | None
+    ) -> str:
         # A static or nested-class import carries symbol segments past the
         # class file (Utility.run, Outer.Inner.CONSTANT). The import map keeps
         # the full path for call resolution, but the IMPORTS edge must land on
@@ -5009,6 +5021,12 @@ class ImportProcessor:
         segments = full_name[len(project_prefix) :].split(cs.SEPARATOR_DOT)
         for end in range(len(segments), 0, -1):
             candidate = segments[:end]
+            # Dots in a module directory need not be path separators.
+            qualified = project_prefix + cs.SEPARATOR_DOT.join(candidate)
+            if known_module_paths and known_module_paths.get(qualified, "").endswith(
+                cs.EXT_JAVA
+            ):
+                return qualified
             # Never raises, for the reason `_java_source_root_prefix_cached`
             # gives (#3750).
             if os.path.isdir(self.repo_path.joinpath(*candidate)):
@@ -5018,7 +5036,7 @@ class ImportProcessor:
                     *candidate[:-1], f"{candidate[-1]}{cs.EXT_JAVA}"
                 )
             ):
-                return project_prefix + cs.SEPARATOR_DOT.join(candidate)
+                return qualified
         return full_name
 
     def _is_local_js_import(self, full_name: str) -> bool:
@@ -6574,7 +6592,7 @@ class ImportProcessor:
             # asymmetry is intentional.
             case cs.SupportedLanguage.JAVA:
                 if full_name.startswith(project_prefix):
-                    return self._java_owning_module_qn(full_name)
+                    return self._java_owning_module_qn(full_name, known_module_paths)
             case (
                 cs.SupportedLanguage.JS
                 | cs.SupportedLanguage.TS
@@ -7818,10 +7836,27 @@ class ImportProcessor:
                 "C# using: {name} -> {path}", name=local_name, path=imported_path
             )
 
-    def reset_java_path_caches(self) -> None:
-        # Same contract as reset_rust_path_caches: the filesystem may have
-        # gained or lost files since the layout decisions were cached.
+    def reset_java_path_caches(self, file_keys: Iterable[str] = ()) -> None:
         self._java_source_root_prefix_cached.cache_clear()
+        self._java_module_prefixes.clear()
+        # The run's eligible paths include unchanged siblings and exclude
+        # ignored trees. Prefer main over test, then a stable module order.
+        sources = sorted(key for key in file_keys if key.endswith(cs.EXT_JAVA))
+        for root in cs.JAVA_MAVEN_SOURCE_ROOTS:
+            marker = cs.SEPARATOR_SLASH.join(("", *root, ""))
+            for key in sources:
+                module, match, target = key.rpartition(marker)
+                if not match:
+                    continue
+                prefix = (module + match).replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
+                name = target.removesuffix(cs.EXT_JAVA).replace(
+                    cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT
+                )
+                self._java_module_prefixes.setdefault(name, prefix)
+                package, dot, _ = name.rpartition(cs.SEPARATOR_DOT)
+                if package:
+                    wildcard = f"{package}{dot}{cs.IMPORTED_NAME_WILDCARD}"
+                    self._java_module_prefixes.setdefault(wildcard, prefix)
 
     def reset_julia_path_caches(self) -> None:
         # Same contract as reset_rust_path_caches: the stem and declared-
@@ -9821,18 +9856,36 @@ class ImportProcessor:
             return _lua_relative_module(import_path, current_module)
         dotted = import_path.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
 
+        relative = dotted.replace(cs.SEPARATOR_DOT, cs.SEPARATOR_SLASH)
         try:
-            relative_file = (
-                dotted.replace(cs.SEPARATOR_DOT, cs.SEPARATOR_SLASH) + cs.EXT_LUA
-            )
-            if (self.repo_path / relative_file).is_file():
-                return f"{self.project_name}{cs.SEPARATOR_DOT}{dotted}"
-            if (self.repo_path / f"{dotted}{cs.EXT_LUA}").is_file():
-                return f"{self.project_name}{cs.SEPARATOR_DOT}{dotted}"
+            if target := self._lua_module_at(self.repo_path, relative, dotted):
+                return f"{self.project_name}.{target}"
+
+            # Without a package.path, don't guess between competing roots.
+            matches = [
+                f"{self.project_name}.{root}.{target}"
+                for root in cs.LUA_MODULE_ROOTS
+                if (
+                    target := self._lua_module_at(
+                        self.repo_path / root, relative, dotted
+                    )
+                )
+            ]
+            if len(matches) == 1:
+                return matches[0]
         except OSError:
             pass
-
         return dotted
+
+    @staticmethod
+    def _lua_module_at(root: Path, relative: str, dotted: str) -> str | None:
+        if (root / f"{relative}{cs.EXT_LUA}").is_file() or (
+            relative != dotted and (root / f"{dotted}{cs.EXT_LUA}").is_file()
+        ):
+            return dotted
+        if (root / relative / f"{cs.INDEX_LUA_INIT}{cs.EXT_LUA}").is_file():
+            return f"{dotted}.{cs.INDEX_LUA_INIT}"
+        return None
 
     def _lua_is_stdlib_call(self, call_node: Node) -> bool:
         if not call_node.children:

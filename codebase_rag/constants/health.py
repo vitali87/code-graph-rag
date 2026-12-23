@@ -14,6 +14,7 @@ CYPHER_SHOW_VERSION = "SHOW VERSION"
 # Display names for the engines the ingestor can talk to.
 HEALTH_ENGINE_NAMES = {
     "memgraph": "Memgraph",
+    "arcadedb": "ArcadeDB",
     "neo4j": "Neo4j",
     "sqlite": "Embedded graph (SQLite)",
 }
