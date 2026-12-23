@@ -1838,6 +1838,16 @@ CYPHER_DISPATCH_CALLER_PATHS = (
     "AND target.qualified_name IN $qns "
     "RETURN DISTINCT caller.path AS caller_path"
 )
+# Retain the original single read if the faster two-stage lookup fails.
+CYPHER_DISPATCH_CALLER_PATHS_FALLBACK = (
+    "MATCH (caller)-[:CALLS]->(target) "
+    "WHERE caller.path IS NOT NULL AND NOT caller.path IN $paths "
+    "AND caller.qualified_name STARTS WITH $project_prefix "
+    "AND target.qualified_name STARTS WITH $project_prefix "
+    "AND ANY(prefix IN $target_prefixes WHERE target.qualified_name = prefix "
+    "OR target.qualified_name STARTS WITH (prefix + '@')) "
+    "RETURN DISTINCT caller.path AS caller_path"
+)
 # The files defining the base classes a new subclass extends: the
 # base-defining file re-parses with the subclass, so a self-dispatch call
 # it holds is re-derived against the new hierarchy even when no CALLS edge

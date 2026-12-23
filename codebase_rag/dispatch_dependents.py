@@ -29,7 +29,10 @@ import ast
 from collections.abc import Collection
 from dataclasses import dataclass, field
 
+from loguru import logger
+
 from . import constants as cs
+from . import logs as ls
 from .graph_query import QueryFn
 from .types_defs import ResultRow
 from .utils import qn_markers
@@ -959,6 +962,30 @@ def dispatch_caller_rows(
     """
     if not prefixes:
         return []
+    try:
+        return _dispatch_exact_caller_rows(
+            fetch_all, project_prefix, changed_keys, prefixes
+        )
+    except Exception:
+        # The fast lookup adds a read that can exceed a backend's budget.
+        # Do not mistake that failure for an empty dependency set.
+        logger.warning(ls.DISPATCH_CALLER_FALLBACK)
+        return fetch_all(
+            cs.CYPHER_DISPATCH_CALLER_PATHS_FALLBACK,
+            {
+                cs.CYPHER_PARAM_PATHS: changed_keys,
+                cs.KEY_PROJECT_PREFIX: project_prefix,
+                cs.CYPHER_PARAM_TARGET_PREFIXES: sorted(prefixes),
+            },
+        )
+
+
+def _dispatch_exact_caller_rows(
+    fetch_all: QueryFn,
+    project_prefix: str,
+    changed_keys: list[str],
+    prefixes: Collection[str],
+) -> list[ResultRow]:
     wanted = set(prefixes)
     rows = fetch_all(
         cs.CYPHER_DISPATCH_TARGET_NAMES, {cs.KEY_PROJECT_PREFIX: project_prefix}

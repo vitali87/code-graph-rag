@@ -2,9 +2,21 @@
 
 from pathlib import Path
 
+import pytest
+
 from codebase_rag import constants as cs
 from codebase_rag.dispatch_dependents import dispatch_caller_rows
 from codebase_rag.tests.test_handoff import _embedded_graph
+from codebase_rag.tests.test_reingest import (
+    PROJECT,
+    _clean_index,
+    _materialise,
+    _snapshot,
+    _updater,
+    _write,
+)
+from codebase_rag.types_defs import PropertyParams, ResultRow
+from evals.cgr_graph import _StatefulIngestor
 
 
 def test_dispatch_caller_rows_exact_duplicate_and_scope(tmp_path: Path) -> None:
@@ -61,10 +73,81 @@ def test_dispatch_caller_rows_exact_duplicate_and_scope(tmp_path: Path) -> None:
         store.flush_all()
         # The old `ANY` predicate matched both exact names and any @ suffix.
         targets = {"proj.A.get", "proj.A@5.B.get", "other.A.get"}
-        rows = dispatch_caller_rows(store.fetch_all, "proj.", ["changed.py"], targets)
-        assert {row[cs.KEY_CALLER_PATH] for row in rows} == {
-            "base.py",
-            "variant.py",
-            "nested.py",
-        }
+        expected = {"base.py", "variant.py", "nested.py"}
+        assert {
+            row[cs.KEY_CALLER_PATH]
+            for row in dispatch_caller_rows(
+                store.fetch_all, "proj.", ["changed.py"], targets
+            )
+        } == expected
         assert not dispatch_caller_rows(store.fetch_all, "proj.", [], {"proj.A.g"})
+
+        for failed_query in (
+            cs.CYPHER_DISPATCH_TARGET_NAMES,
+            cs.CYPHER_DISPATCH_CALLER_PATHS,
+        ):
+            attempted: list[str] = []
+
+            def fetch(
+                query: str, params: PropertyParams | None, failure: str = failed_query
+            ) -> list[ResultRow]:
+                attempted.append(query)
+                if query == failure:
+                    raise RuntimeError("injected query budget failure")
+                return store.fetch_all(query, params)
+
+            rows = dispatch_caller_rows(fetch, "proj.", ["changed.py"], targets)
+            assert {row[cs.KEY_CALLER_PATH] for row in rows} == expected
+            assert attempted[-1] == cs.CYPHER_DISPATCH_CALLER_PATHS_FALLBACK
+
+
+@pytest.mark.parametrize("mode", ["sync", "reingest"])
+def test_dispatch_refresh_falls_back_on_target_query_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    root = tmp_path / PROJECT
+    _materialise(
+        root,
+        {
+            "pkg/__init__.py": "",
+            "pkg/api.py": (
+                "from typing import Protocol\n"
+                "class Reader(Protocol):\n    def read(self) -> int: ...\n"
+            ),
+            "pkg/first.py": "class First:\n    def read(self) -> int: return 1\n",
+            "pkg/caller.py": (
+                "from pkg.api import Reader\n"
+                "def run(reader: Reader) -> int:\n    return reader.read()\n"
+            ),
+        },
+    )
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+    before = _snapshot(store)
+    _write(
+        root, "pkg/second.py", "class Second:\n    def read(self) -> int: return 2\n"
+    )
+    updater = _updater(store, root)
+    real_fetch = updater._graph_rows
+    errors: list[str] = []
+
+    def fetch(query: str, params: PropertyParams | None) -> list[ResultRow]:
+        if query == cs.CYPHER_DISPATCH_TARGET_NAMES:
+            errors.append(query)
+            raise RuntimeError("injected enumeration failure")
+        return real_fetch(query, params)
+
+    monkeypatch.setattr(updater, "_graph_rows", fetch)
+    if mode == "sync":
+        updater.run()
+    else:
+        updater.reingest(["pkg/second.py"])
+    assert errors
+    expected = _clean_index(root)
+    assert any(
+        edge[1].endswith(".caller.run")
+        and edge[2] == cs.RelationshipType.CALLS
+        and edge[4].endswith(".second.Second.read")
+        for edge in expected[1] - before[1]
+    )
+    assert _snapshot(store) == expected

@@ -2130,7 +2130,10 @@ class _StatefulIngestor:
                     and value.startswith(prefix)
                 }
                 return [{cs.KEY_TARGET_QN: qn} for qn in sorted(names)]
-            case cs.CYPHER_DISPATCH_CALLER_PATHS:
+            case (
+                cs.CYPHER_DISPATCH_CALLER_PATHS
+                | cs.CYPHER_DISPATCH_CALLER_PATHS_FALLBACK
+            ):
                 # Mirrors CYPHER_DISPATCH_CALLER_PATHS (issue #3338):
                 # files holding a CALLS edge into a dispatch target.
                 raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
@@ -2138,7 +2141,9 @@ class _StatefulIngestor:
                     set(raw_paths) if isinstance(raw_paths, list) else set()
                 )
                 prefix = str(params.get(cs.KEY_PROJECT_PREFIX, "")) if params else ""
-                raw_prefixes = params.get(cs.KEY_QNS) if params else None
+                fallback = query == cs.CYPHER_DISPATCH_CALLER_PATHS_FALLBACK
+                param_key = cs.CYPHER_PARAM_TARGET_PREFIXES if fallback else cs.KEY_QNS
+                raw_prefixes = params.get(param_key) if params else None
                 target_prefixes: set[str] = (
                     set(raw_prefixes) if isinstance(raw_prefixes, list) else set()
                 )
@@ -2157,7 +2162,18 @@ class _StatefulIngestor:
                         or caller_path in excluded
                         or not _str(from_val).startswith(prefix)
                         or not target_qn.startswith(prefix)
-                        or target_qn not in target_prefixes
+                        or not (
+                            target_qn in target_prefixes
+                            or (
+                                fallback
+                                and any(
+                                    target_qn.startswith(
+                                        target_prefix + cs.DUP_QN_MARKER
+                                    )
+                                    for target_prefix in target_prefixes
+                                )
+                            )
+                        )
                     ):
                         continue
                     callers.add(caller_path)
