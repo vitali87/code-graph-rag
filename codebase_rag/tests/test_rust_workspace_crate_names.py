@@ -623,3 +623,63 @@ def test_restore_unparsed_imports_preserves_and_updates_rust_mod_visibility(
     assert "app" not in processor.rust_restricted_mod_names.get(
         f"{module_qn}.local", {}
     )
+
+
+def test_glob_validates_every_intermediate_importer(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    project = temp_repo / "paths"
+    _write(
+        project,
+        {
+            "Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+            "src/lib.rs": "pub fn trim(s: &str) -> &str { s }\n",
+            "examples/blocked_hop.rs": (
+                "mod local { pub fn do_trim(_s: &str) {} }\n"
+                "mod allowed {\n"
+                "    pub mod source {\n"
+                "        pub(super) mod app { pub use crate::local::do_trim as trim; }\n"
+                "    }\n"
+                "    pub mod bridge { pub use super::source::*; }\n"
+                "    pub fn run() {\n"
+                "        use crate::outside::*;\n"
+                '        app::trim("x");\n'
+                "    }\n"
+                "}\n"
+                "mod outside { pub use crate::allowed::bridge::*; }\n"
+                "fn main() { allowed::run(); }\n"
+            ),
+            "examples/blocked_then_visible_hop.rs": (
+                "mod local { pub fn do_trim(_s: &str) {} }\n"
+                "mod allowed {\n"
+                "    pub mod source {\n"
+                "        pub(super) mod app { pub use crate::local::do_trim as trim; }\n"
+                "    }\n"
+                "    pub mod bridge { pub use super::source::*; }\n"
+                "    pub fn run() {\n"
+                "        use crate::outside::*;\n"
+                "        use self::bridge::*;\n"
+                '        app::trim("x");\n'
+                "    }\n"
+                "}\n"
+                "mod outside { pub use crate::allowed::bridge::*; }\n"
+                "fn main() { allowed::run(); }\n"
+            ),
+        },
+    )
+    create_and_run_updater(project, mock_ingestor, skip_if_missing="rust")
+    calls = {
+        (call.args[0][2], call.kwargs["properties"][cs.KEY_LINE]): (
+            call.args[2][2],
+            call.kwargs["properties"][cs.KEY_RESOLUTION],
+        )
+        for call in get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+    }
+    assert calls[("paths.examples.blocked_hop.allowed.run", 9)] == (
+        "paths.src.lib.trim",
+        cs.EdgeResolution.EXACT,
+    )
+    assert calls[("paths.examples.blocked_then_visible_hop.allowed.run", 10)] == (
+        "paths.examples.blocked_then_visible_hop.local.do_trim",
+        cs.EdgeResolution.EXACT,
+    )

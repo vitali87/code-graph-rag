@@ -7627,7 +7627,7 @@ class CallResolver:
             return self._decide_rust_local_head(child_head, object_path[1:], item)
         if (scope_map := import_mapping.get(scope)) and (
             glob_head := self._rust_glob_module_in_map(
-                scope_map, scope, head, set(), scope
+                scope_map, scope, head, set(), frozenset({scope})
             )
         ) is not None:
             return self._decide_rust_local_head(glob_head, object_path[1:], item)
@@ -7703,14 +7703,16 @@ class CallResolver:
         if not fn_map or head in fn_map:
             return None
         fn_scope = self._rust_fn_effective_scope(module_qn, caller_qn)
-        return self._rust_glob_module_in_map(fn_map, fn_scope, head, set(), fn_scope)
+        return self._rust_glob_module_in_map(
+            fn_map, fn_scope, head, set(), frozenset({fn_scope})
+        )
 
     def _rust_module_glob_head(self, head: str, module_qn: str) -> str | None:
         scope_map = self.import_processor.import_mapping.get(module_qn)
         if not scope_map:
             return None
         return self._rust_glob_module_in_map(
-            scope_map, module_qn, head, set(), module_qn
+            scope_map, module_qn, head, set(), frozenset({module_qn})
         )
 
     def _rust_glob_module_in_map(
@@ -7718,25 +7720,24 @@ class CallResolver:
         scope_map: dict[str, str],
         scope: str,
         head: str,
-        seen: set[tuple[str, str]],
-        via_glob_from: str,
+        seen: set[tuple[str, frozenset[str]]],
+        importers: frozenset[str],
     ) -> str | None:
-        hidden_in_scope = self._rust_names_hidden_from_glob(
-            scope, via_glob_from if scope != via_glob_from else None
-        )
+        hidden_in_scope = self._rust_glob_hidden_names(scope, importers)
+        next_importers = importers | {scope}
         for key, value in scope_map.items():
             if not key.startswith(cs.RS_WILDCARD_PREFIX) or key in hidden_in_scope:
                 continue
             base = self._rust_local_qn(value, scope)
-            if base is None:
+            if base is None or base in next_importers:
                 continue
-            visit = (base, scope)
+            visit = (base, next_importers)
             if visit in seen:
                 continue
             seen.add(visit)
             if (
                 found := self._rust_glob_module_from_base(
-                    base, head, seen, via_glob_from, scope
+                    base, head, seen, next_importers
                 )
             ) is not None:
                 return found
@@ -7752,46 +7753,47 @@ class CallResolver:
         return None
 
     def _rust_mod_visible_to_glob(
-        self, base: str, head: str, via_glob_from: str, glob_owner: str
+        self, base: str, head: str, importers: frozenset[str]
     ) -> bool:
         restricted = self.import_processor.rust_restricted_mod_names.get(base)
         if not restricted or (root := restricted.get(head)) is None:
             return True
-        return self._rust_module_sees(via_glob_from, root) and self._rust_module_sees(
-            glob_owner, root
-        )
+        return all(self._rust_module_sees(imp, root) for imp in importers)
 
     def _rust_glob_hidden_names(
-        self, base: str, via_glob_from: str, glob_owner: str
+        self, owner: str, importers: frozenset[str]
     ) -> Collection[str]:
-        hidden = set(self._rust_names_hidden_from_glob(base, via_glob_from))
-        if glob_owner != via_glob_from:
-            hidden.update(self._rust_names_hidden_from_glob(base, glob_owner))
-        return hidden
+        restricted = self.import_processor.rust_restricted_use_names.get(owner)
+        if not restricted:
+            return frozenset()
+        other_importers = [imp for imp in importers if imp != owner]
+        if not other_importers:
+            return frozenset()
+        return frozenset(
+            name
+            for name, root in restricted.items()
+            if any(not self._rust_module_sees(imp, root) for imp in other_importers)
+        )
 
     def _rust_glob_module_from_base(
         self,
         base: str,
         head: str,
-        seen: set[tuple[str, str]],
-        via_glob_from: str,
-        glob_owner: str,
+        seen: set[tuple[str, frozenset[str]]],
+        importers: frozenset[str],
     ) -> str | None:
         if (child := self._rust_direct_child_module(base, head)) is not None:
-            if self._rust_mod_visible_to_glob(base, head, via_glob_from, glob_owner):
+            if self._rust_mod_visible_to_glob(base, head, importers):
                 return child
             return None
-        hidden = self._rust_glob_hidden_names(base, via_glob_from, glob_owner)
-        if head in hidden:
+        if head in self._rust_glob_hidden_names(base, importers):
             return None
         if (found := self._rust_scope_module(base, head)) is not None:
             return found
         nested_map = self.import_processor.import_mapping.get(base)
         if not nested_map:
             return None
-        return self._rust_glob_module_in_map(
-            nested_map, base, head, seen, via_glob_from
-        )
+        return self._rust_glob_module_in_map(nested_map, base, head, seen, importers)
 
     def _decide_rust_local_head(
         self, head_qn: str, rest: list[str], item: str
