@@ -109,7 +109,10 @@ def test_go_timeout_follows_runner_selection() -> None:
     go = jobs["go-frontend"]
     gate, separator, _ = go["runs-on"].partition("format('cgr-aci-")
     assert separator
-    assert go["timeout-minutes"] == gate + "30 || 15 }}"
+    assert go["timeout-minutes"] == gate + "45 || 15 }}"
+    uv = next(step["with"] for step in go["steps"] if step["name"] == "Install uv")
+    assert uv["enable-cache"] is True
+    assert uv["save-cache"] == "${{ runner.environment != 'self-hosted' }}"
 
 
 def test_reference_timeout_follows_runner_selection() -> None:
@@ -271,26 +274,37 @@ def test_windows_cache_parity_stays_in_the_required_unit_matrix() -> None:
         "test_a_cache_written_by_either_is_the_other_s_byte_for_byte"
     )
     rows = unit["strategy"]["matrix"]["include"]
-    hosted = [row for row in rows if row.get("shard") == "ntfs"]
+    hosted = [row for row in rows if row.get("shard") == "platform"]
     assert hosted == [
         {
             "os": WINDOWS,
             "python-version": version,
             "engine-mode": engine,
-            "shard": "ntfs",
+            "shard": "platform",
         }
         for version, engine in (("3.12", "python"), ("3.13", "rust"))
     ]
     steps = {step["name"]: step for step in unit["steps"]}
     other = steps["Run unit tests (parallel, no coverage)"]
-    assert "matrix.shard != 'ntfs'" in other["if"]
+    assert "matrix.shard != 'platform'" in other["if"]
+    hosted_step = steps["Check Windows timestamps and process startup"]
+    assert hosted_step["if"] == "matrix.shard == 'platform'"
     assert (
-        "matrix.os == 'windows-latest' && format('--deselect={0}', env.WINDOWS_CACHE_CASE)"
-        in other["run"]
+        "pytest --tb=short --engine-mode ${{ matrix.engine-mode }}"
+        in hosted_step["run"]
     )
-    cache = steps["Check Windows cache timestamps"]
-    assert cache["if"] == "matrix.shard == 'ntfs'"
-    assert (
-        'pytest --tb=short --engine-mode ${{ matrix.engine-mode }} "${{ env.WINDOWS_CACHE_CASE }}"'
-        in cache["run"]
+    assert unit["env"]["WINDOWS_PROBE_CASE"] == (
+        "codebase_rag/tests/test_stack_mgclient_child.py::"
+        "test_real_probe_child_frozen_entrypoint_and_refusing_memgraph"
     )
+    assert unit["env"]["WINDOWS_IMPORT_CASE"] == (
+        "codebase_rag/tests/test_cli_startup_imports.py::"
+        "test_embedder_and_vector_store_defer_heavy_ml_and_backend_imports"
+    )
+    assert other["run"].count("--deselect") == 3
+    for key in ("WINDOWS_CACHE_CASE", "WINDOWS_PROBE_CASE", "WINDOWS_IMPORT_CASE"):
+        assert (
+            "matrix.os == 'windows-latest' && format('--deselect={0}', env." + key + ")"
+            in other["run"]
+        )
+        assert hosted_step["run"].count("${{ env." + key + " }}") == 1

@@ -197,10 +197,13 @@ jobs:
     timeout-minutes: >-
       ${{ startsWith(matrix.runner, 'cgr-aci-') &&
           (matrix.os == 'windows-latest' && 120 || 55) || 45 }}
-    # ACI updates NTFS access times on read opens. Keep the cache parity
-    # cases on hosted Windows in the same required matrix, on both Pythons.
+    # ACI updates NTFS timestamps on read opens and can exceed the child
+    # process deadlines on cold hosts. Run these cases on hosted Windows,
+    # still in this required matrix for each Python version.
     env:
       WINDOWS_CACHE_CASE: codebase_rag/tests/test_engine_change_detection.py::test_a_cache_written_by_either_is_the_other_s_byte_for_byte
+      WINDOWS_IMPORT_CASE: codebase_rag/tests/test_cli_startup_imports.py::test_embedder_and_vector_store_defer_heavy_ml_and_backend_imports
+      WINDOWS_PROBE_CASE: codebase_rag/tests/test_stack_mgclient_child.py::test_real_probe_child_frozen_entrypoint_and_refusing_memgraph
     strategy:
       fail-fast: false
       matrix:
@@ -236,11 +239,11 @@ jobs:
           - os: windows-latest
             python-version: "3.12"
             engine-mode: python
-            shard: ntfs
+            shard: platform
           - os: windows-latest
             python-version: "3.13"
             engine-mode: rust
-            shard: ntfs
+            shard: platform
 
     steps:
       - name: Checkout code
@@ -357,21 +360,24 @@ jobs:
           uv run --no-sync pytest -n auto -m "not integration" --dist=load --tb=short --shard ${{ matrix.shard }} --engine-mode ${{ matrix.engine-mode }} --cov=codebase_rag --cov-report=xml --cov-report=term
 
       # Leave CPU time for subprocesses on four-core Azure Windows workers.
-      # The Memgraph probe child has a 30-second startup deadline.
       - name: Run unit tests (parallel, no coverage)
-        if: matrix.shard != 'ntfs' && (matrix.os != 'macos-latest' || matrix.python-version != '3.12')
+        if: matrix.shard != 'platform' && (matrix.os != 'macos-latest' || matrix.python-version != '3.12')
         run: >-
           uv run --no-sync pytest
           -n ${{ matrix.os == 'windows-latest' && startsWith(matrix.runner, 'cgr-aci-') && 3 || 'auto' }}
           -m "not integration" --dist=load --tb=short
           --shard ${{ matrix.shard }} --engine-mode ${{ matrix.engine-mode }}
           ${{ matrix.os == 'windows-latest' && format('--deselect={0}', env.WINDOWS_CACHE_CASE) || '' }}
+          ${{ matrix.os == 'windows-latest' && format('--deselect={0}', env.WINDOWS_IMPORT_CASE) || '' }}
+          ${{ matrix.os == 'windows-latest' && format('--deselect={0}', env.WINDOWS_PROBE_CASE) || '' }}
 
-      - name: Check Windows cache timestamps
-        if: matrix.shard == 'ntfs'
+      - name: Check Windows timestamps and process startup
+        if: matrix.shard == 'platform'
         run: >-
           uv run --no-sync pytest --tb=short --engine-mode ${{ matrix.engine-mode }}
           "${{ env.WINDOWS_CACHE_CASE }}"
+          "${{ env.WINDOWS_IMPORT_CASE }}"
+          "${{ env.WINDOWS_PROBE_CASE }}"
 
       - name: Upload coverage to Codecov
         if: always() && matrix.os == 'macos-latest' && matrix.python-version == '3.12'
@@ -709,13 +715,13 @@ jobs:
   go-frontend:
     name: Go Frontend
     runs-on: *linux-runner
-    # A cold worker can spend six minutes installing Go and the Python
-    # dependencies before the parity tests start. Keep the hosted budget.
+    # A cold Azure run used nearly 30 minutes before post-job cleanup.
+    # Give it room to finish while keeping the hosted budget.
     timeout-minutes: >-
       ${{ vars.CI_LINUX_POOL == 'cgr-aci' && github.actor == github.repository_owner &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
            (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
-          30 || 15 }}
+          45 || 15 }}
 
     steps:
       - name: Checkout code
@@ -742,6 +748,9 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
+          # Restore dependencies on all hosts. Archiving the disposable
+          # worker's wheels timed out after the tests passed.
+          save-cache: ${{ runner.environment != 'self-hosted' }}
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
 
       - name: Set up Python
