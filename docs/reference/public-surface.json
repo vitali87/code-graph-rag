@@ -6922,6 +6922,46 @@
       "default": false
     },
     {
+      "name": "ARCADEDB_DATABASE",
+      "env": [
+        "ARCADEDB_DATABASE"
+      ],
+      "env_only": false,
+      "type": "str",
+      "constraints": {},
+      "default": "cgr"
+    },
+    {
+      "name": "ARCADEDB_PASSWORD",
+      "env": [
+        "ARCADEDB_PASSWORD"
+      ],
+      "env_only": false,
+      "type": "str | None",
+      "constraints": {},
+      "default": null
+    },
+    {
+      "name": "ARCADEDB_URI",
+      "env": [
+        "ARCADEDB_URI"
+      ],
+      "env_only": false,
+      "type": "str",
+      "constraints": {},
+      "default": "bolt://localhost:7687"
+    },
+    {
+      "name": "ARCADEDB_USERNAME",
+      "env": [
+        "ARCADEDB_USERNAME"
+      ],
+      "env_only": false,
+      "type": "str | None",
+      "constraints": {},
+      "default": null
+    },
+    {
       "name": "CACHE_EVICTION_DIVISOR",
       "env": [
         "CACHE_EVICTION_DIVISOR"
@@ -8073,7 +8113,7 @@
     },
     {
       "label": "Module",
-      "properties": "{qualified_name: string, name: string, path: string, absolute_path: string, docstring: string?, flow_covered: boolean?, generated: boolean?, generator: string?, go_package: string?, start_line: int?, end_line: int?, decorators: list[string]?, rust_cfg_test_mods: list[string]?, rust_ungated_mods: list[string]?, front_matter: list[string]?, broken_links: list[string]?, unresolved_specifiers: list[string]?, unresolved_references: list[string]?, interface_fingerprint: string?, php_namespace: string?}"
+      "properties": "{qualified_name: string, name: string, path: string, absolute_path: string, docstring: string?, flow_covered: boolean?, generated: boolean?, generator: string?, go_package: string?, start_line: int?, end_line: int?, decorators: list[string]?, rust_cfg_test_mods: list[string]?, rust_ungated_mods: list[string]?, front_matter: list[string]?, broken_links: list[string]?, unresolved_specifiers: list[string]?, unresolved_references: list[string]?, interface_fingerprint: string?, php_namespace: string?, python_runtime_reexports: list[string]?}"
     },
     {
       "label": "Class",

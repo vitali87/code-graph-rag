@@ -26,8 +26,8 @@ from .. import constants as cs
 from .. import exceptions as ex
 
 _BACKTICK = cs.CYPHER_BACKTICK
-_PLAN_OPERATOR = re.compile(cs.CYPHER_PLAN_OPERATOR_PATTERN)
-_PLAN_PROCEDURE = re.compile(cs.CYPHER_PLAN_PROCEDURE_PATTERN)
+_PLAN_OPERATOR = re.compile("[A-Za-z]+")
+_PLAN_PROCEDURE = re.compile("CallProcedure<([^>]*)>")
 
 
 def _preserve_span(query: str, start: int, end: int) -> str:
@@ -97,7 +97,7 @@ def _mask_token(query: str, start: int, unquote_identifiers: bool) -> tuple[str,
     if query[start] == _BACKTICK:
         end, name = _backtick_identifier(query, start)
         if not unquote_identifiers:
-            name = cs.CYPHER_MASKED_IDENTIFIER
+            name = "_"
         return name, -1 if end == -1 else end + 1
     return query[start], start + 1
 
@@ -178,12 +178,39 @@ def neo4j_plan_operators(plan: list[tuple[str, str]]) -> list[PlanOperator]:
     """
     operators = []
     for operator_type, details in plan:
-        name = operator_type.split(cs.CYPHER_PLAN_OPERATOR_RUNTIME_SEPARATOR, 1)[0]
+        name = operator_type.split("@", 1)[0]
         procedure = None
         if name in cs.CYPHER_PLAN_PROCEDURE_OPERATORS and details:
             procedure = details.split(cs.CYPHER_PLAN_PROCEDURE_ARGS_OPEN, 1)[0].strip()
         operators.append(PlanOperator(name, procedure or None))
     return operators
+
+
+def check_arcadedb_plan(plan: list[tuple[str, str]], query: str) -> None:
+    """ArcadeDB 26.12 sends one Bolt operator with a multiline text plan.
+
+    Both the physical tree and the steps after it matter. Refuse unknown
+    lines, including any procedure or mutation nested inside a read.
+    """
+    if len(plan) != 1 or plan[0][0] != cs.ARCADEDB_PLAN_TYPE:
+        raise ex.ReadOnlyQueryError(ex.READ_ONLY_UNREADABLE_PLAN.format(query=query))
+    lines = plan[0][1].splitlines()
+    if not lines or lines[0] != "OpenCypher Native Execution Plan":
+        raise ex.ReadOnlyQueryError(ex.READ_ONLY_UNREADABLE_PLAN.format(query=query))
+    saw_read = False
+    for raw in lines[1:]:
+        line = raw.strip()
+        if line in cs.ARCADEDB_PLAN_LABELS or re.fullmatch(
+            cs.ARCADEDB_PLAN_ESTIMATE, line
+        ):
+            continue
+        if not line.startswith(cs.ARCADEDB_READ_STEPS):
+            raise ex.ReadOnlyQueryError(
+                ex.READ_ONLY_UNKNOWN_OPERATOR.format(operator=line, query=query)
+            )
+        saw_read = True
+    if not saw_read:
+        raise ex.ReadOnlyQueryError(ex.READ_ONLY_UNREADABLE_PLAN.format(query=query))
 
 
 def check_plan(operators: list[PlanOperator], query: str) -> None:
@@ -201,9 +228,7 @@ def check_plan(operators: list[PlanOperator], query: str) -> None:
                 operator.procedure
             ):
                 raise ex.ReadOnlyQueryError(
-                    ex.READ_ONLY_PROCEDURE.format(
-                        name=operator.procedure or operator.name, query=query
-                    )
+                    f"Refused to run a generated query: the database plans a CALL to procedure '{operator.procedure or operator.name}', which is outside the read-only allowlist. Query rejected: {query}"
                 )
         elif not _is_read_operator(operator.name):
             raise ex.ReadOnlyQueryError(

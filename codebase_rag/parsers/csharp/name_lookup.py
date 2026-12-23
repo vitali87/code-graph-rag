@@ -47,7 +47,7 @@ _MEMBER_HOLDERS = frozenset(
 _NAMED_MEMBERS = frozenset(
     {
         cs.TS_CSHARP_PROPERTY_DECLARATION,
-        cs.TS_CSHARP_EVENT_DECLARATION,
+        "event_declaration",
         cs.TS_CSHARP_METHOD_DECLARATION,
     }
 )
