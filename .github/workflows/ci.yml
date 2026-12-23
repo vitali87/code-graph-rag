@@ -356,10 +356,14 @@ jobs:
         run: |
           uv run --no-sync pytest -n auto -m "not integration" --dist=load --tb=short --shard ${{ matrix.shard }} --engine-mode ${{ matrix.engine-mode }} --cov=codebase_rag --cov-report=xml --cov-report=term
 
+      # Leave CPU time for subprocesses on four-core Azure Windows workers.
+      # The Memgraph probe child has a 30-second startup deadline.
       - name: Run unit tests (parallel, no coverage)
         if: matrix.shard != 'ntfs' && (matrix.os != 'macos-latest' || matrix.python-version != '3.12')
         run: >-
-          uv run --no-sync pytest -n auto -m "not integration" --dist=load --tb=short
+          uv run --no-sync pytest
+          -n ${{ matrix.os == 'windows-latest' && startsWith(matrix.runner, 'cgr-aci-') && 3 || 'auto' }}
+          -m "not integration" --dist=load --tb=short
           --shard ${{ matrix.shard }} --engine-mode ${{ matrix.engine-mode }}
           ${{ matrix.os == 'windows-latest' && format('--deselect={0}', env.WINDOWS_CACHE_CASE) || '' }}
 

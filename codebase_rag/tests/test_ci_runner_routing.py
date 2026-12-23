@@ -132,9 +132,15 @@ def test_unit_suite_jobs_use_dist_load_and_ubuntu_py313_uses_quarters() -> None:
         for wf, jobs in (("ci", ci_jobs), ("sonarcloud", sonar_jobs))
         for job_name, job in jobs.items()
         for step in job.get("steps", [])
-        if "pytest -n auto" in (step.get("run") or "")
+        if "pytest -n " in (step.get("run") or "")
     ]
     assert len(xdist_steps) == 6
+    limited = [script for _, script in xdist_steps if "pytest -n auto" not in script]
+    assert len(limited) == 1
+    assert (
+        "pytest -n ${{ matrix.os == 'windows-latest' && "
+        "startsWith(matrix.runner, 'cgr-aci-') && 3 || 'auto' }}" in limited[0]
+    )
     for name, script in xdist_steps:
         assert "--dist=load" in script, (
             f"{name} must pass --dist=load so xdist loadgroup cannot deadlock on worker crashes"
