@@ -7627,6 +7627,7 @@ class CallResolver:
         # inside that local head rather than falling back to the Cargo library.
         if (
             local_head := self._rust_local_module_head(head, module_qn, caller_qn)
+            or self._rust_glob_module_head(head, module_qn, caller_qn)
         ) is not None:
             return self._decide_rust_local_head(local_head, object_path[1:], item)
         # Only after the local module and use probes can the head name
@@ -7658,6 +7659,84 @@ class CallResolver:
         if head_qn == cs.RUST_UNRESOLVABLE_QN or self._rust_is_known_module(head_qn):
             return head_qn
         return None
+
+    def _rust_glob_module_head(
+        self, head: str, module_qn: str, caller_qn: str | None
+    ) -> str | None:
+        seen: set[str] = set()
+        fn_map = (
+            self.import_processor.rust_fn_scope_imports.get(caller_qn)
+            if caller_qn
+            else None
+        )
+        if (
+            fn_map
+            and (
+                found := self._rust_glob_module_in_map(
+                    fn_map, module_qn, head, seen, module_qn
+                )
+            )
+            is not None
+        ):
+            return found
+        import_mapping = self.import_processor.import_mapping
+        for scope in (*self._rust_enclosing_scopes(module_qn, caller_qn), module_qn):
+            if (scope_map := import_mapping.get(scope)) and (
+                found := self._rust_glob_module_in_map(
+                    scope_map, scope, head, seen, module_qn
+                )
+            ) is not None:
+                return found
+        return None
+
+    def _rust_glob_module_in_map(
+        self,
+        scope_map: dict[str, str],
+        scope: str,
+        head: str,
+        seen: set[str],
+        via_glob_from: str,
+    ) -> str | None:
+        hidden_in_scope = self._rust_names_hidden_from_glob(
+            scope, via_glob_from if scope != via_glob_from else None
+        )
+        for key, value in scope_map.items():
+            if not key.startswith(cs.RS_WILDCARD_PREFIX) or key in hidden_in_scope:
+                continue
+            base = self._rust_local_qn(value, scope)
+            if base is None or base in seen:
+                continue
+            seen.add(base)
+            if (
+                found := self._rust_glob_module_from_base(
+                    base, head, seen, via_glob_from
+                )
+            ) is not None:
+                return found
+        return None
+
+    def _rust_glob_module_from_base(
+        self,
+        base: str,
+        head: str,
+        seen: set[str],
+        via_glob_from: str,
+    ) -> str | None:
+        hidden = self._rust_names_hidden_from_glob(base, via_glob_from)
+        child = f"{base}{cs.SEPARATOR_DOT}{head}"
+        if self._rust_is_known_module(child):
+            return child
+        if (
+            head not in hidden
+            and (found := self._rust_scope_module(base, head)) is not None
+        ):
+            return found
+        nested_map = self.import_processor.import_mapping.get(base)
+        if not nested_map:
+            return None
+        return self._rust_glob_module_in_map(
+            nested_map, base, head, seen, via_glob_from
+        )
 
     def _decide_rust_local_head(
         self, head_qn: str, rest: list[str], item: str

@@ -325,3 +325,44 @@ def test_local_mod_with_intermediate_alias_shadows_crate_name(
             cs.EdgeResolution.EXACT,
         ),
     }
+
+
+def test_glob_imported_local_module_shadows_crate_name(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    project = temp_repo / "paths"
+    _write(
+        project,
+        {
+            "Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+            "src/lib.rs": "pub fn trim(s: &str) -> &str { s }\n",
+            "examples/glob_shadow.rs": (
+                "mod local {\n"
+                "    pub mod app {\n"
+                "        pub fn trim() {}\n"
+                "    }\n"
+                "}\n"
+                "use self::local::*;\n"
+                "fn main() { app::trim(); }\n"
+            ),
+            "examples/no_glob.rs": 'fn main() { app::trim("ok"); }\n',
+        },
+    )
+    create_and_run_updater(project, mock_ingestor, skip_if_missing="rust")
+    calls = {
+        (call.args[0][2], call.kwargs["properties"][cs.KEY_LINE]): (
+            call.args[2][2],
+            call.kwargs["properties"][cs.KEY_RESOLUTION],
+        )
+        for call in get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+    }
+    assert calls == {
+        ("paths.examples.glob_shadow.main", 7): (
+            "paths.examples.glob_shadow.local.app.trim",
+            cs.EdgeResolution.EXACT,
+        ),
+        ("paths.examples.no_glob.main", 1): (
+            "paths.src.lib.trim",
+            cs.EdgeResolution.EXACT,
+        ),
+    }
