@@ -57,6 +57,8 @@ def _read_workspace_manifest(package_dir: Path, resolved_root: Path) -> _Manifes
     # and manifests resolving outside repo_path (#3721). Use lstat directly so
     # metadata errors (e.g. EACCES) stay unreadable rather than looking absent.
     try:
+        if manifest.is_symlink():
+            return _ManifestName(None)
         entry = os.lstat(manifest)
         if stat.S_ISLNK(entry.st_mode) or not stat.S_ISREG(entry.st_mode):
             return _ManifestName(None)
