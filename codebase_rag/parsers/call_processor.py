@@ -10963,25 +10963,13 @@ class CallProcessor:
             == NodeType.CLASS
         )
 
-    def _js_method_static_side(
+    def _js_receiver_static_side(
         self,
         ctx: _CallScanContext,
         member: Node,
+        receiver: Node | None,
         targets: list[str],
-        call_var_types: dict[str, str] | None,
     ) -> bool | None:
-        _, static = self._js_ts_owned_arg_static_side(
-            member, ctx.module_qn, call_var_types
-        )
-        receiver, _ = _peel_ts_getter_receiver(
-            member.child_by_field_name(cs.FIELD_OBJECT)
-        )
-        if static is not None:
-            if static and self._js_identifier_receiver_shadowed(
-                receiver, ctx.module_qn
-            ):
-                return None
-            return static
         if _ts_cast_target(member) is not None or (
             receiver is not None and receiver.type == cs.TS_NEW_EXPRESSION
         ):
@@ -11001,6 +10989,27 @@ class CallProcessor:
         if receiver.type == cs.TS_SUPER:
             return self._js_ts_is_static_context(member)
         return None
+
+    def _js_method_static_side(
+        self,
+        ctx: _CallScanContext,
+        member: Node,
+        targets: list[str],
+        call_var_types: dict[str, str] | None,
+    ) -> bool | None:
+        _, static = self._js_ts_owned_arg_static_side(
+            member, ctx.module_qn, call_var_types
+        )
+        receiver, _ = _peel_ts_getter_receiver(
+            member.child_by_field_name(cs.FIELD_OBJECT)
+        )
+        if static is not None:
+            if static and self._js_identifier_receiver_shadowed(
+                receiver, ctx.module_qn
+            ):
+                return None
+            return static
+        return self._js_receiver_static_side(ctx, member, receiver, targets)
 
     def _filter_macro_targets(self, call_node: Node, targets: list[str]) -> list[str]:
         # Filter the fan-out by the macro registry: an invocation
