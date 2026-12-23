@@ -142,18 +142,46 @@ class _Search:
                 for row in graph_query.overrides(self.fetch, self.project, seed)
             )
 
+    def _graph_endpoints(self, text: str) -> Iterator[Hit]:
+        rows = graph_query.endpoints(self.fetch, self.project)
+        if not rows and graph_query.capture_gap(
+            self.fetch, self.project, frozenset({cs.RelationshipType.EXPOSES})
+        ):
+            raise _HopFailure(cs.RETRIEVAL_NO_ENDPOINTS)
+        needle = text.casefold()
+        for row in rows:
+            if needle in row["endpoint"].casefold():
+                yield Hit(qualified_name=row["handler"])
+
+    def _graph_seeds(self, text: str, inputs: list[Hit]) -> tuple[list[str], str]:
+        seeds = [h.qualified_name for h in inputs]
+        if seeds:
+            return seeds, text
+        if not text:
+            raise _HopFailure(cs.RETRIEVAL_MISSING_SEED)
+        resolved = [
+            h["qualified_name"]
+            for h in graph_query.resolve(self.fetch, self.project, text)
+            if self.owns(h["qualified_name"])
+        ]
+        return resolved[: self.limit], ""
+
+    def _graph_neighbors(self, op: str, seed: str, filter_text: str) -> Iterator[Hit]:
+        seen: set[str] = set()
+        needle = filter_text.casefold()
+        for name in self._neighbors(op, seed):
+            if name in seen or not self.owns(name) or needle not in name.casefold():
+                continue
+            seen.add(name)
+            yield Hit(qualified_name=name, via=[seed])
+            if len(seen) == self.limit:
+                break
+
     def _graph(self, query: str, inputs: list[Hit]) -> Iterator[Hit]:
         op, _, text = query.partition(" ")
         text = text.strip()
         if op == cs.MCPToolName.ENDPOINTS:
-            rows = graph_query.endpoints(self.fetch, self.project)
-            if not rows and graph_query.capture_gap(
-                self.fetch, self.project, frozenset({cs.RelationshipType.EXPOSES})
-            ):
-                raise _HopFailure(cs.RETRIEVAL_NO_ENDPOINTS)
-            for row in rows:
-                if text.casefold() in row["endpoint"].casefold():
-                    yield Hit(qualified_name=row["handler"])
+            yield from self._graph_endpoints(text)
             return
         if op not in (
             cs.MCPToolName.CALLERS,
@@ -166,32 +194,11 @@ class _Search:
             for symbol in graph_query.resolve(self.fetch, self.project, target):
                 yield Hit(qualified_name=symbol["qualified_name"])
             return
-        seeds = [h.qualified_name for h in inputs]
-        if not seeds:
-            if not text:
-                raise _HopFailure(cs.RETRIEVAL_MISSING_SEED)
-            seeds = [
-                h["qualified_name"]
-                for h in graph_query.resolve(self.fetch, self.project, text)
-                if self.owns(h["qualified_name"])
-            ]
-            seeds = seeds[: self.limit]
-            text = ""
+        seeds, filter_text = self._graph_seeds(text, inputs)
         # Each dependency has already been limited. Truncating the union here
         # could discard an entire branch and hide a second route to the same hit.
         for seed in seeds:
-            seen: set[str] = set()
-            for name in self._neighbors(op, seed):
-                if (
-                    name in seen
-                    or not self.owns(name)
-                    or text.casefold() not in name.casefold()
-                ):
-                    continue
-                seen.add(name)
-                yield Hit(qualified_name=name, via=[seed])
-                if len(seen) == self.limit:
-                    break
+            yield from self._graph_neighbors(op, seed, filter_text)
 
     def _semantic_hits(self, hop: Hop, parents: list[HopResult]) -> list[Hit]:
         if not has_semantic_dependencies():
@@ -286,6 +293,27 @@ def _stop(result: HopResult, conditions: list[str], limit: int) -> str | None:
     return None
 
 
+def _run_fallback_hops(search: _Search, question: str, hops: list[HopResult]) -> None:
+    for kind in ("graph", "semantic"):
+        attempt = Hop(step=len(hops) + 1, type=kind, query=question, depends_on=[])
+        result = search.run(attempt, [])
+        hops.append(result)
+        if result.results:
+            break
+
+
+def _search_status(
+    fallback: bool, hops: list[HopResult], stopped: str | None
+) -> Literal["complete", "partial", "fallback", "stopped"]:
+    if fallback:
+        return "fallback"
+    if any(h.status != "ok" for h in hops):
+        return "partial"
+    if stopped:
+        return "stopped"
+    return "complete"
+
+
 def retrieve(
     store: QueryProtocol, project: str, request: SearchRequest
 ) -> SearchResult:
@@ -303,33 +331,19 @@ def retrieve(
     # Keep its last useful inputs. Only a plan with no evidence starts over.
     fallback = not any(h.results for h in hops)
     if fallback:
-        for kind in ("graph", "semantic"):
-            attempt = Hop(
-                step=len(hops) + 1, type=kind, query=request.question, depends_on=[]
-            )
-            result = search.run(attempt, [])
-            hops.append(result)
-            if result.results:
-                break
+        _run_fallback_hops(search, request.question, hops)
     consumed = {step for h in hops if h.results for step in h.depends_on}
     merged = _merge(hit for h in hops for hit in h.results)
     final = _merge(hit for h in hops if h.step not in consumed for hit in h.results)
-    response = SearchResult(
+    return SearchResult(
         project=project,
-        status="complete",
+        status=_search_status(fallback, hops, stopped),
         confidence=strategy.confidence if strategy else None,
         stopped_by=stopped,
         hops=hops,
         merged=merged,
         final=final[: request.top_k],
     )
-    if fallback:
-        response.status = "fallback"
-    elif any(h.status != "ok" for h in hops):
-        response.status = "partial"
-    elif stopped:
-        response.status = "stopped"
-    return response
 
 
 def search_response(
@@ -345,11 +359,11 @@ def search_response(
         strategy = None
         if plan is not None or stop_conditions or confidence is not None:
             strategy = RetrievalPlan.model_validate(
-                dict(
-                    plan=plan,
-                    stop_conditions=stop_conditions or [],
-                    confidence=confidence,
-                )
+                {
+                    "plan": plan,
+                    "stop_conditions": stop_conditions or [],
+                    "confidence": confidence,
+                }
             )
         request = SearchRequest(
             question=natural_language_query, top_k=top_k, strategy=strategy

@@ -73,7 +73,8 @@ async def test_plan_is_a_read_only_mcp_tool_with_a_three_step_trail(
     meta = registry.get_tool_handler("intelligent_code_search")
     assert meta is not None
     handler, as_json = meta
-    assert as_json and "intelligent_code_search" in cs.MCP_READ_ONLY_TOOLS
+    assert as_json
+    assert "intelligent_code_search" in cs.MCP_READ_ONLY_TOOLS
     response = await handler(
         natural_language_query="Which tests cover payment?", project="shop", plan=_GRAPH
     )
@@ -338,8 +339,10 @@ async def test_client_accepts_the_planner_wire_formats_and_owns_scope(
     name, args = server.call_tool.await_args.args
     assert name == "intelligent_code_search"
     assert args["plan"][2]["query"] == "tests_reaching"
-    assert args["confidence"] == 0.9 and args["stop_conditions"] == ["enough_results"]
-    assert args["project"] == "shop" and args["top_k"] == 3
+    assert args["confidence"] == 0.9
+    assert args["stop_conditions"] == ["enough_results"]
+    assert args["project"] == "shop"
+    assert args["top_k"] == 3
 
 
 async def test_unavailable_planner_and_scope_override_use_scoped_fallback() -> None:
