@@ -13580,6 +13580,46 @@ class GraphUpdater:
         self._reingest_pinned_sources[key] = raw
         return self._delombok_overlay.get(key, raw)
 
+    def _queue_reingest_flow_callers(
+        self,
+        caller_keys: list[str],
+        taken: set[str],
+        passers: dict[str, Path],
+        planned_bytes: dict[str, bytes],
+    ) -> list[tuple[Path, str, bytes]]:
+        queued: list[tuple[Path, str, bytes]] = []
+        for key in caller_keys:
+            # The keys come from the graph: a file replaced by a link
+            # since it was indexed must not be read through it, and an
+            # ignored one is not parsed, as for every other re-parsed file.
+            if key in taken or (path := self._member_file_on_disk(key)) is None:
+                continue
+            if (data := self._pin_reingest_overlay(planned_bytes, key, path)) is None:
+                continue
+            taken.add(key)
+            passers[key] = path
+            queued.append((path, key, data))
+        return queued
+
+    def _read_reingest_flow_file(
+        self,
+        key: str,
+        planned_bytes: dict[str, bytes],
+        changed_keys: set[str],
+    ) -> tuple[Path, bytes] | None:
+        if (path := self._member_file_on_disk(key)) is None:
+            return None
+        try:
+            raw = _read_planned_bytes(planned_bytes, key, path)
+        except OSError:
+            if not self._changes_only_js_config(changed_keys):
+                raise
+            self._mark_unreadable_for_retry([key])
+            return None
+        if raw is None:
+            return None
+        return path, self._delombok_overlay.get(key, raw)
+
     def _reingest_callable_flow_passers(
         self,
         present: dict[str, Path],
@@ -13590,42 +13630,20 @@ class GraphUpdater:
         """On-disk files the re-parse needs to re-derive a callable-flow edge
         out of a re-parsed file, beside `present` and the files it `joined`."""
         passers: dict[str, Path] = {}
-        taken = {*present, *gone, *joined}
+        changed_keys = {*present, *gone}
+        taken = {*changed_keys, *joined}
         # Raw bytes read while planning the flow closure: every file included in
         # the re-parse is pinned in `_reingest_pinned_sources` so interface
         # judgment, flow planning, parsing and hashing observe the same bytes.
         planned_bytes: dict[str, bytes] = dict(self._reingest_pinned_sources)
 
         def queue_callers(caller_keys: list[str]) -> list[tuple[Path, str, bytes]]:
-            queued: list[tuple[Path, str, bytes]] = []
-            for key in caller_keys:
-                # The keys come from the graph: a file replaced by a link
-                # since it was indexed must not be read through it, and an
-                # ignored one is not parsed, as for every other re-parsed file.
-                if key in taken or (path := self._member_file_on_disk(key)) is None:
-                    continue
-                if (
-                    data := self._pin_reingest_overlay(planned_bytes, key, path)
-                ) is None:
-                    continue
-                taken.add(key)
-                passers[key] = path
-                queued.append((path, key, data))
-            return queued
+            return self._queue_reingest_flow_callers(
+                caller_keys, taken, passers, planned_bytes
+            )
 
         def read(key: str) -> tuple[Path, bytes] | None:
-            if (path := self._member_file_on_disk(key)) is None:
-                return None
-            try:
-                raw = _read_planned_bytes(planned_bytes, key, path)
-            except OSError:
-                if not self._changes_only_js_config({*present, *gone}):
-                    raise
-                self._mark_unreadable_for_retry([key])
-                return None
-            if raw is None:
-                return None
-            return path, self._delombok_overlay.get(key, raw)
+            return self._read_reingest_flow_file(key, planned_bytes, changed_keys)
 
         initial = [
             (path, key, data)
