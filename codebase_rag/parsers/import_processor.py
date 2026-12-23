@@ -1,3 +1,4 @@
+import hashlib
 import os
 import posixpath
 import re
@@ -635,28 +636,61 @@ def _is_js_whole_module_import(entry: DeferredImportEdge) -> bool:
     )
 
 
-def _load_jsonc(path: Path) -> dict | None:
-    # tsconfig.json is JSONC (comments, trailing commas, a BOM), read the way
-    # TypeScript reads it. A config that still is not JSON, or that cannot be
-    # read or decoded, loses its `paths` and `baseUrl`, so every alias import
-    # turns external: say which file.
+type _JsoncReadCache = dict[Path, tuple[dict | None, str]]
+
+
+def _read_file_digest(path: Path) -> str:
+    if not is_regular_file(path):
+        return ""
     try:
-        stat = path.stat()
+        return hashlib.md5(path.read_bytes(), usedforsecurity=False).hexdigest()
     except OSError:
-        return None
-    try:
-        text = path.read_text(encoding=cs.ENCODING_UTF8_SIG)
-    except (OSError, UnicodeDecodeError):
-        _warn_unparseable_tsconfig(path, stat.st_mtime_ns)
-        return None
+        return cs.HASH_CACHE_UNREADABLE
+
+
+def _parse_jsonc_text(path: Path, text: str, mtime_ns: int) -> dict | None:
     for source in (text, strip_jsonc(text)):
         try:
             parsed = loads_json(source)
         except ValueError:
             continue
         return parsed if isinstance(parsed, dict) else None
-    _warn_unparseable_tsconfig(path, stat.st_mtime_ns)
+    _warn_unparseable_tsconfig(path, mtime_ns)
     return None
+
+
+def _read_jsonc_with_digest(path: Path) -> tuple[dict | None, str]:
+    # tsconfig.json is JSONC (comments, trailing commas, a BOM), read the way
+    # TypeScript reads it. A config that still is not JSON, or that cannot be
+    # read or decoded, loses its `paths` and `baseUrl`, so every alias import
+    # turns external: say which file.
+    if not is_regular_file(path):
+        return None, ""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None, cs.HASH_CACHE_UNREADABLE
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        _warn_unparseable_tsconfig(path, stat.st_mtime_ns)
+        return None, cs.HASH_CACHE_UNREADABLE
+    digest = hashlib.md5(raw, usedforsecurity=False).hexdigest()
+    try:
+        text = raw.decode(cs.ENCODING_UTF8_SIG)
+    except UnicodeDecodeError:
+        _warn_unparseable_tsconfig(path, stat.st_mtime_ns)
+        return None, digest
+    return _parse_jsonc_text(path, text, stat.st_mtime_ns), digest
+
+
+def _load_jsonc(path: Path, reads: _JsoncReadCache | None = None) -> dict | None:
+    if reads is not None and path in reads:
+        return reads[path][0]
+    result = _read_jsonc_with_digest(path)
+    if reads is not None:
+        reads[path] = result
+    return result[0]
 
 
 @lru_cache(maxsize=256)
@@ -802,45 +836,74 @@ _ts_alias_candidates = tc.ts_alias_candidates
 _ts_alias_target = tc.ts_alias_target
 
 
-def _tsconfig_extended_keys(repo_path: Path) -> frozenset[str]:
+def _collect_extended_candidates(
+    keys: set[str], data: dict, cfg: Path, repo_path: Path
+) -> None:
+    for written in _tsconfig_extends_entries(data, cfg):
+        keys.update(
+            candidate.relative_to(repo_path).as_posix()
+            for candidate in (written, _with_tsconfig_extension(written))
+            if candidate != repo_path and candidate.is_relative_to(repo_path)
+        )
+
+
+def _scan_tsconfig_extended(
+    repo_path: Path,
+    reads: _JsoncReadCache | None = None,
+    found: Sequence[Path] | None = None,
+) -> tuple[frozenset[str], dict[str, str]]:
     # Every file an `extends` chain of a found config may name, repo-relative,
-    # there or not: a base under any name or at any depth decides `baseUrl`
+    # there or not, paired with the digest of the bytes read for it (or empty
+    # when absent): a base under any name or at any depth decides `baseUrl`
     # and `customConditions` for the configs extending it, and no search by
     # file name finds it, so a sync knows it only from this list. Both
     # spellings of an entry are kept, so a base created later under the one
     # TypeScript would pick is a change to the rules too.
+    cache: _JsoncReadCache = {} if reads is None else reads
     keys: set[str] = set()
-    pending = _find_tsconfig_files(repo_path)
+    pending = list(_find_tsconfig_files(repo_path) if found is None else found)
     seen: set[Path] = set()
     while pending:
         cfg = pending.pop()
-        if cfg in seen or not (data := _load_jsonc(cfg)):
+        if cfg in seen or not (data := _load_jsonc(cfg, cache)):
             continue
         seen.add(cfg)
-        for written in _tsconfig_extends_entries(data, cfg):
-            keys.update(
-                candidate.relative_to(repo_path).as_posix()
-                for candidate in (written, _with_tsconfig_extension(written))
-                if candidate != repo_path and candidate.is_relative_to(repo_path)
-            )
+        _collect_extended_candidates(keys, data, cfg, repo_path)
         pending.extend(_tsconfig_extends(data, cfg, repo_path))
-    return frozenset(keys)
+    digests = {
+        key: (
+            cache[path][1]
+            if (path := repo_path / key) in cache
+            else _read_file_digest(path)
+        )
+        for key in sorted(keys)
+    }
+    return frozenset(keys), digests
+
+
+def _tsconfig_extended_keys(repo_path: Path) -> frozenset[str]:
+    return _scan_tsconfig_extended(repo_path)[0]
 
 
 def _tsconfig_base_url(
-    cfg: Path, repo_path: Path, seen: frozenset[Path] = frozenset()
+    cfg: Path,
+    repo_path: Path,
+    seen: frozenset[Path] = frozenset(),
+    reads: _JsoncReadCache | None = None,
 ) -> str | None:
     # The repo-relative prefix `cfg`'s effective `baseUrl` names: its own, or
     # one inherited through `extends`, which TypeScript resolves against the
     # config that declares it (an app extending the root `tsconfig.base.json`).
-    data = _load_jsonc(cfg) if cfg not in seen else None
+    data = _load_jsonc(cfg, reads) if cfg not in seen else None
     if not data:
         return None
     options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
     if isinstance(options, dict) and _declared_base_url(options) is not None:
         return _tsconfig_dir_prefix(cfg, repo_path) + _tsconfig_base_prefix(options)
     for parent in _tsconfig_extends(data, cfg, repo_path):
-        if (base := _tsconfig_base_url(parent, repo_path, seen | {cfg})) is not None:
+        if (
+            base := _tsconfig_base_url(parent, repo_path, seen | {cfg}, reads)
+        ) is not None:
             return base
     return None
 
@@ -864,12 +927,15 @@ def _ts_base_urls(
 
 
 def _tsconfig_custom_conditions(
-    cfg: Path, repo_path: Path, seen: frozenset[Path] = frozenset()
+    cfg: Path,
+    repo_path: Path,
+    seen: frozenset[Path] = frozenset(),
+    reads: _JsoncReadCache | None = None,
 ) -> frozenset[str] | None:
     # `cfg`'s effective `customConditions`: its own list, or one inherited
     # through `extends`. An array option is replaced, not merged, by the
     # config that sets it. None when no config in the chain declares one.
-    data = _load_jsonc(cfg) if cfg not in seen else None
+    data = _load_jsonc(cfg, reads) if cfg not in seen else None
     if not data:
         return None
     options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
@@ -878,7 +944,7 @@ def _tsconfig_custom_conditions(
     ):
         return frozenset(c for c in declared if isinstance(c, str))
     for parent in _tsconfig_extends(data, cfg, repo_path):
-        inherited = _tsconfig_custom_conditions(parent, repo_path, seen | {cfg})
+        inherited = _tsconfig_custom_conditions(parent, repo_path, seen | {cfg}, reads)
         if inherited is not None:
             return inherited
     return None
@@ -901,7 +967,11 @@ def _ts_custom_conditions(
     return tuple(sorted(governing, key=lambda item: -len(item[0])))
 
 
-def _load_tsconfig_rules(repo_path: Path) -> tuple[TsconfigRules, ...]:
+def _load_tsconfig_rules(
+    repo_path: Path,
+    reads: _JsoncReadCache | None = None,
+    found: Sequence[Path] | None = None,
+) -> tuple[TsconfigRules, ...]:
     # Every config `_find_tsconfig_files` finds, in its order, with what
     # resolution reads of it: the `paths` aliases of each, and the `baseUrl`
     # and `customConditions` of the first in each directory, the file that
@@ -911,20 +981,27 @@ def _load_tsconfig_rules(repo_path: Path) -> tuple[TsconfigRules, ...]:
     # (docs/reports/PHASE4_JSTS.md, section 7).
     governed: set[str] = set()
     rules: list[TsconfigRules] = []
-    for cfg in _find_tsconfig_files(repo_path):
+    for cfg in _find_tsconfig_files(repo_path) if found is None else found:
         directory = _tsconfig_dir_prefix(cfg, repo_path)
-        rules.append(_tsconfig_rules(cfg, repo_path, directory not in governed))
+        rules.append(_tsconfig_rules(cfg, repo_path, directory not in governed, reads))
         governed.add(directory)
     return tuple(rules)
 
 
-def _tsconfig_rules(cfg: Path, repo_path: Path, governs: bool) -> TsconfigRules:
+def _tsconfig_rules(
+    cfg: Path,
+    repo_path: Path,
+    governs: bool,
+    reads: _JsoncReadCache | None = None,
+) -> TsconfigRules:
     # A file that governs no directory has its `extends` chain left unread,
     # as the separate loaders left it: only its own aliases count.
     directory = _tsconfig_dir_prefix(cfg, repo_path)
-    data = _load_jsonc(cfg)
-    base_url = _tsconfig_base_url(cfg, repo_path) if governs else None
-    conditions = _tsconfig_custom_conditions(cfg, repo_path) if governs else None
+    data = _load_jsonc(cfg, reads)
+    base_url = _tsconfig_base_url(cfg, repo_path, reads=reads) if governs else None
+    conditions = (
+        _tsconfig_custom_conditions(cfg, repo_path, reads=reads) if governs else None
+    )
     return TsconfigRules(
         path=cfg.relative_to(repo_path).as_posix(),
         directory=directory,
@@ -962,16 +1039,24 @@ class _TsconfigIndex(NamedTuple):
     custom_conditions: tuple[tuple[str, frozenset[str]], ...]
     # The files `extends` chains name (`_tsconfig_extended_keys`).
     extended_keys: frozenset[str]
+    # Digests captured when the rule loader read each extended config.
+    extended_digests: dict[str, str]
 
 
 def _load_tsconfig_index(repo_path: Path) -> _TsconfigIndex:
-    configs = _load_tsconfig_rules(repo_path)
+    reads: _JsoncReadCache = {}
+    found = _find_tsconfig_files(repo_path)
+    configs = _load_tsconfig_rules(repo_path, reads=reads, found=found)
+    extended_keys, extended_digests = _scan_tsconfig_extended(
+        repo_path, reads=reads, found=found
+    )
     return _TsconfigIndex(
         configs,
         [alias for rules in configs for alias in rules.aliases],
         _ts_base_urls(configs),
         _ts_custom_conditions(configs),
-        _tsconfig_extended_keys(repo_path),
+        extended_keys,
+        extended_digests,
     )
 
 
@@ -2591,6 +2676,7 @@ class ImportProcessor:
         "js_ts_package_imports",
         "_tsconfig_rules",
         "_tsconfig_extended_keys",
+        "_tsconfig_extended_digests",
         "_js_workspace_packages",
         "stdlib_extractor",
         "_is_local_module_cached",
@@ -2880,6 +2966,7 @@ class ImportProcessor:
         # reach. A project with no JS/TS reads none of them.
         self._tsconfig_rules: _TsconfigIndex | None = None
         self._tsconfig_extended_keys: frozenset[str] | None = None
+        self._tsconfig_extended_digests: dict[str, str] | None = None
         self._js_workspace_packages: list[tuple[str, Path]] | None = None
         self.stdlib_extractor = StdlibExtractor(
             function_registry, repo_path, project_name
@@ -8322,12 +8409,27 @@ class ImportProcessor:
             self._js_workspace_packages = discover_js_workspace_packages(self.repo_path)
         return self._js_workspace_packages
 
+    def _ensure_extended_config_scan(self) -> tuple[frozenset[str], dict[str, str]]:
+        if (
+            self._tsconfig_extended_keys is None
+            or self._tsconfig_extended_digests is None
+        ):
+            keys, digests = _scan_tsconfig_extended(self.repo_path)
+            self._tsconfig_extended_keys = keys
+            self._tsconfig_extended_digests = digests
+        return self._tsconfig_extended_keys, self._tsconfig_extended_digests
+
     def _js_extended_config_keys(self) -> frozenset[str]:
         if self._tsconfig_rules is not None:
             return self._tsconfig_rules.extended_keys
-        if self._tsconfig_extended_keys is None:
-            self._tsconfig_extended_keys = _tsconfig_extended_keys(self.repo_path)
-        return self._tsconfig_extended_keys
+        return self._ensure_extended_config_scan()[0]
+
+    def js_extended_config_digests(self) -> dict[str, str]:
+        """Repo-relative extended tsconfig paths mapped to the content digests
+        captured when the rule loader last read them."""
+        if self._tsconfig_rules is not None:
+            return dict(self._tsconfig_rules.extended_digests)
+        return dict(self._ensure_extended_config_scan()[1])
 
     def reads_js_resolution_config(self, key: str) -> bool:
         """Whether the rules a JS/TS import resolves by are read from the file
@@ -8342,6 +8444,7 @@ class ImportProcessor:
         # so the memo is all that holds its old answer.
         self._tsconfig_rules = None
         self._tsconfig_extended_keys = None
+        self._tsconfig_extended_digests = None
         self._js_workspace_packages = None
         self.reset_js_path_caches()
 

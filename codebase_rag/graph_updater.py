@@ -2418,6 +2418,7 @@ class GraphUpdater:
         # hashes the files it was handed alone.
         self._js_ts_walk_hashes: FileHashCache | None = None
         self._js_ts_resolution_changed = False
+        self._js_resolution_rules_refreshed = False
         self._pending_js_config_hashes: dict[str, str] | None = None
         # Whether this run or re-ingest folds its JS/TS files on the engine,
         # decided before its first write (`_js_ts_preview_ready`).
@@ -3833,12 +3834,27 @@ class GraphUpdater:
             return cs.HASH_CACHE_UNREADABLE
 
     def _js_excluded_config_hashes(self) -> dict[str, str]:
-        extended = self.factory.import_processor._js_extended_config_keys()
+        digests = self.factory.import_processor.js_extended_config_digests()
         return {
-            key: self._js_excluded_config_digest(key)
-            for key in sorted(extended)
+            key: digest
+            for key, digest in digests.items()
             if self._reingest_ignored(self.repo_path / key)
         }
+
+    def _should_refresh_js_excluded_config_hashes(
+        self, touched_keys: Collection[str], *, is_full_build: bool = False
+    ) -> bool:
+        if is_full_build or self._js_resolution_rules_refreshed:
+            return True
+        imports = self.factory.import_processor
+        return any(imports.reads_js_resolution_config(key) for key in touched_keys)
+
+    def _merge_js_ts_walk_excluded_hashes(self, excluded: Mapping[str, str]) -> None:
+        if self._js_ts_walk_hashes is None or not excluded:
+            return
+        present = {key: digest for key, digest in excluded.items() if digest}
+        if present:
+            self._js_ts_walk_hashes = {**self._js_ts_walk_hashes, **present}
 
     def _changed_excluded_js_configs(self) -> set[str]:
         previous = _load_hash_cache(self._js_excluded_config_state_path())
@@ -3891,11 +3907,9 @@ class GraphUpdater:
         return untouched
 
     def _reingest_refresh_js_config_hashes(self, touched_keys: Collection[str]) -> None:
-        imports = self.factory.import_processor
-        if self._js_excluded_config_state_path().exists() or any(
-            imports.reads_js_resolution_config(key) for key in touched_keys
-        ):
-            self._persist_js_excluded_config_hashes(self._js_excluded_config_hashes())
+        if not self._should_refresh_js_excluded_config_hashes(touched_keys):
+            return
+        self._persist_js_excluded_config_hashes(self._js_excluded_config_hashes())
 
     def _js_ts_member_groups(self) -> JsTsMemberGroups:
         """The capture groups the run writes JS/TS's members for, which the
@@ -4820,6 +4834,7 @@ class GraphUpdater:
         self._js_ts_engine_walk = None
         self._js_ts_walk_hashes = None
         self._js_ts_resolution_changed = False
+        self._js_resolution_rules_refreshed = False
         self._pending_js_config_hashes = None
         self._go_engine_index = None
         self._go_engine_calls = None
@@ -8022,6 +8037,7 @@ class GraphUpdater:
             return set()
         if not isinstance(self.ingestor, QueryProtocol):
             import_processor.reset_js_resolution_rules()
+            self._js_resolution_rules_refreshed = True
             return set()
         try:
             rows = self._project_module_rows()
@@ -8031,6 +8047,7 @@ class GraphUpdater:
         if self._registry_unread:
             raise RuntimeError(ls.REINGEST_MODULE_PATHS_UNKNOWN)
         import_processor.reset_js_resolution_rules()
+        self._js_resolution_rules_refreshed = True
         return {
             path
             for row in rows
@@ -10988,18 +11005,16 @@ class GraphUpdater:
     ) -> None:
         if self._single_file is not None:
             return
-        imports = self.factory.import_processor
-        should_refresh = (
-            is_full_build
-            or self._js_excluded_config_state_path().exists()
-            or any(imports.reads_js_resolution_config(key) for key in touched_keys)
-        )
-        if not should_refresh:
+        if not self._should_refresh_js_excluded_config_hashes(
+            touched_keys, is_full_build=is_full_build
+        ):
+            self._merge_js_ts_walk_excluded_hashes(
+                _load_hash_cache(self._js_excluded_config_state_path())
+            )
             return
         current = self._js_excluded_config_hashes()
         self._pending_js_config_hashes = current
-        if self._js_ts_walk_hashes is not None and current:
-            self._js_ts_walk_hashes = {**self._js_ts_walk_hashes, **current}
+        self._merge_js_ts_walk_excluded_hashes(current)
 
     def _clear_uncached_reparse_state(
         self, filepath: Path, is_new: bool, pre_cleared: set[Path]
@@ -14709,6 +14724,10 @@ class GraphUpdater:
             # ever parsed and the map would never shrink on the retained
             # updater this fix exists for.
             self._prune_stale_seeded_module_qns(set(reparse.values()))
+            if self._js_resolution_rules_refreshed:
+                self._merge_js_ts_walk_excluded_hashes(
+                    self._js_excluded_config_hashes()
+                )
             self._reingest_resolve(reparse, captured)
         finally:
             self._reingest_rows_then_trace_edges(captured_trace, gone.keys())

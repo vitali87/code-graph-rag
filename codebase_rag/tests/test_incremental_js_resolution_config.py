@@ -549,3 +549,142 @@ def test_an_excluded_inherited_config_refreshes_importers_without_indexing_itsel
     assert before != fresh
     assert synced == fresh, sorted(synced[1] ^ fresh[1])
     assert all("settings/base.json" not in str(node) for node in store.nodes.values())
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_an_unrelated_reingest_preserves_pending_excluded_config_change(
+    temp_repo: Path, held: bool
+) -> None:
+    files = {
+        "src/one/shared.ts": _helper(1),
+        "src/two/shared.ts": _helper(2),
+        "src/app.ts": (
+            "import { helper } from 'shared'\n\n"
+            "export function main(): number {\n  return helper()\n}\n"
+        ),
+        "tsconfig.json": _json({"extends": "./settings/base.json"}),
+        "settings/base.json": _base_url("one"),
+        "unrelated.py": "def run() -> int:\n    return 1\n",
+    }
+    root = temp_repo / "proj"
+    _materialise(root, files)
+    store = _StatefulIngestor()
+    parsers, queries = load_parsers()
+    excludes = frozenset({"settings"})
+
+    def make_updater(ingestor: _StatefulIngestor, repo_root: Path) -> GraphUpdater:
+        return GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo_root,
+            parsers=parsers,
+            queries=queries,
+            project_name="proj",
+            exclude_paths=excludes,
+        )
+
+    updater = make_updater(store, root)
+    updater.run(force=True)
+    before = _snapshot(store)
+
+    _write_after_cache(root, "settings/base.json", _base_url("two"))
+    _write_after_cache(root, "unrelated.py", "def run() -> int:\n    return 2\n")
+
+    scoped = updater if held else make_updater(store, root)
+    report = scoped.reingest(["unrelated.py"])
+    assert report.reparsed == ("unrelated.py",)
+    assert "src/app.ts" not in report.affected
+
+    # The unrelated re-ingest did not refresh JS/TS importers, so the saved
+    # excluded-config hash stays at `one` and the next sync picks up `two`.
+    (updater if held else make_updater(store, root)).run(force=False)
+
+    clean_root = temp_repo / "clean" / "proj"
+    clean_root.parent.mkdir()
+    _materialise(
+        clean_root,
+        {
+            **files,
+            "settings/base.json": _base_url("two"),
+            "unrelated.py": "def run() -> int:\n    return 2\n",
+        },
+    )
+    clean = _StatefulIngestor()
+    make_updater(clean, clean_root).run(force=True)
+
+    synced, fresh = _snapshot(store), _snapshot(clean)
+    assert before != fresh
+    assert synced == fresh, sorted(synced[1] ^ fresh[1])
+
+
+@pytest.mark.parametrize("mode", ["run", "reingest"])
+def test_excluded_config_persists_digest_resolved_against_across_mid_run_edit(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    files = {
+        "src/one/shared.ts": _helper(1),
+        "src/two/shared.ts": _helper(2),
+        "src/three/shared.ts": _helper(3),
+        "src/app.ts": (
+            "import { helper } from 'shared'\n\n"
+            "export function main(): number {\n  return helper()\n}\n"
+        ),
+        "tsconfig.json": _json({"extends": "./settings/base.json"}),
+        "settings/base.json": _base_url("one"),
+    }
+    root = temp_repo / "proj"
+    _materialise(root, files)
+    store = _StatefulIngestor()
+    parsers, queries = load_parsers()
+    excludes = frozenset({"settings"})
+
+    def make_updater(ingestor: _StatefulIngestor, repo_root: Path) -> GraphUpdater:
+        return GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo_root,
+            parsers=parsers,
+            queries=queries,
+            project_name="proj",
+            exclude_paths=excludes,
+        )
+
+    if mode == "run":
+        updater = make_updater(store, root)
+        orig_stash = updater._stash_js_excluded_config_hashes
+
+        def mutate_before_stash(is_full_build: bool, touched_keys: set[str]) -> None:
+            _write_after_cache(root, "settings/base.json", _base_url("two"))
+            orig_stash(is_full_build, touched_keys)
+
+        monkeypatch.setattr(
+            updater, "_stash_js_excluded_config_hashes", mutate_before_stash
+        )
+        updater.run(force=True)
+        final_target = "two"
+    else:
+        make_updater(store, root).run(force=True)
+        _write_after_cache(root, "settings/base.json", _base_url("two"))
+        updater = make_updater(store, root)
+        orig_refresh = updater._reingest_refresh_js_config_hashes
+
+        def mutate_before_refresh(touched_keys: tuple[str, ...]) -> None:
+            _write_after_cache(root, "settings/base.json", _base_url("three"))
+            orig_refresh(touched_keys)
+
+        monkeypatch.setattr(
+            updater, "_reingest_refresh_js_config_hashes", mutate_before_refresh
+        )
+        updater.reingest(["settings/base.json"])
+        final_target = "three"
+
+    before_follow_up = _snapshot(store)
+    make_updater(store, root).run(force=False)
+
+    clean_root = temp_repo / "clean" / "proj"
+    clean_root.parent.mkdir()
+    _materialise(clean_root, {**files, "settings/base.json": _base_url(final_target)})
+    clean = _StatefulIngestor()
+    make_updater(clean, clean_root).run(force=True)
+
+    synced, fresh = _snapshot(store), _snapshot(clean)
+    assert before_follow_up != fresh
+    assert synced == fresh, sorted(synced[1] ^ fresh[1])
