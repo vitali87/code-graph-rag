@@ -566,6 +566,7 @@ class TreeSitterModule(StrEnum):
 # everywhere EXCEPT Cargo's first-party src/bin/ binary layout.
 DIR_BIN = "bin"
 DIR_SRC = "src"
+LUA_MODULE_ROOTS = ("lua", DIR_SRC, "lib")
 
 # Default-excluded directory names that hold first-party, committed source as
 # often as build output: Dart's `bin/` entry point, npm and gem executables, a
