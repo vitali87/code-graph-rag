@@ -337,8 +337,10 @@ def test_the_machine_id_is_stable_and_not_the_raw_hardware_uuid(
     monkeypatch.setattr(process_owner, "_macos_is_virtual", lambda: False)
     machine = process_owner._macos_machine()
 
-    assert machine and machine == process_owner._macos_machine()
-    assert "-" not in machine and "|" not in machine
+    assert machine
+    assert machine == process_owner._macos_machine()
+    assert "-" not in machine
+    assert "|" not in machine
 
 
 @pytest.mark.usefixtures("fresh_identity")
