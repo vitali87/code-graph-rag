@@ -25,7 +25,7 @@ Scoped to: open-location-code
 ┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
 ┃ Relationship Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
-│ CALLS               │   853 │
+│ CALLS               │   864 │
 │ IMPORTS             │   551 │
 │ DEFINES             │   501 │
 │ CONTAINS_FILE       │   330 │
@@ -34,17 +34,17 @@ Scoped to: open-location-code
 │ CONTAINS_MODULE     │   144 │
 │ REFERENCES          │   120 │
 │ CONTAINS_FOLDER     │   111 │
-│ INSTANTIATES        │    75 │
+│ INSTANTIATES        │    86 │
 │ LINKS_TO            │    69 │
 │ ACCEPTS             │    43 │
 │ RETURNS             │    41 │
 │ DEPENDS_ON_EXTERNAL │    23 │
-│ IMPLEMENTS          │    21 │
+│ IMPLEMENTS          │    20 │
 │ OVERRIDES           │    18 │
 │ INHERITS            │    15 │
 │ CONTAINS_PACKAGE    │     3 │
 ├─────────────────────┼───────┤
-│ Total Relationships │ 3,418 │
+│ Total Relationships │ 3,439 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...
