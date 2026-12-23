@@ -7,7 +7,7 @@ import re
 import shlex
 import sys
 import uuid
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -302,29 +302,19 @@ _CAPTURE_READ_BY: dict[cs.MCPToolName, frozenset[cs.RelationshipType]] = {
 }
 
 
-async def _run_in_thread[**P, T](
-    fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
-) -> T:
-    """`asyncio.to_thread` that a cancelled request cannot outrun.
+async def _await_to_completion[T](awaitable: Awaitable[T]) -> T:
+    """Await `awaitable` in its own task so a cancelled request cannot outrun it.
 
-    Cancelling a request cancels its handler, but no thread can be stopped:
-    with a bare `to_thread` the handler unwound at once, its `async with
-    self._ingestor_lock` released, and the next mutating call ran while the
-    thread was still writing. A `delete_project` under a cancelled
-    `index_repository` left 13,404 orphan nodes that every later sync and
-    delete missed (issue #2920). The cancellation is delivered once the
-    thread has ended, so a lock taken around this call is held as long as
-    the work it guards runs.
-
-    What is delivered then has to be the cancellation that arrived, never a
-    new one. The server cancels a request through that request's anyio scope,
-    which catches only its own cancellation: any other passed it, ended the
-    session's task group, and shut the server down for every later call.
+    What is delivered once `work` finishes has to be the cancellation that
+    arrived, never a new one. The server cancels a request through that
+    request's anyio scope, which catches only its own cancellation: any other
+    passed it, ended the session's task group, and shut the server down for
+    every later call.
     """
-    work = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
+    work = asyncio.ensure_future(awaitable)
     cancellation: asyncio.CancelledError | None = None
     # anyio cancels a task again on every pass of the event loop until it
-    # leaves the scope, which kept the loop spinning for as long as the thread
+    # leaves the scope, which kept the loop spinning for as long as the work
     # ran. Shielded, the scope's cancellation waits for the checkpoint below;
     # the loop here is for a plain `Task.cancel()`, which no shield holds back.
     with anyio.CancelScope(shield=True):
@@ -348,6 +338,23 @@ async def _run_in_thread[**P, T](
             raise exc from failure
         raise
     return work.result()
+
+
+async def _run_in_thread[**P, T](
+    fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
+) -> T:
+    """`asyncio.to_thread` that a cancelled request cannot outrun.
+
+    Cancelling a request cancels its handler, but no thread can be stopped:
+    with a bare `to_thread` the handler unwound at once, its `async with
+    self._ingestor_lock` released, and the next mutating call ran while the
+    thread was still writing. A `delete_project` under a cancelled
+    `index_repository` left 13,404 orphan nodes that every later sync and
+    delete missed (issue #2920). The cancellation is delivered once the
+    thread has ended, so a lock taken around this call is held as long as
+    the work it guards runs.
+    """
+    return await _await_to_completion(asyncio.to_thread(fn, *args, **kwargs))
 
 
 def _plain_function(tool: Tool) -> ToolFuncPlain[...]:
@@ -2840,8 +2847,13 @@ class MCPToolsRegistry:
         async with self._ingestor_lock:
             self._structural_written = []
             try:
-                result = await _plain_function(self._structural_editor_tool)(
-                    pattern=pattern, rewrite=rewrite, language=language, dry_run=dry_run
+                result = await _await_to_completion(
+                    _plain_function(self._structural_editor_tool)(
+                        pattern=pattern,
+                        rewrite=rewrite,
+                        language=language,
+                        dry_run=dry_run,
+                    )
                 )
             except asyncio.CancelledError:
                 if not dry_run and self._structural_written:

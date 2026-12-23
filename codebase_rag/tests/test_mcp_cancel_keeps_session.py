@@ -297,3 +297,64 @@ async def test_cancelling_file_edit_still_refreshes_graph_before_unlocking(
     assert gate.finished.is_set()
     assert "return 2" in (repo / "lib.py").read_text(encoding="utf-8")
     assert delta_calls == [["lib.py"]]
+
+
+@pytest.mark.asyncio
+async def test_cancelling_structural_replace_waits_for_worker_and_refreshes_graph(
+    repo: Path, gate: _Gate
+) -> None:
+    target = repo / "lib.py"
+    target.write_text("def helper():\n    return 1\n", encoding="utf-8")
+
+    registry = MCPToolsRegistry(
+        project_root=str(repo), ingestor=MagicMock(), cypher_gen=MagicMock()
+    )
+    delta_calls: list[list[str]] = []
+
+    def record_delta(paths: list[str]) -> str:
+        delta_calls.append(paths)
+        return ""
+
+    def gated_replace(
+        _pattern: str,
+        _rewrite: str,
+        *,
+        language: str | None = None,
+        dry_run: bool = True,
+        skipped: list[str] | None = None,
+    ) -> list[dict[str, object]]:
+        del language, skipped
+        gate()
+        if not dry_run:
+            target.write_text("def helper():\n    return 2\n", encoding="utf-8")
+        return [
+            {
+                "file": "lib.py",
+                "matches": 1,
+                "diff": "-    return 1\n+    return 2\n",
+                "applied": not dry_run,
+            }
+        ]
+
+    with (
+        patch("codebase_rag.tools.structural_editor.has_ast_grep", return_value=True),
+        patch.object(
+            type(registry.ast_grep_service), "replace", side_effect=gated_replace
+        ),
+        patch.object(registry, "_delta_after_write", side_effect=record_delta),
+    ):
+        with anyio.CancelScope() as scope:
+            async with anyio.create_task_group() as tasks:
+
+                async def cancel_mid_replace() -> None:
+                    await gate.wait_started()
+                    scope.cancel()
+                    gate.release.set()
+
+                tasks.start_soon(cancel_mid_replace)
+                await registry.structural_replace("return 1", "return 2", dry_run=False)
+
+    assert scope.cancelled_caught
+    assert gate.finished.is_set()
+    assert "return 2" in target.read_text(encoding="utf-8")
+    assert delta_calls == [["lib.py"]]
