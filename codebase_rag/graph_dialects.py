@@ -84,6 +84,7 @@ def _ends_with_line_comment(text: str) -> bool:
 
 
 # Engine identifiers, used by settings and by the registry below.
+DIALECT_ARCADEDB = "arcadedb"
 DIALECT_MEMGRAPH = "memgraph"
 DIALECT_NEO4J = "neo4j"
 DIALECT_SQLITE = "sqlite"
@@ -187,7 +188,24 @@ class MemgraphDialect:
         return "SHOW CONSTRAINT INFO;"
 
     def constraint_row_matches(self, row: ResultRow, label: str, prop: str) -> bool:
-        return row.get("label") == label and row.get("properties") == [prop]
+        return (
+            row.get("constraint type", "unique") == "unique"
+            and row.get("label") == label
+            and row.get("properties") == [prop]
+        )
+
+    @staticmethod
+    def show_indexes() -> str:
+        return "SHOW INDEX INFO;"
+
+    @staticmethod
+    def index_row_matches(row: ResultRow, label: str, prop: str) -> bool:
+        # Memgraph 3 reports a list of property paths, older versions a scalar.
+        return (
+            row.get("index type") == "label+property"
+            and row.get("label") == label
+            and row.get("property") in (prop, [prop])
+        )
 
     def constraint_row_name(self, row: ResultRow) -> str | None:
         # Memgraph drops by pattern, so it never needs one.
@@ -279,6 +297,12 @@ class Neo4jDialect:
         return query
 
 
+class ArcadeDBDialect(Neo4jDialect):
+    """ArcadeDB OpenCypher via Bolt uses Neo4j 5's DDL and catalogue rows."""
+
+    name = DIALECT_ARCADEDB
+
+
 class SqliteDialect(MemgraphDialect):
     """The embedded engine (`codebase_rag.embedded_graph`), a SQLite file.
 
@@ -296,6 +320,7 @@ class SqliteDialect(MemgraphDialect):
 
 
 _DIALECTS: dict[str, type[GraphDialect]] = {
+    DIALECT_ARCADEDB: ArcadeDBDialect,
     DIALECT_MEMGRAPH: MemgraphDialect,
     DIALECT_NEO4J: Neo4jDialect,
     DIALECT_SQLITE: SqliteDialect,
