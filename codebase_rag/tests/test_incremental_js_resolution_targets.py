@@ -505,3 +505,81 @@ def test_a_sync_that_cannot_read_its_cache_to_mark_stops_before_its_deletes(
     _updater(clean, clean_root).run(force=True)
     synced, fresh = _snapshot(store), _snapshot(clean)
     assert synced == fresh, sorted(synced[1] ^ fresh[1])
+
+
+def test_unencodable_tsconfig_extends_is_ignored_without_raising(
+    tmp_path: Path,
+) -> None:
+    from codebase_rag.parsers import import_processor as ip
+
+    (tmp_path / "tsconfig.json").write_text(
+        '{"extends": "./\\ud800", "compilerOptions": {"baseUrl": "src"}}',
+        encoding="utf-8",
+    )
+    index = ip._load_tsconfig_index(tmp_path)
+    assert index.extended_keys == frozenset()
+
+
+def test_workspace_manifest_lstat_permission_error_is_marked_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from codebase_rag.parsers.js_ts import module_paths
+
+    pkg_dir = tmp_path / "packages" / "a"
+    pkg_dir.mkdir(parents=True)
+    manifest = pkg_dir / cs.DEP_FILE_PACKAGE_JSON
+    manifest.write_text('{"name": "@acme/a"}', encoding="utf-8")
+
+    real_lstat = os.lstat
+
+    def deny_manifest(path: str | os.PathLike[str], *args: object, **kwargs: object):
+        if Path(path) == manifest:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(module_paths.os, "lstat", deny_manifest)
+    workspace = module_paths.discover_js_workspace(tmp_path)
+    assert workspace.packages == []
+    assert workspace.unread == [manifest]
+
+
+def test_extensionless_extends_recorded_even_after_visit_budget_exhausted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from codebase_rag.parsers import import_processor as ip
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    (tmp_path / "rules").mkdir()
+    (tmp_path / "rules" / "base").write_text(
+        '{"compilerOptions": {"baseUrl": "../src"}}', encoding="utf-8"
+    )
+    (tmp_path / "a" / "tsconfig.json").write_text(
+        '{"extends": "../rules/base"}', encoding="utf-8"
+    )
+    (tmp_path / "b" / "tsconfig.json").write_text(
+        '{"extends": "../rules/base"}', encoding="utf-8"
+    )
+    monkeypatch.setattr(cs, "TSCONFIG_EXTENDS_VISIT_BUDGET", 0)
+    index = ip._load_tsconfig_index(tmp_path)
+    assert index.extends_cut is True
+    assert "rules/base" in index.extended_keys
+
+
+def test_require_readable_hash_cache_distinguishes_corrupt_json_from_valid_dict(
+    tmp_path: Path,
+) -> None:
+    from codebase_rag.graph_updater import _require_readable_hash_cache
+
+    corrupt = tmp_path / "corrupt.json"
+    corrupt.write_text("{not valid json", encoding="utf-8")
+    _require_readable_hash_cache(corrupt)
+
+    non_utf8 = tmp_path / "non_utf8.json"
+    non_utf8.write_bytes(b"\xff\xfe")
+    _require_readable_hash_cache(non_utf8)
+
+    valid = tmp_path / "valid.json"
+    valid.write_text('{"src/a.ts": "abc"}', encoding="utf-8")
+    with pytest.raises(OSError):
+        _require_readable_hash_cache(valid)

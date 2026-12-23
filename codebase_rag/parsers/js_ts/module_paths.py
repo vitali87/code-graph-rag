@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import posixpath
+import stat
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
@@ -53,15 +54,17 @@ def _read_workspace_package_name(package_dir: Path, resolved_root: Path) -> str 
 def _read_workspace_manifest(package_dir: Path, resolved_root: Path) -> _ManifestName:
     manifest = package_dir / cs.DEP_FILE_PACKAGE_JSON
     # This walk is not the indexer's, so it must leave out symlinks, pipes,
-    # and manifests resolving outside repo_path (#3721).
+    # and manifests resolving outside repo_path (#3721). Use lstat directly so
+    # metadata errors (e.g. EACCES) stay unreadable rather than looking absent.
     try:
-        if manifest.is_symlink() or not is_regular_file(manifest):
+        entry = os.lstat(manifest)
+        if stat.S_ISLNK(entry.st_mode) or not stat.S_ISREG(entry.st_mode):
             return _ManifestName(None)
         if not manifest.resolve().is_relative_to(resolved_root):
             return _ManifestName(None)
-    except OSError as exc:
-        if isinstance(exc, (FileNotFoundError, NotADirectoryError)):
-            return _ManifestName(None)
+    except (FileNotFoundError, NotADirectoryError):
+        return _ManifestName(None)
+    except OSError:
         return _ManifestName(None, unreadable=True)
     try:
         text = manifest.read_text(encoding=cs.ENCODING_UTF8_SIG)

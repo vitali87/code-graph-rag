@@ -775,6 +775,14 @@ def _tsconfig_dir_prefix(cfg: Path, repo_path: Path) -> str:
     return parent.relative_to(repo_path).as_posix() + cs.SEPARATOR_SLASH
 
 
+def _fs_encodable(entry: str) -> bool:
+    try:
+        os.fsencode(entry)
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _relative_extends(data: dict) -> list[str]:
     # The relative `extends` entries of a config as written, in its order. A
     # package-shipped base (`@tsconfig/node20`) lives in node_modules, which
@@ -787,6 +795,7 @@ def _relative_extends(data: dict) -> list[str]:
         if isinstance(entry, str)
         and entry.startswith(cs.PATH_CURRENT_DIR)
         and "\x00" not in entry
+        and _fs_encodable(entry)
     ]
 
 
@@ -1008,7 +1017,7 @@ class _ConfigReader:
         return place
 
     def _record_keys(self, path: Path, data: dict) -> None:
-        if self.cut or path in self._keys_recorded:
+        if path in self._keys_recorded:
             return
         self._keys_recorded.add(path)
         for written in _tsconfig_extends_entries(data, path, self.repo_path):
@@ -1094,6 +1103,7 @@ class _ConfigReader:
             return empty
         own_base_url = _own_base_url(cfg, data, self.repo_path)
         own_conditions = _own_custom_conditions(data)
+        self._record_keys(cfg, data)
         if self._total_visits >= cs.TSCONFIG_EXTENDS_VISIT_BUDGET:
             if _relative_extends(data):
                 self.cut = True
@@ -1101,7 +1111,6 @@ class _ConfigReader:
             direct = _ResolvedChain(own_base_url, own_conditions, False, False)
             self._resolved[cfg] = direct
             return direct
-        self._record_keys(cfg, data)
         walk = _ExtendsWalk(visited={cfg})
         climbed_hits = int(_climbs_above_root(data, cfg, self.repo_path))
         walk.climbed = bool(climbed_hits)

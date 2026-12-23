@@ -834,13 +834,21 @@ def _require_readable_hash_cache(cache_path: Path) -> None:
     take the files the cache names for current (#3985 review).
     """
     try:
-        cache_path.read_bytes()
-    except FileNotFoundError:
+        text = cache_path.read_text(encoding=cs.ENCODING_UTF8)
+    except (FileNotFoundError, UnicodeDecodeError):
         return
     except OSError as exc:
         raise OSError(
             ls.HASH_CACHE_CHECKPOINT_FAILED.format(path=cache_path, error=exc)
         ) from exc
+    try:
+        loaded = loads_json(text)
+    except ValueError:
+        return
+    if isinstance(loaded, dict):
+        raise OSError(
+            ls.HASH_CACHE_CHECKPOINT_FAILED.format(path=cache_path, error=None)
+        )
 
 
 def _replace_hash_cache(
