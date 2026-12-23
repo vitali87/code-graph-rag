@@ -257,7 +257,8 @@ def test_diff_cli_omits_one_sided_io_and_all_flow_counts(tmp_path: Path) -> None
     runner = CliRunner()
     refused = runner.invoke(app, args)
     assert refused.exit_code == 2, refused.output
-    assert "Resource" in refused.output and "READS_FROM" in refused.output
+    assert "Resource" in refused.output
+    assert "READS_FROM" in refused.output
     allowed = runner.invoke(app, [*args, "--allow-capture-mismatch"])
     assert allowed.exit_code == 0, allowed.output
     diff = json.loads(allowed.stdout)
