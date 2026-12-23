@@ -299,7 +299,7 @@ jobs:
   test-musl:
     name: Test ${{ matrix.arch }}-unknown-linux-musl on Alpine
     needs: linux
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -307,8 +307,22 @@ jobs:
         include:
           - os: ubuntu-latest
             arch: x86_64
+            runner: >-
+              ${{ github.workflow == 'Rust Wheels' && !inputs.ref &&
+                  vars.CI_DOCKER_POOL == 'cgr-aci-docker' && github.actor == github.repository_owner &&
+                  github.ref_type != 'tag' &&
+                  (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+                   (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+                  format('cgr-aci-{0}-d{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
           - os: ubuntu-24.04-arm
             arch: aarch64
+            runner: >-
+              ${{ github.workflow == 'Rust Wheels' && !inputs.ref &&
+                  vars.CI_DOCKER_POOL == 'cgr-aci-docker' && github.actor == github.repository_owner &&
+                  github.ref_type != 'tag' &&
+                  (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+                   (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+                  format('cgr-aci-{0}-a{1}', github.run_id, github.run_attempt) || 'ubuntu-24.04-arm' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
