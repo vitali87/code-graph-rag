@@ -411,3 +411,32 @@ def test_diff_cli_qualifies_partial_equivalence_and_escapes_manifest_errors(
     refused = runner.invoke(app, ["diff-index", "--old", str(old), "--new", str(new)])
     assert refused.exit_code == 2
     assert "[red]FAKE[/red]" in refused.output
+
+
+def test_diff_retains_shared_resolves_to_under_writes_to_mismatch(
+    tmp_path: Path,
+) -> None:
+    # CodeRabbit, PR #4105: dispatch deployment resolution produces Resource
+    # endpoints and RESOLVES_TO even without EXPOSES/WRITES_TO; a one-sided
+    # WRITES_TO mismatch must still exclude WRITES_TO while preserving shared
+    # RESOLVES_TO additions and removals.
+    repo = tmp_path / "proj"
+    base_template = (
+        '@flow(name="run-things")\n'
+        "def run_things() -> None:\n"
+        "    pass\n\n"
+        "def trigger() -> None:\n"
+        '    run_deployment(workflow_name="run-things/{env}")\n'
+        '    open("/tmp/out.txt", "w")\n'
+    )
+    old, new = tmp_path / "old", tmp_path / "new"
+    _write(repo, base_template.format(env="dev"))
+    _export(repo, old, capture=resolve_capture(["none", "RESOLVES_TO"]))
+    _write(repo, base_template.format(env="prod"))
+    _export(repo, new, capture=resolve_capture(["none", "RESOLVES_TO", "WRITES_TO"]))
+
+    diff = diff_indexes(old, new, allow_capture_mismatch=True)
+    resolves = diff["relationships"].get("RESOLVES_TO", {})
+    assert any("run-things/dev" in edge for edge in resolves.get("removed", [])), diff
+    assert any("run-things/prod" in edge for edge in resolves.get("added", [])), diff
+    assert "WRITES_TO" not in diff["relationships"], diff

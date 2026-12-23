@@ -170,6 +170,7 @@ _EDGE_PRODUCED_LABELS: dict[str, frozenset[str]] = {
             cs.RelationshipType.WRITES_TO,
             cs.RelationshipType.FLOWS_TO,
             cs.RelationshipType.EXPOSES,
+            cs.RelationshipType.RESOLVES_TO,
         }
     ),
     cs.NodeLabel.GLOSS: frozenset(
