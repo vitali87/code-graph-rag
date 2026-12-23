@@ -586,3 +586,25 @@ async def test_mcp_natural_read_preserves_incomplete_refusal(
             cs.DICT_KEY_ERROR: "incomplete"
         }
         assert cq.CYPHER_GRAPH_RESOLVE_NAME not in graph.queries
+
+
+async def test_mcp_natural_read_preserves_literal_external_target_on_local_collision(
+    graph: FakeGraph, registry: MCPToolsRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local_os = f"{P}.helpers.os"
+    monkeypatch.setitem(NODES, local_os, "Function")
+    monkeypatch.setattr(
+        "codebase_rag.tests.test_graph_unknown_targets.CALLS",
+        [*CALLS, (AVERAGE, local_os)],
+    )
+
+    graph.queries.clear()
+    assert await registry.callers(EXTERNAL, project=P) == []
+    assert cq.CYPHER_GRAPH_RESOLVE_NAME not in graph.queries
+
+    graph.queries.clear()
+    defn = await registry.definition(EXTERNAL, project=P)
+    assert isinstance(defn, dict)
+    assert defn["found"] is False
+    assert cs.DICT_KEY_ERROR not in defn
+    assert cq.CYPHER_GRAPH_RESOLVE_NAME not in graph.queries

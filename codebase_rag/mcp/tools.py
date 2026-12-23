@@ -3223,11 +3223,13 @@ class MCPToolsRegistry:
     ) -> object:
         # Called inside _graph_query's scope, completeness check and lock.
         # A canonical name already identifies its definition; don't pay for
-        # suffix resolution on this common path. Otherwise resolve as the
-        # CLI does, without mistaking the last segment of a typo for a match.
+        # suffix resolution on this common path. Preserve any literal node
+        # already in the graph (e.g. an external module or foreign symbol)
+        # before falling back to project-local suffix resolution.
         if (
             not target.startswith(project_name + cs.SEPARATOR_DOT)
             and graph_query.parse_location(target) is None
+            and not graph_query.node_exists(self.ingestor.fetch_all, target)
         ):
             matches = graph_query.resolve_one(
                 self.ingestor.fetch_all, project_name, target
