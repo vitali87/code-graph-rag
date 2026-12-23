@@ -10437,30 +10437,13 @@ class CallProcessor:
             return (cs.NodeLabel.CLASS, class_qn)
         return (callee_type, callee_qn)
 
-    def _ingest_first_party_call(
+    def _emit_self_or_abstract_dispatch(
         self,
         ctx: _CallScanContext,
         call_node: Node,
         call_name: str,
-        callee_type: str,
         callee_qn: str,
     ) -> None:
-        if (
-            ctx.is_python
-            # A stub the name-only fallback merely guessed (a dict literal's
-            # `.get(...)`) says nothing about the receiver: fanning it out
-            # turned one guess into exact edges to every conformer, test
-            # doubles included (issue #2931). It stays one heuristic edge.
-            and self._resolver.last_resolution != cs.EdgeResolution.HEURISTIC
-            and (
-                dispatch_targets := self._resolver.protocol_dispatch_targets(callee_qn)
-            )
-        ):
-            # The call resolved to a Protocol stub; the stub never runs, so emit
-            # edges to the method on every conformer instead of the stub.
-            self._emit_protocol_conformer_edges(ctx, dispatch_targets)
-            return
-
         if class_qn := self._python_self_dispatch_class(ctx, call_node, call_name):
             # self.M()/cls.M() statically targets the enclosing class's own or
             # inherited M and dynamically dispatches to every concrete subclass
@@ -10488,6 +10471,43 @@ class CallProcessor:
             # declaration had a node the call went unresolved and dispatched
             # to those overrides; keep those edges beside the static one.
             self._emit_js_this_dispatch(ctx, ctx.class_context, call_name)
+
+    def _redirect_class_call(
+        self, ctx: _CallScanContext, call_node: Node, callee_qn: str
+    ) -> tuple[str, str] | None:
+        # Record construction as INSTANTIATES -> the class node (keeps
+        # CALLS function/method-only). When the class defines __init__,
+        # ALSO redirect a CALLS edge to it (the constructor runs); when
+        # it does not (dataclass/NamedTuple/pydantic), INSTANTIATES is
+        # the only edge.
+        redirected = self._redirect_construction(ctx, callee_qn)
+        return self._scala_companion_apply(ctx, call_node, callee_qn) or redirected
+
+    def _ingest_first_party_call(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        call_name: str,
+        callee_type: str,
+        callee_qn: str,
+    ) -> None:
+        if (
+            ctx.is_python
+            # A stub the name-only fallback merely guessed (a dict literal's
+            # `.get(...)`) says nothing about the receiver: fanning it out
+            # turned one guess into exact edges to every conformer, test
+            # doubles included (issue #2931). It stays one heuristic edge.
+            and self._resolver.last_resolution != cs.EdgeResolution.HEURISTIC
+            and (
+                dispatch_targets := self._resolver.protocol_dispatch_targets(callee_qn)
+            )
+        ):
+            # The call resolved to a Protocol stub; the stub never runs, so emit
+            # edges to the method on every conformer instead of the stub.
+            self._emit_protocol_conformer_edges(ctx, dispatch_targets)
+            return
+
+        self._emit_self_or_abstract_dispatch(ctx, call_node, call_name, callee_qn)
 
         if ctx.is_flow_lang:
             # f(...) invoked through a parameter: the edge runs from the
@@ -10518,15 +10538,7 @@ class CallProcessor:
             return
 
         if callee_type == cs.NodeLabel.CLASS:
-            # Record construction as INSTANTIATES -> the class node (keeps
-            # CALLS function/method-only). When the class defines __init__,
-            # ALSO redirect a CALLS edge to it (the constructor runs); when
-            # it does not (dataclass/NamedTuple/pydantic), INSTANTIATES is
-            # the only edge.
-            redirected = self._redirect_construction(ctx, callee_qn)
-            redirected = (
-                self._scala_companion_apply(ctx, call_node, callee_qn) or redirected
-            )
+            redirected = self._redirect_class_call(ctx, call_node, callee_qn)
             if redirected is None:
                 return
             callee_type, callee_qn = redirected
