@@ -140,28 +140,34 @@ impl Engine {
     /// to the callable flow's finalize included.
     pub fn go_calls(&self, inputs: &CallInputs<'_>, paths: &[String]) -> Calls {
         let view = View::new(inputs);
-        let found: Vec<Walked> = self.map_init_ordered(paths, super::go_parser, |parser, path| {
-            let Some(module_qn) = view.path_to_module.get(path) else {
-                return Walked::Skipped;
-            };
-            let Some(read) = read_head(&joined(inputs.root, path), usize::MAX) else {
-                return Walked::Unreadable;
-            };
-            let digest = md5_bytes(&read);
-            if inputs.index.go.read_digests.get(path) != Some(&digest) {
-                return Walked::Apart;
-            }
-            let source = wide_source(&read).unwrap_or(read);
-            let Some(tree) = parser
-                .as_mut()
-                .and_then(|parser| parser.parse(&source, None))
-            else {
-                return Walked::Skipped;
-            };
-            let mut rows = file_rows(&view, path, module_qn, &source, tree.root_node(), inputs.io);
-            rows.digest = Some(digest);
-            Walked::Rows(Box::new(rows))
-        });
+        let found: Vec<Walked> = self.map_init_weighted(
+            paths,
+            |path| view.call_weight(path),
+            super::go_parser,
+            |parser, path| {
+                let Some(module_qn) = view.path_to_module.get(path) else {
+                    return Walked::Skipped;
+                };
+                let Some(read) = read_head(&joined(inputs.root, path), usize::MAX) else {
+                    return Walked::Unreadable;
+                };
+                let digest = md5_bytes(&read);
+                if inputs.index.go.read_digests.get(path) != Some(&digest) {
+                    return Walked::Apart;
+                }
+                let source = wide_source(&read).unwrap_or(read);
+                let Some(tree) = parser
+                    .as_mut()
+                    .and_then(|parser| parser.parse(&source, None))
+                else {
+                    return Walked::Skipped;
+                };
+                let mut rows =
+                    file_rows(&view, path, module_qn, &source, tree.root_node(), inputs.io);
+                rows.digest = Some(digest);
+                Walked::Rows(Box::new(rows))
+            },
+        );
         let mut files: Vec<FileRows> = Vec::new();
         let mut unreadable: Vec<String> = Vec::new();
         let mut apart: Vec<String> = Vec::new();
