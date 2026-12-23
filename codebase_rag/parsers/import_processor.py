@@ -2382,6 +2382,8 @@ class ImportProcessor:
         "rust_self_module_imports",
         "rust_restricted_use_names",
         "_rust_restricted_use_keys",
+        "rust_restricted_mod_names",
+        "_rust_restricted_mod_keys",
         "_rust_fn_scope_keys",
         "_rust_pending_mod_scope_uses",
         "_rust_mod_scope_registry",
@@ -2555,6 +2557,9 @@ class ImportProcessor:
         # Non-`pub` Rust module uses -> visible subtree root (blocks wider glob re-exports, #2542).
         self.rust_restricted_use_names: dict[str, dict[str, str]] = {}
         self._rust_restricted_use_keys: dict[str, set[str]] = {}
+        # Non-`pub` Rust `mod` declarations -> visible subtree root (blocks wider glob imports).
+        self.rust_restricted_mod_names: dict[str, dict[str, str]] = {}
+        self._rust_restricted_mod_keys: dict[str, set[str]] = {}
         # Rust inline-mod arbitration state: pending, live registry (for watch mode), and pre-commit shadows.
         self._rust_pending_mod_scope_uses: dict[
             str, list[tuple[str, bool, dict[str, str]]]
@@ -8116,6 +8121,8 @@ class ImportProcessor:
         self.rust_self_module_imports.pop(module_qn, None)
         for key in self._rust_restricted_use_keys.pop(module_qn, ()):
             self.rust_restricted_use_names.pop(key, None)
+        for key in self._rust_restricted_mod_keys.pop(module_qn, ()):
+            self.rust_restricted_mod_names.pop(key, None)
         for key in self._rust_fn_scope_keys.pop(module_qn, ()):
             self.rust_fn_scope_imports.pop(key, None)
             self.rust_fn_scope_mod_imports.pop(key, None)
@@ -8129,6 +8136,17 @@ class ImportProcessor:
     ) -> None:
         self.rust_impl_self_paths.setdefault(impl_qn, set()).add(written_path)
         self._rust_impl_self_path_keys.setdefault(module_qn, set()).add(impl_qn)
+
+    def record_rust_mod_visibility(
+        self, module_qn: str, parent_qn: str, mod_name: str, mod_node: Node
+    ) -> None:
+        root = self._rust_use_visibility_root(mod_node, parent_qn)
+        if root is None:
+            if names := self.rust_restricted_mod_names.get(parent_qn):
+                names.pop(mod_name, None)
+            return
+        self.rust_restricted_mod_names.setdefault(parent_qn, {})[mod_name] = root
+        self._rust_restricted_mod_keys.setdefault(module_qn, set()).add(parent_qn)
 
     def _parse_rust_imports(self, captures: dict, module_qn: str) -> None:
         self.drop_rust_module_import_state(module_qn)

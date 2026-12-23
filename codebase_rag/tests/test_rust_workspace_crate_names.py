@@ -366,3 +366,153 @@ def test_glob_imported_local_module_shadows_crate_name(
             cs.EdgeResolution.EXACT,
         ),
     }
+
+
+def test_private_child_module_is_not_glob_imported_over_crate_name(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    project = temp_repo / "paths"
+    _write(
+        project,
+        {
+            "Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+            "src/lib.rs": "pub fn trim(s: &str) -> &str { s }\n",
+            "examples/private_mod.rs": (
+                "mod local {\n"
+                "    mod app {\n"
+                "        pub fn trim() {}\n"
+                "    }\n"
+                "}\n"
+                "use self::local::*;\n"
+                'fn main() { app::trim("ok"); }\n'
+            ),
+            "examples/pub_super_mod.rs": (
+                "mod local {\n"
+                "    pub(super) mod app {\n"
+                "        pub fn trim() {}\n"
+                "    }\n"
+                "}\n"
+                "use self::local::*;\n"
+                "fn main() { app::trim(); }\n"
+            ),
+        },
+    )
+    create_and_run_updater(project, mock_ingestor, skip_if_missing="rust")
+    calls = {
+        (call.args[0][2], call.kwargs["properties"][cs.KEY_LINE]): (
+            call.args[2][2],
+            call.kwargs["properties"][cs.KEY_RESOLUTION],
+        )
+        for call in get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+    }
+    assert calls == {
+        ("paths.examples.private_mod.main", 7): (
+            "paths.src.lib.trim",
+            cs.EdgeResolution.EXACT,
+        ),
+        ("paths.examples.pub_super_mod.main", 7): (
+            "paths.examples.pub_super_mod.local.app.trim",
+            cs.EdgeResolution.EXACT,
+        ),
+    }
+
+
+def test_private_named_use_blocks_nested_glob_export_but_not_other_globs(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    project = temp_repo / "paths"
+    _write(
+        project,
+        {
+            "Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+            "src/lib.rs": "pub fn trim(s: &str) -> &str { s }\n",
+            "examples/shadowed.rs": (
+                "mod local {\n"
+                "    pub mod exported { pub mod app { pub fn trim() {} } }\n"
+                "    pub mod hidden { pub mod app { pub fn trim() {} } }\n"
+                "    pub use self::exported::*;\n"
+                "    use self::hidden::app;\n"
+                "}\n"
+                "use self::local::*;\n"
+                'fn main() { app::trim("ok"); }\n'
+            ),
+            "examples/second_glob.rs": (
+                "mod local {\n"
+                "    pub mod exported { pub mod app { pub fn trim() {} } }\n"
+                "    pub mod hidden { pub mod app { pub fn trim() {} } }\n"
+                "    pub use self::exported::*;\n"
+                "    use self::hidden::app;\n"
+                "}\n"
+                "mod other {\n"
+                "    pub mod app { pub fn trim() {} }\n"
+                "}\n"
+                "use self::local::*;\n"
+                "use self::other::*;\n"
+                "fn main() { app::trim(); }\n"
+            ),
+        },
+    )
+    create_and_run_updater(project, mock_ingestor, skip_if_missing="rust")
+    calls = {
+        (call.args[0][2], call.kwargs["properties"][cs.KEY_LINE]): (
+            call.args[2][2],
+            call.kwargs["properties"][cs.KEY_RESOLUTION],
+        )
+        for call in get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+    }
+    assert calls == {
+        ("paths.examples.shadowed.main", 8): (
+            "paths.src.lib.trim",
+            cs.EdgeResolution.EXACT,
+        ),
+        ("paths.examples.second_glob.main", 12): (
+            "paths.examples.second_glob.other.app.trim",
+            cs.EdgeResolution.EXACT,
+        ),
+    }
+
+
+def test_fn_body_and_inline_mod_globs_take_precedence(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    project = temp_repo / "paths"
+    _write(
+        project,
+        {
+            "Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+            "src/lib.rs": "pub fn trim(s: &str) -> &str { s }\n",
+            "examples/fn_glob.rs": (
+                "mod app { pub fn trim() {} }\n"
+                "mod other { pub mod app { pub fn trim() {} } }\n"
+                "fn main() {\n"
+                "    use self::other::*;\n"
+                "    app::trim();\n"
+                "}\n"
+            ),
+            "examples/inline_glob.rs": (
+                "mod inner {\n"
+                "    mod local { pub mod app { pub fn trim() {} } }\n"
+                "    use self::local::*;\n"
+                "    pub fn run() { app::trim(); }\n"
+                "}\n"
+            ),
+        },
+    )
+    create_and_run_updater(project, mock_ingestor, skip_if_missing="rust")
+    calls = {
+        (call.args[0][2], call.kwargs["properties"][cs.KEY_LINE]): (
+            call.args[2][2],
+            call.kwargs["properties"][cs.KEY_RESOLUTION],
+        )
+        for call in get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+    }
+    assert calls == {
+        ("paths.examples.fn_glob.main", 5): (
+            "paths.examples.fn_glob.other.app.trim",
+            cs.EdgeResolution.EXACT,
+        ),
+        ("paths.examples.inline_glob.inner.run", 4): (
+            "paths.examples.inline_glob.inner.local.app.trim",
+            cs.EdgeResolution.EXACT,
+        ),
+    }
