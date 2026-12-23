@@ -613,6 +613,47 @@ fn a_diamond_extends_graph_is_linear_and_cycles_do_not_poison_siblings() {
     }
 }
 
+#[test]
+fn mutual_extends_cycle_does_not_cache_pruned_result_for_peer() {
+    let scratch = tree(
+        "mutual-cycle",
+        &[
+            (
+                "tsconfig.json",
+                r#"{"extends": ["./a-base.json", "./sub/tsconfig.json"]}"#,
+            ),
+            (
+                "sub/tsconfig.json",
+                r#"{"extends": ["../b-base.json", "../tsconfig.json"]}"#,
+            ),
+            (
+                "a-base.json",
+                r#"{"compilerOptions": {"baseUrl": "./src-a", "customConditions": ["a"]}}"#,
+            ),
+            (
+                "b-base.json",
+                r#"{"compilerOptions": {"baseUrl": "./src-b", "customConditions": ["b"]}}"#,
+            ),
+        ],
+    );
+    let resolver = Resolver::load(&scratch.0, PROJECT);
+    assert_eq!(resolver.tsconfigs().len(), 2);
+    assert_eq!(resolver.tsconfigs()[0].path, "tsconfig.json");
+    assert_eq!(
+        resolver.tsconfigs()[0].base_url.as_deref(),
+        Some("./src-b/")
+    );
+    assert!(resolver.tsconfigs()[0].custom_conditions.contains("b"));
+    assert!(!resolver.tsconfigs()[0].custom_conditions.contains("a"));
+    assert_eq!(resolver.tsconfigs()[1].path, "sub/tsconfig.json");
+    assert_eq!(
+        resolver.tsconfigs()[1].base_url.as_deref(),
+        Some("./src-a/")
+    );
+    assert!(resolver.tsconfigs()[1].custom_conditions.contains("a"));
+    assert!(!resolver.tsconfigs()[1].custom_conditions.contains("b"));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_symlink_extends_target_records_the_resolved_in_repo_key() {

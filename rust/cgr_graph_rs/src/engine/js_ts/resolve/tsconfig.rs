@@ -300,7 +300,7 @@ impl Loader<'_> {
 
     /// Iterative depth-first `extends` traversal (last-entry-first) with
     /// active-path cycle detection and memoization of path-independent results
-    /// (any result whose search never hit an ancestor above the frame).
+    /// (any result whose search never hit the frame or an ancestor above it).
     fn resolve_option<T: Clone>(
         &self,
         start: &Path,
@@ -349,7 +349,7 @@ impl Loader<'_> {
                     let frame = stack.pop().expect("top frame exists");
                     let depth = stack.len();
                     active.remove(&frame.path);
-                    if frame.low_cycle >= depth {
+                    if frame.low_cycle > depth {
                         cache.borrow_mut().insert(frame.path, Some(found.clone()));
                     }
                     returned = Some((Some(found), frame.low_cycle, depth));
@@ -364,7 +364,7 @@ impl Loader<'_> {
                 let frame = stack.pop().expect("top frame exists");
                 let depth = stack.len();
                 active.remove(&frame.path);
-                if frame.low_cycle >= depth {
+                if frame.low_cycle > depth {
                     cache.borrow_mut().insert(frame.path, None);
                 }
                 returned = Some((None, frame.low_cycle, depth));
@@ -383,7 +383,7 @@ impl Loader<'_> {
                     let frame = stack.pop().expect("top frame exists");
                     let depth = stack.len();
                     active.remove(&frame.path);
-                    if frame.low_cycle >= depth {
+                    if frame.low_cycle > depth {
                         cache.borrow_mut().insert(frame.path, Some(found.clone()));
                     }
                     returned = Some((Some(found), frame.low_cycle, depth));
@@ -399,7 +399,7 @@ impl Loader<'_> {
                 let frame = stack.pop().expect("top frame exists");
                 let depth = stack.len();
                 active.remove(&frame.path);
-                if frame.low_cycle >= depth {
+                if frame.low_cycle > depth {
                     cache.borrow_mut().insert(frame.path, Some(found.clone()));
                 }
                 returned = Some((Some(found), frame.low_cycle, depth));
