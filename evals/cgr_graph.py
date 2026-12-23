@@ -2121,6 +2121,15 @@ class _StatefulIngestor:
                     and from_label == cs.NodeLabel.CLASS.value
                     and _str(from_val) in wanted
                 ]
+            case cs.CYPHER_DISPATCH_TARGET_NAMES:
+                prefix = _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
+                names = {
+                    value
+                    for props in self.nodes.values()
+                    if isinstance(value := props.get(cs.KEY_QUALIFIED_NAME), str)
+                    and value.startswith(prefix)
+                }
+                return [{cs.KEY_TARGET_QN: qn} for qn in sorted(names)]
             case cs.CYPHER_DISPATCH_CALLER_PATHS:
                 # Mirrors CYPHER_DISPATCH_CALLER_PATHS (issue #3338):
                 # files holding a CALLS edge into a dispatch target.
@@ -2129,9 +2138,7 @@ class _StatefulIngestor:
                     set(raw_paths) if isinstance(raw_paths, list) else set()
                 )
                 prefix = str(params.get(cs.KEY_PROJECT_PREFIX, "")) if params else ""
-                raw_prefixes = (
-                    params.get(cs.CYPHER_PARAM_TARGET_PREFIXES) if params else None
-                )
+                raw_prefixes = params.get(cs.KEY_QNS) if params else None
                 target_prefixes: set[str] = (
                     set(raw_prefixes) if isinstance(raw_prefixes, list) else set()
                 )
@@ -2150,11 +2157,7 @@ class _StatefulIngestor:
                         or caller_path in excluded
                         or not _str(from_val).startswith(prefix)
                         or not target_qn.startswith(prefix)
-                        or not any(
-                            target_qn == target_prefix
-                            or target_qn.startswith(f"{target_prefix}@")
-                            for target_prefix in target_prefixes
-                        )
+                        or target_qn not in target_prefixes
                     ):
                         continue
                     callers.add(caller_path)

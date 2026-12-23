@@ -1824,13 +1824,18 @@ CYPHER_DISPATCH_METHODS_FOR_CLASSES = (
 # `ClassQn.method` strings; a target whose qualified name merely shares a
 # prefix (`Foo.getaway` for prefix `Foo.get`) never matches, because the
 # remainder after the prefix must be empty or a duplicate marker.
+# Expand names once per distinct target instead of evaluating every prefix
+# for every CALLS edge.  The caller query only sees the matching exact qns.
+CYPHER_DISPATCH_TARGET_NAMES = (
+    "MATCH (target) WHERE target.qualified_name STARTS WITH $project_prefix "
+    "RETURN DISTINCT target.qualified_name AS target_qn"
+)
 CYPHER_DISPATCH_CALLER_PATHS = (
     "MATCH (caller)-[:CALLS]->(target) "
     "WHERE caller.path IS NOT NULL AND NOT caller.path IN $paths "
     "AND caller.qualified_name STARTS WITH $project_prefix "
     "AND target.qualified_name STARTS WITH $project_prefix "
-    "AND ANY(prefix IN $target_prefixes WHERE target.qualified_name = prefix "
-    "OR target.qualified_name STARTS WITH (prefix + '@')) "
+    "AND target.qualified_name IN $qns "
     "RETURN DISTINCT caller.path AS caller_path"
 )
 # The files defining the base classes a new subclass extends: the

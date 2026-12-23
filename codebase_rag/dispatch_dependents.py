@@ -30,6 +30,8 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 
 from . import constants as cs
+from .graph_query import QueryFn
+from .types_defs import ResultRow
 from .utils import qn_markers
 
 _PROTOCOL_LEAF = cs.PY_PROTOCOL
@@ -939,3 +941,50 @@ def dispatch_target_prefixes(
                             for owner in owners or {conformer}:
                                 prefixes.add(f"{owner}{cs.SEPARATOR_DOT}{method}")
     return prefixes, base_qns
+
+
+def dispatch_caller_rows(
+    fetch_all: QueryFn,
+    project_prefix: str,
+    changed_keys: list[str],
+    prefixes: Collection[str],
+) -> list[ResultRow]:
+    """Expand dispatch names once; use exact names in the edge lookup.
+
+    The previous query evaluated ANY(prefix ...) for every CALLS edge,
+    including edges to the same target.  A name matches if it is itself a
+    prefix or if a prefix ends immediately before an @ in that name.  Check
+    every @, not just the first: a duplicate outer class can itself carry
+    an @ marker.  The edge query retains the original path and project guards.
+    """
+    if not prefixes:
+        return []
+    wanted = set(prefixes)
+    rows = fetch_all(
+        cs.CYPHER_DISPATCH_TARGET_NAMES, {cs.KEY_PROJECT_PREFIX: project_prefix}
+    )
+    qns = sorted(
+        {
+            name
+            for row in rows
+            if isinstance(name := row.get(cs.KEY_TARGET_QN), str)
+            and (
+                name in wanted
+                or any(
+                    name[:index] in wanted
+                    for index, char in enumerate(name)
+                    if char == cs.DUP_QN_MARKER
+                )
+            )
+        }
+    )
+    if not qns:
+        return []
+    return fetch_all(
+        cs.CYPHER_DISPATCH_CALLER_PATHS,
+        {
+            cs.CYPHER_PARAM_PATHS: changed_keys,
+            cs.KEY_PROJECT_PREFIX: project_prefix,
+            cs.KEY_QNS: qns,
+        },
+    )
