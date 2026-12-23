@@ -10904,6 +10904,7 @@ class CallProcessor:
         ctx: _CallScanContext,
         call_node: Node,
         call_name: str,
+        callee_qn: str,
         targets: list[str],
     ) -> list[str]:
         # Static and instance methods can share even a source line (#3682).
@@ -10916,7 +10917,7 @@ class CallProcessor:
         if member is None or member.type != cs.TS_MEMBER_EXPRESSION:
             return targets
         call_var_types = self._call_var_types_for_node(ctx, call_node, call_name)
-        static = self._js_method_static_side(ctx, member, targets, call_var_types)
+        static = self._js_method_static_side(ctx, member, callee_qn, call_var_types)
         if static is None:
             return targets
         return [t for t in targets if registry.is_static(t) == static]
@@ -10968,7 +10969,7 @@ class CallProcessor:
         ctx: _CallScanContext,
         member: Node,
         receiver: Node | None,
-        targets: list[str],
+        callee_qn: str,
     ) -> bool | None:
         if _ts_cast_target(member) is not None or (
             receiver is not None and receiver.type == cs.TS_NEW_EXPRESSION
@@ -10979,7 +10980,7 @@ class CallProcessor:
         if receiver.type == cs.TS_CALL_EXPRESSION:
             # The chain resolver knows if the previous call returned
             # the class itself or an instance.
-            return self._resolver.function_registry.is_static(targets[0])
+            return self._resolver.function_registry.is_static(callee_qn)
         if receiver.type == cs.TS_MEMBER_EXPRESSION:
             return (
                 True
@@ -10994,7 +10995,7 @@ class CallProcessor:
         self,
         ctx: _CallScanContext,
         member: Node,
-        targets: list[str],
+        callee_qn: str,
         call_var_types: dict[str, str] | None,
     ) -> bool | None:
         _, static = self._js_ts_owned_arg_static_side(
@@ -11009,7 +11010,7 @@ class CallProcessor:
             ):
                 return None
             return static
-        return self._js_receiver_static_side(ctx, member, receiver, targets)
+        return self._js_receiver_static_side(ctx, member, receiver, callee_qn)
 
     def _filter_macro_targets(self, call_node: Node, targets: list[str]) -> list[str]:
         # Filter the fan-out by the macro registry: an invocation
@@ -11029,7 +11030,9 @@ class CallProcessor:
         targets: list[str],
     ) -> list[str] | None:
         if ctx.is_js_ts and len(targets) > 1:
-            targets = self._js_method_variants(ctx, call_node, call_name, targets)
+            targets = self._js_method_variants(
+                ctx, call_node, call_name, callee_qn, targets
+            )
         if ctx.language in _C_FAMILY_LANGUAGES:
             targets = self._resolver.linkable_variants(
                 callee_qn, targets, ctx.module_qn

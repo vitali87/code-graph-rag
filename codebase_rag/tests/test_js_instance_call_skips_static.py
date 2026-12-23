@@ -95,8 +95,14 @@ class Box { static run() {} run() {}
   static make() { return new Box(); }
   static self() { return this; }
 }
+class ReverseBox { run() {} static run() {}
+  static make() { return new ReverseBox(); }
+  static self() { return this; }
+}
 function fromClass() { return Box.self().run(); }
 function fromInstance() { return Box.make().run(); }
+function reverseFromClass() { return ReverseBox.self().run(); }
+function reverseFromInstance() { return ReverseBox.make().run(); }
 """
     _index(temp_repo, mock_ingestor, {"box.ts": source})
 
@@ -107,6 +113,14 @@ function fromInstance() { return Box.make().run(); }
     assert _calls(mock_ingestor, ".fromInstance") == {
         "box.Box.make": {"exact"},
         "box.Box.run@1": {"exact"},
+    }
+    assert _calls(mock_ingestor, ".reverseFromClass") == {
+        "box.ReverseBox.self": {"exact"},
+        "box.ReverseBox.run@5": {"exact"},
+    }
+    assert _calls(mock_ingestor, ".reverseFromInstance") == {
+        "box.ReverseBox.make": {"exact"},
+        "box.ReverseBox.run": {"exact"},
     }
 
 
