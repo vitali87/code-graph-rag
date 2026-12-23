@@ -623,9 +623,11 @@ class CodeChangeEventHandler(FileSystemEventHandler):
     def _process_debounced_change(self, relative_path_str: str) -> None:
         """Process a debounced file change after the timer fires."""
         with self.lock:
-            # Retrieve and clear pending state for this file
+            # Retrieve and clear pending state for this file. Keep a retry
+            # entry registered in `_retries` until `_update_lock` is held so
+            # an earlier sibling retry can cancel this callback via `_drop_retry`.
             event = self.pending_events.pop(relative_path_str, None)
-            retry = self._retries.pop(relative_path_str, None)
+            retry = self._retries.get(relative_path_str)
             self.first_event_time.pop(relative_path_str, None)
             self.timers.pop(relative_path_str, None)
 
@@ -634,13 +636,27 @@ class CodeChangeEventHandler(FileSystemEventHandler):
             return
 
         logger.info(f"Processing debounced change: {relative_path_str}")
-        self._process_change(event, is_retry=event is retry)
+        is_retry = event is retry
+        self._process_change(
+            event,
+            is_retry=is_retry,
+            retry_key=relative_path_str if is_retry else None,
+        )
 
     def _process_change(
-        self, event: FileSystemEvent, *, is_retry: bool = False
+        self,
+        event: FileSystemEvent,
+        *,
+        is_retry: bool = False,
+        retry_key: str | None = None,
     ) -> None:
         """Execute the actual graph update for a file change."""
         with self._update_lock:
+            if retry_key is not None:
+                with self.lock:
+                    if self._retries.get(retry_key) is not event:
+                        return
+                    del self._retries[retry_key]
             self._process_change_locked(event, is_retry=is_retry)
 
     def _process_change_locked(
@@ -661,6 +677,14 @@ class CodeChangeEventHandler(FileSystemEventHandler):
             return
 
         path = Path(src_path)
+        deleted = event.event_type == EventType.DELETED
+        if is_retry and not deleted and is_symlink_entry(src_path):
+            # A deferred file replaced by a symlink before its synthetic retry
+            # ran must follow the same policy as a real event: never follow the
+            # link to re-ingest its target; remove the old indexed entry only.
+            if not self.updater.has_indexed(path):
+                return
+            deleted = True
         logger.warning(
             f"Change detected: {event.event_type} on {path}. Updating graph."
         )
@@ -674,7 +698,7 @@ class CodeChangeEventHandler(FileSystemEventHandler):
             # stays set and the next change tries again.
             return
         try:
-            report = self._reingest(path, deleted=event.event_type == EventType.DELETED)
+            report = self._reingest(path, deleted=deleted)
         except (ValueError, ReingestAborted) as exc:
             # A refusal (a symlink resolving outside the repo, a directory where
             # a file was expected) is raised while the paths are split, and an

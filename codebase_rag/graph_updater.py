@@ -14260,6 +14260,7 @@ class GraphUpdater:
         self._mark_unreadable_for_retry(sorted(self._go_unread_ahead()))
         self._reingest_update_hashes(cache_path, hashes, reparse, parsed, gone)
 
+        unread_ahead = self._go_unread_ahead()
         report = ReingestReport(
             # `parsed`, not `present`: a file that became unreadable between
             # the split and the read never re-entered the graph, and its old
@@ -14267,19 +14268,17 @@ class GraphUpdater:
             # tell the caller the graph holds something it does not. Nor is a
             # Go file the engine could not read ahead, which no rows wrote
             # back; the hand-back marked it for the next run.
-            reparsed=tuple(
-                sorted(present.keys() & parsed.keys() - self._go_unread_ahead())
-            ),
+            reparsed=tuple(sorted(present.keys() & parsed.keys() - unread_ahead)),
             # Survivors of a stem in flux re-parsed with the dependents and
             # are reported with them: the caller sees every file this call
-            # touched.
-            affected=tuple(sorted({*affected, *survivors})),
+            # touched, excluding any Go dependents deferred for retry.
+            affected=tuple(sorted(({*affected, *survivors}) - unread_ahead)),
             removed=tuple(sorted(gone)),
             skipped=tuple(sorted(skipped)),
             elapsed_ms=(time.perf_counter() - started) * 1000.0,
             # Left as the graph held them: a caller that re-ingests them once
             # the engine reads them alike need not wait for the next sync.
-            deferred=tuple(sorted(self._go_unread_ahead())),
+            deferred=tuple(sorted(unread_ahead)),
         )
         self._warn_missing_grammars()
         self.ast_grep_tier.warn_unparsed()

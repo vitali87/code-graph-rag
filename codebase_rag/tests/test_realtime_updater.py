@@ -149,12 +149,14 @@ def test_a_refused_path_is_logged_and_later_events_still_run(
 
 
 def _report(
-    reparsed: tuple[str, ...] = (), deferred: tuple[str, ...] = ()
+    reparsed: tuple[str, ...] = (),
+    deferred: tuple[str, ...] = (),
+    removed: tuple[str, ...] = (),
 ) -> ReingestReport:
     return ReingestReport(
         reparsed=reparsed,
         affected=(),
-        removed=(),
+        removed=removed,
         skipped=(),
         elapsed_ms=0.0,
         deferred=deferred,
@@ -321,3 +323,87 @@ class TestADeferredFileIsReingestedAgain:
         assert not retrying_handler.pending_events
         assert not retrying_handler.timers
         assert not retrying_handler._deferred_attempts
+
+    def test_retry_treats_symlink_replacement_as_deletion_not_target_reingest(
+        self,
+        retrying_handler: CodeChangeEventHandler,
+        mock_updater: MagicMock,
+        temp_repo: Path,
+    ) -> None:
+        svc = temp_repo / "svc"
+        svc.mkdir()
+        target = svc / "other.go"
+        target.write_text("package svc\n", encoding="utf-8")
+        replaced = svc / "service.go"
+        replaced.write_text("package svc\n", encoding="utf-8")
+
+        mock_updater.reingest.side_effect = [
+            _report(deferred=("svc/service.go",)),
+            _report(removed=("svc/service.go",)),
+        ]
+        retrying_handler.dispatch(FileModifiedEvent(str(replaced)))
+        assert len(ManualTimer.pending) == 1
+
+        replaced.unlink()
+        try:
+            replaced.symlink_to(target)
+        except OSError:
+            pytest.skip("symlinks unavailable on this platform")
+
+        mock_updater.has_indexed.return_value = True
+        assert ManualTimer.fire_all() == 1
+        assert mock_updater.reingest.call_args_list[-1].args == ((),)
+        assert mock_updater.reingest.call_args_list[-1].kwargs == {
+            "deleted": (replaced,)
+        }
+
+        # An unindexed path replaced by a symlink is ignored cleanly.
+        mock_updater.has_indexed.return_value = False
+        before_calls = mock_updater.reingest.call_count
+        retrying_handler._process_change(
+            FileModifiedEvent(str(replaced)), is_retry=True
+        )
+        assert mock_updater.reingest.call_count == before_calls
+
+    def test_concurrent_sibling_retries_skip_redundant_reingest_after_drop(
+        self,
+        retrying_handler: CodeChangeEventHandler,
+        mock_updater: MagicMock,
+        temp_repo: Path,
+    ) -> None:
+        import threading
+
+        first = temp_repo / "svc" / "a.go"
+        siblings = ("svc/a.go", "svc/b.go")
+        mock_updater.reingest.return_value = _report(deferred=siblings)
+        retrying_handler.dispatch(FileModifiedEvent(str(first)))
+        assert len(ManualTimer.pending) == 2
+
+        entered = threading.Event()
+        release = threading.Event()
+
+        def first_reingest(*_args: object, **_kwargs: object) -> ReingestReport:
+            entered.set()
+            assert release.wait(timeout=5)
+            return _report(reparsed=siblings)
+
+        mock_updater.reingest.side_effect = first_reingest
+        timer_a, timer_b = ManualTimer.pending.pop(0), ManualTimer.pending.pop(0)
+        thread_a = threading.Thread(target=timer_a.function, args=timer_a.args)
+        thread_b = threading.Thread(target=timer_b.function, args=timer_b.args)
+        thread_a.start()
+        assert entered.wait(timeout=5)
+        # Fire sibling timer B while A holds `_update_lock` so B pops
+        # `pending_events` before waiting on `_update_lock`.
+        thread_b.start()
+        for _ in range(500):
+            with retrying_handler.lock:
+                if "svc/b.go" not in retrying_handler.pending_events:
+                    break
+            threading.Event().wait(0.005)
+        release.set()
+        thread_a.join(timeout=5)
+        thread_b.join(timeout=5)
+
+        # Initial dispatch + 1 retry (sibling B skipped once A dropped it).
+        assert mock_updater.reingest.call_count == 2
