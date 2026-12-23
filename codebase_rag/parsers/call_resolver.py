@@ -7172,13 +7172,29 @@ class CallResolver:
             ):
                 return result
 
-        if len(parts) >= 3 and parts[0] == cs.KEYWORD_SELF:
+        if self._is_self_or_local_attr_call(parts, language, local_var_types):
             return self._resolve_self_attribute_call(
                 parts, call_name, import_map, module_qn, local_var_types
             )
 
         return self._resolve_multi_part_call(
             parts, call_name, import_map, module_qn, local_var_types, language
+        )
+
+    @staticmethod
+    def _is_self_or_local_attr_call(
+        parts: list[str],
+        language: cs.SupportedLanguage | None,
+        local_var_types: dict[str, str] | None,
+    ) -> bool:
+        if len(parts) < 3:
+            return False
+        if parts[0] == cs.KEYWORD_SELF:
+            return True
+        return (
+            language == cs.SupportedLanguage.PYTHON
+            and bool(local_var_types)
+            and cs.SEPARATOR_DOT.join(parts[:-1]) in (local_var_types or {})
         )
 
     def _try_resolve_csharp_qualified_call(

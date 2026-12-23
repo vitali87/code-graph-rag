@@ -33,7 +33,13 @@ concurrency:
 jobs:
   batch-fuzzing:
     name: Batch fuzz ${{ matrix.target }} (python, ${{ matrix.sanitizer }})
-    runs-on: ubuntu-latest
+    runs-on: &docker-runner >-
+      ${{ vars.CI_DOCKER_POOL == 'cgr-aci-docker' && github.actor == github.repository_owner &&
+          github.ref_type != 'tag' &&
+          ((github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+           github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+          format('cgr-aci-{0}-d{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     # The budget plus the build, the corpus round trip and the crash
     # reproduction, with room to spare.
     timeout-minutes: 150
@@ -108,7 +114,7 @@ jobs:
 
   batch-fuzzing-rust:
     name: Batch fuzz (rust, ${{ matrix.sanitizer }})
-    runs-on: ubuntu-latest
+    runs-on: *docker-runner
     # The hour of fuzzing plus the build and the crash reproduction.
     timeout-minutes: 90
     # Reading the corpora, builds and coverage the earlier runs uploaded is

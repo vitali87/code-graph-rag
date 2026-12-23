@@ -57,3 +57,51 @@ return 0
     rels = cast(MagicMock, mock_ingestor.ensure_relationship_batch).call_args_list
     imports = [c for c in rels if c.args[1] == "IMPORTS"]
     assert any(module_qn in c.args[0][2] for c in imports), imports
+
+
+@pytest.mark.parametrize("root", ["", "src", "lua", "lib"])
+def test_lua_require_module_and_package(
+    temp_repo: Path, mock_ingestor: MagicMock, root: str
+) -> None:
+    project = temp_repo / "plugin"
+    app = project / root / "app"
+    (app / "fmt").mkdir(parents=True)
+    for name in ("util", "other"):
+        (app / f"{name}.lua").write_text(
+            f"local {name} = {{}}\nfunction {name}.printout(s) return s end\nreturn {name}\n",
+            encoding="utf-8",
+        )
+    (app / "fmt" / "init.lua").write_text(
+        "local fmt = {}\nfunction fmt.pad(s) return s end\nreturn fmt\n",
+        encoding="utf-8",
+    )
+    (app / "main.lua").write_text(
+        'local util = require("app.util")\nlocal fmt = require("app.fmt")\n'
+        'function run() util.printout(fmt.pad("hello")) end\n',
+        encoding="utf-8",
+    )
+    updater = create_and_run_updater(project, mock_ingestor)
+    prefix = ".".join(app.relative_to(temp_repo).parts)
+    imports = updater.factory.import_processor.import_mapping[f"{prefix}.main"]
+    assert imports["util"] == f"{prefix}.util"
+    assert imports["fmt"] == f"{prefix}.fmt.init"
+    calls = {
+        (call.args[2][2], call.kwargs["properties"]["resolution"])
+        for call in mock_ingestor.ensure_relationship_batch.call_args_list
+        if call.args[1] == "CALLS" and call.args[0][2] == f"{prefix}.main.run"
+    }
+    assert calls == {
+        (f"{prefix}.util.util.printout", "exact"),
+        (f"{prefix}.fmt.init.fmt.pad", "exact"),
+    }
+
+
+def test_lua_require_ambiguous_roots(temp_repo: Path, mock_ingestor: MagicMock) -> None:
+    project = temp_repo / "plugin"
+    for root in ("lua", "src"):
+        (project / root).mkdir(parents=True)
+        (project / root / "util.lua").write_text("return {}\n", encoding="utf-8")
+    (project / "main.lua").write_text('local u = require("util")\n', encoding="utf-8")
+    updater = create_and_run_updater(project, mock_ingestor)
+    imports = updater.factory.import_processor.import_mapping["plugin.main"]
+    assert imports["u"] == "util"

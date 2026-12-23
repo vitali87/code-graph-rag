@@ -77,6 +77,7 @@ from .parser_fingerprint import compute_parser_fingerprint
 from .parser_loader import COMBINED_FUNC_CLASS_IMPORT_QUERIES
 from .parsers import utils as parser_utils
 from .parsers.ast_grep_tier import AstGrepTier
+from .parsers.c_header import c_header_root
 from .parsers.callable_flow_scope import (
     CALL_SITE_FINGERPRINT_LANGUAGES,
     CallSiteScan,
@@ -4370,14 +4371,14 @@ class GraphUpdater:
 
     def _restore_module_imports(self, module_qn: str, path: Path) -> bool:
         """Parse one unchanged module's imports; False when Pass 2 would not."""
-        language = self._imports_language(path)
-        if language is None:
+        if self._imports_language(path) is None:
             return False
         entry = self.ast_cache.load(path)
         if entry is None:
             return False
+        root_node, language = entry
         self.factory.import_processor.restore_unparsed_imports(
-            entry[0],
+            root_node,
             module_qn,
             language,
             self.queries,
@@ -4385,9 +4386,9 @@ class GraphUpdater:
         )
         if language in cs.JS_TS_LANGUAGES:
             dp = self.factory.definition_processor
-            dp.record_esm_default_export(entry[0], module_qn)
+            dp.record_esm_default_export(root_node, module_qn)
             dp.record_commonjs_direct_export(
-                entry[0], module_qn, language, self.queries
+                root_node, module_qn, language, self.queries
             )
         return True
 
@@ -8184,12 +8185,18 @@ class GraphUpdater:
             # The same recovery the definition pass parses with, or an added
             # SQL file offers only the routines a mis-lexed `$1,$2` left in
             # its plain parse (issue #3180).
-            tree = parse_with_preproc_recovery(
-                parser,
-                grammar_bytes(file_bytes, language, self.repo_path / key),
-                language,
-            )
-            captures = sorted_captures(QueryCursor(query), tree.root_node)
+            path = self.repo_path / key
+            root = self._c_header_root(path, language, file_bytes)
+            if root is not None:
+                language = cs.SupportedLanguage.C
+                query = COMBINED_FUNC_CLASS_IMPORT_QUERIES.get(language)
+                if query is None:
+                    return set()
+            else:
+                root = parse_with_preproc_recovery(
+                    parser, grammar_bytes(file_bytes, language, path), language
+                ).root_node
+            captures = sorted_captures(QueryCursor(query), root)
         except Exception:
             return set()
         names: set[str] = set()
@@ -11896,6 +11903,9 @@ class GraphUpdater:
         language = self._tree_sitter_language(filepath)
         if language not in cs.CALLABLE_FLOW_LANGUAGES:
             return None
+        root = self._c_header_root(filepath, language, file_bytes)
+        if root is not None:
+            language = cs.SupportedLanguage.C
         language_queries = self.queries.get(language)
         if language_queries is None:
             return None
@@ -11903,9 +11913,10 @@ class GraphUpdater:
         functions_query = language_queries.get(cs.QUERY_FUNCTIONS)
         if parser is None or functions_query is None:
             return None
-        root = parse_with_preproc_recovery(
-            parser, grammar_bytes(file_bytes, language, filepath), language
-        ).root_node
+        if root is None:
+            root = parse_with_preproc_recovery(
+                parser, grammar_bytes(file_bytes, language, filepath), language
+            ).root_node
         captures = sorted_captures(QueryCursor(functions_query), root)
         classes_query = language_queries.get(cs.QUERY_CLASSES)
         class_nodes = (
@@ -12155,11 +12166,14 @@ class GraphUpdater:
         siblings = detached.stem_sibling_modules(module_paths)
         for module_qn in unheld:
             path = module_paths[module_qn]
-            language = self._imports_language(path)
-            if language is None or (entry := self.ast_cache.peek(path)) is None:
+            if (
+                self._imports_language(path) is None
+                or (entry := self.ast_cache.peek(path)) is None
+            ):
                 continue
+            root_node, language = entry
             detached.restore_unparsed_imports(
-                entry[0],
+                root_node,
                 module_qn,
                 language,
                 self.queries,
@@ -12357,6 +12371,21 @@ class GraphUpdater:
             result[filepath] = (root_node, combined_captures)
         return result
 
+    def _c_header_root(
+        self, path: Path, language: cs.SupportedLanguage, data: bytes | None
+    ) -> Node | None:
+        if language != cs.SupportedLanguage.CPP or path.suffix != cs.EXT_H:
+            return None
+        queries = self.queries.get(cs.SupportedLanguage.C)
+        parser = queries.get(cs.KEY_PARSER) if queries else None
+        if parser is None:
+            return None
+        if data is None:
+            data = _read_bytes_or_none(path)
+            if data is None:
+                return None
+        return c_header_root(parser, grammar_bytes(data, cs.SupportedLanguage.C, path))
+
     def _process_single_file(
         self,
         filepath: Path,
@@ -12376,6 +12405,11 @@ class GraphUpdater:
             case FileRoute(tier=cs.FileTier.TREE_SITTER, language=language) if (
                 language is not None
             ):
+                header = self._c_header_root(filepath, language, file_bytes)
+                if header is not None:
+                    # Discard any captures made with the C++ query in preflight.
+                    language = cs.SupportedLanguage.C
+                    pre_parsed = (header, None)
                 self._process_tree_sitter_file(
                     filepath, language, file_bytes, pre_parsed
                 )
@@ -12849,6 +12883,9 @@ class GraphUpdater:
             return None
         # Transcoded exactly as the first parse was, or a declared-encoding
         # file's call pass would see names its definitions do not carry.
+        self.factory._func_class_captures_cache.pop(file_path, None)
+        if (header := self._c_header_root(file_path, language, file_bytes)) is not None:
+            return header, cs.SupportedLanguage.C
         parsed = grammar_bytes(file_bytes, language, file_path)
         root_node = parse_with_preproc_recovery(parser, parsed, language).root_node
         if language == cs.SupportedLanguage.SQL:
@@ -12857,7 +12894,6 @@ class GraphUpdater:
             self.factory.definition_processor.keep_sql_source(
                 file_path, root_node, parsed
             )
-        self.factory._func_class_captures_cache.pop(file_path, None)
         return (root_node, language)
 
     def _load_notebook_ast(
@@ -15508,11 +15544,6 @@ class GraphUpdater:
             return
 
         try:
-            from .embedder import (
-                _embeddings_on_cpu,
-                embed_code_batch,
-                get_embedding_cache,
-            )
             from .vector_store import (
                 close_qdrant_client,
                 delete_stale_embeddings,
@@ -15545,6 +15576,12 @@ class GraphUpdater:
                 self._record_embeddings_pending(not pruned)
                 close_qdrant_client()
                 return
+
+            from .embedder import (
+                _embeddings_on_cpu,
+                embed_code_batch,
+                get_embedding_cache,
+            )
 
             logger.info(
                 "Generating embeddings for {count} functions/methods",
