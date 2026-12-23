@@ -615,49 +615,40 @@ class RustTypeInferenceEngine:
         elif is_let:
             payloads.append((name, "", *span))
 
-    def _pattern_binding(
-        self,
-        node: Node,
-        scope: Node,
-        elements: list[_Entry],
-        payloads: list[_Entry],
-    ) -> _Binding | None:
-        if node.type == cs.TS_RS_CALL_EXPRESSION:
-            return self._extracted_payload(node, node, scope, payloads)
-        if node.type == cs.TS_RS_MATCH_ARM:
-            parent = node.parent
-            match = parent.parent if parent else None
-            value = match.child_by_field_name(cs.FIELD_VALUE) if match else None
-        else:
-            value = node.child_by_field_name(cs.FIELD_VALUE)
-        if value is None:
-            return None
+    @staticmethod
+    def _unwrap_reference(value: Node) -> Node | None:
         while value.type == cs.TS_RS_REFERENCE_EXPRESSION:
             referent = value.child_by_field_name(cs.FIELD_VALUE)
             if referent is None:
                 return None
             value = referent
-        pattern = node.child_by_field_name(cs.TS_FIELD_PATTERN)
-        if node.type == cs.TS_RS_FOR_EXPRESSION and pattern:
-            body = node.child_by_field_name(cs.FIELD_BODY)
-            ident = self._pattern_identifier(pattern)
-            if body and ident and (name := safe_decode_text(ident)):
-                parts = self._callee_chain_segments(value)
-                elem = (
-                    self._sequence_element(parts, value.start_byte, elements, [])
-                    if parts
-                    else None
-                )
-                if not elem and value.type == cs.TS_RS_CALL_EXPRESSION:
-                    elem = _local_sequence_return(value)
-                return body.start_byte, body.end_byte, name, elem or cs.CHAR_UNDERSCORE
-        if node.type == cs.TS_RS_LET_DECLARATION:
-            return self._extracted_payload(node, value, scope, payloads)
-        if (
-            node.type not in (cs.TS_RS_LET_CONDITION, cs.TS_RS_MATCH_ARM)
-            or pattern is None
-        ):
+        return value
+
+    def _for_pattern_binding(
+        self, node: Node, pattern: Node, value: Node, elements: list[_Entry]
+    ) -> _Binding | None:
+        body = node.child_by_field_name(cs.FIELD_BODY)
+        ident = self._pattern_identifier(pattern)
+        if not body or not ident or not (name := safe_decode_text(ident)):
             return None
+        parts = self._callee_chain_segments(value)
+        elem = (
+            self._sequence_element(parts, value.start_byte, elements, [])
+            if parts
+            else None
+        )
+        if not elem and value.type == cs.TS_RS_CALL_EXPRESSION:
+            elem = _local_sequence_return(value)
+        return body.start_byte, body.end_byte, name, elem or cs.CHAR_UNDERSCORE
+
+    def _variant_pattern_binding(
+        self,
+        node: Node,
+        pattern: Node,
+        value: Node,
+        elements: list[_Entry],
+        payloads: list[_Entry],
+    ) -> _Binding | None:
         if node.type == cs.TS_RS_MATCH_ARM:
             if not pattern.named_children:
                 return None
@@ -679,6 +670,35 @@ class RustTypeInferenceEngine:
             return body.start_byte, body.end_byte, name, inner
         return None
 
+    def _pattern_binding(
+        self,
+        node: Node,
+        scope: Node,
+        elements: list[_Entry],
+        payloads: list[_Entry],
+    ) -> _Binding | None:
+        if node.type == cs.TS_RS_CALL_EXPRESSION:
+            return self._extracted_payload(node, node, scope, payloads)
+        if node.type == cs.TS_RS_MATCH_ARM:
+            parent = node.parent
+            match = parent.parent if parent else None
+            raw_value = match.child_by_field_name(cs.FIELD_VALUE) if match else None
+        else:
+            raw_value = node.child_by_field_name(cs.FIELD_VALUE)
+        if raw_value is None or (value := self._unwrap_reference(raw_value)) is None:
+            return None
+        pattern = node.child_by_field_name(cs.TS_FIELD_PATTERN)
+        if node.type == cs.TS_RS_FOR_EXPRESSION and pattern is not None:
+            return self._for_pattern_binding(node, pattern, value, elements)
+        if node.type == cs.TS_RS_LET_DECLARATION:
+            return self._extracted_payload(node, value, scope, payloads)
+        if (
+            node.type not in (cs.TS_RS_LET_CONDITION, cs.TS_RS_MATCH_ARM)
+            or pattern is None
+        ):
+            return None
+        return self._variant_pattern_binding(node, pattern, value, elements, payloads)
+
     def _variant_inner(
         self, value: Node, variant: str, elements: list[_Entry], payloads: list[_Entry]
     ) -> str | None:
@@ -695,21 +715,10 @@ class RustTypeInferenceEngine:
         outer, _, inner = wrapper.partition(cs.CHAR_ANGLE_OPEN)
         return inner[:-1] if cs.RS_PAYLOAD_VARIANTS[outer] == leaf else None
 
-    def _extracted_payload(
-        self,
-        node: Node,
-        value: Node,
-        scope: Node,
-        payloads: list[_Entry],
-    ) -> _Binding | None:
-        if not payloads or value.type not in (
-            cs.TS_RS_TRY_EXPRESSION,
-            cs.TS_RS_CALL_EXPRESSION,
-        ):
-            return None
+    def _payload_unwrap_receiver(self, value: Node) -> str | None:
         if value.type == cs.TS_RS_TRY_EXPRESSION:
             base = self._unwrap_try(value)
-        else:
+        elif value.type == cs.TS_RS_CALL_EXPRESSION:
             func = value.child_by_field_name(cs.FIELD_FUNCTION)
             if not func or func.type != cs.TS_RS_FIELD_EXPRESSION:
                 return None
@@ -717,11 +726,20 @@ class RustTypeInferenceEngine:
             if not field or safe_decode_text(field) not in cs.RS_RESULT_UNWRAP_METHODS:
                 return None
             base = func.child_by_field_name(cs.FIELD_VALUE)
-        if (
-            not base
-            or base.type != cs.TS_IDENTIFIER
-            or not (receiver := safe_decode_text(base))
-        ):
+        else:
+            return None
+        if not base or base.type != cs.TS_IDENTIFIER:
+            return None
+        return safe_decode_text(base)
+
+    def _extracted_payload(
+        self,
+        node: Node,
+        value: Node,
+        scope: Node,
+        payloads: list[_Entry],
+    ) -> _Binding | None:
+        if not payloads or not (receiver := self._payload_unwrap_receiver(value)):
             return None
         wrapper = self._element_at(receiver, value.start_byte, payloads, [])
         if not wrapper:
@@ -1204,23 +1222,27 @@ def _matching_fn_return(container: Node, target: bytes) -> tuple[bool, str | Non
     return True, (_rust_element_type_name(result) if result else None)
 
 
+def _use_node_binds_name(node: Node, target: bytes) -> bool | None:
+    if node.type == cs.TS_IDENTIFIER:
+        return node.text == target
+    if node.type == cs.TS_SCOPED_IDENTIFIER:
+        leaf = node.child_by_field_name(cs.FIELD_NAME)
+        return leaf is not None and leaf.text == target
+    if node.type == "use_as_clause":
+        alias = node.child_by_field_name(cs.FIELD_ALIAS)
+        return alias is not None and alias.text == target
+    return None
+
+
 def _use_binds_name(use_node: Node, target: bytes) -> bool:
     stack = list(use_node.named_children)
     while stack:
         node = stack.pop()
-        if node.type == cs.TS_IDENTIFIER and node.text == target:
+        matched = _use_node_binds_name(node, target)
+        if matched is True:
             return True
-        if node.type == cs.TS_SCOPED_IDENTIFIER:
-            leaf = node.child_by_field_name(cs.FIELD_NAME)
-            if leaf is not None and leaf.text == target:
-                return True
-            continue
-        if node.type == "use_as_clause":
-            alias = node.child_by_field_name(cs.FIELD_ALIAS)
-            if alias is not None and alias.text == target:
-                return True
-            continue
-        stack.extend(node.named_children)
+        if matched is None:
+            stack.extend(node.named_children)
     return False
 
 
@@ -1257,6 +1279,26 @@ def _param_shadows_fn(fn_item: Node, target: bytes) -> bool:
     return False
 
 
+def _module_sequence_return(scope: Node, target: bytes) -> str | None:
+    body = (
+        scope.child_by_field_name(cs.FIELD_BODY)
+        if scope.type == cs.TS_RS_MOD_ITEM
+        else scope
+    )
+    if body is None:
+        return None
+    found, elem = _matching_fn_return(body, target)
+    return elem if found else None
+
+
+def _block_sequence_return(
+    scope: Node, target: bytes, call_pos: int
+) -> tuple[bool, str | None]:
+    if _block_shadows_fn(scope, target, call_pos):
+        return True, None
+    return _matching_fn_return(scope, target)
+
+
 def _local_sequence_return(call: Node) -> str | None:
     """Read a bare factory's declared sequence type from the innermost visible scope."""
     callee = call.child_by_field_name(cs.FIELD_FUNCTION)
@@ -1267,30 +1309,20 @@ def _local_sequence_return(call: Node) -> str | None:
     scope = call.parent
     while scope is not None:
         if in_callable and scope.type == cs.TS_RS_BLOCK:
-            if _block_shadows_fn(scope, target, call.start_byte):
-                return None
-            found, elem = _matching_fn_return(scope, target)
-            if found:
+            resolved, elem = _block_sequence_return(scope, target, call.start_byte)
+            if resolved:
                 return elem
         elif in_callable and scope.type == cs.TS_RS_FUNCTION_ITEM:
             if _param_shadows_fn(scope, target):
                 return None
             in_callable = False
         elif scope.type in (cs.TS_RS_MOD_ITEM, cs.TS_RS_SOURCE_FILE):
-            body = (
-                scope.child_by_field_name(cs.FIELD_BODY)
-                if scope.type == cs.TS_RS_MOD_ITEM
-                else scope
-            )
-            if body is None:
-                return None
-            found, elem = _matching_fn_return(body, target)
-            return elem if found else None
+            return _module_sequence_return(scope, target)
         scope = scope.parent
     return None
 
 
-def _wrapper_type(annotation: Node) -> tuple[str, str] | None:
+def _unwrap_wrapper_annotation(annotation: Node) -> Node | None:
     while annotation.type in (cs.TS_RS_REFERENCE_TYPE, cs.TS_RS_ABSTRACT_TYPE):
         nested = annotation.child_by_field_name(
             cs.FIELD_TYPE
@@ -1298,8 +1330,25 @@ def _wrapper_type(annotation: Node) -> tuple[str, str] | None:
         if not nested:
             return None
         annotation = nested
-    outer = annotation.child_by_field_name(cs.FIELD_TYPE)
-    args = annotation.child_by_field_name(cs.TS_RS_TYPE_ARGUMENTS)
+    return annotation
+
+
+def _wrapper_arg_node(kind: str, arg: Node) -> Node | None:
+    if kind == cs.RS_ITER_TRAIT and arg.type == cs.TS_RS_TYPE_BINDING:
+        name = arg.child_by_field_name(cs.FIELD_NAME)
+        bound = arg.child_by_field_name(cs.FIELD_TYPE)
+        if not name or not bound or safe_decode_text(name) != cs.RS_ITER_ITEM:
+            return None
+        arg = bound
+    return arg if arg.type in cs.RS_RETURN_TYPE_NODE_TYPES else None
+
+
+def _wrapper_type(annotation: Node) -> tuple[str, str] | None:
+    unwrapped = _unwrap_wrapper_annotation(annotation)
+    if unwrapped is None:
+        return None
+    outer = unwrapped.child_by_field_name(cs.FIELD_TYPE)
+    args = unwrapped.child_by_field_name(cs.TS_RS_TYPE_ARGUMENTS)
     if not outer or not args or not (kind := _rust_bare_type_name(outer)):
         return None
     if (
@@ -1309,14 +1358,8 @@ def _wrapper_type(annotation: Node) -> tuple[str, str] | None:
     ):
         return None
     for arg in args.named_children:
-        if kind == cs.RS_ITER_TRAIT and arg.type == cs.TS_RS_TYPE_BINDING:
-            name = arg.child_by_field_name(cs.FIELD_NAME)
-            bound = arg.child_by_field_name(cs.FIELD_TYPE)
-            if not name or not bound or safe_decode_text(name) != cs.RS_ITER_ITEM:
-                continue
-            arg = bound
-        if arg.type in cs.RS_RETURN_TYPE_NODE_TYPES:
-            inner = _rust_bare_type_name(arg, keep_path=True)
+        if (target := _wrapper_arg_node(kind, arg)) is not None:
+            inner = _rust_bare_type_name(target, keep_path=True)
             return (kind, inner) if inner else None
     return None
 
