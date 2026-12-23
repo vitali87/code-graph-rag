@@ -893,7 +893,47 @@ def cpp_vexing_parse_argument_names(decl_node: Node) -> list[str]:
     return names
 
 
-def cpp_enclosing_function_value_names(node: Node) -> set[str]:
+def _is_function_prototype_declarator(declarator: Node) -> bool:
+    # True when `declarator` declares a function (`void target(void);`,
+    # `int *target(void);`, `void (target)(void);`) rather than an object or
+    # function pointer variable (`void (*fp)(void);`).
+    current: Node | None = declarator
+    while current is not None:
+        if current.type == cs.CppNodeType.FUNCTION_DECLARATOR:
+            inner = current.child_by_field_name(cs.FIELD_DECLARATOR)
+            while (
+                inner is not None
+                and inner.type == cs.CppNodeType.PARENTHESIZED_DECLARATOR
+            ):
+                inner = inner.named_child(0)
+            if inner is not None and inner.type == cs.CppNodeType.IDENTIFIER:
+                return True
+            current = inner
+            continue
+        if current.type == cs.CppNodeType.PARENTHESIZED_DECLARATOR:
+            current = current.named_child(0)
+            continue
+        current = current.child_by_field_name(cs.FIELD_DECLARATOR)
+    return False
+
+
+def _record_local_declarator(
+    declarator: Node, names: set[str], functions: set[str] | None
+) -> None:
+    name = _declarator_bound_name(declarator)
+    if not name:
+        return
+    if functions is not None and _is_function_prototype_declarator(declarator):
+        if name not in names:
+            functions.add(name)
+        return
+    if functions is None or name not in functions:
+        names.add(name)
+
+
+def cpp_enclosing_function_value_names(
+    node: Node, *, exclude_functions: bool = False
+) -> set[str]:
     # Parameter and local-variable names VISIBLE at `node`, the in-scope
     # evidence that disambiguates a most-vexing-parse construction from a
     # genuine local prototype. Lexical semantics matter (review round 1): a
@@ -902,13 +942,20 @@ def cpp_enclosing_function_value_names(node: Node) -> set[str]:
     # that PRECEDE the node among the direct children of its ancestor chain
     # count (which also covers a for-init declaration when the node sits in
     # the loop body). Parameters come from the enclosing function's own
-    # declarator.
+    # declarator. When `exclude_functions` is True (C local-shadowing checks),
+    # block-scope function prototypes (`void target(void);`) are excluded and
+    # shadow any outer-block local variable of the same name.
     names: set[str] = set()
+    functions: set[str] | None = set() if exclude_functions else None
     current = node.parent
     while current is not None:
-        _collect_preceding_declaration_names(current, node, names)
+        _collect_preceding_declaration_names(current, node, names, functions)
         if current.type == cs.CppNodeType.FUNCTION_DEFINITION:
-            _collect_cpp_parameter_names(current, names)
+            params: set[str] = set()
+            _collect_cpp_parameter_names(current, params)
+            if functions is not None:
+                params -= functions
+            names |= params
             return names
         if current.type in cs.CPP_NESTED_SCOPE_NODE_TYPES:
             # A lambda or local-class member body opens its own scope; a
@@ -926,7 +973,10 @@ def cpp_enclosing_function_value_names(node: Node) -> set[str]:
 
 
 def _collect_preceding_declaration_names(
-    scope: Node, node: Node, names: set[str]
+    scope: Node,
+    node: Node,
+    names: set[str],
+    functions: set[str] | None = None,
 ) -> None:
     # Declared names among `scope`'s direct children that lexically precede
     # `node`. An if/switch condition declaration (`if (int p = 1)`) nests
@@ -936,13 +986,12 @@ def _collect_preceding_declaration_names(
         if sibling.start_byte >= node.start_byte:
             return
         if sibling.type == "condition_clause":
-            _collect_preceding_declaration_names(sibling, node, names)
+            _collect_preceding_declaration_names(sibling, node, names, functions)
             continue
         if sibling.type != cs.CppNodeType.DECLARATION:
             continue
         for declarator in sibling.children_by_field_name(cs.FIELD_DECLARATOR):
-            if name := _declarator_bound_name(declarator):
-                names.add(name)
+            _record_local_declarator(declarator, names, functions)
 
 
 def _lambda_captures_by_default(lambda_node: Node, names: set[str]) -> bool:
