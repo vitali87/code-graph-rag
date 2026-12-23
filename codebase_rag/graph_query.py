@@ -39,6 +39,7 @@ from .dead_code import (
     _rust_test_modules_from_nodes,
 )
 from .types_defs import PropertyDict, PropertyParams, ResultRow
+from .utils import qn_markers
 from .utils.char_columns import CharColumns
 from .utils.path_utils import portable_posix, project_roots_from_rows
 from .utils.source_extraction import extract_source_lines
@@ -455,7 +456,11 @@ def resolve(fetch_all: QueryFn, project_name: str, target: str) -> list[SymbolRo
 
 
 def resolve_one(
-    fetch_all: QueryFn, project_name: str, target: str
+    fetch_all: QueryFn,
+    project_name: str,
+    target: str,
+    *,
+    strict_ownership: bool = False,
 ) -> list[str] | TargetRefusal:
     """The qualified names `target` names most directly, for a query that
     takes one definition (issue #2861).
@@ -469,13 +474,19 @@ def resolve_one(
     mean the name is ambiguous.
     """
     if parse_location(target) is not None:
-        owns = _owner_check(fetch_all, project_name)
+        owns = (
+            _strict_owner_check(fetch_all, project_name)
+            if strict_ownership
+            else _owner_check(fetch_all, project_name)
+        )
         found = _resolve_location(fetch_all, project_name, target, owns)
         if not isinstance(found, list):
             return found
         tier = [s for s in found if _span_width(s) == _span_width(found[0])]
     else:
-        exact, suffix, by_name = _resolve_name_tiers(fetch_all, project_name, target)
+        exact, suffix, by_name = _resolve_name_tiers(
+            fetch_all, project_name, target, strict_ownership=strict_ownership
+        )
         bare = cs.SEPARATOR_DOT not in target
         tier = exact or suffix or (by_name if bare else [])
     return sorted({s["qualified_name"] for s in tier})
@@ -507,9 +518,18 @@ def _matches_suffix(qn: str, target: str, natural: set[str]) -> bool:
     dot_target = f"{cs.SEPARATOR_DOT}{target}"
     if qn.endswith(dot_target) or qn in natural:
         return True
-    if cs.SEPARATOR_DOT not in target or "(" in target:
+    if cs.SEPARATOR_DOT not in target:
         return False
-    stripped = strip_param_list(qn)
+    # Strip index-generated duplicate/overload markers (`@line`) and parameter
+    # lists unless the caller supplied them explicitly, so dotted lookups see
+    # every overload on the same class instead of silently picking the first.
+    stripped = qn
+    if qn_markers.strip_all_markers(target) == target:
+        stripped = qn_markers.strip_all_markers(stripped)
+    elif qn_markers.strip_dup_marker(target) == target:
+        stripped = qn_markers.strip_dup_marker(stripped)
+    if "(" not in target:
+        stripped = strip_param_list(stripped)
     return stripped == target or stripped.endswith(dot_target)
 
 
@@ -521,12 +541,20 @@ def resolve_name_tiers(
 
 
 def _resolve_name_tiers(
-    fetch_all: QueryFn, project_name: str, target: str
+    fetch_all: QueryFn,
+    project_name: str,
+    target: str,
+    *,
+    strict_ownership: bool = False,
 ) -> tuple[list[SymbolRow], list[SymbolRow], list[SymbolRow]]:
     """The definitions a name matches: by qualified name, by dotted suffix,
     and by name alone."""
     prefix = _prefix(project_name)
-    owns = _owner_check(fetch_all, project_name)
+    owns = (
+        _strict_owner_check(fetch_all, project_name)
+        if strict_ownership
+        else _owner_check(fetch_all, project_name)
+    )
     rows = fetch_all(
         cq.CYPHER_GRAPH_RESOLVE_NAME,
         {

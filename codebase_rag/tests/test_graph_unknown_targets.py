@@ -30,6 +30,7 @@ from codebase_rag.graph_cli import cli as graph_cli
 from codebase_rag.mcp import server as mcp_server
 from codebase_rag.mcp.tools import MCPToolsRegistry
 from codebase_rag.types_defs import MCPHandlerType, PropertyParams, ResultRow
+from codebase_rag.utils import qn_markers
 from codebase_rag.utils.path_utils import derive_project_name
 
 P = "gq__e7a07807"
@@ -82,7 +83,7 @@ def _row(qn: str) -> ResultRow:
     return {
         cs.KEY_LABEL: NODES[qn],
         cs.KEY_QUALIFIED_NAME: qn,
-        cs.KEY_NAME: qn.rsplit(".", 1)[-1],
+        cs.KEY_NAME: qn_markers.strip_dup_marker(qn.rsplit(".", 1)[-1]),
         cs.KEY_PATH: _path(qn),
         cs.KEY_START_LINE: 1,
         cs.KEY_END_LINE: 2,
@@ -138,7 +139,8 @@ class FakeGraph:
                 and (
                     q == qn
                     or q.endswith(str(p[cs.KEY_SUFFIX]))
-                    or q.rsplit(".", 1)[-1] == p[cs.KEY_NAME]
+                    or qn_markers.strip_dup_marker(q.rsplit(".", 1)[-1])
+                    == p[cs.KEY_NAME]
                 )
             ]
         if query in (cq.CYPHER_GRAPH_CALLERS, cq.CYPHER_GRAPH_CALLEES):
@@ -657,3 +659,79 @@ async def test_mcp_name_starting_with_project_prefix_is_resolved_when_not_litera
         assert canonical in ambiguous[cs.DICT_KEY_ERROR]
         assert second in ambiguous[cs.DICT_KEY_ERROR]
         monkeypatch.delitem(NODES, second)
+
+
+async def test_mcp_shorthand_refuses_on_ownership_lookup_failure_without_foreign_leak(
+    graph: FakeGraph, registry: MCPToolsRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = "app"
+    foreign_project = "app.v2"
+    graph.roots[project] = "/repos/app"
+    graph.roots[foreign_project] = "/repos/app-v2"
+    local_helper = "app.mod.helper"
+    local_caller = "app.mod.caller"
+    foreign_helper = "app.v2.mod.helper"
+    foreign_only = "app.v2.mod.only_foreign"
+    for node in (local_helper, local_caller, foreign_helper, foreign_only):
+        monkeypatch.setitem(NODES, node, "Function")
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "CALLS",
+        [*CALLS, (local_caller, foreign_helper), (local_caller, foreign_only)],
+    )
+
+    fail_project_list = True
+
+    def flaky_fetch(
+        query: str, params: PropertyParams | None = None
+    ) -> list[ResultRow]:
+        if fail_project_list and query == cq.CYPHER_LIST_PROJECTS:
+            raise RuntimeError("project list unavailable")
+        return graph(query, params)
+
+    registry.ingestor.fetch_all = MagicMock(side_effect=flaky_fetch)
+
+    for handler in (registry.callers, registry.definition):
+        res_ambig = await handler("helper", project=project)
+        assert isinstance(res_ambig, dict)
+        assert cs.DICT_KEY_ERROR in res_ambig
+        assert foreign_helper not in res_ambig[cs.DICT_KEY_ERROR]
+
+        res_single = await handler("only_foreign", project=project)
+        assert isinstance(res_single, dict)
+        assert cs.DICT_KEY_ERROR in res_single
+        assert foreign_only not in res_single[cs.DICT_KEY_ERROR]
+
+    fail_project_list = False
+    literal_callers = await registry.callers(foreign_only, project=project)
+    assert isinstance(literal_callers, list)
+    assert len(literal_callers) == 1
+    assert literal_callers[0]["qualified_name"] == local_caller
+
+
+async def test_mcp_dotted_lookup_sees_cpp_overload_markers_without_picking_first(
+    graph: FakeGraph, registry: MCPToolsRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = f"{P}.mod.Widget.run"
+    second = f"{P}.mod.Widget.run@18"
+    unrelated = f"{P}.mod.Other.run"
+    for node in (first, second, unrelated):
+        monkeypatch.setitem(NODES, node, "Method")
+
+    for handler in (registry.callers, registry.definition):
+        ambiguous = await handler("Widget.run", project=P)
+        assert isinstance(ambiguous, dict)
+        assert "ambiguous" in ambiguous[cs.DICT_KEY_ERROR].lower()
+        assert first in ambiguous[cs.DICT_KEY_ERROR]
+        assert second in ambiguous[cs.DICT_KEY_ERROR]
+        assert unrelated not in ambiguous[cs.DICT_KEY_ERROR]
+
+    marked = await registry.definition("Widget.run@18", project=P)
+    assert isinstance(marked, dict)
+    assert marked["found"] is True
+    assert marked["qualified_name"] == second
+
+    canonical = await registry.definition(first, project=P)
+    assert isinstance(canonical, dict)
+    assert canonical["found"] is True
+    assert canonical["qualified_name"] == first

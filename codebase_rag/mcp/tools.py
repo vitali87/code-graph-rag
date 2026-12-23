@@ -3236,7 +3236,12 @@ class MCPToolsRegistry:
         # known definitions with no callers, before attempting suffix lookup.
         if graph_query.node_exists(self.ingestor.fetch_all, target):
             return run(target) if result is None else result
-        matches = graph_query.resolve_one(self.ingestor.fetch_all, project_name, target)
+        matches = graph_query.resolve_one(
+            self.ingestor.fetch_all,
+            project_name,
+            target,
+            strict_ownership=True,
+        )
         if not isinstance(matches, list):
             return matches
         if len(matches) > 1:
