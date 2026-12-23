@@ -2132,12 +2132,10 @@ class _StatefulIngestor:
                     set(raw_paths) if isinstance(raw_paths, list) else set()
                 )
                 prefix = str(params.get(cs.KEY_PROJECT_PREFIX, "")) if params else ""
-                fallback = query == cs.CYPHER_DISPATCH_CALLER_PATHS_FALLBACK
                 raw_prefixes = (params or {}).get(cs.CYPHER_PARAM_TARGET_PREFIXES)
                 target_prefixes: set[str] = (
                     set(raw_prefixes) if isinstance(raw_prefixes, list) else set()
                 )
-                pairs: set[tuple[str, str]] = set()
                 callers: set[str] = set()
                 for edge in self.keyed_edges:
                     from_label, from_val, rel_type, _to_label, to_val, _site = edge
@@ -2155,18 +2153,11 @@ class _StatefulIngestor:
                         or not target_qn.startswith(prefix)
                     ):
                         continue
-                    if not fallback:
-                        pairs.add((target_qn, caller_path))
-                    elif target_qn in target_prefixes or any(
+                    if target_qn in target_prefixes or any(
                         target_qn.startswith(target_prefix + cs.DUP_QN_MARKER)
                         for target_prefix in target_prefixes
                     ):
                         callers.add(caller_path)
-                if not fallback:
-                    return [
-                        {cs.KEY_TARGET_QN: target, cs.KEY_CALLER_PATH: path}
-                        for target, path in sorted(pairs)
-                    ]
                 return [{cs.KEY_CALLER_PATH: path} for path in sorted(callers)]
             case cs.CYPHER_DISPATCH_BASE_PATHS:
                 # Mirrors CYPHER_DISPATCH_BASE_PATHS (issue #3338): the

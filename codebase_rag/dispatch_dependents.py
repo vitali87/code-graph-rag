@@ -952,66 +952,23 @@ def dispatch_caller_rows(
     changed_keys: list[str],
     prefixes: Collection[str],
 ) -> list[ResultRow]:
-    """Match each distinct target once over a single graph read.
+    """Find matching callers in one graph read without buffering decoys.
 
-    The previous query evaluated ANY(prefix ...) for every CALLS edge,
-    including edges to the same target.  A name matches if it is itself a
-    prefix or if a prefix ends immediately before an @ in that name.  Check
-    every @, not just the first: a duplicate outer class can itself carry
-    an @ marker. Read target/path pairs together because independently locked
-    checkouts may share a graph namespace. The query retains the original
-    path and project guards.
+    Exact names use membership. Only a target containing @ can match a
+    prefix followed by the duplicate marker; all other names need no
+    prefix scan. Keep the tests in the same read because independently
+    locked checkouts may share a project namespace.
     """
     if not prefixes:
         return []
+    params = {
+        cs.CYPHER_PARAM_PATHS: changed_keys,
+        cs.KEY_PROJECT_PREFIX: project_prefix,
+        cs.CYPHER_PARAM_TARGET_PREFIXES: sorted(prefixes),
+    }
     try:
-        return _dispatch_exact_caller_rows(
-            fetch_all, project_prefix, changed_keys, prefixes
-        )
+        return fetch_all(cs.CYPHER_DISPATCH_CALLER_PATHS, params)
     except Exception:
-        # The fast lookup can exceed a backend's result budget.
-        # Do not mistake that failure for an empty dependency set.
+        # Do not mistake a failed optimized lookup for no dependents.
         logger.warning(ls.DISPATCH_CALLER_FALLBACK)
-        return fetch_all(
-            cs.CYPHER_DISPATCH_CALLER_PATHS_FALLBACK,
-            {
-                cs.CYPHER_PARAM_PATHS: changed_keys,
-                cs.KEY_PROJECT_PREFIX: project_prefix,
-                cs.CYPHER_PARAM_TARGET_PREFIXES: sorted(prefixes),
-            },
-        )
-
-
-def _dispatch_exact_caller_rows(
-    fetch_all: QueryFn,
-    project_prefix: str,
-    changed_keys: list[str],
-    prefixes: Collection[str],
-) -> list[ResultRow]:
-    wanted = set(prefixes)
-    rows = fetch_all(
-        cs.CYPHER_DISPATCH_CALLER_PATHS,
-        {
-            cs.CYPHER_PARAM_PATHS: changed_keys,
-            cs.KEY_PROJECT_PREFIX: project_prefix,
-        },
-    )
-    names = {name for row in rows if isinstance(name := row.get(cs.KEY_TARGET_QN), str)}
-    qns = {
-        name
-        for name in names
-        if name in wanted
-        or any(
-            name[:index] in wanted
-            for index, char in enumerate(name)
-            if char == cs.DUP_QN_MARKER
-        )
-    }
-    paths = {
-        path
-        for row in rows
-        if isinstance(name := row.get(cs.KEY_TARGET_QN), str)
-        and name in qns
-        and isinstance(path := row.get(cs.KEY_CALLER_PATH), str)
-    }
-    return [{cs.KEY_CALLER_PATH: path} for path in sorted(paths)]
+        return fetch_all(cs.CYPHER_DISPATCH_CALLER_PATHS_FALLBACK, params)

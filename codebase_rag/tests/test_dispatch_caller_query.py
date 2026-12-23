@@ -184,3 +184,38 @@ def test_dispatch_caller_lookup_uses_one_snapshot(tmp_path: Path) -> None:
         rows = dispatch_caller_rows(fetch, "proj.", [], {"proj.A.get"})
         assert {row[cs.KEY_CALLER_PATH] for row in rows} == {"early.py", "late.py"}
         assert attempted == [cs.CYPHER_DISPATCH_CALLER_PATHS]
+
+
+def test_dispatch_lookup_returns_only_matching_paths(tmp_path: Path) -> None:
+    with _embedded_graph(tmp_path / "graph.sqlite") as store:
+        targets = ("proj.A.get@12", *(f"proj.Decoy{i}.get@12" for i in range(20)))
+        for target in targets:
+            store.ensure_node_batch(
+                cs.NodeLabel.METHOD,
+                {cs.KEY_QUALIFIED_NAME: target, cs.KEY_PATH: "targets.py"},
+            )
+        for i in range(12):
+            caller = f"proj.caller{i}.run"
+            store.ensure_node_batch(
+                cs.NodeLabel.FUNCTION,
+                {cs.KEY_QUALIFIED_NAME: caller, cs.KEY_PATH: f"caller{i}.py"},
+            )
+            # Many distinct decoy target/path pairs; only caller0 matches.
+            for target in targets if i == 0 else targets[1:]:
+                store.ensure_relationship_batch(
+                    (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, caller),
+                    cs.RelationshipType.CALLS,
+                    (cs.NodeLabel.METHOD, cs.KEY_QUALIFIED_NAME, target),
+                )
+        store.flush_all()
+
+        fetched: list[list[ResultRow]] = []
+
+        def fetch(query: str, params: PropertyParams | None) -> list[ResultRow]:
+            rows = store.fetch_all(query, params)
+            fetched.append(rows)
+            return rows
+
+        expected = [{cs.KEY_CALLER_PATH: "caller0.py"}]
+        assert dispatch_caller_rows(fetch, "proj.", [], {"proj.A.get"}) == expected
+        assert fetched == [expected]
