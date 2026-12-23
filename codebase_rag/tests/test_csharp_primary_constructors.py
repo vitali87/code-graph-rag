@@ -336,3 +336,81 @@ public class Service(IStore<string> store) {
         src == "Service.Put(object)" and dst == "IStore.Save(T)"
         for src, dst, _ in calls
     )
+
+
+def test_partial_field_shadowing_applies_to_overload_argument_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gu.settings, "CSHARP_FRONTEND", cs.CSharpFrontend.TREESITTER)
+    _write(
+        tmp_path,
+        "Part1.cs",
+        """
+namespace Acme;
+public class Logger {}
+public class Audit {}
+public class Target {
+    public void Use(Logger x) {}
+    public void Use(Audit x) {}
+}
+public partial class Service(Logger logger) {
+    private readonly Target target = new();
+    public void Run() => target.Use(logger);
+}
+""",
+    )
+    _write(
+        tmp_path,
+        "Part2.cs",
+        """
+namespace Acme;
+public partial class Service {
+    private readonly Audit logger = new();
+}
+""",
+    )
+    graph = _index(tmp_path, MagicMock())
+    calls = {
+        (src.split(".Acme.")[-1], dst.split(".Acme.")[-1], props["resolution"])
+        for src, rel, dst, props in graph.edges
+        if rel == "CALLS"
+    }
+    assert ("Service.Run", "Target.Use(Audit)", "exact") in calls
+    assert not any(
+        src == "Service.Run" and dst == "Target.Use(Logger)" for src, dst, _ in calls
+    )
+
+
+def test_primary_parameter_closed_generic_receiver_uses_class_scope_not_method_generic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gu.settings, "CSHARP_FRONTEND", cs.CSharpFrontend.TREESITTER)
+    _write(
+        tmp_path,
+        "GenericArgScope.cs",
+        """
+namespace Acme;
+public class Logger {}
+public class Audit {}
+public interface IStore<T> {
+    void Save(T item);
+    void Save(object item);
+}
+public class Service(IStore<Logger> store) {
+    public void Put<Logger>(Logger item) where Logger : Audit {
+        store.Save(item);
+    }
+}
+""",
+    )
+    graph = _index(tmp_path, MagicMock())
+    calls = {
+        (src.split(".Acme.")[-1], dst.split(".Acme.")[-1], props["resolution"])
+        for src, rel, dst, props in graph.edges
+        if rel == "CALLS"
+    }
+    assert ("Service.Put(Logger)", "IStore.Save(object)", "exact") in calls
+    assert not any(
+        src == "Service.Put(Logger)" and dst == "IStore.Save(T)"
+        for src, dst, _ in calls
+    )

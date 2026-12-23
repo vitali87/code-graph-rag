@@ -94,6 +94,7 @@ from .utils import (
     leaf_type_segment,
     lifts_in_scope,
     local_binder,
+    namespace_qualified_name,
     nullable_lifts,
     primary_parameter_types,
     primary_parameter_written_type,
@@ -101,6 +102,7 @@ from .utils import (
     split_type_ref,
     strip_generic_arguments,
     type_parameter_constraints,
+    type_parameter_count,
     type_parameter_names,
     unique_carrier,
     value_binder_at,
@@ -5813,6 +5815,22 @@ class CSharpTypeInferenceEngine:
             types = types[:-1] + [element] * max(arg_count - len(types) + 1, 0)
         return (types + [""] * arg_count)[:arg_count]
 
+    def _receiver_argument_scope(self, call: _MemberCall, caller: Scope) -> Scope:
+        receiver = call.receiver
+        while (
+            receiver.type == cs.TS_PARENTHESIZED_EXPRESSION and receiver.named_children
+        ):
+            receiver = receiver.named_children[0]
+        if receiver.type != cs.TS_CSHARP_IDENTIFIER:
+            return caller
+        name = safe_decode_text(receiver)
+        if not name:
+            return caller
+        scope_node = self._type_scope_for_identifier(receiver, name)
+        if scope_node is receiver:
+            return caller
+        return self._scope_at(scope_node, call.module_qn)
+
     def _receiver_bindings(
         self, call: _MemberCall, class_qn: str, caller: Scope
     ) -> dict[str, str]:
@@ -5832,8 +5850,9 @@ class CSharpTypeInferenceEngine:
         arguments = type_arguments(signature_type_name(written))
         if len(arguments) != len(shape.parameters):
             return {}
+        arg_scope = self._receiver_argument_scope(call, caller)
         return {
-            parameter: canonical_type(argument, caller)
+            parameter: canonical_type(argument, arg_scope)
             for parameter, argument in zip(shape.parameters, arguments, strict=True)
         }
 
@@ -5865,6 +5884,22 @@ class CSharpTypeInferenceEngine:
             current = current.parent
         return current is not None and self._is_static_member(current)
 
+    def _owner_class_qn(self, owner: Node) -> str | None:
+        namespaced = namespace_qualified_name(owner)
+        if not namespaced:
+            return None
+        carriers = self.csharp_namespaced_qns.get(namespaced)
+        if not carriers:
+            return None
+        arity = type_parameter_count(owner)
+        matching = [
+            qn for qn in carriers if self.csharp_class_generic_arity.get(qn, 0) == arity
+        ]
+        if not matching:
+            return None
+        roots = {min(self._partial_roots(qn)) for qn in matching}
+        return next(iter(roots)) if len(roots) == 1 else None
+
     def _primary_parameter_written_type(
         self, receiver: Node, body: Node, name: str, class_qn: str | None
     ) -> str | None:
@@ -5873,7 +5908,10 @@ class CSharpTypeInferenceEngine:
             return None
         if value_binder_at(receiver, name) is not None:
             return None
-        if self._has_shadowing_member(class_qn, name):
+        resolved_class = (
+            class_qn if class_qn is not None else self._owner_class_qn(owner)
+        )
+        if self._has_shadowing_member(resolved_class, name):
             return None
         return primary_parameter_written_type(owner, name)
 
@@ -6108,7 +6146,9 @@ class CSharpTypeInferenceEngine:
         # A `const` local passes its constant, so C#'s constant conversions
         # take it as they take the literal.
         if value.type == cs.TS_CSHARP_IDENTIFIER and (
-            declared := self._written_receiver_type(value)
+            declared := self._written_receiver_type(
+                value, self._containing_class_qn(caller_qn)
+            )
         ):
             return self._local_argument(value, declared)
         operated = self._operator_argument(value, module_qn)
@@ -6140,7 +6180,10 @@ class CSharpTypeInferenceEngine:
         constant = self._local_constant(value)
         if constant is not None:
             return ArgumentType(constant.type, None, 0, None, constant.value)
-        return _written_argument(declared, lifts_in_scope(value))
+        scope = value
+        if value.type == cs.TS_CSHARP_IDENTIFIER and (name := safe_decode_text(value)):
+            scope = self._type_scope_for_identifier(value, name)
+        return _written_argument(declared, lifts_in_scope(scope))
 
     def _member_argument(
         self,
