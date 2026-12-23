@@ -407,7 +407,12 @@ jobs:
 
   test-integration:
     name: Integration Tests (ubuntu-latest, shard ${{ matrix.shard }})
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ vars.CI_DOCKER_POOL == 'cgr-aci-docker' && github.actor == github.repository_owner &&
+          github.ref_type != 'tag' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+          format('cgr-aci-{0}-d{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     # Run in halves (`--shard`, codebase_rag/tests/suite_shards.py), each
     # against its own Memgraph: the whole set took 17-24 min against this cap
     # on main and was cancelled at 99% with no test failing, on main (run for
@@ -465,7 +470,7 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
-          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          save-cache: ${{ runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' }}
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
 
       - name: Set up Python
@@ -495,14 +500,14 @@ jobs:
         run: |
           uv run pytest -m "integration" -v --tb=short --shard ${{ matrix.shard }} --cov=codebase_rag --cov-report=xml --cov-report=term
 
-      - name: Upload coverage to Codecov
-        if: always()
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+      - name: Save only this shard's coverage report
+        if: always() && hashFiles('coverage.xml') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          files: ./coverage.xml
-          flags: integration-ubuntu-latest
-          fail_ci_if_error: false
-          token: ${{ secrets.CODECOV_TOKEN }}
+          name: integration-coverage-${{ strategy.job-index }}
+          path: coverage.xml
+          overwrite: true
+          retention-days: 1
 
       - name: Stop Memgraph
         if: always()
@@ -510,6 +515,29 @@ jobs:
           docker stop memgraph || true
           docker rm memgraph || true
         shell: bash
+
+  integration-coverage:
+    name: Upload integration coverage
+    needs: test-integration
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: integration-coverage-*
+          path: ${{ runner.temp }}/reports
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: ${{ runner.temp }}/reports/integration-coverage-0/coverage.xml,${{ runner.temp }}/reports/integration-coverage-1/coverage.xml
+          disable_search: true
+          flags: integration-ubuntu-latest
+          fail_ci_if_error: false
+          token: ${{ secrets.CODECOV_TOKEN }}
 
   binary-smoke:
     name: Binary Smoke Test

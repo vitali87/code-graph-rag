@@ -25,9 +25,15 @@ def test_only_linux_builds_and_tests_can_use_the_optional_pool() -> None:
             for step in job["steps"]:
                 assert "secrets." not in str(step)
                 assert "docker " not in step.get("run", "")
+        elif name == "integration-coverage":
+            assert job["runs-on"] == HOSTED_SCAN
+            assert job["needs"] == "test-integration"
+            assert "secrets.CODECOV_TOKEN" in str(job)
         else:
             assert name == "test-integration"
-            assert job["runs-on"] == HOSTED
+            _assert_vm_route(job["runs-on"])
+            assert "secrets." not in str(job)
+            assert "docker run" in str(job)
 
 
 def test_unit_runner_override_applies_only_to_ubuntu() -> None:
@@ -62,7 +68,7 @@ def test_semantic_jobs_avoid_archiving_large_wheels_on_disposable_workers() -> N
         (
             "test-integration",
             jobs["test-integration"],
-            "${{ github.ref == 'refs/heads/main' }}",
+            "${{ runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' }}",
         ),
         (
             "sonarcloud",
@@ -137,6 +143,9 @@ def test_other_workflows_use_the_same_trust_check_and_limit_write_access() -> No
         jobs = config["jobs"]
         assert {k for k, job in jobs.items() if job["runs-on"] == pool} == expected
         for name, job in jobs.items():
+            if workflow == "cflite_pr" and name == "fuzzing":
+                _assert_vm_route(job["runs-on"])
+                continue
             if name not in expected:
                 assert job["runs-on"] == (
                     HOSTED_SCAN if workflow == "sonarcloud" else HOSTED
@@ -146,6 +155,76 @@ def test_other_workflows_use_the_same_trust_check_and_limit_write_access() -> No
             permissions = job.get("permissions", config["permissions"])
             writes = {k for k, v in permissions.items() if v == "write"}
             assert writes == ({"security-events"} if workflow == "codeql" else set())
+
+
+def _assert_vm_route(route: str, *, arm: bool = False) -> None:
+    assert "vars.CI_DOCKER_POOL == 'cgr-aci-docker'" in route
+    assert "github.actor == github.repository_owner" in route
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in route
+    assert "github.ref_type != 'tag'" in route
+    assert "github.run_id, github.run_attempt" in route
+    assert ("cgr-aci-{0}-a{1}" if arm else "cgr-aci-{0}-d{1}") in route
+    assert f"|| '{HOSTED_SCAN if arm else HOSTED}'" in route
+    if "'schedule'" in route:
+        assert (
+            "github.event_name == 'schedule' && github.ref == 'refs/heads/main'"
+            in route
+        )
+
+
+def test_docker_jobs_keep_release_and_persistent_tokens_off_vms() -> None:
+    for name in (
+        "docker-publish",
+        "osv-scanner",
+        "cflite_build",
+        "cflite_cron",
+        "cflite_batch",
+        "cflite_pr",
+    ):
+        jobs = yaml.safe_load(
+            WORKFLOW.with_name(name + ".yml").read_text(encoding="utf-8")
+        )["jobs"]
+        for job_id, job in jobs.items():
+            if job_id == "build-and-push":
+                assert job["runs-on"] == HOSTED
+                continue
+            if name == "cflite_pr" and job_id != "fuzzing":
+                continue
+            route = job["with"]["runs-on"] if name == "osv-scanner" else job["runs-on"]
+            _assert_vm_route(route)
+            assert "secrets." not in str(job).replace("secrets.GITHUB_TOKEN", "")
+            assert all(
+                key == "security-events" or permission != "write"
+                for key, permission in job.get("permissions", {}).items()
+            )
+
+
+def test_only_integration_reports_are_sent_to_hosted_upload() -> None:
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    upload = next(
+        step
+        for step in jobs["test-integration"]["steps"]
+        if step.get("uses", "").startswith("actions/upload-artifact@")
+    )
+    assert upload["with"]["path"] == "coverage.xml"
+    assert upload["with"]["name"] == "integration-coverage-${{ strategy.job-index }}"
+    steps = jobs["integration-coverage"]["steps"]
+    assert steps[1]["with"] == {
+        "pattern": "integration-coverage-*",
+        "path": "${{ runner.temp }}/reports",
+    }
+    assert steps[2]["with"]["disable_search"] is True
+
+
+def test_native_alpine_runners_exclude_release_builds() -> None:
+    jobs = yaml.safe_load(
+        WORKFLOW.with_name("rust-wheels.yml").read_text(encoding="utf-8")
+    )["jobs"]
+    targets = jobs["test-musl"]["strategy"]["matrix"]["include"]
+    assert {row["arch"] for row in targets} == {"aarch64", "x86_64"}
+    for row in targets:
+        _assert_vm_route(row["os"], arm=row["arch"] == "aarch64")
+        assert "github.workflow == 'Rust Wheels' && !inputs.ref" in row["os"]
 
 
 def test_only_the_coverage_report_crosses_into_the_hosted_scan() -> None:
