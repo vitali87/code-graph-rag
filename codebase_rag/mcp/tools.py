@@ -725,14 +725,17 @@ class MCPToolsRegistry:
             T.DEFINITION: self._tool(
                 T.DEFINITION,
                 self.definition,
-                {P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME)},
+                {P.QUALIFIED_NAME: _prop(td.MCP_PARAM_UNIQUE_NAME)},
                 [P.QUALIFIED_NAME],
                 with_project=True,
             ),
             T.CALLERS: self._tool(
                 T.CALLERS,
                 self.callers,
-                depth_limit_props,
+                {
+                    **depth_limit_props,
+                    P.QUALIFIED_NAME: _prop(td.MCP_PARAM_UNIQUE_NAME),
+                },
                 [P.QUALIFIED_NAME],
                 with_project=True,
             ),
@@ -3093,14 +3096,9 @@ class MCPToolsRegistry:
                     return {cs.DICT_KEY_ERROR: refusal}
                 result = await _run_in_thread(run, project_name)
                 if target is not None and _found_nothing(result):
-                    if unknown := await _run_in_thread(
-                        self._unknown_target_error, project_name, target
-                    ):
-                        # A `found: false` row keeps its fields beside the
-                        # refusal, for a client that reads `found`.
-                        if isinstance(result, dict):
-                            return {**result, cs.DICT_KEY_ERROR: unknown}
-                        return {cs.DICT_KEY_ERROR: unknown}
+                    return await _run_in_thread(
+                        self._checked_target_result, project_name, target, result
+                    )
                 return result
         except Exception as e:
             logger.error(lg.MCP_GRAPH_QUERY_ERROR.format(tool=tool, error=e))
@@ -3207,6 +3205,50 @@ class MCPToolsRegistry:
         return cs.MCP_UNKNOWN_TARGET.format(qualified_name=target) + (
             graph_query.did_you_mean(close) if close else cs.MCP_UNKNOWN_TARGET_HINT
         )
+
+    def _checked_target_result(
+        self, project_name: str, target: str, result: object
+    ) -> object:
+        if _found_nothing(result) and (
+            unknown := self._unknown_target_error(project_name, target)
+        ):
+            # Keep the `found: false` fields for clients that inspect them.
+            if isinstance(result, dict):
+                return {**result, cs.DICT_KEY_ERROR: unknown}
+            return {cs.DICT_KEY_ERROR: unknown}
+        return result
+
+    def _read_named_target(
+        self, project_name: str, target: str, run: Callable[[str], object]
+    ) -> object:
+        # Called inside _graph_query's scope, completeness check and lock.
+        # A canonical name already identifies its definition; don't pay for
+        # suffix resolution on this common path. Otherwise resolve as the
+        # CLI does, without mistaking the last segment of a typo for a match.
+        if (
+            not target.startswith(project_name + cs.SEPARATOR_DOT)
+            and graph_query.parse_location(target) is None
+        ):
+            matches = graph_query.resolve_one(
+                self.ingestor.fetch_all, project_name, target
+            )
+            if not isinstance(matches, list):
+                return matches
+            if len(matches) > 1:
+                return {
+                    cs.DICT_KEY_ERROR: cs.MCP_AMBIGUOUS_TARGET.format(
+                        target=target,
+                        count=len(matches),
+                        candidates=cs.SEPARATOR_COMMA_SPACE.join(
+                            matches[: cs.GRAPH_AMBIGUOUS_LIST_LIMIT]
+                        ),
+                    )
+                }
+            if matches:
+                target = matches[0]
+        # A literal foreign/external name can still be a valid target. A
+        # genuine empty result for the resolved name remains empty.
+        return self._checked_target_result(project_name, target, run(target))
 
     @staticmethod
     def _depth(depth: int | None) -> int:
@@ -3597,14 +3639,13 @@ class MCPToolsRegistry:
         return await self._graph_query(
             cs.MCPToolName.DEFINITION,
             project,
-            lambda name: graph_query.definition(
-                self.ingestor.fetch_all,
+            lambda name: self._read_named_target(
                 name,
                 qualified_name,
-                self._source_root_for(name),
+                lambda target: graph_query.definition(
+                    self.ingestor.fetch_all, name, target, self._source_root_for(name)
+                ),
             ),
-            # Refused as `callers` refuses an unknown name (issue #3244).
-            target=qualified_name,
         )
 
     async def endpoints(self, project: str | None = None) -> object:
@@ -3662,17 +3703,20 @@ class MCPToolsRegistry:
         return await self._graph_query(
             cs.MCPToolName.CALLERS,
             project,
-            lambda name: self._bounded(
-                graph_query.callers(
-                    self.ingestor.fetch_all,
-                    name,
-                    qualified_name,
-                    self._depth(depth),
-                    self._source_root_for(name),
+            lambda name: self._read_named_target(
+                name,
+                qualified_name,
+                lambda target: self._bounded(
+                    graph_query.callers(
+                        self.ingestor.fetch_all,
+                        name,
+                        target,
+                        self._depth(depth),
+                        self._source_root_for(name),
+                    ),
+                    limit,
                 ),
-                limit,
             ),
-            target=qualified_name,
         )
 
     async def callees(

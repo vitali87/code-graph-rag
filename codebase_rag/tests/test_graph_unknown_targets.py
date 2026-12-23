@@ -535,3 +535,54 @@ class TestMcpIsError:
 
         ok_payload = await _server_with(applied, tmp_path, monkeypatch)("rename")
         assert ok_payload.is_error is False
+
+
+async def test_mcp_natural_names_match_canonical_reads(
+    graph: FakeGraph, registry: MCPToolsRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(NODES, f"{TWIN}.app.shapes.total", "Function")
+    for handler in (registry.callers, registry.definition):
+        graph.queries.clear()
+        canonical = await handler(TOTAL, project=P)
+        assert cq.CYPHER_GRAPH_RESOLVE_NAME not in graph.queries
+        assert canonical == await handler("app.shapes.total", project=P)
+        assert canonical == await handler("shapes.total", project=P)
+    assert await registry.callers("shapes.unused", project=P) == []
+    assert await registry.callers("unused", project=P) == []
+
+
+async def test_mcp_natural_names_do_not_guess_or_cross_projects(
+    graph: FakeGraph, registry: MCPToolsRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A second checkout has the same spelling; two local candidates must refuse.
+    monkeypatch.setitem(NODES, f"{TWIN}.app.shapes.total", "Function")
+    second = f"{P}.other.app.shapes.total"
+    monkeypatch.setitem(NODES, second, "Function")
+    for handler in (registry.callers, registry.definition):
+        ambiguous = await handler("app.shapes.total", project=P)
+        assert isinstance(ambiguous, dict)
+        error = ambiguous[cs.DICT_KEY_ERROR]
+        assert "ambiguous" in error.lower()
+        assert TOTAL in error and second in error
+        assert TWIN not in error
+        unknown = await handler("app.wrong.total", project=P)
+        assert isinstance(unknown, dict)
+        assert "not in the graph" in unknown[cs.DICT_KEY_ERROR]
+        graph.queries.clear()
+        assert isinstance(await handler("app.shapes.total", project="missing"), dict)
+        assert cq.CYPHER_GRAPH_RESOLVE_NAME not in graph.queries
+    # A real external/remote exact name remains legal even if there are no callers.
+    assert await registry.callers(FOREIGN, project=P) == []
+    assert await registry.callers(EXTERNAL, project=P) == []
+
+
+async def test_mcp_natural_read_preserves_incomplete_refusal(
+    graph: FakeGraph, registry: MCPToolsRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(registry, "_incomplete_refusal", lambda *_: "incomplete")
+    for handler in (registry.callers, registry.definition):
+        graph.queries.clear()
+        assert await handler("app.shapes.total", project=P) == {
+            cs.DICT_KEY_ERROR: "incomplete"
+        }
+        assert cq.CYPHER_GRAPH_RESOLVE_NAME not in graph.queries
