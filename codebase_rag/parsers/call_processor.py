@@ -11020,6 +11020,47 @@ class CallProcessor:
         )
         return [t for t in targets if (t in self.macro_qns) == is_macro_invocation]
 
+    def _narrow_resolved_targets(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        call_name: str,
+        callee_qn: str,
+        targets: list[str],
+    ) -> list[str] | None:
+        if ctx.is_js_ts and len(targets) > 1:
+            targets = self._js_method_variants(ctx, call_node, call_name, targets)
+        if ctx.language in _C_FAMILY_LANGUAGES:
+            targets = self._resolver.linkable_variants(
+                callee_qn, targets, ctx.module_qn
+            )
+        if ctx.language in (
+            cs.SupportedLanguage.RUST,
+            cs.SupportedLanguage.JULIA,
+        ):
+            targets = self._filter_macro_targets(call_node, targets)
+            if not targets:
+                return None
+        if len(
+            targets
+        ) > 1 and not self._resolver.import_processor.rust_block_item_qns.isdisjoint(
+            targets
+        ):
+            # The dedup bucket holds a Rust block-local item beside an
+            # item of another scope. Those are different functions
+            # sharing a natural name, not spellings of one callee, and
+            # the span-gated probe already chose between them, so the
+            # hedge that fans an ambiguous callee onto its twins would
+            # cross the block boundary here (issue #1061). The callee in its
+            # own family: another language may hold its name (#3954).
+            targets = [self._defined_qn(callee_qn)]
+        if self._resolver.last_bound_member == callee_qn:
+            # `a.go()` named a's own `go` through a's object literal; another
+            # object's `go` shares its `@line` group, not its binding (#2763
+            # review).
+            targets = [callee_qn]
+        return targets
+
     def _emit_resolved_callee_targets(
         self,
         ctx: _CallScanContext,
@@ -11045,37 +11086,12 @@ class CallProcessor:
             ],
             ctx.caller_qn,
         )
-        if ctx.is_js_ts and len(targets) > 1:
-            targets = self._js_method_variants(ctx, call_node, call_name, targets)
-        if ctx.language in _C_FAMILY_LANGUAGES:
-            targets = self._resolver.linkable_variants(
-                callee_qn, targets, ctx.module_qn
-            )
-        if ctx.language in (
-            cs.SupportedLanguage.RUST,
-            cs.SupportedLanguage.JULIA,
-        ):
-            targets = self._filter_macro_targets(call_node, targets)
-            if not targets:
-                return False
-        if len(
-            targets
-        ) > 1 and not self._resolver.import_processor.rust_block_item_qns.isdisjoint(
-            targets
-        ):
-            # The dedup bucket holds a Rust block-local item beside an
-            # item of another scope. Those are different functions
-            # sharing a natural name, not spellings of one callee, and
-            # the span-gated probe already chose between them, so the
-            # hedge that fans an ambiguous callee onto its twins would
-            # cross the block boundary here (issue #1061). The callee in its
-            # own family: another language may hold its name (#3954).
-            targets = [self._defined_qn(callee_qn)]
-        if self._resolver.last_bound_member == callee_qn:
-            # `a.go()` named a's own `go` through a's object literal; another
-            # object's `go` shares its `@line` group, not its binding (#2763
-            # review).
-            targets = [callee_qn]
+        narrowed = self._narrow_resolved_targets(
+            ctx, call_node, call_name, callee_qn, targets
+        )
+        if narrowed is None:
+            return False
+        targets = narrowed
         # The resolver's verdict on this callee, then one edge per
         # same-named candidate when the callee fans out (issue #1526).
         self._resolution = self._resolver.last_resolution
