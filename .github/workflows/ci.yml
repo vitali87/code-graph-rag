@@ -191,7 +191,19 @@ jobs:
     # both`) hit 50-55 min in halves (runs #50249216292, #50573170303), and
     # Ubuntu py3.12 shard 2/2 reached 42-55 min and timed out at 65% under
     # nested shadow testing (run #50906620576).
-    timeout-minutes: ${{ startsWith(matrix.runner, 'cgr-aci-') && 55 || 45 }}
+    # On a slow ACI Windows host the native Rust build and test setup
+    # alone took 26 minutes, and the 55-minute limit stopped pytest at 42%.
+    # The listener stops after 140 minutes, leaving 20 minutes for cleanup.
+    timeout-minutes: >-
+      ${{ startsWith(matrix.runner, 'cgr-aci-') &&
+          (matrix.os == 'windows-latest' && 120 || 55) || 45 }}
+    # ACI updates NTFS timestamps on read opens and can exceed the child
+    # process deadlines on cold hosts. Run these cases on hosted Windows,
+    # still in this required matrix for each Python version.
+    env:
+      WINDOWS_CACHE_CASE: codebase_rag/tests/test_engine_change_detection.py::test_a_cache_written_by_either_is_the_other_s_byte_for_byte
+      WINDOWS_IMPORT_CASE: codebase_rag/tests/test_cli_startup_imports.py::test_embedder_and_vector_store_defer_heavy_ml_and_backend_imports
+      WINDOWS_PROBE_CASE: codebase_rag/tests/test_stack_mgclient_child.py::test_real_probe_child_frozen_entrypoint_and_refusing_memgraph
     strategy:
       fail-fast: false
       matrix:
@@ -200,7 +212,7 @@ jobs:
         shard: ["1/4", "2/4", "3/4", "4/4"]
         # The engine each cell indexes on (`--engine-mode`,
         # docs/reports/PHASE1_SEAMS.md, section 2). Each entry only adds the
-        # key to the cells it matches, so the matrix has 24 cells: the
+        # key to the cells it matches, so the regular shards have 24 cells: the
         # 3.12 cells test the Python engine on every system, Windows and
         # macOS 3.13 the Rust engine, and Ubuntu 3.13, where the extra indexes
         # cost least, compares the two. While no language runs on Rust, `rust`
@@ -209,6 +221,12 @@ jobs:
           # Keep matrix.os stable for check names, coverage and engine selection.
           - os: ubuntu-latest
             runner: *linux-runner
+          - os: windows-latest
+            runner: >-
+              ${{ vars.CI_WINDOWS_POOL == 'cgr-aci-win' && github.actor == github.repository_owner &&
+                  (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+                   (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+                  format('cgr-aci-{0}-w{1}', github.run_id, github.run_attempt) || 'windows-latest' }}
           - python-version: "3.12"
             engine-mode: python
           - python-version: "3.13"
@@ -216,6 +234,16 @@ jobs:
           - os: ubuntu-latest
             python-version: "3.13"
             engine-mode: both
+          # A shard outside the base list creates a new cell. No runner
+          # override here, so these checks use the hosted Windows image.
+          - os: windows-latest
+            python-version: "3.12"
+            engine-mode: python
+            shard: platform
+          - os: windows-latest
+            python-version: "3.13"
+            engine-mode: rust
+            shard: platform
 
     steps:
       - name: Checkout code
@@ -331,10 +359,25 @@ jobs:
         run: |
           uv run --no-sync pytest -n auto -m "not integration" --dist=load --tb=short --shard ${{ matrix.shard }} --engine-mode ${{ matrix.engine-mode }} --cov=codebase_rag --cov-report=xml --cov-report=term
 
+      # Leave CPU time for subprocesses on four-core Azure Windows workers.
       - name: Run unit tests (parallel, no coverage)
-        if: matrix.os != 'macos-latest' || matrix.python-version != '3.12'
-        run: |
-          uv run --no-sync pytest -n auto -m "not integration" --dist=load --tb=short --shard ${{ matrix.shard }} --engine-mode ${{ matrix.engine-mode }}
+        if: matrix.shard != 'platform' && (matrix.os != 'macos-latest' || matrix.python-version != '3.12')
+        run: >-
+          uv run --no-sync pytest
+          -n ${{ matrix.os == 'windows-latest' && startsWith(matrix.runner, 'cgr-aci-') && 3 || 'auto' }}
+          -m "not integration" --dist=load --tb=short
+          --shard ${{ matrix.shard }} --engine-mode ${{ matrix.engine-mode }}
+          ${{ matrix.os == 'windows-latest' && format('--deselect={0}', env.WINDOWS_CACHE_CASE) || '' }}
+          ${{ matrix.os == 'windows-latest' && format('--deselect={0}', env.WINDOWS_IMPORT_CASE) || '' }}
+          ${{ matrix.os == 'windows-latest' && format('--deselect={0}', env.WINDOWS_PROBE_CASE) || '' }}
+
+      - name: Check Windows timestamps and process startup
+        if: matrix.shard == 'platform'
+        run: >-
+          uv run --no-sync pytest --tb=short --engine-mode ${{ matrix.engine-mode }}
+          "${{ env.WINDOWS_CACHE_CASE }}"
+          "${{ env.WINDOWS_IMPORT_CASE }}"
+          "${{ env.WINDOWS_PROBE_CASE }}"
 
       - name: Upload coverage to Codecov
         if: always() && matrix.os == 'macos-latest' && matrix.python-version == '3.12'
@@ -407,7 +450,12 @@ jobs:
 
   test-integration:
     name: Integration Tests (ubuntu-latest, shard ${{ matrix.shard }})
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ vars.CI_DOCKER_POOL == 'cgr-aci-docker' && github.actor == github.repository_owner &&
+          github.ref_type != 'tag' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+          format('cgr-aci-{0}-d{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     # Run in halves (`--shard`, codebase_rag/tests/suite_shards.py), each
     # against its own Memgraph: the whole set took 17-24 min against this cap
     # on main and was cancelled at 99% with no test failing, on main (run for
@@ -465,7 +513,7 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
-          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          save-cache: ${{ runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' }}
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
 
       - name: Set up Python
@@ -495,14 +543,14 @@ jobs:
         run: |
           uv run pytest -m "integration" -v --tb=short --shard ${{ matrix.shard }} --cov=codebase_rag --cov-report=xml --cov-report=term
 
-      - name: Upload coverage to Codecov
-        if: always()
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+      - name: Save only this shard's coverage report
+        if: always() && hashFiles('coverage.xml') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          files: ./coverage.xml
-          flags: integration-ubuntu-latest
-          fail_ci_if_error: false
-          token: ${{ secrets.CODECOV_TOKEN }}
+          name: integration-coverage-${{ strategy.job-index }}
+          path: coverage.xml
+          overwrite: true
+          retention-days: 1
 
       - name: Stop Memgraph
         if: always()
@@ -510,6 +558,29 @@ jobs:
           docker stop memgraph || true
           docker rm memgraph || true
         shell: bash
+
+  integration-coverage:
+    name: Upload integration coverage
+    needs: test-integration
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: integration-coverage-*
+          path: ${{ runner.temp }}/reports
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: ${{ runner.temp }}/reports/integration-coverage-0/coverage.xml,${{ runner.temp }}/reports/integration-coverage-1/coverage.xml
+          disable_search: true
+          flags: integration-ubuntu-latest
+          fail_ci_if_error: false
+          token: ${{ secrets.CODECOV_TOKEN }}
 
   binary-smoke:
     name: Binary Smoke Test
@@ -672,13 +743,13 @@ jobs:
   go-frontend:
     name: Go Frontend
     runs-on: *linux-runner
-    # A cold worker can spend six minutes installing Go and the Python
-    # dependencies before the parity tests start. Keep the hosted budget.
+    # A cold Azure run used nearly 30 minutes before post-job cleanup.
+    # Give it room to finish while keeping the hosted budget.
     timeout-minutes: >-
       ${{ vars.CI_LINUX_POOL == 'cgr-aci' && github.actor == github.repository_owner &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
            (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
-          30 || 15 }}
+          45 || 15 }}
 
     steps:
       - name: Checkout code
@@ -705,6 +776,9 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
+          # Restore dependencies on all hosts. Archiving the disposable
+          # worker's wheels timed out after the tests passed.
+          save-cache: ${{ runner.environment != 'self-hosted' }}
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
 
       - name: Set up Python
