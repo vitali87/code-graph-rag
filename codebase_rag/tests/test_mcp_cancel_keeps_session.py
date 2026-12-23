@@ -193,3 +193,107 @@ async def test_cancelling_the_whole_session_is_not_swallowed(gate: _Gate) -> Non
 
     assert session.cancelled_caught
     assert not reached
+
+
+async def test_cancelling_wipe_preserves_database_wide_guard(
+    repo: Path, gate: _Gate
+) -> None:
+    ingestor = MagicMock()
+    ingestor.clean_database.side_effect = gate
+    registry = MCPToolsRegistry(
+        project_root=str(repo), ingestor=ingestor, cypher_gen=MagicMock()
+    )
+    clear_embeddings = MagicMock()
+
+    with patch("codebase_rag.mcp.tools.clear_all_embeddings", clear_embeddings):
+        with anyio.CancelScope() as scope:
+            async with anyio.create_task_group() as tasks:
+
+                async def cancel_mid_wipe() -> None:
+                    await gate.wait_started()
+                    scope.cancel()
+                    gate.release.set()
+
+                tasks.start_soon(cancel_mid_wipe)
+                await registry.wipe_database(confirm=True)
+
+    assert scope.cancelled_caught
+    assert gate.finished.is_set()
+    clear_embeddings.assert_not_called()
+    assert registry._graph_incomplete is True
+    assert registry._incomplete_unbounded is True
+    assert registry._incomplete_project is None
+    # A single-project clear must not retire the database-wide guard.
+    assert registry._require_marker_cleared("proj") is None
+    assert registry._graph_incomplete is True
+    assert registry._incomplete_unbounded is True
+    assert (
+        registry._incomplete_refusal("proj", cs.MCPToolName.QUERY_CODE_GRAPH)
+        is not None
+    )
+
+
+@pytest.mark.parametrize("tool", ["write_file", "surgical_replace_code"])
+async def test_cancelling_file_edit_still_refreshes_graph_before_unlocking(
+    repo: Path, gate: _Gate, tool: str
+) -> None:
+    registry = MCPToolsRegistry(
+        project_root=str(repo), ingestor=MagicMock(), cypher_gen=MagicMock()
+    )
+    delta_calls: list[list[str]] = []
+
+    def record_delta(
+        paths: list[str], _bases: dict[str, bytes | None] | None = None
+    ) -> tuple[str, str]:
+        delta_calls.append(paths)
+        return "", ""
+
+    if tool == "write_file":
+        orig_write = registry._write_file_and_record
+
+        def gated_write(
+            file_path: str, content: str
+        ) -> tuple[dict[str, bytes | None], object]:
+            gate()
+            return orig_write(file_path, content)
+
+        patch_target = patch.object(
+            registry, "_write_file_and_record", side_effect=gated_write
+        )
+    else:
+        orig_replace = registry._surgical_replace_and_record
+
+        def gated_replace(
+            file_path: str, target_code: str, replacement_code: str
+        ) -> tuple[dict[str, bytes | None], str]:
+            gate()
+            return orig_replace(file_path, target_code, replacement_code)
+
+        patch_target = patch.object(
+            registry, "_surgical_replace_and_record", side_effect=gated_replace
+        )
+
+    with (
+        patch_target,
+        patch.object(registry, "_write_delta", side_effect=record_delta),
+    ):
+        with anyio.CancelScope() as scope:
+            async with anyio.create_task_group() as tasks:
+
+                async def cancel_mid_edit() -> None:
+                    await gate.wait_started()
+                    scope.cancel()
+                    gate.release.set()
+
+                tasks.start_soon(cancel_mid_edit)
+                if tool == "write_file":
+                    await registry.write_file("lib.py", "def helper():\n    return 2\n")
+                else:
+                    await registry.surgical_replace_code(
+                        "lib.py", "return 1", "return 2"
+                    )
+
+    assert scope.cancelled_caught
+    assert gate.finished.is_set()
+    assert "return 2" in (repo / "lib.py").read_text(encoding="utf-8")
+    assert delta_calls == [["lib.py"]]

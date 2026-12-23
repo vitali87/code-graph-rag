@@ -607,6 +607,7 @@ class MCPToolsRegistry:
         )
         self._code_tool = create_code_retrieval_tool(code_retriever=self.code_retriever)
         self._last_surgical_bases: dict[str, bytes | None] | None = None
+        self._last_surgical_committed = False
         self._file_editor_tool = self._build_file_editor_tool()
         self._file_reader_tool = create_file_reader_tool(file_reader=self.file_reader)
         self._file_writer_tool = create_file_writer_tool(file_writer=self.file_writer)
@@ -1722,10 +1723,12 @@ class MCPToolsRegistry:
                 self._flag_from_failed_clear = None
                 # A wipe spans EVERY project and writes no marker, so its
                 # damage is attributable to none of them and no single
-                # project's clear may settle it (issue #1774). The success
-                # path below clears the flag itself; the failure path widens
-                # it to unbounded.
+                # project's clear may settle it (issue #1774). Mark it
+                # unbounded before starting so cancelling after graph
+                # deletion leaves the guard intact; only the success path
+                # below clears it once both stores are wiped.
                 self._incomplete_project = None
+                self._incomplete_unbounded = True
                 await _run_in_thread(self.ingestor.clean_database)
                 await _run_in_thread(clear_all_embeddings)
                 self._graph_incomplete = False
@@ -2836,9 +2839,16 @@ class MCPToolsRegistry:
         # rebuild cannot land between the two (issue #1525).
         async with self._ingestor_lock:
             self._structural_written = []
-            result = await _plain_function(self._structural_editor_tool)(
-                pattern=pattern, rewrite=rewrite, language=language, dry_run=dry_run
-            )
+            try:
+                result = await _plain_function(self._structural_editor_tool)(
+                    pattern=pattern, rewrite=rewrite, language=language, dry_run=dry_run
+                )
+            except asyncio.CancelledError:
+                if not dry_run and self._structural_written:
+                    written = list(self._structural_written)
+                    with anyio.CancelScope(shield=True):
+                        await _run_in_thread(self._delta_after_write, written)
+                raise
             written = list(self._structural_written)
             if isinstance(result, te.ToolFailure):
                 return result
@@ -5601,6 +5611,8 @@ class MCPToolsRegistry:
                 )
             if target is not None:
                 self._record_external_write(target[0], target[1], bases)
+            self._last_surgical_bases = bases
+            self._last_surgical_committed = True
             return bases, cs.MSG_SURGICAL_SUCCESS.format(path=file_path)
 
     def _build_file_editor_tool(self) -> Tool:
@@ -5639,6 +5651,7 @@ class MCPToolsRegistry:
         try:
             async with self._ingestor_lock:
                 self._last_surgical_bases = None
+                self._last_surgical_committed = False
                 try:
                     outcome = await _plain_function(self._file_editor_tool)(
                         file_path=file_path,
@@ -5646,8 +5659,16 @@ class MCPToolsRegistry:
                         replacement_code=replacement_code,
                     )
                     bases = self._take_last_surgical_bases()
+                except asyncio.CancelledError:
+                    if self._last_surgical_committed:
+                        bases = self._take_last_surgical_bases()
+                        delta_paths = list(bases) if bases else [file_path]
+                        with anyio.CancelScope(shield=True):
+                            await _run_in_thread(self._write_delta, delta_paths, bases)
+                    raise
                 finally:
                     self._last_surgical_bases = None
+                    self._last_surgical_committed = False
                 if isinstance(outcome, te.ToolFailure):
                     return outcome
                 delta_paths = list(bases) if bases else [file_path]
@@ -5727,22 +5748,23 @@ class MCPToolsRegistry:
                 self._record_external_write(target[0], target[1], bases)
             return bases, None
 
+    def _write_file_and_delta(self, file_path: str, content: str) -> str:
+        bases, err = self._write_file_and_record(file_path, content)
+        if err is not None:
+            return err
+        delta_paths = list(bases) if bases else [file_path]
+        lead, delta = self._write_delta(delta_paths, bases)
+        return lead + cs.MCP_WRITE_SUCCESS.format(path=file_path) + delta
+
     async def write_file(self, file_path: str, content: str) -> str:
         logger.info(lg.MCP_WRITE_FILE.format(path=file_path))
         if refused := self._sensitive_write_refused(file_path):
             return refused
         try:
             async with self._ingestor_lock:
-                bases, err = await _run_in_thread(
-                    self._write_file_and_record, file_path, content
+                return await _run_in_thread(
+                    self._write_file_and_delta, file_path, content
                 )
-                if err is not None:
-                    return err
-                delta_paths = list(bases) if bases else [file_path]
-                lead, delta = await _run_in_thread(
-                    self._write_delta, delta_paths, bases
-                )
-                return lead + cs.MCP_WRITE_SUCCESS.format(path=file_path) + delta
         except Exception as e:
             logger.error(lg.MCP_ERROR_WRITE.format(error=e))
             return te.failure(e)
