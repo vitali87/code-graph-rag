@@ -289,6 +289,7 @@ class EditTransaction:
             project.strip() if isinstance(project, str) and project.strip() else None
         )
         self._overlay: dict[str, StagedFile] = {}
+        self._read_dependencies: dict[str, bytes | None] = {}
         self._record = record
         self._finished = False
 
@@ -372,6 +373,17 @@ class EditTransaction:
             self._overlay[key] = staged
         return staged
 
+    def require_unchanged(
+        self, rel_path: str | Path, expected_before: bytes | None
+    ) -> str:
+        """Record a read dependency that must still match `expected_before` at commit."""
+        self._check_open()
+        key = self._relative(rel_path)
+        if self._current(key) != expected_before:
+            raise TransactionConflict(cs.EDIT_CONFLICT.format(path=key))
+        self._read_dependencies[key] = expected_before
+        return key
+
     @property
     def staged(self) -> tuple[StagedFile, ...]:
         return tuple(self._overlay[k] for k in sorted(self._overlay))
@@ -388,6 +400,7 @@ class EditTransaction:
     def rollback(self) -> None:
         """Discard the staging; the tree was never touched."""
         self._overlay.clear()
+        self._read_dependencies.clear()
         self._finished = True
 
     def _check_open(self) -> None:
@@ -403,6 +416,9 @@ class EditTransaction:
         for staged in self._overlay.values():
             if self._current(staged.path) != staged.before:
                 raise TransactionConflict(cs.EDIT_CONFLICT.format(path=staged.path))
+        for path, expected in self._read_dependencies.items():
+            if path not in self._overlay and self._current(path) != expected:
+                raise TransactionConflict(cs.EDIT_CONFLICT.format(path=path))
 
     def commit(
         self, verify: Verifier | None = None, *, _lock: bool = True

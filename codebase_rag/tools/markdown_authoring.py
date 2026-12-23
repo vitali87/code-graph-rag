@@ -355,6 +355,12 @@ def _stage_changes(
     digest = hashlib.sha256()
     digest.update(str(files.root).encode())
     digest.update(hashlib.sha256(target.raw).digest())
+    if target.path not in changes:
+        if files.resolve_path(target.path) != files.root / target.path:
+            raise ValueError(md.STALE)
+        checked = tx.require_unchanged(target.path, target.raw)
+        if checked != target.path:
+            raise ValueError(md.STALE)
     for path, text in sorted(changes.items()):
         before = by_path[path].raw
         if files.resolve_path(path) != files.root / path:

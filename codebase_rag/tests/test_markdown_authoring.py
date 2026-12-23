@@ -334,3 +334,81 @@ async def test_ambiguous_sync_and_invalid_actions_never_write(
     assert "error" in await registry.author_markdown(action="delete")
     assert "error" in await registry.author_markdown(action="review", apply_preview="1")
     assert _snapshot(plans) == before
+
+
+async def test_consolidate_rechecks_unchanged_target_before_commit(
+    plans: Path, registry: MCPToolsRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from codebase_rag.editing.transaction import EditTransaction
+
+    (plans / "dup.md").write_text(
+        "---\nscope: API\n---\n# Dup plan\n\n- [ ] Ship cards\n"
+    )
+    merge = partial(
+        registry.author_markdown,
+        action="consolidate",
+        target="docs/plan.md",
+        paths=["dup.md"],
+    )
+    preview = await merge()
+    assert preview["files"] == ["dup.md"]
+
+    target_file = plans / "docs/plan.md"
+    source_before = (plans / "dup.md").read_bytes()
+    real_commit = EditTransaction.commit
+
+    def _edit_target_before_commit(self: EditTransaction, *args, **kwargs):
+        target_file.write_bytes(b"---\r\nscope: API\r\n---\r\n# Payments plan\r\n")
+        return real_commit(self, *args, **kwargs)
+
+    monkeypatch.setattr(EditTransaction, "commit", _edit_target_before_commit)
+    result = await merge(apply_preview=preview["preview_id"])
+    assert "error" in result
+    assert (plans / "dup.md").read_bytes() == source_before
+
+
+async def test_code_span_literals_stay_distinct_while_prose_normalizes(
+    plans: Path, registry: MCPToolsRegistry
+) -> None:
+    (plans / "alpha.md").write_text(
+        "---\nscope: Code\n---\n# Alpha plan\n\n- [ ] Test `Foo()`\n- [ ] Check `a  b`\n"
+    )
+    (plans / "beta.md").write_text(
+        "---\nscope: Code\n---\n# Beta plan\n\n- [ ] Test `foo()`\n- [ ] Check `a b`\n"
+        "- [ ]   TEST   `Foo()`\n"
+    )
+    merge = partial(
+        registry.author_markdown,
+        action="consolidate",
+        target="alpha.md",
+        paths=["beta.md"],
+    )
+    preview = await merge()
+    assert preview["status"] == "preview"
+    result = await merge(apply_preview=preview["preview_id"])
+    assert result["status"] == "applied"
+    combined = (plans / "alpha.md").read_text()
+    assert "- [ ] Test `Foo()`" in combined
+    assert "- [ ] Test `foo()`" in combined
+    assert "- [ ] Check `a  b`" in combined
+    assert "- [ ] Check `a b`" in combined
+    assert combined.count("`Foo()`") == 1
+
+    sync_preview = await registry.author_markdown(
+        action="sync",
+        target="alpha.md",
+        previous="- [ ] Test `Foo()`",
+        content="- [x] Test `Foo()`",
+    )
+    assert sync_preview["status"] == "preview"
+    sync_result = await registry.author_markdown(
+        action="sync",
+        target="alpha.md",
+        previous="- [ ] Test `Foo()`",
+        content="- [x] Test `Foo()`",
+        apply_preview=sync_preview["preview_id"],
+    )
+    assert sync_result["status"] == "applied"
+    synced = (plans / "alpha.md").read_text()
+    assert "- [x] Test `Foo()`" in synced
+    assert "- [ ] Test `foo()`" in synced

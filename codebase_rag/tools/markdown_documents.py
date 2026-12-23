@@ -37,6 +37,60 @@ def purpose_name(name: str) -> str:
     return next((p for p, words in md.PURPOSE_WORDS.items() if key in words), key)
 
 
+def _find_closing_backticks(text: str, start: int, ticks: int) -> int:
+    pos = start
+    length = len(text)
+    while pos < length:
+        if text[pos] != "`":
+            pos += 1
+            continue
+        run_end = pos
+        while run_end < length and text[run_end] == "`":
+            run_end += 1
+        if run_end - pos == ticks:
+            return run_end
+        pos = run_end
+    return -1
+
+
+def _normalize_prose(prose: str) -> str:
+    collapsed = " ".join(prose.casefold().split())
+    if not collapsed:
+        return " " if prose else ""
+    leading = " " if prose[0].isspace() else ""
+    trailing = " " if prose[-1].isspace() else ""
+    return f"{leading}{collapsed}{trailing}"
+
+
+def _normalize_entry_text(text: str) -> str:
+    stripped = text.strip()
+    if "`" not in stripped:
+        return " ".join(stripped.casefold().split())
+    parts: list[str] = []
+    pos = 0
+    prose_start = 0
+    length = len(stripped)
+    while pos < length:
+        if stripped[pos] != "`":
+            pos += 1
+            continue
+        run_end = pos
+        while run_end < length and stripped[run_end] == "`":
+            run_end += 1
+        close_end = _find_closing_backticks(stripped, run_end, run_end - pos)
+        if close_end == -1:
+            pos = run_end
+            continue
+        if pos > prose_start:
+            parts.append(_normalize_prose(stripped[prose_start:pos]))
+        parts.append(stripped[pos:close_end])
+        pos = close_end
+        prose_start = close_end
+    if prose_start < length:
+        parts.append(_normalize_prose(stripped[prose_start:]))
+    return "".join(parts)
+
+
 @dataclass(frozen=True)
 class Entry:
     line: int
@@ -46,7 +100,7 @@ class Entry:
 
     @property
     def key(self) -> str:
-        return " ".join(self.text.casefold().split())
+        return _normalize_entry_text(self.text)
 
     @property
     def portable(self) -> bool:
