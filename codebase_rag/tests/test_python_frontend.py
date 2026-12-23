@@ -412,7 +412,11 @@ def test_excluded_package_dir_remap_preserves_external_verdict(
     assert ("caller.py", 2, 6, "echo") not in facts.resolved_call_sites
 
 
-def test_updater_passes_exclude_paths_to_python_frontend(tmp_path: Path) -> None:
+def test_updater_passes_exclude_paths_to_python_frontend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from codebase_rag.parsers.frontends.registry import FRONTENDS
+
     repo = tmp_path / "proj"
     repo.mkdir()
     (repo / "pyproject.toml").write_text(
@@ -427,6 +431,16 @@ def test_updater_passes_exclude_paths_to_python_frontend(tmp_path: Path) -> None
     (repo / "caller.py").write_text(
         'import click\nclick.echo("hi")\n', encoding="utf-8"
     )
+    monkeypatch.setattr(settings, "PYTHON_FRONTEND", cs.PythonFrontend.JEDI)
+    frontend = FRONTENDS[cs.SupportedLanguage.PYTHON]
+    seen_excludes: list[frozenset[str] | None] = []
+    real_run = frontend.run
+
+    def spy_run(*args, **kwargs):
+        seen_excludes.append(kwargs.get("exclude_paths"))
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(frontend, "run", spy_run)
     parsers, queries = load_parsers()
     ingestor = MagicMock()
     updater = GraphUpdater(
@@ -437,9 +451,48 @@ def test_updater_passes_exclude_paths_to_python_frontend(tmp_path: Path) -> None
         exclude_paths=frozenset({"vendor_py"}),
     )
     updater.run(force=True)
+    assert seen_excludes == [frozenset({"vendor_py"})]
+    assert (
+        "caller.py",
+        2,
+        6,
+        "echo",
+    ) in updater.factory.definition_processor.python_external_sites
     calls = {
         (c.args[0][2], c.args[2][2])
         for c in ingestor.ensure_relationship_batch.call_args_list
         if c.args[1] == cs.RelationshipType.CALLS
     }
     assert ("proj.caller", "proj.other.echo") not in calls
+
+
+def test_source_free_or_file_excluded_package_dir_remap_preserves_external_verdict(
+    tmp_path: Path,
+) -> None:
+    docs_repo = tmp_path / "docs_only"
+    docs_repo.mkdir()
+    (docs_repo / "pyproject.toml").write_text(
+        '[tool.setuptools.package-dir]\nclick = "impl"\n', encoding="utf-8"
+    )
+    (docs_repo / "impl").mkdir()
+    (docs_repo / "impl/README.md").write_text("Docs\n", encoding="utf-8")
+    docs_caller = docs_repo / "caller.py"
+    docs_caller.write_text('import click\nclick.echo("hi")\n', encoding="utf-8")
+    docs_facts = run_python_frontend(docs_repo, [docs_caller])
+    assert ("caller.py", 2, 6, "echo") in docs_facts.external_sites
+
+    filtered_repo = tmp_path / "filtered_files"
+    filtered_repo.mkdir()
+    (filtered_repo / "pyproject.toml").write_text(
+        '[tool.setuptools.package-dir]\nclick = "impl"\n', encoding="utf-8"
+    )
+    (filtered_repo / "impl").mkdir()
+    (filtered_repo / "impl/__init__.py").write_text(
+        "def echo(s): return s\n", encoding="utf-8"
+    )
+    filtered_caller = filtered_repo / "caller.py"
+    filtered_caller.write_text('import click\nclick.echo("hi")\n', encoding="utf-8")
+    filtered_facts = run_python_frontend(
+        filtered_repo, [filtered_caller], exclude_paths=frozenset({"impl/__init__.py"})
+    )
+    assert ("caller.py", 2, 6, "echo") in filtered_facts.external_sites

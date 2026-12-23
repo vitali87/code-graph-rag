@@ -193,7 +193,7 @@ def _collect_pyproject_import_targets(
     current: Path,
     repo_path: Path,
     roots: set[Path],
-    names: set[str],
+    remapped: list[tuple[str, Path]],
     exclude_paths: frozenset[str] | None = None,
     unignore_paths: frozenset[str] | None = None,
 ) -> None:
@@ -209,7 +209,13 @@ def _collect_pyproject_import_targets(
         if not name:
             roots.add(directory)
         else:
-            names.add(name.partition(cs.SEPARATOR_DOT)[0])
+            remapped.append((name.partition(cs.SEPARATOR_DOT)[0], directory))
+
+
+def _has_eligible_source(directory: Path, modules: dict[Path, list[str]]) -> bool:
+    return any(
+        mod_dir == directory or directory in mod_dir.parents for mod_dir in modules
+    )
 
 
 def _collect_root_module_names(
@@ -279,7 +285,7 @@ def python_import_paths(
     Keep the name anyway so an installed copy cannot prove it external.
     """
     roots: set[Path] = {repo_path}
-    names: set[str] = set()
+    remapped: list[tuple[str, Path]] = []
     modules: dict[Path, list[str]] = {}
     for dirpath, dirnames, filenames in walk_tree(repo_path):
         current = Path(dirpath)
@@ -307,9 +313,12 @@ def python_import_paths(
             is_file=True,
         ):
             _collect_pyproject_import_targets(
-                current, repo_path, roots, names, exclude_paths, unignore_paths
+                current, repo_path, roots, remapped, exclude_paths, unignore_paths
             )
     paths = sorted(roots, key=lambda path: (len(path.parts), path))
+    names = {
+        name for name, directory in remapped if _has_eligible_source(directory, modules)
+    }
     names.update(
         _collect_root_module_names(
             repo_path, roots, modules, exclude_paths, unignore_paths
