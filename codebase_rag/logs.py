@@ -178,6 +178,8 @@ MG_BATCH_ERROR = "!!! Batch Cypher Error: {error}"
 MG_PROJECT_NOT_DELETED = (
     "--- Project {project_name} not deleted: its root no longer matches. ---"
 )
+MG_CONSTRAINTS_DONE = "Constraints checked/created."
+MG_INDEXES_DONE = "Indexes checked/created."
 MG_LABEL_FLUSH_ERROR = "Error flushing label group '{label}': {error}"
 MG_REL_FLUSH_ERROR = "Error flushing relationship group '{pattern}': {error}"
 MG_NO_CONN_RELS = (

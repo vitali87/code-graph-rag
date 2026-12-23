@@ -1021,6 +1021,8 @@ def test_every_existing_hand_off_and_naming_test_agrees_with_the_frame(
             "no:cacheprovider",
             "-n",
             "2",
+            # Bypass pyproject.toml's --dist=loadgroup so worker crashes cannot deadlock xdist 3.8.0.
+            "--dist=load",
             "-p",
             SHADOW_PLUGIN,
             *(str(TESTS / name) for name in files),
