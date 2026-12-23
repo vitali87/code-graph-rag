@@ -3868,7 +3868,7 @@ class GraphUpdater:
             return {}
         try:
             raw = loads_json(state_path.read_text(encoding=cs.ENCODING_UTF8))
-        except (OSError, UnicodeDecodeError, ValueError):
+        except (OSError, ValueError):
             return None
         if not isinstance(raw, dict):
             return None
@@ -5265,6 +5265,42 @@ class GraphUpdater:
         # Nothing to save on this path, and nothing left half-written.
         self.committed = True
 
+    def _publish_pending_hash_cache(self, observed_at: float | None) -> bool:
+        if self._pending_hash_cache is None:
+            return True
+        cache_path, new_hashes = self._pending_hash_cache
+        self._pending_hash_cache = None
+        # A single-file run may UPDATE an existing cache but must never
+        # CREATE one, for the same reason it does not record the
+        # exclusion state below: it walked one file and cannot describe
+        # a directory's contents.
+        #
+        # Creating one is actively harmful since #1775, because the
+        # cache is what marks a project root. A cache created under
+        # `pkg/` by a run targeting `pkg/module_a.py` makes every later
+        # single-file run below `pkg/` root THERE, which preserves
+        # exactly the misrooting #1775 removes. Measured in review: the
+        # stray held all three sibling files, so it is indistinguishable
+        # by content from a genuine project's cache and cannot be
+        # filtered out after the fact -- it has to not be written.
+        #
+        # Updating an existing one stays correct: such a run is rooted
+        # at the ancestor that owns that cache, so the entries it writes
+        # are keyed against the same root every other run uses.
+        if self._single_file is not None and not cache_path.is_file():
+            logger.info(
+                "Single-file run: not creating a hash cache at {path}, which would mark that directory as a project root.",
+                path=cache_path,
+            )
+            return True
+        if self._exposes_map_kept:
+            # Neither the marker nor a dropped map owes the cleanup, so
+            # the cache does: every file unconfirmed, none left out.
+            return _publish_hash_cache(
+                cache_path, _unconfirmed(new_hashes), observed_at
+            )
+        return _publish_hash_cache(cache_path, new_hashes, observed_at)
+
     def _commit_run_state(self) -> None:
         # The delombok state commits ONLY here, after every pass and the
         # graph flush succeeded: a run that dies mid-way must not convince
@@ -5346,42 +5382,7 @@ class GraphUpdater:
         # ordering above exists to avoid: nothing would be compared, and a file
         # added during the run would never be indexed. Withholding the map
         # keeps both artefacts one run behind, which only costs a rescan.
-        hash_cache_published = True
-        if self._pending_hash_cache is not None:
-            cache_path, new_hashes = self._pending_hash_cache
-            # A single-file run may UPDATE an existing cache but must never
-            # CREATE one, for the same reason it does not record the
-            # exclusion state below: it walked one file and cannot describe
-            # a directory's contents.
-            #
-            # Creating one is actively harmful since #1775, because the
-            # cache is what marks a project root. A cache created under
-            # `pkg/` by a run targeting `pkg/module_a.py` makes every later
-            # single-file run below `pkg/` root THERE, which preserves
-            # exactly the misrooting #1775 removes. Measured in review: the
-            # stray held all three sibling files, so it is indistinguishable
-            # by content from a genuine project's cache and cannot be
-            # filtered out after the fact -- it has to not be written.
-            #
-            # Updating an existing one stays correct: such a run is rooted
-            # at the ancestor that owns that cache, so the entries it writes
-            # are keyed against the same root every other run uses.
-            if self._single_file is not None and not cache_path.is_file():
-                logger.info(
-                    "Single-file run: not creating a hash cache at {path}, which would mark that directory as a project root.",
-                    path=cache_path,
-                )
-            elif self._exposes_map_kept:
-                # Neither the marker nor a dropped map owes the cleanup, so
-                # the cache does: every file unconfirmed, none left out.
-                hash_cache_published = _publish_hash_cache(
-                    cache_path, _unconfirmed(new_hashes), observed_at
-                )
-            else:
-                hash_cache_published = _publish_hash_cache(
-                    cache_path, new_hashes, observed_at
-                )
-            self._pending_hash_cache = None
+        hash_cache_published = self._publish_pending_hash_cache(observed_at)
         # The missing map is what owes an unrecorded EXPOSES cleanup.
         if (
             self._pending_dir_mtimes is not None

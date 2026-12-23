@@ -479,11 +479,13 @@ def test_a_failed_module_lookup_aborts_config_sync_without_committing(
 
         monkeypatch.setattr(failing, "_project_module_rows", mark_unread)
 
+    action = (
+        (lambda: failing.run(force=False))
+        if mode == "run"
+        else (lambda: failing.reingest(["tsconfig.json"]))
+    )
     with pytest.raises(RuntimeError):
-        if mode == "run":
-            failing.run(force=False)
-        else:
-            failing.reingest(["tsconfig.json"])
+        action()
 
     # Neither the graph nor the hash cache committed the config edit, so the
     # next healthy sync still picks up the change and refreshes `src/app.ts`.
