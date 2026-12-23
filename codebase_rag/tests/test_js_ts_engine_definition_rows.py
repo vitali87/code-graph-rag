@@ -469,7 +469,7 @@ def _ends_in_js_ts(to_spec: tuple[str, str, PropertyValue]) -> bool:
 
 def _edited(repo: Path, files: Mapping[str, str]) -> None:
     for rel, text in files.items():
-        (repo / rel).write_text(text, encoding=cs.ENCODING_UTF8)
+        (repo / rel).write_bytes(text.encode(cs.ENCODING_UTF8))
 
 
 class TestTheRunWritesTheEnginesRows:
@@ -1100,10 +1100,10 @@ class TestTheNames:
             cs.NodeLabel.ENUM,
             cs.NodeLabel.TYPE,
         }
-        assert {
+        assert cs.JS_TS_ENGINE_DEFINITION_RELATIONSHIPS == {
             cs.RelationshipType.CONTAINS_MODULE,
             cs.RelationshipType.DEFINES,
             cs.RelationshipType.DEFINES_METHOD,
             cs.RelationshipType.INHERITS,
             cs.RelationshipType.CALLS,
-        } == cs.JS_TS_ENGINE_DEFINITION_RELATIONSHIPS
+        }
