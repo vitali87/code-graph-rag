@@ -493,3 +493,82 @@ def test_stopped_sync_token_keeps_unidentified_host_markers_except_own_finished(
     with sync_owner() as own:
         assert cli._stopped_sync_token(own) is None
     assert cli._stopped_sync_token(own) == own[cs.KEY_OWNER_TOKEN]
+
+
+def test_macos_sysctl_reads_value_and_handles_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ctypes
+    import hashlib
+
+    monkeypatch.setattr(process_owner.sys, "platform", "linux")
+    assert process_owner._macos_sysctl(cs.MACOS_BOOT_SESSION_SYSCTL) == b""
+    assert process_owner._macos_machine() == ""
+
+    monkeypatch.setattr(process_owner.sys, "platform", cs.PLATFORM_MACOS)
+
+    responses: dict[bytes, tuple[int, bytes]] = {
+        cs.MACOS_BOOT_SESSION_SYSCTL.encode(): (0, b"BOOT-UUID-123\x00"),
+        cs.MACOS_VIRTUAL_MACHINE_SYSCTL.encode(): (0, b"\x00\x00\x00\x00"),
+        b"kern.missing": (-1, b""),
+    }
+    host_uuid_result: list[tuple[int, bytes]] = [(0, bytes(range(1, 17)))]
+
+    class _FakeLibc:
+        def sysctlbyname(
+            self,
+            name: bytes,
+            value: ctypes.Array[ctypes.c_char],
+            size_ptr: object,
+            _newp: object,
+            _newlen: object,
+        ) -> int:
+            rc, payload = responses[name]
+            if rc == 0:
+                ctypes.memmove(value, payload, len(payload))
+                ctypes.cast(
+                    size_ptr, ctypes.POINTER(ctypes.c_size_t)
+                ).contents.value = len(payload)
+            return rc
+
+        def gethostuuid(
+            self,
+            uuid_buf: ctypes.Array[ctypes.c_ubyte],
+            _wait: object,
+        ) -> int:
+            rc, payload = host_uuid_result[0]
+            if rc == 0:
+                ctypes.memmove(uuid_buf, payload, len(payload))
+            return rc
+
+    monkeypatch.setattr(process_owner.ctypes, "CDLL", lambda _name: _FakeLibc())
+
+    assert process_owner._macos_boot_session() == "BOOT-UUID-123"
+    assert process_owner._macos_sysctl("kern.missing") == b""
+    assert not process_owner._macos_is_virtual()
+    assert (
+        process_owner._macos_machine()
+        == hashlib.sha256(bytes(range(1, 17))).hexdigest()
+    )
+
+    # All-zero UUID or failing gethostuuid yields no machine identity.
+    host_uuid_result[0] = (0, bytes(16))
+    assert process_owner._macos_machine() == ""
+    host_uuid_result[0] = (-1, bytes(range(1, 17)))
+    assert process_owner._macos_machine() == ""
+
+    # Virtual machine reports true and suppresses hardware machine id.
+    responses[cs.MACOS_VIRTUAL_MACHINE_SYSCTL.encode()] = (0, b"\x01\x00\x00\x00")
+    assert process_owner._macos_is_virtual()
+    assert process_owner._macos_machine() == ""
+
+    # Missing/failing libc symbols fall back cleanly without raising.
+    def _broken_cdll(_name: object) -> object:
+        raise OSError("libc unavailable")
+
+    monkeypatch.setattr(process_owner.ctypes, "CDLL", _broken_cdll)
+    assert process_owner._macos_sysctl(cs.MACOS_BOOT_SESSION_SYSCTL) == b""
+    assert process_owner._macos_is_virtual()
+
+    monkeypatch.setattr(process_owner, "_macos_is_virtual", lambda: False)
+    assert process_owner._macos_machine() == ""
