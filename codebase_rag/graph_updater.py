@@ -14964,11 +14964,6 @@ class GraphUpdater:
             return
 
         try:
-            from .embedder import (
-                _embeddings_on_cpu,
-                embed_code_batch,
-                get_embedding_cache,
-            )
             from .vector_store import (
                 close_qdrant_client,
                 delete_stale_embeddings,
@@ -15001,6 +14996,12 @@ class GraphUpdater:
                 self._record_embeddings_pending(not pruned)
                 close_qdrant_client()
                 return
+
+            from .embedder import (
+                _embeddings_on_cpu,
+                embed_code_batch,
+                get_embedding_cache,
+            )
 
             logger.info(
                 "Generating embeddings for {count} functions/methods",
