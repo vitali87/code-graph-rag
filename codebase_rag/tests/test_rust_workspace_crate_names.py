@@ -516,3 +516,110 @@ def test_fn_body_and_inline_mod_globs_take_precedence(
             cs.EdgeResolution.EXACT,
         ),
     }
+
+
+def test_glob_blocked_route_does_not_suppress_visible_route(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    project = temp_repo / "paths"
+    _write(
+        project,
+        {
+            "Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+            "src/lib.rs": "pub fn trim(s: &str) -> &str { s }\n",
+            "examples/blocked_first.rs": (
+                "mod allowed {\n"
+                "    pub mod source {\n"
+                "        pub(super) mod app { pub fn trim() {} }\n"
+                "    }\n"
+                "    pub mod bridge { pub use super::source::*; }\n"
+                "    pub fn run() {\n"
+                "        use crate::outside::*;\n"
+                "        use self::bridge::*;\n"
+                "        app::trim();\n"
+                "    }\n"
+                "}\n"
+                "mod outside { pub use crate::allowed::source::*; }\n"
+                "fn main() { allowed::run(); }\n"
+            ),
+            "examples/visible_first.rs": (
+                "mod allowed {\n"
+                "    pub mod source {\n"
+                "        pub(super) mod app { pub fn trim() {} }\n"
+                "    }\n"
+                "    pub mod bridge { pub use super::source::*; }\n"
+                "    pub fn run() {\n"
+                "        use self::bridge::*;\n"
+                "        use crate::outside::*;\n"
+                "        app::trim();\n"
+                "    }\n"
+                "}\n"
+                "mod outside { pub use crate::allowed::source::*; }\n"
+                "fn main() { allowed::run(); }\n"
+            ),
+        },
+    )
+    create_and_run_updater(project, mock_ingestor, skip_if_missing="rust")
+    calls = {
+        (call.args[0][2], call.kwargs["properties"][cs.KEY_LINE]): (
+            call.args[2][2],
+            call.kwargs["properties"][cs.KEY_RESOLUTION],
+        )
+        for call in get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+    }
+    assert calls[("paths.examples.blocked_first.allowed.run", 9)] == (
+        "paths.examples.blocked_first.allowed.source.app.trim",
+        cs.EdgeResolution.EXACT,
+    )
+    assert calls[("paths.examples.visible_first.allowed.run", 9)] == (
+        "paths.examples.visible_first.allowed.source.app.trim",
+        cs.EdgeResolution.EXACT,
+    )
+
+
+def test_restore_unparsed_imports_preserves_and_updates_rust_mod_visibility(
+    temp_repo: Path,
+) -> None:
+    from codebase_rag.parser_loader import load_parsers
+    from codebase_rag.parsers.import_processor import ImportProcessor
+
+    parsers, queries = load_parsers()
+    rust_parser = parsers.get(cs.SupportedLanguage.RUST)
+    if rust_parser is None:
+        pytest.skip("rust parser unavailable")
+
+    processor = ImportProcessor(
+        repo_path=temp_repo,
+        project_name="paths",
+        ingestor=None,
+        function_registry={},
+    )
+    module_qn = "paths.examples.private_mod"
+
+    private_tree = rust_parser.parse(
+        b"mod local {\n    mod app {\n        pub fn trim() {}\n    }\n}\n"
+    )
+    processor.restore_unparsed_imports(
+        private_tree.root_node,
+        module_qn,
+        cs.SupportedLanguage.RUST,
+        queries,
+        {},
+    )
+    assert processor.rust_restricted_mod_names[f"{module_qn}.local"]["app"] == (
+        f"{module_qn}.local"
+    )
+
+    public_tree = rust_parser.parse(
+        b"mod local {\n    pub mod app {\n        pub fn trim() {}\n    }\n}\n"
+    )
+    processor.restore_unparsed_imports(
+        public_tree.root_node,
+        module_qn,
+        cs.SupportedLanguage.RUST,
+        queries,
+        {},
+    )
+    assert "app" not in processor.rust_restricted_mod_names.get(
+        f"{module_qn}.local", {}
+    )

@@ -2796,8 +2796,6 @@ class ClassIngestMixin:
             if not module_name_node.text:
                 continue
 
-            module_name = safe_decode_text(module_name_node) or ""
-            self._record_rust_mod_visibility(module_node, module_qn, module_name)
             decorators = self._extract_decorators(module_node)
             gated = any(
                 "".join(str(decorator).split()) == cs.RS_CFG_TEST_ATTRIBUTE
@@ -2822,7 +2820,7 @@ class ClassIngestMixin:
                 candidates = self._rust_cfg_test_candidates(
                     module_node,
                     module_qn,
-                    module_name,
+                    safe_decode_text(module_name_node) or "",
                     decorators,
                 )
                 (gated_targets if gated else ungated_targets).update(candidates)
@@ -2835,23 +2833,6 @@ class ClassIngestMixin:
             self._record_rust_mod_declarations(
                 module_qn, gated_targets, ungated_targets
             )
-
-    def _record_rust_mod_visibility(
-        self, module_node: Node, module_qn: str, module_name: str
-    ) -> None:
-        if not module_name:
-            return
-        scope_node, scope_parts, pure_chain = rs_utils.rust_use_scope(module_node)
-        if scope_node is not None or scope_parts is None or not pure_chain:
-            return
-        parent_qn = (
-            cs.SEPARATOR_DOT.join([module_qn, *scope_parts])
-            if scope_parts
-            else module_qn
-        )
-        self.import_processor.record_rust_mod_visibility(
-            module_qn, parent_qn, module_name, module_node
-        )
 
     def _ingest_bodied_inline_module(
         self,

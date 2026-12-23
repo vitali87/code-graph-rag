@@ -7718,7 +7718,7 @@ class CallResolver:
         scope_map: dict[str, str],
         scope: str,
         head: str,
-        seen: set[str],
+        seen: set[tuple[str, str]],
         via_glob_from: str,
     ) -> str | None:
         hidden_in_scope = self._rust_names_hidden_from_glob(
@@ -7728,9 +7728,12 @@ class CallResolver:
             if not key.startswith(cs.RS_WILDCARD_PREFIX) or key in hidden_in_scope:
                 continue
             base = self._rust_local_qn(value, scope)
-            if base is None or base in seen:
+            if base is None:
                 continue
-            seen.add(base)
+            visit = (base, scope)
+            if visit in seen:
+                continue
+            seen.add(visit)
             if (
                 found := self._rust_glob_module_from_base(
                     base, head, seen, via_glob_from, scope
@@ -7770,7 +7773,7 @@ class CallResolver:
         self,
         base: str,
         head: str,
-        seen: set[str],
+        seen: set[tuple[str, str]],
         via_glob_from: str,
         glob_owner: str,
     ) -> str | None:

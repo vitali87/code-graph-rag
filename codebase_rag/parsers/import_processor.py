@@ -3125,7 +3125,7 @@ class ImportProcessor:
                 case cs.SupportedLanguage.JAVA:
                     self._parse_java_imports(captures, module_qn)
                 case cs.SupportedLanguage.RUST:
-                    self._parse_rust_imports(captures, module_qn)
+                    self._parse_rust_imports(captures, module_qn, root_node)
                 case cs.SupportedLanguage.GO:
                     self._parse_go_imports(captures, module_qn)
                 # C shares the include grammar and the resolver: without its
@@ -8148,8 +8148,30 @@ class ImportProcessor:
         self.rust_restricted_mod_names.setdefault(parent_qn, {})[mod_name] = root
         self._rust_restricted_mod_keys.setdefault(module_qn, set()).add(parent_qn)
 
-    def _parse_rust_imports(self, captures: dict, module_qn: str) -> None:
+    def _collect_rust_mod_visibilities(
+        self, container: Node, module_qn: str, parent_qn: str
+    ) -> None:
+        for child in container.children:
+            if child.type != cs.TS_RS_MOD_ITEM:
+                continue
+            name_node = child.child_by_field_name(cs.FIELD_NAME)
+            mod_name = safe_decode_text(name_node) if name_node is not None else None
+            if not mod_name:
+                continue
+            self.record_rust_mod_visibility(module_qn, parent_qn, mod_name, child)
+            if (body := child.child_by_field_name(cs.FIELD_BODY)) is not None:
+                self._collect_rust_mod_visibilities(
+                    body,
+                    module_qn,
+                    f"{parent_qn}{cs.SEPARATOR_DOT}{mod_name}",
+                )
+
+    def _parse_rust_imports(
+        self, captures: dict, module_qn: str, root_node: Node | None = None
+    ) -> None:
         self.drop_rust_module_import_state(module_qn)
+        if root_node is not None:
+            self._collect_rust_mod_visibilities(root_node, module_qn, module_qn)
         for import_node in captures.get(cs.CAPTURE_IMPORT, []):
             if import_node.type == cs.TS_USE_DECLARATION:
                 self._parse_rust_use_declaration(import_node, module_qn)
