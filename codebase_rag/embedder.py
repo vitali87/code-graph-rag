@@ -203,6 +203,19 @@ if has_torch() and has_transformers():
     _LAZY_TORCH_EXPORTS = frozenset({"torch", "np", "UniXcoder"})
     _LAZY_IMPORT_LOCK = threading.Lock()
 
+    def _ensure_torch() -> None:
+        # Device checks only need torch; loading transformers here would drag
+        # in torch._dynamo (which inspects torch.backends.mps.is_available.__wrapped__)
+        # during lightweight device queries and tests that mock torch backends.
+        module_globals = globals()
+        if "torch" in module_globals:
+            return
+        with _LAZY_IMPORT_LOCK:
+            if "torch" not in module_globals:
+                import torch as torch_mod
+
+                module_globals["torch"] = torch_mod
+
     def _ensure_torch_stack() -> None:
         # Defer importing torch, numpy, and transformers until local UniXcoder
         # embeddings are actually invoked (or patched via module attribute),
@@ -211,11 +224,8 @@ if has_torch() and has_transformers():
         module_globals = globals()
         if _LAZY_TORCH_EXPORTS.issubset(module_globals):
             return
+        _ensure_torch()
         with _LAZY_IMPORT_LOCK:
-            if "torch" not in module_globals:
-                import torch as torch_mod
-
-                module_globals["torch"] = torch_mod
             if "np" not in module_globals:
                 import numpy as np_mod
 
@@ -226,13 +236,16 @@ if has_torch() and has_transformers():
                 module_globals["UniXcoder"] = unixcoder_cls
 
     def __getattr__(name: str) -> ModuleType | type[UniXcoder]:
+        if name == "torch":
+            _ensure_torch()
+            return globals()["torch"]
         if name in _LAZY_TORCH_EXPORTS:
             _ensure_torch_stack()
             return globals()[name]
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
     def _device_available(device: cs.EmbeddingDevice) -> bool:
-        _ensure_torch_stack()
+        _ensure_torch()
         match device:
             case cs.EmbeddingDevice.CUDA:
                 return torch.cuda.is_available()
@@ -242,7 +255,7 @@ if has_torch() and has_transformers():
                 return True
 
     def _select_device(*, warn: bool = True) -> cs.EmbeddingDevice:
-        _ensure_torch_stack()
+        _ensure_torch()
         if (override := settings.EMBEDDING_DEVICE) is not None:
             if _device_available(override):
                 return override
@@ -259,7 +272,7 @@ if has_torch() and has_transformers():
     _batches_since_cache_drop = 0
 
     def _sync_after_batch(device: torch.device | str) -> None:
-        _ensure_torch_stack()
+        _ensure_torch()
         # MPS wedges inside Metal's waitUntilCompleted when command buffers
         # accumulate across thousands of batches (issue #689); draining the
         # stream after every batch keeps each command buffer short-lived,
