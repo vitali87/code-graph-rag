@@ -192,6 +192,10 @@ jobs:
     # Ubuntu py3.12 shard 2/2 reached 42-55 min and timed out at 65% under
     # nested shadow testing (run #50906620576).
     timeout-minutes: ${{ startsWith(matrix.runner, 'cgr-aci-') && 55 || 45 }}
+    # ACI updates NTFS access times on read opens. Keep the cache parity
+    # cases on hosted Windows in the same required matrix, on both Pythons.
+    env:
+      WINDOWS_CACHE_CASE: codebase_rag/tests/test_engine_change_detection.py::test_a_cache_written_by_either_is_the_other_s_byte_for_byte
     strategy:
       fail-fast: false
       matrix:
@@ -200,7 +204,7 @@ jobs:
         shard: ["1/4", "2/4", "3/4", "4/4"]
         # The engine each cell indexes on (`--engine-mode`,
         # docs/reports/PHASE1_SEAMS.md, section 2). Each entry only adds the
-        # key to the cells it matches, so the matrix has 24 cells: the
+        # key to the cells it matches, so the regular shards have 24 cells: the
         # 3.12 cells test the Python engine on every system, Windows and
         # macOS 3.13 the Rust engine, and Ubuntu 3.13, where the extra indexes
         # cost least, compares the two. While no language runs on Rust, `rust`
@@ -222,6 +226,16 @@ jobs:
           - os: ubuntu-latest
             python-version: "3.13"
             engine-mode: both
+          # A shard outside the base list creates a new cell. No runner
+          # override here, so these checks use the hosted Windows image.
+          - os: windows-latest
+            python-version: "3.12"
+            engine-mode: python
+            shard: ntfs
+          - os: windows-latest
+            python-version: "3.13"
+            engine-mode: rust
+            shard: ntfs
 
     steps:
       - name: Checkout code
@@ -338,9 +352,17 @@ jobs:
           uv run --no-sync pytest -n auto -m "not integration" --dist=load --tb=short --shard ${{ matrix.shard }} --engine-mode ${{ matrix.engine-mode }} --cov=codebase_rag --cov-report=xml --cov-report=term
 
       - name: Run unit tests (parallel, no coverage)
-        if: matrix.os != 'macos-latest' || matrix.python-version != '3.12'
-        run: |
-          uv run --no-sync pytest -n auto -m "not integration" --dist=load --tb=short --shard ${{ matrix.shard }} --engine-mode ${{ matrix.engine-mode }}
+        if: matrix.shard != 'ntfs' && (matrix.os != 'macos-latest' || matrix.python-version != '3.12')
+        run: >-
+          uv run --no-sync pytest -n auto -m "not integration" --dist=load --tb=short
+          --shard ${{ matrix.shard }} --engine-mode ${{ matrix.engine-mode }}
+          ${{ matrix.os == 'windows-latest' && format('--deselect={0}', env.WINDOWS_CACHE_CASE) || '' }}
+
+      - name: Check Windows cache timestamps
+        if: matrix.shard == 'ntfs'
+        run: >-
+          uv run --no-sync pytest --tb=short --engine-mode ${{ matrix.engine-mode }}
+          "${{ env.WINDOWS_CACHE_CASE }}"
 
       - name: Upload coverage to Codecov
         if: always() && matrix.os == 'macos-latest' && matrix.python-version == '3.12'

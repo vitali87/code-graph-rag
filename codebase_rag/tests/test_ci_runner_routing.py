@@ -253,3 +253,37 @@ def test_windows_pool_is_opt_in_and_limited_to_read_only_jobs() -> None:
             )
             assert f"|| '{WINDOWS}'" in route
             assert "CI_LINUX_POOL" not in route
+
+
+def test_windows_cache_parity_stays_in_the_required_unit_matrix() -> None:
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    unit = jobs["test-unit"]
+    assert "test-unit" in jobs["all-checks-pass"]["needs"]
+    assert unit["env"]["WINDOWS_CACHE_CASE"] == (
+        "codebase_rag/tests/test_engine_change_detection.py::"
+        "test_a_cache_written_by_either_is_the_other_s_byte_for_byte"
+    )
+    rows = unit["strategy"]["matrix"]["include"]
+    hosted = [row for row in rows if row.get("shard") == "ntfs"]
+    assert hosted == [
+        {
+            "os": WINDOWS,
+            "python-version": version,
+            "engine-mode": engine,
+            "shard": "ntfs",
+        }
+        for version, engine in (("3.12", "python"), ("3.13", "rust"))
+    ]
+    steps = {step["name"]: step for step in unit["steps"]}
+    other = steps["Run unit tests (parallel, no coverage)"]
+    assert "matrix.shard != 'ntfs'" in other["if"]
+    assert (
+        "matrix.os == 'windows-latest' && format('--deselect={0}', env.WINDOWS_CACHE_CASE)"
+        in other["run"]
+    )
+    cache = steps["Check Windows cache timestamps"]
+    assert cache["if"] == "matrix.shard == 'ntfs'"
+    assert (
+        'pytest --tb=short --engine-mode ${{ matrix.engine-mode }} "${{ env.WINDOWS_CACHE_CASE }}"'
+        in cache["run"]
+    )
