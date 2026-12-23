@@ -71,10 +71,6 @@ class CppNodeType(StrEnum):
 
 CPP_MODULE_PATH_MARKERS = frozenset({"interfaces", "modules"})
 
-# An optional parameter's `= value`, which is not part of its type.
-CPP_FIELD_DEFAULT_VALUE = "default_value"
-# `f(void)` declares no parameter: the same overload as `f()`.
-CPP_VOID_PARAMETER = "void"
 # Names no typedef can stand behind: the built-in type keywords and the cv
 # words written with them. Two parameter types spelled only with these, and
 # differently, are two types; one written with any other name may be an
@@ -122,8 +118,6 @@ CPP_STD_NAMESPACE = "std"
 # The cv-qualifiers: on a by-value parameter they are no part of the
 # function's type; on what a pointer or reference refers to they are.
 CPP_CV_QUALIFIER_WORDS = frozenset({"const", "volatile"})
-# The pointer declarator: a `const` after it qualifies the pointer itself.
-CPP_POINTER_DECLARATOR = "*"
 
 # C++ module declaration prefixes
 CPP_EXPORT_MODULE_PREFIX = "export module "
@@ -131,9 +125,6 @@ CPP_MODULE_PREFIX = "module "
 CPP_MODULE_PRIVATE_PREFIX = "module ;"
 CPP_IMPL_SUFFIX = "_impl"
 
-# C++ module type values
-CPP_MODULE_TYPE_INTERFACE = "interface"
-CPP_MODULE_TYPE_IMPLEMENTATION = "implementation"
 
 # C++ export prefixes for class detection
 CPP_EXPORT_CLASS_PREFIX = "export class "
@@ -157,7 +148,6 @@ TS_CPP_STORAGE_CLASS_SPECIFIER = "storage_class_specifier"
 # starts private, a `struct` or `union` public (issue #2707).
 CPP_PRIVATE_BY_DEFAULT = frozenset({"class_specifier"})
 CPP_ACCESS_PRIVATE = "private"
-CPP_ACCESS_PUBLIC = "public"
 TS_FIELD_DECLARATION_LIST = "field_declaration_list"
 TS_CPP_TYPE_QUALIFIER = "type_qualifier"
 CPP_EXPORTED_CLASS_KEYWORDS = frozenset({CPP_KEYWORD_CLASS, CPP_KEYWORD_STRUCT})
@@ -183,12 +173,8 @@ C_FORWARD_DECLARING_NODE_TYPES = frozenset(
 # LEADER, the glyph `sql_names` uses for a dot inside a quoted identifier, so
 # the name still reads as a dot. A C++ identifier cannot contain it.
 CPP_TEMPLATE_ARG_DOT = "\u2024"
-# How a U+2024 already inside a literal argument is written, so the two
-# never collide (review of PR 3356).
-CPP_TEMPLATE_ARG_DOT_ESCAPE = "\\u2024"
 
 CPP_FALLBACK_OPERATOR = "operator_unknown"
-CPP_FALLBACK_DESTRUCTOR = "~destructor"
 CPP_OPERATOR_TEXT_PREFIX = "operator"
 CPP_DESTRUCTOR_PREFIX = "~"
 
@@ -236,7 +222,6 @@ CPP_OPERATOR_CALL_NAME = CPP_OPERATOR_SYMBOL_MAP["()"]
 
 # Tree-sitter C++ node types for language_spec
 TS_CPP_FUNCTION_DEFINITION = "function_definition"
-TS_CPP_DECLARATION = "declaration"
 TS_CPP_FIELD_DECLARATION = "field_declaration"
 TS_CPP_TEMPLATE_DECLARATION = "template_declaration"
 TS_CPP_TEMPLATE_PARAMETER_LIST = "template_parameter_list"
@@ -255,11 +240,10 @@ TS_CPP_LAMBDA_EXPRESSION = "lambda_expression"
 # A class/struct/union body; a function definition directly in one is a
 # member function.
 TS_CPP_FIELD_DECLARATION_LIST = "field_declaration_list"
-# `Cmp{}` / `Point{1, 2}`: a braced temporary of the named type.
-TS_CPP_COMPOUND_LITERAL_EXPRESSION = "compound_literal_expression"
+# The body of a namespace or an `extern "C++" { }` block.
+TS_CPP_DECLARATION_LIST = "declaration_list"
 # Nodes that hold namespace-scope declarations without opening a function
 # scope: a namespace body, a template's declaration, preprocessor blocks.
-TS_CPP_DECLARATION_LIST = "declaration_list"
 CPP_DECLARATION_CONTAINER_TYPES = frozenset(
     {
         TS_CPP_DECLARATION_LIST,
@@ -273,8 +257,6 @@ CPP_DECLARATION_CONTAINER_TYPES = frozenset(
 )
 TS_CPP_TRANSLATION_UNIT = "translation_unit"
 TS_CPP_LINKAGE_SPECIFICATION = "linkage_specification"
-# The body of a namespace or an `extern "C++" { }` block.
-TS_CPP_DECLARATION_LIST = "declaration_list"
 CPP_NAMESPACE_SCOPE_TYPES = frozenset(
     {TS_CPP_TRANSLATION_UNIT, TS_CPP_DECLARATION_LIST, TS_CPP_LINKAGE_SPECIFICATION}
 )
@@ -293,7 +275,6 @@ TS_CPP_FUNCTION_DECLARATOR = "function_declarator"
 CPP_DECLARATOR_SUFFIX = "declarator"
 
 FIELD_OPERATOR = "operator"
-FIELD_MACRO = "macro"
 
 # C++ I/O direct-sink walk node types (issue #714). call_expression keeps a
 # `function` field so call_name works unchanged. The stdout write path is the
@@ -314,11 +295,6 @@ CPP_LITERAL_ARGUMENT_TYPES = frozenset(
 # A raw literal's line break or tab, written as its escape, keeps the name on
 # one line.
 CPP_LITERAL_LINE_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
-CPP_LITERAL_BACKSLASH = "\\"
-# A CRLF source line ending, which translation phase 1 reads as one new-line.
-CPP_SOURCE_CRLF = "\r\n"
-CPP_SOURCE_NEWLINE = "\n"
-CPP_LITERAL_ESCAPED_BACKSLASH = "\\\\"
 # Every C++ punctuator longer than one character (digraphs and C++26's
 # reflection `^^` included) and the two comment openers. Where the end of one
 # token and the start of the next spell one of these, or begin one, writing
@@ -342,25 +318,15 @@ CPP_TEMPLATE_LIST_DELIMITERS = frozenset({"<", ">"})
 CPP_PP_NUMBER_TOKEN_TYPES = frozenset({"number_literal", "literal_suffix"})
 CPP_PP_NUMBER_EXPONENTS = frozenset("eEpP")
 CPP_PP_NUMBER_SIGNS = frozenset("+-")
-TS_CPP_STRING_CONTENT = "string_content"
 TS_CPP_COMPOUND_STATEMENT = "compound_statement"
-# `if (int x = 1)` / `switch (int q = f())`: the condition declaration nests
-# inside this wrapper, one level below the statement node.
-TS_CPP_CONDITION_CLAUSE = "condition_clause"
 # A lambda's parameter list hangs off this declarator (no name to declare).
 TS_CPP_ABSTRACT_FUNCTION_DECLARATOR = "abstract_function_declarator"
 TS_CPP_DECLARATION = "declaration"
 TS_CPP_INIT_DECLARATOR = "init_declarator"
-TS_CPP_PARAMETER_DECLARATION = "parameter_declaration"
 TS_CPP_IDENTIFIER = "identifier"
 TS_CPP_QUALIFIED_IDENTIFIER = "qualified_identifier"
 # `Reader<T>(...)` as a call target: the callee wraps name + template args.
 TS_CPP_TEMPLATE_FUNCTION = "template_function"
-# `&fn` / `*p`: the unary address-of or dereference, told apart by its
-# `operator` field. Only address-of names a function it hands over.
-TS_CPP_POINTER_EXPRESSION = "pointer_expression"
-CPP_ADDRESS_OF = "&"
-CPP_DEREFERENCE = "*"
 # Declarators that put a pointer or an array between a declared type and its
 # name (or its unnamed slot): it holds an address, not a value of that type.
 CPP_INDIRECT_DECLARATOR_TYPES = frozenset(
@@ -385,12 +351,6 @@ CPP_FREE_FUNCTION_DECLARATION_TYPES = frozenset(
 )
 # `return {args};` -- a braced construction of the declared return type.
 TS_CPP_INITIALIZER_LIST = "initializer_list"
-# Stream-insertion operator; a `binary_expression` using it whose left-spine base
-# is std::cout / std::cerr writes STDOUT.
-CPP_OP_LEFT_SHIFT = "<<"
-# Stream-extraction operator; on a bound fstream handle (`in >> word`) it is a
-# READ of that handle's resource (issue #714).
-CPP_OP_RIGHT_SHIFT = ">>"
 TS_CPP_FOR_RANGE_LOOP = "for_range_loop"
 TS_CPP_FOR_STATEMENT = "for_statement"
 TS_CPP_IF_STATEMENT = "if_statement"
@@ -416,8 +376,6 @@ TS_CPP_CASE_STATEMENT = "case_statement"
 # field_expression = `obj.field` (argument/field); subscript_expression =
 # `arr[i]` (argument/indices). Inert for C++ I/O, wired for shape correctness.
 CPP_FIELD_ARGUMENT = "argument"
-CPP_FIELD_FIELD = "field"
-CPP_FIELD_INDICES = "indices"
 
 # Derived node type tuples for class ingestion
 CPP_CLASS_TYPES = (CppNodeType.CLASS_SPECIFIER, TS_STRUCT_SPECIFIER)
@@ -464,10 +422,6 @@ CPP_ARGUMENT_TOKEN_PATTERN = CPP_LITERAL_PATTERN + rb"|[()]"
 # Two words in a row (`int a`, `const T& x`) declare a parameter; a macro's
 # arguments are expressions.
 CPP_DECLARED_NAME_PATTERN = rb"\b[A-Za-z_]\w*\s+[A-Za-z_]\w*\b"
-# What a quoted `#include` path splits into segments at: its quotes and the
-# separators `os.path.normpath` reads, so the name of the file it resolves
-# to stands alone between two of them (Windows reads a backslash too).
-CPP_INCLUDE_PATH_SEPARATORS_PATTERN = r'["/\\]'
 CPP_OPEN_PAREN = b"("
 CPP_CLOSE_PAREN = b")"
 CPP_BLANK_BYTE = ord(" ")
@@ -529,28 +483,11 @@ CPP_RESERVED_DEF_NAMES = frozenset(
     }
 )
 
-# Lambda capture list: `[a]` holds identifiers, `[=]`/`[&]` a default
-# capture pulling every enclosing local into scope.
-TS_CPP_LAMBDA_CAPTURE_SPECIFIER = "lambda_capture_specifier"
-TS_CPP_LAMBDA_DEFAULT_CAPTURE = "lambda_default_capture"
-# `[name = expr]` init-capture: binds its leading identifier in the lambda.
-TS_CPP_LAMBDA_CAPTURE_INITIALIZER = "lambda_capture_initializer"
-# A C or C++ enum body and its enumerators (issue #1807).
-TS_ENUMERATOR_LIST = "enumerator_list"
 TS_ENUMERATOR = "enumerator"
 
-# Where C names a function as a VALUE rather than calling it (issue #2529): an
-# initializer-list entry (positional, or `.field = f` in an initializer_pair),
-# a declarator's initial value, an assignment's right side, a call argument.
-TS_CPP_INITIALIZER_PAIR = "initializer_pair"
-TS_CPP_ASSIGNMENT_EXPRESSION = "assignment_expression"
-TS_CPP_ARGUMENT_LIST = "argument_list"
 # Wrappers a function designator keeps its identity through: `&f`, `(f)`,
 # `(handler_t)f` and either branch of `c ? f : g`.
 TS_CPP_POINTER_EXPRESSION = "pointer_expression"
-TS_CPP_CAST_EXPRESSION = "cast_expression"
-TS_CPP_CONDITIONAL_EXPRESSION = "conditional_expression"
-CPP_OP_ADDRESS_OF = "&"
 # Preprocessor conditionals: they wrap declarations without opening a scope,
 # so what they hold belongs to the scope around them (PR #2952).
 CPP_PREPROC_CONDITIONAL_TYPES = frozenset(
@@ -560,10 +497,8 @@ CPP_PREPROC_CONDITIONAL_TYPES = frozenset(
 # the `alternative` field, and only an `#else` makes some branch certain.
 CPP_PREPROC_IF_TYPES = frozenset({"preproc_if", "preproc_ifdef"})
 TS_CPP_PREPROC_ELSE = "preproc_else"
-TS_CPP_PREPROC_DEFINED = "preproc_defined"
 # `#ifndef X` and `#elifndef X` hold when `X` is not defined.
 CPP_PREPROC_NEGATED_DIRECTIVES = frozenset({"#ifndef", "#elifndef"})
-CPP_OP_NOT = "!"
 # Up to this many distinct conditions before a member, in the classes and
 # `#if` blocks around it, every build is tried, so two blocks testing the
 # same flag agree; past it each branch is taken or not on its own, which can
@@ -573,9 +508,6 @@ CPP_MAX_CORRELATED_CONDITIONS = 6
 # generic `preproc_call`) takes it away; either may change a flag between
 # two blocks that test it.
 CPP_PREPROC_DEFINE_TYPES = frozenset({"preproc_def", "preproc_function_def"})
-TS_CPP_PREPROC_CALL = "preproc_call"
-CPP_FIELD_DIRECTIVE = "directive"
-CPP_PREPROC_UNDEF = "#undef"
 # What can stand for a qualifier besides a namespace or class definition:
 # `namespace A = N;`, `using namespace Q;` (a `using_declaration` holding
 # the `namespace` keyword), `using N::Box;`, and the type aliases `using T =
@@ -583,11 +515,6 @@ CPP_PREPROC_UNDEF = "#undef"
 TS_CPP_NAMESPACE_ALIAS_DEFINITION = "namespace_alias_definition"
 TS_CPP_USING_DECLARATION = "using_declaration"
 CPP_KEYWORD_NAMESPACE = "namespace"
-# `namespace a::b` and `namespace A = ::N`: a namespace name with parts.
-TS_CPP_NESTED_NAMESPACE_SPECIFIER = "nested_namespace_specifier"
-# `inline namespace v1 {}`: its members are found as members of the
-# namespace around it too.
-CPP_KEYWORD_INLINE = "inline"
 # The path part an unnamed namespace adds: each namespace has one, and what
 # has it in its path is file-private (PR #2952).
 CPP_UNNAMED_NAMESPACE = ""

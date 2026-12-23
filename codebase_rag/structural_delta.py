@@ -45,13 +45,23 @@ from .language_spec import LANGUAGE_SPECS, get_language_for_extension
 from .parser_loader import load_parsers
 from .types_defs import PropertyDict, ReingestReport, ResultRow
 from .unresolved_references import (
+    _PY_MODULE_GETATTR,
     UnresolvedReference,
+    _py_def_header_exprs,
+    _py_dunder_all_call_strings,
+    _py_literal_str_sequence,
+    _py_pattern_capture,
+    _py_type_checking_branches,
+    _type_checking_flag,
+    _TypeCheckingFlag,
 )
 from .unresolved_references import (
     unresolved_references as _unresolved_references,
 )
+from .utils import js_ts_ast as jt
 from .utils.source_encoding import grammar_bytes, source_codec
 
+_node_text = jt.node_text
 _METHOD_LABELS = frozenset({cs.NodeLabel.METHOD.value})
 
 
@@ -1501,8 +1511,8 @@ def _reads_call(
         rest = row.encode(cs.ENCODING_UTF8)[col:].decode(cs.ENCODING_UTF8)
     except UnicodeDecodeError:
         return False
-    pattern = cs.DANGLING_CALL_QUALIFIER_PATTERN + re.escape(name)
-    if re.match(pattern + cs.DANGLING_CALL_NAME_END_PATTERN, rest) is None:
+    pattern = "(?:new\\s+)?(?:[\\w$]+(?:\\.|::|->|\\?\\.|:))*" + re.escape(name)
+    if re.match(pattern + "(?![\\w$])", rest) is None:
         return False
     return not _inside_text(tree.root, line - 1, col)
 
@@ -1580,15 +1590,9 @@ def _stored_names(node: ast.AST) -> Iterator[str]:
         current = pending.pop()
         if isinstance(current, ast.Name) and isinstance(current.ctx, ast.Store):
             yield current.id
-        elif captured := _pattern_capture(current):
+        elif captured := _py_pattern_capture(current):
             yield captured
         pending.extend(_same_scope_children(current))
-
-
-def _pattern_capture(node: ast.AST) -> str | None:
-    if isinstance(node, ast.MatchAs | ast.MatchStar):
-        return node.name
-    return node.rest if isinstance(node, ast.MatchMapping) else None
 
 
 def _same_scope_children(node: ast.AST) -> Iterator[ast.AST]:
@@ -1608,14 +1612,8 @@ def _same_scope_children(node: ast.AST) -> Iterator[ast.AST]:
 
 def _literal_strings(node: ast.AST | None) -> frozenset[str] | None:
     """The strings of a list or tuple display of string literals, else None."""
-    if not isinstance(node, ast.List | ast.Tuple):
-        return None
-    strings = [
-        e.value
-        for e in node.elts
-        if isinstance(e, ast.Constant) and isinstance(e.value, str)
-    ]
-    return frozenset(strings) if len(strings) == len(node.elts) else None
+    items = _py_literal_str_sequence(node)
+    return None if items is None else frozenset(items)
 
 
 def _dunder_all_write(node: ast.AST) -> tuple[bool, frozenset[str] | None]:
@@ -1634,15 +1632,10 @@ def _dunder_all_write(node: ast.AST) -> tuple[bool, frozenset[str] | None]:
             | ast.AugAssign(target=ast.Name(id=cs.PY_DUNDER_ALL), value=value)
         ):
             return True, _literal_strings(value)
-        case ast.Expr(
-            value=ast.Call(
-                func=ast.Attribute(value=ast.Name(id=cs.PY_DUNDER_ALL), attr=method),
-                args=[argument],
-            )
-        ) if method in (cs.PY_LIST_EXTEND, cs.PY_LIST_APPEND):
-            if method == cs.PY_LIST_EXTEND:
-                return True, _literal_strings(argument)
-            return True, _literal_strings(ast.List(elts=[argument]))
+        case ast.Expr(value=ast.Call() as call):
+            method, items = _py_dunder_all_call_strings(call)
+            if method in (cs.PY_LIST_EXTEND, cs.PY_LIST_APPEND) and len(call.args) == 1:
+                return True, None if items is None else frozenset(items)
     return False, None
 
 
@@ -1657,7 +1650,7 @@ def _names_bound_by(
     if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
         yield from _definition_bindings(node)
         return
-    if (branches := _type_checking_branches(node, flag)) is not None:
+    if (branches := _py_type_checking_branches(node, flag)) is not None:
         # One branch runs for type checkers only; the other runs instead.
         pending.extend(branches[1])
         return
@@ -1692,13 +1685,7 @@ def _definition_bindings(
     and from Python 3.14 on, they are not evaluated there.
     """
     yield node.name
-    if isinstance(node, ast.ClassDef):
-        keywords = [keyword.value for keyword in node.keywords]
-        evaluated = [*node.decorator_list, *node.bases, *keywords]
-    else:
-        kw_defaults = [d for d in node.args.kw_defaults if d is not None]
-        evaluated = [*node.decorator_list, *node.args.defaults, *kw_defaults]
-    for part in evaluated:
+    for part in _py_def_header_exprs(node):
         yield from _stored_names(part)
 
 
@@ -1738,141 +1725,9 @@ def _python_top_level_names(text: str) -> _SourceNames | None:
     )
 
 
-_PY_TYPING_MODULES = frozenset({"typing", "typing_extensions"})
-
-
-class _TypeCheckingFlag(NamedTuple):
-    """How a module binds the names a `TYPE_CHECKING` guard reads.
-
-    `rebound_at`: the earliest (line, column) from which a bare
-    `TYPE_CHECKING` may be the module's own value rather than typing's
-    constant or `False`, or None if it never is (no binding is taken at its
-    word). A guard before that point reads typing's false flag at import
-    time. `typing_modules`: the names `typing` is imported under, so
-    `t.TYPE_CHECKING` counts and another module's `settings.TYPE_CHECKING`
-    does not. Mirrors `import_processor._is_type_checking_test`.
-    """
-
-    rebound_at: tuple[int, int] | None
-    typing_modules: frozenset[str]
-
-    def bare_is_typing(self, guard: ast.stmt) -> bool:
-        """Whether a bare `TYPE_CHECKING` read by `guard` is false at import time."""
-        return self.rebound_at is None or self.rebound_at > (
-            guard.lineno,
-            guard.col_offset,
-        )
-
-
-def _type_checking_flag(tree: ast.Module) -> _TypeCheckingFlag:
-    """What a module's `TYPE_CHECKING` guards read (issue #3675)."""
-    rebound: list[tuple[int, int]] = []
-    typing_modules = set(_PY_TYPING_MODULES)
-    for node, at in _module_scope_nodes(tree):
-        match node:
-            case ast.Import(names=names):
-                for alias in names:
-                    if alias.name in _PY_TYPING_MODULES and alias.asname:
-                        typing_modules.add(alias.asname)
-                    if alias.asname == cs.PY_TYPE_CHECKING:
-                        rebound.append(at)
-            case ast.ImportFrom(module=module, names=names):
-                for alias in names:
-                    if (alias.asname or alias.name) != cs.PY_TYPE_CHECKING:
-                        continue
-                    if (
-                        module not in _PY_TYPING_MODULES
-                        or alias.name != cs.PY_TYPE_CHECKING
-                    ):
-                        rebound.append(at)
-            case ast.Assign(targets=targets, value=value):
-                if any(
-                    isinstance(t, ast.Name) and t.id == cs.PY_TYPE_CHECKING
-                    for t in targets
-                ) and not _is_false(value):
-                    rebound.append(at)
-            case ast.AnnAssign(target=ast.Name(id=cs.PY_TYPE_CHECKING), value=value):
-                # `TYPE_CHECKING: bool` alone only annotates: it binds nothing.
-                if value is not None and not _is_false(value):
-                    rebound.append(at)
-            case (
-                ast.AugAssign(target=ast.Name(id=cs.PY_TYPE_CHECKING))
-                | ast.NamedExpr(target=ast.Name(id=cs.PY_TYPE_CHECKING))
-            ):
-                rebound.append(at)
-    return _TypeCheckingFlag(min(rebound, default=None), frozenset(typing_modules))
-
-
-def _module_scope_nodes(
-    tree: ast.Module,
-) -> Iterator[tuple[ast.AST, tuple[int, int]]]:
-    """The nodes that bind names in the module's own namespace, each with
-    the position from which its binding can be seen.
-
-    Descends into `if`, `try`, `with` and loops, not into `def`, `class` or
-    `lambda` bodies: a `TYPE_CHECKING = True` there binds a local name and
-    leaves the module's guard false at import time. A binding inside a
-    module-level loop can be seen from the start of that loop: the next pass
-    runs the guards above it again.
-    """
-    pending: list[tuple[ast.AST, tuple[int, int] | None]] = [
-        (node, None) for node in tree.body
-    ]
-    while pending:
-        node, loop_at = pending.pop()
-        here = (getattr(node, "lineno", 0), getattr(node, "col_offset", 0))
-        yield node, loop_at or here
-        if isinstance(
-            node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda
-        ):
-            continue
-        if loop_at is None and isinstance(node, ast.For | ast.AsyncFor | ast.While):
-            loop_at = here
-        pending.extend((child, loop_at) for child in ast.iter_child_nodes(node))
-
-
-def _is_false(value: ast.expr | None) -> bool:
-    return isinstance(value, ast.Constant) and value.value is False
-
-
-def _is_type_checking(test: ast.expr, flag: _TypeCheckingFlag, guard: ast.stmt) -> bool:
-    """`typing.TYPE_CHECKING` under any name, true for type checkers only.
-
-    A module's own `TYPE_CHECKING = True` runs the guarded branch at import
-    time, so it is no such flag.
-    """
-    match test:
-        case ast.Name(id=cs.PY_TYPE_CHECKING):
-            return flag.bare_is_typing(guard)
-        case ast.Attribute(value=ast.Name(id=head), attr=cs.PY_TYPE_CHECKING):
-            return head in flag.typing_modules
-    return False
-
-
-def _type_checking_branches(
-    node: ast.AST, flag: _TypeCheckingFlag
-) -> tuple[list[ast.stmt], list[ast.stmt]] | None:
-    """(The branch only type checkers read, the one that runs) of a guard.
-
-    `if TYPE_CHECKING:` runs its `else`; `if not TYPE_CHECKING:` runs its
-    body, and its `else` is the branch type checkers read. Any other
-    statement is no such guard.
-    """
-    if not isinstance(node, ast.If):
-        return None
-    if _is_type_checking(node.test, flag, node):
-        return node.body, node.orelse
-    match node.test:
-        case ast.UnaryOp(op=ast.Not(), operand=operand) if _is_type_checking(
-            operand, flag, node
-        ):
-            return node.orelse, node.body
-    return None
-
-
 def _typing_only_span(node: ast.AST, flag: _TypeCheckingFlag) -> tuple[int, int] | None:
     """The (first, last) lines of the branch of a guard that never runs."""
-    branches = _type_checking_branches(node, flag)
+    branches = _py_type_checking_branches(node, flag)
     if branches is None or not branches[0]:
         return None
     first, last = branches[0][0], branches[0][-1]
@@ -2242,10 +2097,6 @@ class _AfterBindings:
         return self._exports[path]
 
 
-# A module-level `__getattr__` (PEP 562) can answer for any name.
-_PY_MODULE_GETATTR = "__getattr__"
-
-
 def _binds_itself(names: _SourceNames, name: str, for_callers: bool = False) -> bool:
     if _PY_MODULE_GETATTR in names.own:
         return True
@@ -2302,15 +2153,41 @@ class _JsExports(NamedTuple):
         return (binding.line, binding.col) in self.starts and not self.erased(binding)
 
 
+def _record_js_statement_exports(
+    statement: Node,
+    starts: set[tuple[int, int]],
+    type_only: set[tuple[int, int, str | None]],
+    local: dict[str, str],
+    inert: set[str],
+) -> None:
+    if statement.type not in (cs.TS_EXPORT_STATEMENT, cs.TS_IMPORT_STATEMENT):
+        return
+    at = (statement.start_point[0] + 1, statement.start_point[1])
+    if jt.has_type_token(statement):
+        type_only.add((*at, None))
+        return
+    if statement.type == cs.TS_EXPORT_STATEMENT:
+        starts.add(at)
+        local.update(_js_declared_exports(statement))
+        inert.update(_js_literal_exports(statement))
+    # Only an `export { ... }` without `from` shares the module's own
+    # bindings: an import, like a re-export, always names its source.
+    shares_own = statement.child_by_field_name(cs.FIELD_SOURCE) is None
+    for name, bound, erased in jt.statement_specifiers(statement):
+        if erased:
+            type_only.add((*at, bound))
+        elif shares_own:
+            local[bound] = name
+
+
 def _js_exports(text: str, language: cs.SupportedLanguage) -> _JsExports:
     """Read a JS/TS module's top-level statements for what they export."""
     # Local import: `codebase_rag.parsers` stays out of the CLI's startup.
     from .parsers.js_ts.commonjs_exports import is_commonjs_module
 
-    parser = load_parsers()[0].get(language)
-    if parser is None:
+    root = jt.parse_js_ts(text, language, allow_errors=True)
+    if root is None:
         return _JsExports()
-    root = parser.parse(text.encode(cs.ENCODING_UTF8)).root_node
     starts: set[tuple[int, int]] = set()
     type_only: set[tuple[int, int, str | None]] = set()
     local: dict[str, str] = {}
@@ -2320,24 +2197,7 @@ def _js_exports(text: str, language: cs.SupportedLanguage) -> _JsExports:
     for statement in root.children:
         aliases.read(statement, declared)
         declared.update(_js_declared_names(statement))
-        if statement.type not in (cs.TS_EXPORT_STATEMENT, cs.TS_IMPORT_STATEMENT):
-            continue
-        at = (statement.start_point[0] + 1, statement.start_point[1])
-        if _has_type_token(statement):
-            type_only.add((*at, None))
-            continue
-        if statement.type == cs.TS_EXPORT_STATEMENT:
-            starts.add(at)
-            local.update(_js_declared_exports(statement))
-            inert.update(_js_literal_exports(statement))
-        # Only an `export { ... }` without `from` shares the module's own
-        # bindings: an import, like a re-export, always names its source.
-        shares_own = statement.child_by_field_name(cs.FIELD_SOURCE) is None
-        for name, bound, erased in _js_specifiers(statement):
-            if erased:
-                type_only.add((*at, bound))
-            elif shares_own:
-                local[bound] = name
+        _record_js_statement_exports(statement, starts, type_only, local, inert)
     return _JsExports(
         starts=frozenset(starts),
         type_only=frozenset(type_only),
@@ -2394,21 +2254,6 @@ class _JsAliases:
         }
 
 
-_JS_VALUE_DECLARATIONS = frozenset(
-    {
-        cs.TS_LEXICAL_DECLARATION,
-        cs.TS_VARIABLE_DECLARATION,
-        cs.TS_FUNCTION_DECLARATION,
-        cs.TS_GENERATOR_FUNCTION_DECLARATION,
-        cs.TS_CLASS_DECLARATION,
-    }
-)
-
-_JS_HOISTED_DECLARATIONS = frozenset(
-    {cs.TS_FUNCTION_DECLARATION, cs.TS_GENERATOR_FUNCTION_DECLARATION}
-)
-
-
 def _js_aliases(statement: Node, declared: set[str]) -> Iterator[tuple[str, str, bool]]:
     """(alias, name, settled) for each declarator of a top-level `const
     alias = name`, through `export` and the value's wrappers: settled when
@@ -2434,7 +2279,7 @@ def _js_aliases(statement: Node, declared: set[str]) -> Iterator[tuple[str, str,
         ):
             continue
         value = declarator.child_by_field_name(cs.FIELD_VALUE)
-        if value is not None and (value := _js_unwrapped(value)).type == (
+        if value is not None and (value := jt.unwrap_js_expr(value)).type == (
             cs.TS_IDENTIFIER
         ):
             name = _node_text(value)
@@ -2474,14 +2319,14 @@ def _js_written_name(node: Node) -> str | None:
         target = node.child_by_field_name(cs.TS_FIELD_ARGUMENT)
     else:
         return None
-    if target is None or (target := _js_unwrapped(target)).type != cs.TS_IDENTIFIER:
+    if target is None or (target := jt.unwrap_js_expr(target)).type != cs.TS_IDENTIFIER:
         return None
     name = _node_text(target)
     value = node.child_by_field_name(cs.FIELD_RIGHT)
     if (
         node.type == cs.TS_JS_ASSIGNMENT_EXPRESSION
         and value is not None
-        and (value := _js_unwrapped(value)).type == cs.TS_IDENTIFIER
+        and (value := jt.unwrap_js_expr(value)).type == cs.TS_IDENTIFIER
         and _node_text(value) == name
     ):
         return None
@@ -2491,7 +2336,7 @@ def _js_written_name(node: Node) -> str | None:
 def _js_called_body(call: Node) -> Iterator[Node]:
     """The body of the function a call defines and runs at once."""
     function = call.child_by_field_name(cs.FIELD_FUNCTION)
-    if function is not None and (function := _js_unwrapped(function)).type in (
+    if function is not None and (function := jt.unwrap_js_expr(function)).type in (
         cs.JS_TS_FUNCTION_NODES
     ):
         body = function.child_by_field_name(cs.FIELD_BODY)
@@ -2506,8 +2351,8 @@ def _js_hoisted_names(statement: Node) -> Iterator[str]:
     or a `var`, which holds `undefined` (Greptile review on PR #3312)."""
     if statement.type == cs.TS_EXPORT_STATEMENT:
         statement = statement.child_by_field_name(cs.FIELD_DECLARATION) or statement
-    if statement.type in _JS_HOISTED_DECLARATIONS:
-        yield from _js_value_names(statement)
+    if statement.type in jt.JS_HOISTED_DECLARATIONS:
+        yield from jt.js_value_names(statement)
 
 
 def _js_declared_names(statement: Node) -> Iterator[str]:
@@ -2517,30 +2362,8 @@ def _js_declared_names(statement: Node) -> Iterator[str]:
         if declaration is None:
             return
         statement = declaration
-    if statement.type in _JS_VALUE_DECLARATIONS:
-        yield from _js_value_names(statement)
-
-
-def _js_specifiers(statement: Node) -> Iterator[tuple[str, str, bool]]:
-    """(name, name bound, type-only) for each `{ ... }` specifier of a statement.
-
-    A comment between the braces has no name and is skipped.
-    """
-    for specifier in _js_specifier_nodes(statement):
-        name = _field_text(specifier, cs.FIELD_NAME)
-        if name:
-            bound = _field_text(specifier, cs.FIELD_ALIAS) or name
-            yield name, bound, _has_type_token(specifier)
-
-
-def _js_specifier_nodes(statement: Node) -> Iterator[Node]:
-    for child in statement.named_children:
-        if child.type == cs.TS_EXPORT_CLAUSE:
-            yield from child.named_children
-        elif child.type == cs.TS_IMPORT_CLAUSE:
-            for part in child.named_children:
-                if part.type == cs.TS_NAMED_IMPORTS:
-                    yield from part.named_children
+    if statement.type in jt.JS_VALUE_DECLARATIONS:
+        yield from jt.js_value_names(statement)
 
 
 def _js_declared_exports(statement: Node) -> Iterator[tuple[str, str]]:
@@ -2556,10 +2379,10 @@ def _js_declared_exports(statement: Node) -> Iterator[tuple[str, str]]:
     if declaration is None:
         yield from _js_default_value_export(statement)
         return
-    if declaration.type in _TS_DECLARATIONS_WITHOUT_VALUES:
+    if declaration.type in jt.TS_DECLARATIONS_WITHOUT_VALUES:
         return
-    names = _js_value_names(declaration)
-    if not _js_is_default(statement):
+    names = jt.js_value_names(declaration)
+    if not jt.is_default_export(statement):
         yield from ((local, local) for local in names)
         return
     yield cs.JS_DEFAULT_EXPORT_NAME, next(names, cs.JS_DEFAULT_EXPORT_NAME)
@@ -2571,7 +2394,7 @@ def _js_default_value_export(statement: Node) -> Iterator[tuple[str, str]]:
     Under its wrappers (`(slug as Fn)`), an identifier names a binding of
     the module; any other value is the module's own, held by `default` only.
     """
-    value = _js_default_value(statement)
+    value = jt.js_default_value(statement)
     if value is None:
         return
     is_name = value.type == cs.TS_IDENTIFIER
@@ -2583,89 +2406,9 @@ def _js_default_value_export(statement: Node) -> Iterator[tuple[str, str]]:
 
 def _js_literal_exports(statement: Node) -> Iterator[str]:
     """`default`, when `export default` takes a value no call can run on."""
-    value = _js_default_value(statement)
-    if value is not None and _js_is_inert(value):
+    value = jt.js_default_value(statement)
+    if value is not None and jt.js_is_inert_value(value):
         yield cs.JS_DEFAULT_EXPORT_NAME
-
-
-def _js_default_value(statement: Node) -> Node | None:
-    """The value `export default <expression>` exports, under its wrappers."""
-    value = statement.child_by_field_name(cs.FIELD_VALUE)
-    if value is None or not _js_is_default(statement):
-        return None
-    return _js_unwrapped(value)
-
-
-def _js_unwrapped(node: Node) -> Node:
-    """The operand an expression evaluates to, through every wrapper.
-
-    `(x)`, `x as T`, `x satisfies T`, `x!` and `f<T>` evaluate to their
-    first operand; `<T>x`, `(a, x)` and `y = x` to their last.
-    """
-    while (index := cs.JS_VALUE_WRAPPER_OPERAND.get(node.type)) is not None:
-        # A comment between the parentheses is a node of its own.
-        operands = [c for c in node.named_children if c.type != cs.TS_COMMENT]
-        if not operands:
-            break
-        node = operands[index]
-    return node
-
-
-def _js_is_inert(node: Node) -> bool:
-    """Whether a value is a literal or a primitive, which no call runs on.
-
-    A unary or update operator always yields a primitive (`-1`, `void 0`),
-    as does a binary one but `&&`, `||` and `??`, which yield an operand.
-    Any other value (a conditional, an `await`) may be callable, so it is
-    taken as exported, as an unresolved binding is elsewhere in this check.
-    """
-    if node.type in cs.JS_INERT_VALUE_TYPES:
-        return True
-    operator = node.child_by_field_name(cs.FIELD_OPERATOR)
-    return (
-        node.type == cs.TS_BINARY_EXPRESSION
-        and operator is not None
-        and operator.type not in cs.JS_OPERAND_OPERATORS
-    )
-
-
-def _js_is_default(statement: Node) -> bool:
-    return any(child.type == cs.TS_EXPORT_DEFAULT for child in statement.children)
-
-
-def _js_value_names(node: Node) -> Iterator[str]:
-    """The names a declaration, or an identifier, binds at run time."""
-    if node.type == cs.TS_IDENTIFIER:
-        yield _node_text(node)
-        return
-    if name := _field_text(node, cs.FIELD_NAME):
-        yield name
-        return
-    # `export const slug = ..., other = ...`: one name per declarator.
-    for declarator in node.named_children:
-        target = declarator.child_by_field_name(cs.FIELD_NAME)
-        if (
-            declarator.type == cs.TS_VARIABLE_DECLARATOR
-            and target is not None
-            and target.type == cs.TS_IDENTIFIER
-        ):
-            yield _node_text(target)
-
-
-_TS_DECLARATIONS_WITHOUT_VALUES = cs.TS_TYPE_ONLY_EXPORT_DECLARATIONS | {
-    cs.TS_AMBIENT_DECLARATION
-}
-
-
-def _has_type_token(node: Node) -> bool:
-    """Whether `node` carries TypeScript's `type` modifier as its own child."""
-    return any(child.type == cs.TS_TYPE_ONLY_TOKEN for child in node.children)
-
-
-def _field_text(node: Node, field: str) -> str:
-    """The text of `node`'s `field` child, empty when it has none."""
-    child = node.child_by_field_name(field)
-    return _node_text(child) if child is not None else ""
 
 
 def _unfollowed_import(
@@ -3106,12 +2849,6 @@ def _python_source_tree(path: Path) -> Tree | None:
     except OSError:
         return None
     return _python_tree(str(path), stat.st_mtime_ns, stat.st_size)
-
-
-def _node_text(node: Node | None) -> str:
-    if node is None or node.text is None:
-        return ""
-    return node.text.decode(cs.ENCODING_UTF8, errors="replace")
 
 
 def _function_of(root: Node, name: str, start_line: int) -> Node | None:
@@ -3840,6 +3577,7 @@ _PY_SYNC_VALUE_READERS = frozenset(
         cs.TS_PY_BOOLEAN_OPERATOR,
         cs.TS_PY_NOT_OPERATOR,
         cs.TS_PY_UNARY_OPERATOR,
+        cs.TS_PY_IF_CLAUSE,
     }
 )
 _PY_READ_OBJECT_FIELDS = {
@@ -3847,6 +3585,15 @@ _PY_READ_OBJECT_FIELDS = {
     cs.TS_PY_SUBSCRIPT: cs.FIELD_VALUE,
     cs.TS_PY_FOR_STATEMENT: cs.TS_FIELD_RIGHT,
     cs.TS_PY_FOR_IN_CLAUSE: cs.TS_FIELD_RIGHT,
+    cs.TS_PY_IF_STATEMENT: cs.TS_FIELD_CONDITION,
+    cs.TS_PY_ELIF_CLAUSE: cs.TS_FIELD_CONDITION,
+    cs.TS_PY_WHILE_STATEMENT: cs.TS_FIELD_CONDITION,
+}
+# These tests have no field name. Skip comments when counting expressions
+# so the assert message and the two possible return values stay unjudged.
+_PY_TEST_POSITION = {
+    cs.TS_PY_ASSERT_STATEMENT: 0,
+    cs.TS_PY_CONDITIONAL_EXPRESSION: 1,
 }
 # Members a coroutine or an async generator has: a now-async call read
 # through one (`await stream().__anext__()`) may be a caller migrated with
@@ -4026,14 +3773,17 @@ def _awaits(parent: Node | None) -> bool:
 
 def _read_synchronously(parent: Node | None, child: Node) -> bool:
     """Whether the value is used on the spot: discarded as a statement, an
-    operand, the object of an attribute or subscript read, or the iterable
-    of a `for`. An `async for` takes an async iterable, which an async
-    generator gives, so it is left to the hint, as is a member the new value
-    also has."""
+    operand, a condition, the object of an attribute or subscript read, or
+    the iterable of a `for`. An `async for` takes an async iterable, which
+    an async generator gives, so it is left to the hint, as is a member
+    the new value also has."""
     if parent is None:
         return False
     if parent.type in _PY_SYNC_VALUE_READERS:
         return True
+    if (position := _PY_TEST_POSITION.get(parent.type)) is not None:
+        expressions = [c for c in parent.named_children if not c.is_extra]
+        return position < len(expressions) and expressions[position].id == child.id
     field = _PY_READ_OBJECT_FIELDS.get(parent.type)
     target = parent.child_by_field_name(field) if field else None
     return (
@@ -4123,9 +3873,9 @@ def _convention_moves(old: _Convention, new: _Convention) -> list[str]:
         if old.binds == cs.DELTA_RECEIVER_CLASS:
             moves.append(cs.DELTA_CONVENTION_NO_LONGER_CLASSMETHOD)
         if new.binds == cs.DELTA_RECEIVER_NONE:
-            moves.append(cs.DELTA_CONVENTION_BECAME_STATIC)
+            moves.append("became_static")
         if new.binds == cs.DELTA_RECEIVER_CLASS:
-            moves.append(cs.DELTA_CONVENTION_BECAME_CLASSMETHOD)
+            moves.append("became_classmethod")
     if (
         old.visibility is not None
         and new.visibility is not None
@@ -4150,6 +3900,31 @@ class _SourceTrees:
         self._repo_root = repo_root
         self._parsers: Mapping[cs.SupportedLanguage, Parser] | None = None
         self._roots: dict[str, Node | None] = {}
+        self._sources: dict[str, bytes | None] = {}
+        self._py_asts: dict[str, ast.Module | None] = {}
+
+    def source(self, path: str) -> bytes | None:
+        if path not in self._sources:
+            if self._repo_root is None:
+                self._sources[path] = None
+            else:
+                try:
+                    self._sources[path] = (self._repo_root / path).read_bytes()
+                except OSError:
+                    self._sources[path] = None
+        return self._sources[path]
+
+    def python_ast(self, path: str) -> ast.Module | None:
+        if path not in self._py_asts:
+            raw = self.source(path)
+            if raw is None:
+                self._py_asts[path] = None
+            else:
+                try:
+                    self._py_asts[path] = ast.parse(raw)
+                except (SyntaxError, ValueError):
+                    self._py_asts[path] = None
+        return self._py_asts[path]
 
     def root(self, path: str) -> Node | None:
         if path not in self._roots:
@@ -4167,9 +3942,8 @@ class _SourceTrees:
         parser = parsers.get(language)
         if parser is None:
             return None
-        try:
-            source = (self._repo_root / path).read_bytes()
-        except OSError:
+        source = self.source(path)
+        if source is None:
             return None
         return parser.parse(
             grammar_bytes(source, language, self._repo_root / path)
@@ -4554,6 +4328,330 @@ def _reaches(site: CallSite, qn: str, accessor: bool) -> bool:
     )
 
 
+def _py_binds_other_than(node: ast.AST, name: str) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id == name and isinstance(node.ctx, ast.Store | ast.Del)
+    if isinstance(node, ast.arg):
+        return node.arg == name
+    if isinstance(
+        node,
+        ast.FunctionDef
+        | ast.AsyncFunctionDef
+        | ast.ExceptHandler
+        | ast.MatchAs
+        | ast.MatchStar,
+    ):
+        return node.name == name
+    return isinstance(node, ast.MatchMapping) and node.rest == name
+
+
+def _py_top_level_import_matches(parsed: ast.Module, name: str, line: int) -> bool:
+    matched = [
+        stmt
+        for stmt in parsed.body
+        if isinstance(stmt, ast.Import | ast.ImportFrom)
+        and stmt.lineno <= line <= (stmt.end_lineno or stmt.lineno)
+        and any(
+            (alias.asname or alias.name.split(cs.SEPARATOR_DOT)[0]) == name
+            for alias in stmt.names
+        )
+    ]
+    return len(matched) == 1
+
+
+def _py_top_level_class_matches(parsed: ast.Module, name: str, line: int) -> bool:
+    matched = [
+        stmt
+        for stmt in parsed.body
+        if isinstance(stmt, ast.ClassDef) and stmt.name == name and stmt.lineno == line
+    ]
+    return len(matched) == 1
+
+
+_PY_COMP_NODES = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
+def _py_spans_line(node: ast.AST, site_line: int) -> bool:
+    start = getattr(node, "lineno", None)
+    end = getattr(node, "end_lineno", None)
+    return isinstance(start, int) and isinstance(end, int) and start <= site_line <= end
+
+
+def _py_walrus_targets(node: ast.AST) -> Iterator[ast.AST]:
+    for child in ast.walk(node):
+        if isinstance(child, ast.NamedExpr):
+            yield child.target
+
+
+def _py_enclosing_child_scope(
+    body: list[ast.stmt], site_line: int
+) -> ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None:
+    for stmt in body:
+        if isinstance(
+            stmt, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+        ) and _py_spans_line(stmt, site_line):
+            return stmt
+    return None
+
+
+def _py_function_header_nodes(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> list[ast.AST]:
+    return [
+        *node.decorator_list,
+        *node.args.defaults,
+        *(d for d in node.args.kw_defaults if d is not None),
+    ]
+
+
+def _py_scope_children(
+    node: ast.AST, site_line: int
+) -> tuple[bool, list[ast.AST], bool]:
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+        children = _py_function_header_nodes(node)
+        if _py_spans_line(node, site_line):
+            children.extend([node.args, *node.body])
+        return True, children, True
+    if isinstance(node, ast.ClassDef):
+        children: list[ast.AST] = [*node.decorator_list, *node.bases, *node.keywords]
+        if _py_spans_line(node, site_line):
+            nested = _py_enclosing_child_scope(node.body, site_line)
+            children.extend([nested] if nested is not None else node.body)
+        return True, children, True
+    if isinstance(node, ast.Lambda):
+        children = [
+            *node.args.defaults,
+            *(d for d in node.args.kw_defaults if d is not None),
+        ]
+        if _py_spans_line(node, site_line):
+            children.extend([node.args, node.body])
+        return True, children, False
+    return False, [], True
+
+
+def _py_affecting_nodes(root: ast.AST, site_line: int) -> Iterator[ast.AST]:
+    stack: list[ast.AST] = [root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, _PY_COMP_NODES):
+            if _py_spans_line(node, site_line):
+                stack.extend(ast.iter_child_nodes(node))
+            else:
+                yield from _py_walrus_targets(node)
+            continue
+        handled, children, yield_self = _py_scope_children(node, site_line)
+        if handled:
+            if yield_self:
+                yield node
+            stack.extend(children)
+            continue
+        if isinstance(node, ast.AnnAssign) and node.value is None:
+            continue
+        yield node
+        stack.extend(ast.iter_child_nodes(node))
+
+
+def _py_has_global_mutation(parsed: ast.Module, name: str) -> bool:
+    return any(
+        isinstance(node, ast.Global) and name in node.names for node in ast.walk(parsed)
+    )
+
+
+def _py_alias_effect(node: ast.alias, name: str) -> str | None:
+    if node.name == "*":
+        return "conflict"
+    if (node.asname or node.name.split(cs.SEPARATOR_DOT)[0]) == name:
+        return "import"
+    return None
+
+
+def _py_count_affecting_bindings(
+    parsed: ast.Module, name: str, site_line: int
+) -> tuple[int, int] | None:
+    imports = 0
+    classes = 0
+    for node in _py_affecting_nodes(parsed, site_line):
+        if isinstance(node, ast.alias):
+            effect = _py_alias_effect(node, name)
+            if effect == "conflict":
+                return None
+            if effect == "import":
+                imports += 1
+        elif isinstance(node, ast.ClassDef) and node.name == name:
+            classes += 1
+        elif _py_binds_other_than(node, name):
+            return None
+    return imports, classes
+
+
+def _py_name_is_uniquely_bound(
+    parsed: ast.Module,
+    name: str,
+    site_line: int,
+    *,
+    class_line: int | None = None,
+    import_line: int | None = None,
+) -> bool:
+    if class_line is not None and not _py_top_level_class_matches(
+        parsed, name, class_line
+    ):
+        return False
+    if import_line is not None and not _py_top_level_import_matches(
+        parsed, name, import_line
+    ):
+        return False
+    if _py_has_global_mutation(parsed, name):
+        return False
+    counts = _py_count_affecting_bindings(parsed, name, site_line)
+    if counts is None:
+        return False
+    imports, classes = counts
+    return imports == int(import_line is not None) and classes == int(
+        class_line is not None
+    )
+
+
+def _py_imported_class_targets(
+    caller_path: str,
+    definition: Definition,
+    class_name: str,
+    site_line: int,
+    before: Snapshot,
+    after: Snapshot,
+    parsed: ast.Module,
+) -> set[str]:
+    targets: set[str] = set()
+    prior_named = {
+        (b.module_path, b.imported_name, b.bound)
+        for b in before.bindings
+        if b.importer_path == caller_path
+    }
+    for b in after.bindings:
+        if (
+            b.importer_path == caller_path
+            and b.module_path == definition.path
+            and b.imported_name == class_name
+            and (b.module_path, b.imported_name, b.bound) in prior_named
+            and b.line is not None
+            and _py_name_is_uniquely_bound(
+                parsed, b.bound, site_line, import_line=b.line
+            )
+        ):
+            targets.add(b.bound)
+    prior_modules = {
+        (b.module_path, b.bound)
+        for b in before.module_bindings
+        if b.importer_path == caller_path and not b.imported_name
+    }
+    for b in after.module_bindings:
+        if (
+            b.importer_path == caller_path
+            and b.module_path == definition.path
+            and not b.imported_name
+            and (b.module_path, b.bound) in prior_modules
+            and b.line is not None
+            and _py_name_is_uniquely_bound(
+                parsed, b.bound, site_line, import_line=b.line
+            )
+        ):
+            targets.add(f"{b.bound}{cs.SEPARATOR_DOT}{class_name}")
+    return targets
+
+
+def _py_proven_class_targets(
+    caller_path: str,
+    definition: Definition,
+    site_line: int,
+    before: Snapshot,
+    after: Snapshot,
+    parsed: ast.Module,
+) -> frozenset[str]:
+    owner_qn = _owner(definition)
+    class_name = _declaring_type(definition)
+    if not class_name or owner_qn not in after.definitions:
+        return frozenset()
+    if caller_path != definition.path:
+        return frozenset(
+            _py_imported_class_targets(
+                caller_path, definition, class_name, site_line, before, after, parsed
+            )
+        )
+    owner_def = after.definitions[owner_qn]
+    if _py_name_is_uniquely_bound(
+        parsed, class_name, site_line, class_line=owner_def.start_line
+    ):
+        return frozenset({class_name})
+    return frozenset()
+
+
+def _reestablished_python_receiver(
+    site: CallSite,
+    definition: Definition,
+    before: Snapshot,
+    after: Snapshot,
+    trees: _SourceTrees,
+) -> bool:
+    """Whether a carried-over Python site in an edited caller file still
+    targets `definition`'s class through a proven class or construction
+    receiver (e.g. `Cart().total`, `c = Cart(); c.total`, `cart.Cart().total`)."""
+    if _language(site.caller_path) != cs.SupportedLanguage.PYTHON or site.line is None:
+        return False
+    fields = _MEMBER_FIELDS.get(cs.SupportedLanguage.PYTHON)
+    root = trees.root(site.caller_path)
+    parsed = trees.python_ast(site.caller_path)
+    if fields is None or root is None or parsed is None:
+        return False
+    access = _member_access(root, site, definition.name, fields)
+    target = access.child_by_field_name(cs.FIELD_OBJECT) if access is not None else None
+    if target is None:
+        return False
+    targets = _py_proven_class_targets(
+        site.caller_path, definition, site.line, before, after, parsed
+    )
+    if not targets:
+        return False
+    if target.type == cs.TS_PY_CALL:
+        return _node_text(target.child_by_field_name(cs.FIELD_FUNCTION)) in targets
+    if target.type == cs.TS_PY_ATTRIBUTE:
+        return _node_text(target) in targets
+    if target.type != cs.TS_IDENTIFIER:
+        return False
+    if _node_text(target) in targets:
+        return True
+    from .parsers.py.ast_analyzer import sole_bound_call
+
+    call = sole_bound_call(target)
+    return (
+        call is not None
+        and _node_text(call.child_by_field_name(cs.FIELD_FUNCTION)) in targets
+    )
+
+
+def _rebind_carried_site(
+    site: CallSite,
+    current: CallSite,
+    qn: str,
+    before: Snapshot,
+    after: Snapshot,
+    trees: _SourceTrees,
+) -> tuple[CallSite, bool]:
+    definition = after.definitions[qn]
+    if _through_own_receiver(current, definition.name, trees):
+        if _chain(site.caller, before.bases) != _chain(current.caller, after.bases):
+            return current._replace(resolution=cs.EdgeResolution.HEURISTIC.value), False
+        return current, site.resolution in _DEFINITE_RESOLUTIONS
+    if site.caller_path not in after.paths:
+        return current, False
+    if site.resolution in _DEFINITE_RESOLUTIONS and _reestablished_python_receiver(
+        current, definition, before, after, trees
+    ):
+        return current, True
+    # A matching fingerprint can hide a receiver rename. An edited
+    # call through an `any` parameter may have no new edge at all,
+    # leaving only this old drawing to judge (#3635).
+    return current._replace(resolution=cs.EdgeResolution.HEURISTIC.value), False
+
+
 def _calls_into(
     qn: str,
     before: Snapshot,
@@ -4582,7 +4680,8 @@ def _calls_into(
     # a guess: the call may now run another class's method. Any other
     # receiver can come to name something else through an edit the graph
     # keeps no trace of, a local renamed or a factory's new return type
-    # (bot reviews on PR #3632).
+    # (bot reviews on PR #3632), unless its receiver still names a proven
+    # class or direct construction in the post-edit tree.
     unchanged: set[CallSite] = set()
     for site in before.sites:
         if not _reaches(site, qn, was_accessor):
@@ -4594,11 +4693,9 @@ def _calls_into(
         )
         if current is None:
             continue
-        if _through_own_receiver(current, name, trees):
-            if _chain(site.caller, before.bases) != _chain(current.caller, after.bases):
-                current = current._replace(resolution=cs.EdgeResolution.HEURISTIC.value)
-            elif site.resolution in _DEFINITE_RESOLUTIONS:
-                unchanged.add(current)
+        current, kept = _rebind_carried_site(site, current, qn, before, after, trees)
+        if kept:
+            unchanged.add(current)
         drawn.append(current)
     # One site per position: a call the edit left alone is drawn before and
     # after it, and a Python property read as a call and a reference both;
@@ -5395,9 +5492,9 @@ def new_parse_errors(
         node = _first_error(root)
         line, col = node.start_point[0] + 1, node.start_point[1]
         detail = (
-            cs.DELTA_PARSE_MISSING.format(token=node.type)
+            f"missing {node.type!r}"
             if node.is_missing
-            else cs.DELTA_PARSE_UNEXPECTED.format(
+            else "syntax error at {token!r}".format(
                 token=(node.text or b"")
                 .decode(cs.ENCODING_UTF8, errors="replace")
                 .split("\n", 1)[0][: cs.DELTA_PARSE_TOKEN_CHARS]
@@ -5408,9 +5505,7 @@ def new_parse_errors(
                 path=path,
                 line=line,
                 col=col,
-                message=cs.DELTA_PARSE_ERROR.format(
-                    path=path, line=line, col=col, detail=detail
-                ),
+                message=f"{path}:{line}:{col}: {detail}",
                 unreliable=[],
             )
         )

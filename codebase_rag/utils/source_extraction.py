@@ -53,12 +53,7 @@ def slice_source_lines(
 
     if start_line > len(lines) or end_line > len(lines):
         logger.warning(
-            ls.SOURCE_RANGE_EXCEEDS.format(
-                start=start_line,
-                end=end_line,
-                length=len(lines),
-                path=file_path,
-            )
+            f"Line range {start_line}-{end_line} exceeds file length {len(lines)} in {file_path}"
         )
         end_line = min(end_line, len(lines))
         if start_line > len(lines):
@@ -72,11 +67,11 @@ def extract_source_lines(
     file_path: Path, start_line: int, end_line: int, encoding: str = ENCODING_UTF8
 ) -> str | None:
     if not file_path.exists():
-        logger.warning(ls.SOURCE_FILE_NOT_FOUND.format(path=file_path))
+        logger.warning(f"Source file not found: {file_path}")
         return None
 
     if start_line < 1 or end_line < 1 or start_line > end_line:
-        logger.warning(ls.SOURCE_INVALID_RANGE.format(start=start_line, end=end_line))
+        logger.warning(f"Invalid line range: {start_line}-{end_line}")
         return None
 
     if file_path.suffix == cs.EXT_IPYNB:
@@ -104,7 +99,11 @@ def extract_source_with_fallback(
             if ast_result := ast_extractor(qualified_name, file_path):
                 return str(ast_result)
         except Exception as e:
-            logger.debug(ls.SOURCE_AST_FAILED, name=qualified_name, error=e)
+            logger.debug(
+                "AST extraction failed for {name}: {error}",
+                name=qualified_name,
+                error=e,
+            )
 
     return extract_source_lines(file_path, start_line, end_line, encoding)
 

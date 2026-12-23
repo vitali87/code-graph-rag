@@ -24,12 +24,6 @@ CSHARP_EXPLICIT_IMPL_SEPARATOR = "#"
 # Inside generic arguments a space next to one of these is noise, so a
 # signature drops it and `Map< K ,V >` and `Map<K, V>` spell one overload.
 CSHARP_SIGNATURE_TIGHT_CHARS = "<>,"
-# A simple name in a type, not one a dot qualifies: what a type parameter
-# looks like where a signature spells it (`T` in `Ctx<T>`, not in `N.T`).
-CSHARP_TYPE_IDENTIFIER_PATTERN = r"(?<![\w.@!])[A-Za-z_]\w*"
-# Brackets a type argument may contain, whose commas are not its own.
-CSHARP_NESTED_OPEN = "(["
-CSHARP_NESTED_CLOSE = ")]"
 
 # Type declarations -> Class nodes.
 TS_CSHARP_CLASS_DECLARATION = "class_declaration"
@@ -42,13 +36,6 @@ TS_CSHARP_INTERFACE_DECLARATION = "interface_declaration"
 TS_CSHARP_ENUM_DECLARATION = "enum_declaration"
 TS_CSHARP_DELEGATE_DECLARATION = "delegate_declaration"
 
-# A conditional-compilation block wrapping a declaration's attributes
-# (`#if SYMBOL [Attr] #endif`) parses as this node, which sits as the leading
-# child of the declaration -- so the declaration's start_point is the `#if`
-# directive line. The real first token (Roslyn's span start) is the
-# attribute_list nested inside it.
-TS_CSHARP_PREPROC_IF_IN_ATTR_LIST = "preproc_if_in_attribute_list"
-TS_CSHARP_ATTRIBUTE_LIST = "attribute_list"
 # The nodes that can hold a type declaration without being a scope of their
 # own: a namespace or type body, and a conditional-compilation branch around
 # a declaration (`#if X class Foo<T> { } #endif`).
@@ -67,7 +54,6 @@ CSHARP_ARITY_TWIN_CACHE_SIZE = 4
 # Member declarations -> Function/Method nodes.
 TS_CSHARP_METHOD_DECLARATION = "method_declaration"
 TS_CSHARP_CONSTRUCTOR_DECLARATION = "constructor_declaration"
-TS_CSHARP_CONSTRUCTOR_INITIALIZER = "constructor_initializer"
 TS_CSHARP_DESTRUCTOR_DECLARATION = "destructor_declaration"
 TS_CSHARP_LOCAL_FUNCTION_STATEMENT = "local_function_statement"
 # The type declarations that may declare type parameters.
@@ -90,7 +76,6 @@ CSHARP_GENERIC_DECLARATIONS = frozenset(
 )
 TS_CSHARP_OPERATOR_DECLARATION = "operator_declaration"
 TS_CSHARP_CONVERSION_OPERATOR_DECLARATION = "conversion_operator_declaration"
-TS_CSHARP_IMPLICIT_KEYWORD = "implicit"
 TS_CSHARP_PROPERTY_DECLARATION = "property_declaration"
 
 # The scopes a local function can be declared in (and be call-visible from):
@@ -154,10 +139,6 @@ TS_CSHARP_POSTFIX_UNARY_EXPRESSION = "postfix_unary_expression"
 TS_CSHARP_IMPLICIT_PARAMETER = "implicit_parameter"
 TS_CSHARP_FIELD_TYPE_PARAMETERS = "type_parameters"
 TS_CSHARP_TYPE_PARAMETER_LIST = "type_parameter_list"
-# `where T : Shape, new()`: one clause per constrained type parameter.
-TS_CSHARP_TYPE_PARAMETER_CONSTRAINTS_CLAUSE = "type_parameter_constraints_clause"
-TS_CSHARP_TYPE_PARAMETER_CONSTRAINT = "type_parameter_constraint"
-TS_CSHARP_CONSTRUCTOR_CONSTRAINT = "constructor_constraint"
 # Constraints that name no type: `notnull` and `unmanaged` parse as names.
 CSHARP_KEYWORD_CONSTRAINTS = frozenset(
     {"class", "struct", "notnull", "unmanaged", "default"}
@@ -177,11 +158,6 @@ CSHARP_METHOD_TYPE_PARAMETER_MARK = "!!"
 # a `where` bound. It is one type, itself, never one of its name (`String`
 # of a `Go<String>` is no `string`; Greptile review of PR 2814).
 CSHARP_TYPE_PARAMETER_MARK = "!"
-# Between a call site's type parameter's name and the declaration declaring
-# it, in its token: `!T@412`.
-CSHARP_TYPE_PARAMETER_SCOPE_SEPARATOR = "@"
-# A token as it appears inside a type: `!T@412` in `Box<!T@412>`.
-CSHARP_TYPE_PARAMETER_TOKEN_PATTERN = r"!+[A-Za-z_]\w*(?:@\d+)?"
 # `where T : default`, which only an override or an explicit implementation
 # writes: a `T?` there annotates T (C# 9). Every type meets it.
 CSHARP_DEFAULT_CONSTRAINT = "default"
@@ -205,14 +181,6 @@ CSHARP_ANNOTATING_CONSTRAINTS = frozenset(
 # `where T : System.Enum` is met by an enum alone, and `System.ValueType`
 # (a type parameter fixed to it) by a value type alone.
 CSHARP_ENUM_BASE_TYPE = "Enum"
-CSHARP_VALUE_TYPE_BASE = "ValueType"
-# A record implements `IEquatable<>` of itself, which its base list does not
-# write; it is recorded among the bases it writes so its interfaces are not
-# taken as known.
-CSHARP_RECORD_EQUATABLE = "System.IEquatable"
-# The `base` receiver keyword parses as a bare "base" node in this
-# grammar version (not "base_expression").
-TS_CSHARP_BASE_EXPRESSION = "base"
 
 # object's virtual/universal members: a call to one of these on an UNTYPED
 # receiver resolves to System.Object (or a BCL override), so binding it by
@@ -230,10 +198,8 @@ CSHARP_OBJECT_VIRTUALS = frozenset(
     }
 )
 TS_CSHARP_LAMBDA_EXPRESSION = "lambda_expression"
-TS_CSHARP_ANONYMOUS_METHOD_EXPRESSION = "anonymous_method_expression"
 TS_CSHARP_BLOCK = "block"
 TS_CSHARP_PRIMARY_CONSTRUCTOR_BASE_TYPE = "primary_constructor_base_type"
-TS_CSHARP_PREDEFINED_TYPE = "predefined_type"
 
 # A `modifier` child wraps a single keyword (`public`, `override`, `new`,
 # `virtual`). Override detection reads it to tell a real override
@@ -255,11 +221,6 @@ CSHARP_PASSING_MODIFIERS = frozenset({"ref", "out", "in", "readonly"})
 # base resolution (see csharp_partial_groups).
 TS_CSHARP_MODIFIER_PARTIAL = "partial"
 
-# Visibility modifiers that make a type/member external API surface (seed
-# dead-code roots). `protected internal` is two separate modifier children.
-TS_CSHARP_MODIFIER_PUBLIC = "public"
-TS_CSHARP_MODIFIER_INTERNAL = "internal"
-TS_CSHARP_MODIFIER_PROTECTED = "protected"
 
 # Parameter shapes for the method-qn signature. Each `parameter` exposes a
 # `type` field; a `params object[]` tail is an unwrapped `array_type` child
@@ -345,10 +306,6 @@ TS_CSHARP_ARGUMENT = "argument"
 # a typed fallback where the `arguments` field lookup returns nothing.
 TS_CSHARP_ARGUMENT_LIST = "argument_list"
 
-# String literals: `"x"` is a string_literal wrapping a string_literal_content
-# token. Used by the I/O walk to read a sink's static path/key argument.
-TS_CSHARP_STRING_LITERAL = "string_literal"
-TS_CSHARP_STRING_LITERAL_CONTENT = "string_literal_content"
 # `map[k]` subscript; inert in the I/O walk (C# env access is a call, not a
 # member read) but wired into the descriptor for shape correctness.
 TS_CSHARP_ELEMENT_ACCESS_EXPRESSION = "element_access_expression"
@@ -387,25 +344,11 @@ TS_CSHARP_QUALIFIED_NAME = "qualified_name"
 TS_CSHARP_ALIAS_QUALIFIED_NAME = "alias_qualified_name"
 TS_CSHARP_IDENTIFIER = "identifier"
 
-# Expression body `=> expr` on methods, properties, and accessors.
-TS_CSHARP_ARROW_EXPRESSION_CLAUSE = "arrow_expression_clause"
 # `public T this[int i] { ... }`: return-typed via `type` like a property.
 TS_CSHARP_INDEXER_DECLARATION = "indexer_declaration"
-TS_CSHARP_BRACKETED_ARGUMENT_LIST = "bracketed_argument_list"
-# An element access's index (`xs[b: "s", a: 0]`), which binds an indexer as
-# a call's arguments bind a method.
-TS_CSHARP_FIELD_SUBSCRIPT = "subscript"
-# A stored indexer parameter's name, marked as a method's positional
-# parameters are: `...xs` a `params` tail, `b?` a defaulted one.
-CSHARP_STORED_PARAMETER_NAME_PATTERN = r"(?:\.\.\.)?@?[^\W\d]\w*\??"
-# A simple name a `?` follows (`U?`): on a type parameter, an annotation or
-# a `Nullable<U>` by its constraint.
-CSHARP_ANNOTATED_NAME_PATTERN = r"(?<![\w.])([^\W\d]\w*)\?"
 # Between the two halves of a pair a C# type node stores: an indexer's
 # return type and parameters, a field's name and type.
 CSHARP_STORED_PAIR_SEPARATOR = "=>"
-# The name an indexer is declared under, as its signature is read.
-CSHARP_INDEXER_NAME = "this"
 # Some grammar versions wrap a declarator's `= value` initializer in an
 # equals_value_clause node (the pinned grammar hangs the value directly off
 # the declarator); the target-typed-new walk skips it either way, mirroring
@@ -414,7 +357,6 @@ TS_CSHARP_EQUALS_VALUE_CLAUSE = "equals_value_clause"
 
 # Field names used with child_by_field_name.
 TS_CSHARP_FIELD_NAME = "name"
-TS_CSHARP_FIELD_OPERATOR = "operator"
 TS_CSHARP_FIELD_TYPE = "type"
 TS_CSHARP_TYPE_ARGUMENT_LIST = "type_argument_list"
 # method_declaration/local_function_statement expose the return type via
@@ -533,11 +475,7 @@ CSHARP_TAINT_TRANSPARENT_METHODS = frozenset(
 # Deconstructing declaration: `var (a, b) = (x, y)` binds through a pattern
 # child and a tuple child rather than the usual name/value fields.
 TS_CSHARP_TUPLE_PATTERN = "tuple_pattern"
-TS_CSHARP_TUPLE_EXPRESSION = "tuple_expression"
 TS_CSHARP_DECLARATION_EXPRESSION = "declaration_expression"
-# `if (o is string s)` binds `s` to the SUBJECT's value, so taint has to cross
-# the pattern or the bound name looks clean inside the branch.
-TS_CSHARP_IS_PATTERN = "is_pattern_expression"
 TS_CSHARP_DECLARATION_PATTERN = "declaration_pattern"
 # More binders of a value name (issue #2517): `catch (E ex)`, `from x in xs`,
 # `let y = ...`, and an `event` field's declarators.
@@ -551,32 +489,7 @@ TS_CSHARP_JOIN_CLAUSE = "join_clause"
 TS_CSHARP_JOIN_INTO_CLAUSE = "join_into_clause"
 TS_CSHARP_ANONYMOUS_METHOD_EXPRESSION = "anonymous_method_expression"
 TS_CSHARP_EVENT_FIELD_DECLARATION = "event_field_declaration"
-# An event with accessors, named by its `name` (PR 2814 review).
-TS_CSHARP_EVENT_DECLARATION = "event_declaration"
-# A top-level statement (C# 9); its locals are in scope across the file.
-TS_CSHARP_GLOBAL_STATEMENT = "global_statement"
-# Nodes that bound the scope of the value names declared inside them.
-TS_CSHARP_FOR_STATEMENT = "for_statement"
-TS_CSHARP_USING_STATEMENT = "using_statement"
-TS_CSHARP_CATCH_CLAUSE = "catch_clause"
-TS_CSHARP_WHILE_STATEMENT = "while_statement"
-TS_CSHARP_DO_STATEMENT = "do_statement"
-TS_CSHARP_FIXED_STATEMENT = "fixed_statement"
-TS_CSHARP_SWITCH_BODY = "switch_body"
-TS_CSHARP_SWITCH_EXPRESSION_ARM = "switch_expression_arm"
 TS_CSHARP_QUERY_EXPRESSION = "query_expression"
-# Statements whose embedded statement is a scope of its own, a switch
-# section and its case guard, and the node-type suffixes of a statement
-# and of a pattern.
-TS_CSHARP_IF_STATEMENT = "if_statement"
-TS_CSHARP_LOCK_STATEMENT = "lock_statement"
-TS_CSHARP_SWITCH_SECTION = "switch_section"
-TS_CSHARP_WHEN_CLAUSE = "when_clause"
-CSHARP_STATEMENT_SUFFIX = "_statement"
-CSHARP_PATTERN_SUFFIX = "_pattern"
-# An enum body and its members (issue #1807).
-TS_CSHARP_ENUM_MEMBER_DECLARATION_LIST = "enum_member_declaration_list"
-TS_CSHARP_ENUM_MEMBER_DECLARATION = "enum_member_declaration"
 
 # A literal argument's C# type, for telling apart same-arity overloads that
 # two `using static` types contribute to one method group (`M(1)` against
@@ -611,7 +524,6 @@ CSHARP_INTEGRAL_MAX: dict[str, int] = {
     "long": 2**63 - 1,
     "ulong": 2**64 - 1,
 }
-CSHARP_INTEGER_SUFFIX_CHARS = "ul"
 CSHARP_REAL_SUFFIX_TYPES: dict[str, str] = {
     "": "double",
     "d": "double",
@@ -669,13 +581,6 @@ CSHARP_SYSTEM_PREFIX = "System."
 # dot, so a resolved name is never taken for a written one and resolved
 # again, and no simple-name pattern matches inside it.
 CSHARP_RESOLVED_PREFIX = "."
-# The shape built on a type after its name: array ranks (`[]`, `[,]`,
-# jagged `[][]`), nullable `?` and pointer `*` marks: `List<T>[]?`, `int*`.
-CSHARP_TYPE_SUFFIX_PATTERN = r"(?:\s*(?:\[[,\s]*\]|\?|\*))+$"
-# Parameter modifiers a type's text may lead with: `ref Widget`.
-CSHARP_TYPE_MODIFIER_PATTERN = r"^(?:(?:scoped|ref|readonly|out|in|params)\s+)+"
-# A tuple element's name after its type: `(Widget w, int n)`.
-CSHARP_TUPLE_ELEMENT_NAME_PATTERN = r"\s+@?[A-Za-z_]\w*$"
 # What nests inside a signature's parameter list: generics, tuples, arrays.
 CSHARP_SIGNATURE_OPENERS = "<(["
 CSHARP_SIGNATURE_CLOSERS = ">)]"
@@ -709,9 +614,7 @@ CSHARP_PREDEFINED_TYPE_KEYWORDS: dict[str, str] = {
 CSHARP_OBJECT_KEYWORD = "object"
 CSHARP_DYNAMIC_KEYWORD = "dynamic"
 CSHARP_STRING_KEYWORD = "string"
-CSHARP_CHAR_KEYWORD = "char"
 CSHARP_BOOL_KEYWORD = "bool"
-CSHARP_INT_KEYWORD = "int"
 # C#'s binary numeric promotion (an operator's operands of two predefined
 # numeric types are taken to one): the types an operand of which wins, in
 # order; for each, the other operand types it clashes with (no common
@@ -741,7 +644,6 @@ CSHARP_PROMOTION_WIDENS: dict[str, dict[str, str]] = {
     "uint": {"sbyte": "long", "short": "long", "int": "long"},
 }
 CSHARP_BITWISE_OPERATORS = frozenset({"&", "|", "^"})
-CSHARP_COALESCE_OPERATOR = "??"
 CSHARP_SHIFT_OPERATORS = frozenset({"<<", ">>", ">>>"})
 # A shift's result: its left operand's unary promotion; its count converts
 # to int.
@@ -768,7 +670,6 @@ CSHARP_COMPARISON_OPERATORS = frozenset({"<", ">", "<=", ">=", "==", "!=", "&&",
 CSHARP_CONDITIONAL_OPERATORS: dict[str, str] = {"&&": "&", "||": "|"}
 # The prefix operators a type may declare an `operator` for (`-s`, `!s`).
 CSHARP_OVERLOADABLE_UNARY_OPERATORS = frozenset({"-", "+", "!", "~"})
-CHAR_PLUS = "+"
 # The predefined types that are reference types; every other is a value type.
 CSHARP_REFERENCE_KEYWORDS = frozenset({"object", "string"})
 # The framework interfaces each of these predefined types implements, so a
@@ -800,8 +701,6 @@ CSHARP_PREDEFINED_SELF_INTERFACES = frozenset({"IComparable", "IEquatable"})
 CSHARP_VARIANCE_OUT = "out"
 CSHARP_VARIANCE_IN = "in"
 CSHARP_VARIANCES = frozenset({CSHARP_VARIANCE_OUT, CSHARP_VARIANCE_IN})
-# The keyword a `record struct` declaration carries after `record`.
-TS_CSHARP_STRUCT_KEYWORD = "struct"
 # The framework's common generic types, by simple name and type-argument
 # count: (namespace, whether it is a reference type, each type parameter's
 # variance). A spelling names one only bare or qualified by that namespace.

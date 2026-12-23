@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import codecs
 import os
-from collections.abc import Generator, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -28,15 +28,6 @@ from codebase_rag.types_defs import CgrignorePatterns
 def _decline_saving_keeps() -> Iterator[None]:
     with patch("codebase_rag.main.Confirm.ask", return_value=False):
         yield
-
-
-@pytest.fixture
-def mock_memgraph_connect() -> Generator[MagicMock, None, None]:
-    with patch("codebase_rag.cli.connect_memgraph") as mock_connect:
-        mock_ingestor = MagicMock()
-        mock_connect.return_value.__enter__ = MagicMock(return_value=mock_ingestor)
-        mock_connect.return_value.__exit__ = MagicMock(return_value=False)
-        yield mock_connect
 
 
 def test_load_cgrignore_syntax_whitespace_duplicates_and_negation(

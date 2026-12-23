@@ -1,6 +1,6 @@
 [project]
 name = "code-graph-rag"
-version = "0.7.318"
+version = "0.7.322"
 description = "The ultimate RAG for your monorepo. Query, understand, and edit multi-language codebases with the power of AI and knowledge graphs"
 readme = "PYPI_README.md"
 requires-python = ">=3.12"
@@ -90,7 +90,7 @@ dependencies = [
     # Windows x64, and has no sdist, so other platforms cannot install cgr.
     # The floor is the crate version this code was written against, raised
     # with each crate release.
-    "cgr-graph-rs>=0.1.54,<0.2",
+    "cgr-graph-rs>=0.1.55,<0.2",
 ]
 
 [project.scripts]
@@ -227,7 +227,8 @@ semantic = [
     "grpcio>=1.84.1",
     "sqlite-vec>=0.1.9; (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or sys_platform == 'darwin' or (sys_platform == 'win32' and platform_machine == 'AMD64')",
     "torch>=2.6.0",
-    "transformers>=5.0.0",
+    # 5.25.0 fixes GHSA-p9cj-vqc4-6qf6 (CVE-2026-145808).
+    "transformers>=5.25.0",
     # transformers downloads the UniXcoder model through it, and nothing
     # outside this extra imports it, so a default install leaves it out with
     # the five packages it brings (hf-xet, fsspec, tqdm, filelock, packaging).
@@ -258,7 +259,7 @@ python-semantics = [
 [tool.ruff]
 line-length = 88
 target-version = "py312"
-exclude = ["codec/", "benchmarks/", "optimize/"]
+exclude = ["codec/", "benchmarks/"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "PL", "T201", "S"]
@@ -301,7 +302,7 @@ quote-style = "double"
 python-version = "3.12"
 
 [tool.ty.src]
-exclude = ["codebase_rag/tests/test_cypher_queries.py", "codebase_rag/tests/test_code_retrieval.py", "codebase_rag/tests/test_call_resolver.py", "benchmarks/", "optimize/"]
+exclude = ["codebase_rag/tests/test_cypher_queries.py", "codebase_rag/tests/test_code_retrieval.py", "codebase_rag/tests/test_call_resolver.py", "benchmarks/"]
 
 [tool.coverage.run]
 # `codebase_rag/constants/` is excluded because coverage cannot say anything
@@ -376,7 +377,7 @@ dev = [
 ]
 docs = [
     # Exact pin while Zensical is pre-1.0.
-    "zensical==0.1.6",
+    "zensical==0.1.7",
 ]
 fuzz = [
     "atheris>=2.3.0",

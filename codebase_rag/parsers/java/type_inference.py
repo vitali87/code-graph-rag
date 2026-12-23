@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from ... import constants as cs
-from ... import logs as ls
 from ...types_defs import (
     ASTNode,
     FunctionLocation,
@@ -139,6 +138,7 @@ class JavaTypeInferenceEngine(
         "_rel_to_module",
         "_family_picks",
         "_class_headers",
+        "_class_methods",
         "_supertype_walks",
     )
 
@@ -202,6 +202,7 @@ class JavaTypeInferenceEngine(
         self._lookup_cache: dict[str, str | None] = {}
         self._lookup_in_progress: set[str] = set()
         self._class_headers: dict[Path, JavaClassHeaders] = {}
+        self._class_methods: dict[str, dict[str, list[tuple[str, str]]]] = {}
         self._supertype_walks: dict[str, tuple[str, ...]] = {}
 
         self._fqn_to_module_qn: dict[str, list[str]] = self._build_fqn_lookup_map()
@@ -210,6 +211,7 @@ class JavaTypeInferenceEngine(
         # A file re-parsed since the last call pass has a new tree to read
         # its class headers and implemented interfaces from.
         self._class_headers.clear()
+        self._class_methods.clear()
         self._supertype_walks.clear()
 
     def resolve_java_call_site(
@@ -290,10 +292,13 @@ class JavaTypeInferenceEngine(
             # its own names shadow them (bot review on PR #2991).
             self._seed_captures(scope_node, local_var_types, module_qn)
             self._collect_all_variable_types(scope_node, local_var_types, module_qn)
-            logger.debug(ls.JAVA_VAR_TYPE_MAP_BUILT, count=len(local_var_types))
+            logger.debug(
+                "Built Java variable type map with {count} entries",
+                count=len(local_var_types),
+            )
 
         except Exception as e:
-            logger.error(ls.JAVA_VAR_TYPE_MAP_FAILED, error=e)
+            logger.error("Failed to build Java variable type map: {error}", error=e)
 
         return local_var_types
 

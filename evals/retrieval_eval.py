@@ -9,15 +9,15 @@ The languages differ only in the settings each registers in
 keep just their CLI and the public names their tests import.
 """
 
-from __future__ import annotations
-
 from collections.abc import Callable
 from pathlib import Path
-from typing import NamedTuple
+from typing import Annotated, NamedTuple
 
+import typer
 from loguru import logger
 
 from codebase_rag import constants as cs
+from codebase_rag import index_engine
 
 from . import constants as ec
 from . import logs as ls
@@ -315,3 +315,47 @@ def run_retrieval_eval(
         result,
         ec.LANG_RETRIEVAL_TITLE.format(language=spec.language, oracle=spec.oracle),
     )
+
+
+def run_retrieval_cli(
+    lang: ec.RetrievalLanguage, *, allow_preview: bool = False
+) -> None:
+    spec = RETRIEVAL_SPECS[lang]
+    target_help = f"Directory of {spec.language} sources to evaluate call retrieval."
+    out_help = f"Directory for {spec.lang}_retrieval_scores.csv and diff json."
+
+    if allow_preview:
+
+        def _main_preview(
+            target: Annotated[Path, typer.Option(help=target_help)] = Path(
+                ec.LANG_RETRIEVAL_DEFAULT_TARGET
+            ),
+            project_name: Annotated[
+                str, typer.Option(help="cgr project name; defaults to target dir name.")
+            ] = "",
+            out_dir: Annotated[Path, typer.Option(help=out_help)] = Path(
+                ec.DEFAULT_OUT_DIR
+            ),
+            preview: Annotated[str, typer.Option(help=ec.PREVIEW_HELP)] = "",
+        ) -> None:
+            if preview:
+                index_engine.PREVIEW = index_engine.parse_preview(preview)
+            run_retrieval_eval(spec, target, project_name, out_dir)
+
+        typer.run(_main_preview)
+        return
+
+    def _main(
+        target: Annotated[Path, typer.Option(help=target_help)] = Path(
+            ec.LANG_RETRIEVAL_DEFAULT_TARGET
+        ),
+        project_name: Annotated[
+            str, typer.Option(help="cgr project name; defaults to target dir name.")
+        ] = "",
+        out_dir: Annotated[Path, typer.Option(help=out_help)] = Path(
+            ec.DEFAULT_OUT_DIR
+        ),
+    ) -> None:
+        run_retrieval_eval(spec, target, project_name, out_dir)
+
+    typer.run(_main)

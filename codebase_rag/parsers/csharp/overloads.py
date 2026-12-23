@@ -30,10 +30,9 @@ from .utils import (
     strip_generic_arguments,
 )
 
-_TYPE_IDENTIFIER = re.compile(cs.CSHARP_TYPE_IDENTIFIER_PATTERN)
-_TYPE_SUFFIX = re.compile(cs.CSHARP_TYPE_SUFFIX_PATTERN)
-_TYPE_MODIFIER = re.compile(cs.CSHARP_TYPE_MODIFIER_PATTERN)
-_TUPLE_ELEMENT_NAME = re.compile(cs.CSHARP_TUPLE_ELEMENT_NAME_PATTERN)
+_TYPE_IDENTIFIER = re.compile("(?<![\\w.@!])[A-Za-z_]\\w*")
+_TYPE_MODIFIER = re.compile("^(?:(?:scoped|ref|readonly|out|in|params)\\s+)+")
+_TUPLE_NAME_TOKEN = re.compile(r"^@?[A-Za-z_]\w*$")
 
 
 class ArgumentType(NamedTuple):
@@ -299,10 +298,7 @@ def type_parameter_token(name: str, declaration: str) -> str:
     the same wherever it is written, so `x` of a `Go<String>(String x)` is
     exactly what `new H<String>()` binds `H`'s T to (Greptile review of PR
     2814)."""
-    return (
-        f"{cs.CSHARP_TYPE_PARAMETER_MARK}{name}"
-        f"{cs.CSHARP_TYPE_PARAMETER_SCOPE_SEPARATOR}{declaration}"
-    )
+    return f"{cs.CSHARP_TYPE_PARAMETER_MARK}{name}{'@'}{declaration}"
 
 
 def is_type_parameter_token(core: str) -> bool:
@@ -687,15 +683,46 @@ def resolved_qn(canonical: str) -> str | None:
     return strip_generic_arguments(core).removeprefix(cs.CSHARP_RESOLVED_PREFIX)
 
 
+def _rstrip_index(text: str, pos: int) -> int:
+    while pos > 0 and text[pos - 1].isspace():
+        pos -= 1
+    return pos
+
+
+def _strip_array_rank_suffix(text: str, end: int) -> tuple[int, str] | None:
+    open_pos = end - 2
+    while open_pos >= 0 and (text[open_pos] == "," or text[open_pos].isspace()):
+        open_pos -= 1
+    if open_pos >= 0 and text[open_pos] == "[":
+        commas = text[open_pos + 1 : end - 1].count(",")
+        return open_pos, f"[{',' * commas}]"
+    return None
+
+
 def type_shape(written: str) -> tuple[str, str]:
     """`List<T>[ ]?` -> ("List<T>", "[]?"): a type and the shape built on it
     after its name (array ranks, nullable and pointer marks), spaced alike
     for every spelling, so two shapes compare as text."""
     text = written.strip()
-    match = _TYPE_SUFFIX.search(text)
-    if match is None:
+    pos = len(text)
+    suffix_parts: list[str] = []
+    while pos > 0:
+        trimmed = _rstrip_index(text, pos)
+        if trimmed == 0:
+            break
+        ch = text[trimmed - 1]
+        if ch in ("?", "*"):
+            suffix_parts.append(ch)
+            pos = trimmed - 1
+        elif ch == "]" and (rank := _strip_array_rank_suffix(text, trimmed)):
+            pos, token = rank
+            suffix_parts.append(token)
+        else:
+            break
+    if not suffix_parts:
         return text, ""
-    return text[: match.start()].rstrip(), "".join(match.group(0).split())
+    suffix_parts.reverse()
+    return text[:pos].rstrip(), "".join(suffix_parts)
 
 
 def is_tuple(core: str) -> bool:
@@ -703,10 +730,21 @@ def is_tuple(core: str) -> bool:
     return core.startswith(cs.CHAR_PAREN_OPEN)
 
 
+def _strip_tuple_element_name(entry: str) -> str:
+    if not entry or entry[-1].isspace():
+        return entry
+    idx = len(entry) - 1
+    while idx >= 0 and not entry[idx].isspace():
+        idx -= 1
+    if idx < 0 or not _TUPLE_NAME_TOKEN.fullmatch(entry[idx + 1 :]):
+        return entry
+    return entry[: idx + 1].rstrip()
+
+
 def _tuple_elements(core: str) -> list[str]:
     # `(Widget w, int)` -> ["Widget", "int"]: element names are no part of
     # the tuple's type.
-    return [_TUPLE_ELEMENT_NAME.sub("", e) for e in parameter_types(core)]
+    return [_strip_tuple_element_name(e) for e in parameter_types(core)]
 
 
 def _array_shape(suffix: str) -> str:
@@ -809,9 +847,9 @@ def type_arguments(type_text: str) -> tuple[str, ...]:
     start = open_idx + 1
     for index in range(start, len(leaf)):
         char = leaf[index]
-        if char == cs.CHAR_ANGLE_OPEN or char in cs.CSHARP_NESTED_OPEN:
+        if char == cs.CHAR_ANGLE_OPEN or char in "([":
             depth += 1
-        elif char in cs.CSHARP_NESTED_CLOSE:
+        elif char in ")]":
             depth -= 1
         elif char == cs.CHAR_ANGLE_CLOSE:
             if depth == 0:
