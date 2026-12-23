@@ -222,3 +222,34 @@ def test_platform_and_release_jobs_stay_hosted() -> None:
             assert jobs["build"]["permissions"] == {"contents": "read"}
             assert jobs["sign-release"]["runs-on"] == HOSTED
             assert "gh release upload" not in str(jobs["build"])
+
+
+def test_windows_pool_is_opt_in_and_limited_to_read_only_jobs() -> None:
+    expected = {
+        "ci": {"test-unit"},
+        "build-binaries": {"build"},
+        "rust-wheels": {"windows", "test"},
+    }
+    for workflow, names in expected.items():
+        path = WORKFLOW.with_name(f"{workflow}.yml")
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        routed = {
+            name: job
+            for name, job in config["jobs"].items()
+            if "CI_WINDOWS_POOL" in str(job)
+        }
+        assert set(routed) == names
+        for job in routed.values():
+            permissions = job.get("permissions", config["permissions"])
+            assert permissions == {"contents": "read"}
+            if "strategy" in job:
+                matrix = job["strategy"]["matrix"]["include"]
+                route = next(row["runner"] for row in matrix if row["os"] == WINDOWS)
+            else:
+                route = job["runs-on"]
+            assert "vars.CI_WINDOWS_POOL == 'cgr-aci-win'" in route
+            assert (
+                "format('cgr-aci-{0}-w{1}', github.run_id, github.run_attempt)" in route
+            )
+            assert f"|| '{WINDOWS}'" in route
+            assert "CI_LINUX_POOL" not in route
