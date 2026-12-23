@@ -157,61 +157,6 @@ def test_other_workflows_use_the_same_trust_check_and_limit_write_access() -> No
             assert writes == ({"security-events"} if workflow == "codeql" else set())
 
 
-def test_only_the_coverage_report_crosses_into_the_hosted_scan() -> None:
-    path = WORKFLOW.with_name("sonarcloud.yml")
-    jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
-    scan = jobs["scan"]
-    assert scan["needs"] == "sonarcloud"
-    assert scan["name"] == "SonarCloud Analysis"
-    assert scan["runs-on"] == HOSTED_SCAN
-    assert "secrets.SONAR_TOKEN" in str(scan["steps"][-1])
-    upload = jobs["sonarcloud"]["steps"][-1]
-    assert upload["uses"].startswith("actions/upload-artifact@")
-    assert upload["with"]["path"] == "coverage.xml"
-    assert upload["with"]["if-no-files-found"] == "error"
-    download = next(
-        step
-        for step in scan["steps"]
-        if step.get("uses", "").startswith("actions/download-artifact@")
-    )
-    assert download["with"]["name"] == upload["with"]["name"]
-    assert download["with"]["path"].startswith("${{ runner.temp }}/")
-    assert "run-id" not in download["with"]
-
-
-def test_platform_and_release_jobs_stay_hosted() -> None:
-    for workflow, job in (("build-binaries", "build"), ("rust-wheels", "test")):
-        path = WORKFLOW.with_name(f"{workflow}.yml")
-        jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
-        matrix = jobs[job]["strategy"]["matrix"]["include"]
-        assert jobs[job]["runs-on"] == "${{ matrix.runner || matrix.os }}"
-        assert [item["os"] for item in matrix if "runner" in item] == [HOSTED]
-        route = next(item["runner"] for item in matrix if "runner" in item)
-        assert "github.ref_type != 'tag'" in route
-        assert "github.actor == github.repository_owner" in route
-        assert (
-            "github.event.pull_request.head.repo.full_name == github.repository"
-            in route
-        )
-        assert "github.run_id, github.run_attempt" in route
-        if workflow == "rust-wheels":
-            assert "github.workflow == 'Rust Wheels' && !inputs.ref" in route
-            assert jobs["version"]["runs-on"] == jobs["linux"]["runs-on"] == route
-            musl = jobs["test-musl"]
-            assert musl["runs-on"] == "${{ matrix.runner }}"
-            targets = musl["strategy"]["matrix"]["include"]
-            assert {row["arch"] for row in targets} == {"aarch64", "x86_64"}
-            for row in targets:
-                _assert_vm_route(row["runner"], arm=row["arch"] == "aarch64")
-                assert (
-                    "github.workflow == 'Rust Wheels' && !inputs.ref" in row["runner"]
-                )
-        else:
-            assert jobs["build"]["permissions"] == {"contents": "read"}
-            assert jobs["sign-release"]["runs-on"] == HOSTED
-            assert "gh release upload" not in str(jobs["build"])
-
-
 def _assert_vm_route(route: str, *, arm: bool = False) -> None:
     assert "vars.CI_DOCKER_POOL == 'cgr-aci-docker'" in route
     assert "github.actor == github.repository_owner" in route
@@ -269,3 +214,61 @@ def test_only_integration_reports_are_sent_to_hosted_upload() -> None:
         "path": "${{ runner.temp }}/reports",
     }
     assert steps[2]["with"]["disable_search"] is True
+
+
+def test_native_alpine_runners_exclude_release_builds() -> None:
+    jobs = yaml.safe_load(
+        WORKFLOW.with_name("rust-wheels.yml").read_text(encoding="utf-8")
+    )["jobs"]
+    targets = jobs["test-musl"]["strategy"]["matrix"]["include"]
+    assert {row["arch"] for row in targets} == {"aarch64", "x86_64"}
+    for row in targets:
+        _assert_vm_route(row["os"], arm=row["arch"] == "aarch64")
+        assert "github.workflow == 'Rust Wheels' && !inputs.ref" in row["os"]
+
+
+def test_only_the_coverage_report_crosses_into_the_hosted_scan() -> None:
+    path = WORKFLOW.with_name("sonarcloud.yml")
+    jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+    scan = jobs["scan"]
+    assert scan["needs"] == "sonarcloud"
+    assert scan["name"] == "SonarCloud Analysis"
+    assert scan["runs-on"] == HOSTED_SCAN
+    assert "secrets.SONAR_TOKEN" in str(scan["steps"][-1])
+    upload = jobs["sonarcloud"]["steps"][-1]
+    assert upload["uses"].startswith("actions/upload-artifact@")
+    assert upload["with"]["path"] == "coverage.xml"
+    assert upload["with"]["if-no-files-found"] == "error"
+    download = next(
+        step
+        for step in scan["steps"]
+        if step.get("uses", "").startswith("actions/download-artifact@")
+    )
+    assert download["with"]["name"] == upload["with"]["name"]
+    assert download["with"]["path"].startswith("${{ runner.temp }}/")
+    assert "run-id" not in download["with"]
+
+
+def test_platform_and_release_jobs_stay_hosted() -> None:
+    for workflow, job in (("build-binaries", "build"), ("rust-wheels", "test")):
+        path = WORKFLOW.with_name(f"{workflow}.yml")
+        jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+        matrix = jobs[job]["strategy"]["matrix"]["include"]
+        assert jobs[job]["runs-on"] == "${{ matrix.runner || matrix.os }}"
+        assert [item["os"] for item in matrix if "runner" in item] == [HOSTED]
+        route = next(item["runner"] for item in matrix if "runner" in item)
+        assert "github.ref_type != 'tag'" in route
+        assert "github.actor == github.repository_owner" in route
+        assert (
+            "github.event.pull_request.head.repo.full_name == github.repository"
+            in route
+        )
+        assert "github.run_id, github.run_attempt" in route
+        if workflow == "rust-wheels":
+            assert "github.workflow == 'Rust Wheels' && !inputs.ref" in route
+            assert jobs["version"]["runs-on"] == jobs["linux"]["runs-on"] == route
+            assert jobs["test-musl"]["runs-on"] == "${{ matrix.os }}"
+        else:
+            assert jobs["build"]["permissions"] == {"contents": "read"}
+            assert jobs["sign-release"]["runs-on"] == HOSTED
+            assert "gh release upload" not in str(jobs["build"])

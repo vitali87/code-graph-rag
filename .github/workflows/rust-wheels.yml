@@ -299,24 +299,22 @@ jobs:
   test-musl:
     name: Test ${{ matrix.arch }}-unknown-linux-musl on Alpine
     needs: linux
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            arch: x86_64
-            runner: >-
+          - arch: x86_64
+            os: >-
               ${{ github.workflow == 'Rust Wheels' && !inputs.ref &&
                   vars.CI_DOCKER_POOL == 'cgr-aci-docker' && github.actor == github.repository_owner &&
                   github.ref_type != 'tag' &&
                   (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
                    (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
                   format('cgr-aci-{0}-d{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
-          - os: ubuntu-24.04-arm
-            arch: aarch64
-            runner: >-
+          - arch: aarch64
+            os: >-
               ${{ github.workflow == 'Rust Wheels' && !inputs.ref &&
                   vars.CI_DOCKER_POOL == 'cgr-aci-docker' && github.actor == github.repository_owner &&
                   github.ref_type != 'tag' &&
