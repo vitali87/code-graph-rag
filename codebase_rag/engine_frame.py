@@ -762,8 +762,9 @@ class Engine(Protocol):
     # `others`' answers, and the project index hand-off's JS/TS sections;
     # with `rows_paths`, those files' definition rows, their Modules
     # contained by the structure map `elements`.
+    # Protocol stub mirroring Engine::js_ts_index in rust/cgr_graph_rs (python:S107 accepted).
     def js_ts_index(
-        self,
+        self,  # NOSONAR
         root: Path,
         project_name: str,
         naming: ModuleNaming,
