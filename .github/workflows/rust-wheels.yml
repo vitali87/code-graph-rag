@@ -182,7 +182,12 @@ jobs:
 
   windows:
     name: Wheel x86_64-pc-windows-msvc
-    runs-on: windows-latest
+    runs-on: &windows-runner >-
+      ${{ github.workflow == 'Rust Wheels' && !inputs.ref && github.ref_type != 'tag' &&
+          vars.CI_WINDOWS_POOL == 'cgr-aci-win' && github.actor == github.repository_owner &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+          format('cgr-aci-{0}-w{1}', github.run_id, github.run_attempt) || 'windows-latest' }}
     timeout-minutes: 30
     steps:
       - name: Checkout code
@@ -241,6 +246,7 @@ jobs:
           - os: macos-15-intel
             wheel: universal2-apple-darwin
           - os: windows-latest
+            runner: *windows-runner
             wheel: x86_64-pc-windows-msvc
     steps:
       - name: Checkout code

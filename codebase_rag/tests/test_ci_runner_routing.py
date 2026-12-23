@@ -1,4 +1,4 @@
-"""Keep CI's optional worker pool away from privileged and platform-specific jobs."""
+"""Keep CI's optional worker pool away from privileged jobs and untrusted changes."""
 
 from pathlib import Path
 
@@ -6,6 +6,7 @@ import yaml
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
 HOSTED = "ubuntu-latest"
+WINDOWS = "windows-latest"
 HOSTED_SCAN = "ubuntu-24.04-arm"
 
 
@@ -36,16 +37,40 @@ def test_only_linux_builds_and_tests_can_use_the_optional_pool() -> None:
             assert "docker run" in str(job)
 
 
+def _windows_route(linux: str) -> str:
+    return (
+        linux.replace("CI_LINUX_POOL", "CI_WINDOWS_POOL")
+        .replace("'cgr-aci'", "'cgr-aci-win'")
+        .replace("cgr-aci-{0}-{1}", "cgr-aci-{0}-w{1}")
+        .replace(HOSTED, WINDOWS)
+    )
+
+
 def test_unit_runner_override_applies_only_to_ubuntu() -> None:
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     unit = jobs["test-unit"]
     overrides = [
         item for item in unit["strategy"]["matrix"]["include"] if "runner" in item
     ]
-    assert overrides == [{"os": HOSTED, "runner": jobs["lint"]["runs-on"]}]
+    linux = jobs["lint"]["runs-on"]
+    assert [item for item in overrides if item["runner"] == linux] == [
+        {"os": HOSTED, "runner": linux}
+    ]
+    assert overrides == [
+        {"os": HOSTED, "runner": linux},
+        {"os": WINDOWS, "runner": _windows_route(linux)},
+    ]
+    for step in unit["steps"]:
+        if "secrets." in str(step):
+            assert step["uses"].startswith("codecov/codecov-action@")
+            assert step["if"] == (
+                "always() && matrix.os == 'macos-latest' && matrix.python-version == '3.12'"
+            )
+    assert set(unit.get("permissions", {}).values()) <= {"read"}
     assert unit["runs-on"] == "${{ matrix.runner || matrix.os }}"
     assert unit["timeout-minutes"] == (
-        "${{ startsWith(matrix.runner, 'cgr-aci-') && 55 || 45 }}"
+        "${{ startsWith(matrix.runner, 'cgr-aci-') &&\n"
+        "    (matrix.os == 'windows-latest' && 120 || 55) || 45 }}"
     )
 
 
@@ -90,7 +115,10 @@ def test_go_timeout_follows_runner_selection() -> None:
     go = jobs["go-frontend"]
     gate, separator, _ = go["runs-on"].partition("format('cgr-aci-")
     assert separator
-    assert go["timeout-minutes"] == gate + "30 || 15 }}"
+    assert go["timeout-minutes"] == gate + "45 || 15 }}"
+    uv = next(step["with"] for step in go["steps"] if step["name"] == "Install uv")
+    assert uv["enable-cache"] is True
+    assert uv["save-cache"] == "${{ runner.environment != 'self-hosted' }}"
 
 
 def test_reference_timeout_follows_runner_selection() -> None:
@@ -113,9 +141,15 @@ def test_unit_suite_jobs_use_dist_load_and_ubuntu_py313_uses_quarters() -> None:
         for wf, jobs in (("ci", ci_jobs), ("sonarcloud", sonar_jobs))
         for job_name, job in jobs.items()
         for step in job.get("steps", [])
-        if "pytest -n auto" in (step.get("run") or "")
+        if "pytest -n " in (step.get("run") or "")
     ]
     assert len(xdist_steps) == 6
+    limited = [script for _, script in xdist_steps if "pytest -n auto" not in script]
+    assert len(limited) == 1
+    assert (
+        "pytest -n ${{ matrix.os == 'windows-latest' && "
+        "startsWith(matrix.runner, 'cgr-aci-') && 3 || 'auto' }}" in limited[0]
+    )
     for name, script in xdist_steps:
         assert "--dist=load" in script, (
             f"{name} must pass --dist=load so xdist loadgroup cannot deadlock on worker crashes"
@@ -255,8 +289,11 @@ def test_platform_and_release_jobs_stay_hosted() -> None:
         jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
         matrix = jobs[job]["strategy"]["matrix"]["include"]
         assert jobs[job]["runs-on"] == "${{ matrix.runner || matrix.os }}"
-        assert [item["os"] for item in matrix if "runner" in item] == [HOSTED]
+        assert [item["os"] for item in matrix if "runner" in item] == [HOSTED, WINDOWS]
         route = next(item["runner"] for item in matrix if "runner" in item)
+        windows = next(item["runner"] for item in matrix if item["os"] == WINDOWS)
+        assert windows == _windows_route(route)
+        assert "secrets." not in str(jobs[job])
         assert "github.ref_type != 'tag'" in route
         assert "github.actor == github.repository_owner" in route
         assert (
@@ -267,8 +304,86 @@ def test_platform_and_release_jobs_stay_hosted() -> None:
         if workflow == "rust-wheels":
             assert "github.workflow == 'Rust Wheels' && !inputs.ref" in route
             assert jobs["version"]["runs-on"] == jobs["linux"]["runs-on"] == route
+            assert jobs["windows"]["runs-on"] == windows
+            assert "secrets." not in str(jobs["windows"])
             assert jobs["test-musl"]["runs-on"] == "${{ matrix.os }}"
         else:
             assert jobs["build"]["permissions"] == {"contents": "read"}
             assert jobs["sign-release"]["runs-on"] == HOSTED
             assert "gh release upload" not in str(jobs["build"])
+
+
+def test_windows_pool_is_opt_in_and_limited_to_read_only_jobs() -> None:
+    expected = {
+        "ci": {"test-unit"},
+        "build-binaries": {"build"},
+        "rust-wheels": {"windows", "test"},
+    }
+    for workflow, names in expected.items():
+        path = WORKFLOW.with_name(f"{workflow}.yml")
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        routed = {
+            name: job
+            for name, job in config["jobs"].items()
+            if "CI_WINDOWS_POOL" in str(job)
+        }
+        assert set(routed) == names
+        for job in routed.values():
+            permissions = job.get("permissions", config["permissions"])
+            assert permissions == {"contents": "read"}
+            if "strategy" in job:
+                matrix = job["strategy"]["matrix"]["include"]
+                route = next(row["runner"] for row in matrix if row["os"] == WINDOWS)
+            else:
+                route = job["runs-on"]
+            assert "vars.CI_WINDOWS_POOL == 'cgr-aci-win'" in route
+            assert (
+                "format('cgr-aci-{0}-w{1}', github.run_id, github.run_attempt)" in route
+            )
+            assert f"|| '{WINDOWS}'" in route
+            assert "CI_LINUX_POOL" not in route
+
+
+def test_windows_cache_parity_stays_in_the_required_unit_matrix() -> None:
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    unit = jobs["test-unit"]
+    assert "test-unit" in jobs["all-checks-pass"]["needs"]
+    assert unit["env"]["WINDOWS_CACHE_CASE"] == (
+        "codebase_rag/tests/test_engine_change_detection.py::"
+        "test_a_cache_written_by_either_is_the_other_s_byte_for_byte"
+    )
+    rows = unit["strategy"]["matrix"]["include"]
+    hosted = [row for row in rows if row.get("shard") == "platform"]
+    assert hosted == [
+        {
+            "os": WINDOWS,
+            "python-version": version,
+            "engine-mode": engine,
+            "shard": "platform",
+        }
+        for version, engine in (("3.12", "python"), ("3.13", "rust"))
+    ]
+    steps = {step["name"]: step for step in unit["steps"]}
+    other = steps["Run unit tests (parallel, no coverage)"]
+    assert "matrix.shard != 'platform'" in other["if"]
+    hosted_step = steps["Check Windows timestamps and process startup"]
+    assert hosted_step["if"] == "matrix.shard == 'platform'"
+    assert (
+        "pytest --tb=short --engine-mode ${{ matrix.engine-mode }}"
+        in hosted_step["run"]
+    )
+    assert unit["env"]["WINDOWS_PROBE_CASE"] == (
+        "codebase_rag/tests/test_stack_mgclient_child.py::"
+        "test_real_probe_child_frozen_entrypoint_and_refusing_memgraph"
+    )
+    assert unit["env"]["WINDOWS_IMPORT_CASE"] == (
+        "codebase_rag/tests/test_cli_startup_imports.py::"
+        "test_embedder_and_vector_store_defer_heavy_ml_and_backend_imports"
+    )
+    assert other["run"].count("--deselect") == 3
+    for key in ("WINDOWS_CACHE_CASE", "WINDOWS_PROBE_CASE", "WINDOWS_IMPORT_CASE"):
+        assert (
+            "matrix.os == 'windows-latest' && format('--deselect={0}', env." + key + ")"
+            in other["run"]
+        )
+        assert hosted_step["run"].count("${{ env." + key + " }}") == 1
