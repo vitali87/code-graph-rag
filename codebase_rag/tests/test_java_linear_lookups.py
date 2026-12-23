@@ -63,15 +63,21 @@ def _nodes(root: Node) -> Iterator[Node]:
 class _Counted:
     """A node that counts how many nodes a walk from it opens."""
 
-    opened = 0
-
-    def __init__(self, node: Node) -> None:
+    def __init__(self, node: Node, counter: list[int] | None = None) -> None:
         self._node = node
+        self._counter = [0] if counter is None else counter
+
+    @property
+    def opened(self) -> int:
+        return self._counter[0]
+
+    def reset(self) -> None:
+        self._counter[0] = 0
 
     @property
     def children(self) -> list[_Counted]:
-        _Counted.opened += 1
-        return [_Counted(child) for child in self._node.children]
+        self._counter[0] += 1
+        return [_Counted(child, self._counter) for child in self._node.children]
 
     def __getattr__(self, name: str) -> object:
         return getattr(self._node, name)
@@ -81,11 +87,6 @@ class _Counted:
 
     def __hash__(self) -> int:
         return hash(self._node)
-
-
-@pytest.fixture(autouse=True)
-def _reset_count() -> None:
-    _Counted.opened = 0
 
 
 def _engine(
@@ -118,9 +119,10 @@ def _engine(
 
 def test_a_scope_is_walked_once_for_all_its_declarations(tmp_path: Path) -> None:
     tree = _Tree(SHOP)
+    counted = _Counted(tree.root)
     engine, _, _ = _engine(tmp_path, {MODULE: tree.root})
 
-    types = engine.build_variable_type_map(_Counted(tree.root), MODULE)
+    types = engine.build_variable_type_map(counted, MODULE)
 
     # Every kind of declaration is still read.
     assert {
@@ -133,22 +135,23 @@ def test_a_scope_is_walked_once_for_all_its_declarations(tmp_path: Path) -> None
         "bad": "Failure",
     }
     # One walk, and the few nodes the declarations themselves open.
-    assert _Counted.opened < 2 * tree.size
+    assert counted.opened < 2 * tree.size
 
 
 def test_each_further_name_looked_up_in_a_file_does_not_walk_it_again(
     tmp_path: Path,
 ) -> None:
     tree = _Tree(SHOP)
-    engine, _, _ = _engine(tmp_path, {MODULE: _Counted(tree.root)})
+    counted = _Counted(tree.root)
+    engine, _, _ = _engine(tmp_path, {MODULE: counted})
     engine._lookup_variable_type("first", MODULE)
-    _Counted.opened = 0
+    counted.reset()
 
     assert engine._lookup_variable_type("each", MODULE) == "Item"
     assert engine._lookup_variable_type("bad", MODULE) == "Failure"
     assert engine._lookup_variable_type("absent", MODULE) is None
 
-    assert _Counted.opened < tree.size
+    assert counted.opened < tree.size
 
 
 def test_a_file_is_never_answered_from_another_files_walk(tmp_path: Path) -> None:
@@ -182,17 +185,18 @@ class Till {
 
 def test_a_return_type_is_read_from_its_file_once(tmp_path: Path) -> None:
     tree = _Tree(RETURNS)
-    engine, _, _ = _engine(tmp_path, {MODULE: _Counted(tree.root)})
+    counted = _Counted(tree.root)
+    engine, _, _ = _engine(tmp_path, {MODULE: counted})
     till = f"{MODULE}.Till"
     assert engine._find_method_return_type(till, "change", ("int",)) == "Coin"
     assert engine._find_method_return_type(till, "refund") is None
-    _Counted.opened = 0
+    counted.reset()
 
     assert engine._find_method_return_type(till, "change", ("int",)) == "Coin"
     # That a class has no such method is remembered too.
     assert engine._find_method_return_type(till, "refund") is None
 
-    assert _Counted.opened == 0
+    assert counted.opened == 0
 
 
 def test_a_return_type_is_not_another_overloads_or_another_files(
@@ -283,4 +287,5 @@ def test_the_kept_walks_are_few() -> None:
     # A kept walk keeps its parse tree alive, which the bounded tree cache is
     # there to prevent.
     limit = variable_analyzer._name_sites.cache_info().maxsize
-    assert limit is not None and limit <= 16
+    assert limit is not None
+    assert limit <= 16
