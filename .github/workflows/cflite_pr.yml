@@ -150,7 +150,12 @@ jobs:
     # there was none to seed or the seeding failed.
     needs: seed-corpora
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ vars.CI_DOCKER_POOL == 'cgr-aci-docker' && github.actor == github.repository_owner &&
+          github.ref_type != 'tag' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+          format('cgr-aci-{0}-d{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 45
     permissions:
       security-events: write
@@ -202,7 +207,7 @@ jobs:
       - name: Upload SARIF
         if: always() && hashFiles('cifuzz-sarif/results.sarif') != ''
         continue-on-error: ${{ steps.fuzz.outcome == 'success' }}
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: cifuzz-sarif/results.sarif
           checkout_path: cifuzz-sarif

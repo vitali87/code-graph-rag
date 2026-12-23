@@ -1,22 +1,43 @@
 from __future__ import annotations
 
 import importlib
+from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
 import pytest
 
+from codebase_rag.utils.dependencies import has_torch, has_transformers
+
+if TYPE_CHECKING:
+    import torch
+    from torch import nn
+
+    from codebase_rag.unixcoder import Beam, UniXcoder
+
 # Optional heavyweight dependencies: a base install ships without the
 # `semantic` extra, so this module must SKIP rather than abort collection
-# (issue #1410). Only the third-party extras are skip conditions; the
-# first-party module is imported normally afterwards so a defect inside it
-# still fails collection instead of hiding as a skip.
-torch = pytest.importorskip("torch")
-pytest.importorskip("transformers")
-_unixcoder = importlib.import_module("codebase_rag.unixcoder")
+# (issue #1410). Checking via find_spec avoids importing torch (~700 MB RSS)
+# in every xdist worker during collection; the fixture below still imports
+# the third-party extras before the first-party module so a defect inside
+# `codebase_rag.unixcoder` fails loudly instead of hiding as a skip.
+pytestmark = pytest.mark.skipif(
+    not (has_torch() and has_transformers()),
+    reason="semantic extra (torch, transformers) not installed",
+)
 
-nn = torch.nn
-Beam = _unixcoder.Beam
-UniXcoder = _unixcoder.UniXcoder
+
+@pytest.fixture(scope="module", autouse=True)
+def _load_unixcoder_deps() -> None:
+    module_globals = globals()
+    if "UniXcoder" in module_globals:
+        return
+    torch_mod = pytest.importorskip("torch")
+    pytest.importorskip("transformers")
+    unixcoder_mod = importlib.import_module("codebase_rag.unixcoder")
+    module_globals["torch"] = torch_mod
+    module_globals["nn"] = torch_mod.nn
+    module_globals["Beam"] = unixcoder_mod.Beam
+    module_globals["UniXcoder"] = unixcoder_mod.UniXcoder
 
 
 class TestBeamDone:

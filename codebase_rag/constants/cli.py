@@ -157,6 +157,7 @@ CLI_STATUS_SYNCS_NEED_GRAPH = (
 # The graph the backend selects, as those lines name it (issue #3676).
 CLI_STATUS_GRAPH_ENGINES = {
     "memgraph": "Memgraph",
+    "arcadedb": "ArcadeDB",
     "neo4j": "Neo4j",
     "sqlite": "the embedded graph",
 }
