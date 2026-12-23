@@ -83,6 +83,12 @@ jobs:
             platform: linux
             arch: amd64
           - os: windows-latest
+            runner: >-
+              ${{ github.ref_type != 'tag' &&
+                  vars.CI_WINDOWS_POOL == 'cgr-aci-win' && github.actor == github.repository_owner &&
+                  (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+                   (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+                  format('cgr-aci-{0}-w{1}', github.run_id, github.run_attempt) || 'windows-latest' }}
             platform: windows
             arch: amd64
           - os: macos-15-intel
