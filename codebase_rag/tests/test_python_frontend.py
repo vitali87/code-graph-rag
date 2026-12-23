@@ -496,3 +496,29 @@ def test_source_free_or_file_excluded_package_dir_remap_preserves_external_verdi
         filtered_repo, [filtered_caller], exclude_paths=frozenset({"impl/__init__.py"})
     )
     assert ("caller.py", 2, 6, "echo") in filtered_facts.external_sites
+
+
+def test_symlinked_pyproject_manifest_is_ignored_for_jedi_roots(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    (repo / "excluded").mkdir()
+    target_manifest = repo / "excluded/pyproject.toml"
+    target_manifest.write_text(
+        '[tool.setuptools.packages.find]\nwhere = ["vendor_py"]\n',
+        encoding="utf-8",
+    )
+    try:
+        (repo / "pyproject.toml").symlink_to(target_manifest)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    (repo / "vendor_py").mkdir()
+    (repo / "vendor_py/click.py").write_text(
+        "def echo(s): return s\n", encoding="utf-8"
+    )
+    caller = repo / "caller.py"
+    caller.write_text('import click\nclick.echo("hi")\n', encoding="utf-8")
+
+    facts = run_python_frontend(repo, [caller], exclude_paths=frozenset({"excluded"}))
+    assert ("caller.py", 2, 6, "echo") in facts.external_sites

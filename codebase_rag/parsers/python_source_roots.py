@@ -10,6 +10,7 @@ from .. import constants as cs
 from ..utils.path_utils import (
     is_enterable_dir,
     is_regular_file,
+    is_symlink_entry,
     is_utf8_name,
     should_keep_dir,
     should_skip_path,
@@ -218,6 +219,34 @@ def _has_eligible_source(directory: Path, modules: dict[Path, list[str]]) -> boo
     )
 
 
+def _root_package_names(
+    directory: Path,
+    repo_path: Path,
+    roots: set[Path],
+    exclude_paths: frozenset[str] | None,
+    unignore_paths: frozenset[str] | None,
+) -> set[str]:
+    # Bare directories (docs, data, ...) and PEP 420 namespace fragments
+    # without `__init__.py` cannot shadow an installed regular package
+    # (Codex P2, #4102).
+    names: set[str] = set()
+    for parent in directory.parents:
+        if parent in roots:
+            top = directory.relative_to(parent).parts[0]
+            init_py = parent / top / cs.INIT_PY
+            if (
+                is_regular_file(init_py)
+                and not is_symlink_entry(init_py)
+                and not should_skip_path(
+                    init_py, repo_path, exclude_paths, unignore_paths, is_file=True
+                )
+            ):
+                names.add(top)
+        if parent == repo_path:
+            break
+    return names
+
+
 def _collect_root_module_names(
     repo_path: Path,
     roots: set[Path],
@@ -229,20 +258,27 @@ def _collect_root_module_names(
     for directory, files in modules.items():
         if directory in roots:
             names.update(Path(f).stem for f in files if f != cs.INIT_PY)
-        # Bare directories (docs, data, ...) and PEP 420 namespace fragments
-        # without `__init__.py` cannot shadow an installed regular package
-        # (Codex P2, #4102).
-        for parent in directory.parents:
-            if parent in roots:
-                top = directory.relative_to(parent).parts[0]
-                init_py = parent / top / cs.INIT_PY
-                if is_regular_file(init_py) and not should_skip_path(
-                    init_py, repo_path, exclude_paths, unignore_paths, is_file=True
-                ):
-                    names.add(top)
-            if parent == repo_path:
-                break
+        names.update(
+            _root_package_names(
+                directory, repo_path, roots, exclude_paths, unignore_paths
+            )
+        )
     return names
+
+
+def _is_eligible_manifest(
+    current: Path,
+    filenames: list[str],
+    repo_path: Path,
+    exclude_paths: frozenset[str] | None,
+    unignore_paths: frozenset[str] | None,
+) -> bool:
+    if cs.PYPROJECT_PATH not in filenames:
+        return False
+    pyproject = current / cs.PYPROJECT_PATH
+    return not is_symlink_entry(pyproject) and not should_skip_path(
+        pyproject, repo_path, exclude_paths, unignore_paths, is_file=True
+    )
 
 
 def _inside_package(directory: Path, repo_path: Path) -> bool:
@@ -268,6 +304,7 @@ def _python_sources(
         for f in filenames
         if f.endswith(cs.EXT_PY)
         and is_utf8_name(f)
+        and not is_symlink_entry(current / f)
         and not should_skip_path(
             current / f, repo_path, exclude_paths, unignore_paths, is_file=True
         )
@@ -305,12 +342,8 @@ def python_import_paths(
             roots.add(current.parent)
         if current.name == cs.LANG_SRC_DIR and not _inside_package(current, repo_path):
             roots.add(current)
-        if cs.PYPROJECT_PATH in filenames and not should_skip_path(
-            current / cs.PYPROJECT_PATH,
-            repo_path,
-            exclude_paths,
-            unignore_paths,
-            is_file=True,
+        if _is_eligible_manifest(
+            current, filenames, repo_path, exclude_paths, unignore_paths
         ):
             _collect_pyproject_import_targets(
                 current, repo_path, roots, remapped, exclude_paths, unignore_paths
