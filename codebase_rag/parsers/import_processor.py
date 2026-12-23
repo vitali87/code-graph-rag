@@ -685,12 +685,25 @@ def _read_jsonc_with_digest(path: Path) -> tuple[dict | None, str]:
 
 
 def _load_jsonc(path: Path, reads: _JsoncReadCache | None = None) -> dict | None:
-    if reads is not None and path in reads:
-        return reads[path][0]
-    result = _read_jsonc_with_digest(path)
     if reads is not None:
+        if path in reads:
+            return reads[path][0]
+        result = _read_jsonc_with_digest(path)
         reads[path] = result
-    return result[0]
+        return result[0]
+    if not is_regular_file(path):
+        return None
+    try:
+        stat = path.stat()
+        text = path.read_text(encoding=cs.ENCODING_UTF8_SIG)
+    except (OSError, UnicodeDecodeError):
+        try:
+            mtime_ns = path.stat().st_mtime_ns
+        except OSError:
+            mtime_ns = 0
+        _warn_unparseable_tsconfig(path, mtime_ns)
+        return None
+    return _parse_jsonc_text(path, text, stat.st_mtime_ns)
 
 
 @lru_cache(maxsize=256)

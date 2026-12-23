@@ -648,6 +648,7 @@ def test_excluded_config_persists_digest_resolved_against_across_mid_run_edit(
         )
 
     if mode == "run":
+        make_updater(store, root).run(force=True)
         updater = make_updater(store, root)
         orig_stash = updater._stash_js_excluded_config_hashes
 

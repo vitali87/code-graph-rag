@@ -259,7 +259,7 @@ EMBEDDINGS_PENDING_PROJECT_TEMPLATE = ".cgr-embeddings-pending-{digest}"
 EMBEDDINGS_STORE_PROJECT_TEMPLATE = ".cgr-embeddings-store-{digest}"
 # Digests of inherited JS/TS resolution configs (tsconfig `extends` targets)
 # that live under graph-excluded directories, so edits to them trigger a JS/TS
-# refresh without indexing the excluded config itself; never written in-tree.
+# refresh without indexing the excluded config itself.
 JS_CONFIG_STATE_FILENAME = ".cgr-js-config-hashes.json"
 # The marker an earlier build shared between every project of a checkout: a
 # JSON list of the projects owing a pass, or an empty file. Read so that each
@@ -361,6 +361,7 @@ ENVIRONMENT_ONLY_SETTINGS = frozenset(
 CGR_STATE_FILENAMES: frozenset[str] = frozenset(
     {
         HASH_CACHE_FILENAME,
+        JS_CONFIG_STATE_FILENAME,
         DIR_MTIMES_FILENAME,
         EXPOSES_CLEANUP_PENDING_FILENAME,
         PRUNE_PENDING_FILENAME,
