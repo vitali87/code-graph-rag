@@ -394,7 +394,7 @@ def test_retire_stranded_runs_matches_owner_token_for_cli_markers(
 
 
 @pytest.mark.usefixtures("fresh_identity")
-def test_macos_stopped_sync_token_accepts_legacy_hostname_and_earlier_boot(
+def test_macos_stopped_sync_token_clears_earlier_boot_and_keeps_legacy_hostname(
     running_pid: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from codebase_rag import cli
@@ -404,10 +404,12 @@ def test_macos_stopped_sync_token_accepts_legacy_hostname_and_earlier_boot(
     _boot_session(monkeypatch, "BOOT-1", machine="mac-a")
     earlier = process_host()
     _boot_session(monkeypatch, "BOOT-2", machine="mac-a")
+    current = process_host()
     gone = _gone_pid()
+    monkeypatch.setattr(cli, "pid_may_be_running", lambda pid: pid == running_pid)
 
-    # Pre-upgrade hostname-only marker clears when its PID exited, stays while live.
-    legacy = process_owner.legacy_macos_process_host()
+    # Pre-upgrade hostname-only marker lacks machine identity and is kept.
+    legacy = cs.PROCESS_HOST_SEPARATOR.join(("my-mac.local", "", ""))
     assert (
         cli._stopped_sync_token(
             {
@@ -416,14 +418,25 @@ def test_macos_stopped_sync_token_accepts_legacy_hostname_and_earlier_boot(
                 cs.KEY_OWNER_TOKEN: "tok-legacy",
             }
         )
-        == "tok-legacy"
+        is None
+    )
+    # Current-boot marker on this Mac clears when its PID exited, stays while live.
+    assert (
+        cli._stopped_sync_token(
+            {
+                cs.KEY_OWNER_HOST: current,
+                cs.KEY_OWNER_PID: gone,
+                cs.KEY_OWNER_TOKEN: "tok-current-gone",
+            }
+        )
+        == "tok-current-gone"
     )
     assert (
         cli._stopped_sync_token(
             {
-                cs.KEY_OWNER_HOST: legacy,
+                cs.KEY_OWNER_HOST: current,
                 cs.KEY_OWNER_PID: running_pid,
-                cs.KEY_OWNER_TOKEN: "tok-live",
+                cs.KEY_OWNER_TOKEN: "tok-current-live",
             }
         )
         is None

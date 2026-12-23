@@ -153,11 +153,6 @@ def process_host() -> str:
     )
 
 
-def legacy_macos_process_host() -> str:
-    """Hostname-only host string written on macOS before boot-session tracking."""
-    return cs.PROCESS_HOST_SEPARATOR.join((socket.gethostname(), "", ""))
-
-
 @cache
 def process_table_identified() -> bool:
     """Whether `process_host` names this process table and no other.
