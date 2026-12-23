@@ -414,3 +414,60 @@ public class Service(IStore<Logger> store) {
         src == "Service.Put(Logger)" and dst == "IStore.Save(T)"
         for src, dst, _ in calls
     )
+
+
+def test_primary_parameter_argument_canonicalizes_in_declaration_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gu.settings, "CSHARP_FRONTEND", cs.CSharpFrontend.TREESITTER)
+    _write(
+        tmp_path,
+        "ArgScopeCanonical.cs",
+        """
+namespace Acme;
+public class Logger {}
+public class Audit {}
+public class Box<T> {}
+public class Target {
+    public void Use(Logger x) {}
+    public void Use(Audit x) {}
+    public void Use(object x) {}
+    public void Wrap(Box<Logger> x) {}
+    public void Wrap(object x) {}
+}
+public class Service(Logger logger, Box<Logger> box) {
+    private readonly Target target = new();
+    public void Run<Logger>(Logger local) where Logger : Audit {
+        target.Use(logger);
+        target.Wrap(box);
+        target.Use(local);
+    }
+}
+public class GenericService<T>(T item) where T : Logger {
+    private readonly Target target = new();
+    public void Run<T>() where T : Audit {
+        target.Use(item);
+    }
+}
+""",
+    )
+    graph = _index(tmp_path, MagicMock())
+    calls = {
+        (src.split(".Acme.")[-1], dst.split(".Acme.")[-1], props["resolution"])
+        for src, rel, dst, props in graph.edges
+        if rel == "CALLS"
+    }
+    assert ("Service.Run(Logger)", "Target.Use(Logger)", "exact") in calls
+    assert ("Service.Run(Logger)", "Target.Wrap(Box<Logger>)", "exact") in calls
+    assert ("Service.Run(Logger)", "Target.Use(Audit)", "exact") in calls
+    assert ("GenericService.Run", "Target.Use(Logger)", "exact") in calls
+    assert not any(
+        src == "Service.Run(Logger)"
+        and dst in {"Target.Use(object)", "Target.Wrap(object)"}
+        for src, dst, _ in calls
+    )
+    assert not any(
+        src == "GenericService.Run"
+        and dst in {"Target.Use(Audit)", "Target.Use(object)"}
+        for src, dst, _ in calls
+    )

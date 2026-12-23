@@ -337,7 +337,7 @@ def _canonical_argument(
     # its arity, its shape kept (`Widget[]`, a tuple's elements), and each
     # type argument the syntax spells. A value of a type parameter whose
     # `where` clauses the scope knows carries the types they name.
-    if argument is None or argument.name is None:
+    if argument is None or argument.name is None or argument.canonical:
         return argument
     arguments = (
         tuple(_argument_type(a, scope) for a in argument.arguments)
@@ -350,6 +350,7 @@ def _canonical_argument(
         _argument_type(argument.name, scope, argument.arity),
         argument.arity,
         arguments,
+        argument.value,
         bounds=None
         if bounds is None
         else tuple(
@@ -357,6 +358,7 @@ def _canonical_argument(
             for bound in bounds
             if bound not in cs.CSHARP_KIND_CONSTRAINTS
         ),
+        canonical=True,
     )
 
 
@@ -3324,7 +3326,7 @@ class CSharpTypeInferenceEngine:
             return None
         caller = self._scope_at(nodes[0], module_qn)
         arguments = [
-            _canonical_argument(self._operand_argument(node, typed), caller)
+            _canonical_argument(self._operand_argument(node, typed, module_qn), caller)
             for node, typed in zip(nodes, operands, strict=True)
         ]
         found: dict[str, Scored] = {}
@@ -3365,7 +3367,9 @@ class CSharpTypeInferenceEngine:
                 blocked |= hierarchy.ancestors.get(declaring, frozenset())
         return found
 
-    def _operand_argument(self, node: Node, typed: str | None) -> ArgumentType | None:
+    def _operand_argument(
+        self, node: Node, typed: str | None, module_qn: str
+    ) -> ArgumentType | None:
         # An operand as an operator's parameter takes it: a literal or a
         # `const` local as its constant, any other local as its declared
         # type, else the type its typing gave (a keyword, or a user-defined
@@ -3377,7 +3381,7 @@ class CSharpTypeInferenceEngine:
         if node.type == cs.TS_CSHARP_IDENTIFIER and (
             declared := self._written_receiver_type(node)
         ):
-            return self._local_argument(node, declared)
+            return self._local_argument(node, declared, module_qn)
         written = typed or _spelled_type(node)
         return _written_argument(written, lifts_in_scope(node)) if written else None
 
@@ -6150,7 +6154,7 @@ class CSharpTypeInferenceEngine:
                 value, self._containing_class_qn(caller_qn)
             )
         ):
-            return self._local_argument(value, declared)
+            return self._local_argument(value, declared, module_qn)
         operated = self._operator_argument(value, module_qn)
         if not isinstance(operated, _Sentinel):
             return operated
@@ -6175,15 +6179,23 @@ class CSharpTypeInferenceEngine:
             return _written_argument(result)
         return _PASSED_OVER
 
-    def _local_argument(self, value: Node, declared: str) -> ArgumentType:
+    def _local_argument(
+        self, value: Node, declared: str, module_qn: str
+    ) -> ArgumentType:
         # A `const` local passes its constant; any other its declared type.
         constant = self._local_constant(value)
         if constant is not None:
             return ArgumentType(constant.type, None, 0, None, constant.value)
-        scope = value
+        scope_node = value
         if value.type == cs.TS_CSHARP_IDENTIFIER and (name := safe_decode_text(value)):
-            scope = self._type_scope_for_identifier(value, name)
-        return _written_argument(declared, lifts_in_scope(scope))
+            scope_node = self._type_scope_for_identifier(value, name)
+        argument = _written_argument(declared, lifts_in_scope(scope_node))
+        if scope_node is not value:
+            return (
+                _canonical_argument(argument, self._scope_at(scope_node, module_qn))
+                or argument
+            )
+        return argument
 
     def _member_argument(
         self,
