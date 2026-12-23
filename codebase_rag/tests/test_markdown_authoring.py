@@ -140,9 +140,11 @@ async def test_sync_replaces_just_the_matching_tasks_and_undo_restores_both(
     assert preview["files"] == ["TODO.md", "docs/plan.md"]
     assert "+* [x] Ship cards" in preview["diff"]
     assert "+- [x] Ship cards" in preview["diff"]
-    assert _snapshot(plans) == before and not load_history(plans)
+    assert _snapshot(plans) == before
+    assert not load_history(plans)
     result = await run(apply_preview=preview["preview_id"])
-    assert result["status"] == "applied" and result["diff"] == preview["diff"]
+    assert result["status"] == "applied"
+    assert result["diff"] == preview["diff"]
     assert len(load_history(plans)) == 1
     assert _snapshot(plans) == {
         path: raw.replace(b"[ ]", b"[x]", 1) if path in preview["files"] else raw
@@ -200,13 +202,15 @@ async def test_consolidate_moves_only_portable_items_and_keeps_both_links(
     assert result["status"] == "applied"
     combined = (plans / "docs/plan.md").read_text()
     assert combined.count("Ship cards") == 1
-    assert "- [x] Ship bank transfers" in combined and "- [ ] Ship refunds" in combined
+    assert "- [x] Ship bank transfers" in combined
+    assert "- [ ] Ship refunds" in combined
     assert "(../extra%20plan.md)" in combined
     assert source.read_text() == note.replace(
         "- [ ] Ship cards\n- [x] Ship bank transfers\n",
         "[Consolidated plan](docs/plan.md)\n\n",
     )
-    assert "terms" not in combined and "Parent" not in combined
+    assert "terms" not in combined
+    assert "Parent" not in combined
 
 
 async def test_conflicting_status_does_not_get_overwritten_or_consolidated(

@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from tree_sitter import Node, Parser
 
 
-_BULLET = re.compile(r"^([-*+] +)(?:\[([ xX])\] +)?(.+)$")
+_BULLET = re.compile(r"^([-*+] +)(?:\[([ xX])\] +)?([^ ].*)$")
 _WORD = re.compile(r"[^\W_]+")
 
 
@@ -54,7 +54,12 @@ class Entry:
         return bool(self.marker) and not any(c in self.text for c in "[]<>")
 
     def render(self, marker: str = "") -> str:
-        box = "" if self.done is None else ("[x] " if self.done else "[ ] ")
+        if self.done is None:
+            box = ""
+        elif self.done:
+            box = "[x] "
+        else:
+            box = "[ ] "
         return (marker or self.marker) + box + self.text
 
 
