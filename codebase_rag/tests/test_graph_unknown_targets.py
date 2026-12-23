@@ -12,6 +12,7 @@ result listing every indexed project, and answered an unknown name with `[]`.
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -595,10 +596,12 @@ async def test_mcp_natural_read_preserves_literal_external_target_on_local_colli
     local_os = f"{P}.helpers.os"
     monkeypatch.setitem(NODES, local_os, "Function")
     monkeypatch.setattr(
-        "codebase_rag.tests.test_graph_unknown_targets.CALLS",
+        sys.modules[__name__],
+        "CALLS",
         [*CALLS, (AVERAGE, local_os)],
     )
 
+    assert await registry.callers(local_os, project=P)
     graph.queries.clear()
     assert await registry.callers(EXTERNAL, project=P) == []
     assert cq.CYPHER_GRAPH_RESOLVE_NAME not in graph.queries
@@ -609,3 +612,48 @@ async def test_mcp_natural_read_preserves_literal_external_target_on_local_colli
     assert defn["found"] is False
     assert cs.DICT_KEY_ERROR not in defn
     assert cq.CYPHER_GRAPH_RESOLVE_NAME not in graph.queries
+
+
+async def test_mcp_name_starting_with_project_prefix_is_resolved_when_not_literal(
+    graph: FakeGraph, registry: MCPToolsRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = "app"
+    graph.roots[project] = "/repos/app"
+    canonical = "app.app.handler"
+    caller = "app.app.caller"
+    unused = "app.app.unused"
+    for node in (canonical, caller, unused):
+        monkeypatch.setitem(NODES, node, "Function")
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "CALLS",
+        [*CALLS, (caller, canonical)],
+    )
+    for handler in (registry.callers, registry.definition):
+        graph.queries.clear()
+        expected = await handler(canonical, project=project)
+        assert cq.CYPHER_GRAPH_RESOLVE_NAME not in graph.queries
+        assert cq.CYPHER_GRAPH_NODE_EXISTS not in graph.queries
+        assert expected == await handler("app.handler", project=project)
+        empty = await handler(unused, project=project)
+        assert empty == await handler("app.unused", project=project)
+        # Exact target wins even when a second symbol has the same source suffix.
+        monkeypatch.setitem(NODES, "app.handler", "Function")
+        graph.queries.clear()
+        literal = await handler("app.handler", project=project)
+        if isinstance(literal, dict):
+            assert literal["found"] is True
+            assert literal["qualified_name"] == "app.handler"
+        else:
+            assert literal == []
+        assert cq.CYPHER_GRAPH_RESOLVE_NAME not in graph.queries
+        monkeypatch.delitem(NODES, "app.handler")
+
+        second = "app.other.app.handler"
+        monkeypatch.setitem(NODES, second, "Function")
+        ambiguous = await handler("app.handler", project=project)
+        assert isinstance(ambiguous, dict)
+        assert "ambiguous" in ambiguous[cs.DICT_KEY_ERROR].lower()
+        assert canonical in ambiguous[cs.DICT_KEY_ERROR]
+        assert second in ambiguous[cs.DICT_KEY_ERROR]
+        monkeypatch.delitem(NODES, second)

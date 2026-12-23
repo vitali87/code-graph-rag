@@ -3222,35 +3222,40 @@ class MCPToolsRegistry:
         self, project_name: str, target: str, run: Callable[[str], object]
     ) -> object:
         # Called inside _graph_query's scope, completeness check and lock.
-        # A canonical name already identifies its definition; don't pay for
-        # suffix resolution on this common path. Preserve any literal node
-        # already in the graph (e.g. an external module or foreign symbol)
-        # before falling back to project-local suffix resolution.
-        if (
-            not target.startswith(project_name + cs.SEPARATOR_DOT)
-            and graph_query.parse_location(target) is None
-            and not graph_query.node_exists(self.ingestor.fetch_all, target)
-        ):
-            matches = graph_query.resolve_one(
-                self.ingestor.fetch_all, project_name, target
+        # A project-prefixed name might also be a source suffix, e.g.
+        # app.handler in a project named app. Try the exact read first;
+        # the common nonempty canonical read needs no extra graph query.
+        if graph_query.parse_location(target) is not None:
+            return self._checked_target_result(project_name, target, run(target))
+        result = (
+            run(target) if target.startswith(project_name + cs.SEPARATOR_DOT) else None
+        )
+        if result is not None and not _found_nothing(result):
+            return result
+        # Preserve existing literal nodes, including external targets and
+        # known definitions with no callers, before attempting suffix lookup.
+        if graph_query.node_exists(self.ingestor.fetch_all, target):
+            return run(target) if result is None else result
+        matches = graph_query.resolve_one(self.ingestor.fetch_all, project_name, target)
+        if not isinstance(matches, list):
+            return matches
+        if len(matches) > 1:
+            return {
+                cs.DICT_KEY_ERROR: cs.MCP_AMBIGUOUS_TARGET.format(
+                    target=target,
+                    count=len(matches),
+                    candidates=cs.SEPARATOR_COMMA_SPACE.join(
+                        matches[: cs.GRAPH_AMBIGUOUS_LIST_LIMIT]
+                    ),
+                )
+            }
+        if matches:
+            return self._checked_target_result(
+                project_name, matches[0], run(matches[0])
             )
-            if not isinstance(matches, list):
-                return matches
-            if len(matches) > 1:
-                return {
-                    cs.DICT_KEY_ERROR: cs.MCP_AMBIGUOUS_TARGET.format(
-                        target=target,
-                        count=len(matches),
-                        candidates=cs.SEPARATOR_COMMA_SPACE.join(
-                            matches[: cs.GRAPH_AMBIGUOUS_LIST_LIMIT]
-                        ),
-                    )
-                }
-            if matches:
-                target = matches[0]
-        # A literal foreign/external name can still be a valid target. A
-        # genuine empty result for the resolved name remains empty.
-        return self._checked_target_result(project_name, target, run(target))
+        return self._checked_target_result(
+            project_name, target, run(target) if result is None else result
+        )
 
     @staticmethod
     def _depth(depth: int | None) -> int:
