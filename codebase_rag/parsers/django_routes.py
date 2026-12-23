@@ -13,7 +13,7 @@ from .endpoint_prefixes import _import_targets
 from .endpoint_routes import _HTTP_METHODS, METHOD_ANY
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Iterator, Mapping, Sequence
 
     from tree_sitter import Node
 
@@ -532,6 +532,32 @@ class _Registry:
         elif view:
             yield from self.view(module, view, path)
 
+    def _expand_all(
+        self,
+        module: _Module,
+        items: Sequence[ast.expr],
+        prefix: str,
+        seen: frozenset[tuple[str, str]],
+        depth: int,
+    ) -> Iterator[Endpoint]:
+        for item in items:
+            yield from self.expand(module, item, prefix, seen, depth + 1)
+
+    def _expand_symbol(
+        self,
+        module: _Module,
+        expr: ast.Name | ast.Attribute,
+        prefix: str,
+        seen: frozenset[tuple[str, str]],
+        depth: int,
+    ) -> Iterator[Endpoint]:
+        if isinstance(expr, ast.Attribute) and expr.attr == _URLS:
+            yield from self.router(module, expr.value, prefix)
+            return
+        source, name = self.symbol(module, expr)
+        if source:
+            yield from self.patterns(source, name, prefix, seen, depth + 1)
+
     def expand(
         self,
         module: _Module,
@@ -547,17 +573,13 @@ class _Registry:
             self._budget_exceeded = True
             return
         if isinstance(expr, (ast.List, ast.Tuple)):
-            for item in expr.elts:
-                yield from self.expand(module, item, prefix, seen, depth + 1)
+            yield from self._expand_all(module, expr.elts, prefix, seen, depth)
         elif isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
-            for side in (expr.left, expr.right):
-                yield from self.expand(module, side, prefix, seen, depth + 1)
-        elif isinstance(expr, ast.Attribute) and expr.attr == _URLS:
-            yield from self.router(module, expr.value, prefix)
+            yield from self._expand_all(
+                module, (expr.left, expr.right), prefix, seen, depth
+            )
         elif isinstance(expr, (ast.Name, ast.Attribute)):
-            source, name = self.symbol(module, expr)
-            if source:
-                yield from self.patterns(source, name, prefix, seen, depth + 1)
+            yield from self._expand_symbol(module, expr, prefix, seen, depth)
         elif isinstance(expr, ast.Call):
             yield from self._expand_call(module, expr, prefix, seen, depth)
 

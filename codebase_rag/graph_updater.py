@@ -5038,6 +5038,40 @@ class GraphUpdater:
             True,
         )
 
+    def _should_skip_django_scan(
+        self,
+        known: Mapping[str, Path],
+        loaded: Mapping[str, Node],
+        previous: list[str],
+        previous_ok: bool,
+    ) -> bool:
+        if previous or not previous_ok:
+            return False
+        has_candidate, unreadable = self._has_django_candidate(known, loaded)
+        if unreadable:
+            self._mark_unreadable_for_retry(unreadable)
+            self._exposes_cleanup_skipped = True
+        return not has_candidate
+
+    def _load_django_asts(
+        self,
+        known: Mapping[str, Path],
+        loaded: Mapping[str, Node],
+        only: set[str] | None,
+    ) -> tuple[dict[str, Node], list[str]]:
+        asts = dict(loaded)
+        if only is not None:
+            asts.update(
+                self._python_module_asts(
+                    {qn: p for qn, p in known.items() if qn not in asts}
+                )
+            )
+        unreadable_sources = self._unreadable_python_keys(known, asts)
+        if unreadable_sources:
+            self._mark_unreadable_for_retry(unreadable_sources)
+            self._exposes_cleanup_skipped = True
+        return asts, unreadable_sources
+
     def _django_routes(
         self,
         known: Mapping[str, Path],
@@ -5052,24 +5086,11 @@ class GraphUpdater:
         if only is not None and not inventory_complete:
             self._exposes_cleanup_skipped = True
             return []
-        if only is not None and not previous and previous_ok:
-            has_candidate, unreadable = self._has_django_candidate(known, loaded)
-            if unreadable:
-                self._mark_unreadable_for_retry(unreadable)
-                self._exposes_cleanup_skipped = True
-            if not has_candidate:
-                return []
-        asts = dict(loaded)
-        if only is not None:
-            asts.update(
-                self._python_module_asts(
-                    {qn: p for qn, p in known.items() if qn not in asts}
-                )
-            )
-        unreadable_sources = self._unreadable_python_keys(known, asts)
-        if unreadable_sources:
-            self._mark_unreadable_for_retry(unreadable_sources)
-            self._exposes_cleanup_skipped = True
+        if only is not None and self._should_skip_django_scan(
+            known, loaded, previous, previous_ok
+        ):
+            return []
+        asts, unreadable_sources = self._load_django_asts(known, loaded, only)
         endpoints, complete = django_routes.collect_checked(
             {
                 qn: root
