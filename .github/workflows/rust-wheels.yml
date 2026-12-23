@@ -182,7 +182,12 @@ jobs:
 
   windows:
     name: Wheel x86_64-pc-windows-msvc
-    runs-on: windows-latest
+    runs-on: &windows-runner >-
+      ${{ github.workflow == 'Rust Wheels' && !inputs.ref && github.ref_type != 'tag' &&
+          vars.CI_WINDOWS_POOL == 'cgr-aci-win' && github.actor == github.repository_owner &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+          format('cgr-aci-{0}-w{1}', github.run_id, github.run_attempt) || 'windows-latest' }}
     timeout-minutes: 30
     steps:
       - name: Checkout code
@@ -241,6 +246,7 @@ jobs:
           - os: macos-15-intel
             wheel: universal2-apple-darwin
           - os: windows-latest
+            runner: *windows-runner
             wheel: x86_64-pc-windows-msvc
     steps:
       - name: Checkout code
@@ -305,10 +311,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            arch: x86_64
-          - os: ubuntu-24.04-arm
-            arch: aarch64
+          - arch: x86_64
+            os: >-
+              ${{ github.workflow == 'Rust Wheels' && !inputs.ref &&
+                  vars.CI_DOCKER_POOL == 'cgr-aci-docker' && github.actor == github.repository_owner &&
+                  github.ref_type != 'tag' &&
+                  (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+                   (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+                  format('cgr-aci-{0}-d{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
+          - arch: aarch64
+            os: >-
+              ${{ github.workflow == 'Rust Wheels' && !inputs.ref &&
+                  vars.CI_DOCKER_POOL == 'cgr-aci-docker' && github.actor == github.repository_owner &&
+                  github.ref_type != 'tag' &&
+                  (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+                   (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+                  format('cgr-aci-{0}-a{1}', github.run_id, github.run_attempt) || 'ubuntu-24.04-arm' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
