@@ -89,6 +89,7 @@ from .stack import StackManager
 from .stack.cli import cli as daemon_cli
 from .stack.constants import SERVICE_MEMGRAPH, SERVICE_QDRANT, StackState
 from .stack.manager import StackError
+from .sync_guard import FINISHED_SYNC_TOKENS as _FINISHED_SYNC_TOKENS
 from .sync_guard import RUNNING_SYNC_TOKENS as _RUNNING_SYNC_TOKENS
 from .sync_guard import OwnerCheck as _OwnerCheck
 from .sync_guard import SyncRefusedError, mark_sync_incomplete, release_project_claim
@@ -133,6 +134,7 @@ from .utils.path_utils import (
 from .utils.process_owner import (
     pid_may_be_running,
     process_host,
+    process_table_identified,
     recorded_process_has_exited,
 )
 from .utils.terminal_console import terminal_aware_console
@@ -1077,9 +1079,11 @@ def _stopped_sync_token(owner: ResultRow) -> str | None:
         return None
     if host == process_host():
         if pid == os.getpid():
-            stopped = token not in _RUNNING_SYNC_TOKENS
+            stopped = token not in _RUNNING_SYNC_TOKENS and (
+                process_table_identified() or token in _FINISHED_SYNC_TOKENS
+            )
         else:
-            stopped = not pid_may_be_running(pid)
+            stopped = process_table_identified() and not pid_may_be_running(pid)
         return token if stopped else None
     return token if recorded_process_has_exited(host, pid) else None
 

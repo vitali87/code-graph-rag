@@ -452,3 +452,44 @@ def test_macos_stopped_sync_token_clears_earlier_boot_and_keeps_legacy_hostname(
         )
         == "tok-earlier"
     )
+
+
+@pytest.mark.usefixtures("fresh_identity", "no_boot_session")
+def test_stopped_sync_token_keeps_unidentified_host_markers_except_own_finished(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from codebase_rag import cli
+    from codebase_rag.sync_guard import sync_owner
+
+    monkeypatch.setattr(process_owner, "_read_text", lambda _path: "")
+    monkeypatch.setattr(process_owner, "_read_link", lambda _path: "")
+    monkeypatch.setattr(cli, "pid_may_be_running", lambda _pid: False)
+    assert not process_table_identified()
+
+    host = process_host()
+    gone = _gone_pid()
+    # Foreign PID or foreign token at our PID on an unidentified host stays kept.
+    assert (
+        cli._stopped_sync_token(
+            {
+                cs.KEY_OWNER_HOST: host,
+                cs.KEY_OWNER_PID: gone,
+                cs.KEY_OWNER_TOKEN: "foreign-tok",
+            }
+        )
+        is None
+    )
+    assert (
+        cli._stopped_sync_token(
+            {
+                cs.KEY_OWNER_HOST: host,
+                cs.KEY_OWNER_PID: os.getpid(),
+                cs.KEY_OWNER_TOKEN: "foreign-same-pid-tok",
+            }
+        )
+        is None
+    )
+    # A sync minted by this process stays kept while running and clears once exited.
+    with sync_owner() as own:
+        assert cli._stopped_sync_token(own) is None
+    assert cli._stopped_sync_token(own) == own[cs.KEY_OWNER_TOKEN]

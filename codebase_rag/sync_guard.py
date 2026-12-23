@@ -13,6 +13,7 @@ live here.
 
 import os
 import uuid
+from collections import deque
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -153,6 +154,10 @@ def sync_marker_params(project_name: str) -> dict[str, PropertyValue]:
 # A delete in the same process sees its own pid alive whether or not the sync
 # that wrote a marker has returned, so the pid cannot answer for these.
 RUNNING_SYNC_TOKENS: set[str] = set()
+# Tokens minted by THIS process whose `sync_owner` context has already exited,
+# bounded so long-lived processes stay O(1): lets same-process cleanup clear
+# its own failed marker even when `process_table_identified()` is False.
+FINISHED_SYNC_TOKENS: deque[str] = deque(maxlen=256)
 
 
 @contextmanager
@@ -168,6 +173,7 @@ def sync_owner() -> Generator[dict[str, PropertyValue]]:
         }
     finally:
         RUNNING_SYNC_TOKENS.discard(token)
+        FINISHED_SYNC_TOKENS.append(token)
 
 
 def mark_sync_incomplete(
