@@ -782,8 +782,9 @@ class Engine(Protocol):
     # capture groups `parameters`, `fields` and `variants` name, and what
     # their pass 2 queues for after stage 6; without `index`, stage 6 names
     # no deferred base, and no parents or index text come back.
+    # Protocol stub mirroring Engine::js_ts_index in rust/cgr_graph_rs (python:S107 accepted).
     def js_ts_index(
-        self,
+        self,  # NOSONAR
         root: Path,
         project_name: str,
         naming: ModuleNaming,

@@ -632,6 +632,41 @@ def moved_files(
     )
 
 
+def _write_file_nodes(
+    file: JsTsDefinitionRows,
+    props: GoFileProps,
+    sink: IngestorProtocol,
+    written: set[tuple[str, str]],
+) -> None:
+    for row in file.nodes:
+        properties: PropertyDict = dict(row.properties)
+        if row.label == cs.NodeLabel.MODULE:
+            properties.update(props.module)
+        else:
+            properties.update(props.definition)
+            if row.label in cs.JS_TS_ENGINE_DEFINITION_LABELS:
+                written.add((row.label, row.qualified_name))
+        sink.ensure_node_batch(row.label, properties)
+    for row in file.updates:
+        sink.ensure_node_batch(row.label, dict(row.properties))
+
+
+def _write_relationship_row(link: GoDefinitionLink, sink: IngestorProtocol) -> None:
+    if link.properties is None:
+        sink.ensure_relationship_batch(link.start, link.rel_type, link.end)
+    elif link.rel_type in cs.JS_TS_ENGINE_MEMBER_RELATIONSHIPS:
+        # By keyword, as `emit_declared_parameters` and
+        # `emit_declared_variants` pass a member's place.
+        sink.ensure_relationship_batch(
+            link.start, link.rel_type, link.end, properties=link.properties
+        )
+    else:
+        # Positionally, as the prototype pass passes a site.
+        sink.ensure_relationship_batch(
+            link.start, link.rel_type, link.end, link.properties
+        )
+
+
 def write_definition_rows(
     found: Sequence[JsTsDefinitionRows],
     file_props: Mapping[str, GoFileProps],
@@ -654,35 +689,13 @@ def write_definition_rows(
     written: set[tuple[str, str]] = set()
     for file in found:
         props = file_props.get(file.path, GoFileProps({}, {}))
-        for row in file.nodes:
-            properties: PropertyDict = dict(row.properties)
-            if row.label == cs.NodeLabel.MODULE:
-                properties.update(props.module)
-            else:
-                properties.update(props.definition)
-                if row.label in cs.JS_TS_ENGINE_DEFINITION_LABELS:
-                    written.add((row.label, row.qualified_name))
-            sink.ensure_node_batch(row.label, properties)
-        for row in file.updates:
-            sink.ensure_node_batch(row.label, dict(row.properties))
+        _write_file_nodes(file, props, sink, written)
     if then is not None:
         then(frozenset(written))
     relationships = 0
     for file in found:
         for link in file.relationships:
-            if link.properties is None:
-                sink.ensure_relationship_batch(link.start, link.rel_type, link.end)
-            elif link.rel_type in cs.JS_TS_ENGINE_MEMBER_RELATIONSHIPS:
-                # By keyword, as `emit_declared_parameters` and
-                # `emit_declared_variants` pass a member's place.
-                sink.ensure_relationship_batch(
-                    link.start, link.rel_type, link.end, properties=link.properties
-                )
-            else:
-                # Positionally, as the prototype pass passes a site.
-                sink.ensure_relationship_batch(
-                    link.start, link.rel_type, link.end, link.properties
-                )
+            _write_relationship_row(link, sink)
             relationships += 1
         if after_file_relationships is not None:
             after_file_relationships(file.path)

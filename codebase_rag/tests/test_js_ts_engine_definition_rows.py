@@ -1100,10 +1100,10 @@ class TestTheNames:
             cs.NodeLabel.ENUM,
             cs.NodeLabel.TYPE,
         }
-        assert {
+        assert cs.JS_TS_ENGINE_DEFINITION_RELATIONSHIPS == {
             cs.RelationshipType.CONTAINS_MODULE,
             cs.RelationshipType.DEFINES,
             cs.RelationshipType.DEFINES_METHOD,
             cs.RelationshipType.INHERITS,
             cs.RelationshipType.CALLS,
-        } == cs.JS_TS_ENGINE_DEFINITION_RELATIONSHIPS
+        }
