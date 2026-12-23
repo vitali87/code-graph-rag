@@ -183,8 +183,9 @@ def test_sync_aborts_before_delete_when_flow_peer_is_unreadable(
 
     with monkeypatch.context() as ctx:
         ctx.setattr(Path, "read_bytes", fail_peer)
+        updater = sync._updater(store, root, capture)
         with pytest.raises(OSError, match="flow peer"):
-            sync._updater(store, root, capture).run()
+            updater.run()
     assert sync._snapshot(store) == before
 
     sync._updater(store, root, capture).run()
