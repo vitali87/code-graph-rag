@@ -7447,16 +7447,16 @@ class CallResolver:
         indexed first-party graph) is distinguishable from "no scope
         claims it".
         """
-        if (
-            cs.SEPARATOR_DOT in call_name
-            or cs.SEPARATOR_DOUBLE_COLON in call_name
-            or not caller_qn.startswith(f"{module_qn}{cs.SEPARATOR_DOT}")
-        ):
+        if cs.SEPARATOR_DOT in call_name or cs.SEPARATOR_DOUBLE_COLON in call_name:
             return None
+        # Body imports are keyed by the registered function, even when a
+        # path-qualified impl attaches it to a type in a different module.
         target = self.import_processor.rust_fn_scope_imports.get(caller_qn, {}).get(
             call_name
         )
         if target is None:
+            if not caller_qn.startswith(f"{module_qn}{cs.SEPARATOR_DOT}"):
+                return None
             local, target = self._rust_walk_enclosing_scopes(
                 call_name, module_qn, caller_qn, call_point
             )

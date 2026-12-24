@@ -152,3 +152,27 @@ def test_changing_the_impl_file_retires_its_old_methods(tmp_path: Path) -> None:
                 updater.run()
             assert old not in methods()
             assert {new, "get", "own", "inner"} <= methods()
+
+
+def test_method_body_import_keeps_the_impl_source_scope(tmp_path: Path) -> None:
+    root = tmp_path / "paths"
+    _write(root, "Cargo.toml", FILES["Cargo.toml"])
+    _write(root, "src/model.rs", "pub struct Foo;")
+    _write(root, "src/helper.rs", "pub fn run() {}")
+    _write(
+        root,
+        "src/lib.rs",
+        """mod model;
+mod helper;
+impl crate::model::Foo {
+    pub fn added() {
+        use crate::helper::run as invoke;
+        invoke();
+    }
+}
+""",
+    )
+    graph = _index(root, MagicMock())
+    src = f"{graph.project}.src"
+    calls = {(a, b) for a, rel, b, _ in graph.edges if rel == "CALLS"}
+    assert (f"{src}.model.Foo.added", f"{src}.helper.run") in calls
