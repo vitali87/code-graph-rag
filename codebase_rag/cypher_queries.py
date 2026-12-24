@@ -32,6 +32,7 @@ from .constants import (
     CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS,
     DEFINITION_NODE_LABELS,
     GLOSS_UNATTACHED_STATES,
+    INLINE_MODULE_PATH_PREFIX,
     KEY_FROM_MISSING,
     KEY_FROM_VAL,
     KEY_ROW_INDEX,
@@ -2020,15 +2021,17 @@ WHERE a.qualified_name STARTS WITH $project_prefix
             AND NOT a.qualified_name STARTS WITH (longer_project + '.'))
 RETURN DISTINCT labels(a)[0] AS label, a.qualified_name AS qualified_name,
        a.name AS name, a.path AS path, a.start_line AS start_line,
-       a.end_line AS end_line, a.decorators AS decorators,
+       a.end_line AS end_line, a.decorated_start_line AS decorated_start_line,
+       a.decorators AS decorators,
        a.is_exported AS is_exported, b.qualified_name AS to_qn"""
 # Rust test classification inputs, fetched only when the walk reaches Rust.
-CYPHER_DELTA_RUST_MODULES = """MATCH (m:Module)
+# An inline `mod checks { ... }` has a synthesised path, not its file's.
+CYPHER_DELTA_RUST_MODULES = f"""MATCH (m:Module)
 WHERE m.qualified_name STARTS WITH $project_prefix
   AND ALL(longer_project IN $longer_project_prefixes
           WHERE m.qualified_name <> longer_project
             AND NOT m.qualified_name STARTS WITH (longer_project + '.'))
-  AND m.path ENDS WITH '.rs'
+  AND (m.path ENDS WITH '.rs' OR m.path STARTS WITH '{INLINE_MODULE_PATH_PREFIX}')
 RETURN labels(m)[0] AS label, m.qualified_name AS qualified_name, m.name AS name,
        m.path AS path, m.decorators AS decorators,
        m.rust_cfg_test_mods AS rust_cfg_test_mods,

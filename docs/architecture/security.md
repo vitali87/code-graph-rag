@@ -11,7 +11,7 @@ handles security incidents, compromised releases and recovery communications.
 
 ## What the software does
 
-code-graph-rag parses codebases into a knowledge graph stored in a local graph database (an embedded SQLite file by default, or Memgraph or Neo4j), optionally embeds code for semantic search in a local vector store (a SQLite file by default, or Qdrant or Milvus), and answers natural-language questions about the code, either through the interactive CLI agent or through the MCP server.
+code-graph-rag parses codebases into a knowledge graph stored in a local graph database (an embedded SQLite file by default, or Memgraph, Neo4j or ArcadeDB), optionally embeds code for semantic search in a local vector store (a SQLite file by default, or Qdrant or Milvus), and answers natural-language questions about the code, either through the interactive CLI agent or through the MCP server.
 
 ## Scope, assets and attacker assumptions
 
@@ -275,7 +275,10 @@ one hidden behind backticks or comments. The engine's own planner then
 decides: the query is planned with `EXPLAIN` first and runs only if every
 operator in the plan is on a list of known read-only operators and every
 procedure it calls is allowed. Anything else, including an operator the list
-has never seen or a plan that cannot be read, is refused before it runs. On Neo4j the query also runs in a READ access-mode session,
+has never seen or a plan that cannot be read, is refused before it runs.
+ArcadeDB returns a text plan. The guard checks each step, including nested
+steps, and refuses all procedure calls. On Neo4j and ArcadeDB the query
+also runs in a READ access-mode session,
 but the driver documents that mode as routing rather than access control, so
 it is not relied on. For defence in depth on a shared or networked database,
 connect with a user that has no write privileges for querying. Ingestion and
