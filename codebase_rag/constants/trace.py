@@ -191,6 +191,17 @@ class TraceUnresolvedReason(StrEnum):
     INTRA_NODE = "intra_node"
 
 
+class TracebackRelation(StrEnum):
+    CAUSE = "cause"
+    CONTEXT = "context"
+
+
+TRACEBACK_NOTE_CAUSES_OMITTED = (
+    "The parser skipped {omitted} earlier section{plural} because the chain "
+    "was incomplete. Ranking uses the final exception."
+)
+
+
 TRACE_ERR_BAD_HEADER = "Trace file {path} does not start with a valid cgr trace header."
 TRACE_ERR_BAD_RECORD = "Trace file {path} line {line}: malformed record."
 
