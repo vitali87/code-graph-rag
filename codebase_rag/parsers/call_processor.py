@@ -9137,6 +9137,15 @@ class CallProcessor:
         # What the name lookup found, checked against what the call site says.
         if ctx.is_csharp and call_node.type in _OBJECT_CREATION_NODE_TYPES:
             return self._csharp_construction_by_arity(call_node, call_name, callee_info)
+        # Both PHP member operators supply just the bare method name to
+        # lookup. Even an exact lexical function is unreachable through them.
+        if (
+            ctx.language == cs.SupportedLanguage.PHP
+            and call_node.type in cs.PHP_MEMBER_CALL_TYPES
+            and callee_info is not None
+            and callee_info[0] == cs.NodeLabel.FUNCTION
+        ):
+            return None
         if (
             ctx.is_js_ts
             and call_name.count(cs.SEPARATOR_DOT) == 1
