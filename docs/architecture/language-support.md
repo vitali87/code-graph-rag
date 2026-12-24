@@ -316,7 +316,7 @@ without `--clean`.
 | Swift | .swift | functions, initializers, protocol requirements, extension members | classes, structs, enums, protocols | import |
 | Elixir | .ex, .exs | def, defp, defmacro incl. zero-arg and guarded | defmodule, defprotocol, defimpl | import, alias, require, use |
 | Haskell | .hs | equations and nullary binds, including operators and backtick names | data, newtype, type, class | import |
-| Solidity | .sol | functions, constructors, modifiers, `receive`/`fallback` | contracts, interfaces, libraries | import |
+| Solidity | .sol | functions, constructors, modifiers, `receive`/`fallback`, events, custom errors | contracts, interfaces, libraries, structs, enums, user-defined value types | import |
 | Bash | .sh, .bash | all three `function`/`()` spellings | - | source, . |
 | Nix | .nix | lambda bindings | - | import |
 

@@ -150,6 +150,15 @@ def test_family_rule_and_defaults_table_invariants() -> None:
     for unit in units:
         assert unit <= available or not (unit & available)
 
+    # Phase 3's step 12 moved Go's default to Rust; every other language's
+    # is still Python's.
+    assert {
+        lang
+        for unit, engine in cs.INDEX_ENGINE_DEFAULTS.items()
+        for lang in unit
+        if engine == E.RUST
+    } == {L.GO}
+
 
 @pytest.mark.usefixtures("no_engine_preview")
 def test_go_alone_runs_on_rust_in_this_build() -> None:
@@ -162,7 +171,6 @@ def test_resolution_fallbacks_and_warnings(
     records: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert rust_engine_languages() == frozenset()
-    assert set(cs.INDEX_ENGINE_DEFAULTS.values()) == {E.PYTHON}
 
     for spec in ("auto", "python", "rust"):
         records.clear()
