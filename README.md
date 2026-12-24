@@ -19,9 +19,6 @@
   <a href="https://sonarcloud.io/summary/overall?id=vitali87_code-graph-rag">
     <img src="https://sonarcloud.io/api/project_badges/measure?project=vitali87_code-graph-rag&metric=alert_status" alt="Quality Gate Status" />
   </a>
-  <a href="https://code-graph-rag.com">
-    <img src="https://img.shields.io/badge/Enterprise-Support%20%26%20Services-6366f1" alt="Enterprise Support" />
-  </a>
   <a href="https://pypi.org/project/code-graph-rag/">
     <img src="https://img.shields.io/pypi/v/code-graph-rag" alt="PyPI Version" />
   </a>
@@ -64,9 +61,8 @@ Code-Graph-RAG parses a multi-language codebase with Tree-sitter, sharpened by c
 - **Messaging** — Find publishers and consumers across services, check for unmatched topics and trace a payload to the receiving handler with `cgr topics` and MCP.
 - **Deployment** — Trace configuration keys to code, check for missing definitions and compare service calls with Compose and Kubernetes network paths.
 - **Database Schema Tier** — Trace SQL and ORM reads and writes to columns, check migrations across services, and compare models with the current schema using `cgr schema`.
-- **Symbol Management**: **Graph-Native Symbol CRUD:**  Users can now add, replace, and delete symbols within the code graph.
-- **Container Handling**: **Workspace Project Scoping:**  Improved handling of container traceback repositories and workspace project scoping in read-only file tools.
-- **Rust Engine Integration**: **Go Language Support:**  Significant progress in integrating the Go language into the Rust engine, including type checking, definition extraction, and interface linking.
+- **Rust Engine**: Index Go on the Rust engine by default, improving performance.
+- **Feature additions**: Added support for indexing structs, enums, value types, events and errors in Solidity and the ability to index self-hosted ArcadeDB over Bolt.
 <!-- /SECTION:latest_news -->
 
 See [NEWS.md](NEWS.md) for the full history.
@@ -217,16 +213,7 @@ Code-Graph-RAG runs as an [MCP](https://modelcontextprotocol.io) server so Claud
 - [Building Binaries](docs/advanced/building-binaries.md)
 - [Troubleshooting](docs/advanced/troubleshooting.md)
 
-## Enterprise Services
-
-Code-Graph-RAG is open source and free to use. For organisations that need more, we offer **fully managed cloud-hosted solutions** and **on-premise deployments**:
-
-- **Cloud-Hosted Deployment**: Managed cloud infrastructure for both the graph database and the AI agent connection. Zero infrastructure overhead, so we handle scaling, updates, and availability while your team focuses on building.
-- **On-Premise & Air-Gapped Deployment**: Deploy Code-Graph-RAG entirely within your own environment, including air-gapped networks. Full data sovereignty for regulated industries and security-sensitive organisations.
-
-We also offer custom development, integration consulting, technical support contracts, and team training.
-
-**[View plans & pricing at code-graph-rag.com](https://code-graph-rag.com/enterprise)**
+**[Enterprise Services](https://code-graph-rag.com/enterprise)**
 
 ## Contributing
 

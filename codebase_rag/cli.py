@@ -74,7 +74,12 @@ from .editor_links import (
 from .embedded_graph.connection import EmbeddedConnection
 from .embedded_graph.executor import Result as EmbeddedResult
 from .graph_cli import cli as graph_cli
-from .graph_dialects import DIALECT_MEMGRAPH, DIALECT_NEO4J, DIALECT_SQLITE
+from .graph_dialects import (
+    DIALECT_ARCADEDB,
+    DIALECT_MEMGRAPH,
+    DIALECT_NEO4J,
+    DIALECT_SQLITE,
+)
 from .parser_loader import load_parsers
 from .port_cli import cli as port_cli
 from .project_selection import ProjectChoice, choose_project, scope_refusal
@@ -3211,6 +3216,8 @@ def _syncs_graph(memgraph_endpoint: str) -> tuple[str, str]:
     engine = cs.CLI_STATUS_GRAPH_ENGINES.get(backend, backend)
     if backend == DIALECT_SQLITE:
         return engine, escape(str(settings.graph_db_file))
+    if backend == DIALECT_ARCADEDB:
+        return engine, escape(settings.ARCADEDB_URI)
     if backend == DIALECT_NEO4J:
         return engine, escape(settings.NEO4J_URI)
     return engine, memgraph_endpoint

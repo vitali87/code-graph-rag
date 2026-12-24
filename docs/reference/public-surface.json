@@ -8336,6 +8336,46 @@
       "default": false
     },
     {
+      "name": "ARCADEDB_DATABASE",
+      "env": [
+        "ARCADEDB_DATABASE"
+      ],
+      "env_only": false,
+      "type": "str",
+      "constraints": {},
+      "default": "cgr"
+    },
+    {
+      "name": "ARCADEDB_PASSWORD",
+      "env": [
+        "ARCADEDB_PASSWORD"
+      ],
+      "env_only": false,
+      "type": "str | None",
+      "constraints": {},
+      "default": null
+    },
+    {
+      "name": "ARCADEDB_URI",
+      "env": [
+        "ARCADEDB_URI"
+      ],
+      "env_only": false,
+      "type": "str",
+      "constraints": {},
+      "default": "bolt://localhost:7687"
+    },
+    {
+      "name": "ARCADEDB_USERNAME",
+      "env": [
+        "ARCADEDB_USERNAME"
+      ],
+      "env_only": false,
+      "type": "str | None",
+      "constraints": {},
+      "default": null
+    },
+    {
       "name": "CACHE_EVICTION_DIVISOR",
       "env": [
         "CACHE_EVICTION_DIVISOR"
