@@ -12,7 +12,7 @@ from ... import logs as ls
 from ...decorators import depth_exhausted, depth_guard, recursion_guard
 from ...types_defs import ASTNode, SpanBinding
 from ...utils.path_utils import cached_relative_path
-from ..utils import conflicting_declaration_spans, safe_decode_text
+from ..utils import conflicting_declaration_spans, local_write_spans, safe_decode_text
 from .utils import (
     extract_class_info,
     extract_field_info,
@@ -114,31 +114,11 @@ def _active_types_at(
         matched, chosen = _narrowest_span_type(spans, offset)
         if not matched:
             continue
-        if chosen is not None:
+        if chosen:
             scratch[other] = chosen
         else:
             scratch.pop(other, None)
     return scratch
-
-
-def _record_assignment_span(
-    active_spans: dict[str, list[tuple[int, int, str | None]]],
-    decl_spans: Mapping[str, Sequence[tuple[int, int, str | None]]],
-    name: str,
-    site_limit: tuple[int, int],
-    inferred: str | None,
-) -> None:
-    if inferred is None:
-        return
-    site, limit = site_limit
-    owners = [
-        (start, end)
-        for start, end, _type in decl_spans.get(name, ())
-        if start <= site < end
-    ]
-    if owners:
-        _start, end = min(owners, key=lambda span: span[1] - span[0])
-        active_spans.setdefault(name, []).append((site, min(end, limit), inferred))
 
 
 def _java_literal_type(expr_node: ASTNode) -> str | None:
@@ -347,7 +327,7 @@ class JavaVariableAnalyzerMixin:
         conflicting = [
             name
             for name, declarations in found.items()
-            if len(declarations) > 1 or name in enclosing_bindings
+            if len(declarations) > 1 or name in enclosing_bindings or name in assigned
         ]
         if not conflicting:
             return []
@@ -439,7 +419,6 @@ class JavaVariableAnalyzerMixin:
         active_spans: dict[str, list[tuple[int, int, str | None]]] = {
             name: [span] for name, span in collected.enclosing.items()
         }
-        assign_spans: dict[str, list[tuple[int, int, str | None]]] = {}
         events: list[_ScopedEvent] = [
             _ScopedEvent(node.start_byte, False, name, start, end, node)
             for name, declarations in collected.found.items()
@@ -466,15 +445,10 @@ class JavaVariableAnalyzerMixin:
                 ev.node, ev.name, module_qn, scratch
             )
             if ev.is_assignment:
-                assign_spans.setdefault(ev.name, []).append(
-                    (ev.span_start, ev.span_end, inferred)
-                )
-                _record_assignment_span(
-                    active_spans,
-                    decl_spans,
-                    ev.name,
-                    (ev.span_start, ev.span_end),
-                    inferred,
+                active_spans.setdefault(ev.name, []).extend(
+                    local_write_spans(
+                        decl_spans.get(ev.name, ()), ev.node, ev.span_end, inferred
+                    )
                 )
             else:
                 span = (ev.span_start, ev.span_end, inferred)
@@ -483,9 +457,7 @@ class JavaVariableAnalyzerMixin:
         bindings: list[SpanBinding] = []
         for name in conflicting:
             bindings.extend(
-                conflicting_declaration_spans(
-                    name, decl_spans.get(name, ()), assign_spans.get(name, ())
-                )
+                conflicting_declaration_spans(name, active_spans.get(name, ()))
             )
         return bindings
 

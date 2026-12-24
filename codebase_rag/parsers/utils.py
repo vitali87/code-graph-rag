@@ -511,42 +511,146 @@ class FunctionCapturesResult(NamedTuple):
     captures: dict[str, list[ASTNode]]
 
 
+def local_write_spans(
+    declarations: Sequence[tuple[int, int, str | None]],
+    write: ASTNode,
+    limit: int,
+    typed: str | None,
+) -> Iterator[tuple[int, int, str | None]]:
+    """Where an assignment to a Java or JS/TS local can reach a read.
+
+    Stop a definite write at the end of its branch. Skip the sibling arm
+    entirely and mark each subsequent join as uncertain until a later
+    unconditional assignment or the end of the owning scope (#3647).
+    """
+    if typed is None:
+        return
+    owners = [
+        (start, end)
+        for start, end, _ in declarations
+        if start <= write.start_byte < end
+    ]
+    if not owners:
+        return
+    _, end = min(owners, key=lambda span: span[1] - span[0])
+    for start, stop, certain in write_reach(write, min(end, limit)):
+        yield start, stop, typed if certain else cs.UNTYPED_SPAN_BINDING
+
+
+_SHORT_CIRCUIT_OPERATORS = frozenset({"&&", "||", "??", "&&=", "||=", "??="})
+_ZERO_OR_MORE_LOOP_TYPES = frozenset(
+    {
+        cs.TS_JS_WHILE_STATEMENT,
+        cs.TS_JS_FOR_IN_STATEMENT,
+        cs.TS_ENHANCED_FOR_STATEMENT,
+    }
+)
+_SWITCH_BODY_TYPES = frozenset({cs.TS_JS_SWITCH_BODY, cs.TS_JAVA_SWITCH_BLOCK})
+_CASE_TERMINATORS = frozenset(
+    {
+        "break_statement",
+        "return_statement",
+        "throw_statement",
+        "continue_statement",
+    }
+)
+_BLOCK_TYPES = frozenset({"statement_block", "block"})
+
+
+def _switch_case_falls_through(case_node: ASTNode) -> bool:
+    """Whether execution can fall through the end of `case_node` into the next case."""
+    if case_node.type == "switch_rule":
+        return False
+    current = case_node
+    while True:
+        statements = [
+            child
+            for child in current.named_children
+            if child.type not in ("comment", "line_comment", "block_comment")
+        ]
+        if not statements:
+            return True
+        last = statements[-1]
+        if last.type in _BLOCK_TYPES:
+            current = last
+            continue
+        return last.type not in _CASE_TERMINATORS
+
+
+def _is_short_circuit_right(current: ASTNode, parent: ASTNode) -> bool:
+    if parent.type not in (
+        cs.TS_BINARY_EXPRESSION,
+        cs.TS_JS_AUGMENTED_ASSIGNMENT_EXPRESSION,
+    ):
+        return False
+    operator = safe_decode_text(parent.child_by_field_name(cs.FIELD_OPERATOR))
+    return (
+        operator in _SHORT_CIRCUIT_OPERATORS
+        and current == parent.child_by_field_name(cs.FIELD_RIGHT)
+    )
+
+
+def _skipped_write_join(current: ASTNode, parent: ASTNode) -> int | None:
+    """Byte offset where a potentially skipped write becomes uncertain, or None."""
+    ptype = parent.type
+    if ptype in (
+        cs.TS_JS_IF_STATEMENT,
+        cs.TS_JS_TERNARY_EXPRESSION,
+    ) and current != parent.child_by_field_name(cs.TS_FIELD_CONDITION):
+        return parent.end_byte
+    if ptype in _SWITCH_BODY_TYPES:
+        return (
+            current.end_byte if _switch_case_falls_through(current) else parent.end_byte
+        )
+    if _is_short_circuit_right(current, parent):
+        return parent.end_byte
+    if ptype in _ZERO_OR_MORE_LOOP_TYPES and current == parent.child_by_field_name(
+        cs.FIELD_BODY
+    ):
+        return parent.end_byte
+    if ptype == cs.TS_JS_FOR_STATEMENT and current in (
+        parent.child_by_field_name(cs.FIELD_BODY),
+        parent.child_by_field_name("increment"),
+        parent.child_by_field_name("update"),
+    ):
+        return current.end_byte
+    if ptype == cs.TS_JS_TRY_STATEMENT and current.type == cs.TS_JS_CATCH_CLAUSE:
+        return current.end_byte
+    return None
+
+
+def write_reach(write: ASTNode, end: int) -> Iterator[tuple[int, int, bool]]:
+    """Yield intervals after a write and whether reaching them implies the write ran."""
+    start = write.end_byte
+    certain = True
+    current = write
+    while (parent := current.parent) is not None and parent.end_byte <= end:
+        if (join := _skipped_write_join(current, parent)) is not None:
+            if start < current.end_byte:
+                yield start, current.end_byte, certain
+            start = join
+            certain = False
+        current = parent
+    if start < end:
+        yield start, end, certain
+
+
 def conflicting_declaration_spans(
     name: str,
-    declarations: Sequence[tuple[int, int, str | None]],
-    assignments: Sequence[tuple[int, int, str | None]] = (),
+    spans: Sequence[tuple[int, int, str | None]],
+    *,
+    include_uncertain: bool = False,
 ) -> list[SpanBinding]:
-    """Span bindings for the declarations of one local name, each `(start,
-    end, type)` over the part of the body where the name reads it, when they
-    give the name two types or more (issue #3332).
+    """Overlay conflicting declarations and writes on the flat type map.
 
-    The flat per-function map holds one of those types for the whole body,
-    so it is wrong wherever another declaration is in scope; each
-    declaration's span then carries its own type, untyped where it has
-    none. Where they agree, or only one has a type, the flat map's type
-    stands: an untyped inner `x, err := f()` under a typed `var err error`
-    is far likelier the same type than a reason to drop it.
-
-    `assignments` are `(site, function end, type)` for each `name =
-    value`: the variable it assigns (the narrowest declaration holding the
-    site) holds that type from the site to the end of its scope. So `Shape s
-    = new Circle(); s = new Square(); s.area()` calls Square's, as the flat
-    map has it, and of two assignments the later one's span is the
-    narrower, so it wins. An assignment with no type it can read changes
-    nothing, as in the flat map. One written in a nested function holds no
-    further than that function's end: `later(() => { s = new B(); s.m();
-    })` calls B's inside the callback, which may run later or never, and
-    says nothing about the `s` the line after it reads.
+    When just one type is known, keep it. An untyped inner `x, err := f()`
+    under a typed `var err error` is likely the same type. An explicit
+    uncertain join, in contrast, must hide the flat map's last write.
     """
-    spans = list(declarations)
-    for site, function_end, type_name in assignments:
-        owners = [
-            (start, end) for start, end, _type in declarations if start <= site < end
-        ]
-        if owners and type_name:
-            _start, end = min(owners, key=lambda span: span[1] - span[0])
-            spans.append((site, min(end, function_end), type_name))
-    if len({type_name for _start, _end, type_name in spans if type_name}) < 2:
+    types = {typed for _, _, typed in spans if typed is not None}
+    if not include_uncertain:
+        types.discard(cs.UNTYPED_SPAN_BINDING)
+    if len(types) < 2:
         return []
     return [
         (start, end, name, type_name or cs.UNTYPED_SPAN_BINDING)

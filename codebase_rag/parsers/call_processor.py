@@ -16170,7 +16170,7 @@ class CallProcessor:
                 return self._js_ts_array_elem_class_type(body, module_qn, fn_visible)
         js_ti = self._resolver.type_inference.js_type_inference
         ret = js_ti._analyze_return_statements(
-            fn_node, f"{module_qn}{cs.SEPARATOR_DOT}{callee}"
+            fn_node, f"{module_qn}{cs.SEPARATOR_DOT}{callee}", module_qn
         )
         if ret and ret.startswith(cs.JS_LIST_TYPE_PREFIX) and ret.endswith("]"):
             elem = ret[len(cs.JS_LIST_TYPE_PREFIX) : -1]
@@ -17792,7 +17792,7 @@ class CallProcessor:
         if decided:
             return direct
         js = self._resolver.type_inference.js_type_inference
-        returned = js._analyze_return_statements(fn_node, fn_qn)
+        returned = js._analyze_return_statements(fn_node, fn_qn, factory_module)
         if returned is None:
             return None
         return self._js_registered_class(returned, factory_module)
