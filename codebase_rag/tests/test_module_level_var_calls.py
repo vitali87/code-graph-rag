@@ -411,6 +411,18 @@ _SYNCS: dict[str, tuple[dict[str, str], dict[str, str]]] = {
         {**_PKG, "pkg/m.py": f"{_TWO}class K:\n    pass\n\n\nclass L:\n    pass\n"},
         {"pkg/m.py": _M},
     ),
+    "a_class_another_name_reaches_gains_its_call": (
+        {
+            "pkg/__init__.py": "",
+            "pkg/m.py": f"{_TWO}class Base:\n    pass\n\n\nclass K(Base):\n    pass\n",
+            "pkg/a.py": "from pkg.m import K, f\n\nX = f\nmade = K()\napp = made\n",
+            "pkg/run.py": _RUN.format("a"),
+        },
+        {
+            "pkg/m.py": f"{_TWO}class Base:\n    def __call__(self):\n        pass\n\n\n"
+            "class K(Base):\n    pass\n"
+        },
+    ),
 }
 
 
@@ -426,6 +438,22 @@ def test_a_sync_moves_the_edges_as_a_fresh_index_does(
     synced.run()
 
     _assert_fresh(synced, tmp_path / "fresh")
+
+
+def test_only_a_class_of_the_project_is_waited_on_for_a_call(tmp_path: Path) -> None:
+    files = {
+        "pkg/__init__.py": "",
+        "pkg/a.py": "import struct\n\npacker = struct.Struct('>Q')\npack = packer.pack\n",
+        "pkg/run.py": "from pkg.a import pack, packer\n\n\n"
+        "def run():\n    pack(1)\n    packer()\n",
+    }
+
+    graph = Synced(
+        _repo(tmp_path / "repo", files), tmp_path, cs.SupportedLanguage.PYTHON
+    ).graph
+
+    assert graph
+    assert not [line for line in graph if cs.PY_DUNDER_CALL in line]
 
 
 def test_go_variables_are_looked_for_only_where_one_can_start() -> None:

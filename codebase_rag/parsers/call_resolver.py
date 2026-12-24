@@ -4123,8 +4123,13 @@ class CallResolver:
         else:
             owner_qn, _, name = imported.rpartition(cs.SEPARATOR_DOT)
         found = self._python_held_callable(name, owner_qn)
-        held = self._python_names_of(owner_qn).get(name)
-        if found is None and held is not None and held.holds is Holds.INSTANCE:
+        if found is None:
+            return None
+        class_qn, _, method = found[1].rpartition(cs.SEPARATOR_DOT)
+        if found[0] != NodeType.METHOD or method != cs.PY_DUNDER_CALL:
+            return found
+        found = self._try_resolve_method(class_qn, cs.PY_DUNDER_CALL)
+        if found is None:
             # The class may gain it, and its file has no edge to this one.
             self.import_processor.note_unresolved(call.module_qn, cs.PY_DUNDER_CALL)
         return found
@@ -4141,6 +4146,8 @@ class CallResolver:
     def _python_held_callable(
         self, name: str, module_qn: str, seen: frozenset[tuple[str, str]] = frozenset()
     ) -> tuple[str, str] | None:
+        """What a call of a module's name runs. For an instance of a class,
+        the class's own `__call__`, whether or not the class declares one."""
         held = self._python_names_of(module_qn).get(name)
         if held is None or (module_qn, name) in seen:
             return None
@@ -4154,7 +4161,8 @@ class CallResolver:
         if held.holds is Holds.INSTANCE:
             made_by = self._python_named_callable(held.source, module_qn, seen)
             if made_by is not None and made_by[0] == NodeType.CLASS:
-                return self._try_resolve_method(made_by[1], cs.PY_DUNDER_CALL)
+                call_qn = f"{made_by[1]}{cs.SEPARATOR_DOT}{cs.PY_DUNDER_CALL}"
+                return NodeType.METHOD, call_qn
         return None
 
     def _python_named_callable(
