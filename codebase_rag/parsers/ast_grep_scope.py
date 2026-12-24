@@ -62,6 +62,7 @@ class Declaration(NamedTuple):
     receiver: str | None = None
     binding_path: tuple[str, ...] = ()
     arity: int | None = None
+    implementation: tuple[str, str] | None = None
 
     @property
     def local_name(self) -> str:
