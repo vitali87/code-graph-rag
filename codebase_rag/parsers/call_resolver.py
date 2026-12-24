@@ -4109,6 +4109,11 @@ class CallResolver:
         if binding is None:
             return None
         kind, rhs = binding
+        # Package aliases belong to the re-export walk. A flat import map
+        # cannot account for star imports or loop-carried rebinding, and
+        # attribute aliases need the selected Python frontend.
+        if kind == "ref" and self.import_processor._is_package_qn(owner_qn):
+            return None
         target = self._resolve_python_binding_target(rhs, owner_qn, seen)
         if target is None:
             return None
