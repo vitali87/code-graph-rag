@@ -14767,6 +14767,17 @@ class CallProcessor:
             return
         registry = self._resolver.function_registry
         if res_type == cs.NodeLabel.CLASS:
+            if (
+                language == cs.SupportedLanguage.PYTHON
+                and self._python_class_argument_is_value(arg_node, module_qn, caller_qn)
+            ):
+                self._resolution = self._resolver.last_resolution
+                ensure_rel(
+                    source_spec,
+                    cs.RelationshipType.REFERENCES,
+                    (cs.NodeLabel.CLASS, cs.KEY_QUALIFIED_NAME, res_qn),
+                )
+                return
             constructor = self._class_callback_target(
                 source_spec, res_qn, rel_type, ensure_rel, module_qn, language
             )
@@ -14909,6 +14920,42 @@ class CallProcessor:
                 )
         finally:
             self._resolution = prev_resolution
+
+    def _python_class_argument_is_value(
+        self, node: Node, module: str, caller: str | None
+    ) -> bool:
+        # Both the argument and the collection pass visit isinstance(x, (C, D)).
+        # Read the enclosing call at the value site so both agree about C and D.
+        while node.parent is not None and node.parent.type in cs.PY_CLASS_ARG_WRAPPERS:
+            node = node.parent
+        args = node.parent
+        if args is None or args.type != cs.TS_ARGUMENT_LIST:
+            return False
+        call = args.parent
+        if call is None or call.type != cs.TS_PY_CALL:
+            return False
+        name = safe_decode_text(call.child_by_field_name(cs.FIELD_FUNCTION))
+        if not name:
+            return False
+        head, dot, tail = name.partition(cs.SEPARATOR_DOT)
+        if head != cs.KEYWORD_SELF and (
+            head in self._resolver.python_local_names.get(caller or "", ())
+            or f"{module}.{head}" in self._resolver.function_registry
+        ):
+            return False
+        imports = self._resolver.import_processor.import_mapping.get(module, {})
+        target = (imports.get(head, head) + dot + tail).removeprefix(
+            f"{cs.PY_BUILTINS_MODULE}{cs.SEPARATOR_DOT}"
+        )
+        if target in cs.PY_EXCEPTION_TYPE_CALLS:
+            return (
+                next(
+                    (arg for arg in args.named_children if arg.type != cs.TS_COMMENT),
+                    None,
+                )
+                == node
+            )
+        return target in cs.PY_CLASS_VALUE_CALLS
 
     def _class_callback_target(
         self,
