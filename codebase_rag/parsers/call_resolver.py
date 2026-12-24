@@ -1619,6 +1619,8 @@ class CallResolver:
         method_qn = f"{parent_scope}{cs.SEPARATOR_DOT}{method_name}"
         if func_type := self.function_registry.get(method_qn):
             return func_type, method_qn
+        if self.function_registry.get(parent_scope) == cs.NodeLabel.FUNCTION:
+            return self._resolve_inherited_method(parent_scope, method_name)
         return None
 
     def _resolve_enclosing_scope(

@@ -160,6 +160,9 @@ TS_JS_FIELD_DEFINITION = "field_definition"
 # that symbol-keyed member dispatch (issue #989) indexes.
 JS_SYMBOL_GLOBAL = "Symbol"
 
+# JS prototype property keywords
+JS_PROTOTYPE_KEYWORD = "prototype"
+JS_UTIL_MODULES = frozenset({"util", "node:util"})
 JS_OBJECT_NAME = "Object"
 # `Object.assign(module.exports, { Svc })` publishes the keys it copies.
 JS_OBJECT_ASSIGN_METHOD = "assign"
@@ -174,18 +177,14 @@ CAPTURE_METHOD_FUNCTION = "method_function"
 
 # JS prototype inheritance query
 JS_PROTOTYPE_INHERITANCE_QUERY = """
-(assignment_expression
-  left: (member_expression
-    object: (identifier) @child_class
-    property: (property_identifier) @prototype (#eq? @prototype "prototype"))
-  right: (call_expression
-    function: (member_expression
-      object: (identifier) @object_name (#eq? @object_name "Object")
-      property: (property_identifier) @create_method (#eq? @create_method "create"))
-    arguments: (arguments
-      (member_expression
-        object: (identifier) @parent_class
-        property: (property_identifier) @parent_prototype (#eq? @parent_prototype "prototype")))))
+[
+  (assignment_expression
+    left: (member_expression property: (property_identifier) @key
+      (#any-of? @key "prototype" "__proto__")))
+  (call_expression
+    function: (member_expression property: (property_identifier) @method
+      (#any-of? @method "inherits" "setPrototypeOf")))
+] @prototype_link
 """
 
 
