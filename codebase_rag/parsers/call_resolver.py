@@ -10166,6 +10166,23 @@ class CallResolver:
 
         return None
 
+    @staticmethod
+    def _join_js_new_namespace_part(
+        parts: list[str], language: cs.SupportedLanguage | None
+    ) -> list[str]:
+        # The dot in `new ns.Box<T>()` is part of the constructor. Keep
+        # the entire expression for construction_at to check against the
+        # source tree, just like the parenthesized form.
+        if (
+            language in cs.JS_TS_LANGUAGES
+            and len(parts) > 1
+            and parts[0].split(maxsplit=1)[:1] == [cs.JS_NEW_KEYWORD]
+            and cs.CHAR_PAREN_OPEN not in parts[0]
+            and cs.CHAR_PAREN_OPEN in parts[1]
+        ):
+            return [cs.SEPARATOR_DOT.join(parts[:2]), *parts[2:]]
+        return parts
+
     def _infer_chained_object_type(
         self,
         object_expr: str,
@@ -10188,6 +10205,7 @@ class CallResolver:
         parts = _split_receiver_chain(object_expr)
         if parts is None:
             return None
+        parts = self._join_js_new_namespace_part(parts, language)
         base = parts[0]
         if not base:
             return None

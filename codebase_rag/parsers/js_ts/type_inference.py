@@ -28,6 +28,7 @@ from ..utils import (
     write_reach,
 )
 from . import utils as ut
+from .reexports import js_ts_module_qn
 
 # Callable node types whose bodies own their locals and returns; the shared
 # JS_TS_FUNCTION_NODES tuple lacks the generator EXPRESSION form.
@@ -69,7 +70,7 @@ _JS_MODULE_STATEMENTS = frozenset({cs.TS_IMPORT_STATEMENT, cs.TS_EXPORT_STATEMEN
 
 # Per callable: each name its own parameters, locals, loop and catch bindings
 # and nested declarations introduce, with the byte spans where they bind it.
-_JsBindingIndex = dict[str, list[tuple[int, int]]]
+_JsBindingIndex = dict[str, list[tuple[int, int, tuple[int, int] | None]]]
 
 # The signature node an overload of each implementation kind is written as.
 _OVERLOAD_SIGNATURE_TYPES = {
@@ -358,6 +359,7 @@ class JsTypeInferenceEngine:
         "_binding_root",
         "_binding_module_strict",
         "_binding_indexes",
+        "_module_block_binding_index",
     )
 
     def __init__(
@@ -381,6 +383,7 @@ class JsTypeInferenceEngine:
         self._binding_root: ASTNode | None = None
         self._binding_module_strict = False
         self._binding_indexes: dict[tuple[int, int], _JsBindingIndex] = {}
+        self._module_block_binding_index: _JsBindingIndex | None = None
 
     def _get_declarators_via_query(
         self, caller_node: ASTNode, language: cs.SupportedLanguage | None = None
@@ -464,8 +467,8 @@ class JsTypeInferenceEngine:
             root = root.parent
         scopes: _OwnScopes = {}
         for name, spans in self._js_binding_index(func_node, root, language).items():
-            for span in spans:
-                scopes.setdefault(span, {})[name] = None
+            for start, end, _ in spans:
+                scopes.setdefault((start, end), {})[name] = None
         annotated: _OwnAnnotations = {}
         # A first-party interface parameter types as it does in the
         # function's own map (#2524); a `var` redeclaring it wins below.
@@ -609,7 +612,7 @@ class JsTypeInferenceEngine:
             ):
                 return True
             spans = self._js_binding_index(scope, root, language).get(name, ())
-            if any(start <= pos < end for start, end in spans):
+            if any(start <= pos < end for start, end, _ in spans):
                 return True
         return False
 
@@ -1584,6 +1587,8 @@ class JsTypeInferenceEngine:
                 class_qn = self._resolve_js_class_name(class_name, module_qn)
                 return class_qn or class_name
 
+            return self._namespace_constructor_type(value_node, module_qn, language)
+
         elif value_node.type == cs.TS_CALL_EXPRESSION and (
             call_type := self._infer_js_call_value_type(value_node, module_qn)
         ):
@@ -1594,6 +1599,73 @@ class JsTypeInferenceEngine:
             node_type=value_node.type,
         )
         return None
+
+    def _namespace_constructor_type(
+        self,
+        value: ASTNode,
+        module_qn: str,
+        language: cs.SupportedLanguage | None,
+    ) -> str | None:
+        constructor = ut.constructor_of(value)
+        if constructor is None or constructor.type != cs.TS_MEMBER_EXPRESSION:
+            return None
+        obj = constructor.child_by_field_name(cs.FIELD_OBJECT)
+        prop = constructor.child_by_field_name(cs.FIELD_PROPERTY)
+        if (
+            obj is None
+            or obj.type != cs.TS_IDENTIFIER
+            or prop is None
+            or prop.type != cs.TS_PROPERTY_IDENTIFIER
+        ):
+            return None
+        namespace, name = safe_decode_text(obj), safe_decode_text(prop)
+        imports = self.import_processor
+        if (
+            not namespace
+            or not name
+            or not imports.binds_js_whole_module(module_qn, namespace)
+        ):
+            return None
+        target = imports.import_mapping.get(module_qn, {}).get(namespace)
+        import_site = imports.js_import_site_start(module_qn, namespace)
+        if not target or self._js_bound_by_enclosing_scope(
+            value, namespace, language, import_site=import_site
+        ):
+            return None
+        candidate = f"{target}{cs.SEPARATOR_DOT}{name}"
+        qn = imports.follow_js_reexports(
+            candidate,
+            imports.module_qn_to_file_path,
+            self.function_registry,
+            require_exported=True,
+        )
+        return (
+            qn
+            if self._is_exported_namespace_class(target, name, candidate, qn)
+            else None
+        )
+
+    def _is_exported_namespace_class(
+        self, target: str, name: str, candidate: str, qn: str
+    ) -> bool:
+        # Reject non-classes, module-private declarations, and declarations
+        # registered on the target barrel that are not exported under `name`
+        # (Greptile P1, #4154).
+        if (
+            not qn
+            or self.function_registry.get(qn) != NodeType.CLASS
+            or self.function_registry.is_module_private(qn)
+        ):
+            return False
+        if qn != candidate:
+            return True
+        imports = self.import_processor
+        barrel = js_ts_module_qn(target, imports.module_qn_to_file_path)
+        barrel_exports = imports.js_export_bindings.get(barrel) if barrel else None
+        if not barrel_exports:
+            return False
+        export = barrel_exports.get(name)
+        return export is not None and export.target == qn
 
     def _infer_js_call_value_type(
         self, value_node: ASTNode, module_qn: str
@@ -2032,10 +2104,96 @@ class JsTypeInferenceEngine:
         return any(
             start <= pos < end
             for callable_node in callables
-            for start, end in self._js_binding_index(callable_node, root, language).get(
+            for start, end, _ in self._js_binding_index(
+                callable_node, root, language
+            ).get(name, ())
+        )
+
+    @staticmethod
+    def _js_require_decl_start(node: ASTNode) -> tuple[int, int] | None:
+        if node.type != cs.TS_VARIABLE_DECLARATOR or node.parent is None:
+            return None
+        target = node.child_by_field_name(cs.FIELD_NAME)
+        value = node.child_by_field_name(cs.FIELD_VALUE)
+        if (
+            target is None
+            or target.type != cs.TS_IDENTIFIER
+            or value is None
+            or value.type != cs.TS_CALL_EXPRESSION
+        ):
+            return None
+        func = value.child_by_field_name(cs.FIELD_FUNCTION)
+        if (
+            func is None
+            or func.type != cs.TS_IDENTIFIER
+            or safe_decode_text(func) != cs.IMPORT_REQUIRE
+        ):
+            return None
+        parent = node.parent
+        return parent.start_point[0] + 1, parent.start_point[1]
+
+    def _js_bound_by_enclosing_scope(
+        self,
+        site: ASTNode,
+        name: str,
+        language: cs.SupportedLanguage | None,
+        *,
+        import_site: tuple[int, int] | None = None,
+    ) -> bool:
+        # True when `name` is bound by an enclosing callable, class static
+        # block, named function/class expression, or module-level block, loop,
+        # switch, or catch scope (Greptile P1, #4154), excluding the
+        # declaration supplying `import_site`.
+        scopes: list[ASTNode] = []
+        root = site
+        current = site.parent
+        while current is not None:
+            if (
+                current.type in _JS_SELF_NAMED_EXPRESSIONS
+                and self._js_declared_name(current) == name
+            ):
+                return True
+            if (
+                current.type in _JS_NESTED_CALLABLE_TYPES
+                or current.type == cs.TS_CLASS_STATIC_BLOCK
+            ):
+                scopes.append(current)
+            root = current
+            current = current.parent
+        pos = site.start_byte
+        if any(
+            start <= pos < end and (import_site is None or decl_start != import_site)
+            for scope in scopes
+            for start, end, decl_start in self._js_binding_index(
+                scope, root, language
+            ).get(name, ())
+        ):
+            return True
+        return any(
+            start <= pos < end and (import_site is None or decl_start != import_site)
+            for start, end, decl_start in self._js_module_block_binding_index(root).get(
                 name, ()
             )
         )
+
+    def _reset_binding_cache(self, root: ASTNode) -> None:
+        if self._binding_root is None or self._binding_root.id != root.id:
+            self._binding_root = root
+            self._binding_module_strict = self._js_module_is_strict(root)
+            self._binding_indexes = {}
+            self._module_block_binding_index = None
+
+    def _js_module_block_binding_index(self, root: ASTNode) -> _JsBindingIndex:
+        self._reset_binding_cache(root)
+        if self._module_block_binding_index is None:
+            whole = (root.start_byte, root.end_byte)
+            raw = self._js_build_binding_index(root, strict=True)
+            self._module_block_binding_index = {
+                bound: narrowed
+                for bound, spans in raw.items()
+                if (narrowed := [entry for entry in spans if entry[:2] != whole])
+            }
+        return self._module_block_binding_index
 
     def _js_binding_index(
         self,
@@ -2045,10 +2203,7 @@ class JsTypeInferenceEngine:
     ) -> _JsBindingIndex:
         # Scanning the callable at every construction made a function with n
         # constructions cost O(n^2); each callable is indexed once per file.
-        if self._binding_root is None or self._binding_root.id != root.id:
-            self._binding_root = root
-            self._binding_module_strict = self._js_module_is_strict(root)
-            self._binding_indexes = {}
+        self._reset_binding_cache(root)
         key = (callable_node.start_byte, callable_node.end_byte)
         index = self._binding_indexes.get(key)
         if index is None:
@@ -2065,7 +2220,7 @@ class JsTypeInferenceEngine:
         self, callable_node: ASTNode, strict: bool
     ) -> _JsBindingIndex:
         index: _JsBindingIndex = {}
-        whole = (callable_node.start_byte, callable_node.end_byte)
+        whole = (callable_node.start_byte, callable_node.end_byte, None)
         for name in self._js_parameter_names(callable_node):
             index.setdefault(name, []).append(whole)
         stack: list[ASTNode] = [
@@ -2075,8 +2230,9 @@ class JsTypeInferenceEngine:
             node = stack.pop()
             names, span = self._js_node_bindings(node, callable_node, strict)
             if span is not None:
+                entry = (span[0], span[1], self._js_require_decl_start(node))
                 for name in names:
-                    index.setdefault(name, []).append(span)
+                    index.setdefault(name, []).append(entry)
             # Nested callables and classes own what they declare inside.
             if (
                 node.type not in _JS_NESTED_CALLABLE_TYPES
