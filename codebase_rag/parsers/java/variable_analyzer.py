@@ -318,15 +318,12 @@ class JavaVariableAnalyzerMixin:
                 "type_pattern",
                 "record_pattern_component",
             ):
-                patterns.extend(
-                    (
-                        start,
-                        end,
-                        name,
-                        self._resolve_java_type_name(written, module_qn, current),
-                    )
-                    for start, end, name, written in java_pattern(current)
-                )
+                for start, end, name, written in java_pattern(current):
+                    # Treat the pattern as a local for the write pass too.
+                    # Its scope ends at the edge of the matching arm.
+                    found.setdefault(name, []).append((start, end, current))
+                    bound = self._resolve_java_type_name(written, module_qn, current)
+                    patterns.append((start, end, name, bound))
             if current.type == cs.TS_ASSIGNMENT_EXPRESSION and (
                 name := _assigned_local(current)
             ):
@@ -576,6 +573,10 @@ class JavaVariableAnalyzerMixin:
         # it in the flat map, against the active types in scope at its site
         # (with `name` excluded so no other write of `name` answers for it).
         match node.type:
+            case cs.TS_JAVA_INSTANCEOF | "type_pattern" | "record_pattern_component":
+                for _, _, variable, written in java_pattern(node):
+                    if variable == name:
+                        return self._resolve_java_type_name(written, module_qn, node)
             case cs.TS_FORMAL_PARAMETER:
                 self._process_formal_parameter(node, scratch, module_qn)
             case cs.TS_SPREAD_PARAMETER:

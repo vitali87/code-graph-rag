@@ -244,3 +244,46 @@ export function either(x: any) {
     assert (8, "Square.area", "exact") in sites
     assert not any(line == 5 and target == "Circle.area" for line, target, _ in sites)
     assert not any(line == 12 for line, _, _ in sites)
+
+
+@pytest.mark.parametrize(
+    ("language", "ext"), [("javascript", "js"), ("typescript", "ts")]
+)
+def test_condition_write_ends_narrowing(
+    temp_repo: Path, language: str, ext: str
+) -> None:
+    files = {
+        f"guard.{ext}": """class Circle { area() {return 1} }
+class Square { area() {return 2} }
+export function run(x) {
+  if (x instanceof Circle && (x = new Square())) x.area()
+  if (x instanceof Circle && x.area()) x.area()
+}
+"""
+    }
+    sites = _calls(temp_repo, language, files)
+    assert not any(line == 4 and target == "Circle.area" for line, target, _ in sites)
+    assert (5, "Circle.area", "exact") in sites
+
+
+def test_java_pattern_reassignment(temp_repo: Path) -> None:
+    files = {
+        "Cases.java": """class Circle { int area() {return 1;} }
+class SpecialCircle extends Circle { int area() {return 2;} }
+class Cases {
+  void run(Object o) {
+    if (o instanceof Circle c) {
+      c.area();
+      c = new SpecialCircle();
+      c.area();
+    }
+    if (o instanceof Circle c) c.area();
+  }
+}
+"""
+    }
+    assert _calls(temp_repo, "java", files) == {
+        (6, "Circle.area()", "exact"),
+        (8, "SpecialCircle.area()", "exact"),
+        (10, "Circle.area()", "exact"),
+    }

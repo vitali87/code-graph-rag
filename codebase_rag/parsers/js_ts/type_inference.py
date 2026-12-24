@@ -716,7 +716,7 @@ class JsTypeInferenceEngine:
         """
         found: dict[str, list[tuple[int, int, ASTNode]]] = {}
         assigned: dict[str, list[tuple[ASTNode, ASTNode]]] = {}
-        narrowed: list[SpanBinding] = []
+        narrowed: list[list[SpanBinding]] = []
         self._scoped_parameters(caller_node, found)
         stack: list[tuple[ASTNode, ASTNode]] = [
             (child, caller_node)
@@ -735,7 +735,8 @@ class JsTypeInferenceEngine:
             ):
                 assigned.setdefault(name, []).append((node, owner))
             elif node.type == cs.TS_BINARY_EXPRESSION:
-                narrowed.extend(self._instanceof_bindings(node, module_qn))
+                if regions := self._instanceof_bindings(node, module_qn):
+                    narrowed.append(regions)
             else:
                 self._scoped_binding(node, owner, found)
             stack.extend(
@@ -751,20 +752,27 @@ class JsTypeInferenceEngine:
             local_var_types,
         )
         bindings = self._scoped_spans(names)
-        for start, end, name, bound in narrowed:
-            # Any assignment to this variable can end its narrowing, even
-            # when we cannot infer the replacement's type.
-            for write, _ in assigned.get(name, ()):
-                if start <= write.start_byte < end:
-                    end = write.start_byte
-            bindings.append((start, end, name, bound))
-            # A callback parameter or local inside the branch can shadow
-            # the tested variable, even if the inner binding is untyped.
-            bindings.extend(
-                (left, right, name, typed or cs.UNTYPED_SPAN_BINDING)
-                for left, right, typed in names.spans.get(name, ())
-                if start < left and right <= end
-            )
+        for regions in narrowed:
+            # The right operands of && and the body share one test. A
+            # write in an operand also invalidates the later regions.
+            for start, end, name, bound in regions:
+                stop = min(
+                    (
+                        write.start_byte
+                        for write, _ in assigned.get(name, ())
+                        if start <= write.start_byte < end
+                    ),
+                    default=end,
+                )
+                bindings.append((start, stop, name, bound))
+                # An untyped callback parameter can shadow the tested name.
+                bindings.extend(
+                    (left, right, name, typed or cs.UNTYPED_SPAN_BINDING)
+                    for left, right, typed in names.spans.get(name, ())
+                    if start < left and right <= stop
+                )
+                if stop < end:
+                    break
         return bindings
 
     def _instanceof_bindings(self, node: ASTNode, module_qn: str) -> list[SpanBinding]:
