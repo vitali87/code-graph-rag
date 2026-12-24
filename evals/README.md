@@ -1325,6 +1325,28 @@ uv run python -m evals.csharp_l1 --target /path/to/csharp/repo --project-name my
 
 Validated on `App-vNext/Polly` (~6,550 nodes): nodes/DEFINES/DEFINES_METHOD 0.9998, INHERITS and IMPLEMENTS exact 1.0 (224 and 147 edges, same-scope arity pairs included per #764), spans 0.9997. The residual is exactly the documented preprocessor-split artifact.
 
+## Deployment evidence
+
+Run `uv run --extra treesitter-full python -m evals.deployment` for two
+pinned multi-service examples. The optional `--cache` directory must be
+disposable. The runner indexes the manifests in a fresh SQLite graph, then
+the selected service entry files. It needs the JavaScript grammar and
+does not build containers or install application dependencies.
+
+| Sample | Configuration links | Host mappings | Missing definitions |
+| --- | ---: | ---: | ---: |
+| [Kubernetes_demo](https://github.com/BalaAnbalagan/Kubernetes_demo/tree/21a626cc9694306dc23ded5b67c652c765941924) | 8/8 | 25/25 | 0 |
+| [cicd-microservices-k8s-demo](https://github.com/jackpac2/cicd-microservices-k8s-demo/tree/f0edb2410f9725559e482efe57b1e8216ab53681) | 4/4 | 15/15 | 8/8 |
+
+Compare definition paths, consuming projects and variable names with the
+hand-labelled set in `evals/deployment.py`. Host labels include the Compose
+name, the Kubernetes short name and three DNS spellings per service.
+Unresolved labels use the environment, project and name. No labelled
+definition was flagged as missing in either sample. The JavaScript sample's
+eight missing definitions include code with fallbacks. This measures
+manifest coverage on two small samples. It cannot establish that an
+application will start or that a cluster allows a connection.
+
 ## Database column access
 
 ```bash

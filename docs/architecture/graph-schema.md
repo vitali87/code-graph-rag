@@ -32,6 +32,9 @@ A label marked opt-in belongs to a [capture group](#capture-groups) that a defau
 | Resource (opt-in: [`io`](#capture-groups)) | `{qualified_name: string, name: string, kind: string, project: string?}` |
 | Table (opt-in: [`schema`](#capture-groups)) | `{qualified_name: string, name: string, schema: string, project: string, path: string, start_line: int, end_line: int, source_kind: string, database_ids: list[string]?}` |
 | Column (opt-in: [`schema`](#capture-groups)) | `{qualified_name: string, name: string, project: string, path: string, start_line: int, data_type: string?, nullable: boolean?, is_primary_key: boolean?}` |
+| Service (opt-in: [`deployment`](#capture-groups)) | `{qualified_name: string, name: string, project: string, environment: string, hostnames: list[string], ports: list[string], image: string?, build_context: string?, source: string, path: string, start_line: int}` |
+| Environment (opt-in: [`deployment`](#capture-groups)) | `{qualified_name: string, name: string, project: string, source: string, path: string, start_line: int}` |
+| ConfigKey (opt-in: [`deployment`](#capture-groups)) | `{qualified_name: string, key: string, kind: string, project: string, environment: string, origin: string?, path: string, start_line: int, has_value: boolean}` |
 | Section | `{qualified_name: string, name: string, heading_level: int, start_line: int, end_line: int, path: string, absolute_path: string}` |
 | Pattern (opt-in: [`findings`](#capture-groups)) | `{qualified_name: string, name: string, message: string, start_line: int, end_line: int, path: string, snippet: string?}` |
 | CodeSmell (opt-in: [`findings`](#capture-groups)) | `{qualified_name: string, name: string, message: string, start_line: int, end_line: int, path: string, snippet: string?}` |
@@ -94,6 +97,14 @@ Every relationship type belongs to exactly one [capture group](#capture-groups).
 | Module, Function, Method | WRITES_TO (opt-in: [`io`](#capture-groups)) | Resource |
 | Module, Function, Method, Resource | FLOWS_TO (opt-in: [`io`](#capture-groups)) | Module, Function, Method, Resource |
 | Function, Method, File | EXPOSES (opt-in: [`io`](#capture-groups)) | Resource |
+| Project | HAS_SERVICE (opt-in: [`deployment`](#capture-groups)) | Service |
+| Project | HAS_ENVIRONMENT (opt-in: [`deployment`](#capture-groups)) | Environment |
+| Environment | HAS_CONFIG (opt-in: [`deployment`](#capture-groups)) | ConfigKey |
+| Environment | DEPLOYS (opt-in: [`deployment`](#capture-groups)) | Service |
+| Service | BUILDS (opt-in: [`deployment`](#capture-groups)) | Project |
+| Service | INJECTS (opt-in: [`deployment`](#capture-groups)) | ConfigKey |
+| ConfigKey | DEFINES_ENV (opt-in: [`deployment`](#capture-groups)) | Resource |
+| Service | MAY_REACH (opt-in: [`deployment`](#capture-groups)) | Service |
 | Project | HAS_TABLE (opt-in: [`schema`](#capture-groups)) | Table |
 | File | DEFINES_TABLE (opt-in: [`schema`](#capture-groups)) | Table |
 | File | ALTERS_TABLE (opt-in: [`schema`](#capture-groups)) | Table |
@@ -118,6 +129,31 @@ Every relationship type belongs to exactly one [capture group](#capture-groups).
 <!-- /SECTION:relationship_schemas -->
 
 `REFERENCES` records a non-call mention of a callable or class (a function passed as a value, a callback stored in a dict, a Java method reference such as `Acc::add`). A template tag such as `<ArticleMeta />` can also reference an imported component module in [Vue, Svelte or Astro](language-support.md#vue-svelte-and-astro-components). `INSTANTIATES` records a class being constructed; a Java constructor reference (`Acc::new`) instantiates its class and references each declared constructor. Both belong to the default `calls` capture group. The findings relationships (`IMPLEMENTS_PATTERN`, `HAS_SMELL`, `HAS_VULNERABILITY`) are opt-in with the `findings` capture group.
+
+### Deployment and configuration
+
+The [deployment](../guide/deployment.md) capture group connects a manifest
+owner to `Service` through `HAS_SERVICE` and to `Environment` through
+`HAS_ENVIRONMENT`. An environment `DEPLOYS` services and owns `ConfigKey`
+nodes through `HAS_CONFIG`. For example, `environment::infra::compose:default`
+can deploy `service::infra::api` and define
+`config::infra::compose:default::RATE_LIMIT`. Duplicate service names add
+the environment to the identity. Duplicate declarations add their origin and
+line. A configuration node keeps `has_value`, kind, key and location only.
+
+`BUILDS` goes from a service to its code project. The `via` property records
+whether the match came from context, image or Dockerfile. `INJECTS.as_name`
+is the variable a service sees, which may differ from a secret's key.
+`DEFINES_ENV.project` identifies the consuming project on a link from the
+definition to a shared `ENV` resource. Follow `READS_FROM` backwards to the
+code, limiting readers to that project. In the absence of a build match a
+key may link to readers in multiple projects by spelling alone.
+
+`MAY_REACH` is directed. Its `via` identifies the source of the declaration.
+With `io` capture the network-to-endpoint `RESOLVES_TO` link records
+`resolution` as `exact` for an unambiguous deployment host or `heuristic`
+for a fallback. With `schema` capture, shared injection of one
+`DATABASE_URL` declaration can produce `SAME_TABLE` with `via=deployment`.
 
 ### Tables and columns
 
@@ -269,6 +305,7 @@ Which parts of the schema above an index writes is chosen per capture group. Eve
 | `types` | ✓ | - | IMPLEMENTS_MODULE, INHERITS, IMPLEMENTS, OVERRIDES, RETURNS, ACCEPTS | Inheritance, interface and module implementation, method overrides, and the project types a signature returns or accepts. |
 | `imports` | ✓ | - | IMPORTS, EXPORTS, EXPORTS_MODULE, DEPENDS_ON_EXTERNAL, LINKS_TO | Imports and exports between modules, the project's external package dependencies, and document links to files. |
 | `schema` | - | Table, Column | HAS_TABLE, DEFINES_TABLE, ALTERS_TABLE, HAS_COLUMN, MAPS_TO, READS_TABLE, WRITES_TABLE, READS_COLUMN, WRITES_COLUMN, SAME_TABLE | Database tables and columns, migrations, ORM mappings and the code that reads and writes them. |
+| `deployment` | - | Service, Environment, ConfigKey | HAS_SERVICE, HAS_ENVIRONMENT, HAS_CONFIG, DEPLOYS, BUILDS, INJECTS, DEFINES_ENV, MAY_REACH | Deployment services, environments and configuration keys, with network paths and links to code that reads them. |
 | `io` | - | Resource | READS_FROM, WRITES_TO, FLOWS_TO, EXPOSES, RESOLVES_TO | External resources code reads, writes or exposes (files, environment variables, network, databases, endpoints), value flow between them, and client calls resolved to the endpoints they reach. |
 | `findings` | - | Pattern, CodeSmell, SecurityIssue | IMPLEMENTS_PATTERN, HAS_SMELL, HAS_VULNERABILITY | ast-grep findings on each module: design patterns, code smells and security issues. |
 | `glosses` | - | Gloss | ANNOTATES, MENTIONS | Notes agents write about definitions with the annotate MCP tool, rather than anything parsed from source. |

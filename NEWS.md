@@ -11,6 +11,7 @@ the README. The release workflow prepends feature entries via
 (dropping non-feature themes), and moves the marker below the block it
 inserted; hand edits remain welcome between releases and render too.
 
+- **Deployment** — Trace configuration keys to code, check for missing definitions and compare service calls with Compose and Kubernetes network paths.
 - **Database Schema Tier** — Trace SQL and ORM reads and writes to columns, check migrations across services, and compare models with the current schema using `cgr schema`.
 - **Integration Updates**: Improved support for various languages including Solidity, Dart, PHP, and Java.
 <!-- latest-release-end -->

@@ -133,6 +133,9 @@ message GraphCodeIndex {
       Constant constant = 26;
       Table table = 27;
       Column column = 28;
+      Service service = 29;
+      Environment environment = 30;
+      ConfigKey config_key = 31;
     }
   }
 
@@ -197,6 +200,14 @@ message GraphCodeIndex {
       READS_COLUMN = 44;
       WRITES_COLUMN = 45;
       SAME_TABLE = 46;
+      HAS_SERVICE = 47;
+      HAS_ENVIRONMENT = 48;
+      HAS_CONFIG = 49;
+      DEPLOYS = 50;
+      BUILDS = 51;
+      INJECTS = 52;
+      DEFINES_ENV = 53;
+      MAY_REACH = 54;
     }
 
     RelationshipType type = 1;
@@ -493,6 +504,42 @@ message GraphCodeIndex {
     optional string data_type = 6;
     optional bool nullable = 7;
     optional bool is_primary_key = 8;
+  }
+
+  // Deployment metadata never contains configuration values.
+  message Service {
+    string qualified_name = 1;
+    string name = 2;
+    string project = 3;
+    string environment = 4;
+    repeated string hostnames = 5;
+    repeated string ports = 6;
+    optional string image = 7;
+    optional string build_context = 8;
+    string source = 9;
+    string path = 10;
+    int32 start_line = 11;
+  }
+
+  message Environment {
+    string qualified_name = 1;
+    string name = 2;
+    string project = 3;
+    string source = 4;
+    string path = 5;
+    int32 start_line = 6;
+  }
+
+  message ConfigKey {
+    string qualified_name = 1;
+    string key = 2;
+    string kind = 3;
+    string project = 4;
+    string environment = 5;
+    optional string origin = 6;
+    string path = 7;
+    int32 start_line = 8;
+    bool has_value = 9;
   }
 
   // An external I/O resource a callable reads from or writes to

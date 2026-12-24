@@ -2391,6 +2391,24 @@ NODE_SCHEMAS: tuple[NodeSchema, ...] = (
         "start_line: int, data_type: string?, nullable: boolean?, is_primary_key: boolean?}",
     ),
     NodeSchema(
+        NodeLabel.SERVICE,
+        "{qualified_name: string, name: string, project: string, "
+        "environment: string, hostnames: list[string], ports: list[string], "
+        "image: string?, build_context: string?, source: string, path: string, "
+        "start_line: int}",
+    ),
+    NodeSchema(
+        NodeLabel.ENVIRONMENT,
+        "{qualified_name: string, name: string, project: string, source: string, "
+        "path: string, start_line: int}",
+    ),
+    NodeSchema(
+        NodeLabel.CONFIG_KEY,
+        "{qualified_name: string, key: string, kind: string, project: string, "
+        "environment: string, origin: string?, path: string, start_line: int, "
+        "has_value: boolean}",
+    ),
+    NodeSchema(
         NodeLabel.SECTION,
         "{qualified_name: string, name: string, heading_level: int, "
         "start_line: int, end_line: int, path: string, absolute_path: string}",
@@ -2415,6 +2433,15 @@ class RelationshipPropertySchema(NamedTuple):
 # every CALLS/REFERENCES/INSTANTIATES edge locates its producing expression
 # and every IMPORTS edge its statement; FLOWS_TO carries its conduit shape.
 RELATIONSHIP_PROPERTY_SCHEMAS: tuple[RelationshipPropertySchema, ...] = (
+    RelationshipPropertySchema((RelationshipType.INJECTS,), "{as_name: string}"),
+    RelationshipPropertySchema((RelationshipType.DEFINES_ENV,), "{project: string}"),
+    RelationshipPropertySchema(
+        (RelationshipType.BUILDS, RelationshipType.MAY_REACH), "{via: string}"
+    ),
+    RelationshipPropertySchema(
+        (RelationshipType.RESOLVES_TO,),
+        "{resolution: string?, lead_prefix: string?, mount_prefix: string?}",
+    ),
     RelationshipPropertySchema((RelationshipType.DEFINES_TABLE,), "{step: int}"),
     RelationshipPropertySchema(
         (RelationshipType.ALTERS_TABLE,),
@@ -2670,6 +2697,30 @@ RELATIONSHIP_SCHEMAS: tuple[RelationshipSchema, ...] = (
         (NodeLabel.FUNCTION, NodeLabel.METHOD, NodeLabel.FILE),
         RelationshipType.EXPOSES,
         (NodeLabel.RESOURCE,),
+    ),
+    RelationshipSchema(
+        (NodeLabel.PROJECT,), RelationshipType.HAS_SERVICE, (NodeLabel.SERVICE,)
+    ),
+    RelationshipSchema(
+        (NodeLabel.PROJECT,), RelationshipType.HAS_ENVIRONMENT, (NodeLabel.ENVIRONMENT,)
+    ),
+    RelationshipSchema(
+        (NodeLabel.ENVIRONMENT,), RelationshipType.HAS_CONFIG, (NodeLabel.CONFIG_KEY,)
+    ),
+    RelationshipSchema(
+        (NodeLabel.ENVIRONMENT,), RelationshipType.DEPLOYS, (NodeLabel.SERVICE,)
+    ),
+    RelationshipSchema(
+        (NodeLabel.SERVICE,), RelationshipType.BUILDS, (NodeLabel.PROJECT,)
+    ),
+    RelationshipSchema(
+        (NodeLabel.SERVICE,), RelationshipType.INJECTS, (NodeLabel.CONFIG_KEY,)
+    ),
+    RelationshipSchema(
+        (NodeLabel.CONFIG_KEY,), RelationshipType.DEFINES_ENV, (NodeLabel.RESOURCE,)
+    ),
+    RelationshipSchema(
+        (NodeLabel.SERVICE,), RelationshipType.MAY_REACH, (NodeLabel.SERVICE,)
     ),
     RelationshipSchema(
         (NodeLabel.PROJECT,), RelationshipType.HAS_TABLE, (NodeLabel.TABLE,)

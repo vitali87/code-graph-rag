@@ -45,6 +45,8 @@ Every top-level command, from the CLI's own help registry:
 | `cgr daemon` | Manage the shared Memgraph and Qdrant stack |
 | `cgr trace` | Ingest runtime call traces as dynamic CALLS edges |
 | `cgr edits` | Show or undo recorded edit transactions (multi-file edits applied through cgr). |
+| `cgr config` | Find missing or unused configuration and trace keys to readers. |
+| `cgr topology` | Compare declared service paths with observed requests. |
 | `cgr schema` | Find database columns, their readers and writers, migration risks and ORM drift. |
 | `cgr graph` | Deterministic graph queries (resolve, definition, callers, callees, implementors, overrides, importers, tests-reaching) as JSON, no LLM. |
 | `cgr check` | Report the structural delta of the working tree against a git ref: dangling callers and importers, arity findings, new duplicates, new import cycles, tests reaching the edited symbols. |
@@ -116,7 +118,7 @@ cgr start --repo-path /path/to/repo [OPTIONS]
 | `--batch-size` | Flush to Memgraph after this many buffered nodes or relationships. [x>=1] |
 | `--project-name` | Project name to store in the graph. Defaults to the directory name plus an 8-hex hash of its absolute path (e.g. myrepo__1a2b3c4d), so two checkouts on one machine get different names barring a rare hash collision; machines that sync into one graph should each pass their own name, since the same path hashes alike on every machine. cgr status lists the names already stored. A chosen name has no hash: syncing a repository under a name another repository already indexes needs --yes and replaces that project. |
 | `--exclude` | Exclude paths matching PATTERN from indexing. Repeat the option to add patterns. |
-| `--capture` | Capture GROUP on top of the defaults (structure, calls, types, imports). Opt-in groups: schema, io, findings, glosses, parameters, fields, enum_variants, constants. +NAME adds and -NAME drops a GROUP or a relationship type such as OVERRIDES; all or none replaces the selection, so none first captures only what follows (none,structure). Repeatable or comma-separated; later values override CGR_CAPTURE. An unknown group or type is an error. |
+| `--capture` | Capture GROUP on top of the defaults (structure, calls, types, imports). Opt-in groups: schema, deployment, io, findings, glosses, parameters, fields, enum_variants, constants. +NAME adds and -NAME drops a GROUP or a relationship type such as OVERRIDES; all or none replaces the selection, so none first captures only what follows (none,structure). Repeatable or comma-separated; later values override CGR_CAPTURE. An unknown group or type is an error. |
 | `--interactive-setup` | Choose which detected directories remain included. |
 | `--ask-agent`, `-a` | Ask one question, write the answer to stdout, and exit. |
 | `--output-format` | Format --ask-agent output as table or json. [default: table] |
@@ -268,6 +270,19 @@ cgr dead-code [OPTIONS]
 
 ![cgr dead-code --project-name listing unreachable C functions in pallets/markupsafe](../assets/demos/cli-dead-code.gif)
 
+### `cgr config` and `cgr topology`
+
+Index code and manifests with `--capture +deployment,+io`. Select a project with
+`--project` / `-p` or `--repo-path`. All four commands support `--json`. See
+[Deployment](deployment.md) for a multi-project example and scope rules.
+
+| Command | Result |
+| --- | --- |
+| `cgr config unresolved [--environment NAME] [--strict]` | Reads without a definition by service and environment. `--strict` returns 1 on findings. |
+| `cgr config unused [--secret / --dockerfile]` | Definitions with no reader. Choose up to one kind filter. `--secrets` is an alias for `--secret`. |
+| `cgr config impact KEY` | Definitions, injection sites, readers and upstream HTTP handlers for a case-sensitive key. |
+| `cgr topology [--dot]` | Services and directed paths seen in code, declared in manifests or both. `--dot` and `--json` are mutually exclusive. |
+
 ### `cgr schema`
 
 Index with `--capture +schema`. Each command accepts `--project` / `-p`,
@@ -341,7 +356,7 @@ cgr index -o ./index-output --repo-path ./my-project
 | `--output-proto-dir`, `-o` | Write protobuf index files under DIRECTORY. [required] |
 | `--split-index` | Write separate nodes.bin and relationships.bin files. |
 | `--exclude` | Exclude paths matching PATTERN from indexing. Repeat the option to add patterns. |
-| `--capture` | Capture GROUP on top of the defaults (structure, calls, types, imports). Opt-in groups: schema, io, findings, glosses, parameters, fields, enum_variants, constants. +NAME adds and -NAME drops a GROUP or a relationship type such as OVERRIDES; all or none replaces the selection, so none first captures only what follows (none,structure). Repeatable or comma-separated; later values override CGR_CAPTURE. An unknown group or type is an error. |
+| `--capture` | Capture GROUP on top of the defaults (structure, calls, types, imports). Opt-in groups: schema, deployment, io, findings, glosses, parameters, fields, enum_variants, constants. +NAME adds and -NAME drops a GROUP or a relationship type such as OVERRIDES; all or none replaces the selection, so none first captures only what follows (none,structure). Repeatable or comma-separated; later values override CGR_CAPTURE. An unknown group or type is an error. |
 | `--interactive-setup` | Choose which detected directories remain included. |
 <!-- /SECTION:cli_options_index -->
 

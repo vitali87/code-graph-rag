@@ -90,6 +90,11 @@ cgr daemon up
 | `overrides` | Methods overriding a method, and the method it overrides (OVERRIDES edges in both directions). Direct only by default; `depth` > 1 follows each direction on its own (the overriders' overriders, and what the overridden method overrides in turn), each row then carrying its `depth` and the method it was reached `through`. Deterministic: fixed graph queries, no LLM, same graph gives the same JSON. Use this instead of query_code_graph whenever you know the exact name or location.  |
 | `importers` | Modules that import a module, with each import statement's line, column, bound alias and imported symbol. Direct importers only, unless `through_reexports` is true: then also the modules that reach it through a re-export (a package `__init__.py`, a Rust `pub use`, an `index.ts` barrel), each row with `via`, the import statements it came through, consumer side first (empty for a direct importer). `col` and `end_col` are 0-based UTF-8 byte offsets into the line; `col_char` and `end_col_char` are the same positions in characters (Unicode code points, what string indexing counts), absent when the file cannot be read from this server's checkout of the project or is a Java source of a Lombok build, which may have been parsed from its delombok expansion. Deterministic: fixed graph queries, no LLM, same graph gives the same JSON. Use this instead of query_code_graph whenever you know the exact name or location.  |
 | `tests_reaching` | Test functions and methods from which a qualified name is reachable through CALLS / REFERENCES / INSTANTIATES, with the distance and the symbol each test reaches it through: what to run after editing it. Deterministic: fixed graph queries, no LLM, same graph gives the same JSON. Use this instead of query_code_graph whenever you know the exact name or location.  |
+| `services` | List deployment services, their hosts, ports and indexed projects. |
+| `config_readers` | List callers that read this key, including aliases and exposed HTTP handlers. |
+| `config_definitions` | Find definitions and service injections of a key without returning values. |
+| `unresolved_config` | Find environment reads without a definition in the selected deployment. |
+| `topology` | Compare deployed network paths with resolved requests for this project or service. |
 | `tables` | List current database tables with source files and origins. Uses the selected project's schema capture only. Index with --capture +schema. |
 | `columns` | List a table's current columns with types, nullability, keys and read/write counts. A qualified name can be a flow_verdict sink. With io and schema enabled a matched SQL bind can carry a resource value to a terminating_column. Uses the selected project's schema capture only. Index with --capture +schema. |
 | `column_readers` | Find SQL and ORM readers of a column, including known upstream HTTP handlers. Uses the selected project's schema capture only. Index with --capture +schema. |
@@ -147,6 +152,23 @@ not hold. A refusal is a result with `isError: true` and the JSON
 `{"error": "..."}`, naming close matches when there are any, so `[]` always
 means the name is in the graph and nothing matches it. `definition` still
 answers `found: false` for a qualified name it does not find.
+
+### Scope reads by service
+
+The [deployment guide](deployment.md) shows how to capture services and
+their configuration. Start with `services(project="infra")` to see their
+qualified names, hosts and project mappings. In tools whose input schema
+includes `service`, choose either `project` or `service`. A short service name
+must be unique. The full name, for example `service::infra::api`, also works.
+
+`endpoints(service="api")` reads the project built by the service.
+`config_definitions(key="TOKEN", service="api")` follows injections,
+`config_readers(key="TOKEN", service="api")` returns code locations,
+and `unresolved_config(project="infra", environment="compose:default")`
+shows which services lack definitions. `topology(service="api")` includes
+the service's incoming and outgoing paths. A workspace must include the
+manifest owner and the built project. A service with no project mapping is
+listed, but cannot select a code project for tools such as `callers`.
 
 ### Read-only mode and tool annotations
 

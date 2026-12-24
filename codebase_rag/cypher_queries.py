@@ -104,6 +104,9 @@ CYPHER_PROJECT_CAPTURE = (
     "RETURN p.captured_relationships AS captured_relationships, "
     "p.root_path AS root_path"
 )
+CYPHER_DEPLOYMENT_PRESENT = (
+    "MATCH (e:Environment) RETURN e.qualified_name AS qualified_name LIMIT 1"
+)
 # A sync's claim on a project name (issue #2411): one statement, so two syncs
 # of the same unowned name cannot both read "no owner" before either writes.
 # The first claim records its root; every later one, this repository's own
@@ -336,6 +339,7 @@ _CONTAINMENT_REL_LIST = (
 _DEFINITION_RELS = (
     "DEFINES|DEFINES_METHOD|HAS_PARAMETER|HAS_FIELD|HAS_VARIANT|DEFINES_CONSTANT|"
     "IMPLEMENTS_PATTERN|HAS_SMELL|HAS_VULNERABILITY|HAS_TABLE|HAS_COLUMN"
+    "|HAS_SERVICE|HAS_ENVIRONMENT|HAS_CONFIG"
 )
 
 
@@ -513,7 +517,13 @@ CYPHER_DELETE_PROJECT_IF_ROOT = _delete_project(
 
 # Namespaced identities such as table::api::public.users are outside
 # the dotted code namespace. Their project property is exact.
-_EXPLICIT_PROJECT_LABELS = (NodeLabel.TABLE, NodeLabel.COLUMN)
+_EXPLICIT_PROJECT_LABELS = (
+    NodeLabel.TABLE,
+    NodeLabel.COLUMN,
+    NodeLabel.SERVICE,
+    NodeLabel.ENVIRONMENT,
+    NodeLabel.CONFIG_KEY,
+)
 
 
 # The labels a project owns by name alone: each one's qualified name carries

@@ -88,6 +88,7 @@ _DELEGATED_GROUPS: dict[str, click.Group] = {
     CLICommandName.WORKSPACE: cli_module.workspace_cli,
     CLICommandName.TRACE: cli_module.trace_cli,
     CLICommandName.EDITS: cli_module.edits_cli,
+    CLICommandName.CONFIG: cli_module.config_cli,
     CLICommandName.SCHEMA: cli_module.schema_cli,
     CLICommandName.GRAPH: cli_module.graph_cli,
     CLICommandName.PORT: cli_module.port_cli,

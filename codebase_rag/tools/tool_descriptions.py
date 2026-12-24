@@ -250,6 +250,25 @@ MCP_IMPORTERS = (
     + _MCP_COLUMNS_NOTE
     + _MCP_DETERMINISTIC_NOTE
 )
+MCP_PARAM_SERVICE = (
+    "Service name or full qualified name instead of project. The service "
+    "must identify one deployment in this workspace."
+)
+MCP_PARAM_KEY = "Case-sensitive configuration key or injected environment name."
+MCP_PARAM_ENVIRONMENT = "Only report missing reads in this named environment."
+MCP_SERVICES = "List deployment services, their hosts, ports and indexed projects."
+MCP_CONFIG_READERS = (
+    "List callers that read this key, including aliases and exposed HTTP handlers."
+)
+MCP_CONFIG_DEFINITIONS = (
+    "Find definitions and service injections of a key without returning values."
+)
+MCP_UNRESOLVED_CONFIG = (
+    "Find environment reads without a definition in the selected deployment."
+)
+MCP_TOPOLOGY = (
+    "Compare deployed network paths with resolved requests for this project or service."
+)
 MCP_PARAM_TABLE = "Table name, schema.table, or full table qualified name."
 MCP_PARAM_COLUMN = (
     "Column as table.column, schema.table.column, or full column qualified name."
@@ -697,6 +716,11 @@ MCP_TOOLS: dict[MCPToolName, str] = {
     MCPToolName.OVERRIDES: MCP_OVERRIDES,
     MCPToolName.IMPORTERS: MCP_IMPORTERS,
     MCPToolName.TESTS_REACHING: MCP_TESTS_REACHING,
+    MCPToolName.SERVICES: MCP_SERVICES,
+    MCPToolName.CONFIG_READERS: MCP_CONFIG_READERS,
+    MCPToolName.CONFIG_DEFINITIONS: MCP_CONFIG_DEFINITIONS,
+    MCPToolName.UNRESOLVED_CONFIG: MCP_UNRESOLVED_CONFIG,
+    MCPToolName.TOPOLOGY: MCP_TOPOLOGY,
     MCPToolName.TABLES: MCP_TABLES,
     MCPToolName.COLUMNS: MCP_COLUMNS,
     MCPToolName.COLUMN_READERS: MCP_COLUMN_READERS,
