@@ -3148,7 +3148,9 @@ class MCPToolsRegistry:
                 result = await _run_in_thread(run, project_name)
                 if target is not None and _found_nothing(result):
                     return await _run_in_thread(
-                        self._checked_target_result, project_name, target, result
+                        lambda: self._checked_target_result(
+                            project_name, target, result
+                        )
                     )
                 return result
         except Exception as e:
@@ -3265,14 +3267,14 @@ class MCPToolsRegistry:
             graph_query.did_you_mean(close) if close else cs.MCP_UNKNOWN_TARGET_HINT
         )
 
-    def _checked_target_result(
+    def _checked_target_result[T](
         self,
         project_name: str,
         target: str,
-        result: object,
+        result: T,
         *,
         owner_check: graph_query.OwnerCheck | None = None,
-    ) -> object:
+    ) -> T | dict[str, JsonValue]:
         if _found_nothing(result) and (
             unknown := self._unknown_target_error(
                 project_name, target, owner_check=owner_check
