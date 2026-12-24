@@ -40,7 +40,7 @@ from . import exceptions as ex
 from . import logs as ls
 from .analyzers import FindingAnalyzer
 from .ast_cache import BoundedASTCache
-from .capture import CaptureSelection, default_capture
+from .capture import CaptureSelection, default_capture, recorded_capture
 from .checkout_state import prepare_state_dir, state_dir
 from .config import settings
 from .dispatch_dependents import (
@@ -1682,12 +1682,56 @@ def _interface_sources(
     ]
 
 
-def _semantic_frontend_languages() -> frozenset[cs.SupportedLanguage]:
+def _project_defaults(
+    ingestor: IngestorProtocol,
+    name: str,
+    root: Path,
+    *,
+    state_dir: Path | None,
+    single_file: bool,
+) -> tuple[CaptureSelection | None, cs.PythonFrontend | None, str | None]:
+    if not isinstance(ingestor, QueryingIngestorProtocol):
+        return None, None, None
+    try:
+        rows = ingestor.fetch_all(
+            cq.CYPHER_PROJECT_CAPTURE, {cs.KEY_PROJECT_NAME: name}
+        )
+    except Exception as exc:
+        # Only a cacheless rebuild resolves every file again. A partial run
+        # must not mix saved selections with defaults on unchanged files.
+        cached = (
+            (state_dir / cs.HASH_CACHE_FILENAME).is_file()
+            if state_dir is not None
+            else _hash_cache_marking(root) is not None
+        )
+        if single_file or cached:
+            raise
+        logger.warning(
+            "Could not read saved settings for {}. A full rebuild will use configured defaults.",
+            name,
+        )
+        return None, None, str(exc)
+    if not rows or rows[0].get(cs.KEY_ROOT_PATH) != str(root.resolve()):
+        return None, None, None
+    names = rows[0].get(cs.KEY_CAPTURED_RELATIONSHIPS)
+    frontend = rows[0].get(cs.KEY_PYTHON_FRONTEND)
+    selection = (
+        recorded_capture([name for name in names if isinstance(name, str)])
+        if isinstance(names, list)
+        else None
+    )
+    mode = next((item for item in cs.PythonFrontend if item.value == frontend), None)
+    return selection, mode, None
+
+
+def _semantic_frontend_languages(
+    python_frontend: cs.PythonFrontend,
+) -> frozenset[cs.SupportedLanguage]:
     # A semantic frontend binds calls with its own model of the callee (Jedi
     # infers from bodies the fingerprint leaves out), so its languages'
     # callers re-parse as before.
     languages: set[cs.SupportedLanguage] = set()
-    if settings.PYTHON_FRONTEND != cs.PythonFrontend.HEURISTIC:
+    if python_frontend != cs.PythonFrontend.HEURISTIC:
         languages.add(cs.SupportedLanguage.PYTHON)
     if settings.JAVA_FRONTEND != cs.JavaFrontend.HEURISTIC:
         languages.add(cs.SupportedLanguage.JAVA)
@@ -2188,8 +2232,23 @@ class GraphUpdater:
         state_dir: Path | None = None,
         index_engine: IndexEngineSelection | None = None,
         handoff_dir: Path | None = None,
+        python_frontend: cs.PythonFrontend | None = None,
     ):
-        self.capture = capture if capture is not None else default_capture()
+        self._single_file: Path | None = None
+        if repo_path.is_file():
+            resolved = repo_path.resolve()
+            self._single_file = resolved
+            repo_path = _project_root_for_single_file(resolved)
+        self.project_name = normalize_project_name(project_name, repo_path)
+        previous, frontend, self._settings_read_error = _project_defaults(
+            ingestor,
+            self.project_name,
+            repo_path,
+            state_dir=state_dir,
+            single_file=self._single_file is not None,
+        )
+        self.capture = capture or previous or default_capture()
+        self.python_frontend = python_frontend or frontend or settings.PYTHON_FRONTEND
         # The engine each language is indexed on (docs/reports/PHASE1_SEAMS.md,
         # section 1), resolved here and only here: the watcher, the MCP server
         # and the tests keep one updater across many runs, and a run must
@@ -2241,7 +2300,6 @@ class GraphUpdater:
         # take its place (go_engine.py).
         self._go_facts = go_engine.GoFactsGate()
         self._sink: IngestorProtocol = self._go_rows
-        self._single_file: Path | None = None
         # True while the current sync re-parses EVERY file (no cache/force):
         # such a run re-resolves all edges itself, so graph reads may degrade
         # on failure; an incremental run's correctness depends on them.
@@ -2256,10 +2314,6 @@ class GraphUpdater:
         # `_restore_inbound_edges`, so requeued type facts do not emit duplicate
         # site-less edges beside the restored located ones (issue #2651).
         self._restored_type_targets: dict[str, dict[str, set[str]]] = {}
-        if repo_path.is_file():
-            resolved = repo_path.resolve()
-            self._single_file = resolved
-            repo_path = _project_root_for_single_file(resolved)
         self.repo_path = repo_path
         self.parsers = parsers
         self.queries = queries
@@ -2268,7 +2322,6 @@ class GraphUpdater:
             if project_named is None
             else project_named
         )
-        self.project_name = normalize_project_name(project_name, repo_path)
         self.simple_name_lookup: SimpleNameLookup = defaultdict(set)
         self.function_registry = FunctionRegistryTrie(
             simple_name_lookup=self.simple_name_lookup
@@ -2540,6 +2593,7 @@ class GraphUpdater:
             exclude_paths=self.exclude_paths,
             project_name=self.project_name,
             capture=self.capture,
+            python_frontend=self.python_frontend,
             skip_embeddings=True,
             project_named=self.project_named,
             state_dir=state_dir,
@@ -2882,7 +2936,7 @@ class GraphUpdater:
         GraphUpdater._run_call_sites_frontend(
             self,
             cs.SupportedLanguage.PYTHON,
-            off=settings.PYTHON_FRONTEND == cs.PythonFrontend.HEURISTIC,
+            off=self.python_frontend == cs.PythonFrontend.HEURISTIC,
             call_sites=dp.python_call_sites,
             external_sites=dp.python_external_sites,
             unavailable_log="PYTHON_FRONTEND=jedi but jedi is not installed (python-semantics extra); using heuristics",
@@ -4727,7 +4781,7 @@ class GraphUpdater:
             return None
         return self._stored_project_root()
 
-    def _record_sync_time(self) -> None:
+    def _record_sync_time(self, files: FileHashCache | None = None) -> None:
         """Stamp the Project with when this sync completed (issue #2444).
 
         Every whole-project sync commits in `_commit_run_state` or
@@ -4749,6 +4803,17 @@ class GraphUpdater:
                 {
                     cs.KEY_PROJECT_NAME: self.project_name,
                     cs.KEY_LAST_SYNCED_AT: datetime.now(UTC).isoformat(),
+                    # Only a complete file list can establish that the last
+                    # Python file is gone. A no-op sync has no such list.
+                    cs.KEY_CLEAR_PYTHON_FRONTEND: files is not None
+                    and not any(path.endswith(cs.PY_EXTENSIONS) for path in files),
+                    # Unchanged Python files keep their previous frontend.
+                    cs.KEY_PYTHON_FRONTEND: self.python_frontend.value
+                    if any(
+                        lang == cs.SupportedLanguage.PYTHON
+                        for _, lang in self._parsed_files
+                    )
+                    else None,
                 },
             )
         except Exception as exc:
@@ -4864,6 +4929,7 @@ class GraphUpdater:
         # added during the run would never be indexed. Withholding the map
         # keeps both artefacts one run behind, which only costs a rescan.
         hash_cache_published = True
+        new_hashes: FileHashCache | None = None
         if self._pending_hash_cache is not None:
             cache_path, new_hashes = self._pending_hash_cache
             # A single-file run may UPDATE an existing cache but must never
@@ -4916,8 +4982,10 @@ class GraphUpdater:
                 )
             else:
                 self._stamp_exclusion_state()
-        self._record_sync_time()
+        self._record_sync_time(new_hashes)
         # Last, so an interrupt anywhere above still reads as a partial run.
+        if self._is_full_build:
+            self._settings_read_error = None
         self.committed = True
 
     def _stamp_exclusion_state(self, *, only_if_changed: bool = False) -> None:
@@ -7353,7 +7421,7 @@ class GraphUpdater:
         language = self._tree_sitter_language(path)
         if (
             language not in INTERFACE_LANGUAGES
-            or language in _semantic_frontend_languages()
+            or language in _semantic_frontend_languages(self.python_frontend)
             or (language_queries := self.queries.get(language)) is None
             or (parser := language_queries.get(cs.KEY_PARSER)) is None
         ):
@@ -9908,6 +9976,7 @@ class GraphUpdater:
             capture=self.capture,
             state_dir=self.state_dir,
             engines=self.engines,
+            python_frontend=self.python_frontend,
         ):
             self._parser_changed = True
             logger.warning(ls.PARSER_FINGERPRINT_MISMATCH)
@@ -11287,7 +11356,9 @@ class GraphUpdater:
         changed too, but nothing says so, and taking every edit of one as a
         change re-parsed half of golang/tools for a comment: its call sites
         leave the receivers' edges as they were, as before."""
-        fingerprinted = INTERFACE_LANGUAGES - _semantic_frontend_languages()
+        fingerprinted = INTERFACE_LANGUAGES - _semantic_frontend_languages(
+            self.python_frontend
+        )
         return {
             key
             for key, path in edited.items()
@@ -11880,6 +11951,7 @@ class GraphUpdater:
                 capture=self.capture,
                 state_dir=self.state_dir,
                 engines=self.engines,
+                python_frontend=self.python_frontend,
             )
 
     def _forget_evicted_captures(self, file_path: Path) -> None:
@@ -14012,6 +14084,10 @@ class GraphUpdater:
         # there leaves the graph as it was and says so with ReingestAborted,
         # so a caller holding the updater (the MCP tool, the watcher) keeps
         # it rather than treating the graph as partially rewritten.
+        # Even without a hash cache, an explicit file list can leave
+        # untouched files using the saved project capture selection.
+        if self._settings_read_error is not None:
+            raise ReingestAborted(self._settings_read_error)
         try:
             self._hydrate_for_reingest()
             # Generated-source roots and the delombok overlay are per-run inputs;

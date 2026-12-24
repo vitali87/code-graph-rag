@@ -314,6 +314,18 @@ import cycles.
 A project that is not indexed is refused: a scoped re-ingest completes a
 graph, it cannot stand in for the first index.
 
+A check uses the capture selection and Python frontend recorded by the
+project's last sync. A project indexed with `--capture io` keeps its endpoint
+links even when the checking shell has no `CGR_CAPTURE` setting. The report
+reads remote callers before replacing the handler, so a route removed in
+the same edit still has its original callers. Older projects fall back to
+the configured defaults for any setting the graph has yet to record.
+
+Use `cgr check --capture io` to select capture explicitly for the edited
+files. To change the whole project, run `cgr start --update-graph` with
+an explicit `--capture`, `CGR_CAPTURE` or `PYTHON_FRONTEND`. A plain sync
+reuses the recorded selection.
+
 The re-ingest is also what brings the graph up to the working tree, so a
 second run on the same edit reports nothing. `--isolated` measures without
 keeping the write:

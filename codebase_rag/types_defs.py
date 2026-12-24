@@ -2308,7 +2308,7 @@ NODE_SCHEMAS: tuple[NodeSchema, ...] = (
     NodeSchema(
         NodeLabel.PROJECT,
         "{name: string, root_path: string?, captured_relationships: list[string]?, "
-        "last_synced_at: string?}",
+        "last_synced_at: string?, python_frontend: string?}",
     ),
     NodeSchema(
         NodeLabel.PACKAGE,
