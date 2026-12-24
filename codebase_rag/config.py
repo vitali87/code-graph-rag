@@ -12,6 +12,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, NamedTuple, TypedDict, Unpack
+from urllib.parse import urlsplit
 
 from dotenv.main import DotEnv
 from loguru import logger
@@ -275,7 +276,7 @@ class AppConfig(BaseSettings):
     # what actually differs between engines. The embedded SQLite engine is
     # the default because it needs no server, no Docker and no native
     # driver: a first run indexes straight into a file (issue #386).
-    # Memgraph and Neo4j stay one setting away.
+    # Server backends are opt-in.
     GRAPH_BACKEND: str = DIALECT_SQLITE
     # The embedded graph's file; unset means `graph.sqlite` under CGR_HOME,
     # one graph shared by every project, as one Memgraph instance is.
@@ -294,6 +295,12 @@ class AppConfig(BaseSettings):
     NEO4J_USERNAME: str | None = None
     NEO4J_PASSWORD: str | None = None
     NEO4J_DATABASE: str = "neo4j"
+
+    ARCADEDB_URI: str = "bolt://localhost:7687"
+    ARCADEDB_USERNAME: str | None = None
+    ARCADEDB_PASSWORD: str | None = Field(default=None, repr=False)
+    ARCADEDB_DATABASE: str = "cgr"
+
     LAB_PORT: int = 3000
     # The floor `--batch-size` has, so the variable is refused at start-up as
     # the flag is, not with a traceback from the first command that reads it.
@@ -581,6 +588,32 @@ class AppConfig(BaseSettings):
             raise ValueError(
                 f'{reprlib.repr(value)} is nested too deeply to read as a JSON list, such as ["ls", "cat"].'
             ) from error
+
+    @field_validator("ARCADEDB_URI")
+    @classmethod
+    def _arcadedb_endpoint(cls, value: str) -> str:
+        # Status and health checks display this URI. Credentials belong in
+        # the separate authentication settings.
+        message = "Use a Bolt endpoint such as bolt://localhost:7687 with no embedded credentials."
+        try:
+            uri = urlsplit(value)
+            port = uri.port
+        except ValueError:
+            # urlsplit and port errors can include parts of the rejected URI.
+            raise ValueError(message) from None
+        if (
+            uri.scheme not in cs.ARCADEDB_BOLT_SCHEMES
+            or not uri.hostname
+            or uri.username is not None
+            or uri.netloc.endswith(":")
+            or port == 0
+            or any(char.isspace() for char in value)
+            or uri.path
+            or uri.query
+            or uri.fragment
+        ):
+            raise ValueError(message)
+        return value
 
     @field_validator("GRAPH_BACKEND")
     @classmethod
