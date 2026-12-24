@@ -21,7 +21,12 @@ from codebase_rag.editing.signature_spec import (
 )
 from codebase_rag.editing.transaction import TransactionConflict
 from codebase_rag.graph_updater import ReingestAborted
-from codebase_rag.structural_delta import StructuralDelta
+from codebase_rag.structural_delta import (
+    CallSite,
+    Definition,
+    Snapshot,
+    StructuralDelta,
+)
 from codebase_rag.types_defs import ReingestReport
 
 ROOT = Path("/repo")
@@ -235,3 +240,86 @@ def test_enforce_contract_rollback_and_measurement_failures(
         assert res.graph_incomplete is incomplete
         assert res.message == cs.SIGNATURE_CONTRACT_UNMEASURED.format(error=error)
         assert harness.undone == []
+
+
+def _growth_snapshot(*sites: CallSite) -> Snapshot:
+    definitions = {
+        name: Definition(
+            "Function", name, name, "pkg/util.py", 1, 2, (), "", 0, frozenset()
+        )
+        for name in ("helper", "other", "new", "extra")
+    }
+    return Snapshot(
+        frozenset(("pkg/util.py", "pkg/app.py")),
+        definitions,
+        {},
+        sites,
+        {},
+        {},
+        {},
+    )
+
+
+def _growth_site(callee: str, col: int = 12) -> CallSite:
+    return CallSite(
+        caller="run",
+        caller_path="pkg/app.py",
+        rel=cs.RelationshipType.CALLS,
+        resolution=cs.EdgeResolution.EXACT,
+        spread_args=False,
+        call_qualifier=None,
+        callee=callee,
+        callee_path="pkg/util.py",
+        line=4,
+        col=col,
+        arg_count=1,
+        kwarg_names=(),
+        star_args=False,
+    )
+
+
+def test_link_growth_requires_preserved_old_pairs_and_exact_staged_additions() -> None:
+    spans = (("pkg/app.py", 4, 8, 4, 40),)
+    targets = frozenset(("helper",))
+    helper, other, new, extra = (
+        _growth_site("helper", 12),
+        _growth_site("other", 2),
+        _growth_site("new", 20),
+        _growth_site("extra", 30),
+    )
+    before = _growth_snapshot(helper, other)
+    prove = signature_contract._staged_link_growth
+    assert prove(before, _growth_snapshot(helper, other, new), spans, targets)
+    # A larger aggregate count must not mask losing a previous link.
+    assert not prove(before, _growth_snapshot(helper, new, extra), spans, targets)
+    assert not prove(before, _growth_snapshot(other, new, extra), spans, targets)
+    assert not prove(
+        before, _growth_snapshot(helper, other, new._replace(col=45)), spans, targets
+    )
+    assert not prove(
+        before,
+        _growth_snapshot(
+            helper, other, new._replace(resolution=cs.EdgeResolution.HEURISTIC)
+        ),
+        spans,
+        targets,
+    )
+    assert not prove(
+        before,
+        _growth_snapshot(
+            helper, other, new._replace(rel=cs.RelationshipType.REFERENCES)
+        ),
+        spans,
+        targets,
+    )
+    assert not prove(
+        before, _growth_snapshot(helper, other, helper._replace(col=24)), spans, targets
+    )
+    assert not prove(
+        before,
+        _growth_snapshot(
+            helper, other, new._replace(caller="another", callee="helper")
+        ),
+        spans,
+        targets,
+    )

@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -17,6 +17,7 @@ from .. import constants as cs
 from ..capture import CaptureSelection
 from ..services import IngestorProtocol
 from ..types_defs import ASTCacheProtocol, FunctionRegistryTrieProtocol, NodeType
+from .grpc_bindings import GrpcBindings, RpcEdge, Source
 from .import_processor import ImportProcessor
 from .io_access.constants import KEY_KIND, RESOURCE_QN_FORMAT, ResourceKind
 from .io_access.processor import _RPC_PACKAGE_SUFFIX, _rpc_qualifier_resolves
@@ -25,6 +26,7 @@ from .utils import safe_decode_text
 # The connect-go handler constructor: `New<Stem>Handler`, qualified by a
 # generated package whose name ends in `connect` (the client-side mirror is
 # `New<Stem>Client` in io_access).
+_REGISTER_RE = re.compile(r"^Register([A-Z]\w*)Server$")
 _RPC_HANDLER_RE = re.compile(r"^New([A-Z]\w*)Handler$")
 
 
@@ -116,22 +118,24 @@ class _Binding(NamedTuple):
 
 
 class _Wiring(NamedTuple):
-    """One `New<Stem>Handler(arg)` call found in a function body."""
+    """One `New<Stem>Handler(arg)` or `Register<Stem>Server(s, arg)` call."""
 
     qualifier: str
     stem: str
     arg: Node
     position: int
+    grpc: bool
+    package_dir: str
 
 
-class GoRpcExposureProcessor:
-    """Detects connect-go handler wiring in a function body and emits EXPOSES
-    edges from the impl type's contract methods to RPC Resource nodes."""
+class RpcProcessor:
+    """Join gRPC and Connect clients and handlers on shared RPC resources."""
 
     __slots__ = (
         "_ingestor",
         "_import_processor",
-        "_enabled",
+        "_selection",
+        "_grpc",
         "_function_registry",
         "_simple_name_lookup",
         "_module_paths",
@@ -156,7 +160,10 @@ class GoRpcExposureProcessor:
     ) -> None:
         self._ingestor = ingestor
         self._import_processor = import_processor
-        self._enabled = selection.rel_enabled(cs.RelationshipType.EXPOSES)
+        self._selection = selection
+        self._grpc = GrpcBindings(
+            import_processor, function_registry, self._imported_go_package
+        )
         self._function_registry = function_registry
         self._simple_name_lookup = simple_name_lookup
         self._module_paths = module_paths
@@ -168,18 +175,43 @@ class GoRpcExposureProcessor:
         self._dir_members_cache: dict[str, list[str]] = {}
         self._embedded_cache: dict[str, list[str]] = {}
 
+    def reset(self) -> None:
+        self._grpc.reset()
+        self._dir_members_cache.clear()
+        self._embedded_cache.clear()
+
+    def may_expose_subclass(
+        self, root_node: Node, module_qn: str, language: cs.SupportedLanguage
+    ) -> bool:
+        if not self._selection.rel_enabled(cs.RelationshipType.EXPOSES):
+            return False
+        if language == cs.SupportedLanguage.PYTHON:
+            imports = self._import_processor.import_mapping.get(module_qn, {})
+            return any("_pb2_grpc" in target for target in imports.values())
+        if language == cs.SupportedLanguage.JAVA:
+            return b"Grpc" in (root_node.text or b"")
+        return False
+
     def process_caller(
         self,
         caller_node: Node,
         module_qn: str,
         language: cs.SupportedLanguage,
+        caller_spec: Source,
+        has_own_pass: Callable[[Node], bool],
     ) -> None:
-        if not self._enabled or language is not cs.SupportedLanguage.GO:
+        exposes = self._selection.rel_enabled(cs.RelationshipType.EXPOSES)
+        if not exposes and not self._selection.io_enabled:
+            return
+        for edge in self._grpc.edges(
+            caller_node, caller_spec, module_qn, language, has_own_pass
+        ):
+            self._emit(edge)
+        if not exposes or language is not cs.SupportedLanguage.GO:
             return
         wirings = self._wiring_calls(caller_node, module_qn)
         if not wirings:
             return
-        import_map = self._import_processor.import_mapping.get(module_qn, {})
         param_types = self._param_types(caller_node)
         bindings = self._body_bindings(caller_node)
         for wiring in wirings:
@@ -190,25 +222,39 @@ class GoRpcExposureProcessor:
                 bindings, wiring.qualifier, wiring.position
             ):
                 continue
-            self._process_wiring(wiring, module_qn, import_map, param_types, bindings)
+            self._process_wiring(wiring, module_qn, param_types, bindings)
 
     def _process_wiring(
         self,
         wiring: _Wiring,
         module_qn: str,
-        import_map: dict[str, str],
         param_types: Mapping[str, str],
         bindings: list[_Binding],
     ) -> None:
         impl_qn = self._resolve_impl_qn(
             module_qn, wiring.arg, wiring.position, param_types, bindings
         )
-        connect_dir = import_map.get(wiring.qualifier)
-        if impl_qn is None or connect_dir is None:
+        if impl_qn is None:
             return
-        for method in self._contract_methods(connect_dir, wiring.stem):
+        if wiring.grpc and not self._grpc.go_service(
+            module_qn, wiring.qualifier, wiring.stem
+        ):
+            return
+        methods = self._contract_methods(wiring.package_dir, wiring.stem, wiring.grpc)
+        if wiring.grpc and not methods:
+            methods = sorted(self._grpc.methods(wiring.stem))
+        for method in methods:
+            if wiring.grpc and not method[:1].isupper():
+                continue
             if source_qn := self._method_source_qn(impl_qn, method, {}):
-                self._emit_exposure(source_qn, wiring.stem, method)
+                self._emit(
+                    RpcEdge(
+                        (cs.NodeLabel.METHOD, cs.KEY_QUALIFIED_NAME, source_qn),
+                        wiring.stem,
+                        method,
+                        True,
+                    )
+                )
 
     def _wiring_calls(self, caller_node: Node, module_qn: str) -> list[_Wiring]:
         import_map = self._import_processor.import_mapping.get(module_qn, {})
@@ -219,13 +265,29 @@ class GoRpcExposureProcessor:
             node = stack.pop()
             stack.extend(node.named_children)
             if node.type == cs.TS_GO_CALL_EXPRESSION and (
-                wiring := self._wiring_candidate(node, import_map)
+                wiring := self._wiring_candidate(node, module_qn, import_map)
             ):
                 found.append(wiring)
         return found
 
+    def _wiring_target(
+        self, name: str, qualifier: str, module_qn: str, import_map: dict[str, str]
+    ) -> tuple[str, int, bool, str] | None:
+        if registration := _REGISTER_RE.fullmatch(name):
+            package_dir = self._imported_package_dir(module_qn, qualifier)
+            if package_dir is None or package_dir.endswith(_RPC_PACKAGE_SUFFIX):
+                return None
+            return registration[1], 1, True, package_dir
+        if (
+            (match := _RPC_HANDLER_RE.fullmatch(name))
+            and _rpc_qualifier_resolves(qualifier, import_map)
+            and (package_dir := import_map.get(qualifier)) is not None
+        ):
+            return match[1], 0, False, package_dir
+        return None
+
     def _wiring_candidate(
-        self, node: Node, import_map: dict[str, str]
+        self, node: Node, module_qn: str, import_map: dict[str, str]
     ) -> _Wiring | None:
         func = node.child_by_field_name(cs.TS_FIELD_FUNCTION)
         if func is None or func.type != cs.TS_GO_SELECTOR_EXPRESSION:
@@ -234,15 +296,22 @@ class GoRpcExposureProcessor:
         field = func.child_by_field_name(cs.TS_GO_FIELD_FIELD)
         if operand is None or operand.type != cs.TS_GO_IDENTIFIER or field is None:
             return None
-        match = _RPC_HANDLER_RE.match(safe_decode_text(field) or "")
+        name = safe_decode_text(field) or ""
         qualifier = safe_decode_text(operand) or ""
-        if not match or not _rpc_qualifier_resolves(qualifier, import_map):
+        target = self._wiring_target(name, qualifier, module_qn, import_map)
+        if target is None:
             return None
+        stem, index, grpc, package_dir = target
         arguments = node.child_by_field_name(cs.FIELD_ARGUMENTS)
-        if arguments is None or not arguments.named_children:
+        if arguments is None or arguments.named_child_count <= index:
             return None
         return _Wiring(
-            qualifier, match.group(1), arguments.named_children[0], node.start_byte
+            qualifier,
+            stem,
+            arguments.named_children[index],
+            node.start_byte,
+            grpc,
+            package_dir,
         )
 
     def _param_types(self, caller_node: Node) -> dict[str, str]:
@@ -259,7 +328,7 @@ class GoRpcExposureProcessor:
     @staticmethod
     def _collect_param_entries(param: Node, types: dict[str, str]) -> None:
         type_node = param.child_by_field_name(cs.FIELD_TYPE)
-        type_name = _type_identifier_text(type_node) if type_node else None
+        type_name = _written_type_text(type_node) if type_node else None
         if type_name is None:
             return
         for child in param.named_children:
@@ -329,7 +398,7 @@ class GoRpcExposureProcessor:
             if spec.type != cs.TS_GO_VAR_SPEC:
                 continue
             type_node = spec.child_by_field_name(cs.FIELD_TYPE)
-            type_name = _type_identifier_text(type_node) if type_node else None
+            type_name = _written_type_text(type_node) if type_node else None
             kind = "type" if type_name else None
             for child in spec.named_children:
                 if child.type == cs.TS_GO_IDENTIFIER and (
@@ -359,6 +428,15 @@ class GoRpcExposureProcessor:
                 last = binding
         return last
 
+    def _resolve_written_type(self, type_name: str, module_qn: str) -> str | None:
+        if cs.SEPARATOR_DOT in type_name:
+            qualifier, bare = type_name.split(cs.SEPARATOR_DOT, 1)
+            members = self._imported_package_members(module_qn, qualifier)
+            return self._resolve_type_in_package(bare, members)
+        return self._resolve_type_in_package(
+            type_name, self._package_members(module_qn)
+        )
+
     def _resolve_impl_qn(
         self,
         module_qn: str,
@@ -379,9 +457,7 @@ class GoRpcExposureProcessor:
             segments = _callee_segments(arg)
             return self._ctor_return_impl(module_qn, segments) if segments else None
         if type_name := _value_type(arg):
-            return self._resolve_type_in_package(
-                type_name, self._package_members(module_qn)
-            )
+            return self._resolve_written_type(type_name, module_qn)
         return None
 
     def _resolve_identifier_arg(
@@ -397,16 +473,12 @@ class GoRpcExposureProcessor:
             return None
         if binding := self._binding_at(bindings, arg_name, position):
             if binding.kind == "type" and isinstance(binding.data, str):
-                return self._resolve_type_in_package(
-                    binding.data, self._package_members(module_qn)
-                )
+                return self._resolve_written_type(binding.data, module_qn)
             if binding.kind == "call" and isinstance(binding.data, list):
                 return self._ctor_return_impl(module_qn, binding.data)
             return None
         if type_name := param_types.get(arg_name):
-            return self._resolve_type_in_package(
-                type_name, self._package_members(module_qn)
-            )
+            return self._resolve_written_type(type_name, module_qn)
         return None
 
     def _ctor_return_impl(self, module_qn: str, segments: list[str]) -> str | None:
@@ -423,25 +495,38 @@ class GoRpcExposureProcessor:
             if type_name := self._go_function_return_types.get(
                 f"{member}{cs.SEPARATOR_DOT}{ctor}"
             ):
+                if cs.SEPARATOR_DOT in type_name:
+                    return self._resolve_written_type(type_name, member)
                 return self._resolve_type_in_package(type_name, members)
         return None
 
-    def _imported_package_members(self, module_qn: str, qualifier: str) -> list[str]:
+    def _imported_package_dir(self, module_qn: str, qualifier: str) -> str | None:
         # An unaliased import's source qualifier is the target's `package`
         # clause, which may differ from the path segment the import map is
         # keyed by; fall back to matching the clause across imported packages.
         import_map = self._import_processor.import_mapping.get(module_qn, {})
         if package_dir := import_map.get(qualifier):
-            return self._package_dir_members(package_dir)
+            return package_dir
         matches = [
-            members
-            for package_dir in import_map.values()
+            package_dir
+            for package_dir in dict.fromkeys(import_map.values())
             if (members := self._package_dir_members(package_dir))
             and all(self._go_package_names.get(m) == qualifier for m in members)
         ]
         # Two imports with the same clause cannot be told apart from the
         # qualifier alone: stay silent rather than guess.
-        return matches[0] if len(matches) == 1 else []
+        return matches[0] if len(matches) == 1 else None
+
+    def _imported_go_package(
+        self, module_qn: str, qualifier: str
+    ) -> tuple[str | None, list[str]]:
+        package_dir = self._imported_package_dir(module_qn, qualifier)
+        if package_dir is None:
+            return None, []
+        return package_dir, self._package_dir_members(package_dir)
+
+    def _imported_package_members(self, module_qn: str, qualifier: str) -> list[str]:
+        return self._imported_go_package(module_qn, qualifier)[1]
 
     def _package_dir_members(self, package_dir: str) -> list[str]:
         # Modules of ONE Go package: qn under the dotted dir, all sharing the
@@ -490,14 +575,14 @@ class GoRpcExposureProcessor:
         ]
         return matches[0] if len(matches) == 1 else None
 
-    def _contract_methods(self, connect_dir: str, stem: str) -> list[str]:
+    def _contract_methods(self, connect_dir: str, stem: str, grpc: bool) -> list[str]:
         # Method names of the generated `<Stem>Handler` interface, read
         # syntactically from the vendored codegen (interface method specs are
         # not graph nodes). Embedded interfaces are not followed: connect-go
         # never emits them.
         if self._ast_cache is None:
             return []
-        interface_name = f"{stem}Handler"
+        interface_name = f"{stem}Server" if grpc else f"{stem}Handler"
         for member in self._package_dir_members(connect_dir):
             path = self._module_paths.get(member)
             entry = self._ast_cache.load(path) if path is not None else None
@@ -595,6 +680,8 @@ class GoRpcExposureProcessor:
             return None
         declaring_module = embedded.rsplit(cs.SEPARATOR_DOT, 1)[0]
         clause = self._go_package_names.get(declaring_module)
+        if name.startswith("Unimplemented") and name.endswith("Server"):
+            return None
         if clause is not None and clause.endswith(_RPC_PACKAGE_SUFFIX):
             return None
         return embedded
@@ -617,7 +704,7 @@ class GoRpcExposureProcessor:
                     != type_name
                 ):
                     continue
-                return GoRpcExposureProcessor._struct_embedded_entries(struct)
+                return RpcProcessor._struct_embedded_entries(struct)
         return []
 
     @staticmethod
@@ -636,7 +723,7 @@ class GoRpcExposureProcessor:
                 c.type == cs.TS_GO_FIELD_IDENTIFIER for c in decl.named_children
             ):
                 continue
-            if entry := GoRpcExposureProcessor._embedded_entry(decl):
+            if entry := RpcProcessor._embedded_entry(decl):
                 entries.append(entry)
         return entries
 
@@ -657,8 +744,16 @@ class GoRpcExposureProcessor:
                 return (qualifier, name)
         return None
 
-    def _emit_exposure(self, method_qn: str, stem: str, method: str) -> None:
-        identity = f"{stem}{cs.SEPARATOR_DOT}{method}"
+    def _emit(self, edge: RpcEdge) -> None:
+        candidates = (
+            (cs.RelationshipType.EXPOSES,)
+            if edge.exposes
+            else (cs.RelationshipType.READS_FROM, cs.RelationshipType.WRITES_TO)
+        )
+        rels = [rel for rel in candidates if self._selection.rel_enabled(rel)]
+        if not rels:
+            return
+        identity = f"{edge.stem}{cs.SEPARATOR_DOT}{edge.operation}"
         resource_qn = RESOURCE_QN_FORMAT.format(
             kind=ResourceKind.RPC.value, identity=identity
         )
@@ -670,8 +765,9 @@ class GoRpcExposureProcessor:
                 KEY_KIND: ResourceKind.RPC.value,
             },
         )
-        self._ingestor.ensure_relationship_batch(
-            (cs.NodeLabel.METHOD, cs.KEY_QUALIFIED_NAME, method_qn),
-            cs.RelationshipType.EXPOSES,
-            (cs.NodeLabel.RESOURCE, cs.KEY_QUALIFIED_NAME, resource_qn),
-        )
+        for rel in rels:
+            self._ingestor.ensure_relationship_batch(
+                edge.source,
+                rel,
+                (cs.NodeLabel.RESOURCE, cs.KEY_QUALIFIED_NAME, resource_qn),
+            )

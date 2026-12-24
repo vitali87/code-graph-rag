@@ -5388,6 +5388,8 @@ def observe(
     declared_renames: frozenset[tuple[str, str]] = frozenset(),
     base_source: Callable[[str], bytes | None] | None = None,
     reshaped_renames: frozenset[tuple[str, str]] = frozenset(),
+    *,
+    snapshot_observer: Callable[[Snapshot, Snapshot], None] | None = None,
 ) -> StructuralDelta:
     """Snapshot `paths`, run `apply` (the scoped re-ingest), snapshot, diff.
 
@@ -5415,6 +5417,8 @@ def observe(
         longer_project_prefixes=longer_prefixes,
         chain_callers=[site.caller for site in before.sites],
     )
+    if snapshot_observer is not None:
+        snapshot_observer(before, after)
     delta = structural_delta(
         fetch_all,
         project_name,
