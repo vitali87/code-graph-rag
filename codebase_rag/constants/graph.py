@@ -1495,14 +1495,16 @@ CYPHER_MEMBER_OWNER_PATHS = (
     "OR m.qualified_name STARTS WITH $project_prefix) "
     "RETURN DISTINCT c.path AS member_path, m.path AS path"
 )
-# Each method declared at $paths with what holds it. A C++ definition outside
-# its class is held by a class of another file, or by its own module when no
-# class was found for it (issue #3648).
-CYPHER_METHOD_HOLDERS = (
+# The files of $paths with a method defined outside its class: what holds it is
+# a class of another file, one whose lines it is not among, or its own module
+# when no class was found for it (issue #3648). A method on the last line of
+# its class counts too, as one written after the class on that line would.
+CYPHER_OUT_OF_LINE_METHOD_PATHS = (
     "MATCH (holder)-[:DEFINES|DEFINES_METHOD]->(m:Method) "
     "WHERE m.path IN $paths AND m.qualified_name STARTS WITH $project_prefix "
-    "RETURN DISTINCT m.path AS member_path, holder.path AS path, "
-    "head(labels(holder)) AS label"
+    "AND (holder:Module OR holder.path <> m.path "
+    "OR m.start_line < holder.start_line OR m.start_line >= holder.end_line) "
+    "RETURN DISTINCT m.path AS path"
 )
 # Every definition's qualified name and file: the names a sync's re-parsed
 # files must meet as a fresh index meets them, and the files whose names

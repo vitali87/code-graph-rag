@@ -7534,8 +7534,8 @@ class GraphUpdater:
             includers = seen.difference(seed_keys)
             if not includers:
                 return set()
-            holders = self.ingestor.fetch_all(
-                cs.CYPHER_METHOD_HOLDERS,
+            rows = self.ingestor.fetch_all(
+                cs.CYPHER_OUT_OF_LINE_METHOD_PATHS,
                 {
                     cs.CYPHER_PARAM_PATHS: sorted(includers),
                     cs.KEY_PROJECT_PREFIX: prefix,
@@ -7544,15 +7544,7 @@ class GraphUpdater:
         except Exception:
             logger.warning(ls.PRUNE_QUERY_FAILED, label="C++ header includers")
             return set()
-        return {
-            path
-            for row in holders
-            if isinstance(path := row.get(cs.KEY_MEMBER_PATH), str)
-            and (
-                row.get(cs.KEY_LABEL) == cs.NodeLabel.MODULE
-                or row.get(cs.KEY_PATH) != path
-            )
-        }
+        return {path for row in rows if isinstance(path := row.get(cs.KEY_PATH), str)}
 
     def _python_reexport_dependents(self, seed_keys: Collection[str]) -> set[str]:
         """Python files depending on `seed_keys` through chained module re-exports.

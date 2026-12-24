@@ -327,6 +327,21 @@ def test_an_invisible_header_cannot_publish_a_nested_class(
             "right",
         ),
         ("namespace right { using A = Owner; }\nusing Alias = right::A;", "right"),
+        (
+            "using A = right::Owner;\nnamespace api {\n#if FLAG\nusing A = ::wrong::Owner;\n"
+            "#endif\nusing Public = A;\n}\nusing Alias = api::Public;",
+            None,
+        ),
+        (
+            "using A = ::right::Owner;\nnamespace api {\n#if FLAG\nusing A = ::right::Owner;\n"
+            "#endif\nusing Public = A;\n}\nusing Alias = api::Public;",
+            "right",
+        ),
+        (
+            "using A = wrong::Owner;\nnamespace api {\nusing A = ::right::Owner;\n"
+            "using Public = A;\n}\nusing Alias = api::Public;",
+            "right",
+        ),
     ],
 )
 def test_lookup_follows_namespace_alias_targets_and_possible_branches(
@@ -414,20 +429,28 @@ def test_a_qualified_alias_in_an_edited_header_is_read_again(
 
 
 @pytest.mark.parametrize("reingest", [False, True])
+@pytest.mark.parametrize("own_classes", [False, True])
 @pytest.mark.parametrize(
     ("before", "after"),
     [("First", "Second"), ("First", None), (None, "Second")],
 )
 def test_an_alias_edited_behind_another_header_is_read_again(
-    tmp_path: Path, before: str | None, after: str | None, reingest: bool
+    tmp_path: Path,
+    before: str | None,
+    after: str | None,
+    own_classes: bool,
+    reingest: bool,
 ) -> None:
     root = tmp_path / "proj"
     root.mkdir()
-    (root / "owners.h").write_text(
-        "struct First { void run(); };\nstruct Second { void run(); };\n"
+    classes = "".join(
+        f"struct {name} {{\n  void run();\n  void stop() {{}}\n}};\n"
+        for name in ("First", "Second")
     )
+    (root / "owners.h").write_text("" if own_classes else classes)
     (root / "facade.h").write_text('#include "leaf.h"\n')
     (root / "use.cc").write_text(
+        f"{classes if own_classes else ''}"
         '#include "facade.h"\nvoid Alias::run() { auto x = [] {}; }\n'
     )
     # Behind the same headers, but it defines no member of anything.
@@ -457,15 +480,17 @@ def test_an_alias_edited_behind_another_header_is_read_again(
             else:
                 updater.run()
             ingestor.flush_all()
-            method = f"proj.owners.{target}.run" if target else "proj.use.Alias.run"
+            file = "use" if own_classes else "owners"
+            method = f"proj.{file}.{target}.run" if target else "proj.use.Alias.run"
             assert ingestor.fetch_all(
                 "MATCH (m:Method)-[:DEFINES]->(:Function) "
                 "RETURN m.qualified_name AS method"
             ) == [{"method": method}]
-            assert ingestor.fetch_all(
-                "MATCH (m:Method) WHERE m.path = 'use.cc' "
-                "RETURN m.qualified_name AS method"
-            ) == [{"method": method}]
+            if not own_classes:
+                assert ingestor.fetch_all(
+                    "MATCH (m:Method) WHERE m.path = 'use.cc' "
+                    "RETURN m.qualified_name AS method"
+                ) == [{"method": method}]
         assert updater._cpp_out_of_line_dependents(["leaf.h"]) == {"use.cc"}
 
 

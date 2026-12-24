@@ -190,7 +190,7 @@ def _follow_aliases(
                 cs.SEPARATOR_DOT.join(parts), scope, scope if qualified else None
             )
         declared_at, declaration = found[0]
-        if any(other.target != declaration.target for _, other in found[1:]):
+        if len({_named(alternative) for _, alternative in found}) > 1:
             return None
         if declaration.namespace and len(parts) > 1:
             scope = _join(declaration.scope, parts[0])
@@ -213,6 +213,13 @@ def _follow_aliases(
     return None
 
 
+def _named(declaration: _Declaration) -> tuple[_WrittenName | None, str]:
+    # What a declaration stands for: the same words in two scopes may name
+    # two things, unless they start at the global one.
+    target = declaration.target
+    return target, "" if target is not None and target.anchored else declaration.scope
+
+
 def _nearest_declarations(
     declarations: _FileDeclarations,
     position: _Position,
@@ -221,16 +228,16 @@ def _nearest_declarations(
     qualified: bool,
 ) -> list[tuple[_Position, _Declaration]]:
     # An unknown preprocessor branch cannot by itself hide a different
-    # declaration in another possible build.
+    # declaration in another possible build, one of an enclosing scope included.
+    visible = []
     while True:
-        visible = []
         for at, declaration in reversed(declarations.get((scope, name), ())):
             if at >= position:
                 continue
             visible.append((at, declaration))
             if not declaration.conditional:
-                break
-        if visible or not scope or qualified:
+                return visible
+        if not scope or qualified:
             return visible
         scope = scope.rpartition(cs.SEPARATOR_DOT)[0]
 
@@ -372,7 +379,7 @@ def _possible_children(head: Node, conditional: bool) -> Iterator[tuple[Node, bo
 
 
 def _branch_value(branch: Node) -> bool | None:
-    if branch.type == cs.TS_CPP_PREPROC_ELSE:
+    if branch.type == cs.TS_CPP_PREPROC_ELSE or _is_include_guard(branch):
         return True
     condition = branch.child_by_field_name(cs.TS_FIELD_CONDITION)
     while condition is not None and condition.type == cs.TS_PARENTHESIZED_EXPRESSION:
@@ -383,6 +390,20 @@ def _branch_value(branch: Node) -> bool | None:
         return bool(int(safe_decode_text(condition) or "", 0))
     except ValueError:
         return None
+
+
+def _is_include_guard(branch: Node) -> bool:
+    # `#ifndef NAME` that starts by defining NAME: false only when the file
+    # was read before, and each is read once.
+    if branch.children[0].type not in cs.CPP_PREPROC_NEGATED_DIRECTIVES:
+        return False
+    name = branch.child_by_field_name(cs.FIELD_NAME)
+    body = [child for child in branch.named_children if child != name]
+    first = next((child for child in body if child.type != cs.TS_COMMENT), None)
+    if name is None or first is None or first.type not in cs.CPP_PREPROC_DEFINE_TYPES:
+        return False
+    defined = first.child_by_field_name(cs.FIELD_NAME)
+    return defined is not None and defined.text == name.text
 
 
 def _declared_names(node: Node) -> list[tuple[str, _WrittenName | None]]:
