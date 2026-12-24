@@ -126,7 +126,7 @@ class CppFrontend(StrEnum):
 
 
 class CSharpFrontend(StrEnum):
-    # AUTO resolves at run time: HYBRID where a dotnet toolchain is on PATH,
+    # AUTO resolves at run time: HYBRID where a .NET SDK is installed,
     # TREESITTER otherwise (resolve_csharp_frontend). The parser fingerprint
     # records the RESOLVED mode, so dotnet and non-dotnet graphs never share
     # an identity.
