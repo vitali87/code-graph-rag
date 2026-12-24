@@ -17,6 +17,7 @@ from codebase_rag.constants import (
     NODE_UNIQUE_CONSTRAINTS,
 )
 from codebase_rag.graph_dialects import (
+    DIALECT_ARCADEDB,
     DIALECT_MEMGRAPH,
     DIALECT_NEO4J,
     DIALECT_SQLITE,
@@ -37,7 +38,12 @@ REAL_PAIRS = (
 
 class TestRegistry:
     def test_registered_dialects_lookup_and_protocol(self) -> None:
-        assert available_dialects() == (DIALECT_MEMGRAPH, DIALECT_NEO4J, DIALECT_SQLITE)
+        assert available_dialects() == (
+            DIALECT_ARCADEDB,
+            DIALECT_MEMGRAPH,
+            DIALECT_NEO4J,
+            DIALECT_SQLITE,
+        )
         assert get_dialect("  NEO4J ").name == DIALECT_NEO4J
         for name in available_dialects():
             assert isinstance(get_dialect(name), GraphDialect)
