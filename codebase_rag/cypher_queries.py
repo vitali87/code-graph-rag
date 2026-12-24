@@ -32,7 +32,6 @@ from .constants import (
     CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS,
     DEFINITION_NODE_LABELS,
     GLOSS_UNATTACHED_STATES,
-    HTTP_WRITE_VERBS,
     KEY_FROM_MISSING,
     KEY_FROM_VAL,
     KEY_ROW_INDEX,
@@ -46,6 +45,7 @@ from .constants import (
     RelationshipType,
     UniqueKeyType,
 )
+from .constants.graph import HTTP_WRITE_VERBS
 
 CYPHER_DELETE_ALL = "MATCH (n) DETACH DELETE n;"
 
