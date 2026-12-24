@@ -141,6 +141,32 @@ status: 0
       "kind": "exact",
       "similarity": 1.0,
       "max_similarity": 1.0,
+      "node_count": 46,
+      "members": [
+        {
+          "label": "Method",
+          "qualified_name": "equatable.lib.src.equatable.Equatable.operator_equal",
+          "name": "operator_equal",
+          "path": "lib/src/equatable.dart",
+          "start_line": 45,
+          "end_line": 50
+        },
+        {
+          "label": "Method",
+          "qualified_name": "equatable.lib.src.equatable_mixin.EquatableMixin.operator_equal",
+          "name": "operator_equal",
+          "path": "lib/src/equatable_mixin.dart",
+          "start_line": 21,
+          "end_line": 26
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
       "node_count": 32,
       "members": [
         {

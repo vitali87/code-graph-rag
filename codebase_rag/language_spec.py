@@ -981,6 +981,7 @@ LANGUAGE_SPECS: dict[cs.SupportedLanguage, LanguageSpec] = {
         (local_function_statement) @function
         (operator_declaration) @function
         (conversion_operator_declaration) @function
+        (indexer_declaration) @function
         (property_declaration) @function
         """,
         class_query="""

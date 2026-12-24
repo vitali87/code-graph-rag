@@ -4808,6 +4808,10 @@ class CallProcessor:
     ) -> str | None:
         # The caller name a function node's body calls are attributed under;
         # None means the node gets no caller pass and is skipped.
+        # A Dart mixin has no body field, so the file walk handles its
+        # methods. Use the class walk's synthesized names in both passes.
+        if language in (cs.SupportedLanguage.DART, cs.SupportedLanguage.CSHARP):
+            return self._class_method_name(func_node, language, module_qn)
         if language in _C_FAMILY_LANGUAGES:
             return self._c_family_caller_func_name(func_node, language, module_qn)
         func_name = self._get_node_name(func_node)
@@ -5125,6 +5129,10 @@ class CallProcessor:
     ) -> str | None:
         if language in _C_FAMILY_LANGUAGES:
             method_name = cpp_utils.extract_function_name(method_node)
+        elif language == cs.SupportedLanguage.CSHARP:
+            # Operators and indexers have no name field. Use the same
+            # synthesized member name as the definition pass.
+            method_name = csharp_utils.synthesize_method_name(method_node)
         elif language == cs.SupportedLanguage.DART:
             # A factory_constructor_signature has no `name` field at all, so
             # the field lookup skipped every factory and its body was never

@@ -140,6 +140,14 @@ DART_TYPE_DECLARATION_NODE_TYPES = frozenset(
 
 # Function/method signature nodes (all captured as @function)
 TS_DART_FUNCTION_SIGNATURE = "function_signature"
+TS_DART_OPERATOR_SIGNATURE = "operator_signature"
+DART_OPERATOR_NAMES = {
+    "[]=": "operator_subscript_assign",
+    "~/": "operator_truncating_divide",
+    ">>>": "operator_unsigned_right_shift",
+}
+DART_MINUS = "-"
+DART_OPERATOR_NEGATE = "operator_negate"
 TS_DART_GETTER_SIGNATURE = "getter_signature"
 TS_DART_SETTER_SIGNATURE = "setter_signature"
 TS_DART_FACTORY_CONSTRUCTOR_SIGNATURE = "factory_constructor_signature"
@@ -181,6 +189,7 @@ DART_SIGNATURE_TYPES = frozenset(
     {
         TS_DART_FUNCTION_SIGNATURE,
         TS_DART_GETTER_SIGNATURE,
+        TS_DART_OPERATOR_SIGNATURE,
         TS_DART_SETTER_SIGNATURE,
         TS_DART_FACTORY_CONSTRUCTOR_SIGNATURE,
         TS_DART_CONSTRUCTOR_SIGNATURE,
