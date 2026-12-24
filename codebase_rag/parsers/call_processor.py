@@ -3391,12 +3391,13 @@ class CallProcessor:
         if all_call_nodes is None or call_starts is None:
             return None
         if language in _JS_TS_LANGUAGES or language in (
+            cs.SupportedLanguage.PYTHON,
             cs.SupportedLanguage.RUST,
             cs.SupportedLanguage.JULIA,
             cs.SupportedLanguage.LUA,
         ):
             return self._calls_owned_by(
-                func_node, owned_func_nodes, all_call_nodes, call_starts
+                func_node, owned_func_nodes, all_call_nodes, call_starts, language
             )
         calls = self._filter_calls_in_node(all_call_nodes, call_starts, func_node)
         if language == cs.SupportedLanguage.CPP:
@@ -3432,6 +3433,7 @@ class CallProcessor:
         call_starts: list[int],
         func_nodes: list[Node],
         module_qn: str,
+        language: cs.SupportedLanguage,
     ) -> list[Node]:
         # Calls inside a function's BODY belong to that function, not the
         # module; only genuine top-level calls are module-attributed. The body
@@ -3499,6 +3501,14 @@ class CallProcessor:
                     body = func_node.named_children[-1]
                 else:
                     continue
+            if language in _JS_TS_LANGUAGES and (
+                parameters := func_node.child_by_field_name(cs.FIELD_PARAMETERS)
+            ):
+                # JS defaults run when invoked, not when declared (#2688).
+                for call in self._filter_calls_in_node(
+                    all_call_nodes, call_starts, parameters
+                ):
+                    nested_starts.add(call.start_byte)
             for call in self._filter_calls_in_node(all_call_nodes, call_starts, body):
                 nested_starts.add(call.start_byte)
         return [c for c in all_call_nodes if c.start_byte not in nested_starts]
@@ -4736,7 +4746,7 @@ class CallProcessor:
                 else sorted_func_nodes
             )
             return self._filter_top_level_calls(
-                all_call_nodes, call_starts, exclusion_nodes, module_qn
+                all_call_nodes, call_starts, exclusion_nodes, module_qn, language
             )
         return all_call_nodes
 
@@ -4762,17 +4772,9 @@ class CallProcessor:
             lang_config, captures = result
             func_nodes = captures.get(cs.CAPTURE_FUNCTION, [])
             has_classes = bool(captures.get(cs.CAPTURE_CLASS))
-        # A bound expression owns its calls, including recursion through
-        # its private name. Keep the other JS callbacks on the existing
-        # path, where anonymous callbacks can contribute to outer flow.
-        if language in _JS_TS_LANGUAGES:
-            owned_func_nodes = [
-                n for n in func_nodes if js_ts_utils.named_expression_binding(n)
-            ]
-        else:
-            owned_func_nodes = self._attributable_func_nodes(
-                func_nodes, language, module_qn
-            )
+        owned_func_nodes = self._attributable_func_nodes(
+            func_nodes, language, module_qn
+        )
         for func_node in func_nodes:
             # Anything scoped inside a class body -- a method, and a function
             # nested in a method -- is walked by _process_methods_in_class
@@ -5227,7 +5229,7 @@ class CallProcessor:
                 )
             filtered = (
                 self._calls_owned_by(
-                    method_node, owned_func_nodes, all_call_nodes, call_starts
+                    method_node, owned_func_nodes, all_call_nodes, call_starts, language
                 )
                 if all_call_nodes is not None and call_starts is not None
                 else None
@@ -5340,11 +5342,16 @@ class CallProcessor:
         sibling_func_nodes: list[Node],
         all_call_nodes: list[Node],
         call_starts: list[int],
+        language: cs.SupportedLanguage,
     ) -> list[Node]:
-        # Calls inside func_node MINUS calls owned by functions nested within
-        # it, so a call in a nested function is attributed only to the nested
-        # function, never also to the enclosing one.
-        own = self._filter_calls_in_node(all_call_nodes, call_starts, func_node)
+        # Python evaluates defaults in the surrounding scope, whereas JS
+        # evaluates them as part of the call. Keep each site with its owner.
+        container = func_node
+        if language == cs.SupportedLanguage.PYTHON:
+            container = func_node.child_by_field_name(cs.FIELD_BODY) or func_node
+        own = self._filter_calls_in_node(all_call_nodes, call_starts, container)
+        if not own:
+            return own
         # The siblings come sorted by (start, end) (`sorted_captures`), so the
         # ones starting inside func_node are one slice. Scanning them all for
         # every function made a class of N methods cost O(N^2) (issue #2453).
@@ -5356,23 +5363,37 @@ class CallProcessor:
             for n in sibling_func_nodes[lo:hi]
             if n is not func_node
             and n.end_byte <= end
-            and (span := self._func_body_span(n)) is not None
+            and (span := self._func_body_span(n, language)) is not None
         ]
         if not descendant_bodies:
             return own
-        return [
-            call
-            for call in own
-            if not any(
-                body_start <= call.start_byte and call.end_byte <= body_end
-                for body_start, body_end in descendant_bodies
-            )
-        ]
+        # Both lists are in source order. Sweep the bodies once rather
+        # than testing every call against every sibling in a large module.
+        descendant_bodies.sort()
+        nested_end = -1
+        index = 0
+        kept: list[Node] = []
+        for call in own:
+            while (
+                index < len(descendant_bodies)
+                and descendant_bodies[index][0] <= call.start_byte
+            ):
+                nested_end = max(nested_end, descendant_bodies[index][1])
+                index += 1
+            if call.end_byte > nested_end:
+                kept.append(call)
+        return kept
 
     @staticmethod
-    def _func_body_span(func_node: Node) -> tuple[int, int] | None:
+    def _func_body_span(
+        func_node: Node, language: cs.SupportedLanguage
+    ) -> tuple[int, int] | None:
         body = func_node.child_by_field_name(cs.FIELD_BODY)
         if body is not None:
+            if language in _JS_TS_LANGUAGES and (
+                parameters := func_node.child_by_field_name(cs.FIELD_PARAMETERS)
+            ):
+                return parameters.start_byte, body.end_byte
             return body.start_byte, body.end_byte
         # No body field: the body is the span between the signature and the
         # trailing `end` (an arrow's body is its last named child).

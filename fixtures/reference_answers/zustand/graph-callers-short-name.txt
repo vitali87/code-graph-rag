@@ -13,21 +13,6 @@ status: 0
     "label": "Function",
     "line": 56,
     "path": "src/react.ts",
-    "qualified_name": "zustand.src.react.createImpl",
-    "resolution": "exact",
-    "through": "zustand.src.react.useStore"
-  },
-  {
-    "arg_count": 2,
-    "callee_path": "src/react.ts",
-    "col": 49,
-    "depth": 1,
-    "end_col": 72,
-    "end_line": 56,
-    "kwarg_names": [],
-    "label": "Function",
-    "line": 56,
-    "path": "src/react.ts",
     "qualified_name": "zustand.src.react.createImpl.useBoundStore",
     "resolution": "exact",
     "through": "zustand.src.react.useStore"
