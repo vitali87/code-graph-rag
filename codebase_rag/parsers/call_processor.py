@@ -8653,6 +8653,15 @@ class CallProcessor:
         call_var_types: dict[str, str] | None,
     ) -> tuple[str, str] | None:
         if (
+            ctx.language == cs.SupportedLanguage.DART
+            and cs.SEPARATOR_DOT not in call_name
+            and not _dart_through_this(call_node)
+            and self._resolver._dart_prefix_is_shadowed(
+                call_name, ctx.module_qn, call_node.start_byte
+            )
+        ):
+            return None
+        if (
             ctx.language == cs.SupportedLanguage.SCALA
             and (scala := self._resolve_scala_callee(ctx, call_node, call_name)).decided
         ):

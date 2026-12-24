@@ -816,6 +816,8 @@ class CallResolver:
     def _resolve_class_qn_from_type(
         self, var_type: str, import_map: dict[str, str], module_qn: str
     ) -> str:
+        if self._module_language(module_qn) == cs.SupportedLanguage.DART:
+            return self._dart_visible_type(var_type, module_qn) or ""
         var_type = self._strip_optional(var_type)
         if (cpp := self._cpp_type_candidates(var_type, module_qn)) is not None:
             return cpp[0] if len(cpp) == 1 else ""
@@ -3973,6 +3975,16 @@ class CallResolver:
         self, call: _CallSite, cache_key: _ResolutionKey | None
     ) -> tuple[bool, tuple[str, str] | None]:
         call_name, module_qn = call.call_name, call.module_qn
+        # Dart's class and inherited members were checked in caller scope.
+        # A remaining bare name must be a declaration visible to its library.
+        if call.language == cs.SupportedLanguage.DART:
+            prefix, _, name = call_name.rpartition(cs.SEPARATOR_DOT)
+            if not prefix or (
+                self._dart_prefix_targets(prefix, module_qn)
+                and not (call.local_var_types and prefix in call.local_var_types)
+            ):
+                hit = self._dart_top_level(module_qn, prefix or None, name)
+                return True, (hit[2], hit[1]) if hit else None
         if result := self._try_resolve_via_imports(
             call_name,
             module_qn,
@@ -10478,37 +10490,8 @@ class CallResolver:
         return self.resolve_dart_written_type(returned, declaring_module)
 
     def resolve_dart_written_type(self, written: str, module_qn: str) -> str:
-        """A Dart type as written in `module_qn` -> its qn, else as written.
-
-        Dart scopes a type name to the library it is written in (Greptile,
-        PR #2804): `p.Point` names Point through `module_qn`'s OWN `import
-        ... as p` (read as a qualified name it matched nothing), and a bare
-        `Result` is the library's own declaration, else the ONE its imports
-        expose, before any project-wide guess. A name that is already a
-        registered qn (an earlier hop's result) is kept.
-        """
-        if written in self.function_registry:
-            return written
-        prefix, dot, name = written.partition(cs.SEPARATOR_DOT)
-        if dot:
-            hit = self._unique_prefixed_definition(
-                self._dart_prefix_targets(prefix, module_qn), name
-            )
-            if hit is not None:
-                return hit[1]
-        else:
-            own = f"{module_qn}{cs.SEPARATOR_DOT}{written}"
-            if own in self.function_registry:
-                return own
-            imported = [
-                qn
-                for library in self._dart_visible_libraries(module_qn) - {module_qn}
-                if (qn := f"{library}{cs.SEPARATOR_DOT}{written}")
-                in self.function_registry
-            ]
-            if len(imported) == 1:
-                return imported[0]
-        return self._chain_class_qn(written, module_qn)
+        """Resolve the type in its declaring library, retaining unknown spellings."""
+        return self._dart_visible_type(written, module_qn) or written
 
     def _dart_extension_member(
         self, class_qn: str, member: str, module_qn: str
@@ -10590,6 +10573,25 @@ class CallResolver:
             frontier = list(parents)
         return levels
 
+    def _dart_top_level(
+        self, module_qn: str, prefix: str | None, name: str
+    ) -> tuple[str, str, NodeType] | None:
+        library = self.import_processor.dart_part_of.get(module_qn, module_qn)
+        if not prefix:
+            own = self._dart_library_units(library)
+            if any(
+                f"{unit}{cs.SEPARATOR_DOT}{name}" in self.function_registry
+                for unit in own
+            ):
+                return self._unique_prefixed_definition(own, name)
+        if name.startswith(cs.CHAR_UNDERSCORE):
+            return None
+        if prefix:
+            targets = self._dart_prefix_targets(prefix, library, name)
+        else:
+            targets = list(self._dart_bare_visible_libraries(library, name))
+        return self._unique_prefixed_definition(targets, name)
+
     def _dart_visible_libraries(self, module_qn: str) -> set[str]:
         """The libraries whose top-level names `module_qn` can see: itself,
         every library it imports (prefixed or not), and whatever those hand
@@ -10598,7 +10600,7 @@ class CallResolver:
         processor = self.import_processor
         imported = set(processor.import_mapping.get(module_qn, {}).values())
         for libraries in processor.dart_import_aliases.get(module_qn, {}).values():
-            imported.update(libraries)
+            imported.update(d.library for d in libraries)
         return self._dart_with_exposed({module_qn, *imported}, list(imported))
 
     def _dart_bare_name_visible(self, name: str, module_qn: str) -> bool:
@@ -10804,9 +10806,16 @@ class CallResolver:
         if local_var_types and prefix in local_var_types:
             return None
         name = hop.split(cs.CHAR_PAREN_OPEN, 1)[0]
-        hit = self._unique_prefixed_definition(
-            self._dart_prefix_targets(prefix, module_qn), name
-        )
+        if language == cs.SupportedLanguage.DART:
+            targets = self._dart_prefix_targets(
+                prefix, module_qn, name.partition(cs.SEPARATOR_DOT)[0]
+            )
+        else:
+            imported = self.import_processor.import_mapping.get(module_qn, {}).get(
+                prefix
+            )
+            targets = [imported] if imported else []
+        hit = self._unique_prefixed_definition(targets, name)
         if hit is None:
             return None
         target, qn, kind = hit
@@ -10829,17 +10838,17 @@ class CallResolver:
         returned = self.type_inference.method_return_types.get(qn)
         return (self._chain_class_qn(returned, target), parts[1:]) if returned else None
 
-    def _dart_prefix_targets(self, prefix: str, module_qn: str) -> list[str]:
-        # An explicit `as` alias wins over the file-derived key: with
-        # `import 'helper.dart'; import 'other.dart' as helper;` the name
-        # `helper` in the source is other.dart, while import_mapping still
-        # holds helper.dart under that key so both IMPORTS edges survive
-        # (Greptile, PR #2040).
-        aliases = self.import_processor.dart_import_aliases.get(module_qn, {})
-        import_map = self.import_processor.import_mapping.get(module_qn, {})
-        return aliases.get(prefix) or (
-            [import_map[prefix]] if import_map.get(prefix) else []
-        )
+    def _dart_prefix_targets(
+        self, prefix: str, module_qn: str, name: str | None = None
+    ) -> list[str]:
+        library = self.import_processor.dart_part_of.get(module_qn, module_qn)
+        aliases = self.import_processor.dart_import_aliases.get(library, {})
+        roots = [
+            d.library for d in aliases.get(prefix, ()) if name is None or d.admits(name)
+        ]
+        if name is None:
+            return roots
+        return sorted(self._dart_with_exposed(set(roots), roots, name))
 
     def _unique_prefixed_definition(
         self, targets: list[str], name: str
@@ -10897,24 +10906,11 @@ class CallResolver:
         )
 
     def _dart_visible_type(self, type_name: str, module_qn: str) -> str | None:
-        # A part file is a piece of its library and has no imports of its
-        # own: it writes names in the library's scope, so `shop_model.dart`
-        # sees what `shop.dart` imports.
-        library = self.import_processor.dart_part_of.get(module_qn, module_qn)
-        # The library's own declaration shadows every imported one, and a
-        # class in any of its parts is one of the library's own.
-        for unit in self._dart_library_units(library):
-            if own := self._dart_declared_type(unit, type_name):
-                return own
-        # A Dart import brings in a LIBRARY, never a name, so the import map
-        # has no key for `Cart`: the type is the one the libraries visible
-        # from `library` declare, when exactly one of them does.
-        found = {
-            qn
-            for visible in self._dart_bare_visible_libraries(library, type_name)
-            if (qn := self._dart_declared_type(visible, type_name))
-        }
-        return next(iter(found)) if len(found) == 1 else None
+        if self.function_registry.get(type_name) in _CONSTRUCTIBLE_NODE_TYPES:
+            return type_name
+        prefix, _, name = type_name.rpartition(cs.SEPARATOR_DOT)
+        hit = self._dart_top_level(module_qn, prefix or None, name)
+        return hit[1] if hit and hit[2] in _CONSTRUCTIBLE_NODE_TYPES else None
 
     def _dart_library_units(self, library: str) -> list[str]:
         """`library`'s defining file and every part its `part` directives
@@ -10923,12 +10919,6 @@ class CallResolver:
         part_of = self.import_processor.dart_part_of
         exposed = self.import_processor.dart_exposed_libraries.get(library, ())
         return [library, *(unit for unit in exposed if part_of.get(unit) == library)]
-
-    def _dart_declared_type(self, library: str, type_name: str) -> str | None:
-        qn = f"{library}{cs.SEPARATOR_DOT}{type_name}"
-        return (
-            qn if self.function_registry.get(qn) in _CONSTRUCTIBLE_NODE_TYPES else None
-        )
 
     def _chain_class_qn(
         self, type_name: str, module_qn: str, rust_caller: str | None = None
@@ -11054,6 +11044,8 @@ class CallResolver:
         candidate = self._chain_class_qn(type_path, module_qn)
         if candidate and self.function_registry.get(candidate) == cs.NodeLabel.CLASS:
             return candidate
+        if self._module_language(module_qn) == cs.SupportedLanguage.DART:
+            return None
         matches = [
             qn
             for qn in self.function_registry.find_ending_with(type_path)
@@ -11751,6 +11743,8 @@ class CallResolver:
         # (issue #2622).
         if self._rust_file_use_is_external(class_name, module_qn):
             return None
+        if self._module_language(module_qn) == cs.SupportedLanguage.DART:
+            return self._dart_visible_type(class_name, module_qn)
         # Call resolution runs in Pass 3, after every definition pass, so a
         # class qn missing from the registry can never be a real node;
         # require registration so an import-map module entry (a C++ header
