@@ -185,6 +185,7 @@ class Snapshot(NamedTuple):
     bases: frozenset[tuple[str, str]] = frozenset()
     remote: Mapping[str, list[RemoteCaller]] | None = None
     routes: frozenset[_HttpRoute] = frozenset()
+    remote_directions: frozenset[tuple[str, str, str]] = frozenset()
 
 
 class RenameFinding(TypedDict):
@@ -3545,6 +3546,13 @@ def _endpoint_changes(before: Snapshot, after: Snapshot) -> list[EndpointChange]
         for group in (after.remote or {}).values()
         for caller in group
     }
+    # A wildcard can narrow to a specific verb. The linker already checked
+    # direction for each caller. Preserve a finding if the same caller did
+    # both reads and writes at one URL and only one direction survived.
+    lost = {
+        (qn, url) for qn, url, _ in before.remote_directions - after.remote_directions
+    }
+    still_served = {(qn, url) for qn, url, _ in after.remote_directions} - lost
     for old in sorted(before.routes - after.routes):
         if (old.method, old.shape) in live or (METHOD_ANY, old.shape) in live:
             continue
@@ -3553,6 +3561,10 @@ def _endpoint_changes(before: Snapshot, after: Snapshot) -> list[EndpointChange]
             caller
             for caller in remote.get(old.handler, [])
             if caller["endpoint"] == old.identity
+            and not (
+                old.method == METHOD_ANY
+                and (caller["qualified_name"], caller["url"]) in still_served
+            )
             and not any(
                 (caller["qualified_name"], caller["url"], verb) in served
                 for verb in (old.method, METHOD_ANY)
@@ -3571,7 +3583,11 @@ def _endpoint_changes(before: Snapshot, after: Snapshot) -> list[EndpointChange]
 
 
 def _remote_callers(
-    fetch_all: QueryFn, project_name: str, handlers: list[str]
+    fetch_all: QueryFn,
+    project_name: str,
+    handlers: list[str],
+    *,
+    directions: set[tuple[str, str, str]] | None = None,
 ) -> dict[str, list[RemoteCaller]]:
     """Callers in other projects reaching the given handlers, one read per shape."""
     from .parsers.endpoints import _direction_compatible
@@ -3614,6 +3630,8 @@ def _remote_callers(
                 caller["url"],
                 caller["endpoint"],
             )
+            if handler and direction and directions is not None:
+                directions.add((caller["qualified_name"], caller["url"], direction))
             if handler and key not in seen:
                 seen.add(key)
                 found.setdefault(handler, []).append(caller)
@@ -5537,15 +5555,14 @@ def observe(
     )
     # Replacing a handler also replaces its endpoint links. Only the clients
     # that reached it before the edit can have been broken by that edit.
-    before = before._replace(
-        remote=_remote_callers(
-            fetch_all,
-            project_name,
-            sorted(
-                set(before.definitions) | {route.handler for route in before.routes}
-            ),
-        )
+    directions: set[tuple[str, str, str]] = set()
+    remote = _remote_callers(
+        fetch_all,
+        project_name,
+        sorted(set(before.definitions) | {route.handler for route in before.routes}),
+        directions=directions,
     )
+    before = before._replace(remote=remote, remote_directions=frozenset(directions))
     apply_started = time.perf_counter()
     report = apply()
     reingest_ms = (time.perf_counter() - apply_started) * 1000
@@ -5557,13 +5574,14 @@ def observe(
         chain_callers=[site.caller for site in before.sites],
     )
     if before.remote and before.routes - after.routes and after.routes:
-        after = after._replace(
-            remote=_remote_callers(
-                fetch_all,
-                project_name,
-                sorted({route.handler for route in after.routes}),
-            )
+        directions.clear()
+        remote = _remote_callers(
+            fetch_all,
+            project_name,
+            sorted({route.handler for route in after.routes}),
+            directions=directions,
         )
+        after = after._replace(remote=remote, remote_directions=frozenset(directions))
     delta = structural_delta(
         fetch_all,
         project_name,

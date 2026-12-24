@@ -19,8 +19,14 @@ def remove(): return requests.delete("http://routesvc/users/7")
 
 
 def _edit(
-    root: Path, before: str, after: str, client: str = _CLIENT
+    root: Path,
+    before: str,
+    after: str,
+    client: str = _CLIENT,
+    *,
+    javascript: bool = False,
 ) -> StructuralDelta:
+    header = "" if javascript else _HEADER
     parsers, queries = load_parsers()
     with MemgraphIngestor(
         host="", port=0, dialect=get_dialect(DIALECT_SQLITE), sqlite_path=":memory:"
@@ -28,7 +34,7 @@ def _edit(
         store.ensure_constraints()
         for project, file, text in [
             ("routeweb", "client.py", client),
-            ("routesvc", "api.py", _HEADER + before),
+            ("routesvc", "api.js" if javascript else "api.py", header + before),
         ]:
             repo = root / project
             repo.mkdir()
@@ -43,7 +49,7 @@ def _edit(
                 skip_embeddings=True,
             )
             updater.run()
-        (repo / file).write_text(_HEADER + after, encoding="utf-8")
+        (repo / file).write_text(header + after, encoding="utf-8")
         return observe(
             store.fetch_all,
             project,
@@ -132,3 +138,29 @@ def test_one_handler_loses_only_one_of_its_routes(tmp_path: Path) -> None:
     assert [caller["qualified_name"] for caller in change["remote_callers"]] == [
         "routeweb.client.other"
     ]
+
+
+def test_narrowing_a_wildcard_route_reports_only_unserved_clients(
+    tmp_path: Path,
+) -> None:
+    before = """const express = require("express");
+const app = express();
+function handler(req, res) { res.send("ok"); }
+app.all("/users/:id", handler);
+"""
+    client = (
+        _CLIENT
+        + """def both():
+    requests.get("http://routesvc/users/7")
+    requests.delete("http://routesvc/users/7")
+"""
+    )
+    delta = _edit(
+        tmp_path, before, before.replace("app.all", "app.get"), client, javascript=True
+    )
+    (change,) = delta["endpoint_changes"]
+    assert change["kind"] == "method_changed"
+    assert {caller["qualified_name"] for caller in change["remote_callers"]} == {
+        "routeweb.client.remove",
+        "routeweb.client.both",
+    }
