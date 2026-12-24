@@ -517,7 +517,7 @@ def arrow_binding_name(func_node: Node) -> str | None:
     # An arrow / function expression has no `name` field. Recover the binding
     # name for the two named forms whose VALUE is the arrow: a module/local
     # `const f = () => ...` (variable_declarator) and a class field
-    # `helper = () => ...` (public_field_definition). Both the definition pass
+    # `helper = () => ...` (JS or TS field). Both the definition pass
     # (registering the arrow's qn) and the call pass (attributing the body's
     # calls) must derive the SAME name, or the caller qn is a phantom and the
     # arrow's body callbacks report dead; sharing this one helper keeps them in
@@ -534,8 +534,7 @@ def arrow_binding_name(func_node: Node) -> str | None:
 
 
 def _value_binding_name(node: Node) -> str | None:
-    # Recover the name a nameless expression is bound to: the `name` of the
-    # variable_declarator / public_field_definition whose `value` is this node.
+    # JS stores a field key in `property`; TS and declarators use `name`.
     # The node may sit behind transparent wrappers (parens, TS casts:
     # `export const create = ((s) => ...) as Create`); climb them first so the
     # node is recognised as the binding's value.
@@ -549,7 +548,10 @@ def _value_binding_name(node: Node) -> str | None:
     # identity comparison always fails.
     if parent.child_by_field_name(cs.FIELD_VALUE) != node:
         return None
-    name_node = parent.child_by_field_name(cs.FIELD_NAME)
+    field = (
+        cs.FIELD_PROPERTY if parent.type == cs.TS_JS_FIELD_DEFINITION else cs.FIELD_NAME
+    )
+    name_node = parent.child_by_field_name(field)
     if name_node is None or name_node.type not in (
         cs.TS_IDENTIFIER,
         cs.TS_PROPERTY_IDENTIFIER,

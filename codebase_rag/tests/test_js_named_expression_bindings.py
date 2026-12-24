@@ -172,3 +172,94 @@ const items = function* values() { function make() { return 2; } yield make(); }
     assert _targets(sink, "scope.outer") == {"scope.outer.bound"}
     assert _targets(sink, "scope.outer.bound") == {"scope.outer.bound.nested"}
     assert _targets(sink, "scope.items") == {"scope.items.make"}
+
+
+@pytest.mark.parametrize("ext", ["js", "ts"])
+def test_static_and_instance_field_methods_own_their_calls(
+    tmp_path: Path, ext: str
+) -> None:
+    sink = _index(
+        tmp_path / "proj",
+        {
+            f"counter.{ext}": """function add(a, b) { return a + b; }
+export class Counter {
+  count = 0;
+  bump = () => { this.count = add(this.count, 1); return this.count; };
+  static make = () => new Counter();
+  reset() { this.count = 0; }
+}
+export function use() {
+  const c = Counter.make();
+  c.bump();
+  c.reset();
+}
+"""
+        },
+    )
+    methods = {
+        call.args[1][cs.KEY_QUALIFIED_NAME].removeprefix("proj.")
+        for call in get_nodes(sink, cs.NodeLabel.METHOD)
+    }
+    assert methods == {
+        "counter.Counter.bump",
+        "counter.Counter.make",
+        "counter.Counter.reset",
+    }
+    assert _targets(sink, "counter.use") == methods
+    assert _targets(sink, "counter.Counter.bump") == {"counter.add"}
+    assert not _targets(sink, "counter")
+    assert _targets(sink, "counter", cs.RelationshipType.REFERENCES) == {
+        "counter.Counter.bump",
+        "counter.Counter.make",
+    }
+
+
+def test_jsx_field_handler_is_referenced_by_render(tmp_path: Path) -> None:
+    sink = _index(
+        tmp_path / "proj",
+        {
+            "button.jsx": """function logClick() {}
+export class Button {
+  handleClick = () => logClick();
+  render() { return <button onClick={this.handleClick} />; }
+}
+"""
+        },
+    )
+    assert _targets(sink, "button.Button.render", cs.RelationshipType.REFERENCES) == {
+        "button.Button.handleClick"
+    }
+    assert not _targets(sink, "button.Button.render")
+    assert _targets(sink, "button.Button.handleClick") == {"button.logClick"}
+    assert not _targets(sink, "button")
+
+
+def test_only_simple_field_keys_name_their_inline_function(tmp_path: Path) -> None:
+    sink = _index(
+        tmp_path / "proj",
+        {
+            "widget.js": """function work() {}
+const key = "other";
+export class Widget {
+  handler = (function () { work(); });
+  static launch = function () { work(); };
+  [key] = () => {};
+  alias = work;
+}
+export function run() {
+  const widget = new Widget();
+  widget.handler();
+  Widget.launch();
+}
+"""
+        },
+    )
+    methods = {"widget.Widget.handler", "widget.Widget.launch"}
+    assert _functions(sink) == methods | {"widget.work", "widget.run"}
+    assert _targets(sink, "widget.run") == methods
+    assert _targets(sink, "widget", cs.RelationshipType.REFERENCES) == methods | {
+        "widget.work"
+    }
+    for method in methods:
+        assert _targets(sink, method) == {"widget.work"}
+    assert not _targets(sink, "widget")

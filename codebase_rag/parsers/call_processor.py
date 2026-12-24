@@ -1120,9 +1120,8 @@ _ASSIGNMENT_RHS_FIELDS = {
     # callable RHS (an inline arrow or a name resolving to a function) yields an
     # edge; a data RHS (`count += 1`) resolves to nothing and adds none.
     cs.TS_JS_AUGMENTED_ASSIGNMENT_EXPRESSION: cs.TS_FIELD_RIGHT,
-    # A class field bound to a NAMED first-class function value (`log = noop`)
-    # references it like a `const` declarator. (An inline-arrow field value is a
-    # method definition, referenced elsewhere, not a name to resolve here.)
+    # A JS/TS class field can store a named function or an inline method.
+    cs.TS_JS_FIELD_DEFINITION: cs.FIELD_VALUE,
     cs.TS_PUBLIC_FIELD_DEFINITION: cs.FIELD_VALUE,
     cs.TS_VARIABLE_DECLARATOR: cs.FIELD_VALUE,
     cs.TS_GO_VAR_SPEC: cs.FIELD_VALUE,

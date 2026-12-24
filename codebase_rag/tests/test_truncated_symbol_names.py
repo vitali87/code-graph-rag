@@ -102,6 +102,14 @@ def test_truncated_names_reported_across_languages_padding_fields_and_replacemen
     assert not clean_w
     assert dirty_w
 
+    # JS stores the same key under `property`, above the arrow.
+    js_clean = b"class Greeter { greet = (n) => n; }"
+    clean_names, clean_w = _index(parsers_and_queries, "a.js", js_clean)
+    _, dirty_w = _index(parsers_and_queries, "a.js", js_clean.replace(b"gr", b"gr\xff"))
+    assert "proj.a.Greeter.greet" in clean_names
+    assert not clean_w
+    assert dirty_w
+
     # Lua dotted name keeps U+FFFD inside the extracted name.
     lua_clean = b"function Greeter.greet(n) return n end\n"
     lua_dirty = b"function Greeter.gr\xffeet(n) return n end\n"
