@@ -546,6 +546,22 @@ JAVA_FRONTEND_RUN_FAILED = "javac frontend did not finish ({error}); using tree-
 JAVA_FRONTEND_PARSE_FAILED = (
     "javac frontend emitted unreadable output (stdout={stdout}, stderr={stderr})"
 )
+TSCONFIG_UNPARSEABLE = (
+    "Could not read {path} as JSONC; its `paths` and `baseUrl` are ignored, "
+    "so its alias imports resolve as packages"
+)
+TSCONFIG_EXTENDS_CUT = (
+    "The `extends` chain of {path} reaches more than {budget} configs through "
+    "links; the rest are not read, and every JSON file counts as one of the "
+    "configs a change to which reads the rules again"
+)
+TSCONFIG_EXTENDS_UNPROVEN = (
+    "The `extends` chain of {path} names a config again through a folder link "
+    "back into a folder above it, and names a base above the repository root, "
+    "which that longer spelling may reach inside it; the configs it would name "
+    "are not read, and every JSON file counts as one of the configs a change "
+    "to which reads the rules again"
+)
 
 SYNC_LOCK_UNGUARDED = (
     "Cannot create the sync lock {path} ({error}); this sync of {repo} runs "
