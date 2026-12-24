@@ -29,7 +29,12 @@ import ast
 from collections.abc import Collection
 from dataclasses import dataclass, field
 
+from loguru import logger
+
 from . import constants as cs
+from . import logs as ls
+from .graph_query import QueryFn
+from .types_defs import ResultRow
 from .utils import qn_markers
 
 _PROTOCOL_LEAF = cs.PY_PROTOCOL
@@ -939,3 +944,31 @@ def dispatch_target_prefixes(
                             for owner in owners or {conformer}:
                                 prefixes.add(f"{owner}{cs.SEPARATOR_DOT}{method}")
     return prefixes, base_qns
+
+
+def dispatch_caller_rows(
+    fetch_all: QueryFn,
+    project_prefix: str,
+    changed_keys: list[str],
+    prefixes: Collection[str],
+) -> list[ResultRow]:
+    """Find matching callers in one graph read without buffering decoys.
+
+    Exact names use membership. Only a target containing @ can match a
+    prefix followed by the duplicate marker; all other names need no
+    prefix scan. Keep the tests in the same read because independently
+    locked checkouts may share a project namespace.
+    """
+    if not prefixes:
+        return []
+    params = {
+        cs.CYPHER_PARAM_PATHS: changed_keys,
+        cs.KEY_PROJECT_PREFIX: project_prefix,
+        cs.CYPHER_PARAM_TARGET_PREFIXES: sorted(prefixes),
+    }
+    try:
+        return fetch_all(cs.CYPHER_DISPATCH_CALLER_PATHS, params)
+    except Exception:
+        # Do not mistake a failed optimized lookup for no dependents.
+        logger.warning(ls.DISPATCH_CALLER_FALLBACK)
+        return fetch_all(cs.CYPHER_DISPATCH_CALLER_PATHS_FALLBACK, params)
