@@ -202,7 +202,8 @@ def written(monkeypatch: pytest.MonkeyPatch) -> Written:
         found: Sequence[GoDefinitionRows],
         file_props: Mapping[str, GoFileProps],
         sink: IngestorProtocol,
-        then: Callable[[frozenset[tuple[str, str]]], None] | None = None,
+        then: Callable[[frozenset[tuple[str, str]], frozenset[str]], None]
+        | None = None,
     ) -> frozenset[tuple[str, str]]:
         made.made.append((sink, found))
         return real(found, file_props, sink, then)
@@ -984,6 +985,123 @@ class TestTheRunWritesTheEnginesRows:
             assert any(f"{_PROJECT}.{name}" in line for line in graph), name
         assert any("DEFINES" in line and "p.t.New" in line for line in graph)
 
+    @pytest.mark.parametrize("how", ["sync", "reingest"])
+    def test_a_file_whose_node_the_store_refuses_keeps_pythons_rows(
+        self, how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # CodeRabbit on PR #3986: with a `[[string_calls]]` dispatcher, pass
+        # 2 holds Python's rows beside the engine's. The store refuses the
+        # engine's `New`, so p/t.go keeps Python's rows, `New` among them, and
+        # a sync restores the edge from r's unchanged caller into it on its
+        # way out; the other files take the engine's. The graph is the one a
+        # run stopped at the same place with nothing refused leaves, and so
+        # is the one the next run leaves, Python's after a sync.
+        repo = _repo(
+            tmp_path / "repo",
+            {
+                **_EDITED,
+                **_STRING_CALLS,
+                "r/r.go": (
+                    'package r\n\nimport "example.com/m/p"\n\n'
+                    "func Use() *p.T {\n\treturn p.New()\n}\n"
+                ),
+            },
+        )
+        refused = f"{_PROJECT}.p.t.New"
+        real_rows = go_engine.write_definition_rows
+        real_stage = GraphUpdater._write_go_definition_rows
+        # This test's own runs: `--engine-mode both` syncs its scratch graphs
+        # too.
+        armed: list[GraphUpdater] = []
+        refusing_run: list[GraphUpdater] = []
+
+        class Refusing:
+            def __init__(self, inner: IngestorProtocol) -> None:
+                self._inner = inner
+
+            def ensure_node_batch(self, label: str, properties: PropertyDict) -> None:
+                if properties.get(cs.KEY_QUALIFIED_NAME) == refused:
+                    raise RuntimeError("store refused")
+                self._inner.ensure_node_batch(label, properties)
+
+            def ensure_relationship_batch(
+                self,
+                start: tuple[str, str, PropertyValue],
+                rel_type: str,
+                end: tuple[str, str, PropertyValue],
+                properties: PropertyDict | None = None,
+            ) -> None:
+                self._inner.ensure_relationship_batch(
+                    start, rel_type, end, properties=properties
+                )
+
+        def refusing(
+            found: Sequence[GoDefinitionRows],
+            file_props: Mapping[str, GoFileProps],
+            sink: IngestorProtocol,
+            then: Callable[[frozenset[tuple[str, str]], frozenset[str]], None]
+            | None = None,
+        ) -> frozenset[tuple[str, str]]:
+            if refusing_run and sink is refusing_run[0]._sink:
+                return real_rows(found, file_props, Refusing(sink), then)
+            return real_rows(found, file_props, sink, then)
+
+        def stopped_alike(self: GraphUpdater) -> None:
+            # A run the store refuses nothing writes its rows, then stops
+            # where the refused one did.
+            if self not in armed or self is refusing_run[0]:
+                real_stage(self)
+                return
+            armed.remove(self)
+            real_stage(self)
+            raise RuntimeError("store refused")
+
+        def run(synced: Synced) -> None:
+            if how == "sync":
+                synced.run()
+            else:
+                synced.reingest(["p/m.go"], [])
+
+        monkeypatch.setattr(go_engine, "write_definition_rows", refusing)
+        monkeypatch.setattr(GraphUpdater, "_write_go_definition_rows", stopped_alike)
+        with ExitStack() as held_open:
+            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            accepted = Synced(repo, tmp_path / "accepted", f"{L.GO}=rust", held_open)
+            assert rust.held is not None
+            refusing_run.append(rust.held)
+            _edited(repo, _EDIT)
+            run(python)
+            for synced in (rust, accepted):
+                assert synced.held is not None
+                armed.append(synced.held)
+                with pytest.raises(RuntimeError, match="store refused"):
+                    run(synced)
+                assert isinstance(synced.held.ingestor, MemgraphIngestor)
+                synced.held.ingestor.flush_all()
+                synced._read(synced.held.ingestor)
+            armed.clear()
+            refusing_run.clear()
+            assert any(f'"{refused}"' in line for line in rust.graph)
+            assert any(
+                "DEFINES" in line and f'Function\t"{refused}"' in line
+                for line in rust.graph
+            )
+            # A re-ingest stopped before it resolves its re-parse restores no
+            # edge it captured, refused or not; a sync stopped so restores
+            # them on its way out.
+            assert any(
+                "CALLS" in line and "r.r.Use" in line and refused in line
+                for line in rust.graph
+            ) is (how == "sync")
+            _assert_same(accepted.graph, rust.graph, "graph")
+
+            for synced in (rust, accepted):
+                synced.run()
+            _assert_same(accepted.graph, rust.graph, "graph")
+            if how == "sync":
+                _assert_same(python.graph, rust.graph, "graph")
+
     def test_a_run_stopped_inside_pass_2_writes_the_go_files_it_registered(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1353,11 +1471,16 @@ class TestTheGate:
             )
 
         sink = Refusing()
-        released: list[frozenset[tuple[str, str]]] = []
+        released: list[tuple[frozenset[tuple[str, str]], frozenset[str]]] = []
         files = [rows("a"), rows("b")]
 
         with pytest.raises(RuntimeError, match="store refused"):
-            go_engine.write_definition_rows(files, {}, sink, then=released.append)
+            go_engine.write_definition_rows(
+                files,
+                {},
+                sink,
+                then=lambda written, refused: released.append((written, refused)),
+            )
 
         assert sink.rows == [
             ("Module", "m.a"),
@@ -1366,7 +1489,86 @@ class TestTheGate:
             ("DEFINES", "m.a.F"),
             ("DEFINES", "m.b.F"),
         ]
-        assert released == [frozenset({(cs.NodeLabel.FUNCTION, "m.b.F")})]
+        # Any node-phase failure marks every file in the batch as refused so
+        # Python's fallback rows stay when an earlier buffered file failed to flush.
+        assert released == [(frozenset(), frozenset({"a.go", "b.go"}))]
+
+    def test_a_buffered_flush_failure_on_a_later_file_retains_earlier_files_fallback(
+        self,
+    ) -> None:
+        # CodeRabbit Major on PR #3986: a buffered sink (like MemgraphIngestor)
+        # can accept a.go's Function into its buffer and only fail when b.go's
+        # Module triggers a flush. Retaining fallback rows for all files in the
+        # batch ensures a.go's held Python definition row is still emitted.
+        class BufferedRefusing(_Calls):
+            def __init__(self) -> None:
+                super().__init__()
+                self._buf: list[tuple[str, PropertyDict]] = []
+                self._failed_once = False
+
+            def ensure_node_batch(self, label: str, properties: PropertyDict) -> None:
+                self._buf.append((label, properties))
+                if len(self._buf) < 3:
+                    return
+                batch, self._buf = self._buf, []
+                failed = False
+                for lbl, props in batch:
+                    if (
+                        not self._failed_once
+                        and props[cs.KEY_QUALIFIED_NAME] == "m.a.F"
+                    ):
+                        self._failed_once = True
+                        failed = True
+                        continue
+                    super().ensure_node_batch(lbl, props)
+                if failed:
+                    raise RuntimeError("flush failed on earlier Function batch")
+
+            def flush(self) -> None:
+                batch, self._buf = self._buf, []
+                for lbl, props in batch:
+                    super().ensure_node_batch(lbl, props)
+
+        def rows(name: str) -> GoDefinitionRows:
+            module = ("Module", cs.KEY_QUALIFIED_NAME, f"m.{name}")
+            function = ("Function", cs.KEY_QUALIFIED_NAME, f"m.{name}.F")
+            return GoDefinitionRows(
+                f"{name}.go",
+                [
+                    GoDefinitionRow(
+                        cs.NodeLabel.MODULE,
+                        f"m.{name}",
+                        {cs.KEY_QUALIFIED_NAME: f"m.{name}"},
+                    ),
+                    GoDefinitionRow(
+                        cs.NodeLabel.FUNCTION,
+                        f"m.{name}.F",
+                        {cs.KEY_QUALIFIED_NAME: f"m.{name}.F"},
+                    ),
+                ],
+                [GoDefinitionLink(module, cs.RelationshipType.DEFINES, function)],
+                "digest",
+            )
+
+        inner = BufferedRefusing()
+        gate = go_engine.GoRowsGate(inner, ALL_ENABLED)
+        with gate.holding(path="a.go"):
+            gate.ensure_node_batch("Function", {cs.KEY_QUALIFIED_NAME: "m.a.F"})
+        with gate.holding(path="b.go"):
+            gate.ensure_node_batch("Function", {cs.KEY_QUALIFIED_NAME: "m.b.F"})
+
+        files = [rows("a"), rows("b")]
+        with pytest.raises(RuntimeError, match="flush failed"):
+            go_engine.write_definition_rows(
+                files,
+                {},
+                gate,
+                then=lambda written, refused: gate.release(
+                    files={"a.go", "b.go"} - refused, written=written
+                ),
+            )
+        inner.flush()
+        assert ("Function", "m.a.F") in inner.rows
 
     def test_what_python_still_writes_is_written_before_the_engines_edges(
         self,
@@ -1403,7 +1605,9 @@ class TestTheGate:
             found,
             {},
             gate,
-            then=lambda written: gate.release(files={"m.go"}, written=written),
+            then=lambda written, _refused: gate.release(
+                files={"m.go"}, written=written
+            ),
         )
 
         assert written == {(cs.NodeLabel.METHOD, "m.T.M")}

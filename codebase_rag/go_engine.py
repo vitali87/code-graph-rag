@@ -936,37 +936,47 @@ def write_definition_rows(
     found: Sequence[GoDefinitionRows],
     file_props: Mapping[str, GoFileProps],
     sink: IngestorProtocol,
-    then: Callable[[frozenset[tuple[str, str]]], None] | None = None,
+    then: Callable[[frozenset[tuple[str, str]], frozenset[str]], None] | None = None,
 ) -> frozenset[tuple[str, str]]:
     """Write the engine's rows for Go's files through `sink`: every file's
     node rows first, each with what `file_props` holds for its file (by its
-    path from the root), then `then`, with each definition written, for
-    what else must reach `sink` before them, then every relationship row,
-    so that no batch flush writes an edge before a node it joins. Returns
-    each definition written, `(label, qualified name)`: the deferred links
-    Python resolves into them are the engine's too
-    (`GoRowsGate.replacing`).
+    path from the root), then `then`, with each definition written and each
+    file one of whose node rows raised, for what else must reach `sink`
+    before them, then every relationship row, so that no batch flush writes
+    an edge before a node it joins. Returns each definition written, `(label,
+    qualified name)`: the deferred links Python resolves into them are the
+    engine's too (`GoRowsGate.replacing`).
 
     A write that raises stops none of the rest, as pass 2 went on to its
     next file when one of its writes raised, and the old subtrees of the
     files after it are gone already: the first error is raised once every
     row was tried, and the run that raises it commits no hash, so the next
-    one writes them all again."""
+    one writes them all again. Such a file is handed to `then` so that what
+    Python held back for it, the row of the node that is not there among
+    it, is written in its place: the edges the run restores on its way out
+    find their targets (CodeRabbit on PR #3986)."""
     attempts = _Attempts()
     written: set[tuple[str, str]] = set()
+    refused = False
     for file in found:
         props = file_props.get(file.path, GoFileProps({}, {}))
         for row in file.nodes:
             properties: PropertyDict = dict(row.properties)
             module = row.label == cs.NodeLabel.MODULE
             properties.update(props.module if module else props.definition)
-            if (
-                attempts.run(sink.ensure_node_batch, row.label, properties)
-                and not module
-            ):
+            if not attempts.run(sink.ensure_node_batch, row.label, properties):
+                refused = True
+            elif not module:
                 written.add((row.label, row.qualified_name))
     if then is not None:
-        attempts.run(then, frozenset(written))
+        # A buffered sink can fail while flushing an earlier file's label group
+        # during a later file's ensure_node_batch call; when any node write
+        # raises, keep every file's Python fallback rows rather than discarding
+        # rows whose flush could not be confirmed (CodeRabbit on PR #3986).
+        if refused:
+            attempts.run(then, frozenset(), frozenset(file.path for file in found))
+        else:
+            attempts.run(then, frozenset(written), frozenset())
     relationships = sum(
         attempts.run(_write_link, sink, link)
         for file in found

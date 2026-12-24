@@ -3953,10 +3953,16 @@ class GraphUpdater:
         them (`facts`)."""
         files_written = frozenset(props)
 
-        def release_the_rest(written: frozenset[tuple[str, str]]) -> None:
+        def release_the_rest(
+            written: frozenset[tuple[str, str]], refused: frozenset[str]
+        ) -> None:
             # Before the engine's relationship rows: a node Python's rows
             # still write (a type of a file pass 2 failed on) may start one.
-            self._go_rows.release(files=files_written, written=written, members=facts)
+            # A file one of whose engine nodes the store refused keeps
+            # Python's rows, that node's among them.
+            self._go_rows.release(
+                files=files_written - refused, written=written, members=facts
+            )
 
         self._go_rows_written = go_engine.write_definition_rows(
             found, props, self._sink, then=release_the_rest
