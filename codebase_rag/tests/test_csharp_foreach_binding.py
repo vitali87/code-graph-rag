@@ -10,11 +10,15 @@ sinks and enrichers that fan out to every element were missing from
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.test_rename_op import RecordedGraph, _index, _write
+from evals.cgr_graph import _StatefulIngestor
 
 SINKS = """\
 using System;
@@ -494,3 +498,262 @@ def test_project_collection_name_vs_system_qualified_collection(
             caller,
             callees,
         )
+
+
+@pytest.mark.parametrize(
+    ("declaration", "owner", "collection"),
+    [
+        ("class Base { protected ISink[] items; }", "class Agg : Base", "items"),
+        ("partial class Agg { readonly ISink[] items; }", "partial class Agg", "items"),
+        (
+            "partial class Base {} partial class Base { protected List<ISink> items; }",
+            "class Agg : Base",
+            "this.items",
+        ),
+        (
+            "partial class Agg { readonly IReadOnlyList<ISink> left, items; }",
+            "partial class Agg",
+            "items",
+        ),
+    ],
+)
+def test_fields_of_bases_and_other_parts_type_a_var_loop_after_sync(
+    tmp_path: Path, declaration: str, owner: str, collection: str
+) -> None:
+    _write(
+        tmp_path,
+        "Defs.cs",
+        "using System.Collections.Generic; namespace Acme { "
+        "public interface ISink { void Emit(string m); } "
+        "public class Other { public void Emit(string m) {} } " + declaration + " }",
+    )
+    source = (
+        "namespace Acme { " + owner + " { "
+        "public void Run(string m) { foreach (var x in "
+        + collection
+        + ") x.Emit(m); } "
+        'public void Shadow(Other[] items) { foreach (var x in items) x.Emit(""); } '
+        "} }"
+    )
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    for force in (True, False):
+        _write(tmp_path, "Use.cs", source if force else source + "\n// touched\n")
+        GraphUpdater(
+            ingestor=store,
+            repo_path=tmp_path,
+            parsers=parsers,
+            queries=queries,
+            project_name="proj",
+        ).run(force=force)
+        targets = {
+            (
+                str(caller).split(".")[-1].split("(")[0],
+                str(callee).split(".")[-2],
+                props["resolution"],
+            )
+            for (_, caller, rel, _, callee, _), props in store.edge_props.items()
+            if rel == "CALLS" and str(callee).endswith(".Emit(string)")
+        }
+        assert targets == {("Run", "ISink", "exact"), ("Shadow", "Other", "exact")}
+
+
+def test_same_file_parts_and_inherited_generic_collections(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "Shared.cs",
+        """namespace Acme {
+    public interface ISink { void Emit(string m); }
+    public class Other { public void Emit(string m) {} }
+    public partial class Agg { readonly ISink[] items; }
+    public partial class Agg {
+        public void Run(string m) { foreach (var x in items) x.Emit(m); }
+    }
+    public class Base { protected System.Collections.Generic.List< ISink > items; }
+    public class Derived : Base {
+        public void Run(string m) { foreach (var x in items) x.Emit(m); }
+    }
+    public class Hides : Base {
+        new Other[] items;
+        public void Run(string m) { foreach (var x in items) x.Emit(m); }
+    }
+}""",
+    )
+    indexed = _index(tmp_path, MagicMock())
+    assert {
+        (src.split(".")[-2].split("@")[0], dst.split(".")[-2], props["resolution"])
+        for src, rel, dst, props in indexed.edges
+        if rel == "CALLS" and dst.endswith(".Emit(string)")
+    } == {
+        ("Agg", "ISink", "exact"),
+        ("Derived", "ISink", "exact"),
+        ("Hides", "Other", "exact"),
+    }
+
+
+def test_inherited_field_element_resolves_in_owner_file(tmp_path: Path) -> None:
+    # Greptile P1, PR #4062: A.Base's `Sink[] items` must resolve `Sink` in
+    # A.cs rather than binding to B.cs's same-named `B.Sink`.
+    _write(
+        tmp_path,
+        "A.cs",
+        """namespace A {
+    public class Sink { public void Emit(string m) {} }
+    public class Base { protected Sink[] items; }
+}""",
+    )
+    _write(
+        tmp_path,
+        "B.cs",
+        """namespace B {
+    public class Sink { public void Emit(string m) {} }
+    public class Derived : A.Base {
+        public void Run(string m) { foreach (var x in items) x.Emit(m); }
+    }
+}""",
+    )
+    indexed = _index(tmp_path, MagicMock())
+    emits = {
+        (src.split(".")[-2].split("@")[0], dst, props["resolution"])
+        for src, rel, dst, props in indexed.edges
+        if rel == "CALLS" and dst.endswith(".Emit(string)")
+    }
+    assert emits == {("Derived", f"{tmp_path.name}.A.A.Sink.Emit(string)", "exact")}
+
+
+def test_constrained_type_parameter_field_resolves_while_unconstrained_does_not(
+    tmp_path: Path,
+) -> None:
+    # Greptile P1, PR #4062: `where T : ISink` preserves exact calls on `T[]`,
+    # while an unconstrained `T[]` must not bind to an unrelated `class T`.
+    _write(
+        tmp_path,
+        "Generic.cs",
+        """namespace Acme {
+    public interface ISink { void Emit(string m); }
+    public class T { public void Emit(string m) {} }
+    public class Constrained<T> where T : ISink {
+        readonly T[] items;
+        public void Run(string m) { foreach (var x in items) x.Emit(m); }
+    }
+    public class Unconstrained<T> {
+        readonly T[] items;
+        public void Run(string m) { foreach (var x in items) x.Emit(m); }
+    }
+    public class BaseGeneric<T> { protected T[] items; }
+    public class DerivedFromGeneric : BaseGeneric<int> {
+        public void Run(string m) { foreach (var x in items) x.Emit(m); }
+    }
+}""",
+    )
+    indexed = _index(tmp_path, MagicMock())
+    exact = {
+        (src.split(".")[-2].split("@")[0], dst.split(".")[-2])
+        for src, rel, dst, props in indexed.edges
+        if rel == "CALLS"
+        and dst.endswith(".Emit(string)")
+        and props["resolution"] == "exact"
+    }
+    assert exact == {("Constrained", "ISink")}
+
+
+def test_nested_foreach_over_type_parameter_containers_respects_bounds(
+    tmp_path: Path,
+) -> None:
+    # Greptile P1, PR #4062: nested `T[][]` and `List<T[]>` fields must check
+    # declaring type parameters at every recursive level so `T` resolves through
+    # `where T : ISink` rather than binding to an unrelated project `class T`.
+    _write(
+        tmp_path,
+        "NestedGeneric.cs",
+        """using System.Collections.Generic;
+namespace Acme {
+    public interface ISink { void Emit(string m); }
+    public class T { public void Emit(string m) {} }
+    public class ConstrainedJagged<T> where T : ISink {
+        readonly T[][] items;
+        public void Run(string m) {
+            foreach (var row in items)
+                foreach (var x in row)
+                    x.Emit(m);
+        }
+    }
+    public class ConstrainedList<T> where T : ISink {
+        readonly List<T[]> items;
+        public void Run(string m) {
+            foreach (var row in items)
+                foreach (var x in row)
+                    x.Emit(m);
+        }
+    }
+    public class UnconstrainedJagged<T> {
+        readonly T[][] items;
+        public void Run(string m) {
+            foreach (var row in items)
+                foreach (var x in row)
+                    x.Emit(m);
+        }
+    }
+    public class BaseGenericJagged<T> where T : ISink { protected T[][] items; }
+    public class DerivedJagged : BaseGenericJagged<ISink> {
+        public void Run(string m) {
+            foreach (var row in items)
+                foreach (var x in row)
+                    x.Emit(m);
+        }
+    }
+}""",
+    )
+    indexed = _index(tmp_path, MagicMock())
+    exact = {
+        (src.split(".")[-2].split("@")[0], dst.split(".")[-2])
+        for src, rel, dst, props in indexed.edges
+        if rel == "CALLS"
+        and dst.endswith(".Emit(string)")
+        and props["resolution"] == "exact"
+    }
+    assert exact == {
+        ("ConstrainedJagged", "ISink"),
+        ("ConstrainedList", "ISink"),
+    }
+
+
+def test_foreach_over_field_preserves_multidimensional_array_rank(
+    tmp_path: Path,
+) -> None:
+    # Codex P2, PR #4062: qualifying elements of `List<int[,]>` must preserve
+    # `int[,]` rather than collapsing it to `int[]`, so overload resolution
+    # dispatches `this.Pick(matrix)` to `Pick(int[,])`.
+    _write(
+        tmp_path,
+        "MatrixOverload.cs",
+        """using System.Collections.Generic;
+namespace Acme {
+    public class BaseDispatcher {
+        protected readonly List<int[,]> inheritedMatrices;
+    }
+    public class Dispatcher : BaseDispatcher {
+        readonly List<int[,]> matrices;
+        public void Pick(int[] flat) {}
+        public void Pick(int[,] grid) {}
+        public void RunOwn() {
+            foreach (var matrix in matrices)
+                this.Pick(matrix);
+        }
+        public void RunInherited() {
+            foreach (var matrix in inheritedMatrices)
+                this.Pick(matrix);
+        }
+    }
+}""",
+    )
+    indexed = _index(tmp_path, MagicMock())
+    picks = {
+        (src.split(".")[-1], dst.split(".")[-1])
+        for src, rel, dst, props in indexed.edges
+        if rel == "CALLS" and ".Pick(" in dst and props["resolution"] == "exact"
+    }
+    assert picks == {
+        ("RunOwn", "Pick(int[,])"),
+        ("RunInherited", "Pick(int[,])"),
+    }

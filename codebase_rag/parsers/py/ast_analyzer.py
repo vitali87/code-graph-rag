@@ -21,6 +21,7 @@ from ...types_defs import (
 from .. import native_trees
 from ..js_ts.utils import find_method_in_ast as find_js_method_in_ast
 from ..utils import (
+    follow_reexports,
     get_cached_query,
     module_qn_for_entity,
     safe_decode_text,
@@ -554,7 +555,12 @@ def _import_binding_path(statement: Node, name: str) -> str | None:
     return None
 
 
-def _reimported(qn: str | None, paths: Iterable[str]) -> bool:
+def _reimported(
+    name: str,
+    qn: str | None,
+    paths: Iterable[str],
+    pkg_root: str | None = None,
+) -> bool:
     """Whether the import map's `qn` for a name is what one of `paths` binds
     it to: then a body-level import of the name is a re-import the map
     resolves, not a shadow. The map keeps a module-level entry over a body
@@ -563,9 +569,20 @@ def _reimported(qn: str | None, paths: Iterable[str]) -> bool:
     something the project does not hold (CodeRabbit)."""
     if not qn:
         return False
-    return any(
-        path and (qn == path or qn.endswith(cs.SEPARATOR_DOT + path)) for path in paths
-    )
+    for path in paths:
+        if path and (qn == path or qn.endswith(cs.SEPARATOR_DOT + path)):
+            return True
+        # `import pkg.child` records the child in the map under `pkg` even
+        # though Python binds `pkg` itself. Only accept that when the map
+        # entry came from an unaliased top-level `import pkg...`, not an
+        # unrelated alias like `import vendor.pkg.impl as pkg` (PR #4032).
+        if (
+            path == name
+            and pkg_root is not None
+            and (qn == pkg_root or qn.startswith(pkg_root + cs.SEPARATOR_DOT))
+        ):
+            return True
+    return False
 
 
 def _guarded_try_body(binder: Node) -> Node | None:
@@ -798,7 +815,11 @@ def _walk_scope_facts(scope: Node) -> ScopeFacts:
 scope_facts = _TreeBoundedCache(_walk_scope_facts, cs.PY_SCOPE_CACHE_TREES)
 
 
-def _locally_bound_names(caller: Node, import_map: dict[str, str]) -> frozenset[str]:
+def _locally_bound_names(
+    caller: Node,
+    import_map: dict[str, str],
+    pkg_roots: Mapping[str, str] | None = None,
+) -> frozenset[str]:
     """Every name the caller's body reads as a local rather than as the
     module's: its parameters, whatever its own statements bind, and whatever
     each enclosing def binds (a closure's free names), typed or not. Python
@@ -818,7 +839,12 @@ def _locally_bound_names(caller: Node, import_map: dict[str, str]) -> frozenset[
                 name
                 for name, paths in facts.conditional
                 if name not in facts.declared
-                and not _reimported(import_map.get(name), paths)
+                and not _reimported(
+                    name,
+                    import_map.get(name),
+                    paths,
+                    pkg_roots.get(name) if pkg_roots else None,
+                )
             )
         scope = scope.parent
     return frozenset(names)
@@ -981,14 +1007,20 @@ def clear_scope_facts() -> None:
     _inner_scope_only_names.clear()
 
 
-def local_names(caller: Node, import_map: dict[str, str]) -> frozenset[str]:
+def local_names(
+    caller: Node,
+    import_map: dict[str, str],
+    pkg_roots: Mapping[str, str] | None = None,
+) -> frozenset[str]:
     """Every name a function's body reads as its own rather than the
     module's or the class's: parameters, what its statements bind, what an
     enclosing def binds, and what only its comprehensions and lambdas bind.
     `apply(key, item)` calling `key(item)` calls the argument, not a module
     function named `key` (issue #2666). The import map only tells a
     body-level re-import from a shadow."""
-    return _locally_bound_names(caller, import_map) | _inner_scope_only_names(caller)
+    return _locally_bound_names(
+        caller, import_map, pkg_roots
+    ) | _inner_scope_only_names(caller)
 
 
 def names_bound_within(node: Node) -> frozenset[str]:
@@ -1482,7 +1514,8 @@ class PythonAstAnalyzerMixin(_AstBase):
     def locally_bound_names(self, caller: Node, module_qn: str) -> frozenset[str]:
         """`local_names` under the caller's module's import map."""
         import_map = self.import_processor.import_mapping.get(module_qn) or {}
-        return local_names(caller, import_map)
+        pkg_roots = self.import_processor.python_dotted_package_roots.get(module_qn)
+        return local_names(caller, import_map, pkg_roots)
 
     def is_name_shadowed_at(self, node: Node, name: str, module_qn: str) -> bool:
         """Whether `name` at `node`'s position is shadowed by an enclosing
@@ -1567,7 +1600,22 @@ class PythonAstAnalyzerMixin(_AstBase):
         import_map = self.import_processor.import_mapping.get(module_qn)
         if not import_map:
             return frozenset()
-        return _locally_bound_names(caller, import_map) & frozenset(import_map)
+        pkg_roots = self.import_processor.python_dotted_package_roots.get(module_qn)
+        return _locally_bound_names(caller, import_map, pkg_roots) & frozenset(
+            import_map
+        )
+
+    def shadowed_local_names(self, caller: Node, module_qn: str) -> frozenset[str]:
+        """Every name bound locally in `caller` or any enclosing def, including
+        shadows of same-module classes and functions (not only imported names).
+        Body-level re-imports matching `import_map` stay out."""
+        scope: Node | None = caller
+        while scope is not None and scope.type != cs.TS_PY_FUNCTION_DEFINITION:
+            scope = scope.parent
+        if scope is None:
+            return frozenset()
+        import_map = self.import_processor.import_mapping.get(module_qn, {})
+        return _locally_bound_names(scope, import_map)
 
     queries: Mapping[cs.SupportedLanguage, LanguageQueries]
     module_qn_to_file_path: dict[str, Path]
@@ -2511,7 +2559,8 @@ class PythonAstAnalyzerMixin(_AstBase):
         if not unpackings:
             return
         import_map = self.import_processor.import_mapping.get(module_qn, {})
-        bound = _locally_bound_names(caller, import_map)
+        pkg_roots = self.import_processor.python_dotted_package_roots.get(module_qn)
+        bound = _locally_bound_names(caller, import_map, pkg_roots)
         for assignment in unpackings:
             reads = (
                 decisions.reads_at(local_var_types, assignment.start_byte)
@@ -2720,16 +2769,19 @@ class PythonAstAnalyzerMixin(_AstBase):
         text = self._extract_full_method_call(func)
         if not text:
             return None
-        # `helpers.make_pair()`: the receiver is an imported MODULE, which the
-        # method resolver (built for typed receivers) cannot name; the import
-        # map can, and the qn it gives is a function's.
-        receiver, _, leaf = text.rpartition(cs.SEPARATOR_DOT)
-        if (
-            cs.SEPARATOR_DOT not in receiver
-            and receiver not in bound
-            and (module := import_map.get(receiver))
-        ):
-            qn = f"{module}{cs.SEPARATOR_DOT}{leaf}"
+        # `helpers.make_pair()` / `pkg.make_pair()` / `pkg.child.make_pair()`:
+        # resolve the head through the package root (for unaliased dotted
+        # imports) and follow package re-exports (CodeRabbit, PR #4032).
+        head, _, rest = text.partition(cs.SEPARATOR_DOT)
+        if rest and head not in bound and (module := import_map.get(head)):
+            pkg_roots = self.import_processor.python_dotted_package_roots.get(module_qn)
+            base = (pkg_roots.get(head) if pkg_roots else None) or module
+            qn = follow_reexports(
+                f"{base}{cs.SEPARATOR_DOT}{rest}",
+                self.import_processor.import_mapping,
+                self.function_registry,
+                self.import_processor.python_star_rules,
+            )
             if (node := self._find_function_ast_node(qn)) is not None:
                 return node, qn
         qn = self._resolve_method_qualified_name(text, module_qn, local_var_types)

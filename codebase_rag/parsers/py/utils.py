@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from functools import cache, lru_cache
 from typing import TYPE_CHECKING
 
@@ -196,10 +196,13 @@ def resolve_dotted_class(
         return None
     import_mapping = import_processor.import_mapping
     own_class = f"{module_qn}{SEPARATOR_DOT}{head}"
+    pkg_roots = import_processor.python_dotted_package_roots.get(module_qn)
     bases = (
         [own_class]
         if own_class_rebinds
-        else dotted_head_bases(head, module_qn, import_mapping.get(module_qn, {}))
+        else dotted_head_bases(
+            head, module_qn, import_mapping.get(module_qn, {}), pkg_roots
+        )
     )
     for base in bases:
         qn = follow_reexports(
@@ -214,20 +217,27 @@ def resolve_dotted_class(
 
 
 def dotted_head_bases(
-    head: str, module_qn: str, import_map: dict[str, str]
+    head: str,
+    module_qn: str,
+    import_map: dict[str, str],
+    pkg_roots: Mapping[str, str] | None = None,
 ) -> Iterator[str]:
     """What the first name of a dotted path can refer to, most specific first.
 
-    `import pkg._client` binds `pkg` but is recorded as `pkg ->
-    <project>.pkg._client`, so besides the recorded target the package
-    itself is tried: the target cut after its `pkg` segment.
+    `import pkg._client` binds `pkg` to the package root even though the
+    import map records `pkg -> <project>.pkg._client`, so when `pkg_roots`
+    knows the package root for an unaliased dotted import it is used directly
+    rather than the child submodule (CodeRabbit, PR #4032).
     """
     if target := import_map.get(head):
-        yield target
-        parts = target.split(SEPARATOR_DOT)
-        for end in range(len(parts) - 1, 0, -1):
-            if parts[end - 1] == head:
-                yield SEPARATOR_DOT.join(parts[:end])
+        if pkg_roots and (root := pkg_roots.get(head)):
+            yield root
+        else:
+            yield target
+            parts = target.split(SEPARATOR_DOT)
+            for end in range(len(parts) - 1, 0, -1):
+                if parts[end - 1] == head:
+                    yield SEPARATOR_DOT.join(parts[:end])
     yield f"{module_qn}{SEPARATOR_DOT}{head}"
 
 
@@ -398,6 +408,73 @@ def _stdlib_class(qualified_name: str) -> type | None:
         # rather than crash the indexing run.
         return None
     return base if isinstance(base, type) else None
+
+
+def _target_binds_name(target: Node, name: str) -> bool:
+    stack = [target]
+    while stack:
+        node = stack.pop()
+        if node.type in (cs.TS_PY_ATTRIBUTE, cs.TS_PY_SUBSCRIPT):
+            continue
+        if node.type == cs.TS_PY_IDENTIFIER and safe_decode_text(node) == name:
+            return True
+        stack.extend(node.named_children)
+    return False
+
+
+def module_assigns_name(root_node: Node, name: str) -> bool:
+    """Whether a module-scope assignment or type alias rebinds `name`."""
+    stack = list(root_node.named_children)
+    while stack:
+        node = stack.pop()
+        node_type = node.type
+        if node_type in (
+            cs.TS_PY_CLASS_DEFINITION,
+            cs.TS_PY_FUNCTION_DEFINITION,
+            cs.TS_PY_LAMBDA,
+        ):
+            continue
+        if node_type in (cs.TS_PY_ASSIGNMENT, "type_alias_statement"):
+            left = node.child_by_field_name(cs.TS_FIELD_LEFT)
+            if left is not None and _target_binds_name(left, name):
+                return True
+            if node_type == cs.TS_PY_ASSIGNMENT and (
+                right := node.child_by_field_name(cs.TS_FIELD_RIGHT)
+            ):
+                stack.append(right)
+            continue
+        stack.extend(node.named_children)
+    return False
+
+
+def class_object_target(
+    annotation: str,
+    imports: Mapping[str, str],
+    *,
+    is_defined: Callable[[str], bool] | None = None,
+) -> str | None:
+    """The class held by a `type[T]` parameter, resolving typing aliases."""
+    wrapper, _, args = annotation.partition("[")
+    if not args.endswith("]"):
+        return None
+    head, dot, tail = wrapper.strip().partition(SEPARATOR_DOT)
+    if is_defined is not None and is_defined(head):
+        return None
+    resolved = imports.get(head, head) + dot + tail
+    if resolved == "Type" and not any(
+        target in cs.PY_OVERLOAD_MODULES
+        for key, target in imports.items()
+        if key.startswith("*")
+    ):
+        return None
+    if resolved not in cs.PY_CLASS_OBJECT_QNS:
+        return None
+    target = args[:-1].strip().strip(cs.PY_ANNOTATION_QUOTES)
+    return (
+        target
+        if all(part.isidentifier() for part in target.split(SEPARATOR_DOT))
+        else None
+    )
 
 
 def reduce_optional_annotation(text: str) -> str:

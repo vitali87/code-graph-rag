@@ -88,7 +88,7 @@ from .py.receiver_rebinding import (
 )
 from .py.type_inference import PythonTypeInferenceEngine
 from .py.variable_analyzer import python_union_members
-from .rpc_exposure import GoRpcExposureProcessor
+from .rpc_exposure import RpcProcessor
 from .rs import utils as rs_utils
 from .scala import utils as scala_utils
 from .sql_ddl import ddl_routine_references
@@ -3054,6 +3054,8 @@ class CallProcessor:
         "_callable_flow",
         "_flow_bucket",
         "_field_sites",
+        "_field_call_names",
+        "_ctor_classes_by_file",
         "failed_call_files",
         "_call_file",
         "_io_processor",
@@ -3211,6 +3213,8 @@ class CallProcessor:
         # (`Spec(handler=h)`), as (class, keyword or position, function), by
         # the file holding them, for the same reason (issue #3781).
         self._field_sites: dict[Path, list[tuple[str, int | str, str]]] = {}
+        self._field_call_names: dict[Path, set[str]] = {}
+        self._ctor_classes_by_file: dict[Path, set[str]] = {}
         # Files whose call pass failed this run, whole or in one caller, for
         # the sync summary (issue #3173); `_call_file` is the file being walked.
         self.failed_call_files: set[Path] = set()
@@ -3230,7 +3234,7 @@ class CallProcessor:
             selection=selection,
             function_registry=function_registry,
         )
-        self._rpc_exposure = GoRpcExposureProcessor(
+        self._rpc_exposure = RpcProcessor(
             ingestor=ingestor,
             import_processor=import_processor,
             selection=selection,
@@ -3639,11 +3643,12 @@ class CallProcessor:
         if language != cs.SupportedLanguage.PYTHON:
             return
         sites = self._field_sites[file_path] = []
+        self._ctor_classes_by_file[file_path] = set()
         try:
             module_qn = self._module_qn(
                 file_path, cached_relative_path(file_path, self.repo_path)
             )
-            self._collect_ctor_field_metadata(root_node, module_qn)
+            self._collect_ctor_field_metadata(root_node, module_qn, file_path)
             call_nodes = (
                 func_class_captures_cache[file_path].get(cs.CAPTURE_CALL)
                 if func_class_captures_cache is not None
@@ -3694,7 +3699,9 @@ class CallProcessor:
             site for sites in self._field_sites.values() for site in sites
         )
 
-    def _collect_ctor_field_metadata(self, root_node: Node, module_qn: str) -> None:
+    def _collect_ctor_field_metadata(
+        self, root_node: Node, module_qn: str, file_path: Path
+    ) -> None:
         # For every class in this file, record the ordered ctor param names
         # (__init__ params, or annotated class-body fields for
         # NamedTuple/dataclass classes without __init__) and the
@@ -3712,7 +3719,7 @@ class CallProcessor:
             if node.type == cs.TS_PY_FUNCTION_DEFINITION:
                 continue
             if node.type == cs.TS_PY_CLASS_DEFINITION:
-                self._visit_ctor_class(node, enclosing_qn, module_qn, stack)
+                self._visit_ctor_class(node, enclosing_qn, module_qn, file_path, stack)
             else:
                 stack.extend((c, enclosing_qn) for c in node.children)
 
@@ -3721,6 +3728,7 @@ class CallProcessor:
         node: Node,
         enclosing_qn: str | None,
         module_qn: str,
+        file_path: Path,
         stack: list[tuple[Node, str | None]],
     ) -> None:
         name_node = node.child_by_field_name(cs.FIELD_NAME)
@@ -3733,6 +3741,7 @@ class CallProcessor:
         # its nested classes resolve; skip metadata when unresolved.
         stack.extend((c, class_qn) for c in body.children)
         if class_qn is not None:
+            self._ctor_classes_by_file.setdefault(file_path, set()).add(class_qn)
             self._record_class_ctor_metadata(body, class_qn)
 
     def _ctor_class_qn(
@@ -3850,6 +3859,7 @@ class CallProcessor:
 
     def reset_resolution_caches(self) -> None:
         self._resolver.reset_resolution_caches()
+        self._rpc_exposure.reset()
         self._resolver.type_inference.reset_semantic_join_memos()
         # Both indexes are derived from module_qn_to_file_path and rebuilt
         # lazily: the package index only when the map's SIZE changes, the
@@ -3898,6 +3908,7 @@ class CallProcessor:
         # A re-walk describes the file's current source; appending to the old
         # records kept a removed call site's callback edge alive forever.
         self._flow_bucket = self._callable_flow[file_path] = _FileCallableFlow()
+        self._field_call_names[file_path] = set()
         self._call_file = file_path
         self._js_ts_program_env_cache = None
 
@@ -3955,6 +3966,9 @@ class CallProcessor:
                 language == cs.SupportedLanguage.PYTHON
                 and bool(self._resolver.function_registry.property_names())
             )
+            has_grpc_subclass = self._rpc_exposure.may_expose_subclass(
+                root_node, module_qn, language
+            )
             if (
                 not all_call_nodes
                 and language
@@ -3966,6 +3980,7 @@ class CallProcessor:
                 )
                 and language not in _JS_TS_LANGUAGES
                 and not has_python_property_reads
+                and not has_grpc_subclass
             ):
                 # A file with no call expressions has nothing further to
                 # process, except in C#, where a class can still READ
@@ -4077,7 +4092,9 @@ class CallProcessor:
         self._io_processor.process_io_for_caller(
             caller_node, caller_spec, module_qn, language, has_own_pass=has_own_pass
         )
-        self._rpc_exposure.process_caller(caller_node, module_qn, language)
+        self._rpc_exposure.process_caller(
+            caller_node, module_qn, language, caller_spec, has_own_pass
+        )
         self._resolver.go_engine_callees = caller.callees
         try:
             self._flow_processor.process_flow_for_caller(
@@ -5844,7 +5861,6 @@ class CallProcessor:
     def _span_bindings(
         self,
         caller_node: Node,
-        caller_qn: str,
         module_qn: str,
         class_context: str | None,
         language: cs.SupportedLanguage,
@@ -5855,7 +5871,7 @@ class CallProcessor:
         type_inference = self._resolver.type_inference
         if language == cs.SupportedLanguage.RUST:
             return type_inference.collect_rust_span_bindings(
-                caller_node, module_qn, class_context, caller_qn
+                caller_node, module_qn, class_context
             )
         if language == cs.SupportedLanguage.GO:
             # A `for k, v := range xs` variable is the loop's own, so it holds
@@ -6383,6 +6399,10 @@ class CallProcessor:
             return name
 
         if name_node := call_node.child_by_field_name(cs.FIELD_NAME):
+            if language == cs.SupportedLanguage.LUA and (
+                name := lua_utils.table_call_name(name_node)
+            ):
+                return name
             if name_node.text is not None:
                 return decode_node_text(name_node.text)
 
@@ -6728,7 +6748,9 @@ class CallProcessor:
         self._io_processor.process_io_for_caller(
             caller_node, caller_spec, module_qn, language, has_own_pass=has_own_pass
         )
-        self._rpc_exposure.process_caller(caller_node, module_qn, language)
+        self._rpc_exposure.process_caller(
+            caller_node, module_qn, language, caller_spec, has_own_pass
+        )
         self._flow_processor.process_flow_for_caller(
             caller_node,
             caller_spec,
@@ -6925,7 +6947,6 @@ class CallProcessor:
             # containing it.
             span_bindings = self._span_bindings(
                 caller_node,
-                caller_qn,
                 module_qn,
                 class_context,
                 language,
@@ -7129,7 +7150,7 @@ class CallProcessor:
             ordered_params = go_parameter_names(caller_node)
         elif language in _JS_TS_LANGUAGES:
             ordered_params = js_ts_parameter_names(caller_node)
-        elif language == cs.SupportedLanguage.CPP:
+        elif language in _C_FAMILY_LANGUAGES:
             ordered_params = cpp_parameter_names(caller_node)
         if ordered_params is not None:
             # Every flow-traced language records its callable params and the
@@ -7493,7 +7514,7 @@ class CallProcessor:
             is_python
             or language == cs.SupportedLanguage.GO
             or language in _JS_TS_LANGUAGES
-            or is_cpp
+            or language in _C_FAMILY_LANGUAGES
         )
         # C# and Dart get the argument-REFERENCE half only (a method group or
         # tear-off passed as an argument keeps its target reachable, Polly's
@@ -8535,6 +8556,39 @@ class CallProcessor:
                     (target_type, cs.KEY_QUALIFIED_NAME, variant),
                 )
 
+    def _resolve_language_specific_callee(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        call_name: str,
+        call_var_types: dict[str, str] | None,
+    ) -> tuple[bool, tuple[str, str] | None]:
+        if ctx.is_java and call_node.type == cs.TS_METHOD_INVOCATION:
+            return True, self._resolve_java_callee(ctx, call_node, call_var_types)
+        if ctx.language == cs.SupportedLanguage.LUA:
+            return self._resolver.resolve_lua_call_result(
+                call_node, ctx.module_qn, call_name, call_var_types
+            )
+        if ctx.is_csharp and call_node.type == cs.TS_CSHARP_INVOCATION_EXPRESSION:
+            return True, self._resolve_csharp_callee(
+                ctx, call_node, call_name, call_var_types
+            )
+        if (
+            ctx.language == cs.SupportedLanguage.PYTHON
+            and call_node.type == cs.TS_PY_CALL
+        ):
+            return True, self._resolve_python_callee(
+                ctx, call_node, call_name, call_var_types
+            )
+        if (
+            ctx.language == cs.SupportedLanguage.GO
+            and call_node.type == cs.TS_GO_CALL_EXPRESSION
+        ):
+            return True, self._resolve_go_callee(
+                ctx, call_node, call_name, call_var_types
+            )
+        return False, None
+
     def _resolve_call_callee(
         self,
         ctx: _CallScanContext,
@@ -8547,24 +8601,11 @@ class CallProcessor:
             and (scala := self._resolve_scala_callee(ctx, call_node, call_name)).decided
         ):
             return scala.callee
-        if ctx.is_java and call_node.type == cs.TS_METHOD_INVOCATION:
-            return self._resolve_java_callee(ctx, call_node, call_var_types)
-        if ctx.is_csharp and call_node.type == cs.TS_CSHARP_INVOCATION_EXPRESSION:
-            return self._resolve_csharp_callee(
-                ctx, call_node, call_name, call_var_types
-            )
-        if (
-            ctx.language == cs.SupportedLanguage.PYTHON
-            and call_node.type == cs.TS_PY_CALL
-        ):
-            return self._resolve_python_callee(
-                ctx, call_node, call_name, call_var_types
-            )
-        if (
-            ctx.language == cs.SupportedLanguage.GO
-            and call_node.type == cs.TS_GO_CALL_EXPRESSION
-        ):
-            return self._resolve_go_callee(ctx, call_node, call_name, call_var_types)
+        handled, result = self._resolve_language_specific_callee(
+            ctx, call_node, call_name, call_var_types
+        )
+        if handled:
+            return result
         if (
             ctx.language == cs.SupportedLanguage.PHP
             and (
@@ -8712,10 +8753,12 @@ class CallProcessor:
             func = self._prefixed_generic_callee(func)
         if func is None or func.type != cs.TS_MEMBER_EXPRESSION:
             return callee_info
-        declared = self._js_receiver_declaration(
-            ctx, func.child_by_field_name(cs.FIELD_OBJECT)
-        )
+        receiver = func.child_by_field_name(cs.FIELD_OBJECT)
+        declared = self._js_receiver_declaration(ctx, receiver)
         if declared is None:
+            if target := self._js_imported_static_target(ctx, receiver, func):
+                self._resolver.last_resolution = cs.EdgeResolution.EXACT
+                return target
             return callee_info
         if declared.foreign:
             return None
@@ -8733,6 +8776,31 @@ class CallProcessor:
         if callee_info is not None and self._js_class_owns(class_qn, callee_info):
             self._resolver.last_resolution = cs.EdgeResolution.EXACT
         return callee_info
+
+    def _js_imported_static_target(
+        self, ctx: _CallScanContext, receiver: Node | None, func: Node
+    ) -> tuple[str, str] | None:
+        # A barrel re-exports the class, not each static method. Resolve
+        # its name at the receiver so a local binding still wins (#3008).
+        if receiver is None or receiver.type != cs.TS_IDENTIFIER:
+            return None
+        name = safe_decode_text(receiver)
+        imports = self._resolver.import_processor
+        if (
+            not name
+            or name not in imports.import_mapping.get(ctx.module_qn, {})
+            or imports.binds_js_whole_module(ctx.module_qn, name)
+            or self._js_factory_is_shadowed(receiver, name)
+            or self._js_innermost_introduction(receiver, name) is not None
+        ):
+            return None
+        owner = self._resolver._named_class(
+            name, ctx.module_qn, ctx.language, receiver.start_byte
+        )
+        prop = func.child_by_field_name(cs.FIELD_PROPERTY)
+        if not owner or prop is None or not (method := safe_decode_text(prop)):
+            return None
+        return self._resolver._js_static_member_target(owner, method)
 
     def _js_class_owns(self, class_qn: str, callee_info: tuple[str, str]) -> bool:
         # The callee is what the class's instances run: an instance member of
@@ -9546,7 +9614,7 @@ class CallProcessor:
                 ctx.module_qn,
                 None
                 if call_var_types is None
-                else engine.site_types(call_node, call_var_types),
+                else engine.site_types(call_node, call_var_types, ctx.caller_qn),
                 ctx.class_context,
                 ctx.caller_qn,
                 ctx.language,
@@ -10945,6 +11013,171 @@ class CallProcessor:
                 ctx, callee[1], ctor_rel=cs.RelationshipType.REFERENCES
             )
 
+    def _js_method_variants(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        call_name: str,
+        callee_qn: str,
+        targets: list[str],
+    ) -> list[str]:
+        # Static and instance methods can share even a source line (#3682).
+        # Their registered modifiers separate the two sets without relying
+        # on which declaration took the unmarked name.
+        registry = self._resolver.function_registry
+        if len({registry.is_static(t) for t in targets}) < 2:
+            return targets
+        member = call_node.child_by_field_name(cs.FIELD_FUNCTION)
+        if member is None or member.type != cs.TS_MEMBER_EXPRESSION:
+            return targets
+        call_var_types = self._call_var_types_for_node(ctx, call_node, call_name)
+        static = self._js_method_static_side(ctx, member, callee_qn, call_var_types)
+        if static is None:
+            return targets
+        return [t for t in targets if registry.is_static(t) == static]
+
+    def _js_identifier_receiver_shadowed(
+        self, receiver: Node | None, module_qn: str
+    ) -> bool:
+        if receiver is None or receiver.type != cs.TS_IDENTIFIER:
+            return False
+        recv_name = safe_decode_text(receiver)
+        if not recv_name:
+            return False
+        intro = self._js_innermost_introduction(receiver, recv_name)
+        if intro is None:
+            return False
+        kind, value = intro
+        if (
+            kind == _JS_DECL_PLAIN
+            and value is not None
+            and value.type == cs.TS_CLASS_EXPRESSION
+        ):
+            return False
+        return not (
+            value is not None
+            and value.type == cs.TS_CALL_EXPRESSION
+            and recv_name
+            in self._resolver.import_processor.import_mapping.get(module_qn, {})
+            and (fn := value.child_by_field_name(cs.FIELD_FUNCTION)) is not None
+            and safe_decode_text(fn) == cs.IMPORT_REQUIRE
+        )
+
+    def _js_member_is_imported_class(self, receiver: Node, module_qn: str) -> bool:
+        root_node = receiver.child_by_field_name(cs.FIELD_OBJECT)
+        if self._js_identifier_receiver_shadowed(root_node, module_qn):
+            return False
+        name = safe_decode_text(receiver) or ""
+        root, _, path = name.partition(cs.SEPARATOR_DOT)
+        imports = self._resolver.import_processor.import_mapping.get(module_qn, {})
+        return (
+            root in imports
+            and self._resolver.function_registry.get(
+                f"{imports[root]}{cs.SEPARATOR_DOT}{path}"
+            )
+            == NodeType.CLASS
+        )
+
+    def _js_receiver_static_side(
+        self,
+        ctx: _CallScanContext,
+        member: Node,
+        receiver: Node | None,
+        callee_qn: str,
+    ) -> bool | None:
+        if _ts_cast_target(member) is not None or (
+            receiver is not None and receiver.type == cs.TS_NEW_EXPRESSION
+        ):
+            return False
+        if receiver is None:
+            return None
+        if receiver.type == cs.TS_CALL_EXPRESSION:
+            # The chain resolver knows if the previous call returned
+            # the class itself or an instance.
+            return self._resolver.function_registry.is_static(callee_qn)
+        if receiver.type == cs.TS_MEMBER_EXPRESSION:
+            return (
+                True
+                if self._js_member_is_imported_class(receiver, ctx.module_qn)
+                else None
+            )
+        if receiver.type == cs.TS_SUPER:
+            return self._js_ts_is_static_context(member)
+        return None
+
+    def _js_method_static_side(
+        self,
+        ctx: _CallScanContext,
+        member: Node,
+        callee_qn: str,
+        call_var_types: dict[str, str] | None,
+    ) -> bool | None:
+        _, static = self._js_ts_owned_arg_static_side(
+            member, ctx.module_qn, call_var_types
+        )
+        receiver, _ = _peel_ts_getter_receiver(
+            member.child_by_field_name(cs.FIELD_OBJECT)
+        )
+        if static is not None:
+            if static and self._js_identifier_receiver_shadowed(
+                receiver, ctx.module_qn
+            ):
+                return None
+            return static
+        return self._js_receiver_static_side(ctx, member, receiver, callee_qn)
+
+    def _filter_macro_targets(self, call_node: Node, targets: list[str]) -> list[str]:
+        # Filter the fan-out by the macro registry: an invocation
+        # binds only macros, a plain call only non-macros.
+        is_macro_invocation = call_node.type in (
+            cs.TS_RS_MACRO_INVOCATION,
+            cs.TS_JULIA_MACROCALL_EXPRESSION,
+        )
+        return [t for t in targets if (t in self.macro_qns) == is_macro_invocation]
+
+    def _narrow_resolved_targets(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        call_name: str,
+        callee_qn: str,
+        targets: list[str],
+    ) -> list[str] | None:
+        if ctx.is_js_ts and len(targets) > 1:
+            targets = self._js_method_variants(
+                ctx, call_node, call_name, callee_qn, targets
+            )
+        if ctx.language in _C_FAMILY_LANGUAGES:
+            targets = self._resolver.linkable_variants(
+                callee_qn, targets, ctx.module_qn
+            )
+        if ctx.language in (
+            cs.SupportedLanguage.RUST,
+            cs.SupportedLanguage.JULIA,
+        ):
+            targets = self._filter_macro_targets(call_node, targets)
+            if not targets:
+                return None
+        if len(
+            targets
+        ) > 1 and not self._resolver.import_processor.rust_block_item_qns.isdisjoint(
+            targets
+        ):
+            # The dedup bucket holds a Rust block-local item beside an
+            # item of another scope. Those are different functions
+            # sharing a natural name, not spellings of one callee, and
+            # the span-gated probe already chose between them, so the
+            # hedge that fans an ambiguous callee onto its twins would
+            # cross the block boundary here (issue #1061). The callee in its
+            # own family: another language may hold its name (#3954).
+            targets = [self._defined_qn(callee_qn)]
+        if self._resolver.last_bound_member == callee_qn:
+            # `a.go()` named a's own `go` through a's object literal; another
+            # object's `go` shares its `@line` group, not its binding (#2763
+            # review).
+            targets = [callee_qn]
+        return targets
+
     def _emit_resolved_callee_targets(
         self,
         ctx: _CallScanContext,
@@ -10970,43 +11203,12 @@ class CallProcessor:
             ],
             ctx.caller_qn,
         )
-        if ctx.language in _C_FAMILY_LANGUAGES:
-            targets = self._resolver.linkable_variants(
-                callee_qn, targets, ctx.module_qn
-            )
-        if ctx.language in (
-            cs.SupportedLanguage.RUST,
-            cs.SupportedLanguage.JULIA,
-        ):
-            # Filter the fan-out by the macro registry: an invocation
-            # binds only macros, a plain call only non-macros.
-            is_macro_invocation = call_node.type in (
-                cs.TS_RS_MACRO_INVOCATION,
-                cs.TS_JULIA_MACROCALL_EXPRESSION,
-            )
-            targets = [
-                t for t in targets if (t in self.macro_qns) == is_macro_invocation
-            ]
-            if not targets:
-                return False
-        if len(
-            targets
-        ) > 1 and not self._resolver.import_processor.rust_block_item_qns.isdisjoint(
-            targets
-        ):
-            # The dedup bucket holds a Rust block-local item beside an
-            # item of another scope. Those are different functions
-            # sharing a natural name, not spellings of one callee, and
-            # the span-gated probe already chose between them, so the
-            # hedge that fans an ambiguous callee onto its twins would
-            # cross the block boundary here (issue #1061). The callee in its
-            # own family: another language may hold its name (#3954).
-            targets = [self._defined_qn(callee_qn)]
-        if self._resolver.last_bound_member == callee_qn:
-            # `a.go()` named a's own `go` through a's object literal; another
-            # object's `go` shares its `@line` group, not its binding (#2763
-            # review).
-            targets = [callee_qn]
+        narrowed = self._narrow_resolved_targets(
+            ctx, call_node, call_name, callee_qn, targets
+        )
+        if narrowed is None:
+            return False
+        targets = narrowed
         # The resolver's verdict on this callee, then one edge per
         # same-named candidate when the callee fans out (issue #1526).
         self._resolution = self._resolver.last_resolution
@@ -12272,7 +12474,10 @@ class CallProcessor:
             # hides the function.
             if (
                 not targets
-                or name in cpp_utils.cpp_enclosing_function_value_names(ident)
+                or name
+                in cpp_utils.cpp_enclosing_function_value_names(
+                    ident, exclude_functions=True
+                )
                 or name in local_enumerator_names(ident)
             ):
                 continue
@@ -13730,6 +13935,8 @@ class CallProcessor:
             return
         if not (arg_text := _callback_arg_name(arg_node, language)):
             return
+        if self._is_c_shadowed_arg(arg_node, module_qn, language):
+            return
         if language == cs.SupportedLanguage.CSHARP:
             # `Callback<int>` passes the method group with explicit type
             # arguments; methods register generic-free, so strip them.
@@ -14150,6 +14357,55 @@ class CallProcessor:
                 for node in nodes
             )
 
+    def _is_c_shadowed_arg(
+        self, arg_node: Node, module_qn: str, language: cs.SupportedLanguage | None
+    ) -> bool:
+        if language != cs.SupportedLanguage.C:
+            return False
+        ident = (
+            arg_node.child_by_field_name(cs.CPP_FIELD_ARGUMENT)
+            if arg_node.type == cs.TS_CPP_POINTER_EXPRESSION
+            else arg_node
+        )
+        if ident is None or ident.type != cs.TS_CPP_IDENTIFIER:
+            return False
+        name = safe_decode_text(ident)
+        if not name:
+            return False
+        if name in cpp_utils.cpp_enclosing_function_value_names(
+            ident, exclude_functions=True
+        ) or name in local_enumerator_names(ident):
+            return True
+        own_qn = f"{module_qn}{cs.SEPARATOR_DOT}{name}"
+        if self._resolver.function_registry.get(own_qn) == NodeType.FUNCTION:
+            return False
+        return any(
+            name in self._c_file_scope(visible).objects
+            for visible in (module_qn, *self._c_include_closure(module_qn))
+        )
+
+    def _resolve_concrete_flow_arg(
+        self,
+        arg_node: Node,
+        module_qn: str,
+        local_var_types: dict[str, str] | None,
+        class_context: str | None,
+        caller_qn: str,
+        language: cs.SupportedLanguage,
+    ) -> tuple[str, str] | None:
+        arg_text = safe_decode_text(arg_node)
+        if not arg_text or self._is_c_shadowed_arg(arg_node, module_qn, language):
+            return None
+        return self._resolver.resolve_function_call(
+            arg_text,
+            module_qn,
+            local_var_types,
+            class_context,
+            caller_qn,
+            language,
+            call_point=arg_node.start_byte,
+        )
+
     @_preserves_verdict
     def _collect_callable_flow(
         self,
@@ -14204,14 +14460,13 @@ class CallProcessor:
                     )
                 )
                 continue
-            resolved = self._resolver.resolve_function_call(
-                arg_text,
+            resolved = self._resolve_concrete_flow_arg(
+                arg_node,
                 module_qn,
                 local_var_types,
                 class_context,
                 caller_qn,
                 language,
-                call_point=arg_node.start_byte,
             )
             if resolved is not None and resolved[0] in callable_labels:
                 self._flow_bucket.args.append(
@@ -14467,6 +14722,8 @@ class CallProcessor:
         recv, sep, field = call_name.rpartition(cs.SEPARATOR_DOT)
         if not sep:
             return [], False
+        if self._call_file is not None:
+            self._field_call_names.setdefault(self._call_file, set()).add(field)
         recv_type = local_var_types.get(recv) if local_var_types else None
         targets, used_fallback = self._resolver.callable_field_targets_with_provenance(
             field, recv_type
@@ -14814,6 +15071,13 @@ class CallProcessor:
             in PythonTypeInferenceEngine._receiver_parameter_names(caller_node)
             and not self._python_lambda_rebinds(node, caller_node, receiver)
         ):
+            if (
+                local_var_types
+                and (receiver_type := local_var_types.get(receiver)) is not None
+                and self._resolver.is_class_object_type(receiver_type, module_qn)
+            ):
+                # `cls.name` on `cls: type[A]` returns the property object.
+                return None
             return self._resolver.resolve_function_call(
                 attr_text,
                 module_qn,
@@ -16126,7 +16390,7 @@ class CallProcessor:
                 return self._js_ts_array_elem_class_type(body, module_qn, fn_visible)
         js_ti = self._resolver.type_inference.js_type_inference
         ret = js_ti._analyze_return_statements(
-            fn_node, f"{module_qn}{cs.SEPARATOR_DOT}{callee}"
+            fn_node, f"{module_qn}{cs.SEPARATOR_DOT}{callee}", module_qn
         )
         if ret and ret.startswith(cs.JS_LIST_TYPE_PREFIX) and ret.endswith("]"):
             elem = ret[len(cs.JS_LIST_TYPE_PREFIX) : -1]
@@ -17254,6 +17518,8 @@ class CallProcessor:
         # (issue #3787).
         flow = self._callable_flow.pop(file_path, None)
         self._field_sites.pop(file_path, None)
+        self._field_call_names.pop(file_path, None)
+        self._ctor_classes_by_file.pop(file_path, None)
         for qn in flow.param_callers if flow is not None else ():
             self._flow_param_names.pop(qn, None)
 
@@ -17262,6 +17528,30 @@ class CallProcessor:
         # since the last pass would otherwise outlive it.
         self._callable_flow.clear()
         self._field_sites.clear()
+        self._field_call_names.clear()
+        self._ctor_classes_by_file.clear()
+
+    def raw_field_sites_for(self, file_path: Path) -> list[tuple[str, int | str]]:
+        """Raw `(class_qn, key)` construction sites recorded in `file_path`."""
+        return [
+            (class_qn, key)
+            for class_qn, key, _func_qn in self._field_sites.get(file_path, ())
+        ]
+
+    def field_call_names_for(self, file_path: Path) -> set[str]:
+        return set(self._field_call_names.get(file_path, ()))
+
+    def ctor_classes_for(self, file_path: Path) -> set[str]:
+        return set(self._ctor_classes_by_file.get(file_path, ()))
+
+    def ctor_class_details(
+        self, class_qn: str
+    ) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...], tuple[str, ...]]:
+        return (
+            self._resolver.ctor_params_for(class_qn),
+            self._resolver.ctor_param_attrs_for(class_qn),
+            tuple(self._resolver.class_inheritance.get(class_qn, ())),
+        )
 
     def reset_js_receiver_bindings(self) -> None:
         # Despite the historical name this clears ALL per-run JS call-pass
@@ -17586,13 +17876,28 @@ class CallProcessor:
             return self._js_destructured_return_class(value, name, module_qn, depth + 1)
         return None
 
+    def _js_factory_is_shadowed(self, site: Node, name: str) -> bool:
+        js = self._resolver.type_inference.js_type_inference
+        if js._js_bound_by_enclosing_callable(site, name, None):
+            return True
+        if js_ts_utils.enclosing_value_declaration(site, name) is not None:
+            return True
+        root = site
+        while root.parent is not None:
+            root = root.parent
+        pos = site.start_byte
+        return any(
+            start <= pos < end and (start, end) != (root.start_byte, root.end_byte)
+            for start, end, _kind, _value in _js_scope_introductions(root).get(name, ())
+        )
+
     def _js_call_result_class_qn(self, call: Node, module_qn: str) -> str | None:
         func = call.child_by_field_name(cs.FIELD_FUNCTION)
         if func is None:
             return None
         if func.type == cs.TS_IDENTIFIER:
             fn_name = safe_decode_text(func)
-            if not fn_name:
+            if not fn_name or self._js_factory_is_shadowed(func, fn_name):
                 return None
             return self._js_factory_return_class(
                 self._js_symbol_name_qn(fn_name, module_qn)
@@ -17698,10 +18003,16 @@ class CallProcessor:
     def _js_function_return_class(
         self, fn_node: Node, fn_qn: str, factory_module: str
     ) -> str | None:
-        if ctor := self._js_direct_return_ctor(fn_node):
-            return self._js_registered_class(ctor, factory_module)
+        if fn_node.type in (
+            cs.TS_GENERATOR_FUNCTION,
+            cs.TS_GENERATOR_FUNCTION_DECLARATION,
+        ) or any(child.type == cs.TS_JS_ASYNC_KEYWORD for child in fn_node.children):
+            return None
+        decided, direct = self._js_direct_return_class(fn_node, factory_module)
+        if decided:
+            return direct
         js = self._resolver.type_inference.js_type_inference
-        returned = js._analyze_return_statements(fn_node, fn_qn)
+        returned = js._analyze_return_statements(fn_node, fn_qn, factory_module)
         if returned is None:
             return None
         return self._js_registered_class(returned, factory_module)
@@ -17717,7 +18028,7 @@ class CallProcessor:
         if func is None or func.type != cs.TS_IDENTIFIER:
             return None
         fn_name = safe_decode_text(func)
-        if not fn_name:
+        if not fn_name or self._js_factory_is_shadowed(func, fn_name):
             return None
         fn_qn = self._js_symbol_name_qn(fn_name, module_qn)
         registry = self._resolver.function_registry
@@ -17780,7 +18091,11 @@ class CallProcessor:
         return objects
 
     @staticmethod
-    def _js_direct_return_ctor(fn_node: Node) -> str | None:
+    def _js_own_return_expressions(fn_node: Node) -> list[Node]:
+        body = fn_node.child_by_field_name(cs.FIELD_BODY)
+        if body is not None and body.type == cs.TS_NEW_EXPRESSION:
+            return [body]
+        returns: list[Node] = []
         stack: list[Node] = list(fn_node.children)
         while stack:
             node = stack.pop()
@@ -17788,11 +18103,45 @@ class CallProcessor:
                 # A nested callable's returns are its own.
                 continue
             if node.type == cs.TS_RETURN_STATEMENT:
-                for child in node.named_children:
-                    if child.type == cs.TS_NEW_EXPRESSION:
-                        return js_ts_utils.extract_constructor_name(child)
+                returns.extend(node.named_children)
             stack.extend(node.children)
-        return None
+        return returns
+
+    def _js_new_expr_class(self, expr: Node, factory_module: str) -> str | None:
+        ctor_node = expr.child_by_field_name(cs.FIELD_CONSTRUCTOR)
+        ctor_name = js_ts_utils.extract_constructor_name(expr)
+        if not ctor_name:
+            return None
+        if (
+            ctor_node is not None
+            and ctor_node.type == cs.TS_IDENTIFIER
+            and self._js_factory_is_shadowed(ctor_node, ctor_name)
+        ):
+            return None
+        return self._js_value_type_class_qn(expr, factory_module, 0)
+
+    def _js_direct_return_class(
+        self, fn_node: Node, factory_module: str
+    ) -> tuple[bool, str | None]:
+        classes: set[str] = set()
+        saw_new = False
+        has_other = False
+        for expr in self._js_own_return_expressions(fn_node):
+            if expr.type in (cs.TS_JS_NULL, cs.TS_JS_UNDEFINED):
+                continue
+            if expr.type != cs.TS_NEW_EXPRESSION:
+                has_other = True
+                continue
+            saw_new = True
+            resolved = self._js_new_expr_class(expr, factory_module)
+            if resolved is None:
+                return True, None
+            classes.add(resolved)
+        if not saw_new:
+            return False, None
+        if has_other or len(classes) != 1:
+            return True, None
+        return True, next(iter(classes))
 
     def _js_function_node_by_qn(self, fn_qn: str) -> Node | None:
         # Locate a top-level FUNCTION's definition node from its qn (the
@@ -17808,9 +18157,12 @@ class CallProcessor:
     def _js_symbol_name_qn(self, name: str, module_qn: str) -> str | None:
         # The qn a bare name denotes in this module: the imported member's qn
         # when the name is imported, else the module-local qn.
-        import_map = self._resolver.import_processor.import_mapping.get(module_qn)
+        imports = self._resolver.import_processor
+        import_map = imports.import_mapping.get(module_qn)
         if import_map is not None and name in import_map:
             imported = import_map[name]
+            if not imports.binds_js_whole_module(module_qn, name):
+                return self._resolver._follow_reexports(imported)
             if imported.endswith(f"{cs.SEPARATOR_DOT}{name}"):
                 return imported
             return f"{imported}{cs.SEPARATOR_DOT}{name}"

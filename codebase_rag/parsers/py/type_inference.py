@@ -434,9 +434,7 @@ class PythonTypeInferenceEngine(
             comprehensions, for_statements, decisions = self._traverse_single_pass(
                 caller_node, local_var_types, module_qn
             )
-            self._infer_instance_attributes_from_init(
-                caller_node, local_var_types, module_qn
-            )
+            self._infer_instance_attributes(caller_node, local_var_types, module_qn)
             self._infer_property_return_types(caller_node, local_var_types, module_qn)
             self._infer_class_annotation_types(caller_node, local_var_types, module_qn)
             # Attribute-backed iterables (`for w in self.widgets`) only type
