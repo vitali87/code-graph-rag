@@ -22,7 +22,7 @@ Scoped to: bcrypt-ruby
 ┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
 ┃ Relationship Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
-│ CALLS               │    77 │
+│ CALLS               │    97 │
 │ DEFINES             │    65 │
 │ IMPORTS             │    44 │
 │ CONTAINS_FILE       │    32 │
@@ -34,7 +34,7 @@ Scoped to: bcrypt-ruby
 │ INSTANTIATES        │     1 │
 │ INHERITS            │     1 │
 ├─────────────────────┼───────┤
-│ Total Relationships │   319 │
+│ Total Relationships │   339 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...
