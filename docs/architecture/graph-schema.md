@@ -106,6 +106,18 @@ Every relationship type belongs to exactly one [capture group](#capture-groups).
 
 `REFERENCES` records a non-call mention of a callable or class (a function passed as a value, a callback stored in a dict, a Java method reference such as `Acc::add`). `INSTANTIATES` records a class being constructed; a Java constructor reference (`Acc::new`) instantiates its class and references each declared constructor. Both belong to the default `calls` capture group. The findings relationships (`IMPLEMENTS_PATTERN`, `HAS_SMELL`, `HAS_VULNERABILITY`) are opt-in with the `findings` capture group.
 
+### JVM build dependencies
+
+With the `imports` group enabled, a project links to each declared JVM package by its `groupId:artifactId` name. A `DEPENDS_ON_EXTERNAL` edge records the configuration or scope in `group` and the requested version in `version_spec` when known.
+
+| Manifest | What the index reads |
+| --- | --- |
+| Maven `pom.xml` | Project, profile and build plugin dependencies, including imported BOMs. Local parent POMs can supply properties and managed versions. A managed version alone creates no edge. |
+| Gradle `build.gradle` and `build.gradle.kts` | Dependency blocks with literal coordinates, platforms, and library or bundle accessors from `gradle/libs.versions.toml`. Unused catalog entries create no edges. |
+| sbt `build.sbt` | `libraryDependencies` entries and sequences using `%`, `%%` or `%%%`. Cross-built artifacts keep their declared names. |
+
+The indexer reads repository files without running build scripts or downloading parents, plugins or transitive dependencies. When a version depends on a plugin or a remote BOM, the package can still appear without a version. A dependency declared in a profile can appear even when that profile is inactive.
+
 ### Edge-site properties
 
 `CALLS`, `REFERENCES` and `INSTANTIATES` edges record *where* they were produced, not only that they exist, and `IMPORTS` edges record the statement that produced them (issue #1522):

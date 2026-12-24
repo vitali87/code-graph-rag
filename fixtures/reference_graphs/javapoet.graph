@@ -5965,6 +5965,15 @@ E	DEFINES_METHOD	Class	"javapoet.src.test.java.com.squareup.javapoet.UtilTest.Ut
 E	DEFINES_METHOD	Enum	"javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Kind"	Method	"javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Kind.Kind(Set<Modifier>,Set<Modifier>,Set<Modifier>,Set<Modifier>)"	{}
 E	DEFINES_METHOD	Enum	"javapoet.src.test.java.com.squareup.javapoet.AnnotationSpecTest.AnnotationSpecTest.Breakfast"	Method	"javapoet.src.test.java.com.squareup.javapoet.AnnotationSpecTest.AnnotationSpecTest.Breakfast.toString()"	{}
 E	DEFINES_METHOD	Interface	"javapoet.src.test.java.com.squareup.javapoet.MethodSpecTest.MethodSpecTest.Throws"	Method	"javapoet.src.test.java.com.squareup.javapoet.MethodSpecTest.MethodSpecTest.Throws.fail()"	{}
+E	DEPENDS_ON_EXTERNAL	Project	"javapoet"	ExternalPackage	"com.google.errorprone:error_prone_core"	{"group":"plugin","version_spec":"2.3.1"}
+E	DEPENDS_ON_EXTERNAL	Project	"javapoet"	ExternalPackage	"com.google.jimfs:jimfs"	{"group":"test","version_spec":"1.1"}
+E	DEPENDS_ON_EXTERNAL	Project	"javapoet"	ExternalPackage	"com.google.testing.compile:compile-testing"	{"group":"test","version_spec":"0.15"}
+E	DEPENDS_ON_EXTERNAL	Project	"javapoet"	ExternalPackage	"com.google.truth:truth"	{"group":"test","version_spec":"0.39"}
+E	DEPENDS_ON_EXTERNAL	Project	"javapoet"	ExternalPackage	"com.puppycrawl.tools:checkstyle"	{"group":"plugin","version_spec":"8.18"}
+E	DEPENDS_ON_EXTERNAL	Project	"javapoet"	ExternalPackage	"junit:junit"	{"group":"test","version_spec":"4.12"}
+E	DEPENDS_ON_EXTERNAL	Project	"javapoet"	ExternalPackage	"org.codehaus.plexus:plexus-compiler-javac-errorprone"	{"group":"plugin","version_spec":"2.8.2"}
+E	DEPENDS_ON_EXTERNAL	Project	"javapoet"	ExternalPackage	"org.eclipse.jdt.core.compiler:ecj"	{"group":"test","version_spec":"4.6.1"}
+E	DEPENDS_ON_EXTERNAL	Project	"javapoet"	ExternalPackage	"org.mockito:mockito-core"	{"group":"test","version_spec":"2.13.0"}
 E	IMPLEMENTS	Class	"javapoet.src.main.java.com.squareup.javapoet.ClassName.ClassName"	ExternalModule	"java.lang.Comparable"	{"col":57,"end_col":67,"end_line":33,"line":33}
 E	IMPLEMENTS	Class	"javapoet.src.main.java.com.squareup.javapoet.LineWrapper.LineWrapper.RecordingAppendable"	ExternalModule	"java.lang.Appendable"	{"col":52,"end_col":62,"end_line":144,"line":144}
 E	IMPLEMENTS	Class	"javapoet.src.main.java.com.squareup.javapoet.NameAllocator.NameAllocator"	ExternalModule	"java.lang.Cloneable"	{"col":44,"end_col":53,"end_line":81,"line":81}
@@ -7101,6 +7110,15 @@ N	ExternalModule	"org.junit.runners"	{"name":"runners","path":"org.junit.runners
 N	ExternalModule	"org.junit.runners.model"	{"name":"model","path":"org.junit.runners.model.Statement"}
 N	ExternalModule	"org.mockito"	{"name":"mockito","path":"org.mockito.Mockito"}
 N	ExternalModule	"org.mockito.Mockito.when"	{"name":"when","path":"org.mockito.Mockito.when"}
+N	ExternalPackage	"com.google.errorprone:error_prone_core"	{}
+N	ExternalPackage	"com.google.jimfs:jimfs"	{}
+N	ExternalPackage	"com.google.testing.compile:compile-testing"	{}
+N	ExternalPackage	"com.google.truth:truth"	{}
+N	ExternalPackage	"com.puppycrawl.tools:checkstyle"	{}
+N	ExternalPackage	"junit:junit"	{}
+N	ExternalPackage	"org.codehaus.plexus:plexus-compiler-javac-errorprone"	{}
+N	ExternalPackage	"org.eclipse.jdt.core.compiler:ecj"	{}
+N	ExternalPackage	"org.mockito:mockito-core"	{}
 N	File	"<root>/.buildscript/deploy_snapshot.sh"	{"extension":".sh","name":"deploy_snapshot.sh","path":".buildscript/deploy_snapshot.sh"}
 N	File	"<root>/.buildscript/settings.xml"	{"extension":".xml","name":"settings.xml","path":".buildscript/settings.xml"}
 N	File	"<root>/.gitignore"	{"extension":"","name":".gitignore","path":".gitignore"}
