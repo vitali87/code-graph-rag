@@ -349,3 +349,45 @@ def test_names_match_the_tree_sitter_tier_for_the_same_shapes(
     )
     assert sorted(_nodes(mock, kotlin_qn)) == sorted(_nodes(mock, python_qn))
     assert _edges(mock, kotlin_qn) == _edges(mock, python_qn)
+
+
+def test_solidity_types_events_and_errors_keep_their_owner(tmp_path: Path) -> None:
+    mock, module_qn = _index(
+        tmp_path,
+        "Vault.sol",
+        """pragma solidity ^0.8.20;
+type Price is uint256;
+error Unauthorized(address caller);
+contract Vault {
+    struct Account { uint256 balance; }
+    enum State { Open, Closed }
+    event Deposited(address who, uint256 amount);
+    error Locked();
+    function deposit() external payable { emit Deposited(msg.sender, msg.value); }
+}
+interface Other { event Deposited(address who); }
+""",
+    )
+    assert sorted(_nodes(mock, module_qn)) == sorted(
+        [
+            (CLASS, "Price", 2),
+            (FUNCTION, "Unauthorized", 3),
+            (CLASS, "Vault", 4),
+            (CLASS, "Vault.Account", 5),
+            (CLASS, "Vault.State", 6),
+            (METHOD, "Vault.Deposited", 7),
+            (METHOD, "Vault.Locked", 8),
+            (METHOD, "Vault.deposit", 9),
+            (CLASS, "Other", 11),
+            (METHOD, "Other.Deposited", 11),
+        ]
+    )
+    assert {
+        (MODULE, "<module>", DEFINES, CLASS, "Price"),
+        (MODULE, "<module>", DEFINES, FUNCTION, "Unauthorized"),
+        (MODULE, "<module>", DEFINES, CLASS, "Vault.Account"),
+        (MODULE, "<module>", DEFINES, CLASS, "Vault.State"),
+        (CLASS, "Vault", DEFINES_METHOD, METHOD, "Vault.Deposited"),
+        (CLASS, "Vault", DEFINES_METHOD, METHOD, "Vault.Locked"),
+        (CLASS, "Other", DEFINES_METHOD, METHOD, "Other.Deposited"),
+    } <= _edges(mock, module_qn)
