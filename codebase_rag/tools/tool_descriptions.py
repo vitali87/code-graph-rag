@@ -371,6 +371,9 @@ MCP_PARAM_INCLUDE_TESTS = (
     "(default true)."
 )
 MCP_PARAM_INCLUDE_CLASSES = "Also report unreachable classes (default false)."
+MCP_PARAM_INCLUDE_GENERATED = (
+    "Include generated files in duplicate or dead-code findings. Default false."
+)
 MCP_PARAM_PUBLIC_ROOTS = (
     "Treat public/exported symbols as roots (default true; pass false for "
     "applications to find unused public code)."

@@ -422,6 +422,7 @@ class TestMultiLanguageTypeEdgeSites:
                 repo_path=temp_repo,
                 parsers=parsers,
                 queries=queries,
+                skip_embeddings=True,
                 project_name="proj",
             ).run(force=True)
             (temp_repo / "printer" / "jsont.py").write_text(
@@ -432,6 +433,7 @@ class TestMultiLanguageTypeEdgeSites:
                 repo_path=temp_repo,
                 parsers=parsers,
                 queries=queries,
+                skip_embeddings=True,
                 project_name="proj",
             ).run(force=False)
             rows = ingestor.fetch_all(
