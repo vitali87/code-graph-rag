@@ -406,6 +406,10 @@ EDIT_KEY_OK = "ok"
 EDIT_KEY_MESSAGE = "message"
 EDIT_KEY_MODE = "mode"
 EDIT_KEY_PROJECT = "project"
+# Set while the entry's files are being replaced, so on an entry read back it
+# says the process stopped part way through them.
+EDIT_KEY_APPLYING = "applying"
+EDIT_KEY_INTERRUPTED = "interrupted"
 
 # Inputs to the parser fingerprint: everything that changes how source files
 # become graph nodes and edges, plus the installed grammar wheels. Paths are

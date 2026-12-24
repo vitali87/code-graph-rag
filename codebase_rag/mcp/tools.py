@@ -6037,7 +6037,11 @@ class MCPToolsRegistry:
         return "".join(parts)
 
     def _edits_show_sync(self, count: int, include_diff: bool) -> object:
-        from codebase_rag.editing.transaction import entry_project, load_history
+        from codebase_rag.editing.transaction import (
+            entry_interrupted,
+            entry_project,
+            load_history,
+        )
 
         root = Path(self.project_root).resolve()
         entries = load_history(root)
@@ -6057,6 +6061,8 @@ class MCPToolsRegistry:
             }
             if recorded_project := entry_project(entry):
                 item[cs.EDIT_KEY_PROJECT] = recorded_project
+            if entry_interrupted(entry):
+                item[cs.EDIT_KEY_INTERRUPTED] = True
             if include_diff:
                 item["diff"] = self._safe_entry_diff(root, entry)
             items.append(item)

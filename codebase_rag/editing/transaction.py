@@ -85,6 +85,15 @@ class TransactionOutcome(NamedTuple):
     project: str | None = None
 
 
+class _History(NamedTuple):
+    """The edit history before a set of files is replaced, while it is, and
+    once it has been."""
+
+    original: list[dict]
+    applying: list[dict]
+    applied: list[dict]
+
+
 class TransactionConflict(ValueError):
     """The working tree no longer matches what the transaction was staged on."""
 
@@ -291,6 +300,8 @@ class EditTransaction:
         self._overlay: dict[str, StagedFile] = {}
         self._read_dependencies: dict[str, bytes | None] = {}
         self._record = record
+        # Set by an undo, which takes an entry out instead of adding one.
+        self._history: _History | None = None
         self._finished = False
 
     # --- staging ----------------------------------------------------------------
@@ -486,7 +497,14 @@ class EditTransaction:
         # One recovery path for the writes AND the history record: a failure
         # anywhere after the first write restores every file already landed,
         # so a caller never sees changed files without their history entry
-        # (a later undo could not know about them).
+        # (a later undo could not know about them). A process killed between
+        # two files restores nothing, so a set of files is on record, marked
+        # as being applied, before the first is replaced: undo then puts back
+        # those that landed (#4230 review).
+        history = self._history or self._recorded_history(verification)
+        marked = history is not None and len(self.staged) > 1
+        if history is not None and marked:
+            _save_history(self.repo_root, history.applying)
         done: list[StagedFile] = []
         try:
             for staged in self.staged:
@@ -497,27 +515,51 @@ class EditTransaction:
                     _contained(self.repo_root, staged.path), staged.after, write_mode
                 )
                 done.append(staged)
-            if self._record:
-                record_transaction(
-                    self.repo_root,
-                    self.transaction_id,
-                    self.staged,
-                    verification,
-                    project=self.project,
-                )
+            if history is not None:
+                _save_history(self.repo_root, history.applied)
         except Exception:
-            _restore(self.repo_root, done)
+            # The mark goes only with the last changed file: one that could
+            # not be put back stays undoable.
+            if _restore(self.repo_root, done) and history is not None and marked:
+                self._unmark(history)
             raise
 
+    def _unmark(self, history: _History) -> None:
+        try:
+            _save_history(self.repo_root, history.original)
+        except OSError as error:
+            # Every file is as it was, so undoing the entry left behind only
+            # drops it.
+            logger.warning(
+                f"Edit transaction {self.transaction_id} was rolled back, but its history entry could not be removed: {error}"
+            )
 
-def _restore(repo_root: Path, applied: list[StagedFile]) -> None:
+    def _recorded_history(self, verification: VerificationResult) -> _History | None:
+        if not self._record:
+            return None
+        entries = load_history(self.repo_root)
+        entry = _transaction_entry(
+            self.transaction_id, self.staged, verification, self.project
+        )
+        return _History(
+            original=entries,
+            applying=[*entries, _applying(entry)],
+            applied=[*entries, entry],
+        )
+
+
+def _restore(repo_root: Path, applied: list[StagedFile]) -> bool:
     # Best-effort, newest first, so the tree returns to what it was before
-    # the first write; a disk that fails here is logged, not masked.
+    # the first write; a disk that fails here is logged, not masked. Returns
+    # whether every file went back.
+    restored = True
     for staged in reversed(applied):
         try:
             _write_file(_contained(repo_root, staged.path), staged.before, staged.mode)
-        except OSError as error:  # pragma: no cover - disk failure
+        except OSError as error:
             logger.error(ls.EDIT_TX_RESTORE_FAILED, path=staged.path, error=error)
+            restored = False
+    return restored
 
 
 def _run_verifier(verify: Verifier | None, tree: StagedTree) -> VerificationResult:
@@ -633,8 +675,26 @@ def record_transaction(
     verification: VerificationResult,
     project: str | None = None,
 ) -> None:
-    entries = load_history(repo_root)
-    entry = {
+    entry = _transaction_entry(transaction_id, staged, verification, project)
+    _save_history(repo_root, [*load_history(repo_root), entry])
+
+
+def _applying(entry: dict) -> dict:
+    return {**entry, cs.EDIT_KEY_APPLYING: True}
+
+
+def entry_interrupted(entry: dict) -> bool:
+    """Whether the process stopped while it was replacing the entry's files."""
+    return entry.get(cs.EDIT_KEY_APPLYING) is True
+
+
+def _transaction_entry(
+    transaction_id: str,
+    staged: tuple[StagedFile, ...],
+    verification: VerificationResult,
+    project: str | None,
+) -> dict:
+    return {
         cs.EDIT_KEY_ID: transaction_id,
         cs.EDIT_KEY_AT: datetime.now(UTC).isoformat(timespec="seconds"),
         cs.EDIT_KEY_FILES: [
@@ -661,8 +721,6 @@ def record_transaction(
             else {}
         ),
     }
-    entries.append(entry)
-    _save_history(repo_root, entries)
 
 
 def record_file_mutation(
@@ -811,6 +869,7 @@ def _undo_newest(
         raise TransactionConflict(
             cs.EDIT_NOT_NEWEST.format(transaction_id=expected_id, newest=newest)
         )
+    interrupted = entry_interrupted(entry)
     reverse = EditTransaction(root, record=False)
     _validate_entry_modes(entry)
     for staged in entry_files(entry):
@@ -825,23 +884,36 @@ def _undo_newest(
             if staged.after_mode is not None
             else safe_mode
         )
+        if interrupted and _is_as_before(root / key, staged.before, safe_mode):
+            # The stopped run had not reached this file, or put it back.
+            continue
         reverse._overlay[key] = StagedFile(
             key, staged.after, staged.before, mode=forward_mode, after_mode=safe_mode
         )
-    reversed_files = reverse.staged
+    # An undo stopped between two files leaves the same half-changed tree as
+    # an edit does, and the same mark lets the next undo finish it.
+    reverse._history = _History(
+        original=entries,
+        applying=[*entries[:-1], _applying(entry)],
+        applied=entries[:-1],
+    )
     outcome = reverse.commit(_lock=False)
-    if outcome.applied:
-        try:
-            _save_history(root, entries[:-1])
-        except Exception:
-            # The reversal landed but its record did not go: put the files
-            # back as the entry says, so history and tree agree.
-            _restore(root, list(reversed_files))
-            raise
+    if interrupted and not outcome.applied and not reverse.staged:
+        # The stopped run left every file as it was: only its record is left.
+        _save_history(root, entries[:-1])
     return outcome._replace(
         transaction_id=newest,
         project=entry_project(entry),
     )
+
+
+def _is_as_before(path: Path, before: bytes | None, mode: int | None) -> bool:
+    if before is None:
+        return not path.exists()
+    try:
+        return path.read_bytes() == before and mode in (None, _mode_of(path))
+    except OSError:
+        return False
 
 
 @contextmanager
