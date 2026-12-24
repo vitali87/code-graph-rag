@@ -9,7 +9,7 @@ from codebase_rag import cypher_queries as cq
 from codebase_rag.capture import CaptureSelection, resolve_capture
 from codebase_rag.cli import app
 from codebase_rag.config import settings
-from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.graph_updater import GraphUpdater, ReingestAborted
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.frontends.protocol import empty_facts
 from codebase_rag.parsers.frontends.registry import FRONTENDS
@@ -150,3 +150,18 @@ def test_frontend_persists_until_last_python_file_is_removed(
         assert sync() == cs.PythonFrontend.HEURISTIC
         api.unlink()
         assert sync() is None
+
+
+def test_cacheless_scoped_edit_requires_saved_settings(tmp_path: Path) -> None:
+    store = MagicMock(spec=QueryingIngestorProtocol)
+    store.fetch_all.side_effect = RuntimeError("settings unavailable")
+    parsers, queries = load_parsers()
+    source = tmp_path / "app.py"
+    source.write_text("pass")
+    updater = GraphUpdater(store, tmp_path, parsers, queries)
+    before_write = MagicMock()
+    with patch.object(updater, "_hydrate_for_reingest") as hydrate:
+        with pytest.raises(ReingestAborted, match="settings unavailable"):
+            updater.reingest([source], before_write=before_write)
+        hydrate.assert_not_called()
+    before_write.assert_not_called()

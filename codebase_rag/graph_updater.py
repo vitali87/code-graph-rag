@@ -1663,14 +1663,14 @@ def _project_defaults(
     *,
     state_dir: Path | None,
     single_file: bool,
-) -> tuple[CaptureSelection | None, cs.PythonFrontend | None]:
+) -> tuple[CaptureSelection | None, cs.PythonFrontend | None, str | None]:
     if not isinstance(ingestor, QueryingIngestorProtocol):
-        return None, None
+        return None, None, None
     try:
         rows = ingestor.fetch_all(
             cq.CYPHER_PROJECT_CAPTURE, {cs.KEY_PROJECT_NAME: name}
         )
-    except Exception:
+    except Exception as exc:
         # Only a cacheless rebuild resolves every file again. A partial run
         # must not mix saved selections with defaults on unchanged files.
         cached = (
@@ -1681,12 +1681,12 @@ def _project_defaults(
         if single_file or cached:
             raise
         logger.warning(
-            "Could not read saved settings for {}. Rebuilding with configured defaults.",
+            "Could not read saved settings for {}. A full rebuild will use configured defaults.",
             name,
         )
-        return None, None
+        return None, None, str(exc)
     if not rows or rows[0].get(cs.KEY_ROOT_PATH) != str(root.resolve()):
-        return None, None
+        return None, None, None
     names = rows[0].get(cs.KEY_CAPTURED_RELATIONSHIPS)
     frontend = rows[0].get(cs.KEY_PYTHON_FRONTEND)
     selection = (
@@ -1695,7 +1695,7 @@ def _project_defaults(
         else None
     )
     mode = next((item for item in cs.PythonFrontend if item.value == frontend), None)
-    return selection, mode
+    return selection, mode, None
 
 
 def _semantic_frontend_languages(
@@ -2214,7 +2214,7 @@ class GraphUpdater:
             self._single_file = resolved
             repo_path = _project_root_for_single_file(resolved)
         self.project_name = normalize_project_name(project_name, repo_path)
-        previous, frontend = _project_defaults(
+        previous, frontend, self._settings_read_error = _project_defaults(
             ingestor,
             self.project_name,
             repo_path,
@@ -4958,6 +4958,8 @@ class GraphUpdater:
                 self._stamp_exclusion_state()
         self._record_sync_time(new_hashes)
         # Last, so an interrupt anywhere above still reads as a partial run.
+        if self._is_full_build:
+            self._settings_read_error = None
         self.committed = True
 
     def _stamp_exclusion_state(self, *, only_if_changed: bool = False) -> None:
@@ -14007,6 +14009,10 @@ class GraphUpdater:
         # there leaves the graph as it was and says so with ReingestAborted,
         # so a caller holding the updater (the MCP tool, the watcher) keeps
         # it rather than treating the graph as partially rewritten.
+        # Even without a hash cache, an explicit file list can leave
+        # untouched files using the saved project capture selection.
+        if self._settings_read_error is not None:
+            raise ReingestAborted(self._settings_read_error)
         try:
             self._hydrate_for_reingest()
             # Generated-source roots and the delombok overlay are per-run inputs;
