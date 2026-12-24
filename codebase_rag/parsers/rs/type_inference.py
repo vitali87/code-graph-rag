@@ -12,6 +12,10 @@ def _scoped_chain_segments(node: Node) -> list[str] | None:
     # fully-qualified inline call disambiguates by path in the return-type
     # lookup.
     path = node.child_by_field_name(cs.TS_RS_FIELD_PATH)
+    if path is not None and path.type == cs.TS_GENERIC_TYPE:
+        # `Factory::<u8>::build`: type arguments do not change whose fn is
+        # called, and `Factory::<u8>` names no type to look it up on (#3168).
+        path = path.child_by_field_name(cs.FIELD_TYPE)
     name = node.child_by_field_name(cs.FIELD_NAME)
     base = safe_decode_text(path) if path else None
     leaf = safe_decode_text(name) if name else None
@@ -32,6 +36,16 @@ class RustTypeInferenceEngine:
         self._collect_parameters(caller_node, var_types)
         if body := caller_node.child_by_field_name(cs.FIELD_BODY):
             self._collect_bindings(body, var_types)
+        # `other: &Self`, `let s: Self = ..`, `let p = Self { .. }` name the
+        # enclosing impl's type; left as `Self`, no receiver typed (#3168).
+        # Only a `Self` local needs the impl, so only then walk up to it.
+        if (
+            cs.RS_SELF_TYPE in var_types.values()
+            and (impl_type := _enclosing_impl_type(caller_node)) is not None
+        ):
+            for name, type_name in var_types.items():
+                if type_name == cs.RS_SELF_TYPE:
+                    var_types[name] = impl_type
         return var_types
 
     def build_field_type_map(self, class_node: Node) -> dict[str, str]:
@@ -238,14 +252,14 @@ class RustTypeInferenceEngine:
         field = func.child_by_field_name(cs.FIELD_FIELD)
         field_name = safe_decode_text(field) if field else None
         receiver = func.child_by_field_name(cs.FIELD_VALUE)
-        if field_name == cs.RS_ITER_COLLECT and not seen_collect:
+        if field_name == "collect" and not seen_collect:
             elem = (
                 self._turbofish_element_type(turbofish)
                 if turbofish is not None
                 else None
             )
             return elem, True, receiver
-        if seen_collect and field_name == cs.RS_ITER_MAP:
+        if seen_collect and field_name == "map":
             args = node.child_by_field_name(cs.FIELD_ARGUMENTS)
             return self._closure_struct_literal_type(args), True, None
         if seen_collect and field_name in cs.RS_ITER_NEUTRAL_HOPS:
@@ -476,6 +490,15 @@ class RustTypeInferenceEngine:
         bindings: list[tuple[str, list[str], int]] = []
         if body := caller_node.child_by_field_name(cs.FIELD_BODY):
             self._collect_call_bindings(body, bindings)
+        # `Self::build()` calls the enclosing impl's fn: read `Self` as the
+        # impl target, as a `Self` local is, so its return type is found and
+        # outranks a constructor guess for `Self::Build()` (#3168).
+        if any(segments[0] == cs.RS_SELF_TYPE for _, segments, _ in bindings) and (
+            impl_type := _enclosing_impl_type(caller_node)
+        ):
+            for _, segments, _ in bindings:
+                if segments[0] == cs.RS_SELF_TYPE:
+                    segments[0] = impl_type
         return bindings
 
     def collect_generic_bounds(self, caller_node: Node) -> dict[str, list[str]]:
@@ -510,10 +533,10 @@ class RustTypeInferenceEngine:
                     param.child_by_field_name(cs.FIELD_BOUNDS),
                 )
         for child in item.children:
-            if child.type != cs.TS_RS_WHERE_CLAUSE:
+            if child.type != "where_clause":
                 continue
             for pred in child.children:
-                if pred.type != cs.TS_RS_WHERE_PREDICATE:
+                if pred.type != "where_predicate":
                     continue
                 self._merge_bound_entry(
                     merged,
@@ -608,25 +631,84 @@ class RustTypeInferenceEngine:
                 var_types[name] = type_name
             return
         value = node.child_by_field_name(cs.FIELD_VALUE)
-        if value is not None and value.type == cs.TS_RS_STRUCT_EXPRESSION:
-            struct_name = value.child_by_field_name(cs.FIELD_NAME)
-            if struct_name and (type_name := self._binding_type_name(struct_name)):
-                var_types[name] = type_name
+        if value is not None and (type_name := _constructed_type(value)):
+            var_types[name] = type_name
 
     def _tuple_struct_binding(self, pattern: Node) -> tuple[str, str] | None:
-        # `Variant(x)`: bind x to the variant's payload type. Rust's newtype idiom
-        # (`Command::Get(Get)`) names the variant after the wrapped type, so the
-        # variant name IS the payload type. Only single-field patterns bind.
+        # `Variant(x)`: bind x to the variant as written (`Strategy::Literal`),
+        # which the unified engine maps to the payload type the enum declares
+        # (issue #2923). Only single-field patterns bind; `ref s`, `ref mut s`,
+        # `mut s` and `&s` bind the identifier they wrap.
         variant = pattern.child_by_field_name(cs.FIELD_TYPE)
-        if variant is None:
+        if variant is None or self._path_leaf_name(variant) is None:
             return None
-        variant_name = self._path_leaf_name(variant)
-        bound = [
-            c for c in pattern.children if c.type == cs.TS_IDENTIFIER and c != variant
-        ]
-        if variant_name and len(bound) == 1 and (name := safe_decode_text(bound[0])):
-            return (name, variant_name)
+        fields = [c for c in pattern.named_children if c != variant]
+        if len(fields) != 1:
+            return None
+        bound = self._pattern_identifier(fields[0])
+        if bound is not None and (name := safe_decode_text(bound)):
+            if variant_path := safe_decode_text(variant):
+                return (name, variant_path)
         return None
+
+    @staticmethod
+    def _pattern_identifier(pattern: Node) -> Node | None:
+        # The identifier a binding pattern names, through any `ref`/`mut`/`&`
+        # wrappers.
+        while pattern.type in cs.RS_BINDING_WRAPPER_PATTERNS:
+            inner = [
+                c
+                for c in pattern.named_children
+                if c.type != cs.TS_RS_MUTABLE_SPECIFIER
+            ]
+            if len(inner) != 1:
+                return None
+            pattern = inner[0]
+        return pattern if pattern.type == cs.TS_IDENTIFIER else None
+
+    def build_variant_payload_map(self, enum_node: Node) -> dict[str, str]:
+        # {variant: payload type} for an enum's single-field tuple variants
+        # (`Literal(LiteralStrategy)` -> {"Literal": "LiteralStrategy"}). The
+        # payload keeps the module path it is written with, since
+        # `a::Handler` and `b::Handler` are two types; the spelling is the
+        # enum module's, so it is resolved there (PR #3014 review).
+        payloads: dict[str, str] = {}
+        if enum_node.type != cs.TS_RS_ENUM_ITEM:
+            return payloads
+        body = enum_node.child_by_field_name(cs.FIELD_BODY)
+        if body is None:
+            return payloads
+        # A payload naming one of the enum's own type parameters (`Value(T)`
+        # in `enum Command<T>`) is whatever the matched value's argument is,
+        # which this map cannot know: it is no type of that name in the module
+        # (bot review on PR #3014).
+        params = enum_node.child_by_field_name(cs.TS_RS_TYPE_PARAMETERS)
+        generic = {
+            safe_decode_text(param.child_by_field_name(cs.FIELD_NAME))
+            for param in (params.children if params is not None else ())
+            if param.type == cs.TS_RS_TYPE_PARAMETER
+        }
+        for variant in body.named_children:
+            if variant.type != cs.TS_RS_ENUM_VARIANT:
+                continue
+            fields = variant.child_by_field_name(cs.FIELD_BODY)
+            name_node = variant.child_by_field_name(cs.FIELD_NAME)
+            if (
+                fields is None
+                or name_node is None
+                or fields.type != "ordered_field_declaration_list"
+            ):
+                continue
+            types = fields.children_by_field_name(cs.FIELD_TYPE)
+            if len(types) != 1:
+                continue
+            if (
+                (name := safe_decode_text(name_node))
+                and (payload := self._binding_type_name(types[0]))
+                and payload.partition(cs.SEPARATOR_DOUBLE_COLON)[0] not in generic
+            ):
+                payloads[name] = payload
+        return payloads
 
     def collect_match_arm_bindings(
         self, caller_node: Node
@@ -649,7 +731,7 @@ class RustTypeInferenceEngine:
             if arm_pattern is None:
                 continue
             for pattern in self._descendants_of_type(
-                arm_pattern, cs.TS_RS_TUPLE_STRUCT_PATTERN
+                arm_pattern, "tuple_struct_pattern"
             ):
                 if binding := self._tuple_struct_binding(pattern):
                     bindings.append((arm.start_byte, arm.end_byte, *binding))
@@ -789,7 +871,7 @@ def _rust_element_type_name(type_node: Node) -> str | None:
                     return _rust_element_type_name(child)
             return None
         case cs.TS_RS_ARRAY_TYPE:
-            element = type_node.child_by_field_name(cs.RS_FIELD_ELEMENT)
+            element = type_node.child_by_field_name("element")
             return _rust_bare_type_name(element) if element else None
         case cs.TS_GENERIC_TYPE:
             return _rust_generic_element_name(type_node)
@@ -825,6 +907,104 @@ def _rust_generic_element_name(type_node: Node) -> str | None:
         return None if name == cs.CHAR_UNDERSCORE else name
     if outer_name in cs.RS_DEREF_WRAPPERS:
         return _rust_element_type_name(inner)
+    return None
+
+
+def _constructed_type(value: Node) -> str | None:
+    """The type a `let` initializer constructs, read from the syntax alone.
+
+    A struct literal was the only constructor typed: a unit struct
+    (`Widget`), a tuple struct (`Pair(1, 2)`), an enum variant
+    (`Shape::Circle(1)`, `Shape::Unit`, `Shape::Rect { .. }`, typed as the
+    enum) and any of them behind `&`/`&mut` left the local untyped, so the
+    name-only fallback picked a same-named method of another type (#3168).
+    """
+    while value.type == cs.TS_RS_REFERENCE_EXPRESSION:
+        inner = value.child_by_field_name(cs.FIELD_VALUE)
+        if inner is None:
+            return None
+        value = inner
+    if value.type == cs.TS_RS_STRUCT_EXPRESSION:
+        # A struct literal names a type whatever its spelling, a turbofish
+        # (`Point::<u32> { .. }`) included.
+        name = value.child_by_field_name(cs.FIELD_NAME)
+        if name is None:
+            return None
+        return _constructor_path_type(name) or _rust_bare_type_name(
+            name, keep_path=True
+        )
+    if value.type == cs.TS_RS_CALL_EXPRESSION:
+        # A call may build an all-caps tuple struct or variant (`ID(1)`,
+        # `Value::I64(1)`), where a bare `MAX` is a const.
+        path = value.child_by_field_name(cs.FIELD_FUNCTION)
+        if path is None:
+            return None
+        return _constructor_path_type(path, allow_all_upper=True)
+    if value.type in (cs.TS_IDENTIFIER, cs.TS_SCOPED_IDENTIFIER):
+        return _constructor_path_type(value)
+    return None
+
+
+def _constructor_path_type(path: Node, allow_all_upper: bool = False) -> str | None:
+    # `Point` / `Self` -> itself; `shapes::Point` -> shapes::Point, keeping
+    # the module path as a declared type does (#2622); `Shape::Circle` (a
+    # type-named qualifier) -> Shape. A lowercase leaf is a function or an
+    # associated fn (`Type::new`), typed from its return type elsewhere.
+    if path.type in (cs.TS_IDENTIFIER, cs.TS_TYPE_IDENTIFIER):
+        text = safe_decode_text(path)
+        return text if text and _is_type_like(text, allow_all_upper) else None
+    if path.type in cs.RS_GENERIC_CONSTRUCTOR_PATHS:
+        # Type arguments do not change which type is built: `Tree::<u8>`.
+        inner = path.child_by_field_name(
+            cs.FIELD_FUNCTION if path.type == cs.TS_GENERIC_FUNCTION else cs.FIELD_TYPE
+        )
+        if inner is None:
+            return None
+        return _constructor_path_type(inner, allow_all_upper)
+    if path.type not in (cs.TS_SCOPED_IDENTIFIER, cs.TS_RS_SCOPED_TYPE_IDENTIFIER):
+        return None
+    leaf = safe_decode_text(path.child_by_field_name(cs.FIELD_NAME))
+    if not leaf or not _is_type_like(leaf, allow_all_upper):
+        return None
+    qualifier = path.child_by_field_name(cs.TS_RS_FIELD_PATH)
+    owner = (
+        _constructor_path_type(qualifier, allow_all_upper)
+        if qualifier is not None
+        else None
+    )
+    return owner or _rust_module_type_path(path) or leaf
+
+
+def is_constructor_guess(type_name: str, segments: list[str]) -> bool:
+    """Whether `type_name` is only what `let x = <segments>(..)` reads as a
+    constructor from its spelling (`Pair(..)`, `Shape::Circle(..)`): a
+    PascalCase function (`Factory::Build()`) is spelled the same, and its
+    declared return type, when known, outranks the guess."""
+    return (
+        0 < len(segments) <= 2
+        and type_name == segments[0]
+        and _is_type_like(segments[-1], allow_all_upper=True)
+    )
+
+
+def _is_type_like(name: str, allow_all_upper: bool = False) -> bool:
+    # UpperCamelCase, the convention for types and variants; SCREAMING_CASE
+    # names a const, not something constructed, unless it is called.
+    return name[0].isupper() and (allow_all_upper or not name.isupper())
+
+
+def _enclosing_impl_type(node: Node) -> str | None:
+    current = node.parent
+    while current is not None:
+        if current.type == cs.TS_RS_IMPL_ITEM:
+            # `impl crate::a::Thing` keeps its path, as a declared local type
+            # does: the bare leaf would be re-read through the file's scope,
+            # where `use crate::b::Thing;` names another type.
+            target = current.child_by_field_name(cs.FIELD_TYPE)
+            if target is None:
+                return None
+            return _rust_bare_type_name(target, keep_path=True)
+        current = current.parent
     return None
 
 

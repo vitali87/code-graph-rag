@@ -214,6 +214,11 @@ POLYGLOT_SOURCES: dict[str, str] = {
         "function helper(x)\n    return x + 1\nend\n\n"
         "function run()\n    return helper(1)\nend\n"
     ),
+    "Proofs.lean": (
+        "def helper (x : Nat) : Nat := x + 1\n\n"
+        "def run : Nat := helper 1\n\n"
+        "theorem run_eq : run = 2 := rfl\n"
+    ),
     # the cross-language collision trio: same basename, three languages.
     "shapes.rs": _RS_SHAPES,
     "shapes.cpp": _CPP_SHAPES,

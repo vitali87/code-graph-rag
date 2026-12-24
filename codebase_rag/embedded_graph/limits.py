@@ -10,12 +10,12 @@ Python procedures between steps of their loops.
 from __future__ import annotations
 
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
-from ..constants.embedded_graph import EG_DEADLINE_VAR, EG_ERR_TIMEOUT
+from ..constants.embedded_graph import EG_ERR_TIMEOUT
 
 
 class QueryTimeout(TimeoutError):
@@ -35,11 +35,11 @@ class Deadline:
         return self.at is not None and time.monotonic() > self.at
 
 
-_current: ContextVar[Deadline] = ContextVar(EG_DEADLINE_VAR, default=Deadline())
+_current: ContextVar[Deadline] = ContextVar("eg_deadline", default=Deadline())
 
 
 @contextmanager
-def running_until(deadline: Deadline) -> Iterator[None]:
+def running_until(deadline: Deadline) -> Generator[None]:
     token = _current.set(deadline)
     try:
         yield

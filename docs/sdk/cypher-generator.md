@@ -22,6 +22,12 @@ async def main():
 asyncio.run(main())
 ```
 
+Save the snippet as `generate.py` and run `python generate.py`. The recording
+uses a shorter question, “List the names of all classes”. The script prints
+the generated query without running it.
+
+![Running generate.py turns a request for class names into a MATCH query that returns Class.name](../assets/demos/cypher-generator.gif)
+
 ## Configuration
 
 The Cypher generator uses the configured Cypher provider. Set it via environment variables:
@@ -63,4 +69,5 @@ settings.set_cypher("anthropic", "claude-haiku-4-5", api_key="sk-ant-your-key")
 | Anthropic | `claude-opus-5`, `claude-sonnet-5`, `claude-haiku-4-5` |
 | Google | `gemini-3.6-flash`, `gemini-3.5-flash-lite` |
 | OpenAI | `gpt-5.6-terra`, `gpt-5.6-luna` |
+| MiniMax | `MiniMax-M3.1-Flash`, `MiniMax-M3` |
 | Ollama | `qwen2.5-coder`, `llama3.2` |

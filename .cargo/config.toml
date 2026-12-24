@@ -1,0 +1,14 @@
+# Read by every cargo build run inside the repository: the wheel builds, the
+# path build of cgr-graph-rs that `uv sync` makes, and `cargo test`.
+#
+# tree-sitter-lean4, which cgr-graph-rs compiles in, names its non-ASCII tokens
+# (`→`, `×`, `·`) with universal character names, `"→"`. MSVC encodes a
+# narrow string literal in the execution character set, the system code page
+# unless told otherwise, so on Windows those names came out as bytes that are
+# not UTF-8, and py-tree-sitter could not read the grammar. `/utf-8` makes it
+# UTF-8, as GCC and Clang always do. The cc crate reads CFLAGS per target, so
+# no other compiler sees the flag (they reject it).
+[env]
+CFLAGS_x86_64_pc_windows_msvc = "/utf-8"
+CFLAGS_aarch64_pc_windows_msvc = "/utf-8"
+CFLAGS_i686_pc_windows_msvc = "/utf-8"

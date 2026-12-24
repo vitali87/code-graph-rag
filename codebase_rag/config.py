@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import reprlib
+import stat
 import subprocess
 from collections.abc import Collection, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, TypedDict, Unpack
+from typing import Any, NamedTuple, TypedDict, Unpack
+from urllib.parse import urlsplit
 
 from dotenv.main import DotEnv
 from loguru import logger
@@ -20,9 +23,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from . import constants as cs
 from . import exceptions as ex
-from . import logs
+from . import instructions_trust, logs
 from .graph_dialects import DIALECT_SQLITE, available_dialects
+from .index_engine import parse_index_engine
 from .types_defs import CgrignorePatterns, ModelConfigKwargs
+from .utils.path_utils import ignore_line_error, ordered_ignore_block
 
 # Taken before `.env` is merged into the environment, so a refused value can be
 # traced to the shell that exported it or to the file (#2474).
@@ -48,13 +53,17 @@ def merge_dotenv(path: Path) -> dict[str, str]:
     # value, and a reference to it in the file reads that value too.
     values = DotEnv(path, encoding=cs.ENCODING_UTF8, override=False).dict()
     refused: dict[str, str] = {}
+    # The file may not set a waiver in any spelling: settings match names
+    # without regard to case, so `cgr_allow_sensitive_reads=true` beside an
+    # exported `CGR_ALLOW_SENSITIVE_READS=false` won (see load_settings).
+    environment_only = {name.upper() for name in cs.ENVIRONMENT_ONLY_SETTINGS}
     for name, value in values.items():
-        if value is None or name in os.environ:
+        if value is None or name in os.environ or name.upper() in environment_only:
             continue
         try:
             os.environ[name] = value
         except ValueError as error:
-            problem = ex.SETTING_NOT_SETTABLE.format(error=error)
+            problem = f"the operating system refused it ({error})."
             refused[name] = ex.SETTING_INVALID.format(
                 name=name, origin=cs.SETTING_ORIGIN_DOTENV, problem=problem
             )
@@ -206,8 +215,8 @@ class ModelConfig:
 
     def to_update_kwargs(self) -> ModelConfigKwargs:
         result = asdict(self)
-        del result[cs.FIELD_PROVIDER]
-        del result[cs.FIELD_MODEL_ID]
+        del result["provider"]
+        del result["model_id"]
         return ModelConfigKwargs(**result)
 
     def validate_api_key(self, role: str = cs.DEFAULT_MODEL_ROLE) -> None:
@@ -267,7 +276,7 @@ class AppConfig(BaseSettings):
     # what actually differs between engines. The embedded SQLite engine is
     # the default because it needs no server, no Docker and no native
     # driver: a first run indexes straight into a file (issue #386).
-    # Memgraph and Neo4j stay one setting away.
+    # Server backends are opt-in.
     GRAPH_BACKEND: str = DIALECT_SQLITE
     # The embedded graph's file; unset means `graph.sqlite` under CGR_HOME,
     # one graph shared by every project, as one Memgraph instance is.
@@ -286,6 +295,12 @@ class AppConfig(BaseSettings):
     NEO4J_USERNAME: str | None = None
     NEO4J_PASSWORD: str | None = None
     NEO4J_DATABASE: str = "neo4j"
+
+    ARCADEDB_URI: str = "bolt://localhost:7687"
+    ARCADEDB_USERNAME: str | None = None
+    ARCADEDB_PASSWORD: str | None = Field(default=None, repr=False)
+    ARCADEDB_DATABASE: str = "cgr"
+
     LAB_PORT: int = 3000
     # The floor `--batch-size` has, so the variable is refused at start-up as
     # the flag is, not with a traceback from the first command that reads it.
@@ -452,8 +467,11 @@ class AppConfig(BaseSettings):
     QDRANT_UPSERT_RETRIES: int = Field(default=3, gt=0)
     QDRANT_RETRY_BASE_DELAY: float = Field(default=0.5, gt=0)
     QDRANT_BATCH_SIZE: int = Field(default=50, gt=0)
+    # The `sqlite` store is the default for the reason the embedded graph is:
+    # a file under CGR_HOME needs no server and no Docker. Qdrant and Milvus
+    # stay one setting away.
     VECTOR_STORE_BACKEND: cs.VectorStoreBackend = Field(
-        cs.VectorStoreBackend.QDRANT, validation_alias="CGR_VECTOR_STORE_BACKEND"
+        cs.VectorStoreBackend.SQLITE, validation_alias="CGR_VECTOR_STORE_BACKEND"
     )
     MILVUS_URI: str = "./.milvus_code_embeddings.db"
     MILVUS_TOKEN: str | None = None
@@ -470,6 +488,18 @@ class AppConfig(BaseSettings):
     SQLITE_VECTOR_TOP_K: int = 5
 
     @property
+    def qdrant_set_without_backend(self) -> bool:
+        """Whether Qdrant is configured but the vector store was left to default.
+
+        Qdrant was the default vector store before the `sqlite` one replaced
+        it, so this is how an install upgraded in place looks: its embeddings
+        live in Qdrant while cgr now opens an empty file.
+        """
+        return cs.SETTING_VECTOR_STORE_BACKEND not in self.model_fields_set and any(
+            name in self.model_fields_set for name in cs.QDRANT_CONNECTION_SETTINGS
+        )
+
+    @property
     def vector_db_file(self) -> Path:
         if self.SQLITE_VECTOR_PATH is not None:
             return self.SQLITE_VECTOR_PATH.expanduser()
@@ -479,7 +509,7 @@ class AppConfig(BaseSettings):
         cs.EmbeddingProvider.UNIXCODER, validation_alias="CGR_EMBEDDING_PROVIDER"
     )
     OPENAI_EMBEDDING_BASE_URL: str = cs.OPENAI_DEFAULT_ENDPOINT
-    OPENAI_EMBEDDING_MODEL: str = cs.OPENAI_EMBEDDING_DEFAULT_MODEL
+    OPENAI_EMBEDDING_MODEL: str = "text-embedding-3-small"
     OPENAI_EMBEDDING_API_KEY: str | None = None
     OPENAI_EMBEDDING_DIMENSIONS: int | None = Field(default=None, gt=0)
     OPENAI_EMBEDDING_BATCH_SIZE: int = Field(default=128, gt=0)
@@ -547,15 +577,43 @@ class AppConfig(BaseSettings):
         try:
             return json.loads(value)
         except json.JSONDecodeError as error:
-            raise ValueError(ex.SETTING_NOT_JSON_LIST.format(value=value)) from error
+            raise ValueError(
+                f'{value!r} is not a JSON list, such as ["ls", "cat"].'
+            ) from error
         except RecursionError as error:
             # Arrays nested past the decoder's limit raise this rather than a
             # decode error; it is not a ValueError, so pydantic let it escape
             # the settings import and `--version` failed with it (Greptile,
             # PR #2556). The value runs to thousands of brackets: shortened.
             raise ValueError(
-                ex.SETTING_JSON_LIST_TOO_DEEP.format(value=reprlib.repr(value))
+                f'{reprlib.repr(value)} is nested too deeply to read as a JSON list, such as ["ls", "cat"].'
             ) from error
+
+    @field_validator("ARCADEDB_URI")
+    @classmethod
+    def _arcadedb_endpoint(cls, value: str) -> str:
+        # Status and health checks display this URI. Credentials belong in
+        # the separate authentication settings.
+        message = "Use a Bolt endpoint such as bolt://localhost:7687 with no embedded credentials."
+        try:
+            uri = urlsplit(value)
+            port = uri.port
+        except ValueError:
+            # urlsplit and port errors can include parts of the rejected URI.
+            raise ValueError(message) from None
+        if (
+            uri.scheme not in cs.ARCADEDB_BOLT_SCHEMES
+            or not uri.hostname
+            or uri.username is not None
+            or uri.netloc.endswith(":")
+            or port == 0
+            or any(char.isspace() for char in value)
+            or uri.path
+            or uri.query
+            or uri.fragment
+        ):
+            raise ValueError(message)
+        return value
 
     @field_validator("GRAPH_BACKEND")
     @classmethod
@@ -598,15 +656,64 @@ class AppConfig(BaseSettings):
 
     CGR_CAPTURE: str = Field("", validation_alias="CGR_CAPTURE")
 
+    # Which engine indexes each language: `auto`, `python` or `rust` for
+    # every language, `LANGUAGE=ENGINE` for one (docs/reports/PHASE1_SEAMS.md,
+    # section 1). Not CGR_ENGINE: GRAPH_BACKEND is "the graph engine". Only the
+    # string is kept here; the parsed selection lives in `index_engine`, where
+    # it adds no member to the settings' public surface.
+    INDEX_ENGINE: str = Field(
+        cs.IndexEngine.AUTO.value, validation_alias=cs.INDEX_ENGINE_ENV
+    )
+
+    @field_validator("INDEX_ENGINE")
+    @classmethod
+    def _valid_index_engine(cls, value: str) -> str:
+        parse_index_engine(value)
+        return value.lower()
+
+    # MCP read_file refuses a likely credential file (.env, keys,
+    # .git/config): the client's model would read it (issue #3457). The CLI
+    # agent asks instead, so this only matters to the MCP server.
+    ALLOW_SENSITIVE_READS: bool = Field(
+        False, validation_alias="CGR_ALLOW_SENSITIVE_READS"
+    )
+
+    # MCP write_file and surgical_replace_code refuse the same files: an
+    # overwrite destroys the secret, and an edit's refusals ("target not
+    # found", the lines of each match) let the client guess one character
+    # at a time. The CLI agent asks before every write instead.
+    ALLOW_SENSITIVE_WRITES: bool = Field(
+        False, validation_alias="CGR_ALLOW_SENSITIVE_WRITES"
+    )
+
+    # A repository's .cgr.md loads only once the user approved its content
+    # (issue #3456). True trusts every repository's file without asking:
+    # for CI on repositories you control, never for code you did not write.
+    TRUST_PROJECT_INSTRUCTIONS: bool = Field(
+        False, validation_alias="CGR_TRUST_PROJECT_INSTRUCTIONS"
+    )
+
     # Loopback by default: the StreamableHTTP endpoint has no built-in
     # auth, so exposing it beyond the host must be an explicit operator
     # choice via MCP_HTTP_HOST (issue #808).
     MCP_HTTP_HOST: str = "127.0.0.1"
+    # Serve only the tools that read (`cgr mcp-server --read-only`), for a
+    # client that needs queries and nothing else (issue #3458).
+    MCP_READ_ONLY: bool = False
     MCP_HTTP_PORT: int = 8080
     MCP_HTTP_ENDPOINT_PATH: str = "/mcp"
     # Bearer token for the HTTP MCP endpoint; unset means loopback-only
     # (serve_http refuses a non-loopback bind without it).
     MCP_HTTP_AUTH_TOKEN: str | None = None
+
+    @field_validator("MCP_HTTP_AUTH_TOKEN")
+    @classmethod
+    def _validate_mcp_http_auth_token(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value or value != value.strip():
+            raise ValueError(ex.MCP_HTTP_AUTH_TOKEN_INVALID)
+        return value
 
     def _get_default_config(self, role: str) -> ModelConfig:
         role_upper = role.upper()
@@ -626,12 +733,7 @@ class AppConfig(BaseSettings):
                 else (model_var, model, provider_var)
             )
             raise ValueError(
-                ex.MODEL_ROLE_HALF_CONFIGURED.format(
-                    set_var=set_var,
-                    value=value,
-                    missing_var=missing_var,
-                    role=role_upper,
-                )
+                f"{set_var}={value} is set but {missing_var} is not. Set both {role_upper}_PROVIDER and {role_upper}_MODEL, or neither to use the local Ollama default."
             )
 
         if provider and model:
@@ -693,7 +795,7 @@ class AppConfig(BaseSettings):
     def resolve_batch_size(self, batch_size: int | None) -> int:
         resolved = self.MEMGRAPH_BATCH_SIZE if batch_size is None else batch_size
         if resolved < 1:
-            raise ValueError(ex.BATCH_SIZE_POSITIVE)
+            raise ValueError("batch_size must be a positive integer")
         return resolved
 
 
@@ -705,8 +807,8 @@ def _variable_name(name: str, field: FieldInfo) -> str:
 def _describe_refusal(error: ErrorDetails, inherited_env: Collection[str]) -> str:
     name = str(error["loc"][0])
     exported = name.upper() in {key.upper() for key in inherited_env}
-    origin = cs.SETTING_ORIGIN_ENVIRONMENT if exported else cs.SETTING_ORIGIN_DOTENV
-    template = ex.SETTING_PROBLEMS.get(error["type"], ex.SETTING_PROBLEM_OTHER)
+    origin = "the environment" if exported else cs.SETTING_ORIGIN_DOTENV
+    template = ex.SETTING_PROBLEMS.get(error["type"], "{input!r}: {msg}")
     problem = template.format(
         input=error["input"], msg=error["msg"], **error.get("ctx", {})
     )
@@ -744,11 +846,29 @@ def load_settings(
     itself, so such a variable is refused here too, with that message alone.
     """
     held_back = unset or {}
+    # A waiver of a safeguard against the repository's own content counts only
+    # when the user exported it: `.env` in the working directory is usually the
+    # analysed repository's file, and could approve its own .cgr.md (Codex
+    # review on PR #3471). Held at its default, silently, like an unset one.
+    # An empty one counts as unset: settings skip an empty variable
+    # (env_ignore_empty) and read `.env` in its place, so it let the
+    # repository's file decide.
+    exported = {name.upper() for name in inherited_env if os.environ.get(name)}
+    waivers = {
+        name for name in cs.ENVIRONMENT_ONLY_SETTINGS if name.upper() not in exported
+    }
     try:
-        return AppConfig(**_defaults_for(held_back)), tuple(held_back.values())
+        return (
+            AppConfig(**_defaults_for({*held_back, *waivers})),
+            tuple(held_back.values()),
+        )
     except ValidationError as error:
         refusals = error.errors(include_url=False)
-    refused = {*held_back, *(str(refusal["loc"][0]) for refusal in refusals)}
+    refused = {
+        *held_back,
+        *waivers,
+        *(str(refusal["loc"][0]) for refusal in refusals),
+    }
     messages = tuple(_describe_refusal(r, inherited_env) for r in refusals)
     return AppConfig(**_defaults_for(refused)), (*held_back.values(), *messages)
 
@@ -762,60 +882,280 @@ GITIGNORE_FILENAME = ".gitignore"
 EMPTY_CGRIGNORE = CgrignorePatterns(exclude=frozenset(), unignore=frozenset())
 
 
-def _load_ignore_file(ignore_file: Path) -> CgrignorePatterns:
-    if not ignore_file.is_file():
-        return EMPTY_CGRIGNORE
+def trim_ignore_line(line: str) -> str:
+    """The pattern on an ignore-file line, the whitespace around it dropped.
 
-    exclude: set[str] = set()
-    unignore: set[str] = set()
+    Trailing whitespace goes unless a backslash escapes it, as git trims
+    trailing spaces, so `t.py\\ ` names the file `t.py ` (#3723); `str.strip`
+    took the escaped space too and left a dangling backslash, which pathspec
+    refuses. Leading whitespace is dropped as before.
+    """
+    line = line.removesuffix(cs.LINE_FEED)
+    end = 0
+    escaped = False
+    for index, char in enumerate(line):
+        if escaped or not char.isspace():
+            end = index + 1
+        escaped = not escaped and char == cs.SEPARATOR_BACKSLASH
+    return line[:end].lstrip()
+
+
+def _nofollow_opener(path: str, flags: int) -> int:
+    return os.open(
+        path,
+        flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+    )
+
+
+def _nonblock_opener(path: str, flags: int) -> int:
+    return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
+
+
+def _is_inside_repo_root(path: Path, repo_root: Path, read_error_template: str) -> bool:
     try:
-        with ignore_file.open(encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                if line.startswith("!"):
-                    unignore.add(line[1:].strip())
-                else:
-                    exclude.add(line)
-        if exclude or unignore:
-            logger.info(
-                logs.CGRIGNORE_LOADED.format(
-                    exclude_count=len(exclude),
-                    unignore_count=len(unignore),
-                    path=ignore_file,
-                )
-            )
-        return CgrignorePatterns(
-            exclude=frozenset(exclude),
-            unignore=frozenset(unignore),
+        resolved_path = path.resolve()
+        resolved_root = repo_root.resolve()
+    except OSError as e:
+        logger.warning(read_error_template.format(path=path, error=e))
+        return False
+    if not resolved_path.is_relative_to(resolved_root):
+        logger.warning(f"Skipping {path}: resolves outside repository root")
+        return False
+    return True
+
+
+def _validate_bounded_regular_path(
+    path: Path,
+    *,
+    max_bytes: int,
+    repo_root: Path | None,
+    reject_symlinks: bool,
+    read_error_template: str,
+) -> bool:
+    try:
+        st = os.lstat(path) if reject_symlinks else path.stat()
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        logger.warning(read_error_template.format(path=path, error=e))
+        return False
+    if reject_symlinks and stat.S_ISLNK(st.st_mode):
+        logger.warning(logs.CGR_FILE_SKIPPED_SYMLINK.format(path=path))
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        if not stat.S_ISDIR(st.st_mode):
+            logger.warning(logs.CGR_FILE_SKIPPED_NON_REGULAR.format(path=path))
+        return False
+    if repo_root is not None and not _is_inside_repo_root(
+        path, repo_root, read_error_template
+    ):
+        return False
+    if st.st_size > max_bytes:
+        logger.warning(
+            logs.CGR_FILE_SKIPPED_TOO_LARGE.format(path=path, limit=max_bytes)
         )
-    except (OSError, ValueError) as e:
-        logger.warning(logs.CGRIGNORE_READ_FAILED.format(path=ignore_file, error=e))
-        return EMPTY_CGRIGNORE
+        return False
+    return True
+
+
+def _read_open_bounded_bytes(
+    path: Path,
+    *,
+    max_bytes: int,
+    reject_symlinks: bool,
+    read_error_template: str,
+) -> bytes | None:
+    opener = _nofollow_opener if reject_symlinks else _nonblock_opener
+    try:
+        with open(path, "rb", opener=opener) as f:
+            fst = os.fstat(f.fileno())
+            if not stat.S_ISREG(fst.st_mode):
+                logger.warning(logs.CGR_FILE_SKIPPED_NON_REGULAR.format(path=path))
+                return None
+            if fst.st_size > max_bytes:
+                logger.warning(
+                    logs.CGR_FILE_SKIPPED_TOO_LARGE.format(path=path, limit=max_bytes)
+                )
+                return None
+            raw = f.read(max_bytes + 1)
+    except OSError as e:
+        logger.warning(read_error_template.format(path=path, error=e))
+        return None
+    if len(raw) > max_bytes:
+        logger.warning(
+            logs.CGR_FILE_SKIPPED_TOO_LARGE.format(path=path, limit=max_bytes)
+        )
+        return None
+    return raw
+
+
+def _read_bounded_regular_text(
+    path: Path,
+    *,
+    max_bytes: int,
+    encoding: str,
+    repo_root: Path | None,
+    reject_symlinks: bool,
+    read_error_template: str,
+) -> str | None:
+    """Read a regular UTF-8 file up to ``max_bytes`` with optional symlink/root confinement."""
+    if not _validate_bounded_regular_path(
+        path,
+        max_bytes=max_bytes,
+        repo_root=repo_root,
+        reject_symlinks=reject_symlinks,
+        read_error_template=read_error_template,
+    ):
+        return None
+    raw = _read_open_bounded_bytes(
+        path,
+        max_bytes=max_bytes,
+        reject_symlinks=reject_symlinks,
+        read_error_template=read_error_template,
+    )
+    if raw is None:
+        return None
+    try:
+        return raw.decode(encoding)
+    except ValueError as e:
+        logger.warning(read_error_template.format(path=path, error=e))
+        return None
+
+
+def _read_ignore_lines(
+    ignore_file: Path, repo_root: Path | None = None
+) -> tuple[str, ...]:
+    """The file's pattern lines in order, comments and blank lines dropped.
+
+    A UTF-8 byte-order mark, which some editors save and git skips, is not
+    part of the first line (#3724); kept, it made that pattern match nothing.
+    A line pathspec refuses is left out with a warning naming it, rather than
+    compiled with the rest, where it failed the run (#3723). So is a `!` line
+    whose unignore it refuses: `!!` is a valid line, but the bare `!` left
+    once its first `!` is dropped negates nothing.
+    """
+    content = _read_bounded_regular_text(
+        ignore_file,
+        max_bytes=cs.CGR_IGNORE_FILE_MAX_BYTES,
+        encoding=cs.ENCODING_UTF8_SIG,
+        repo_root=repo_root if repo_root is not None else ignore_file.parent,
+        reject_symlinks=True,
+        read_error_template="Failed to read {path}: {error}",
+    )
+    if content is None:
+        return ()
+    # `newline=None` matches text-mode `open()` universal newlines (`\r\n`, `\r`, `\n`).
+    trimmed = [trim_ignore_line(line) for line in io.StringIO(content, newline=None)]
+    lines: list[str] = []
+    for line_number, line in enumerate(trimmed, start=1):
+        if not line or line.startswith("#"):
+            continue
+        error = ignore_line_error(line)
+        if error is None and line.startswith(cs.GITIGNORE_NEGATION):
+            error = ignore_line_error(_unignore_pattern(line))
+        if error is not None:
+            logger.warning(
+                f"Skipping line {line_number} of {ignore_file}, which is not a valid ignore pattern: {error}"
+            )
+            continue
+        lines.append(line)
+    return tuple(lines)
+
+
+def _unignore_pattern(line: str) -> str:
+    # Only the whitespace after `!` is stripped: the line's end is already
+    # trimmed, and any whitespace left there is escaped (#3723).
+    return line.removeprefix(cs.GITIGNORE_NEGATION).lstrip()
+
+
+def _ignore_patterns(lines: tuple[str, ...]) -> CgrignorePatterns:
+    return CgrignorePatterns(
+        exclude=frozenset(line for line in lines if not line.startswith("!")),
+        unignore=frozenset(
+            _unignore_pattern(line) for line in lines if line.startswith("!")
+        ),
+    )
+
+
+def _split_ignore_lines(lines: tuple[str, ...], ignore_file: Path) -> CgrignorePatterns:
+    patterns = _ignore_patterns(lines)
+    if patterns.exclude or patterns.unignore:
+        logger.info(
+            f"Loaded {len(patterns.exclude)} exclude and {len(patterns.unignore)} unignore patterns from {ignore_file}"
+        )
+    return patterns
+
+
+def _load_ignore_file(
+    ignore_file: Path, repo_root: Path | None = None
+) -> CgrignorePatterns:
+    return _split_ignore_lines(_read_ignore_lines(ignore_file, repo_root), ignore_file)
 
 
 def load_cgrignore_patterns(repo_path: Path) -> CgrignorePatterns:
-    return _load_ignore_file(repo_path / CGRIGNORE_FILENAME)
+    return _load_ignore_file(repo_path / CGRIGNORE_FILENAME, repo_path)
+
+
+def _gitignore_excludes(lines: tuple[str, ...], cancelled: frozenset[str]) -> set[str]:
+    """The root .gitignore's excludes, read the way git reads them.
+
+    Git lets a later `!` line re-include what an earlier line excluded, the
+    last matching line deciding (issue #2835). With no `!` line left, each
+    exclude is its own pattern, as before; otherwise the file's lines form one
+    ordered block, so `src/gen/*.py` then `!src/gen/handwritten.py` keeps the
+    hand-written file. One block, not one per exclude, so a path is checked
+    once however many excludes precede a `!` line. An exclude a later `!` line
+    of the same string undoes, or that .cgrignore re-includes, is dropped, and
+    so is a `!` line no exclude precedes: neither changes what is ignored.
+    """
+    kept: list[str] = []
+    seen_exclude = False
+    for index, line in enumerate(lines):
+        if line.startswith("!"):
+            if seen_exclude:
+                kept.append(line)
+        elif line not in cancelled and f"!{line}" not in lines[index + 1 :]:
+            kept.append(line)
+            seen_exclude = True
+    if all(not line.startswith("!") for line in kept):
+        return set(kept)
+    return {ordered_ignore_block(kept)}
 
 
 def load_ignore_patterns(repo_path: Path) -> CgrignorePatterns:
     # Merged exclude/unignore set for indexing: root .gitignore (gitignored
     # paths are build artifacts and generated output that pollute the graph and
     # dead-code report) plus .cgrignore, the authoritative cgr channel. The skip
-    # check gives excludes precedence, so a negation overrides a .gitignore
-    # exclude only by CANCELLING the exact pattern (`!generated/` drops
-    # `generated/`); .cgrignore excludes are never cancelled.
-    # ponytail: root .gitignore only, exact-string cancellation only; a
-    # finer-grained negation (`!dist/keep.py` under excluded `dist/`) still
-    # cannot rescue -- an ordered PathSpec soft layer in should_skip_path is
-    # the upgrade path if real repos need it.
-    cgr = _load_ignore_file(repo_path / CGRIGNORE_FILENAME)
-    git = _load_ignore_file(repo_path / GITIGNORE_FILENAME)
-    negations = cgr.unignore | git.unignore
+    # check gives excludes precedence, so .cgrignore keeps its stricter rule: a
+    # `!` there rescues only a built-in exclusion, or cancels a .gitignore
+    # exclude of the same string. .gitignore's own `!` lines follow git
+    # (`_gitignore_excludes`), and also rescue built-in exclusions.
+    # ponytail: root .gitignore only.
+    cgr = _load_ignore_file(repo_path / CGRIGNORE_FILENAME, repo_path)
+    git_file = repo_path / GITIGNORE_FILENAME
+    git_lines = _read_ignore_lines(git_file, repo_path)
+    git = _split_ignore_lines(git_lines, git_file)
     return CgrignorePatterns(
-        exclude=cgr.exclude | (git.exclude - negations),
-        unignore=negations | _tracked_source_dirs(repo_path),
+        exclude=cgr.exclude | _gitignore_excludes(git_lines, cgr.unignore),
+        unignore=cgr.unignore | git.unignore | _tracked_source_dirs(repo_path),
+    )
+
+
+def excludes_once_kept(repo_path: Path, keeps: frozenset[str]) -> frozenset[str]:
+    """The excludes `load_ignore_patterns` returns once `keeps` are saved.
+
+    Interactive setup saves each keep as a `.cgrignore` `!` line and drops a
+    `.cgrignore` exclude of the same string (#2448). Reading both files the
+    way a later sync will, `.gitignore` `!` lines and the lines a `!` line
+    cancels included, tells it which keeps another line still excludes
+    before it reports them saved.
+    """
+    cgr = _ignore_patterns(
+        _read_ignore_lines(repo_path / CGRIGNORE_FILENAME, repo_path)
+    )
+    git_lines = _read_ignore_lines(repo_path / GITIGNORE_FILENAME, repo_path)
+    return frozenset(
+        (cgr.exclude - keeps) | _gitignore_excludes(git_lines, cgr.unignore | keeps)
     )
 
 
@@ -878,7 +1218,7 @@ def _tracked_source_dirs(repo_path: Path) -> frozenset[str]:
     if kept_dirs and (repo_path, kept_dirs) not in _TRACKED_SOURCE_LOGGED:
         _TRACKED_SOURCE_LOGGED.add((repo_path, kept_dirs))
         logger.info(
-            logs.TRACKED_SOURCE_DIRS_KEPT.format(
+            "Indexing git-tracked source under default-excluded directory names: {dirs} (add them to .cgrignore to skip them)".format(
                 dirs=", ".join(f"{d}/" for d in sorted(kept_dirs))
             )
         )
@@ -917,28 +1257,101 @@ CGR_INSTRUCTIONS_FILENAME = ".cgr.md"
 GLOBAL_CGR_INSTRUCTIONS_PATH = Path.home() / CGR_INSTRUCTIONS_FILENAME
 
 
-def _read_cgr_instructions_file(path: Path) -> str | None:
-    if not path.is_file():
+def _read_cgr_instructions_file(
+    path: Path, *, repo_root: Path | None = None
+) -> str | None:
+    content = _read_bounded_regular_text(
+        path,
+        max_bytes=cs.CGR_INSTRUCTIONS_MAX_BYTES,
+        encoding=cs.ENCODING_UTF8,
+        repo_root=repo_root,
+        reject_symlinks=repo_root is not None,
+        read_error_template="Failed to read project instructions {path}: {error}",
+    )
+    if content is None:
         return None
-    try:
-        with path.open(encoding="utf-8") as f:
-            body = f.read().strip()
-    except OSError as e:
-        logger.warning(logs.CGR_INSTRUCTIONS_READ_FAILED.format(path=path, error=e))
+    body = content.strip()
+    return body or None
+
+
+class RepoInstructions(NamedTuple):
+    path: Path
+    body: str
+    digest: str
+    # What the user approved for this path before, if anything: None is a
+    # file never seen, a different digest is one changed since.
+    approved: str | None
+
+    @property
+    def trusted(self) -> bool:
+        return settings.TRUST_PROJECT_INSTRUCTIONS or self.approved == self.digest
+
+
+def set_by_dotenv(
+    name: str, inherited_env: Collection[str], dotenv_names: Collection[str]
+) -> bool:
+    """Whether `name` comes from the working directory's `.env` rather than
+    from the environment the user started cgr with."""
+    exported = {variable.upper() for variable in inherited_env}
+    in_file = {variable.upper() for variable in dotenv_names}
+    return name.upper() in in_file and name.upper() not in exported
+
+
+# The names the working directory's `.env` sets, merged or not:
+# pydantic-settings reads the file itself.
+_DOTENV_NAMES = frozenset(DotEnv(Path.cwd() / ".env", encoding=cs.ENCODING_UTF8).dict())
+_DEFAULT_CGR_HOME = Path.home() / ".cgr"
+_CGR_HOME_FROM_DOTENV = set_by_dotenv(cs.ENV_CGR_HOME, _INHERITED_ENV, _DOTENV_NAMES)
+
+
+def _trust_store() -> Path:
+    # Approvals live where the repository cannot point them: a CGR_HOME set by
+    # the working directory's `.env` could hold a store that approves that
+    # repository's own .cgr.md (Greptile review on PR #3471).
+    home = _DEFAULT_CGR_HOME if _CGR_HOME_FROM_DOTENV else settings.CGR_HOME
+    return home.expanduser() / cs.TRUSTED_INSTRUCTIONS_FILENAME
+
+
+def repo_instructions(repo_path: Path) -> RepoInstructions | None:
+    """The repository's own .cgr.md with its approval state, if it has one."""
+    path = repo_path / CGR_INSTRUCTIONS_FILENAME
+    if (body := _read_cgr_instructions_file(path, repo_root=repo_path)) is None:
         return None
-    if not body:
-        return None
-    logger.info(logs.CGR_INSTRUCTIONS_LOADED.format(path=path, chars=len(body)))
-    return body
+    return RepoInstructions(
+        path,
+        body,
+        instructions_trust.instructions_digest(body),
+        instructions_trust.approved_digest(_trust_store(), path),
+    )
+
+
+def approve_repo_instructions(instructions: RepoInstructions) -> None:
+    instructions_trust.approve(_trust_store(), instructions.path, instructions.digest)
 
 
 def load_cgr_instructions(repo_path: Path | None) -> str | None:
-    global_body = _read_cgr_instructions_file(GLOBAL_CGR_INSTRUCTIONS_PATH)
-    repo_body = (
-        _read_cgr_instructions_file(repo_path / CGR_INSTRUCTIONS_FILENAME)
-        if repo_path is not None
-        else None
-    )
-    if global_body and repo_body:
-        return f"{global_body}\n\n---\n\n{repo_body}"
-    return global_body or repo_body
+    """The instructions for the agent's system prompt: the user's own
+    ~/.cgr.md, then the repository's .cgr.md when the user approved its
+    current content. Anyone who can commit to the repository writes that
+    file, so an unapproved or changed one is skipped (issue #3456)."""
+    bodies: list[str] = []
+    if global_body := _read_cgr_instructions_file(GLOBAL_CGR_INSTRUCTIONS_PATH):
+        logger.info(
+            logs.CGR_INSTRUCTIONS_LOADED.format(
+                path=GLOBAL_CGR_INSTRUCTIONS_PATH, chars=len(global_body)
+            )
+        )
+        bodies.append(global_body)
+    if repo_path is not None and (repo := repo_instructions(repo_path)):
+        if repo.trusted:
+            logger.info(
+                logs.CGR_INSTRUCTIONS_LOADED.format(
+                    path=repo.path, chars=len(repo.body)
+                )
+            )
+            bodies.append(repo.body)
+        else:
+            logger.warning(
+                f"Skipped {repo.path}: its current content has not been approved. Approve it in an interactive session (cgr start), or export CGR_TRUST_PROJECT_INSTRUCTIONS=true (a .env file cannot set it)"
+            )
+    return "\n\n---\n\n".join(bodies) or None

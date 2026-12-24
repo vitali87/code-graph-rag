@@ -14,7 +14,6 @@ and a ``.proto`` yields operations only from inside a ``service`` block.
 
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
 from typing import NamedTuple
@@ -23,10 +22,15 @@ from urllib.parse import urlparse
 from loguru import logger
 
 from .. import constants as cs
-from .. import logs as ls
 from ..types_defs import JsonValue
 from ..utils.json_io import loads_json
-from ..utils.path_utils import is_symlink_entry, should_skip_path
+from ..utils.path_utils import (
+    is_regular_file,
+    is_symlink_entry,
+    is_utf8_name,
+    should_skip_path,
+    walk_tree,
+)
 
 
 class ContractOperation(NamedTuple):
@@ -51,11 +55,14 @@ def discover_contract_operations(
     # never read from disk and an un-ignored tree (a checked-in generated
     # `dist/` the user rescued) is not skipped here while being indexed.
     operations: list[ContractOperation] = []
-    for directory, subdirs, filenames in os.walk(repo_path):
+    for directory, subdirs, filenames in walk_tree(repo_path):
+        # A name that is not UTF-8 is left out, as by the file walk: no graph
+        # key can hold it (#3722).
         subdirs[:] = [
             d
             for d in subdirs
-            if not should_skip_path(
+            if is_utf8_name(d)
+            and not should_skip_path(
                 Path(directory) / d,
                 repo_path,
                 exclude_paths,
@@ -66,12 +73,16 @@ def discover_contract_operations(
         for filename in filenames:
             path = Path(directory) / filename
             # A link is not followed, as by the file walk (issue #2451).
-            if is_symlink_entry(path) or should_skip_path(
-                path, repo_path, exclude_paths, unignore_paths, is_file=True
+            if (
+                not is_utf8_name(filename)
+                or is_symlink_entry(path)
+                or should_skip_path(
+                    path, repo_path, exclude_paths, unignore_paths, is_file=True
+                )
             ):
                 continue
             suffix = path.suffix.lower()
-            if suffix == cs.CONTRACT_PROTO_EXTENSION:
+            if suffix == ".proto":
                 operations.extend(_proto_operations(path))
             elif suffix in cs.CONTRACT_SPEC_EXTENSIONS:
                 operations.extend(_openapi_operations(path, repo_path))
@@ -92,6 +103,10 @@ def _sort_key(operation: ContractOperation) -> tuple[str, str, str, str, str]:
 
 
 def _read_text(path: Path) -> str | None:
+    # This walk is not the indexer's, so it must leave out a pipe, socket or
+    # device itself: the read below would block on a pipe for good (#3721).
+    if not is_regular_file(path):
+        return None
     try:
         if path.stat().st_size > cs.CONTRACT_MAX_FILE_BYTES:
             return None
@@ -104,7 +119,7 @@ def _openapi_operations(path: Path, repo_path: Path) -> list[ContractOperation]:
     document = _spec_document(path)
     if document is None:
         return []
-    paths = document.get(cs.CONTRACT_PATHS_KEY)
+    paths = document.get("paths")
     if not isinstance(paths, dict):
         return []
     # The declaring FILE names the contract: `openapi.json` is the
@@ -148,7 +163,7 @@ def _path_operations(
     for method, operation in methods.items():
         if not isinstance(operation, dict) or not _is_operation_method(method):
             continue
-        operation_id = operation.get(cs.CONTRACT_OPERATION_ID_KEY)
+        operation_id = operation.get("operationId")
         if isinstance(operation_id, str) and operation_id:
             operations.append(
                 ContractOperation(
@@ -178,17 +193,17 @@ def _base_path(document: dict[str, JsonValue]) -> str:
     # Swagger 2 states the mount as `basePath`; OpenAPI 3 states it in each
     # server URL, and only a prefix EVERY server agrees on is part of the
     # operation's path (one server rooted differently means there is none).
-    base = document.get(cs.CONTRACT_BASE_PATH_KEY)
+    base = document.get("basePath")
     if isinstance(base, str) and base.startswith(cs.SEPARATOR_SLASH):
         return base.rstrip(cs.SEPARATOR_SLASH)
-    servers = document.get(cs.CONTRACT_SERVERS_KEY)
+    servers = document.get("servers")
     if not isinstance(servers, list) or not servers:
         return ""
     prefixes = set()
     for server in servers:
         if not isinstance(server, dict):
             return ""
-        url = server.get(cs.CONTRACT_SERVER_URL_KEY)
+        url = server.get("url")
         if not isinstance(url, str):
             return ""
         prefixes.add(urlparse(url).path.rstrip(cs.SEPARATOR_SLASH))
@@ -207,7 +222,10 @@ def _parse_document(path: Path, text: str) -> JsonValue:
     try:
         import yaml
     except ImportError:
-        logger.debug(ls.CONTRACT_YAML_UNAVAILABLE, path=str(path))
+        logger.debug(
+            "PyYAML is not installed; skipping YAML contract spec {path}",
+            path=str(path),
+        )
         return None
     try:
         return yaml.safe_load(text)

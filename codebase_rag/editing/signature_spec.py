@@ -5,8 +5,7 @@
 from __future__ import annotations
 
 import ast
-import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import NamedTuple
 
 from tree_sitter import Node
@@ -17,7 +16,6 @@ from .contract import Verdict
 # Issue tracking support for definitions in other languages.
 LANGUAGES_ISSUE = 1908
 
-_IDENTIFIER_RE = re.compile(r"[A-Za-z_]\w*")
 _LITERAL_PREFIX = "="
 _DEFINITION = "definition"
 _CALL = "call"
@@ -44,6 +42,7 @@ class ParamSpec(NamedTuple):
     text: str  # as written in a header: `b: str = 'x'`
     annotation: str | None
     has_default: bool
+    keyword_only: bool = False
 
 
 class SignatureSite(NamedTuple):
@@ -102,6 +101,7 @@ class _Header(NamedTuple):
     params: list[ParamSpec]
     function: Node  # the `function_definition`, for its body
     source: bytes
+    language: cs.SupportedLanguage = cs.SupportedLanguage.PYTHON
 
 
 class _Binding(NamedTuple):
@@ -125,10 +125,53 @@ class _Candidate(NamedTuple):
     span: tuple[int, int]  # byte span of the argument list
     text: str  # the argument list as written
     bound: dict[int, _Binding]
+    callee_span: tuple[int, int] | None = None
 
 
 class _Unmapped(Exception):
     """A call site the mapping cannot rewrite; carries the reason."""
+
+
+class SignatureDialect(NamedTuple):
+    """How one language writes headers and argument lists (issue #1908).
+
+    The graph side of the operation is language-neutral; these are the parts
+    that read or write syntax, chosen by the definition's language.
+    """
+
+    find_definition: Callable[[Node, str, int, int], Node | None]
+    params_of: Callable[[Node, bytes, str], list[ParamSpec]]
+    take_receiver: Callable[[str, str, list[ParamSpec], Node, bytes], str | None]
+    parse_new_param: Callable[[str, Mapping[str, ParamSpec]], ParamSpec]
+    check_literal: Callable[[ParamSpec, str], None]
+    refuse_body_conflicts: Callable[
+        [
+            Sequence[_Header],
+            Sequence[str],
+            Sequence[ParamSpec],
+            Sequence[tuple[str, str]],
+        ],
+        None,
+    ]
+    definition_edits: Callable[
+        [_Header, Sequence[ParamSpec], set[str], Sequence[tuple[str, str]]],
+        list[_Edit],
+    ]
+    # The call's argument list, or `_Unmapped` when the site cannot be read.
+    site_arguments: Callable[[_Header, Node, bytes], Node]
+    bind_arguments: Callable[[Node, bytes, Sequence[ParamSpec]], dict[int, _Binding]]
+    render_arguments: Callable[
+        [Sequence[ParamSpec], Sequence[_Source | None], Mapping[int, _Binding]], str
+    ]
+    # Python refuses a required parameter after a defaulted one; JavaScript
+    # allows it, and a site that leaves such a parameter out stays unmapped.
+    defaults_last: bool = True
+    # Locate the parameter-list node inside a definition when the grammar nests
+    # it under a declarator (C/C++) rather than directly on `parameters`.
+    params_node: Callable[[Node], Node | None] | None = None
+    # Compute the method's post-edit qualified name when the graph encodes
+    # parameter types in the QN (Java, C#); None means the QN is unchanged.
+    new_qn: Callable[[_Header, str], str] | None = None
 
 
 # --- the mapping ------------------------------------------------------------------
@@ -143,7 +186,9 @@ def parse_mapping(entries: Iterable[str]) -> dict[str, str]:
     for entry in entries:
         new, sep, source = entry.partition(_LITERAL_PREFIX)
         if not sep or not new:
-            raise SignatureRefused(cs.SIGNATURE_BAD_MAP.format(entry=entry))
+            raise SignatureRefused(
+                f"Mapping entries take the form NEW=SOURCE, got `{entry}`"
+            )
         mapping[new] = source
     return mapping
 
@@ -157,9 +202,7 @@ def _resolve_sources(
     for name in mapping:
         if name not in new_names:
             raise SignatureRefused(
-                cs.SIGNATURE_MAPPING_UNKNOWN_NEW.format(
-                    name=name, names=cs.SEPARATOR_COMMA_SPACE.join(new_names)
-                )
+                f"The mapping names {name}, which is not a new parameter ({cs.SEPARATOR_COMMA_SPACE.join(new_names)})"
             )
     sources: list[_Source | None] = []
     fed: dict[int, str] = {}
@@ -168,11 +211,7 @@ def _resolve_sources(
         if source is not None and source.index is not None:
             if source.index in fed:
                 raise SignatureRefused(
-                    cs.SIGNATURE_MAPPING_DUPLICATE.format(
-                        old=old_names[source.index],
-                        first=fed[source.index],
-                        second=spec.name,
-                    )
+                    f"Old parameter {old_names[source.index]} cannot feed both {fed[source.index]} and {spec.name}"
                 )
             fed[source.index] = spec.name
         sources.append(source)
@@ -190,27 +229,19 @@ def _source_for(
     if text.startswith(_LITERAL_PREFIX):
         literal = text[len(_LITERAL_PREFIX) :].strip()
         if not literal:
-            raise SignatureRefused(
-                cs.SIGNATURE_MAPPING_EMPTY_LITERAL.format(name=spec.name)
-            )
+            raise SignatureRefused(f"The mapping gives {spec.name} an empty literal")
         return _Source(literal=literal)
     if text.isdigit():
         index = int(text)
         if index >= len(old_names):
             raise SignatureRefused(
-                cs.SIGNATURE_MAPPING_BAD_INDEX.format(
-                    name=spec.name, index=index, count=len(old_names)
-                )
+                f"The mapping feeds {spec.name} from index {index}, but only {len(old_names)} old parameter(s) exist"
             )
         return _Source(index=index)
     if text in old_names:
         return _Source(index=old_names.index(text))
     raise SignatureRefused(
-        cs.SIGNATURE_MAPPING_UNKNOWN_OLD.format(
-            name=spec.name,
-            source=text,
-            names=cs.SEPARATOR_COMMA_SPACE.join(old_names),
-        )
+        f"The mapping feeds {spec.name} from `{text}`, which is neither an old parameter ({cs.SEPARATOR_COMMA_SPACE.join(old_names)}), an index into them, nor a `=literal`"
     )
 
 
@@ -223,11 +254,14 @@ def _parse_new_param(text: str, old: Mapping[str, ParamSpec]) -> ParamSpec:
     A bare identifier naming an old parameter carries that parameter over
     with its annotation and default; anything else must parse as exactly
     one plain positional-or-keyword parameter.
+
+    The old names are identifiers already, so membership alone decides:
+    an ASCII pattern would miss `élan` and drop its default.
     """
     text = text.strip()
-    if _IDENTIFIER_RE.fullmatch(text) and text in old:
+    if text in old:
         return old[text]
-    probe = cs.SIGNATURE_PARAM_PROBE.format(text=text)
+    probe = f"def _({text}): pass"
     try:
         module = ast.parse(probe)
     except (SyntaxError, ValueError) as error:
@@ -278,7 +312,7 @@ def _subscript_types(head: ast.Name, index: ast.expr) -> set[type] | None:
     if head.id == cs.PY_TYPING_OPTIONAL:
         inner = _accepted_types(index)
         return inner | {type(None)} if inner is not None else None
-    if head.id == cs.PY_TYPING_UNION:
+    if head.id == "Union":
         members = list(index.elts) if isinstance(index, ast.Tuple) else [index]
         return _union_of(members)
     # `list[int]` is a list; the element type is not checked.
@@ -309,27 +343,85 @@ def _check_literal(spec: ParamSpec, literal: str) -> None:
     accepted = _accepted_types(annotation)
     if accepted is not None and type(value) not in accepted:
         raise SignatureRefused(
-            cs.SIGNATURE_LITERAL_MISMATCH.format(
-                literal=literal, name=spec.name, annotation=spec.annotation
-            )
+            f"{literal} does not fit the declared type of {spec.name} ({spec.annotation})"
         )
 
 
-def _new_specs(new_params: Sequence[str], old: Sequence[ParamSpec]) -> list[ParamSpec]:
+def _new_specs(
+    new_params: Sequence[str],
+    old: Sequence[ParamSpec],
+    parse: Callable[[str, Mapping[str, ParamSpec]], ParamSpec] = _parse_new_param,
+    defaults_last: bool = True,
+    *,
+    python_keywords: bool = False,
+) -> list[ParamSpec]:
     by_name = {spec.name: spec for spec in old}
-    specs = [_parse_new_param(text, by_name) for text in new_params]
+    specs = (
+        _python_keyword_specs(new_params, by_name, parse)
+        if python_keywords
+        else [parse(text, by_name) for text in new_params]
+    )
     seen: set[str] = set()
     defaulted = False
     for spec in specs:
         if spec.name in seen:
             raise SignatureRefused(cs.SIGNATURE_DUPLICATE_NEW.format(name=spec.name))
         seen.add(spec.name)
+        if spec.keyword_only:
+            continue
         if spec.has_default:
             defaulted = True
-        elif defaulted:
+        elif defaulted and defaults_last:
             raise SignatureRefused(
                 cs.SIGNATURE_REQUIRED_AFTER_DEFAULT.format(name=spec.name)
             )
+    return specs
+
+
+def _is_python_keyword_param(
+    explicit: bool,
+    after_star: bool,
+    previous: ParamSpec | None,
+    saw_keyword: bool,
+) -> bool:
+    if explicit:
+        return after_star
+    if previous is not None:
+        return previous.keyword_only
+    return saw_keyword
+
+
+def _python_keyword_specs(
+    params: Sequence[str],
+    old: Mapping[str, ParamSpec],
+    parse: Callable[[str, Mapping[str, ParamSpec]], ParamSpec],
+) -> list[ParamSpec]:
+    entries = [text.strip() for text in params]
+    explicit = "*" in entries
+    if entries.count("*") > 1 or (explicit and entries[-1] == "*"):
+        raise SignatureRefused(
+            "List Python's bare * once, before at least one keyword-only parameter"
+        )
+    after_star = False
+    saw_keyword = False
+    specs: list[ParamSpec] = []
+    for text in entries:
+        if text == "*":
+            after_star = True
+            continue
+        spec = parse(text, old)
+        keyword = _is_python_keyword_param(
+            explicit, after_star, old.get(spec.name), saw_keyword
+        )
+        if saw_keyword and not keyword:
+            raise SignatureRefused(
+                f"Positional parameter {spec.name!r} follows a keyword-only "
+                "parameter; use * explicitly to declare a new boundary"
+            )
+        saw_keyword |= keyword
+        if spec.keyword_only != keyword:
+            spec = spec._replace(keyword_only=keyword)
+        specs.append(spec)
     return specs
 
 

@@ -2,9 +2,21 @@ from __future__ import annotations
 
 import atexit
 import json
+import os
+import threading
 import time
 import uuid
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import contextmanager
+from functools import cache
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, Required, TypedDict, cast
@@ -13,13 +25,11 @@ from urllib.parse import urlsplit
 from loguru import logger
 
 from . import constants as cs
-from . import exceptions as ex
 from . import logs as ls
 from .config import settings
 from .constants import (
     PAYLOAD_NODE_ID,
     PAYLOAD_QUALIFIED_NAME,
-    QDRANT_INSECURE_URL_SCHEME,
     SETTING_QDRANT_DB_PATH,
     VECTOR_DIM_SETTINGS,
     VectorStoreBackend,
@@ -31,16 +41,29 @@ from .sqlite_vectors import (
     open_sqlite_vector_client,
 )
 from .types_defs import EmbeddingPoint, EmbeddingSymbol
-from .utils.dependencies import has_pymilvus, has_qdrant_client, has_sqlite_vec
+from .utils.dependencies import (
+    has_pymilvus,
+    has_qdrant_client,
+    has_sqlite_vec,
+    sqlite_vec_loadable,
+)
 
 if TYPE_CHECKING:
-    from qdrant_client.models import Filter, Record
+    from pymilvus import DataType, MilvusClient
+    from qdrant_client import QdrantClient
+    from qdrant_client.models import (
+        Distance,
+        Filter,
+        PointStruct,
+        Record,
+        VectorParams,
+    )
 
 _RETRIEVE_BATCH_SIZE = 1000
 _MILVUS_VECTOR_FIELD = "embedding"
 _PROJECT_OVERFETCH = 4
 _PROJECT_MAX_FETCH = 1024
-_POINT_ID_NAMESPACE = uuid.UUID(cs.EMBEDDING_POINT_ID_NAMESPACE)
+_POINT_ID_NAMESPACE = uuid.UUID("4c6a2f1e-8d3b-5e7a-9f10-2b6c8d4e0a17")
 
 # A Qdrant point id: a UUID for points keyed by symbol, an int for those
 # written before issue #2447, keyed by Memgraph's internal node id.
@@ -129,23 +152,97 @@ _CLIENT_BACKEND: VectorStoreBackend | None = None
 _BUNDLED_QDRANT: str | None = None
 _BUNDLED_QDRANT_PROBED = False
 
-# Each name is the real class or None (dependency absent), typed Any via
-# cast so ty does not flag the guarded call sites: the availability gates
-# never call the None case, and tests patch the module-level binding.
-if has_qdrant_client():
-    from qdrant_client import QdrantClient
-    from qdrant_client.models import Distance, PointStruct, VectorParams
-else:
-    QdrantClient = cast(Any, None)
-    Distance = cast(Any, None)
-    PointStruct = cast(Any, None)
-    VectorParams = cast(Any, None)
+_QDRANT_EXPORTS = frozenset({"QdrantClient", "Distance", "PointStruct", "VectorParams"})
+_MILVUS_EXPORTS = frozenset({"DataType", "MilvusClient"})
+_LAZY_IMPORT_LOCK = threading.Lock()
 
-if has_pymilvus():
-    from pymilvus import DataType, MilvusClient
-else:
-    DataType = cast(Any, None)
-    MilvusClient = cast(Any, None)
+
+def _ensure_qdrant() -> None:
+    # Defer importing qdrant_client (and its gRPC stack) until Qdrant is
+    # actually used or patched via module attribute, keeping default SQLite
+    # callers and non-Qdrant test workers lightweight.
+    module_globals = globals()
+    if _QDRANT_EXPORTS.issubset(module_globals) or not has_qdrant_client():
+        return
+    with _LAZY_IMPORT_LOCK:
+        if _QDRANT_EXPORTS.issubset(module_globals) or not has_qdrant_client():
+            return
+        from qdrant_client import QdrantClient as qdrant_client_cls
+        from qdrant_client.models import Distance as distance_cls
+        from qdrant_client.models import PointStruct as point_struct_cls
+        from qdrant_client.models import VectorParams as vector_params_cls
+
+        module_globals.setdefault("QdrantClient", qdrant_client_cls)
+        module_globals.setdefault("Distance", distance_cls)
+        module_globals.setdefault("PointStruct", point_struct_cls)
+        module_globals.setdefault("VectorParams", vector_params_cls)
+
+
+@contextmanager
+def _milvus_uri_shown_to_pymilvus_only_if_a_server() -> Generator[None]:
+    """Let importing pymilvus see MILVUS_URI only when it names a server.
+
+    The import builds pymilvus's default connection from MILVUS_URI and
+    raises on anything but a server address, though MilvusClient takes a
+    Milvus Lite file there: cgr's default, and what `.env.example` shows
+    (#3813). cgr passes the setting to MilvusClient itself and never uses
+    that connection, so for the import alone the variable is empty, which
+    pymilvus reads as unset. Empty rather than removed, and when it is not
+    set too: the import also loads a `.env` of its own, the working
+    directory's or one in a folder above pymilvus's install, which would
+    set it again.
+    """
+    uri = os.environ.get(cs.ENV_MILVUS_URI)
+    if uri is not None and urlsplit(uri).scheme in cs.MILVUS_SERVER_URI_SCHEMES:
+        yield
+        return
+    os.environ[cs.ENV_MILVUS_URI] = ""
+    try:
+        yield
+    finally:
+        if uri is None:
+            os.environ.pop(cs.ENV_MILVUS_URI, None)
+        else:
+            os.environ[cs.ENV_MILVUS_URI] = uri
+
+
+def _ensure_milvus() -> None:
+    # Defer importing pymilvus (which pulls in pandas, pyarrow, and gRPC)
+    # until Milvus is actually used or patched via module attribute.
+    # Serialized by _LAZY_IMPORT_LOCK so concurrent first-use threads cannot
+    # overlap _milvus_uri_shown_to_pymilvus_only_if_a_server()'s env masking.
+    module_globals = globals()
+    if _MILVUS_EXPORTS.issubset(module_globals) or not has_pymilvus():
+        return
+    with _LAZY_IMPORT_LOCK:
+        if _MILVUS_EXPORTS.issubset(module_globals) or not has_pymilvus():
+            return
+        with _milvus_uri_shown_to_pymilvus_only_if_a_server():
+            from pymilvus import DataType as data_type_cls
+            from pymilvus import MilvusClient as milvus_client_cls
+
+        module_globals.setdefault("DataType", data_type_cls)
+        module_globals.setdefault("MilvusClient", milvus_client_cls)
+
+
+def __getattr__(
+    name: str,
+) -> (
+    type[QdrantClient]
+    | type[Distance]
+    | type[PointStruct]
+    | type[VectorParams]
+    | type[DataType]
+    | type[MilvusClient]
+    | None
+):
+    if name in _QDRANT_EXPORTS:
+        _ensure_qdrant()
+        return globals().get(name)
+    if name in _MILVUS_EXPORTS:
+        _ensure_milvus()
+        return globals().get(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class VectorStore(Protocol):
@@ -210,9 +307,7 @@ def _selected_backend() -> VectorStoreBackend | None:
         return VectorStoreBackend(str(settings.VECTOR_STORE_BACKEND).lower())
     except ValueError:
         logger.warning(
-            ls.VECTOR_STORE_BACKEND_UNKNOWN.format(
-                backend=settings.VECTOR_STORE_BACKEND
-            )
+            f"Unknown vector store backend '{settings.VECTOR_STORE_BACKEND}'"
         )
         return None
 
@@ -233,6 +328,8 @@ def _get_vector_store() -> VectorStore | None:
         if not has_sqlite_vec():
             logger.warning(ls.VECTOR_STORE_BACKEND_UNAVAILABLE.format(backend=backend))
             return None
+        if not sqlite_vec_loadable():
+            return None
         return SqliteVectorStore()
     return None
 
@@ -244,24 +341,28 @@ def _ensure_client_backend(backend: VectorStoreBackend) -> None:
 
 def get_qdrant_client(validate: bool = True) -> Any:
     global _CLIENT, _CLIENT_BACKEND
-    if QdrantClient is None:
+    _ensure_qdrant()
+    client_cls = globals().get("QdrantClient")
+    if client_cls is None:
         raise RuntimeError("qdrant-client is not installed")
 
     _ensure_client_backend(VectorStoreBackend.QDRANT)
     if _CLIENT is None:
         if settings.QDRANT_URL:
-            client = QdrantClient(
+            client = client_cls(
                 url=settings.QDRANT_URL, api_key=_qdrant_api_key(settings.QDRANT_URL)
             )
         elif (bundled := _bundled_qdrant_url()) is not None:
-            logger.info(ls.QDRANT_USING_BUNDLED.format(url=bundled))
-            client = QdrantClient(url=bundled, api_key=None)
+            logger.info(
+                f"Storing embeddings in the Qdrant the cgr stack runs at {bundled} (QDRANT_URL is unset); set QDRANT_DB_PATH to keep them in an embedded store instead"
+            )
+            client = client_cls(url=bundled, api_key=None)
         else:
             try:
-                client = QdrantClient(path=settings.QDRANT_DB_PATH)
+                client = client_cls(path=settings.QDRANT_DB_PATH)
             except Exception as e:
                 logger.error(
-                    ls.QDRANT_LOCK_ERROR.format(path=settings.QDRANT_DB_PATH, error=e)
+                    f"Failed to open embedded Qdrant at '{settings.QDRANT_DB_PATH}': {e}. The storage folder is locked by another process; look for the '.lock' sentinel inside it. Embedded Qdrant allows only one process at a time, so a running MCP server and a CLI indexing run cannot share it. Set QDRANT_URL to point at a shared Qdrant server for concurrent access."
                 )
                 raise
         try:
@@ -323,14 +424,17 @@ def _qdrant_api_key(url: str) -> str | None:
     api_key = settings.QDRANT_API_KEY or None
     if (
         api_key
-        and urlsplit(url).scheme == QDRANT_INSECURE_URL_SCHEME
+        and urlsplit(url).scheme == "http"
         and not settings.QDRANT_ALLOW_INSECURE_API_KEY
     ):
-        raise ValueError(ex.QDRANT_API_KEY_OVER_HTTP)
+        raise ValueError(
+            "QDRANT_API_KEY is set but QDRANT_URL uses plain http, which would send the key unencrypted. Use an https:// QDRANT_URL, or set QDRANT_ALLOW_INSECURE_API_KEY=true if the connection is protected another way (for example, it never leaves the machine)."
+        )
     return api_key
 
 
 def _ensure_qdrant_collection(client: Any, validate: bool) -> None:
+    _ensure_qdrant()
     if not client.collection_exists(settings.QDRANT_COLLECTION_NAME):
         client.create_collection(
             collection_name=settings.QDRANT_COLLECTION_NAME,
@@ -357,11 +461,7 @@ def _validate_qdrant_collection(client: Any) -> None:
         return
     if size != settings.QDRANT_VECTOR_DIM:
         raise ValueError(
-            ex.QDRANT_VECTOR_DIM_MISMATCH.format(
-                collection=settings.QDRANT_COLLECTION_NAME,
-                dim=size,
-                expected=settings.QDRANT_VECTOR_DIM,
-            )
+            f"Qdrant collection '{settings.QDRANT_COLLECTION_NAME}' has vector dimension {size}, expected {settings.QDRANT_VECTOR_DIM}. Set QDRANT_VECTOR_DIM to the embedding model's output size, or re-index with --clean to rebuild the collection with the new size."
         )
 
 
@@ -383,6 +483,7 @@ def _milvus_client_kwargs() -> _MilvusClientKwargs:
 
 
 def _ensure_milvus_collection(client: Any, validate: bool = True) -> None:
+    _ensure_milvus()
     if client.has_collection(collection_name=settings.MILVUS_COLLECTION_NAME):
         if validate:
             _validate_milvus_collection(client)
@@ -451,12 +552,14 @@ def _validate_milvus_collection(client: Any) -> None:
 
 def get_milvus_client(validate: bool = True) -> Any:
     global _CLIENT, _CLIENT_BACKEND
-    if MilvusClient is None:
+    _ensure_milvus()
+    client_cls = globals().get("MilvusClient")
+    if client_cls is None:
         raise RuntimeError("pymilvus is not installed")
 
     _ensure_client_backend(VectorStoreBackend.MILVUS)
     if _CLIENT is None:
-        client = MilvusClient(**_milvus_client_kwargs())
+        client = client_cls(**_milvus_client_kwargs())
         try:
             _ensure_milvus_collection(client, validate)
         except Exception:
@@ -478,21 +581,30 @@ def _ensure_sqlite_collection(client: SqliteVectorClient, validate: bool) -> Non
     # does; see _validate_qdrant_collection.
     if validate and dim != settings.SQLITE_VECTOR_DIM:
         raise ValueError(
-            ex.SQLITE_VECTOR_DIM_MISMATCH.format(
-                path=settings.vector_db_file,
-                dim=dim,
-                expected=settings.SQLITE_VECTOR_DIM,
-            )
+            f"SQLite vector store '{settings.vector_db_file}' has vector dimension {dim}, expected {settings.SQLITE_VECTOR_DIM}. Set SQLITE_VECTOR_DIM to the embedding model's output size, or re-index with --clean to rebuild the store with the new size."
         )
+
+
+@cache
+def _note_qdrant_set_without_backend() -> None:
+    # Once per process, as the graph's own notice: the client reopens after
+    # every close, and the setting cannot change under it.
+    logger.warning(
+        f"Qdrant settings are set but CGR_VECTOR_STORE_BACKEND is not, so cgr is using the sqlite vector store at {settings.vector_db_file}, now the default instead of Qdrant. Embeddings stored in Qdrant are not searched here. To keep using Qdrant, set CGR_VECTOR_STORE_BACKEND=qdrant; to keep the sqlite store, set CGR_VECTOR_STORE_BACKEND=sqlite. Either one silences this notice."
+    )
 
 
 def get_sqlite_vector_client(validate: bool = True) -> SqliteVectorClient:
     global _CLIENT, _CLIENT_BACKEND
     if not has_sqlite_vec():
-        raise RuntimeError(ex.SQLITE_VEC_NOT_INSTALLED)
+        raise RuntimeError(
+            "The sqlite vector store (the default, CGR_VECTOR_STORE_BACKEND=sqlite) needs sqlite-vec, which is not installed. Install it with `pip install 'code-graph-rag[sqlite-vec]'` (or `uv sync --extra sqlite-vec`); the `semantic` extra includes it."
+        )
 
     _ensure_client_backend(VectorStoreBackend.SQLITE)
     if _CLIENT is None:
+        if settings.qdrant_set_without_backend:
+            _note_qdrant_set_without_backend()
         client = open_sqlite_vector_client(settings.vector_db_file)
         try:
             _ensure_sqlite_collection(client, validate)
@@ -522,9 +634,7 @@ def _upsert_with_retry(points: list[Any]) -> None:
                 raise
             delay = base_delay * (2 ** (attempt - 1))
             logger.warning(
-                ls.EMBEDDING_STORE_RETRY.format(
-                    attempt=attempt, max_attempts=max_attempts, delay=delay, error=e
-                )
+                f"Vector store upsert failed (attempt {attempt}/{max_attempts}), retrying in {delay:.1f}s: {e}"
             )
             time.sleep(delay)
 
@@ -534,10 +644,10 @@ def _store_batch(records: Sequence[Any], upsert: Callable[[], None]) -> int:
     # shape and the client call differ, and those stay with each store.
     try:
         upsert()
-        logger.debug(ls.EMBEDDING_BATCH_STORED.format(count=len(records)))
+        logger.debug(f"Stored batch of {len(records)} embeddings in vector store")
         return len(records)
     except Exception as e:
-        logger.warning(ls.EMBEDDING_BATCH_FAILED.format(error=e))
+        logger.warning(f"Failed to store embedding batch: {e}")
         return 0
 
 
@@ -557,16 +667,10 @@ def _delete_scoped_embeddings(
     ids = list(point_ids)
     try:
         logger.info(
-            ls.VECTOR_STORE_DELETE_PROJECT.format(
-                count=len(ids), backend=backend, project=project_name
-            )
+            f"Deleting {len(ids)} {backend} vectors for project '{project_name}'"
         )
         delete(ids)
-        logger.info(
-            ls.VECTOR_STORE_DELETE_PROJECT_DONE.format(
-                backend=backend, project=project_name
-            )
-        )
+        logger.info(f"Deleted {backend} vectors for project '{project_name}'")
     except Exception as e:
         logger.warning(
             ls.VECTOR_STORE_DELETE_PROJECT_FAILED.format(
@@ -661,6 +765,7 @@ class QdrantVectorStore(VectorStore):
     ) -> int:
         if not points:
             return 0
+        _ensure_qdrant()
         point_structs = [
             PointStruct(
                 id=embedding_point_id(project_name, symbol),
@@ -751,9 +856,7 @@ class QdrantVectorStore(VectorStore):
             )
         if legacy:
             logger.info(
-                ls.VECTOR_STORE_REKEYED.format(
-                    count=len(legacy), backend=self.backend, project=project_name
-                )
+                f"Removed {len(legacy)} {self.backend} vectors of project '{project_name}' that were keyed by Memgraph node id; its vectors are keyed by symbol now"
             )
         return len(stale)
 
@@ -844,10 +947,10 @@ class QdrantVectorStore(VectorStore):
 def _milvus_project_scope(project_name: str) -> str:
     # json.dumps writes a string literal Milvus reads back as the same string,
     # quotes and backslashes in the project name included.
-    return cs.MILVUS_PREFIX_RANGE_EXPR.format(
+    return "{field} >= {low} and {field} < {high}".format(
         field=PAYLOAD_QUALIFIED_NAME,
         low=json.dumps(project_name + cs.SEPARATOR_DOT, ensure_ascii=False),
-        high=json.dumps(project_name + cs.QN_PREFIX_RANGE_END, ensure_ascii=False),
+        high=json.dumps(project_name + "/", ensure_ascii=False),
     )
 
 
@@ -859,15 +962,13 @@ def _milvus_owned_scope(project_name: str, nested_projects: Sequence[str]) -> st
 
 def _milvus_excluding(scope: str, nested_projects: Sequence[str]) -> str:
     for nested in nested_projects:
-        scope = cs.MILVUS_EXCLUDE_EXPR.format(
-            scope=scope, excluded=_milvus_project_scope(nested)
-        )
+        scope = f"({scope}) and not ({_milvus_project_scope(nested)})"
     return scope
 
 
 def _milvus_deleted_count(result: dict[str, int] | list[int]) -> int:
     if isinstance(result, dict):
-        count = result.get(cs.MILVUS_DELETE_COUNT_KEY)
+        count = result.get("delete_count")
         return count if isinstance(count, int) else 0
     return len(result) if isinstance(result, list) else 0
 
@@ -918,7 +1019,7 @@ class MilvusVectorStore(VectorStore):
                 )
                 return
             owned = _milvus_excluding(
-                cs.MILVUS_IDS_EXPR.format(field=PAYLOAD_NODE_ID, ids=ids),
+                f"{PAYLOAD_NODE_ID} in {ids}",
                 nested_projects,
             )
             get_milvus_client().delete(
@@ -941,11 +1042,7 @@ class MilvusVectorStore(VectorStore):
         Rows keep their node-id key, so there is no move to new keys to wait
         on `stored` for; a project in `nested_projects` keeps its rows.
         """
-        stale = cs.MILVUS_STALE_ROWS_EXPR.format(
-            scope=_milvus_owned_scope(project_name, nested_projects),
-            field=PAYLOAD_NODE_ID,
-            ids=sorted(current),
-        )
+        stale = f"({_milvus_owned_scope(project_name, nested_projects)}) and not ({PAYLOAD_NODE_ID} in {sorted(current)})"
         result = get_milvus_client().delete(
             collection_name=settings.MILVUS_COLLECTION_NAME, filter=stale
         )
@@ -1052,8 +1149,7 @@ def _normalize_milvus_score(raw_score: float) -> float:
 
 
 def _uses_milvus_lite_30_cosine_distance() -> bool:
-    uri = settings.MILVUS_URI
-    if urlsplit(uri).scheme in ("http", "https", "tcp"):
+    if urlsplit(settings.MILVUS_URI).scheme in cs.MILVUS_SERVER_URI_SCHEMES:
         return False
     try:
         lite_version = version("milvus-lite")
@@ -1222,12 +1318,7 @@ def _check_vector_dims(
     for vector in vectors:
         if len(vector) != expected:
             raise ValueError(
-                ex.EMBEDDING_DIM_MISMATCH.format(
-                    dim=len(vector),
-                    backend=backend,
-                    expected=expected,
-                    setting=VECTOR_DIM_SETTINGS[backend],
-                )
+                f"The embedding model produced {len(vector)}-dimensional vectors, but the {backend} collection holds {expected}-dimensional ones. Set {VECTOR_DIM_SETTINGS[backend]} to the embedding model's output size and re-index with --clean."
             )
 
 

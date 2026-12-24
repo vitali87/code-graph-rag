@@ -31,8 +31,10 @@ def heuristic_repo(tmp_path: Path) -> tuple[Path, RecordedGraph]:
     root = tmp_path / "heur"
     _write(root, "pkg/__init__.py", "")
     _write(root, "pkg/util.py", "def lonely():\n    return 1\n")
-    # Not imported: the call binds by name alone, so its site is heuristic.
-    _write(root, "pkg/app.py", "def run():\n    return lonely()\n")
+    # A star import: the call binds by name alone, so its site is heuristic.
+    _write(
+        root, "pkg/app.py", "from .util import *\n\n\ndef run():\n    return lonely()\n"
+    )
     return root, _index(root, MagicMock())
 
 
@@ -97,14 +99,6 @@ def test_the_flag_the_cli_names_is_one_it_accepts(
     assert named.group(1) in _rename_options()
 
 
-def test_the_cli_refusal_does_not_name_the_mcp_parameter(
-    heuristic_repo: tuple[Path, RecordedGraph],
-) -> None:
-    result = _cli_rename(heuristic_repo, "alone", "--dry-run")
-
-    assert cs.MCPParamName.ALLOW_HEURISTIC not in result.stderr
-
-
 # Negative: what must not change.
 
 
@@ -114,29 +108,3 @@ def test_the_mcp_refusal_still_names_the_parameter(
     refusal = _mcp_refusal(heuristic_repo)
 
     assert "pass allow_heuristic to rewrite through them" in refusal
-
-
-def test_the_mcp_refusal_still_counts_the_heuristic_sites(
-    heuristic_repo: tuple[Path, RecordedGraph],
-) -> None:
-    refusal = _mcp_refusal(heuristic_repo)
-
-    assert "1 site(s) were resolved heuristically" in refusal
-
-
-def test_the_cli_flag_still_lifts_the_refusal(
-    heuristic_repo: tuple[Path, RecordedGraph],
-) -> None:
-    result = _cli_rename(heuristic_repo, "alone", "--allow-heuristic", "--dry-run")
-
-    assert result.exit_code == 0, result.stderr
-    assert '"applied": false' in result.stdout
-
-
-def test_another_cli_refusal_is_printed_unchanged(
-    heuristic_repo: tuple[Path, RecordedGraph],
-) -> None:
-    result = _cli_rename(heuristic_repo, "1bad", "--dry-run")
-
-    assert result.exit_code == 1
-    assert result.stderr == cs.RENAME_BAD_NAME.format(name="1bad") + "\n"

@@ -19,6 +19,26 @@ class DartConstructorDelegation(NamedTuple):
     name: str | None
 
 
+class DartCombinator(NamedTuple):
+    """One `show A, B` (`shows`) or `hide C` clause of a Dart directive."""
+
+    shows: bool
+    names: frozenset[str]
+
+
+class DartDirective(NamedTuple):
+    """A directive naming a library with the `show` / `hide` clauses it
+    applies: an unprefixed `import` or a `part`, which bring the library's
+    names in, or an `export`, which hands them on to importers."""
+
+    library: str
+    combinators: tuple[DartCombinator, ...]
+
+    def admits(self, name: str) -> bool:
+        # The clauses apply in turn, so `show A, B hide B` lets in `A` only.
+        return all((name in c.names) == c.shows for c in self.combinators)
+
+
 def _identifier_texts(node: Node) -> list[bytes]:
     return [
         text
@@ -187,7 +207,7 @@ def dart_extension_on_type(node: Node) -> str | None:
     (`on p.Point` -> `p.Point`, `on List<T>` -> `List`)."""
     if node.type != cs.TS_DART_EXTENSION_DECLARATION:
         return None
-    return _written_type_after(node, cs.DART_EXTENSION_ON_KEYWORD)
+    return _written_type_after(node, "on")
 
 
 def dart_superclass_type(node: Node) -> str | None:
@@ -208,7 +228,7 @@ def dart_superclass_type(node: Node) -> str | None:
     )
     if superclass is None:
         return None
-    return _written_type_after(superclass, cs.DART_EXTENDS_KEYWORD)
+    return _written_type_after(superclass, "extends")
 
 
 def dart_exposes_library(directive: Node) -> bool:
@@ -217,10 +237,24 @@ def dart_exposes_library(directive: Node) -> bool:
     `export 'x.dart';` re-exports x, and `part 'x.dart';` makes x part of the
     library itself; a plain `import` only brings x into this file's scope.
     """
-    if directive.type == cs.TS_DART_PART_DIRECTIVE:
-        return True
-    return any(
-        child.type == cs.TS_DART_LIBRARY_EXPORT for child in directive.named_children
+    return directive.type == cs.TS_DART_PART_DIRECTIVE or dart_is_export(directive)
+
+
+def dart_is_export(directive: Node) -> bool:
+    """Is this an `export` directive? It hands its target's names to the
+    library's importers but brings none into the library's own scope."""
+    return any(child.type == "library_export" for child in directive.named_children)
+
+
+def dart_combinators(directive: Node) -> tuple[DartCombinator, ...]:
+    """The `show` / `hide` clauses of an import or export, in source order."""
+    return tuple(
+        DartCombinator(
+            shows=node.children[0].type == "show",
+            names=frozenset(decode_node_text(text) for text in _identifier_texts(node)),
+        )
+        for node in _walk_named(directive)
+        if node.type == "combinator" and node.children
     )
 
 
@@ -261,14 +295,20 @@ def _holds_only_type_arguments(selector: Node) -> bool:
     )
 
 
-def _skip_type_argument_selectors(node: Node | None) -> Node | None:
+def _skip_transparent_selectors(node: Node | None) -> Node | None:
     # `Box<int>.of(1);` in statement position is `Box` + selector(<int>) +
     # selector(.of) + selector((1)): a selector holding only type arguments
-    # is not a hop (local review).
+    # is not a hop. Nor is the postfix ! in a!.b!.m() (#3092).
     while (
         node is not None
         and node.type == cs.TS_DART_SELECTOR
-        and _holds_only_type_arguments(node)
+        and (
+            _holds_only_type_arguments(node)
+            or (
+                node.child_count == 1
+                and node.children[0].type == cs.TS_DART_NULL_ASSERTION
+            )
+        )
     ):
         node = node.prev_named_sibling
     return node
@@ -440,11 +480,11 @@ def _walk_chain(
     # type or constructor class; without it (cascade path) a call-result
     # receiver stays unresolvable.
     parts_rev: list[str] = []
-    node = _skip_type_argument_selectors(node)
+    node = _skip_transparent_selectors(node)
     while node is not None:
         if allow_calls and _selector_has_argument_part(node):
             parts_rev.append(_CALL_HOP)
-            node = _skip_type_argument_selectors(node.prev_named_sibling)
+            node = _skip_transparent_selectors(node.prev_named_sibling)
             continue
         if allow_calls and (
             class_name := _construction_receiver_class(node, allow_ambiguous)
@@ -462,7 +502,7 @@ def _walk_chain(
         parts_rev.append(part)
         if node.type == cs.TS_DART_IDENTIFIER:
             break
-        node = _skip_type_argument_selectors(node.prev_named_sibling)
+        node = _skip_transparent_selectors(node.prev_named_sibling)
     return list(reversed(parts_rev))
 
 
@@ -552,6 +592,44 @@ def dart_call_name(call_node: Node) -> str | None:
     if not tokens or all(token == _CALL_HOP for token in tokens):
         return None
     return _assemble_chain(tokens)
+
+
+def dart_call_site_start(call_node: Node) -> Node:
+    """Where the site of a Dart call selector starts: its callee's name.
+
+    `dhelper(1)` is `identifier` + `selector(argument_part)`, and `a.b(1)`
+    adds a `.b` selector between them: the call node is only the argument
+    list, so a site that should cover the callee, as every other language's
+    does, starts earlier (issue #2769). At the callee's own name token, not
+    the chain's first node: the two calls of `a.grow().grow()` then keep
+    sites of their own instead of merging into one (bot review on PR
+    #2782). Any other callee (`(f)(1)`) starts at the chain's first node.
+    """
+    prev = _skip_transparent_selectors(call_node.prev_named_sibling)
+    if prev is not None and prev.type == cs.TS_DART_IDENTIFIER:
+        return prev
+    if prev is not None and prev.type == cs.TS_DART_SELECTOR:
+        accessor = next(iter(prev.named_children), None)
+        if accessor is not None and accessor.type in (
+            cs.TS_DART_UNCONDITIONAL_ASSIGNABLE_SELECTOR,
+            cs.TS_DART_CONDITIONAL_ASSIGNABLE_SELECTOR,
+        ):
+            name = next(
+                (
+                    c
+                    for c in reversed(accessor.named_children)
+                    if c.type == cs.TS_DART_IDENTIFIER
+                ),
+                None,
+            )
+            if name is not None:
+                return name
+    start = call_node
+    prev = call_node.prev_named_sibling
+    while prev is not None and prev.type == cs.TS_DART_SELECTOR:
+        start = prev
+        prev = prev.prev_named_sibling
+    return prev if prev is not None else start
 
 
 def _construction_name(node: Node) -> str | None:
@@ -717,7 +795,7 @@ def dart_extract_uri(node: Node) -> str | None:
     stack = [node]
     while stack:
         current = stack.pop()
-        if current.type == cs.TS_DART_URI and current.text:
+        if current.type == "uri" and current.text:
             return decode_node_text(current.text).strip(cs.DART_QUOTE_CHARS)
         stack.extend(current.children)
     return None
@@ -757,7 +835,7 @@ def dart_import_prefix(import_node: Node) -> str | None:
         (
             node
             for node in _walk_named(import_node)
-            if node.type == cs.TS_DART_IMPORT_SPECIFICATION
+            if node.type == "import_specification"
         ),
         None,
     )
@@ -789,7 +867,7 @@ def dart_resolve_import(
         )
         if sep and rest and (lib_qn := packages.get(name)):
             return _dart_path_qn(lib_qn.split(cs.SEPARATOR_DOT), rest)
-    if uri.startswith(cs.DART_SCHEME_DART) or uri.startswith(cs.DART_SCHEME_PACKAGE):
+    if uri.startswith("dart:") or uri.startswith(cs.DART_SCHEME_PACKAGE):
         return uri
     return _dart_path_qn(module_qn.split(cs.SEPARATOR_DOT)[:-1], uri)
 
@@ -945,3 +1023,139 @@ def dart_binding_spans(
                 spans.setdefault(name, []).append(span)
         stack.extend(node.children)
     return spans
+
+
+# Dart has no call-expression node: a call is a `selector` holding an
+# `argument_part`, and a binding's value is a flat sibling chain. These read
+# both shapes for the I/O and flow walks alike (issues #1173, #2761).
+_DART_ASSIGN_OP = "="
+
+
+def dart_binding_name_and_rhs(node: Node) -> tuple[str | None, list[Node]]:
+    """The bound name and the value chain of `var k = <rhs...>` / `k = <rhs...>`.
+
+    The name is the last identifier before `=` (unwrapping an
+    `assignable_expression` LHS); the value is the named children after `=`.
+    """
+    eq_index = next(
+        (i for i, c in enumerate(node.children) if c.type == _DART_ASSIGN_OP),
+        None,
+    )
+    if eq_index is None:
+        return None, []
+    name: str | None = None
+    for child in node.children[:eq_index]:
+        target = child
+        if target.type == "assignable_expression":
+            target = next(
+                (c for c in target.named_children if c.type == cs.TS_DART_IDENTIFIER),
+                target,
+            )
+        if target.type == cs.TS_DART_IDENTIFIER and target.text is not None:
+            name = target.text.decode(cs.ENCODING_UTF8)
+    rhs = [c for c in node.children[eq_index + 1 :] if c.is_named]
+    return name, rhs
+
+
+def dart_arguments(selector: Node) -> Node | None:
+    """The `arguments` node inside a call selector's `argument_part`."""
+    argpart = next(
+        (c for c in selector.named_children if c.type == cs.TS_DART_ARGUMENT_PART),
+        None,
+    )
+    if argpart is None:
+        return None
+    return next(
+        (c for c in argpart.named_children if c.type == cs.TS_DART_ARGUMENTS), None
+    )
+
+
+def dart_named_arg(arg: Node) -> tuple[str | None, list[Node]]:
+    """A `named_argument`'s label and its value chain.
+
+    The value may be a selector chain such as
+    `message: Platform.environment['K']`.
+    """
+    name: str | None = None
+    value: list[Node] = []
+    for child in arg.named_children:
+        if child.type == cs.TS_DART_LABEL:
+            ident = next(
+                (c for c in child.named_children if c.type == cs.TS_DART_IDENTIFIER),
+                None,
+            )
+            if ident is not None and ident.text is not None:
+                name = ident.text.decode(cs.ENCODING_UTF8)
+        elif child.type != cs.TS_COMMENT:
+            value.append(child)
+    return name, value
+
+
+def dart_string_literal(node: Node, dynamic: str) -> str:
+    """A Dart string literal's text, or `dynamic` when it is interpolated.
+
+    The literal has no content child: its text, quotes included, is inline.
+    """
+    if node.text is None:
+        return dynamic
+    if any(c.type == cs.TS_DART_TEMPLATE_SUBSTITUTION for c in node.named_children):
+        return dynamic
+    return node.text.decode(cs.ENCODING_UTF8).strip(cs.DART_QUOTE_CHARS)
+
+
+def dart_first_string_arg(selector: Node, dynamic: str) -> str:
+    """A call selector's first argument when it is a string literal, else
+    `dynamic`.
+
+    Only the first argument names the target: in `http.post(Uri.parse(url),
+    body: 'payload')` the literal is the body, not the URL (#2761 review).
+    """
+    arguments = dart_arguments(selector)
+    if arguments is None:
+        return dynamic
+    for arg in arguments.named_children:
+        if arg.type == cs.TS_DART_ARGUMENT:
+            chain = [c for c in arg.named_children if c.type != cs.TS_COMMENT]
+        elif arg.type == cs.TS_DART_NAMED_ARGUMENT:
+            _, chain = dart_named_arg(arg)
+        else:
+            continue
+        first = chain[0] if chain else None
+        if first is not None and first.type == cs.TS_DART_STRING_LITERAL:
+            return dart_string_literal(first, dynamic)
+        return dynamic
+    return dynamic
+
+
+def dart_parameter_names(signature: Node) -> list[str]:
+    """The names a Dart signature's parameters bind, optional ones included.
+
+    The `formal_parameter_list` is a plain child, not a field; each
+    parameter's name is its `name` field, or its last identifier.
+    """
+    params = next(
+        (
+            c
+            for c in signature.named_children
+            if c.type == cs.TS_DART_FORMAL_PARAMETER_LIST
+        ),
+        None,
+    )
+    names: list[str] = []
+    stack = [params] if params is not None else []
+    while stack:
+        node = stack.pop()
+        if node.type != cs.TS_DART_FORMAL_PARAMETER:
+            stack.extend(reversed(node.named_children))
+            continue
+        name = node.child_by_field_name(cs.FIELD_NAME) or next(
+            (
+                c
+                for c in reversed(node.named_children)
+                if c.type == cs.TS_DART_IDENTIFIER
+            ),
+            None,
+        )
+        if name is not None and name.text is not None:
+            names.append(name.text.decode(cs.ENCODING_UTF8))
+    return names

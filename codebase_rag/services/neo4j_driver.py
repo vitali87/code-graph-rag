@@ -72,10 +72,18 @@ class _Result(Protocol):
     def consume(self) -> _Summary: ...
 
 
+class _TimedQuery(Protocol):
+    @property
+    def text(self) -> str: ...
+
+    @property
+    def timeout(self) -> float | None: ...
+
+
 class _Session(Protocol):
     def run(
         self,
-        query: str,
+        query: str | _TimedQuery,
         parameters: Mapping[str, PropertyValue] | BatchWrapper | None = None,
     ) -> _Result: ...
 
@@ -97,6 +105,12 @@ class _Column:
         self.name = name
 
 
+def _build_timed_query(query: str, timeout_s: float) -> _TimedQuery:
+    neo4j = importlib.import_module(cs.NEO4J_MODULE)
+    timed: _TimedQuery = neo4j.Query(query, timeout=timeout_s)
+    return timed
+
+
 class Neo4jCursor:
     """One statement's execution, buffered to look like a DB-API cursor."""
 
@@ -114,6 +128,8 @@ class Neo4jCursor:
         | Sequence[BatchParams]
         | BatchWrapper
         | None = None,
+        *,
+        timeout_s: float | None = None,
     ) -> None:
         # `BatchWrapper` is a TypedDict (`{"batch": [...]}`), which is a
         # plain dict at runtime and is exactly the parameter map the
@@ -129,8 +145,10 @@ class Neo4jCursor:
                 f"got {type(params).__name__}. Batched writes pass "
                 "BatchWrapper({'batch': rows})."
             )
-        # `_Session.run` takes a plain `str`; see the protocols above.
-        result = self._session.run(query, parameters)
+        statement: str | _TimedQuery = (
+            _build_timed_query(query, timeout_s) if timeout_s is not None else query
+        )
+        result = self._session.run(statement, parameters)
         self._keys = list(result.keys())
         # Materialise before the result is invalidated by the next
         # statement on this session; the ingestor reads rows after the
@@ -169,7 +187,7 @@ class Neo4jConnection:
         return Neo4jCursor(self._session)
 
     def explain(self, query: str) -> list[tuple[str, str]]:
-        """Every operator of the query's EXPLAIN plan as (type, Details).
+        """The EXPLAIN operators and details, or ArcadeDB’s single text plan.
 
         EXPLAIN plans without executing, so nothing in `query` runs here.
         """
@@ -180,9 +198,9 @@ class Neo4jConnection:
             node = pending.pop()
             # Absent (or null) means none; any other value must have the right
             # shape, a falsy wrong one included (CodeRabbit, PR #2255).
-            args = node.get(cs.NEO4J_PLAN_ARGS)
+            args = node.get("args")
             args = {} if args is None else args
-            children = node.get(cs.NEO4J_PLAN_CHILDREN)
+            children = node.get("children")
             children = [] if children is None else children
             # The read-only guard checks every operator this returns, so a
             # node it cannot fully walk must refuse the query rather than be
@@ -197,10 +215,14 @@ class Neo4jConnection:
                 raise ReadOnlyQueryError(
                     ex.READ_ONLY_UNREADABLE_PLAN.format(query=query)
                 )
-            details = args.get(cs.NEO4J_PLAN_DETAILS)
-            operators.append(
-                (str(node.get(cs.NEO4J_PLAN_OPERATOR_TYPE, "")), str(details or ""))
+            operator = str(node.get("operatorType", ""))
+            key = (
+                "string-representation"
+                if operator == cs.ARCADEDB_PLAN_TYPE
+                else "Details"
             )
+            details = args.get(key)
+            operators.append((operator, details if isinstance(details, str) else ""))
             pending.extend(nodes)
         return operators
 
@@ -235,7 +257,7 @@ class Neo4jDriver:
             neo4j = importlib.import_module(cs.NEO4J_MODULE)
         except ImportError as exc:  # pragma: no cover - depends on extras
             raise ImportError(
-                "The neo4j backend needs the `neo4j` package. "
+                "The neo4j and arcadedb backends need the `neo4j` package. "
                 "Install it with: pip install 'code-graph-rag[neo4j]'"
             ) from exc
 

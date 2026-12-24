@@ -17,6 +17,7 @@ from .. import constants as cs
 from .. import cypher_queries as cq
 from .. import graph_query
 from ..graph_query import QueryFn
+from ..parsers.utils import call_site_start
 
 # Resolutions that bound a site by guesswork: an operation rewrites through
 # them only when the caller accepts the risk with `allow_heuristic`.
@@ -123,15 +124,29 @@ def call_node_at(
 
 
 def calls_starting_at(root: Node, row: int, col: int) -> list[Node]:
+    # A member call's site starts at its name (issue #3166); a graph indexed
+    # before that recorded the call node's own start, so both name the call.
+    # Java spells calls `method_invocation` with `name` + `arguments` rather
+    # than a `function` field (issue #1908).
     calls: list[Node] = []
     stack: list[Node] = [root]
     while stack:
         node = stack.pop()
-        if (
-            node.start_point == (row, col)
-            and node.child_by_field_name(cs.FIELD_FUNCTION) is not None
+        is_call = (
+            node.child_by_field_name(cs.FIELD_FUNCTION) is not None
+            or node.type == cs.TS_JAVA_METHOD_INVOCATION
+        )
+        if is_call and (
+            node.start_point == (row, col) or call_site_start(node) == (row, col)
         ):
             calls.append(node)
         if node.start_point[0] <= row <= node.end_point[0]:
             stack.extend(node.children)
     return calls
+
+
+def node_text(node: Node | None) -> str:
+    """UTF-8 text of a tree-sitter node, or empty string when absent."""
+    if node is None or node.text is None:
+        return ""
+    return node.text.decode(cs.ENCODING_UTF8, errors="replace")

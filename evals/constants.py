@@ -68,7 +68,6 @@ IGNORE_DIRS: frozenset[str] = frozenset(
         ".ty_cache",
     }
 )
-EGG_INFO_SUFFIX = ".egg-info"
 
 
 class Category(StrEnum):
@@ -123,13 +122,19 @@ GO_SCORED_NODE_KINDS: tuple[cs.NodeLabel, ...] = (
 GO_SCORED_NODE_KIND_VALUES: frozenset[str] = frozenset(
     k.value for k in GO_SCORED_NODE_KINDS
 )
-GO_ORACLE_DIRNAME = "oracles"
 GO_ORACLE_GO_FILE = "go_ast.go"
 GO_BIN = "go"
 GO_RUN = "run"
 GO_MODULE_ENV = "GO111MODULE"
 GO_MODULE_OFF = "off"
 GO_DEFAULT_TARGET = "."
+# `--preview LANGUAGES` on the Go evaluations: the languages run on the Rust
+# engine while their port is under way (docs/reports/PHASE3_GO.md, section
+# 9), so Toolchain Tests compares the engine's scores with Python's.
+PREVIEW_HELP = (
+    "Languages to index on the Rust engine while their port is under way "
+    "(index_engine.PREVIEW), with CGR_INDEX_ENGINE putting them on Rust."
+)
 GO_SCORES_FILENAME = "go_scores.csv"
 GO_DIFF_FILENAME = "go_diff.json"
 
@@ -218,8 +223,6 @@ CLANG_LIBCXX_SUBPATH = "usr/include/c++/v1"
 # function source from the captured graph; graded as recall@k on fixtures
 # whose query->function relevance is unambiguous.
 SEMANTIC_TOP_K = 3
-SEMANTIC_SCORES_FILENAME = "semantic_scores.csv"
-SEMANTIC_DIFF_FILENAME = "semantic_diff.json"
 SEMANTIC_DIFF_PREFIX = "semantic:"
 SEMANTIC_LABEL = "recall-at-k"
 SEMANTIC_CASE_REPR = "{query} => {expected}"
@@ -305,7 +308,6 @@ RS_ORACLE_BUILD_LOCK = ".build.lock"
 EXE_SUFFIX_WINDOWS = ".exe"
 OS_NT = "nt"
 CARGO_BIN = "cargo"
-CARGO_RUN = "run"
 CARGO_BUILD = "build"
 CARGO_METADATA = "metadata"
 CARGO_FORMAT_VERSION = "--format-version"
@@ -316,7 +318,6 @@ CARGO_RELEASE = "--release"
 CARGO_RELEASE_DIRNAME = "release"
 CARGO_MANIFEST = "--manifest-path"
 CARGO_QUIET = "-q"
-CARGO_ARG_SEP = "--"
 CARGO_SRC_DIRNAME = "src"
 CARGO_RS_GLOB = "**/*.rs"
 RS_SCORES_FILENAME = "rs_scores.csv"
@@ -375,8 +376,6 @@ NODE_EVAL_FLAG = "-e"
 # for it. A dynamic `import()` probe would pass on that Node and report the
 # toolchain usable, which is worse than no guard at all.
 NODE_REQUIRE_PROBE = 'require("{package}")'
-NODE_PACKAGE_MANIFEST = "package.json"
-NODE_PACKAGE_DEPS_KEY = "dependencies"
 NODE_ORACLE_SCRIPT_GLOB = "*.js"
 # Skip reasons name what actually went wrong. "node/npm toolchain not
 # available" is FALSE on the machine that reported #1639: node is installed
@@ -496,7 +495,6 @@ CSHARP_SCORED_NODE_KIND_VALUES: frozenset[str] = frozenset(
     k.value for k in CSHARP_SCORED_NODE_KINDS
 )
 CSHARP_ORACLE_DIRNAME = "csharp_oracle"
-CSHARP_ORACLE_PROJECT = "Oracle.csproj"
 DOTNET_BIN = "dotnet"
 DOTNET_TELEMETRY_ENV = "DOTNET_CLI_TELEMETRY_OPTOUT"
 DOTNET_NOLOGO_ENV = "DOTNET_NOLOGO"
@@ -546,19 +544,13 @@ LUA_DIFF_FILENAME = "lua_diff.json"
 # label as a regression. The exclusion keeps that gap visible and honest.
 # Definitions nested inside a module are still graded — they are real nodes cgr
 # emits.
-RUBY_SUFFIX = ".rb"
 RUBY_SCORED_NODE_KINDS: tuple[cs.NodeLabel, ...] = (
     cs.NodeLabel.FUNCTION,
     cs.NodeLabel.METHOD,
     cs.NodeLabel.CLASS,
 )
-RUBY_SCORED_NODE_KIND_VALUES: frozenset[str] = frozenset(
-    k.value for k in RUBY_SCORED_NODE_KINDS
-)
 RUBY_ORACLE_DIRNAME = "ruby_oracle"
 RUBY_ORACLE_SCRIPT = "ruby_ast.js"
-RUBY_SCORES_FILENAME = "ruby_scores.csv"
-RUBY_DIFF_FILENAME = "ruby_diff.json"
 
 # PHP structure eval: cgr nodes graded against a php-parser oracle.
 PHP_SUFFIX = ".php"
@@ -622,6 +614,8 @@ class RetrievalCondition(StrEnum):
     GRAPH = "graph"
     GREP_NAME = "grep_name"
     GREP_CALL = "grep_call"
+    COLGREP_NAME = "colgrep_name"
+    COLGREP_CALL = "colgrep_call"
 
 
 RG_BIN = "rg"
@@ -653,6 +647,39 @@ RETRIEVAL_SCORES_FILENAME = "retrieval_scores.csv"
 RETRIEVAL_DIFF_FILENAME = "retrieval_diff.json"
 RETRIEVAL_DIFF_PREFIX = "retrieval:"
 RETRIEVAL_TITLE = "cgr retrieval eval: graph vs grep (file-level call localization)"
+RETRIEVAL_SAMPLE_SEED = 0
+
+# ColGrep (LightOn, lightonai/next-plaid) arm: a grep-shaped Rust CLI that ranks
+# code units with a late-interaction (ColBERT) model fused with an FTS5 trigram
+# keyword search by reciprocal rank fusion. It answers one query per process,
+# so the arm runs one search per sampled symbol and mode. Flags follow the
+# colgrep 1.8 CLI. The explicit `search` subcommand matters: the bare form
+# would parse a symbol named `init`, `status` or `update` as a subcommand.
+# `--force-cpu` because the question is whether it competes on CPU; the index
+# is built once by `init` so every query can skip the change scan with
+# `--no-update`. ColGrep keeps its settings (model, keyword/semantic balance,
+# pooling, ignore rules) in config.json beside its index directory, so pointing
+# COLGREP_DATA_DIR at a fresh temporary directory runs it on its defaults
+# whatever the machine's saved settings, and leaves the user's indexes alone. `-s` makes `-e` case-sensitive like ripgrep (colgrep defaults
+# to case-insensitive). Results are one per file, so `-l` lists the k files.
+COLGREP_BIN = "colgrep"
+COLGREP_DATA_DIR_ENV = "COLGREP_DATA_DIR"
+COLGREP_INDICES_DIR = "indices"
+COLGREP_TMP_PREFIX = "cgr-colgrep-"
+COLGREP_INIT = "init"
+COLGREP_SEARCH = "search"
+COLGREP_YES = "-y"
+COLGREP_FORCE_CPU = "--force-cpu"
+COLGREP_COLOR_FLAG = "--color"
+COLGREP_COLOR_NEVER = "never"
+COLGREP_FILES_ONLY = "-l"
+COLGREP_TOP_K_FLAG = "-k"
+COLGREP_INCLUDE_FLAG = "--include"
+COLGREP_NO_UPDATE = "--no-update"
+COLGREP_PATTERN_FLAG = "-e"
+COLGREP_CASE_SENSITIVE = "-s"
+COLGREP_END_OF_OPTIONS = "--"
+COLGREP_DEFAULT_TOP_K = 15
 
 # Incremental-update eval: index, apply a semantically neutral edit (a trailing
 # comment that changes the file hash but not its AST), run an incremental
@@ -713,11 +740,9 @@ SEP_NUL = "\x00"
 # (a live function wrongly flagged dead). The engine is unit-tested on
 # hand-built graphs, so a fixture mismatch points at cgr's graph, not the scorer.
 DEAD_CODE_DEFAULT_TARGET = "codebase_rag"
-DEAD_CODE_SCORES_FILENAME = "dead_code_scores.csv"
 DEAD_CODE_DIFF_FILENAME = "dead_code_diff.json"
 DEAD_CODE_DIFF_PREFIX = "dead-code:"
 DEAD_CODE_LABEL = "dead-code"
-DEAD_CODE_TITLE = "cgr dead-code eval: reachability over the captured graph"
 
 # Duplicates eval: replay the duplicate-fingerprint Cypher fetches over the
 # captured graph and run codebase_rag.duplicates on top, grading reported
@@ -812,9 +837,16 @@ PARITY_ORDER_BY_PATTERN = re.compile(r"\bORDER\s+BY\b", re.IGNORECASE)
 PARITY_LIMIT_PATTERN = re.compile(r"\bLIMIT\b", re.IGNORECASE)
 # Columns holding engine-assigned ids, which no two engines share.
 PARITY_ID_COLUMN_PATTERN = re.compile(r"(^|_)ids?$|^id\(|node_id|_id\b", re.IGNORECASE)
-# Read queries the audit formats from pieces, not runnable on their own.
+# Fragments and prompt text that mention RETURN but cannot run on their own.
 PARITY_FRAGMENTS = frozenset(
-    {"CYPHER_AUDIT_IS_NULL", "CYPHER_AUDIT_MISSING_REQUIRED", "CYPHER_AUDIT_OR"}
+    {
+        "CYPHER_AUDIT_IS_NULL",
+        "CYPHER_AUDIT_MISSING_REQUIRED",
+        "CYPHER_AUDIT_OR",
+        "CYPHER_RETURN_COUNT",
+        "CYPHER_RETURN_KEYWORD",
+        "CYPHER_SYSTEM_PROMPT",
+    }
 )
 PARITY_PARAM_FALLBACK = "x"
 PARITY_FLOAT_DIGITS = 6
@@ -825,6 +857,7 @@ PARITY_MS_PER_S = 1000
 
 
 class ParityEngine(StrEnum):
+    ARCADEDB = "arcadedb"
     MEMGRAPH = "memgraph"
     SQLITE = "sqlite"
 
@@ -851,3 +884,21 @@ PARITY_FILES = (
     "MATCH (f:File) WHERE f.absolute_path STARTS WITH $root "
     "RETURN f.path AS path, f.absolute_path AS absolute_path ORDER BY path LIMIT 5"
 )
+
+# JARVIS micro-benchmark (arXiv 2305.05949): PyCG's programs plus JARVIS's own
+# context-manager and control-flow categories, each with a ground-truth call
+# graph, pinned to the commit the paper's artifact was published at.
+JARVIS_DATASET_URL = "https://github.com/pythonJaRvis/pythonJaRvis.github.io.git"
+JARVIS_DATASET_COMMIT = "8871b86494a1aec0095686ffa543994a7361af88"
+JARVIS_PROGRAMS_DIR = "Jarvis/dataset/micro_benchmark"
+JARVIS_TRUTH_DIR = "Jarvis/ground_truth/micro_benchmark"
+JARVIS_TRUTH_FILE = "callgraph.json"
+JARVIS_PROJECT = "bench"
+JARVIS_CACHE_DIR = "evals/results/corpora/jarvis"
+JARVIS_RESULTS_FILE = "evals/results/jarvis_micro.json"
+JARVIS_TABLE_TITLE = "cgr on the JARVIS micro-benchmark ({count} programs)"
+JARVIS_TOTAL_ROW = "TOTAL"
+JARVIS_COLUMNS = ("category", "precision", "recall", "tp", "fp", "fn")
+JARVIS_HELP_CACHE = "Checkout of the dataset."
+JARVIS_HELP_OUT = "Where to write scores and diffs."
+JARVIS_HELP_CATEGORY = "Score one category only."

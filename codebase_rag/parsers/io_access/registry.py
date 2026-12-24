@@ -4,6 +4,31 @@ from ... import constants as cs
 from .constants import IODirection, ResourceKind
 from .models import ArgHandleSink, HandleConstructor, IOSink
 
+_HTTP_VERB_DIRECTIONS: tuple[tuple[str, IODirection], ...] = (
+    ("get", IODirection.READ),
+    ("head", IODirection.READ),
+    ("post", IODirection.WRITE),
+    ("put", IODirection.WRITE),
+    ("patch", IODirection.WRITE),
+    ("delete", IODirection.WRITE),
+)
+
+
+def _http_verb_sinks(
+    prefix: str, *, target_kw: str | None = None
+) -> tuple[IOSink, ...]:
+    return tuple(
+        IOSink(
+            f"{prefix}.{verb}",
+            ResourceKind.NETWORK,
+            direction,
+            target_arg=0,
+            target_kw=target_kw,
+        )
+        for verb, direction in _HTTP_VERB_DIRECTIONS
+    )
+
+
 # Direct I/O sink calls, keyed by normalised (import-expanded) callee name.
 _PYTHON_SINKS: tuple[IOSink, ...] = (
     IOSink(
@@ -25,51 +50,50 @@ _PYTHON_SINKS: tuple[IOSink, ...] = (
         target_arg=0,
         target_kw="key",
     ),
-    IOSink("print", ResourceKind.STDOUT, IODirection.WRITE),
+    # `file=` redirects the write to stderr or an open handle.
+    IOSink("print", ResourceKind.STDOUT, IODirection.WRITE, stream_kw="file"),
+    IOSink("sys.stdout.write", ResourceKind.STDOUT, IODirection.WRITE),
+    IOSink("sys.stdout.writelines", ResourceKind.STDOUT, IODirection.WRITE),
+    IOSink("sys.stderr.write", ResourceKind.STDERR, IODirection.WRITE),
+    IOSink("sys.stderr.writelines", ResourceKind.STDERR, IODirection.WRITE),
+    # setdefault reads the variable, and writes it when unset.
+    IOSink(
+        "os.environ.setdefault",
+        ResourceKind.ENV,
+        IODirection.READ_WRITE,
+        target_arg=0,
+        target_kw="key",
+    ),
+    # Command execution: target is the command; all but exit-code helpers return output.
+    *(
+        IOSink(
+            f"subprocess.{fn}",
+            ResourceKind.PROCESS,
+            IODirection.WRITE,
+            target_arg=0,
+            target_kw="args",
+            returns_output=fn not in ("call", "check_call"),
+        )
+        for fn in ("run", "call", "check_call", "check_output", "Popen")
+    ),
+    IOSink(
+        "os.system",
+        ResourceKind.PROCESS,
+        IODirection.WRITE,
+        target_arg=0,
+        target_kw="command",
+    ),
+    IOSink(
+        "os.popen",
+        ResourceKind.PROCESS,
+        IODirection.WRITE,
+        target_arg=0,
+        target_kw="cmd",
+        returns_output=True,
+    ),
     IOSink("json.load", ResourceKind.FILE, IODirection.READ),
     IOSink("json.dump", ResourceKind.FILE, IODirection.WRITE),
-    IOSink(
-        "requests.get",
-        ResourceKind.NETWORK,
-        IODirection.READ,
-        target_arg=0,
-        target_kw="url",
-    ),
-    IOSink(
-        "requests.head",
-        ResourceKind.NETWORK,
-        IODirection.READ,
-        target_arg=0,
-        target_kw="url",
-    ),
-    IOSink(
-        "requests.post",
-        ResourceKind.NETWORK,
-        IODirection.WRITE,
-        target_arg=0,
-        target_kw="url",
-    ),
-    IOSink(
-        "requests.put",
-        ResourceKind.NETWORK,
-        IODirection.WRITE,
-        target_arg=0,
-        target_kw="url",
-    ),
-    IOSink(
-        "requests.patch",
-        ResourceKind.NETWORK,
-        IODirection.WRITE,
-        target_arg=0,
-        target_kw="url",
-    ),
-    IOSink(
-        "requests.delete",
-        ResourceKind.NETWORK,
-        IODirection.WRITE,
-        target_arg=0,
-        target_kw="url",
-    ),
+    *_http_verb_sinks("requests", target_kw="url"),
     IOSink(
         "urllib.request.urlopen",
         ResourceKind.NETWORK,
@@ -77,52 +101,8 @@ _PYTHON_SINKS: tuple[IOSink, ...] = (
         target_arg=0,
         target_kw="url",
     ),
-    # httpx module-level calls mirror requests.*: GET/HEAD read, the rest write.
-    IOSink(
-        "httpx.get",
-        ResourceKind.NETWORK,
-        IODirection.READ,
-        target_arg=0,
-        target_kw="url",
-    ),
-    IOSink(
-        "httpx.head",
-        ResourceKind.NETWORK,
-        IODirection.READ,
-        target_arg=0,
-        target_kw="url",
-    ),
-    IOSink(
-        "httpx.post",
-        ResourceKind.NETWORK,
-        IODirection.WRITE,
-        target_arg=0,
-        target_kw="url",
-    ),
-    IOSink(
-        "httpx.put",
-        ResourceKind.NETWORK,
-        IODirection.WRITE,
-        target_arg=0,
-        target_kw="url",
-    ),
-    IOSink(
-        "httpx.patch",
-        ResourceKind.NETWORK,
-        IODirection.WRITE,
-        target_arg=0,
-        target_kw="url",
-    ),
-    IOSink(
-        "httpx.delete",
-        ResourceKind.NETWORK,
-        IODirection.WRITE,
-        target_arg=0,
-        target_kw="url",
-    ),
-    # aiohttp.request(method, url): the HTTP verb is arg 0 and the url arg 1, so
-    # direction is unknown without reading the verb; READ_WRITE is the honest
-    # "either" label (same stance as DB execute()).
+    *_http_verb_sinks("httpx", target_kw="url"),
+    # aiohttp.request(method, url): verb is arg 0, so READ_WRITE is the conservative label.
     IOSink(
         "aiohttp.request",
         ResourceKind.NETWORK,
@@ -132,15 +112,10 @@ _PYTHON_SINKS: tuple[IOSink, ...] = (
     ),
 )
 
-# JS/TS direct-call I/O sinks (issue #714, first increment). Keyed by the
-# dotted callee text (`console.log`, `fs.writeFileSync`, `axios.get`); a bare
-# global like `fetch` matches when it is not shadowed by an import. Node has
-# no keyword args, so the URL/path is always positional arg 0. Member-access
-# reads (`process.env.X`) and stream handles are a follow-up.
+# JS/TS direct-call I/O sinks keyed by dotted callee text (URL/path at arg 0).
 _JS_TS_SINKS: tuple[IOSink, ...] = (
     IOSink("console.log", ResourceKind.STDOUT, IODirection.WRITE),
     IOSink("console.info", ResourceKind.STDOUT, IODirection.WRITE),
-    # Node writes warn/error to stderr (console.warn is an alias of console.error).
     IOSink("console.warn", ResourceKind.STDERR, IODirection.WRITE),
     IOSink("console.error", ResourceKind.STDERR, IODirection.WRITE),
     IOSink(
@@ -150,12 +125,7 @@ _JS_TS_SINKS: tuple[IOSink, ...] = (
         target_arg=0,
         method_options_arg=1,
     ),
-    IOSink("axios.get", ResourceKind.NETWORK, IODirection.READ, target_arg=0),
-    IOSink("axios.head", ResourceKind.NETWORK, IODirection.READ, target_arg=0),
-    IOSink("axios.post", ResourceKind.NETWORK, IODirection.WRITE, target_arg=0),
-    IOSink("axios.put", ResourceKind.NETWORK, IODirection.WRITE, target_arg=0),
-    IOSink("axios.patch", ResourceKind.NETWORK, IODirection.WRITE, target_arg=0),
-    IOSink("axios.delete", ResourceKind.NETWORK, IODirection.WRITE, target_arg=0),
+    *_http_verb_sinks("axios"),
     IOSink("http.get", ResourceKind.NETWORK, IODirection.READ, target_arg=0),
     IOSink("https.get", ResourceKind.NETWORK, IODirection.READ, target_arg=0),
     IOSink("fs.readFile", ResourceKind.FILE, IODirection.READ, target_arg=0),
@@ -164,18 +134,28 @@ _JS_TS_SINKS: tuple[IOSink, ...] = (
     IOSink("fs.writeFileSync", ResourceKind.FILE, IODirection.WRITE, target_arg=0),
     IOSink("fs.appendFile", ResourceKind.FILE, IODirection.WRITE, target_arg=0),
     IOSink("fs.appendFileSync", ResourceKind.FILE, IODirection.WRITE, target_arg=0),
+    # Covers named/namespace imports from `(node:)fs/promises` and `fs.promises.<fn>`.
+    IOSink("fs.promises.readFile", ResourceKind.FILE, IODirection.READ, target_arg=0),
+    IOSink("fs.promises.writeFile", ResourceKind.FILE, IODirection.WRITE, target_arg=0),
+    IOSink(
+        "fs.promises.appendFile", ResourceKind.FILE, IODirection.WRITE, target_arg=0
+    ),
+    IOSink("fs.promises.rm", ResourceKind.FILE, IODirection.WRITE, target_arg=0),
+    IOSink("fs.promises.unlink", ResourceKind.FILE, IODirection.WRITE, target_arg=0),
+    # Node open flags ('r', 'w', 'a', 'r+', ...) read like Python modes; default 'r'.
+    IOSink(
+        "fs.promises.open",
+        ResourceKind.FILE,
+        IODirection.READ,
+        target_arg=0,
+        mode_arg=1,
+    ),
+    IOSink("process.stdout.write", ResourceKind.STDOUT, IODirection.WRITE),
+    IOSink("process.stderr.write", ResourceKind.STDERR, IODirection.WRITE),
 )
 
-# Go direct-call I/O sinks (issue #714). Keyed by the FULL import path plus the
-# function (`os.Getenv`, `net/http.Get`, `io/ioutil.ReadFile`), because a Go call
-# `http.Get` resolves through import_map to its package path (`http -> net/http`)
-# and match_normalised keys on that. Using the full path (not the bare package
-# name) is what distinguishes the stdlib `net/http` from a third-party package
-# that also happens to be named `http`, and it handles import aliases for free
-# (`import h "net/http"` -> h resolves to net/http). Go has no keyword args, so the
-# path/url is positional arg 0. Handle-returning calls (`os.Open`) are treated as
-# a direct read/write of the path (stream handles are a follow-up); log.* and
-# fmt.Fprint* (writer-targeted) are follow-ups.
+# Go direct-call I/O sinks, keyed by full import path + function (`net/http.Get`)
+# so import aliases resolve cleanly and third-party packages do not collide.
 _GO_SINKS: tuple[IOSink, ...] = (
     IOSink("os.Getenv", ResourceKind.ENV, IODirection.READ, target_arg=0),
     IOSink("os.LookupEnv", ResourceKind.ENV, IODirection.READ, target_arg=0),
@@ -195,32 +175,22 @@ _GO_SINKS: tuple[IOSink, ...] = (
     IOSink("net/http.PostForm", ResourceKind.NETWORK, IODirection.WRITE, target_arg=0),
 )
 
-# Java direct-call I/O sinks (issue #714). Keyed by the dotted callee text
-# reconstructed from `method_invocation` (`System.getenv`, `System.out.println`):
-# `System` (java.lang) and `Files` (java.nio.file) are effective globals, so the
-# sink table is not import-gated (sinks_require_import=False); a local named
-# `System`/`Files` still shadows it. Java has no keyword args, so the env key /
-# path is positional arg 0. Handle-based I/O (java.io/java.nio streams, java.sql
-# Statement.execute*, HttpClient) and static-imported bare calls are a follow-up.
+# Java direct-call I/O sinks (System/Files are effective globals; not import-gated).
+_JAVA_PRINT_METHODS: tuple[str, ...] = ("println", "print", "printf", "format", "write")
+_JAVA_SYSTEM_PREFIXES: tuple[str, ...] = ("System", "java.lang.System")
 _JAVA_SYSTEM_SINKS: tuple[IOSink, ...] = (
     IOSink("System.getenv", ResourceKind.ENV, IODirection.READ, target_arg=0),
-    IOSink("System.out.println", ResourceKind.STDOUT, IODirection.WRITE),
-    IOSink("System.out.print", ResourceKind.STDOUT, IODirection.WRITE),
-    IOSink("System.out.printf", ResourceKind.STDOUT, IODirection.WRITE),
-    IOSink("System.out.format", ResourceKind.STDOUT, IODirection.WRITE),
-    IOSink("System.out.write", ResourceKind.STDOUT, IODirection.WRITE),
-    IOSink("System.err.println", ResourceKind.STDERR, IODirection.WRITE),
-    IOSink("System.err.print", ResourceKind.STDERR, IODirection.WRITE),
-    IOSink("System.err.printf", ResourceKind.STDERR, IODirection.WRITE),
-    IOSink("System.err.format", ResourceKind.STDERR, IODirection.WRITE),
-    IOSink("System.err.write", ResourceKind.STDERR, IODirection.WRITE),
+    *(
+        IOSink(f"System.out.{method}", ResourceKind.STDOUT, IODirection.WRITE)
+        for method in _JAVA_PRINT_METHODS
+    ),
+    *(
+        IOSink(f"System.err.{method}", ResourceKind.STDERR, IODirection.WRITE)
+        for method in _JAVA_PRINT_METHODS
+    ),
 )
 
-# java.nio.file.Files static sinks. Registered under BOTH the simple `Files.X`
-# (bare call, Files not in import_map) and the fully-qualified
-# `java.nio.file.Files.X` key: with `import java.nio.file.Files` the call
-# normalises to the FQN, and a fully-qualified call carries the FQN in its text, so
-# both the imported and the qualified-call cases resolve.
+# Registered under both simple (`Files.X`) and fully-qualified (`java.nio.file.Files.X`).
 _JAVA_FILES_PREFIXES: tuple[str, ...] = ("Files", "java.nio.file.Files")
 
 _JAVA_FILES_METHODS: tuple[tuple[str, IODirection], ...] = (
@@ -234,28 +204,15 @@ _JAVA_FILES_METHODS: tuple[tuple[str, IODirection], ...] = (
 
 _JAVA_SINKS: tuple[IOSink, ...] = (
     *_JAVA_SYSTEM_SINKS,
-    # System properties are process-level configuration like env vars
-    # (java.io.tmpdir/user.home reads are ubiquitous), modelled as ENV.
-    IOSink("System.getProperty", ResourceKind.ENV, IODirection.READ, target_arg=0),
-    IOSink(
-        "java.lang.System.getProperty",
-        ResourceKind.ENV,
-        IODirection.READ,
-        target_arg=0,
-    ),
-    IOSink("System.setProperty", ResourceKind.ENV, IODirection.WRITE, target_arg=0),
-    IOSink(
-        "java.lang.System.setProperty",
-        ResourceKind.ENV,
-        IODirection.WRITE,
-        target_arg=0,
-    ),
-    IOSink("System.clearProperty", ResourceKind.ENV, IODirection.WRITE, target_arg=0),
-    IOSink(
-        "java.lang.System.clearProperty",
-        ResourceKind.ENV,
-        IODirection.WRITE,
-        target_arg=0,
+    # System properties are process-level configuration, modelled as ENV.
+    *(
+        IOSink(f"{prefix}.{method}", ResourceKind.ENV, direction, target_arg=0)
+        for method, direction in (
+            ("getProperty", IODirection.READ),
+            ("setProperty", IODirection.WRITE),
+            ("clearProperty", IODirection.WRITE),
+        )
+        for prefix in _JAVA_SYSTEM_PREFIXES
     ),
     *(
         IOSink(f"{prefix}.{method}", ResourceKind.FILE, direction, target_arg=0)
@@ -359,15 +316,7 @@ _CSHARP_SINKS: tuple[IOSink, ...] = (
     ),
 )
 
-# Rust direct-call I/O sinks (issue #714). call_name yields the callee's path text
-# with `::` separators (`std::env::var`, `std::fs::write`); Rust code reaches these
-# either fully-qualified or via `use std::fs;` + `fs::write(..)`, so each sink is
-# keyed under BOTH the full `std::MODULE::fn` and the short `MODULE::fn` form (the
-# `::` path is not shadowable by a local, so no import-gating needed). Rust has no
-# keyword args -> path/key is positional arg 0. File handles (`File::open`,
-# `BufReader`) and the print macros (handled separately) are follow-ups here.
-# C++/Rust `std` namespace prefix; C++ sinks key both the bare (C linkage or
-# `using namespace std`) and qualified spellings.
+# C++/Rust `std` namespace prefix; C++ sinks key both bare and `std::` spellings.
 _STD_PREFIX = "std::"
 _CPP_SINK_PREFIXES: tuple[str, ...] = ("", _STD_PREFIX)
 
@@ -440,6 +389,13 @@ LIBC_STD_STREAMS: dict[str, ResourceKind] = {
     "stdin": ResourceKind.STDIN,
     "stdout": ResourceKind.STDOUT,
     "stderr": ResourceKind.STDERR,
+}
+
+# The standard streams a Python `print(file=...)` can name, keyed like a sink
+# registry so an import alias (`from sys import stderr`) normalises onto them.
+PY_STD_STREAMS: dict[str, ResourceKind] = {
+    "sys.stdout": ResourceKind.STDOUT,
+    "sys.stderr": ResourceKind.STDERR,
 }
 
 # Keyed under both the bare (C linkage or `using namespace std`) and `std::`-

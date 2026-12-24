@@ -60,7 +60,7 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -215,7 +215,7 @@ def _holder(lock_path: Path) -> _HolderRecord | None:
 def _describe(holder: _HolderRecord | None) -> str:
     if holder is None:
         return ex.SYNC_HOLDER_UNKNOWN
-    return ex.SYNC_HOLDER.format(pid=holder.pid, project=holder.project)
+    return f"pid {holder.pid}, project '{holder.project}'"
 
 
 def _cannot_create(lock_path: Path, error: OSError) -> bool:
@@ -229,12 +229,14 @@ def _cannot_create(lock_path: Path, error: OSError) -> bool:
 
 
 def _refuse_link(lock_path: Path) -> UnsafeSyncLockError:
-    return UnsafeSyncLockError(ex.SYNC_LOCK_IS_LINK.format(path=lock_path))
+    return UnsafeSyncLockError(
+        f"The sync lock {lock_path} is a symbolic link. A sync never writes through one, since it can point outside the checkout; remove it, then run this again."
+    )
 
 
 def _unavailable(lock_path: Path, error: OSError) -> SyncLockUnavailableError:
     return SyncLockUnavailableError(
-        ex.SYNC_LOCK_UNAVAILABLE.format(path=lock_path, error=error)
+        f"Cannot open the sync lock {lock_path} ({error}). Without it this sync cannot tell whether another one is running, so it did not start; make the file readable and writable for this user, then run this again."
     )
 
 
@@ -330,7 +332,7 @@ def _reenter(key: str) -> bool:
 @contextmanager
 def repo_sync_lock(
     repo_path: Path, project_name: str, *, wait: bool = False
-) -> Iterator[None]:
+) -> Generator[None]:
     """Hold the sync lock of the checkout at `repo_path` for the block.
 
     Raises `SyncInProgressError`, naming the holder, when another writer
@@ -392,12 +394,16 @@ def _acquire(
             release_deadline = _release_deadline(holder, release_deadline)
             if release_deadline is None:
                 raise SyncInProgressError(
-                    ex.SYNC_IN_PROGRESS.format(repo=repo_path, holder=_describe(holder))
+                    f"Another sync of {repo_path} is running ({_describe(holder)}). Two syncs of one checkout at once leave the graph incomplete; wait for it to finish, then run this again."
                 )
             time.sleep(cs.SYNC_LOCK_RELEASE_POLL_SECONDS)
             continue
         if not announced:
-            logger.info(ls.SYNC_LOCK_WAITING, repo=repo_path, holder=_describe(holder))
+            logger.info(
+                "Waiting for the running sync of {repo} ({holder}) to finish",
+                repo=repo_path,
+                holder=_describe(holder),
+            )
             announced = True
         time.sleep(cs.SYNC_LOCK_POLL_SECONDS)
 

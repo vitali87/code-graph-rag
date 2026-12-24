@@ -8,18 +8,25 @@ sorted, so the same graph always yields the same JSON (issue #1523).
 
 `callers` and `callees` return one row per call SITE: the CALLS edges carry
 the site location from issue #1522, so an agent can jump to, check, or
-rewrite each call. Edges written without a site (libclang macro uses,
+rewrite each call. Edges written without a site (pure-libclang macro uses,
 Roslyn facts, trace write-back) return `null` positions. In both directions
 `path` is the file the site sits in (its caller's), so `path:line` is always
 the call; `callee_path` is where the invoked symbol is defined (issue #2460).
+
+Columns are 0-based UTF-8 byte offsets, as the graph stores them. Given the
+project's own checkout, `callers`, `callees` and `importers` also answer each
+as `col_char` / `end_col_char`, the same position in characters of the line,
+left out where the file cannot tell (issue #3162).
 """
 
 from __future__ import annotations
 
 import difflib
+import os
+import subprocess
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import NamedTuple, TypedDict
+from typing import NamedTuple, NotRequired, TypedDict
 
 from . import constants as cs
 from . import cypher_queries as cq
@@ -32,6 +39,7 @@ from .dead_code import (
     _rust_test_modules_from_nodes,
 )
 from .types_defs import PropertyDict, PropertyParams, ResultRow
+from .utils.char_columns import CharColumns
 from .utils.path_utils import portable_posix, project_roots_from_rows
 from .utils.source_extraction import extract_source_lines
 
@@ -49,13 +57,6 @@ _DEFINITION_LABELS = frozenset(
         cs.NodeLabel.MODULE.value,
     }
 )
-_REACH_RELS = frozenset(
-    {
-        cs.RelationshipType.CALLS.value,
-        cs.RelationshipType.REFERENCES.value,
-        cs.RelationshipType.INSTANTIATES.value,
-    }
-)
 
 
 class SymbolRow(TypedDict):
@@ -67,6 +68,10 @@ class SymbolRow(TypedDict):
 
 
 class DefinitionRow(SymbolRow):
+    # Where the definition starts on its line: two definitions can share a
+    # line span, and only the column tells them apart (bot review on PR
+    # #2895).
+    start_col: int | None
     # `start_line` and `source` open at the first decorator, as
     # `inspect.getsource` does; `name_line` is the line of the definition's
     # name, its `def`/`class` line, or the node's own start where the graph
@@ -122,8 +127,10 @@ class CallSiteRow(TypedDict):
     callee_path: str | None
     line: int | None
     col: int | None
+    col_char: NotRequired[int]
     end_line: int | None
     end_col: int | None
+    end_col_char: NotRequired[int]
     arg_count: int | None
     kwarg_names: list[str] | None
     resolution: str | None
@@ -150,8 +157,10 @@ class ImporterRow(TypedDict):
     path: str | None
     line: int | None
     col: int | None
+    col_char: NotRequired[int]
     end_line: int | None
     end_col: int | None
+    end_col_char: NotRequired[int]
     alias: str | None
     imported_name: str | None
 
@@ -160,6 +169,25 @@ class ReexportImporterRow(ImporterRow):
     # The import statements the row reaches the module through, consumer
     # side first; empty for a direct importer (issue #2573).
     via: list[ImporterRow]
+
+
+class _SiteSpan(TypedDict):
+    # A site's span as the graph stores it, each column followed by its
+    # character column when the file could tell (issue #3162).
+    line: int | None
+    col: int | None
+    col_char: NotRequired[int]
+    end_line: int | None
+    end_col: int | None
+    end_col_char: NotRequired[int]
+
+
+class _ColChar(TypedDict, total=False):
+    col_char: int
+
+
+class _EndColChar(TypedDict, total=False):
+    end_col_char: int
 
 
 class _ReexportEntry(TypedDict):
@@ -178,22 +206,11 @@ class TestReachRow(TypedDict):
     through: str
 
 
-def _owner_check(fetch_all: QueryFn, project_name: str) -> Callable[[str], bool]:
-    """Whether `project_name`, and not a longer-named registered project it
-    is a dotted prefix of, owns a qualified name (issue #1982).
-
-    Every read here is scoped by `STARTS WITH $project_prefix`, and `foo.`
-    selects `foo.bar`'s rows too. The owner is the LONGEST registered
-    project name the qn sits under, the way the updater and the gloss
-    repair decide it; the project list is read once per call, and a failed
-    read keeps the prefix rule rather than dropping every row.
-    """
+def _build_owner_check(
+    rows: list[ResultRow], project_name: str
+) -> Callable[[str], bool]:
     prefix = _prefix(project_name)
     names: set[str] = {project_name}
-    try:
-        rows = fetch_all(cq.CYPHER_LIST_PROJECTS, None)
-    except Exception:
-        rows = []
     for row in rows:
         name = row.get(cs.KEY_NAME)
         if isinstance(name, str) and name:
@@ -209,6 +226,29 @@ def _owner_check(fetch_all: QueryFn, project_name: str) -> Callable[[str], bool]
         return True
 
     return owns
+
+
+def _owner_check(fetch_all: QueryFn, project_name: str) -> Callable[[str], bool]:
+    """Whether `project_name`, and not a longer-named registered project it
+    is a dotted prefix of, owns a qualified name (issue #1982).
+
+    Every read here is scoped by `STARTS WITH $project_prefix`, and `foo.`
+    selects `foo.bar`'s rows too. The owner is the LONGEST registered
+    project name the qn sits under, the way the updater and the gloss
+    repair decide it; the project list is read once per call, and a failed
+    read keeps the prefix rule rather than dropping every row.
+    """
+    try:
+        rows = fetch_all(cq.CYPHER_LIST_PROJECTS, None)
+    except Exception:
+        rows = []
+    return _build_owner_check(rows, project_name)
+
+
+def _strict_owner_check(fetch_all: QueryFn, project_name: str) -> Callable[[str], bool]:
+    """Like `_owner_check`, but propagates project-list read failures."""
+    rows = fetch_all(cq.CYPHER_LIST_PROJECTS, None)
+    return _build_owner_check(rows, project_name)
 
 
 def _prefix(project_name: str) -> str:
@@ -251,6 +291,28 @@ def _symbol_row(row: ResultRow) -> SymbolRow:
 
 def _symbol_key(row: SymbolRow) -> tuple[str, str]:
     return (row["qualified_name"], row["path"] or "")
+
+
+def _site_span(row: ResultRow, path: str | None, chars: CharColumns) -> _SiteSpan:
+    line, col = _opt_int(row.get(cs.KEY_LINE)), _opt_int(row.get(cs.KEY_COL))
+    end_line = _opt_int(row.get(cs.KEY_END_LINE))
+    end_col = _opt_int(row.get(cs.KEY_END_COL))
+    col_char: _ColChar = (
+        {} if (n := chars.at(path, line, col)) is None else {cs.KEY_COL_CHAR: n}
+    )
+    end_col_char: _EndColChar = (
+        {}
+        if (n := chars.at(path, end_line, end_col)) is None
+        else {cs.KEY_END_COL_CHAR: n}
+    )
+    return _SiteSpan(
+        line=line,
+        col=col,
+        **col_char,
+        end_line=end_line,
+        end_col=end_col,
+        **end_col_char,
+    )
 
 
 class TargetRefusal(TypedDict):
@@ -382,11 +444,89 @@ def resolve(fetch_all: QueryFn, project_name: str, target: str) -> list[SymbolRo
     a location returns the innermost definitions spanning that line, and
     nothing when `resolve_or_refuse` would refuse it.
     """
-    prefix = _prefix(project_name)
-    owns = _owner_check(fetch_all, project_name)
     if parse_location(target) is not None:
+        owns = _owner_check(fetch_all, project_name)
         found = _resolve_location(fetch_all, project_name, target, owns)
         return found if isinstance(found, list) else []
+    ordered: list[SymbolRow] = []
+    for bucket in _resolve_name_tiers(fetch_all, project_name, target):
+        ordered.extend(sorted(bucket, key=_symbol_key))
+    return ordered
+
+
+def resolve_one(
+    fetch_all: QueryFn, project_name: str, target: str
+) -> list[str] | TargetRefusal:
+    """The qualified names `target` names most directly, for a query that
+    takes one definition (issue #2861).
+
+    A `path:line` names the definitions with the innermost span there, or
+    is refused as `resolve_or_refuse` refuses it; a name, the qualified
+    names it is a dotted suffix of, else, when it has no dot, the
+    definitions it is the name of. A dotted name that is no qualified
+    name's suffix names nothing: `app.total` is not `app.shapes.total`,
+    however unique its last part. One answer is the definition; several
+    mean the name is ambiguous.
+    """
+    if parse_location(target) is not None:
+        owns = _owner_check(fetch_all, project_name)
+        found = _resolve_location(fetch_all, project_name, target, owns)
+        if not isinstance(found, list):
+            return found
+        tier = [s for s in found if _span_width(s) == _span_width(found[0])]
+    else:
+        exact, suffix, by_name = _resolve_name_tiers(fetch_all, project_name, target)
+        bare = cs.SEPARATOR_DOT not in target
+        tier = exact or suffix or (by_name if bare else [])
+    return sorted({s["qualified_name"] for s in tier})
+
+
+def _span_width(symbol: SymbolRow) -> int:
+    return (symbol["end_line"] or 0) - (symbol["start_line"] or 0)
+
+
+def strip_param_list(qn: str) -> str:
+    """Strip a trailing parameter list `(...)` (Java/C# methods) from `qn` (#3317)."""
+    if not qn.endswith(")"):
+        return qn
+    depth = 0
+    for index in range(len(qn) - 1, -1, -1):
+        ch = qn[index]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            depth -= 1
+            if depth == 0:
+                return qn[:index]
+    return qn
+
+
+def _matches_suffix(qn: str, target: str, natural: set[str]) -> bool:
+    if qn == target:
+        return False
+    dot_target = f"{cs.SEPARATOR_DOT}{target}"
+    if qn.endswith(dot_target) or qn in natural:
+        return True
+    if cs.SEPARATOR_DOT not in target or "(" in target:
+        return False
+    stripped = strip_param_list(qn)
+    return stripped == target or stripped.endswith(dot_target)
+
+
+def resolve_name_tiers(
+    fetch_all: QueryFn, project_name: str, target: str
+) -> tuple[list[SymbolRow], list[SymbolRow], list[SymbolRow]]:
+    """The definitions a name matches: exact, dotted suffix, and bare name."""
+    return _resolve_name_tiers(fetch_all, project_name, target)
+
+
+def _resolve_name_tiers(
+    fetch_all: QueryFn, project_name: str, target: str
+) -> tuple[list[SymbolRow], list[SymbolRow], list[SymbolRow]]:
+    """The definitions a name matches: by qualified name, by dotted suffix,
+    and by name alone."""
+    prefix = _prefix(project_name)
+    owns = _owner_check(fetch_all, project_name)
     rows = fetch_all(
         cq.CYPHER_GRAPH_RESOLVE_NAME,
         {
@@ -409,19 +549,10 @@ def resolve(fetch_all: QueryFn, project_name: str, target: str) -> list[SymbolRo
     }
     exact = [s for s in symbols if s["qualified_name"] == target]
     suffix = [
-        s
-        for s in symbols
-        if s["qualified_name"] != target
-        and (
-            s["qualified_name"].endswith(f"{cs.SEPARATOR_DOT}{target}")
-            or s["qualified_name"] in natural
-        )
+        s for s in symbols if _matches_suffix(s["qualified_name"], target, natural)
     ]
     by_name = [s for s in symbols if s not in exact and s not in suffix]
-    ordered: list[SymbolRow] = []
-    for bucket in (exact, suffix, by_name):
-        ordered.extend(sorted(bucket, key=_symbol_key))
-    return ordered
+    return exact, suffix, by_name
 
 
 def resolve_or_refuse(
@@ -477,12 +608,7 @@ def _definitions_at(
     )
     symbols = [_symbol_row(r) for r in rows if owns(_text_qn(r))]
     # Innermost first: the tightest span is what the line "is in".
-    symbols.sort(
-        key=lambda s: (
-            (s["end_line"] or 0) - (s["start_line"] or 0),
-            s["qualified_name"],
-        )
-    )
+    symbols.sort(key=lambda s: (_span_width(s), s["qualified_name"]))
     return symbols
 
 
@@ -511,14 +637,7 @@ def _resolve_location(
                 for r in holding
             )
             return TargetRefusal(
-                error=cs.GRAPH_LOCATION_AMBIGUOUS.format(
-                    target=target,
-                    project=project_name,
-                    path=first.path,
-                    line=first.line,
-                    other_path=second.path,
-                    other_line=second.line,
-                )
+                error=f"{target!r} is line {first.line} of {first.path!r} or line {second.line} of {second.path!r}, and project {project_name!r} holds both files. Write '{first.path}:{first.line}' for the first or '{second.path}:{second.line}:1' for the second."
             )
         spelled = {r: spelled[r] for r in holding}
     # The spellings of one reading are of one file: the first that names
@@ -536,13 +655,111 @@ def _resolve_location(
     if held:
         return []
     return TargetRefusal(
-        error=cs.GRAPH_LOCATION_UNKNOWN_FILE.format(
-            path=every_path[0], project=project_name
-        )
+        error=f"No source file {every_path[0]!r} in project {project_name!r}. A path:line target takes the file's path relative to the root the project was indexed from, or an absolute path inside that root."
     )
 
 
 # --- definition ---------------------------------------------------------------
+
+
+def stored_root_for(fetch_all: QueryFn, project_name: str) -> str | None:
+    """The stored repository root recorded on `project_name`'s Project node."""
+    return _stored_root(fetch_all, project_name)
+
+
+def _clean_git_env() -> dict[str, str]:
+    """Environment without Git repository-routing variables."""
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if key not in cs.GIT_LOCATION_ENV_VARS
+    }
+
+
+def _git_repo_identity(
+    directory: Path, env: dict[str, str]
+) -> tuple[Path, str, str] | None:
+    """`(common_git_dir, repo_relative_prefix, head_commit)` for `directory`."""
+    if not directory.is_dir():
+        return None
+    try:
+        completed = subprocess.run(
+            [
+                cs.SHELL_CMD_GIT,
+                "rev-parse",
+                "--git-common-dir",
+                "--show-prefix",
+                "HEAD",
+            ],
+            cwd=directory,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding=cs.ENCODING_UTF8,
+            errors=cs.DECODE_ERRORS_REPLACE,
+            check=False,
+            timeout=cs.GIT_LS_FILES_TIMEOUT_S,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if completed.returncode != 0:
+        return None
+    lines = completed.stdout.splitlines()
+    if len(lines) < 3 or not lines[0].strip() or not lines[2].strip():
+        return None
+    common_dir = (directory / lines[0].strip()).resolve()
+    prefix = lines[1]
+    head_commit = lines[2].strip()
+    return common_dir, prefix, head_commit
+
+
+def _git_clean_worktree(directory: Path, env: dict[str, str]) -> bool:
+    """True when tracked files in `directory` match its checked-out `HEAD`."""
+    try:
+        completed = subprocess.run(
+            [cs.SHELL_CMD_GIT, "status", "--porcelain", "--untracked-files=no"],
+            cwd=directory,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding=cs.ENCODING_UTF8,
+            errors=cs.DECODE_ERRORS_REPLACE,
+            check=False,
+            timeout=cs.GIT_LS_FILES_TIMEOUT_S,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return completed.returncode == 0 and not completed.stdout.strip()
+
+
+def read_source_root_for(
+    fetch_all: QueryFn, project_name: str, repo_root: Path
+) -> Path | None:
+    """`repo_root` for read-only excerpts: exact root or matching clean worktree (#3294).
+
+    Edit operations keep `source_root_for` (exact match only) so a write never
+    lands in a sibling checkout. Read-only context slices can read from a
+    sibling git worktree only when it shares the same common git directory,
+    prefix, and checked-out `HEAD` commit with clean tracked files so indexed
+    line spans remain valid.
+    """
+    stored = _stored_root(fetch_all, project_name)
+    if not stored:
+        return None
+    local = repo_root.resolve()
+    indexed = Path(stored).resolve()
+    if indexed == local:
+        return local
+    env = _clean_git_env()
+    local_id = _git_repo_identity(local, env)
+    if local_id is None:
+        return None
+    indexed_id = _git_repo_identity(indexed, env)
+    if indexed_id is None or local_id != indexed_id:
+        return None
+    if _git_clean_worktree(local, env) and _git_clean_worktree(indexed, env):
+        return local
+    return None
 
 
 def source_root_for(
@@ -562,7 +779,9 @@ def source_root_for(
     return local if Path(stored).resolve() == local else None
 
 
-def _decorated_start(row: ResultRow, own_start: int | None) -> int | None:
+def _decorated_start(
+    row: ResultRow | PropertyDict, own_start: int | None
+) -> int | None:
     """The first decorator's line when the node records one above its own
     start, else that start (issue #2428).
 
@@ -598,6 +817,7 @@ def definition(
             path=None,
             start_line=None,
             end_line=None,
+            start_col=None,
             name_line=None,
             decorators=[],
             name=None,
@@ -620,6 +840,7 @@ def definition(
         path=path,
         start_line=start,
         end_line=end,
+        start_col=_opt_int(row.get(cs.KEY_START_COL)),
         name_line=_opt_int(row.get(cs.KEY_NAME_START_LINE)) or own_start,
         decorators=_as_str_list(row.get(cs.KEY_DECORATORS)),
         name=_opt_str(row.get(cs.KEY_NAME)),
@@ -632,17 +853,17 @@ def definition(
 # --- callers / callees --------------------------------------------------------
 
 
-def _site_row(row: ResultRow, depth: int, through: str) -> CallSiteRow:
+def _site_row(
+    row: ResultRow, depth: int, through: str, chars: CharColumns
+) -> CallSiteRow:
     kwargs = row.get(cs.KEY_KWARG_NAMES)
+    path = _opt_str(row.get(cs.KEY_PATH))
     return CallSiteRow(
         label=str(row.get(cs.KEY_LABEL, "")),
         qualified_name=str(row.get(cs.KEY_QUALIFIED_NAME, "")),
-        path=_opt_str(row.get(cs.KEY_PATH)),
+        path=path,
         callee_path=_opt_str(row.get(cs.KEY_CALLEE_PATH)),
-        line=_opt_int(row.get(cs.KEY_LINE)),
-        col=_opt_int(row.get(cs.KEY_COL)),
-        end_line=_opt_int(row.get(cs.KEY_END_LINE)),
-        end_col=_opt_int(row.get(cs.KEY_END_COL)),
+        **_site_span(row, path, chars),
         arg_count=_opt_int(row.get(cs.KEY_ARG_COUNT)),
         kwarg_names=[str(k) for k in kwargs] if isinstance(kwargs, list) else None,
         resolution=_opt_str(row.get(cs.KEY_RESOLUTION)),
@@ -682,7 +903,12 @@ _CALLEES_READS = _CallReads(
 
 
 def _walk_sites(
-    fetch_all: QueryFn, project_name: str, reads: _CallReads, start: str, depth: int
+    fetch_all: QueryFn,
+    project_name: str,
+    reads: _CallReads,
+    start: str,
+    depth: int,
+    chars: CharColumns,
 ) -> list[CallSiteRow]:
     # Breadth-first over endpoints, one query per LEVEL: one per frontier
     # node was 886 round trips for a depth-2 walk on django (issue #2597).
@@ -713,7 +939,7 @@ def _walk_sites(
             # through (issue #1982).
             if not owns(_text_qn(row)):
                 continue
-            site = _site_row(row, level, through)
+            site = _site_row(row, level, through, chars)
             out.append(site)
             other = site["qualified_name"]
             if other not in seen:
@@ -726,25 +952,50 @@ def _walk_sites(
 
 
 def callers(
-    fetch_all: QueryFn, project_name: str, qualified_name: str, depth: int = 1
+    fetch_all: QueryFn,
+    project_name: str,
+    qualified_name: str,
+    depth: int = 1,
+    repo_root: Path | None = None,
 ) -> list[CallSiteRow]:
     """Call sites that reach `qualified_name`, one row per site.
 
     `depth` > 1 follows the callers' callers; `through` names the callee
     each row's site invokes, so a transitive row is still one exact site.
+    With `repo_root`, the checkout the project was indexed from
+    (`source_root_for`), each column also comes in characters.
     """
-    return _walk_sites(fetch_all, project_name, _CALLERS_READS, qualified_name, depth)
+    return _walk_sites(
+        fetch_all,
+        project_name,
+        _CALLERS_READS,
+        qualified_name,
+        depth,
+        CharColumns(repo_root),
+    )
 
 
 def callees(
-    fetch_all: QueryFn, project_name: str, qualified_name: str, depth: int = 1
+    fetch_all: QueryFn,
+    project_name: str,
+    qualified_name: str,
+    depth: int = 1,
+    repo_root: Path | None = None,
 ) -> list[CallSiteRow]:
     """Call sites inside `qualified_name`, one row per site (`through` = caller).
 
     `path` is `through`'s file, where the site is, not the callee's: that
     one is `callee_path`, so a hop past depth 1 still reads as `path:line`.
+    `repo_root` adds the character columns, as for `callers`.
     """
-    return _walk_sites(fetch_all, project_name, _CALLEES_READS, qualified_name, depth)
+    return _walk_sites(
+        fetch_all,
+        project_name,
+        _CALLEES_READS,
+        qualified_name,
+        depth,
+        CharColumns(repo_root),
+    )
 
 
 # --- implementors / overrides / importers ---------------------------------------
@@ -885,14 +1136,12 @@ def overrides(
     )
 
 
-def _importer_row(r: ResultRow) -> ImporterRow:
+def _importer_row(r: ResultRow, chars: CharColumns) -> ImporterRow:
+    path = _opt_str(r.get(cs.KEY_PATH))
     return ImporterRow(
         module=str(r.get(cs.KEY_QUALIFIED_NAME, "")),
-        path=_opt_str(r.get(cs.KEY_PATH)),
-        line=_opt_int(r.get(cs.KEY_LINE)),
-        col=_opt_int(r.get(cs.KEY_COL)),
-        end_line=_opt_int(r.get(cs.KEY_END_LINE)),
-        end_col=_opt_int(r.get(cs.KEY_END_COL)),
+        path=path,
+        **_site_span(r, path, chars),
         alias=_opt_str(r.get(cs.KEY_ALIAS)),
         imported_name=_opt_str(r.get(cs.KEY_IMPORTED_NAME)),
     )
@@ -913,20 +1162,31 @@ def _importer_key(r: ImporterRow) -> tuple[str, int, int, str, str]:
 
 
 def importers(
-    fetch_all: QueryFn, project_name: str, module_qn: str
+    fetch_all: QueryFn,
+    project_name: str,
+    module_qn: str,
+    repo_root: Path | None = None,
 ) -> list[ImporterRow]:
     """Modules importing `module_qn`, with each import statement's location.
 
     Direct importers only: a module reaching `module_qn` through a package
-    facade is answered by `importers_through_reexports`.
+    facade is answered by `importers_through_reexports`. `repo_root` adds
+    the character columns, as for `callers`.
     """
+    return _direct_importers(fetch_all, project_name, module_qn, CharColumns(repo_root))
+
+
+def _direct_importers(
+    fetch_all: QueryFn, project_name: str, module_qn: str, chars: CharColumns
+) -> list[ImporterRow]:
     rows = fetch_all(
         cq.CYPHER_GRAPH_IMPORTERS,
         {cs.KEY_PROJECT_PREFIX: _prefix(project_name), cs.KEY_QN: module_qn},
     )
     owns = _owner_check(fetch_all, project_name)
     return sorted(
-        (_importer_row(r) for r in rows if owns(_text_qn(r))), key=_importer_key
+        (_importer_row(r, chars) for r in rows if owns(_text_qn(r))),
+        key=_importer_key,
     )
 
 
@@ -1018,6 +1278,7 @@ def _reexport_hops(
     project_name: str,
     qns: list[str],
     owns: Callable[[str], bool],
+    chars: CharColumns,
 ) -> list[tuple[str, ImporterRow]]:
     """(imported module, importer row) for every importer of `qns`, in order.
 
@@ -1029,7 +1290,7 @@ def _reexport_hops(
     )
     return sorted(
         (
-            (str(r.get(cs.KEY_TO_QN, "")), _importer_row(r))
+            (str(r.get(cs.KEY_TO_QN, "")), _importer_row(r, chars))
             for r in rows
             if owns(_text_qn(r))
         ),
@@ -1068,7 +1329,10 @@ def _reexport_step(
 
 
 def importers_through_reexports(
-    fetch_all: QueryFn, project_name: str, module_qn: str
+    fetch_all: QueryFn,
+    project_name: str,
+    module_qn: str,
+    repo_root: Path | None = None,
 ) -> list[ReexportImporterRow]:
     """`importers`, plus the modules reaching `module_qn` through re-exports.
 
@@ -1085,9 +1349,11 @@ def importers_through_reexports(
     so a direct importer is listed once. A later path bringing it a name it
     did not bind there is still walked on, for that name alone, so a module
     importing the name from it is reached; a module is walked again only
-    for names new to it, so a cycle of re-exports ends.
+    for names new to it, so a cycle of re-exports ends. `repo_root` adds the
+    character columns, as for `callers`, to every row and every `via` entry.
     """
-    direct = importers(fetch_all, project_name, module_qn)
+    chars = CharColumns(repo_root)
+    direct = _direct_importers(fetch_all, project_name, module_qn, chars)
     out = [ReexportImporterRow(**row, via=[]) for row in direct]
     frontier: dict[str, list[_ReexportEntry]] = {}
     for row in direct:
@@ -1102,7 +1368,7 @@ def importers_through_reexports(
         walked[module] = _union_names(entry["names"] for entry in entries)
     owns = _owner_check(fetch_all, project_name)
     while frontier:
-        hops = _reexport_hops(fetch_all, project_name, sorted(frontier), owns)
+        hops = _reexport_hops(fetch_all, project_name, sorted(frontier), owns, chars)
         found = _reexport_step(hops, frontier, walked, out)
         for module, entries in found.items():
             walked[module] = _union_names(
@@ -1115,12 +1381,49 @@ def importers_through_reexports(
 # --- tests_reaching ------------------------------------------------------------
 
 
-class ReachIndex:
-    """The project's reverse call graph plus the test classifier's inputs.
+def _rust_test_inputs(
+    fetch_all: QueryFn,
+    project_name: str,
+    reached: dict[_NodeId, PropertyDict],
+    owns: Callable[[str], bool],
+) -> dict[_NodeId, PropertyDict]:
+    """The unreached nodes that say which Rust code is a test.
 
-    Built once from the dead-code fetch (one query each for nodes and edges)
-    and walked backwards from one symbol; the structural delta (issue #1525)
-    walks callers per hop instead and does not use it.
+    A Rust test is known by the module or the `#[test]` function around it,
+    which need not reach the symbol themselves. None are read without Rust.
+    """
+    paths = sorted(
+        {
+            path
+            for props in reached.values()
+            if (path := str(props.get(cs.KEY_PATH) or "")).endswith(cs.EXT_RS)
+        }
+    )
+    if not paths:
+        return {}
+    scope: PropertyDict = {
+        cs.KEY_PROJECT_PREFIX: _prefix(project_name),
+        cs.KEY_LONGER_PROJECT_PREFIXES: [],
+    }
+    rows = [
+        *fetch_all(cq.CYPHER_DELTA_RUST_MODULES, scope),
+        *fetch_all(
+            cq.CYPHER_DELTA_RUST_TEST_FNS, {**scope, cs.CYPHER_PARAM_PATHS: paths}
+        ),
+    ]
+    return {
+        key: _node_props(row)
+        for row in rows
+        if (key := (str(row.get(cs.KEY_LABEL, "")), _text_qn(row))) not in reached
+        and owns(key[1])
+    }
+
+
+class ReachIndex:
+    """The callers leading to one symbol plus the test classifier's inputs.
+
+    Read one hop at a time, so the cost follows what reaches the symbol and
+    not the size of the project.
     """
 
     def __init__(
@@ -1136,33 +1439,53 @@ class ReachIndex:
         self._rust_spans = _rust_test_fn_spans(nodes)
 
     @classmethod
-    def build(cls, fetch_all: QueryFn, project_name: str) -> ReachIndex:
-        params = {cs.KEY_PROJECT_PREFIX: _prefix(project_name)}
-        nodes: dict[_NodeId, PropertyDict] = {}
+    def build(
+        cls,
+        fetch_all: QueryFn,
+        project_name: str,
+        qualified_name: str,
+        max_depth: int | None = None,
+    ) -> ReachIndex:
         owns = _owner_check(fetch_all, project_name)
-        for row in fetch_all(cq.CYPHER_DEAD_CODE_NODES, params):
-            qn = str(row.get(cs.KEY_QUALIFIED_NAME) or "")
-            if not owns(qn):
-                continue
-            if qn:
-                nodes[(str(row.get(cs.KEY_LABEL, "")), qn)] = _node_props(row)
+        nodes: dict[_NodeId, PropertyDict] = {}
         reverse: dict[str, set[str]] = {}
-        for row in fetch_all(cq.CYPHER_DEAD_CODE_RELS, params):
-            if str(row.get(cs.KEY_REL_TYPE, "")) not in _REACH_RELS:
-                continue
-            src = str(row.get(cs.KEY_FROM_QN) or "")
-            dst = str(row.get(cs.KEY_TO_QN) or "")
-            # Both ends owned: a foreign caller must neither be reported
-            # nor be a hop the walk continues through (issue #1982).
-            if src and dst and owns(src) and owns(dst):
-                reverse.setdefault(dst, set()).add(src)
-        return cls(nodes, reverse)
+        seen = {qualified_name}
+        frontier = [qualified_name] if owns(qualified_name) else []
+        depth = 0
+        while frontier and (max_depth is None or depth < max_depth):
+            depth += 1
+            callers: set[str] = set()
+            for row in fetch_all(
+                cq.CYPHER_DELTA_CALLERS_OF,
+                {
+                    cs.KEY_PROJECT_PREFIX: _prefix(project_name),
+                    # `owns` below decides, by the project list already read.
+                    cs.KEY_LONGER_PROJECT_PREFIXES: [],
+                    cs.KEY_QNS: frontier,
+                },
+            ):
+                caller = _text_qn(row)
+                # A foreign caller must neither be reported nor be a hop the
+                # walk continues through (issue #1982).
+                if not caller or not owns(caller):
+                    continue
+                nodes[(str(row.get(cs.KEY_LABEL, "")), caller)] = _node_props(row)
+                reverse.setdefault(str(row.get(cs.KEY_TO_QN)), set()).add(caller)
+                callers.add(caller)
+            frontier = sorted(callers - seen)
+            seen |= callers
+        around = _rust_test_inputs(fetch_all, project_name, nodes, owns)
+        return cls({**around, **nodes}, reverse)
 
-    def _walk(self, qualified_name: str) -> tuple[dict[str, int], dict[str, str]]:
+    def _walk(
+        self, qualified_name: str, max_depth: int | None = None
+    ) -> tuple[dict[str, int], dict[str, str]]:
         depth_of: dict[str, int] = {qualified_name: 0}
         through_of: dict[str, str] = {qualified_name: qualified_name}
         frontier = [qualified_name]
-        while frontier:
+        depth = 0
+        while frontier and (max_depth is None or depth < max_depth):
+            depth += 1
             next_frontier: list[str] = []
             for qn in sorted(frontier):
                 for caller in sorted(self._reverse.get(qn, ())):
@@ -1174,8 +1497,24 @@ class ReachIndex:
             frontier = next_frontier
         return depth_of, through_of
 
-    def tests_reaching(self, qualified_name: str) -> list[TestReachRow]:
-        depth_of, through_of = self._walk(qualified_name)
+    def span(self, qualified_name: str) -> tuple[int, int]:
+        """The recorded (start, end) lines of a node, 0 where unknown; the
+        start is the first decorator's line, as `definition()` answers."""
+        entry = self._by_qn.get(qualified_name)
+        if entry is None:
+            return 0, 0
+        props = entry[1]
+        own, end = props.get(cs.KEY_START_LINE), props.get(cs.KEY_END_LINE)
+        start = _decorated_start(props, own if isinstance(own, int) else None)
+        return (
+            start if isinstance(start, int) else 0,
+            end if isinstance(end, int) else 0,
+        )
+
+    def tests_reaching(
+        self, qualified_name: str, max_depth: int | None = None
+    ) -> list[TestReachRow]:
+        depth_of, through_of = self._walk(qualified_name, max_depth)
         out: list[TestReachRow] = []
         for qn, depth in depth_of.items():
             if qn == qualified_name:
@@ -1202,15 +1541,17 @@ def tests_reaching(
     fetch_all: QueryFn,
     project_name: str,
     qualified_name: str,
+    max_depth: int | None = None,
 ) -> list[TestReachRow]:
     """Test symbols from which `qualified_name` is reachable, with distance.
 
-    Walks CALLS / REFERENCES / INSTANTIATES backwards over the project's
-    edges (the dead-code fetch, one query each for nodes and edges) and keeps
-    the reached definitions the dead-code root classifier calls tests, so
-    Rust `#[cfg(test)]` modules count exactly as they do there.
+    Walks CALLS / REFERENCES / INSTANTIATES backwards, one query per hop, and
+    keeps the reached definitions the dead-code root classifier calls tests,
+    so Rust `#[cfg(test)]` modules count exactly as they do there. `max_depth`
+    stops the walk that many hops out; None walks the whole closure.
     """
-    return ReachIndex.build(fetch_all, project_name).tests_reaching(qualified_name)
+    index = ReachIndex.build(fetch_all, project_name, qualified_name, max_depth)
+    return index.tests_reaching(qualified_name, max_depth)
 
 
 # --- cross-service edges (issue #1603) ---------------------------------------
@@ -1504,4 +1845,202 @@ def did_you_mean(names: Sequence[str]) -> str:
     """The " Did you mean: ...?" tail of a refusal, or nothing."""
     if not names:
         return ""
-    return cs.GRAPH_DID_YOU_MEAN.format(names=cs.SEPARATOR_COMMA_SPACE.join(names))
+    return f" Did you mean: {cs.SEPARATOR_COMMA_SPACE.join(names)}?"
+
+
+_FIND_PATH_REL_TYPES = frozenset(
+    {
+        cs.RelationshipType.CALLS.value,
+        cs.RelationshipType.REFERENCES.value,
+        cs.RelationshipType.INSTANTIATES.value,
+        cs.RelationshipType.IMPORTS.value,
+        cs.RelationshipType.INHERITS.value,
+        cs.RelationshipType.IMPLEMENTS.value,
+        cs.RelationshipType.FLOWS_TO.value,
+    }
+)
+_FIND_PATH_MAX_DEPTH = 10
+
+
+class PathHop(TypedDict):
+    source: str
+    target: str
+    relationship: str
+    path: str | None
+    line: int | None
+    col: int | None
+
+
+class PathResult(TypedDict):
+    found: bool
+    source: str
+    sink: str
+    length: int
+    hops: list[PathHop]
+    error: NotRequired[str]
+
+
+def _resolve_path_endpoint(
+    fetch_all: QueryFn, project_name: str, target: str
+) -> tuple[str | None, str | None]:
+    from .gloss import _is_refusal, resolve_one
+
+    resolved = resolve_one(fetch_all, project_name, target)
+    if _is_refusal(resolved):
+        return None, str(resolved.get(cs.DICT_KEY_ERROR, ""))
+    return resolved["qualified_name"], None
+
+
+def _edge_sort_key(row: ResultRow) -> tuple[str, str, str, str, int, int]:
+    return (
+        str(row.get("src") or ""),
+        str(row.get("dst") or ""),
+        str(row.get(cs.KEY_REL_TYPE) or ""),
+        str(row.get(cs.KEY_PATH) or ""),
+        int(line) if isinstance(line := row.get(cs.KEY_LINE), int) else -1,
+        int(col) if isinstance(col := row.get(cs.KEY_COL), int) else -1,
+    )
+
+
+def _row_to_hop(row: ResultRow) -> PathHop:
+    line = row.get(cs.KEY_LINE)
+    col = row.get(cs.KEY_COL)
+    path = row.get(cs.KEY_PATH)
+    return PathHop(
+        source=str(row.get("src") or ""),
+        target=str(row.get("dst") or ""),
+        relationship=str(row.get(cs.KEY_REL_TYPE) or ""),
+        path=path if isinstance(path, str) else None,
+        line=line if isinstance(line, int) and not isinstance(line, bool) else None,
+        col=col if isinstance(col, int) and not isinstance(col, bool) else None,
+    )
+
+
+def _reconstruct_hops(
+    parents: dict[str, PathHop], source_qn: str, sink_qn: str
+) -> list[PathHop]:
+    hops: list[PathHop] = []
+    current = sink_qn
+    while current != source_qn:
+        hop = parents[current]
+        hops.append(hop)
+        current = hop["source"]
+    hops.reverse()
+    return hops
+
+
+def _parse_path_rels(
+    rel_types: Sequence[str] | None,
+) -> tuple[frozenset[str] | None, str | None]:
+    if rel_types is None:
+        return _FIND_PATH_REL_TYPES, None
+    requested = {r.upper() for r in rel_types if r}
+    invalid = sorted(requested - _FIND_PATH_REL_TYPES)
+    if invalid:
+        return (
+            None,
+            "Unsupported relationship type(s): {invalid}. Allowed: {allowed}.".format(
+                invalid=", ".join(invalid),
+                allowed=", ".join(sorted(_FIND_PATH_REL_TYPES)),
+            ),
+        )
+    return (frozenset(requested) if requested else _FIND_PATH_REL_TYPES), None
+
+
+def _bfs_shortest_path(
+    fetch_all: QueryFn,
+    project_name: str,
+    source_qn: str,
+    sink_qn: str,
+    depth_limit: int,
+    allowed: frozenset[str],
+    owns: Callable[[str], bool],
+) -> list[PathHop] | None:
+    prefix = _prefix(project_name)
+    visited = {source_qn}
+    frontier = [source_qn]
+    parents: dict[str, PathHop] = {}
+    for _ in range(depth_limit):
+        if not frontier:
+            return None
+        rows = fetch_all(
+            cq.CYPHER_GRAPH_OUTGOING_EDGES,
+            {cs.KEY_QNS: frontier, cs.KEY_PROJECT_PREFIX: prefix},
+        )
+        next_frontier: list[str] = []
+        for row in sorted(rows, key=_edge_sort_key):
+            rel_type = str(row.get(cs.KEY_REL_TYPE) or "")
+            dst = str(row.get("dst") or "")
+            if not dst or rel_type not in allowed or dst in visited or not owns(dst):
+                continue
+            visited.add(dst)
+            parents[dst] = _row_to_hop(row)
+            if dst == sink_qn:
+                return _reconstruct_hops(parents, source_qn, sink_qn)
+            next_frontier.append(dst)
+        frontier = next_frontier
+    return None
+
+
+def _path_error(source: str, sink: str, error: str) -> PathResult:
+    return PathResult(
+        found=False,
+        source=source,
+        sink=sink,
+        length=0,
+        hops=[],
+        error=error,
+    )
+
+
+def find_path(
+    fetch_all: QueryFn,
+    project_name: str,
+    source: str,
+    sink: str,
+    *,
+    max_depth: int = 6,
+    rel_types: Sequence[str] | None = None,
+) -> PathResult:
+    """Find the shortest deterministic directed path from `source` to `sink` (#3869)."""
+    allowed, rel_err = _parse_path_rels(rel_types)
+    if rel_err is not None or allowed is None:
+        return _path_error(source, sink, rel_err or "")
+
+    try:
+        owns = _strict_owner_check(fetch_all, project_name)
+    except Exception as error:
+        return _path_error(
+            source,
+            sink,
+            f"Could not verify project ownership for {project_name!r}: {error}",
+        )
+
+    source_qn, src_err = _resolve_path_endpoint(fetch_all, project_name, source)
+    if src_err is not None or source_qn is None or not owns(source_qn):
+        return _path_error(
+            source,
+            sink,
+            src_err or cs.FIND_PATH_UNKNOWN.format(target=source, project=project_name),
+        )
+    sink_qn, sink_err = _resolve_path_endpoint(fetch_all, project_name, sink)
+    if sink_err is not None or sink_qn is None or not owns(sink_qn):
+        return _path_error(
+            source_qn,
+            sink,
+            sink_err or cs.FIND_PATH_UNKNOWN.format(target=sink, project=project_name),
+        )
+    if source_qn == sink_qn:
+        return PathResult(found=True, source=source_qn, sink=sink_qn, length=0, hops=[])
+
+    depth_limit = max(1, min(int(max_depth), _FIND_PATH_MAX_DEPTH))
+    hops = _bfs_shortest_path(
+        fetch_all, project_name, source_qn, sink_qn, depth_limit, allowed, owns
+    )
+    if hops is None:
+        return PathResult(
+            found=False, source=source_qn, sink=sink_qn, length=0, hops=[]
+        )
+    return PathResult(
+        found=True, source=source_qn, sink=sink_qn, length=len(hops), hops=hops
+    )

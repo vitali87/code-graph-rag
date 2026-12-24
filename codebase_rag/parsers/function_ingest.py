@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import abstractmethod
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
@@ -10,12 +10,18 @@ from tree_sitter import Node
 
 from .. import constants as cs
 from .. import logs as ls
-from ..language_spec import LANGUAGE_FQN_SPECS, LanguageSpec
+from ..language_spec import (
+    LANGUAGE_FQN_SPECS,
+    LanguageSpec,
+    get_language_for_extension,
+)
 from ..types_defs import (
     ASTNode,
+    CppClassLookup,
     CppDefinitionSpan,
     CSharpCallShape,
     DeferredCppInherit,
+    DeferredLeanInstance,
     DeferredParentLink,
     FunctionLocation,
     FunctionLocations,
@@ -33,7 +39,9 @@ from ..utils.path_utils import cached_relative_path, cached_resolve_posix
 from . import export_detection
 from .anchor_hash import anchor_hash_props
 from .ast_fingerprint import fingerprint_props
+from .cpp import out_of_line
 from .cpp import utils as cpp_utils
+from .cpp.function_values import c_definition_has_internal_linkage
 from .cpp.overloads import cpp_overload_signature
 from .dart import (
     dart_definition_end_point,
@@ -45,6 +53,8 @@ from .go import interfaces as go_interfaces
 from .go import utils as go_utils
 from .go.builds import GoBuilds
 from .js_ts import utils as js_ts_utils
+from .lean import utils as lean_utils
+from .lean.names import lean_candidates
 from .lua import utils as lua_utils
 from .parameter_nodes import (
     PendingParameterType,
@@ -61,9 +71,12 @@ from .utils import (
     extract_modifiers_and_decorators,
     function_span_key,
     get_function_captures,
+    has_internal_linkage,
     ingest_method,
     is_method_node,
     mark_js_ts_module_private,
+    mark_rust_visibility,
+    module_qn_for_entity,
     python_positional_parameter_names,
     record_cpp_definition_span,
     safe_decode_text,
@@ -74,6 +87,7 @@ if TYPE_CHECKING:
     from ..services import IngestorProtocol
     from ..types_defs import LanguageQueries
     from .handlers import LanguageHandler
+    from .import_processor import ImportProcessor
 
 
 def _name_start_point(func_node: Node) -> tuple[int, int]:
@@ -84,8 +98,17 @@ def _name_start_point(func_node: Node) -> tuple[int, int]:
     span key sits at the `func` keyword; the name can even sit on a LATER
     line (a multiline receiver), so both coordinates persist and the
     incremental rehydration rebuilds the alias exactly (issue #1240).
+    Lua `function T:m()` and `function T.f()` put the compound index
+    expression in `name`; unwrap its method/field token (issue #3065).
     """
     name_node = func_node.child_by_field_name(cs.FIELD_NAME)
+    if name_node is not None:
+        if name_node.type == cs.TS_LUA_METHOD_INDEX_EXPRESSION:
+            name_node = (
+                name_node.child_by_field_name(cs.TS_LUA_FIELD_METHOD) or name_node
+            )
+        elif name_node.type == cs.TS_DOT_INDEX_EXPRESSION:
+            name_node = name_node.child_by_field_name(cs.FIELD_FIELD) or name_node
     anchor = name_node if name_node is not None else func_node
     return anchor.start_point[0] + 1, anchor.start_point[1]
 
@@ -143,6 +166,9 @@ class FunctionResolution(NamedTuple):
     # (object literal, export, assignment, prototype) may own this same source
     # function, so registration defers until those ran.
     is_anonymous: bool = False
+    # A C++20 module `export`, the only thing a Module -[EXPORTS]-> edge
+    # means; `is_exported` also counts ordinary public API (issue #2707).
+    module_exported: bool = False
 
 
 class _DeferredCppArtifact(NamedTuple):
@@ -205,21 +231,22 @@ class _DeferredRegistration(NamedTuple):
 class _DeferredMethod(NamedTuple):
     """Out-of-class C++ method whose class hasn't been parsed yet.
 
-    namespace_path carries the definition site's enclosing namespaces so the
-    class resolves scope-first: two same-leaf classes (ast::Type and
-    ast::analysis::Type) are otherwise indistinguishable by leaf lookup.
+    class_lookup carries the class as written and the namespaces it is looked
+    up from, so the class resolves scope-first: two same-leaf classes
+    (ast::Type and ast::analysis::Type) are otherwise indistinguishable by
+    leaf lookup.
     """
 
     method_name: str
-    class_name: str
+    class_lookup: CppClassLookup
     fallback_class_qn: str
     method_props: PropertyDict
     return_type: str | None
     module_qn: str
-    namespace_path: str
     start_line: int
     start_col: int
     end_line: int
+    end_col: int
     lang_queries: LanguageQueries | None = None
     # Read while the tree is alive: the definition is matched to the overload
     # its class declares only once that class is known (issue #2455).
@@ -241,23 +268,76 @@ class _DeferredCppContainment(NamedTuple):
 
     The parent method's final qn is only known after the deferred method
     resolution binds it to its class (declared in a possibly later-parsed
-    header), so the containment edge must wait for that pass. namespace_path
+    header), so the containment edge must wait for that pass. class_lookup
     carries the definition site's enclosing namespaces: the written qualifier
     inside `namespace beta { void Widget::print() ... }` is just `Widget`, and
     without the namespace two same-leaf classes are indistinguishable.
     """
 
     child_qn: str
-    class_name: str
+    class_lookup: CppClassLookup
     method_name: str
     module_qn: str
-    namespace_path: str
+    # A lambda also gets the creation-site REFERENCES from the method.
+    is_lambda: bool = False
+    # The enclosing method's span: an overload registers under a suffixed qn
+    # (`Widget.run@8`) that the class and method names alone cannot rebuild.
+    parent_span: FunctionSpanKey | None = None
+
+
+# Where a C++ declaration stops being a statement in a function body: the
+# scopes that make it a namespace- or file-scope declaration instead.
+_CPP_DECLARATION_SCOPES = frozenset(
+    {
+        cs.TS_CPP_TRANSLATION_UNIT,
+        cs.TS_NAMESPACE_DEFINITION,
+        cs.TS_CPP_LINKAGE_SPECIFICATION,
+    }
+)
+_CPP_BODY_OWNERS = frozenset(
+    {cs.TS_CPP_FUNCTION_DEFINITION, cs.TS_CPP_LAMBDA_EXPRESSION}
+)
+
+
+def _is_cpp_block_declaration(node: Node) -> bool:
+    """A C++ `declaration` that is a statement in a function or lambda body.
+
+    The C++ spec lists `declaration` as a module boundary (a namespace-scope
+    one is), so the parent walk stopped at `auto sq = [...]` inside a
+    function and gave the lambda the module as its parent (issue #2732).
+    """
+    if node.type != cs.TS_CPP_DECLARATION:
+        return False
+    current = node.parent
+    while current is not None:
+        if current.type in _CPP_BODY_OWNERS:
+            return True
+        if current.type in _CPP_DECLARATION_SCOPES:
+            return False
+        current = current.parent
+    return False
 
 
 # Go node labels a receiver type can resolve to (struct -> Class, defined
 # type/alias -> Type, interface -> Interface); picks the declaring type out of
 # same-named candidates when binding a cross-file method.
 _GO_TYPE_NODE_TYPES = frozenset({NodeType.CLASS, NodeType.TYPE, NodeType.INTERFACE})
+# What a C++ qualifier can name as a class: a class/struct, or a type node.
+_CPP_CLASS_NODE_TYPES = frozenset({NodeType.CLASS, NodeType.TYPE})
+# Registered definitions a C++ class can be declared inside. One of these
+# among a class qn's prefixes makes it a nested or local class, which an
+# out-of-line `X::` names only by writing the enclosing class (issue #3137).
+_CPP_ENCLOSING_DEFINITION_TYPES = frozenset(
+    {
+        NodeType.CLASS,
+        NodeType.TYPE,
+        NodeType.INTERFACE,
+        NodeType.UNION,
+        NodeType.ENUM,
+        NodeType.FUNCTION,
+        NodeType.METHOD,
+    }
+)
 
 
 class FunctionIngestMixin:
@@ -267,6 +347,7 @@ class FunctionIngestMixin:
     repo_path: Path
     project_name: str
     function_registry: FunctionRegistryTrieProtocol
+    import_processor: ImportProcessor
     simple_name_lookup: SimpleNameLookup
     module_qn_to_file_path: dict[str, Path]
     go_package_names: dict[str, str]
@@ -294,7 +375,9 @@ class FunctionIngestMixin:
     _deferred_cpp_prototypes: list[_DeferredCppPrototype]
     class_inheritance: dict[str, list[str]]
     _deferred_cpp_inherits: list[DeferredCppInherit]
+    _deferred_lean_instances: list[DeferredLeanInstance]
     rehydrated_definition_paths: dict[str, str]
+    class_owner_module: dict[str, str]
     csharp_methods: set[str]
     csharp_override_methods: set[str]
     csharp_extension_methods: dict[str, list[tuple[str, str, str, int]]]
@@ -352,6 +435,27 @@ class FunctionIngestMixin:
             self._record_free_function_return_type(
                 func_node, language, resolution.qualified_name
             )
+            if language == cs.SupportedLanguage.LEAN:
+                self.import_processor.lean_declaration_modules[
+                    resolution.qualified_name
+                ] = module_qn
+                self._defer_lean_instance(func_node, module_qn)
+
+    def _defer_lean_instance(self, func_node: Node, module_qn: str) -> None:
+        # `instance : C T`: which declarations `C` and `T` are is settled
+        # once every file's types are registered (_resolve_lean_instances).
+        parts = lean_utils.lean_instance_parts(func_node)
+        if parts is None:
+            return
+        scope = lean_utils.lean_scope_at(func_node)
+        class_name, type_name = parts
+        self._deferred_lean_instances.append(
+            DeferredLeanInstance(
+                module_qn,
+                tuple(lean_candidates(class_name, scope)),
+                tuple(lean_candidates(type_name, scope)),
+            )
+        )
 
     def _skip_language_function(
         self,
@@ -373,6 +477,11 @@ class FunctionIngestMixin:
                 )
             case cs.SupportedLanguage.GO:
                 return self._defer_go_receiver_method(func_node, module_qn)
+            case cs.SupportedLanguage.LEAN:
+                # A declaration the source gives no name (`theorem : P`, an
+                # `instance` with no type to be named after) is not given
+                # an invented one.
+                return lean_utils.lean_declaration_name(func_node) is None
             case (
                 cs.SupportedLanguage.PYTHON
                 | cs.SupportedLanguage.TS
@@ -598,13 +707,19 @@ class FunctionIngestMixin:
         self, module_qn: str, func_node: Node, label: str, qualified_name: str
     ) -> None:
         # First claim wins; a later pass deriving a different qn for the same
-        # source function skips registration rather than mint a twin.
+        # source function skips registration rather than mint a twin. One
+        # that did register (`X.prototype.m = function m()`) is that span's
+        # twin: a call bound to either name also reaches the other.
         key = function_span_key(module_qn, func_node)
-        if key not in self.function_locations:
+        if (loc := self.function_locations.get(key)) is None:
             self.function_locations[key] = FunctionLocation(
                 label=label,
                 qualified_name=qualified_name,
                 container_qn=None,
+            )
+        elif loc.qualified_name != qualified_name:
+            self.function_registry.mark_same_definition(
+                loc.qualified_name, qualified_name
             )
 
     def _flush_deferred_rust_body_local(self) -> None:
@@ -699,13 +814,24 @@ class FunctionIngestMixin:
         # (issue #998).
         simple_name = (
             func_name
-            if func_name.startswith(cs.JS_COMPUTED_NAME_PREFIX)
+            if func_name.startswith("[")
             and func_name.endswith(cs.JS_COMPUTED_NAME_SUFFIX)
             else func_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
         )
+        if (
+            language == cs.SupportedLanguage.LUA
+            and cs.LUA_METHOD_SEPARATOR in simple_name
+        ):
+            simple_name = simple_name.rsplit(cs.LUA_METHOD_SEPARATOR, 1)[-1]
 
         is_exported = export_detection.is_exported(func_node, simple_name, language)
-        return FunctionResolution(func_qn, simple_name, is_exported)
+        return FunctionResolution(
+            func_qn,
+            simple_name,
+            is_exported,
+            module_exported=language == cs.SupportedLanguage.CPP
+            and cpp_utils.is_exported(func_node),
+        )
 
     def _fallback_function_resolution(
         self,
@@ -732,28 +858,174 @@ class FunctionIngestMixin:
         class_name_normalized = class_name.replace(
             cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT
         )
-        leaf_name = class_name_normalized.rsplit(cs.SEPARATOR_DOT, 1)[-1]
-
-        if leaf_name in self.simple_name_lookup:
-            # Sorted: the lookup is a set, so same-leaf classes in different
-            # namespaces would otherwise bind nondeterministically.
-            for candidate_qn in sorted(self.simple_name_lookup[leaf_name]):
-                if candidate_qn == exclude_qn:
-                    continue
-                node_type = self.function_registry.get(candidate_qn)
-                if node_type in {NodeType.CLASS, NodeType.TYPE}:
-                    # An out-of-class nested definition keeps `Outer::Inner` as
-                    # one qn segment; normalise before the suffix check or
-                    # `::Inner` never matches `.Inner`.
-                    normalized_candidate = candidate_qn.replace(
-                        cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT
-                    )
-                    if normalized_candidate.endswith(
-                        f".{class_name_normalized}"
-                    ) and self._is_cpp_defined(candidate_qn):
-                        return candidate_qn, True
-
+        if candidate_qn := next(
+            self._cpp_classes_ending_with(class_name_normalized, exclude_qn), None
+        ):
+            return candidate_qn, True
         return f"{module_qn}.{class_name_normalized}", False
+
+    def _cpp_classes_ending_with(
+        self, class_name_normalized: str, exclude_qn: str | None = None
+    ) -> Iterator[str]:
+        leaf_name = class_name_normalized.rsplit(cs.SEPARATOR_DOT, 1)[-1]
+        if leaf_name not in self.simple_name_lookup:
+            return
+        # Sorted: the lookup is a set, so same-leaf classes in different
+        # namespaces would otherwise bind nondeterministically.
+        for candidate_qn in sorted(self.simple_name_lookup[leaf_name]):
+            if candidate_qn == exclude_qn:
+                continue
+            if self.function_registry.get(candidate_qn) in _CPP_CLASS_NODE_TYPES:
+                # An out-of-class nested definition keeps `Outer::Inner` as
+                # one qn segment; normalise before the suffix check or
+                # `::Inner` never matches `.Inner`.
+                normalized_candidate = candidate_qn.replace(
+                    cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT
+                )
+                if normalized_candidate.endswith(
+                    f".{class_name_normalized}"
+                ) and self._is_cpp_defined(candidate_qn):
+                    yield candidate_qn
+
+    def _resolve_cpp_definition_class(
+        self, class_lookup: CppClassLookup, module_qn: str
+    ) -> str | None:
+        """The class an out-of-line definition in *module_qn* binds to, or None.
+
+        Run once every class is registered. A class at a path C++ looks up
+        wins; after that, the leaf match below.
+        """
+        candidates = out_of_line.scope_candidates(class_lookup)
+        if class_qn := self._find_namespace_scoped_cpp_class(candidates, module_qn):
+            return class_qn
+        # Nothing at a looked-up path. A using-directive, an alias in a header,
+        # or a namespace the parse lost can still put the class elsewhere, so
+        # the leaf match stands in, on the innermost and the bare spelling as
+        # before, but only for a class nested no deeper than the qualifier
+        # written says: `Writer` is not `Impl::Writer` or `Outer::log::Writer`.
+        # No class at all leaves the definition unattached rather than
+        # misattached (#3137).
+        nested: list[str] = []
+        for candidate in dict.fromkeys((candidates[0], candidates[-1])):
+            for class_qn in self._cpp_classes_ending_with(candidate):
+                if not self._is_cpp_class_visible_from(class_qn, module_qn):
+                    continue
+                if not self._nests_beyond(class_qn, class_lookup.name):
+                    return class_qn
+                nested.append(class_qn)
+        # A nested class is reached only through an alias its own header
+        # declares (`using Inner = Outer::Inner;`), the usual way a header
+        # publishes one, and only when that alias names exactly this class.
+        # An alias in some other header needs the includes followed.
+        return next(
+            (
+                class_qn
+                for class_qn in dict.fromkeys(nested)
+                if self._header_alias_names(class_qn, class_lookup)
+            ),
+            None,
+        )
+
+    def _header_alias_names(self, class_qn: str, class_lookup: CppClassLookup) -> bool:
+        if (path := self._cpp_class_file(class_qn)) is None or (
+            through := out_of_line.header_alias_lookup(path, class_lookup)
+        ) is None:
+            return False
+        return self._cpp_class_scoped_path(class_qn) in out_of_line.scope_candidates(
+            through
+        )
+
+    def _cpp_class_file(self, class_qn: str) -> Path | None:
+        # The file on disk that declares the class: its module's on a full or
+        # incremental run alike, else the path its rehydrated node records.
+        owner = self._cpp_class_module_qn(class_qn)
+        if owner is not None and (path := self.module_qn_to_file_path.get(owner)):
+            return path
+        if rehydrated := self.rehydrated_definition_paths.get(class_qn):
+            return self.repo_path / rehydrated
+        return None
+
+    def _find_namespace_scoped_cpp_class(
+        self, paths: list[str], module_qn: str
+    ) -> str | None:
+        """The class declared at the first of *paths* that holds one, or None.
+
+        A path is dotted and counted from the class's module: `ns.log.Writer`
+        is `proj.db.log_writer.h.ns.log.Writer` and never
+        `proj.db.impl.h.ns.Impl.Writer`. Sorted, so the same registry answers
+        the same way whatever order its classes were registered in.
+        """
+        leaf = paths[0].rsplit(cs.SEPARATOR_DOT, 1)[-1]
+        if leaf not in self.simple_name_lookup:
+            return None
+        wanted = set(paths)
+        found: dict[str, str] = {}
+        for candidate_qn in sorted(self.simple_name_lookup[leaf]):
+            if self.function_registry.get(candidate_qn) not in _CPP_CLASS_NODE_TYPES:
+                continue
+            path = self._cpp_class_scoped_path(candidate_qn)
+            if (
+                path in wanted
+                and path not in found
+                and self._is_cpp_defined(candidate_qn)
+                and self._is_cpp_class_visible_from(candidate_qn, module_qn)
+            ):
+                found[path] = candidate_qn
+        return next((found[path] for path in paths if path in found), None)
+
+    def _cpp_class_module_qn(self, class_qn: str) -> str | None:
+        # The module recorded at class ingest. A class rehydrated on an
+        # incremental run has no record; its module is the longest indexed
+        # prefix, which the run seeds for every unchanged file.
+        return self.class_owner_module.get(class_qn) or module_qn_for_entity(
+            class_qn, self.module_qn_to_file_path
+        )
+
+    def _cpp_class_scoped_path(self, class_qn: str) -> str | None:
+        # The class qn after its module's, `::` read as `.`.
+        module_qn = self._cpp_class_module_qn(class_qn)
+        if module_qn is None or not class_qn.startswith(
+            f"{module_qn}{cs.SEPARATOR_DOT}"
+        ):
+            return None
+        return class_qn[len(module_qn) + 1 :].replace(
+            cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT
+        )
+
+    def _is_cpp_class_visible_from(self, class_qn: str, module_qn: str) -> bool:
+        # A class defined in another translation unit's source file (a .cc,
+        # not a header) is local to that unit: no other file can define its
+        # members. `struct Impl::Writer {}` in db/impl.cc is no candidate for
+        # db/log_writer.cc's `Writer::AddRecord` (#3137).
+        owner = self._cpp_class_module_qn(class_qn)
+        if owner is None or owner == module_qn:
+            return True
+        if (path := self.module_qn_to_file_path.get(owner)) is not None:
+            return not path.name.endswith(cs.C_CPP_SOURCE_EXTENSIONS)
+        rehydrated = self.rehydrated_definition_paths.get(class_qn)
+        return rehydrated is None or not rehydrated.endswith(cs.C_CPP_SOURCE_EXTENSIONS)
+
+    def _nests_beyond(self, class_qn: str, written: str) -> bool:
+        """Whether *class_qn* sits in a class or function *written* does not name.
+
+        *written* is the dotted qualifier the definition wrote: `Iterator`
+        reaches no `SkipList.Iterator`, while `SkipList.Iterator` does.
+        """
+        segments = class_qn.split(cs.SEPARATOR_DOT)
+        wanted = written.count(cs.SEPARATOR_DOT) + 1
+        named = 0
+        while segments and named < wanted:
+            named += segments.pop().count(cs.SEPARATOR_DOUBLE_COLON) + 1
+        # `struct Outer::Inner {}` keeps its qualifier in its own segment;
+        # one the definition did not write may name a class, so it counts.
+        if named > wanted:
+            return True
+        scope = cs.SEPARATOR_DOT.join(segments)
+        while scope:
+            if self.function_registry.get(scope) in _CPP_ENCLOSING_DEFINITION_TYPES:
+                return True
+            scope = scope.rpartition(cs.SEPARATOR_DOT)[0]
+        return False
 
     def _is_cpp_defined(self, qn: str) -> bool:
         # A C++ out-of-class method may only bind to a class defined in a C/C++
@@ -790,11 +1062,9 @@ class FunctionIngestMixin:
 
         # Scope-first (see resolve_deferred_cpp_methods): the enclosing
         # namespaces distinguish same-leaf classes.
-        namespace_path = cs.SEPARATOR_DOT.join(
-            cpp_utils.extract_namespace_path(func_node)
-        )
+        class_lookup = out_of_line.class_lookup(func_node, class_name)
         class_qn, resolved = self._resolve_cpp_scoped_class(
-            class_name, namespace_path, module_qn
+            class_lookup, class_name, module_qn
         )
         file_path = self.module_qn_to_file_path.get(module_qn)
         # The out-of-class DEFINITION carries the return type; record it here (keyed
@@ -812,7 +1082,7 @@ class FunctionIngestMixin:
             self._defer_cpp_out_of_class(
                 func_node,
                 module_qn,
-                class_name,
+                class_lookup,
                 class_qn,
                 file_path,
                 return_type,
@@ -821,18 +1091,19 @@ class FunctionIngestMixin:
         return True
 
     def _resolve_cpp_scoped_class(
-        self, class_name: str, namespace_path: str, module_qn: str
+        self, class_lookup: CppClassLookup, class_name: str, module_qn: str
     ) -> tuple[str, bool]:
-        candidates = [class_name]
-        if namespace_path:
-            candidates.insert(0, f"{namespace_path}{cs.SEPARATOR_DOT}{class_name}")
-        resolved = False
-        class_qn = ""
-        for candidate in candidates:
-            class_qn, resolved = self._resolve_cpp_class_qn(candidate, module_qn)
-            if resolved:
-                break
-        return class_qn, resolved
+        # Only a class at the innermost path C++ looks up binds here.
+        # Anything else waits for resolve_deferred_cpp_methods: a closer class
+        # than the one registered by now may sit in a header parsed later, so
+        # binding to an outer namespace's class, or a same-leaf class, would
+        # depend on file names (#3137).
+        if class_qn := self._find_namespace_scoped_cpp_class(
+            out_of_line.scope_candidates(class_lookup)[:1], module_qn
+        ):
+            return class_qn, True
+        normalized = class_name.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
+        return f"{module_qn}{cs.SEPARATOR_DOT}{normalized}", False
 
     def _ingest_resolved_cpp_out_of_class(
         self,
@@ -891,7 +1162,7 @@ class FunctionIngestMixin:
         self,
         func_node: Node,
         module_qn: str,
-        class_name: str,
+        class_lookup: CppClassLookup,
         class_qn: str,
         file_path: Path | None,
         return_type: str | None,
@@ -916,6 +1187,12 @@ class FunctionIngestMixin:
             cs.KEY_NAME_START_COL: _name_start_point(func_node)[1],
             cs.KEY_END_LINE: func_node.end_point[0] + 1,
             cs.KEY_DOCSTRING: self._get_docstring(func_node, cs.SupportedLanguage.CPP),
+            # `void V::f() {}` with `V` a namespace is a namespace function,
+            # not a member of an unseen class: its linkage decides (bot review
+            # on PR #2952). A real out-of-line member stays unexported.
+            cs.KEY_IS_EXPORTED: export_detection.is_exported(
+                func_node, method_name, cs.SupportedLanguage.CPP
+            ),
         }
         if file_path is not None and self.repo_path is not None:
             props[cs.KEY_PATH] = cached_relative_path(
@@ -931,17 +1208,15 @@ class FunctionIngestMixin:
         self._deferred_cpp_methods.append(
             _DeferredMethod(
                 method_name=method_name,
-                class_name=class_name,
+                class_lookup=class_lookup,
                 fallback_class_qn=class_qn,
                 method_props=props,
                 return_type=return_type,
                 module_qn=module_qn,
-                namespace_path=cs.SEPARATOR_DOT.join(
-                    cpp_utils.extract_namespace_path(func_node)
-                ),
                 start_line=func_node.start_point[0] + 1,
                 start_col=func_node.start_point[1],
                 end_line=func_node.end_point[0] + 1,
+                end_col=func_node.end_point[1],
                 lang_queries=lang_queries,
                 signature=cpp_overload_signature(func_node),
             )
@@ -958,89 +1233,89 @@ class FunctionIngestMixin:
         if not deferred:
             return 0
 
+        # After every file's own pass: what it registers is C++'s (issue #3954).
         ingested = 0
-        for entry in deferred:
-            class_qn, resolved = self._resolve_deferred_cpp_class(entry)
-            method_qn = f"{class_qn}.{entry.method_name}"
-            if entry.signature is not None:
-                method_qn = self.function_registry.register_overload_qn(
-                    method_qn, entry.signature, entry.start_line, entry.start_col
-                )
-            # Record the binding so Pass-3 call attribution reuses this exact
-            # decision rather than re-resolve and diverge.
-            self.cpp_out_of_class_methods[(entry.module_qn, entry.start_line)] = (
-                method_qn,
-                class_qn,
-            )
-            self.function_locations[
-                (entry.module_qn, entry.start_line, entry.start_col)
-            ] = FunctionLocation(
-                label=cs.NodeLabel.METHOD.value,
-                qualified_name=method_qn,
-                container_qn=class_qn,
-            )
-
-            props = dict(entry.method_props)
-            props[cs.KEY_QUALIFIED_NAME] = method_qn
-            if entry.signature is not None:
-                props[cs.KEY_SIGNATURE] = entry.signature.text
-            if isinstance(path := props.get(cs.KEY_PATH), str):
-                self.cpp_definition_spans.setdefault(path, []).append(
-                    CppDefinitionSpan(
-                        entry.start_line,
-                        entry.end_line,
-                        cs.NodeLabel.METHOD.value,
-                        method_qn,
-                    )
-                )
-
-            logger.debug(ls.METHOD_FOUND.format(name=entry.method_name, qn=method_qn))
-            self.ingestor.ensure_node_batch(cs.NodeLabel.METHOD, props)
-            emit_endpoints(
-                self.ingestor,
-                cs.NodeLabel.METHOD,
-                method_qn,
-                props.get(cs.KEY_DECORATORS),
-            )
-            self.function_registry[method_qn] = NodeType.METHOD
-            self.simple_name_lookup[entry.method_name].add(method_qn)
-            if entry.return_type:
-                self.method_return_types[method_qn] = entry.return_type
-
-            if resolved or class_qn in self.function_registry:
-                self.ingestor.ensure_relationship_batch(
-                    (cs.NodeLabel.CLASS, cs.KEY_QUALIFIED_NAME, class_qn),
-                    cs.RelationshipType.DEFINES_METHOD,
-                    (cs.NodeLabel.METHOD, cs.KEY_QUALIFIED_NAME, method_qn),
-                )
-            else:
-                # The class never resolved (not parsed, or its declaration is
-                # macro-corrupted); a DEFINES_METHOD to the phantom fallback qn
-                # would be dropped and orphan the method, so anchor it to its
-                # module instead.
-                self.ingestor.ensure_relationship_batch(
-                    (cs.NodeLabel.MODULE, cs.KEY_QUALIFIED_NAME, entry.module_qn),
-                    cs.RelationshipType.DEFINES,
-                    (cs.NodeLabel.METHOD, cs.KEY_QUALIFIED_NAME, method_qn),
-                )
-            ingested += 1
-
+        with self.function_registry.in_language(cs.SupportedLanguage.CPP):
+            for entry in deferred:
+                self._ingest_deferred_cpp_method(entry)
+                ingested += 1
         self._deferred_cpp_methods = []
         return ingested
 
+    def _ingest_deferred_cpp_method(self, entry: _DeferredMethod) -> None:
+        class_qn, resolved = self._resolve_deferred_cpp_class(entry)
+        method_qn = f"{class_qn}.{entry.method_name}"
+        if entry.signature is not None:
+            method_qn = self.function_registry.register_overload_qn(
+                method_qn, entry.signature, entry.start_line, entry.start_col
+            )
+        # Record the binding so Pass-3 call attribution reuses this exact
+        # decision rather than re-resolve and diverge.
+        self.cpp_out_of_class_methods[(entry.module_qn, entry.start_line)] = (
+            method_qn,
+            class_qn,
+        )
+        self.function_locations[
+            (entry.module_qn, entry.start_line, entry.start_col)
+        ] = FunctionLocation(
+            label=cs.NodeLabel.METHOD.value,
+            qualified_name=method_qn,
+            container_qn=class_qn,
+        )
+
+        props = dict(entry.method_props)
+        props[cs.KEY_QUALIFIED_NAME] = method_qn
+        if entry.signature is not None:
+            props[cs.KEY_SIGNATURE] = entry.signature.text
+        if isinstance(path := props.get(cs.KEY_PATH), str):
+            self.cpp_definition_spans.setdefault(path, []).append(
+                CppDefinitionSpan(
+                    entry.start_line,
+                    entry.end_line,
+                    cs.NodeLabel.METHOD.value,
+                    method_qn,
+                    entry.start_col,
+                    entry.end_col,
+                )
+            )
+
+        logger.debug(ls.METHOD_FOUND.format(name=entry.method_name, qn=method_qn))
+        self.ingestor.ensure_node_batch(cs.NodeLabel.METHOD, props)
+        emit_endpoints(
+            self.ingestor,
+            cs.NodeLabel.METHOD,
+            method_qn,
+            props.get(cs.KEY_DECORATORS),
+        )
+        self.function_registry[method_qn] = NodeType.METHOD
+        self.simple_name_lookup[entry.method_name].add(method_qn)
+        if entry.return_type:
+            self.method_return_types[method_qn] = entry.return_type
+
+        if resolved or class_qn in self.function_registry:
+            self.ingestor.ensure_relationship_batch(
+                (cs.NodeLabel.CLASS, cs.KEY_QUALIFIED_NAME, class_qn),
+                cs.RelationshipType.DEFINES_METHOD,
+                (cs.NodeLabel.METHOD, cs.KEY_QUALIFIED_NAME, method_qn),
+            )
+        else:
+            # The class never resolved (not parsed, or its declaration is
+            # macro-corrupted); a DEFINES_METHOD to the phantom fallback qn
+            # would be dropped and orphan the method, so anchor it to its
+            # module instead.
+            self.ingestor.ensure_relationship_batch(
+                (cs.NodeLabel.MODULE, cs.KEY_QUALIFIED_NAME, entry.module_qn),
+                cs.RelationshipType.DEFINES,
+                (cs.NodeLabel.METHOD, cs.KEY_QUALIFIED_NAME, method_qn),
+            )
+
     def _resolve_deferred_cpp_class(self, entry: _DeferredMethod) -> tuple[str, bool]:
         # Scope-first: the namespace-qualified name distinguishes same-leaf
-        # classes (ast::Type vs ast::analysis::Type); the raw written qualifier
-        # is the fallback for other scopes.
-        candidates = [entry.class_name]
-        if entry.namespace_path:
-            candidates.insert(
-                0, f"{entry.namespace_path}{cs.SEPARATOR_DOT}{entry.class_name}"
-            )
-        for candidate in candidates:
-            real_class_qn, resolved = self._resolve_cpp_class_qn(candidate, "")
-            if resolved:
-                return real_class_qn, True
+        # classes (ast::Type vs ast::analysis::Type).
+        if class_qn := self._resolve_cpp_definition_class(
+            entry.class_lookup, entry.module_qn
+        ):
+            return class_qn, True
         return entry.fallback_class_qn, False
 
     def _defer_go_receiver_method(self, func_node: Node, module_qn: str) -> bool:
@@ -1070,12 +1345,14 @@ class FunctionIngestMixin:
         type recovery destroyed); otherwise it is dropped as a macro
         invocation. Returns the number registered.
         """
-        deferred = self._deferred_cpp_artifacts
-        registered = sum(
-            1 for entry in deferred if self._resolve_one_cpp_artifact(entry)
-        )
-        deferred.clear()
-        return registered
+        # After every file's own pass: what it registers is C++'s (issue #3954).
+        with self.function_registry.in_language(cs.SupportedLanguage.CPP):
+            deferred = self._deferred_cpp_artifacts
+            registered = sum(
+                1 for entry in deferred if self._resolve_one_cpp_artifact(entry)
+            )
+            deferred.clear()
+            return registered
 
     def resolve_deferred_cpp_prototypes(self) -> int:
         """Register held-back free-function prototypes without a definition.
@@ -1087,41 +1364,43 @@ class FunctionIngestMixin:
         dropped so calls and dead-code see one node per function. Returns
         the number registered.
         """
+        # After every file's own pass: what it registers is C++'s (issue #3954).
         deferred = self._deferred_cpp_prototypes
         registered = 0
-        for entry in deferred:
-            file_path = self.module_qn_to_file_path.get(entry.module_qn)
-            resolution = self._resolve_function_identity(
-                entry.func_node,
-                entry.module_qn,
-                cs.SupportedLanguage.CPP,
-                entry.lang_config,
-                file_path,
-            )
-            if not resolution:
-                continue
-            prefix = f"{entry.module_qn}{cs.SEPARATOR_DOT}"
-            qn = resolution.qualified_name
-            ns_qn = qn[len(prefix) :] if qn.startswith(prefix) else qn
-            simple = ns_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
-            suffix = f"{cs.SEPARATOR_DOT}{ns_qn}"
-            if any(
-                candidate.endswith(suffix)
-                and self.function_registry.get(candidate) == NodeType.FUNCTION
-                for candidate in self.function_registry.find_ending_with(simple)
-            ):
-                continue
-            self._register_function(
-                entry.func_node,
-                resolution,
-                entry.module_qn,
-                cs.SupportedLanguage.CPP,
-                entry.lang_config,
-                entry.lang_queries,
-            )
-            if return_type := cpp_utils.extract_return_type_name(entry.func_node):
-                self.method_return_types[resolution.qualified_name] = return_type
-            registered += 1
+        with self.function_registry.in_language(cs.SupportedLanguage.CPP):
+            for entry in deferred:
+                file_path = self.module_qn_to_file_path.get(entry.module_qn)
+                resolution = self._resolve_function_identity(
+                    entry.func_node,
+                    entry.module_qn,
+                    cs.SupportedLanguage.CPP,
+                    entry.lang_config,
+                    file_path,
+                )
+                if not resolution:
+                    continue
+                prefix = f"{entry.module_qn}{cs.SEPARATOR_DOT}"
+                qn = resolution.qualified_name
+                ns_qn = qn[len(prefix) :] if qn.startswith(prefix) else qn
+                simple = ns_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
+                suffix = f"{cs.SEPARATOR_DOT}{ns_qn}"
+                if any(
+                    candidate.endswith(suffix)
+                    and self.function_registry.get(candidate) == NodeType.FUNCTION
+                    for candidate in self.function_registry.find_ending_with(simple)
+                ):
+                    continue
+                self._register_function(
+                    entry.func_node,
+                    resolution,
+                    entry.module_qn,
+                    cs.SupportedLanguage.CPP,
+                    entry.lang_config,
+                    entry.lang_queries,
+                )
+                if return_type := cpp_utils.extract_return_type_name(entry.func_node):
+                    self.method_return_types[resolution.qualified_name] = return_type
+                registered += 1
         deferred.clear()
         return registered
 
@@ -1223,7 +1502,10 @@ class FunctionIngestMixin:
         # and DEFINES_METHOD parent anchored to the real type node, not a phantom
         # under the method's own module.
         same_file = f"{module_qn}{cs.SEPARATOR_DOT}{receiver_type}"
-        if self.function_registry.get(same_file) is not None:
+        if (
+            self.function_registry.get(same_file) is not None
+            and self._go_type_module(same_file) == module_qn
+        ):
             return same_file
         method_file = self.module_qn_to_file_path.get(module_qn)
         visible = sorted(
@@ -1231,7 +1513,7 @@ class FunctionIngestMixin:
             for qn in self.simple_name_lookup.get(receiver_type, set())
             if self.function_registry.get(qn) in _GO_TYPE_NODE_TYPES
             and self._go_type_visible_from(
-                qn.rsplit(cs.SEPARATOR_DOT, 1)[0], module_qn, method_file
+                self._go_type_module(qn), module_qn, method_file
             )
         )
         if len(visible) > 1:
@@ -1248,9 +1530,28 @@ class FunctionIngestMixin:
             visible = building or visible
         return visible[0] if visible else same_file
 
+    def _go_type_module(self, type_qn: str) -> str:
+        # The module whose file the visibility checks read: the type's qn's
+        # parent, as Go declares types at a package's top level, unless
+        # another language declared it. A C# class `proj.Core.Util.T` of
+        # `namespace Util` in `Core.cs` sits under Go's module
+        # `proj.Core.Util` (`Core/Util.go`) and is `Core.cs`'s all the same,
+        # so it takes no Go method there (#3944).
+        derived = type_qn.rsplit(cs.SEPARATOR_DOT, 1)[0]
+        owner = self.class_owner_module.get(type_qn)
+        if owner is None or owner == derived:
+            return derived
+        owner_file = self.module_qn_to_file_path.get(owner)
+        if (
+            owner_file is not None
+            and get_language_for_extension(owner_file.suffix) != cs.SupportedLanguage.GO
+        ):
+            return owner
+        return derived
+
     def _go_type_rel_file(self, type_qn: str) -> str:
         return go_utils.rel_file(
-            self.module_qn_to_file_path.get(type_qn.rsplit(cs.SEPARATOR_DOT, 1)[0]),
+            self.module_qn_to_file_path.get(self._go_type_module(type_qn)),
             self.repo_path,
         )
 
@@ -1261,6 +1562,14 @@ class FunctionIngestMixin:
         # declaration is additionally compiled only under `go test`, so it is
         # invisible to non-test files even inside the same package.
         type_file = self.module_qn_to_file_path.get(type_module)
+        # Only a Go type takes a Go method: `class T` of an `a.py` beside the
+        # package's `type T` is no receiver, and the Rust engine, which reads
+        # Go's files alone, never offers it (#3944 review).
+        if (
+            type_file is not None
+            and get_language_for_extension(type_file.suffix) != cs.SupportedLanguage.GO
+        ):
+            return False
         method_is_test = method_file is not None and method_file.stem.endswith(
             cs.GO_TEST_FILE_SUFFIX
         )
@@ -1300,62 +1609,71 @@ class FunctionIngestMixin:
         if not deferred:
             return 0
 
-        for entry in deferred:
-            container_qn = self._resolve_go_container_qn(
-                entry.module_qn, entry.receiver_type
-            )
-            container_type = self.function_registry.get(container_qn)
-            container_label = (
-                cs.NodeLabel(container_type.value)
-                if container_type is not None
-                else cs.NodeLabel.CLASS
-            )
-            method_qn = ingest_method(
-                method_node=entry.method_node,
-                container_qn=container_qn,
-                container_type=container_label,
-                ingestor=self.ingestor,
-                function_registry=self.function_registry,
-                simple_name_lookup=self.simple_name_lookup,
-                get_docstring_func=self._get_docstring,
-                language=cs.SupportedLanguage.GO,
-                file_path=entry.file_path,
-                repo_path=self.repo_path,
-                # An undeclared receiver keeps the same-file fallback qn; the
-                # deferred link verifies the container and anchors to the
-                # module instead of a phantom the database would drop.
-                defer_containment=self._deferred_parent_links,
-                module_qn=entry.module_qn,
-                type_fact_sink=self.pending_type_facts,
-                parameter_type_sink=self.pending_parameter_types,
-            )
-            if method_qn is not None:
-                self._register_go_name_alias(
-                    entry.module_qn,
-                    entry.method_node,
-                    FunctionLocation(
+        # After every file's own pass: what it registers is Go's (issue #3954).
+        with self.function_registry.in_language(cs.SupportedLanguage.GO):
+            for entry in deferred:
+                container_qn = self._resolve_go_container_qn(
+                    entry.module_qn, entry.receiver_type
+                )
+                container_type = self.function_registry.get(container_qn)
+                container_label = (
+                    cs.NodeLabel(container_type.value)
+                    if container_type is not None
+                    else cs.NodeLabel.CLASS
+                )
+                method_qn = ingest_method(
+                    method_node=entry.method_node,
+                    container_qn=container_qn,
+                    container_type=container_label,
+                    ingestor=self.ingestor,
+                    function_registry=self.function_registry,
+                    simple_name_lookup=self.simple_name_lookup,
+                    get_docstring_func=self._get_docstring,
+                    language=cs.SupportedLanguage.GO,
+                    file_path=entry.file_path,
+                    repo_path=self.repo_path,
+                    # An undeclared receiver keeps the same-file fallback qn; the
+                    # deferred link verifies the container and anchors to the
+                    # module instead of a phantom the database would drop.
+                    defer_containment=self._deferred_parent_links,
+                    module_qn=entry.module_qn,
+                    type_fact_sink=self.pending_type_facts,
+                    parameter_type_sink=self.pending_parameter_types,
+                )
+                if method_qn is not None:
+                    location = FunctionLocation(
                         label=cs.NodeLabel.METHOD.value,
                         qualified_name=method_qn,
                         container_qn=container_qn,
-                    ),
-                )
-                rel_file = go_utils.rel_file(entry.file_path, self.repo_path)
-                self.go_methods[method_qn] = go_interfaces.GoMethodSpec(
-                    go_interfaces.signature(entry.method_node),
-                    go_utils.package_key(
-                        rel_file, self.go_package_names.get(entry.module_qn)
-                    ),
-                    rel_file,
-                )
-            # Record the method's return type so a chained call `c.Root().Run()`
-            # resolves `Run` on the type `Root()` returns.
-            method_name = self._extract_function_name(entry.method_node)
-            if method_name and (
-                return_type := go_utils.extract_return_type_name(entry.method_node)
-            ):
-                self.method_return_types[
-                    f"{container_qn}{cs.SEPARATOR_DOT}{method_name}"
-                ] = return_type
+                    )
+                    # Keyed at the declaration as well, as a plain function is:
+                    # the call pass and a type declared in the body find their
+                    # method there. Rebuilt from the receiver instead, a second
+                    # build's copy (`T.M@3`) was taken for the first's `T.M`
+                    # (issue #3951).
+                    self.function_locations[
+                        function_span_key(entry.module_qn, entry.method_node)
+                    ] = location
+                    self._register_go_name_alias(
+                        entry.module_qn, entry.method_node, location
+                    )
+                    rel_file = go_utils.rel_file(entry.file_path, self.repo_path)
+                    self.go_methods[method_qn] = go_interfaces.GoMethodSpec(
+                        go_interfaces.signature(entry.method_node),
+                        go_utils.package_key(
+                            rel_file, self.go_package_names.get(entry.module_qn)
+                        ),
+                        rel_file,
+                    )
+                # Record the method's return type so a chained call `c.Root().Run()`
+                # resolves `Run` on the type `Root()` returns.
+                method_name = self._extract_function_name(entry.method_node)
+                if method_name and (
+                    return_type := go_utils.extract_return_type_name(entry.method_node)
+                ):
+                    self.method_return_types[
+                        f"{container_qn}{cs.SEPARATOR_DOT}{method_name}"
+                    ] = return_type
         ingested = len(deferred)
         self._deferred_go_methods = []
         return ingested
@@ -1382,13 +1700,20 @@ class FunctionIngestMixin:
         func_name = cpp_utils.extract_function_name(func_node)
         if not func_name:
             if func_node.type == cs.TS_CPP_LAMBDA_EXPRESSION:
-                func_name = f"{cs.PREFIX_LAMBDA}{func_node.start_point[0]}_{func_node.start_point[1]}"
+                func_name = (
+                    f"{'lambda_'}{func_node.start_point[0]}_{func_node.start_point[1]}"
+                )
             else:
                 return None
 
         func_qn = cpp_utils.build_qualified_name(func_node, module_qn, func_name)
-        is_exported = cpp_utils.is_exported(func_node)
-        return FunctionResolution(func_qn, func_name, is_exported)
+        module_exported = cpp_utils.is_exported(func_node)
+        is_exported = module_exported or export_detection.is_exported(
+            func_node, func_name, cs.SupportedLanguage.CPP
+        )
+        return FunctionResolution(
+            func_qn, func_name, is_exported, module_exported=module_exported
+        )
 
     def _resolve_generic_function(
         self,
@@ -1484,9 +1809,12 @@ class FunctionIngestMixin:
             # (the is_property pattern).
             func_props[cs.KEY_IS_MACRO] = True
         logger.debug(
-            ls.FUNC_FOUND.format(name=resolution.name, qn=resolution.qualified_name)
+            f"  Found Function: {resolution.name} (qn: {resolution.qualified_name})"
         )
         self.ingestor.ensure_node_batch(cs.NodeLabel.FUNCTION, func_props)
+        self._mark_c_internal_linkage(
+            resolution.qualified_name, module_qn, language, func_props
+        )
         func_path = func_props.get(cs.KEY_PATH)
         queue_type_facts(
             self.pending_type_facts,
@@ -1523,6 +1851,11 @@ class FunctionIngestMixin:
             resolution.qualified_name,
             resolution.is_exported,
             language,
+        )
+        mark_rust_visibility(
+            self.function_registry,
+            resolution.qualified_name,
+            func_props.get(cs.KEY_RUST_VISIBILITY),
         )
         # Keyed by the UNIQUE qn, since a collision rename above (issue #1017)
         # is the key Pass-3 will look this up by.
@@ -1594,6 +1927,18 @@ class FunctionIngestMixin:
             func_node, resolution, module_qn, language, lang_config
         )
 
+    def _mark_c_internal_linkage(
+        self,
+        qualified_name: str,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+        func_props: PropertyDict,
+    ) -> None:
+        # Only its own translation unit can call a `static` function, so call
+        # resolution needs the module that defines it (#3154).
+        if language in cs.C_FAMILY_LANGUAGES and has_internal_linkage(func_props):
+            self.function_registry.mark_internal_linkage(qualified_name, module_qn)
+
     def _mark_js_ts_name_scope(
         self, func_node: Node, qualified_name: str, func_props: PropertyDict
     ) -> None:
@@ -1603,6 +1948,9 @@ class FunctionIngestMixin:
             # #2435), and the persisted mark keeps that across incremental runs.
             func_props[cs.KEY_IS_OBJECT_MEMBER] = True
             self.function_registry.mark_object_member(qualified_name)
+            js_ts_utils.mark_js_ts_object_binding(
+                self.function_registry, func_props, qualified_name, func_node
+            )
         # A JS/TS function expression whose name only its own body can call:
         # bare-name resolution skips it everywhere else (issue #2402), and the
         # persisted property lets an incremental run's rehydrated registry
@@ -1664,6 +2012,17 @@ class FunctionIngestMixin:
         modifiers, decorators = extract_modifiers_and_decorators(
             func_node, lang_queries
         )
+        # The C++ highlights query captures no storage class, and neither
+        # query sees a `static` the definition inherits from an earlier
+        # declaration, a wrapped template or an anonymous namespace, so the
+        # internal linkage went unrecorded (#3154). Recorded as `static`, the
+        # specifier that gives it, so an incremental run restores it too.
+        if (
+            language in cs.C_FAMILY_LANGUAGES
+            and cs.CPP_KEYWORD_STATIC not in modifiers
+            and c_definition_has_internal_linkage(func_node, language)
+        ):
+            modifiers.append(cs.CPP_KEYWORD_STATIC)
         props: PropertyDict = {
             cs.KEY_QUALIFIED_NAME: resolution.qualified_name,
             cs.KEY_NAME: resolution.name,
@@ -1698,9 +2057,13 @@ class FunctionIngestMixin:
         props.update(type_facts_props(extract_type_facts(func_node, language)))
         if language == cs.SupportedLanguage.DART and dart_is_top_level_main(func_node):
             props[cs.KEY_IS_PROGRAM_MAIN] = True
+        if language == cs.SupportedLanguage.GO:
+            props.update(go_utils.return_type_props(func_node))
+        if language == cs.SupportedLanguage.RUST:
+            props.update(rs_utils.function_visibility_props(func_node))
         props.update(fingerprint_props(func_node))
         props.update(anchor_hash_props(func_node, decorators))
-        props.update(decorated_start_props(func_node))
+        props.update(decorated_start_props(func_node, language))
         return props
 
     def _create_function_relationships(
@@ -1724,6 +2087,10 @@ class FunctionIngestMixin:
         parent_type, parent_qn, parent_span = self._determine_function_parent(
             func_node, resolution.qualified_name, module_qn, lang_config, language
         )
+        # A C++ lambda is a value used where it is written, like a Rust
+        # closure below: an algorithm's comparator, a thread body, `auto sq =
+        # ...`. Its creation-site REFERENCES waits with the DEFINES for the
+        # parent's registered identity (issue #2732).
         self._emit_or_defer_defines(
             parent_type,
             parent_qn,
@@ -1731,6 +2098,10 @@ class FunctionIngestMixin:
             resolution.qualified_name,
             module_qn,
             parent_span=parent_span,
+            reference_child=(
+                language == cs.SupportedLanguage.CPP
+                and func_node.type == cs.TS_CPP_LAMBDA_EXPRESSION
+            ),
         )
 
         # A Rust closure is a value constructed at its definition site (a `.map`
@@ -1752,7 +2123,7 @@ class FunctionIngestMixin:
                 ),
             )
 
-        if resolution.is_exported and language == cs.SupportedLanguage.CPP:
+        if resolution.module_exported and language == cs.SupportedLanguage.CPP:
             self.ingestor.ensure_relationship_batch(
                 (cs.NodeLabel.MODULE, cs.KEY_QUALIFIED_NAME, module_qn),
                 cs.RelationshipType.EXPORTS,
@@ -1786,7 +2157,7 @@ class FunctionIngestMixin:
                 and grandparent.child_by_field_name(cs.FIELD_FUNCTION) == parent
             ):
                 func_type = (
-                    cs.PREFIX_ARROW
+                    "arrow"
                     if func_node.type == cs.TS_ARROW_FUNCTION
                     else cs.PREFIX_FUNC
                 )
@@ -2014,11 +2385,8 @@ class FunctionIngestMixin:
         from .csharp import utils as csharp_utils
 
         class_qn = self._csharp_scope_qn(class_node, module_qn, file_path)
-        cs_name, cs_params = csharp_utils.extract_method_signature(func_node)
-        method_qualified_name = None
-        if cs_name and cs_params:
-            param_sig = cs.SEPARATOR_COMMA_SPACE.join(cs_params)
-            method_qualified_name = f"{class_qn}.{cs_name}({param_sig})"
+        leaf = csharp_utils.member_qn_leaf(func_node)
+        method_qualified_name = f"{class_qn}.{leaf}" if leaf else None
 
         ingested_qn = ingest_method(
             func_node,
@@ -2096,8 +2464,14 @@ class FunctionIngestMixin:
         # Mirrors _determine_function_parent's walk: first function-like ancestor,
         # stopping at the module boundary.
         current = func_node.parent
-        while current is not None and current.type not in lang_config.module_node_types:
-            if current.type in lang_config.function_node_types:
+        while current is not None and (
+            current.type not in lang_config.module_node_types
+            or _is_cpp_block_declaration(current)
+        ):
+            if (
+                current.type in lang_config.function_node_types
+                and not _is_cpp_block_declaration(current)
+            ):
                 return current
             current = current.parent
         return None
@@ -2118,18 +2492,16 @@ class FunctionIngestMixin:
         method_name = cpp_utils.extract_function_name(enclosing)
         if not class_name or not method_name:
             return False
-        # Keep the FULL written qualifier (ns::Widget): _resolve_cpp_class_qn splits
-        # the leaf itself and its endswith guard needs the qualifier to tell
-        # same-leaf classes in different namespaces apart.
+        # Looked up exactly as the enclosing method's own class is, so the
+        # child hangs off the node that method was bound to.
         self._deferred_cpp_containment.append(
             _DeferredCppContainment(
                 child_qn=child_qn,
-                class_name=class_name,
+                class_lookup=out_of_line.class_lookup(enclosing, class_name),
                 method_name=method_name,
                 module_qn=module_qn,
-                namespace_path=cs.SEPARATOR_DOT.join(
-                    cpp_utils.extract_namespace_path(enclosing)
-                ),
+                is_lambda=func_node.type == cs.TS_CPP_LAMBDA_EXPRESSION,
+                parent_span=function_span_key(module_qn, enclosing),
             )
         )
         return True
@@ -2144,6 +2516,7 @@ class FunctionIngestMixin:
         fallback_label: str | None = None,
         fallback_qn: str | None = None,
         parent_span: FunctionSpanKey | None = None,
+        reference_child: bool = False,
     ) -> None:
         # Module nodes always exist, so module-parented edges emit directly. Any
         # other parent may be registered by a later pass (methods land after
@@ -2167,6 +2540,7 @@ class FunctionIngestMixin:
                 fallback_label=fallback_label,
                 fallback_qn=fallback_qn,
                 parent_span=parent_span,
+                reference_child=reference_child,
             )
         )
 
@@ -2273,6 +2647,12 @@ class FunctionIngestMixin:
                 rel_type,
                 (entry.child_label, cs.KEY_QUALIFIED_NAME, entry.child_qn),
             )
+            if entry.reference_child and parent_spec[0] != cs.NodeLabel.MODULE:
+                self.ingestor.ensure_relationship_batch(
+                    parent_spec,
+                    cs.RelationshipType.REFERENCES,
+                    (entry.child_label, cs.KEY_QUALIFIED_NAME, entry.child_qn),
+                )
             emitted += 1
         self._deferred_parent_links = []
         return emitted
@@ -2289,34 +2669,53 @@ class FunctionIngestMixin:
             return 0
         emitted = 0
         for entry in deferred:
-            # Try the namespace-scoped name first (alpha.Widget beats a same-leaf
-            # beta.Widget via the endswith guard), then the raw written qualifier
-            # for classes matched through other scopes.
-            candidates = [entry.class_name]
-            if entry.namespace_path:
-                candidates.insert(
-                    0, f"{entry.namespace_path}{cs.SEPARATOR_DOT}{entry.class_name}"
-                )
+            # The class resolves as the enclosing method's did (alpha.Widget
+            # beats a same-leaf beta.Widget), so the edge reaches its node.
             parent_spec = (
                 cs.NodeLabel.MODULE,
                 cs.KEY_QUALIFIED_NAME,
                 entry.module_qn,
             )
-            for candidate in candidates:
-                class_qn, resolved = self._resolve_cpp_class_qn(candidate, "")
-                parent_qn = f"{class_qn}{cs.SEPARATOR_DOT}{entry.method_name}"
-                if resolved and parent_qn in self.function_registry:
-                    parent_spec = (
-                        cs.NodeLabel.METHOD,
-                        cs.KEY_QUALIFIED_NAME,
-                        parent_qn,
-                    )
-                    break
+            recorded = (
+                self.function_locations.get(entry.parent_span)
+                if entry.parent_span is not None
+                else None
+            )
+            if (
+                recorded is not None
+                and recorded.label == cs.NodeLabel.METHOD.value
+                and recorded.qualified_name in self.function_registry
+            ):
+                # The method pass recorded the enclosing body's own identity,
+                # an overload's suffix included (bot review on PR #2745).
+                parent_spec = (
+                    cs.NodeLabel.METHOD,
+                    cs.KEY_QUALIFIED_NAME,
+                    recorded.qualified_name,
+                )
+            elif (
+                class_qn := self._resolve_cpp_definition_class(
+                    entry.class_lookup, entry.module_qn
+                )
+            ) and (
+                parent_qn := f"{class_qn}{cs.SEPARATOR_DOT}{entry.method_name}"
+            ) in self.function_registry:
+                parent_spec = (
+                    cs.NodeLabel.METHOD,
+                    cs.KEY_QUALIFIED_NAME,
+                    parent_qn,
+                )
             self.ingestor.ensure_relationship_batch(
                 parent_spec,
                 cs.RelationshipType.DEFINES,
                 (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, entry.child_qn),
             )
+            if entry.is_lambda and parent_spec[0] == cs.NodeLabel.METHOD:
+                self.ingestor.ensure_relationship_batch(
+                    parent_spec,
+                    cs.RelationshipType.REFERENCES,
+                    (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, entry.child_qn),
+                )
             emitted += 1
         self._deferred_cpp_containment = []
         return emitted
@@ -2346,7 +2745,11 @@ class FunctionIngestMixin:
         # (module.Type.Method); identity resolution alone gives the
         # receiver-dropping module.Method, a phantom, so a local type
         # declared in the method body would fall back to the module instead
-        # of its true lexical parent.
+        # of its true lexical parent. The method registers only after every
+        # file, so the span carries the parent to the deferred link, which
+        # reads the method's own record: a second build's copy (`T.M@3`),
+        # and a receiver type in a file parsed later than this one, are
+        # beyond the name rebuilt here (issue #3951).
         if (
             language == cs.SupportedLanguage.GO
             and go_utils.is_receiver_method(current)
@@ -2358,7 +2761,7 @@ class FunctionIngestMixin:
             return (
                 cs.NodeLabel.METHOD,
                 f"{container_qn}{cs.SEPARATOR_DOT}{method_name}",
-                None,
+                function_span_key(module_qn, current),
             )
         # Reuse the enclosing function's REGISTERED identity when its span is
         # claimed: structural re-derivation produces the pre-claim qn (an
@@ -2402,7 +2805,7 @@ class FunctionIngestMixin:
         # identity.
         span = (
             function_span_key(module_qn, current)
-            if language == cs.SupportedLanguage.CSHARP
+            if language in (cs.SupportedLanguage.CSHARP, cs.SupportedLanguage.CPP)
             else None
         )
         return parent_label, parent_qn, span
@@ -2420,7 +2823,18 @@ class FunctionIngestMixin:
             return cs.NodeLabel.MODULE, module_qn, None
 
         file_path = self.module_qn_to_file_path.get(module_qn)
-        while current and current.type not in lang_config.module_node_types:
+        while current and (
+            current.type not in lang_config.module_node_types
+            or (
+                language == cs.SupportedLanguage.CPP
+                and _is_cpp_block_declaration(current)
+            )
+        ):
+            if language == cs.SupportedLanguage.CPP and _is_cpp_block_declaration(
+                current
+            ):
+                current = current.parent
+                continue
             if current.type in lang_config.function_node_types:
                 parent = self._enclosing_function_parent(
                     current, func_qn, module_qn, lang_config, language, file_path

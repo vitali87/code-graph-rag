@@ -7,14 +7,20 @@
 # addition half of #1567).
 from __future__ import annotations
 
+import json
 import os
+import sqlite3
 from pathlib import Path
 
 import pytest
 
 from codebase_rag import constants as cs
+from codebase_rag import graph_updater
 from codebase_rag.checkout_state import state_file
+from codebase_rag.graph_dialects import DIALECT_SQLITE, get_dialect
 from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.parser_loader import load_parsers
+from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tests.test_incremental_deleted_dependents import (
     CPP,
     JAVA,
@@ -30,6 +36,12 @@ GO: dict[str, str] = {
     "go.mod": "module example.com/app\n\ngo 1.22\n",
     "base.go": "package app\n\ntype Base struct{}\n\nfunc (b Base) Run() int { return 1 }\n",
     "derived.go": "package app\n\nfunc Make() int {\n\tb := Base{}\n\treturn b.Run()\n}\n",
+}
+# No import: Lean needs one, but the only declaration of a name in a file
+# nothing imports is still the edge a clean index records, as a heuristic.
+LEAN: dict[str, str] = {
+    "Main.lean": "def run := Util.helper 1\n",
+    "Lib.lean": "def Util.helper (n : Nat) := n\n",
 }
 TYPESCRIPT: dict[str, str] = {
     "base.ts": "export class Base {\n  run(): number { return 1 }\n}\n",
@@ -59,6 +71,7 @@ def _add_after_cache(root: Path, rel: str, text: str) -> None:
         (cs.SupportedLanguage.CPP, CPP, "shape.h", "proj.shape"),
         (cs.SupportedLanguage.GO, GO, "base.go", "proj.derived.Make"),
         (cs.SupportedLanguage.TS, TYPESCRIPT, "base.ts", "proj.derived.Derived"),
+        (cs.SupportedLanguage.LEAN, LEAN, "Lib.lean", "proj.Main.run"),
     ],
     ids=[
         "java-base-class",
@@ -66,6 +79,7 @@ def _add_after_cache(root: Path, rel: str, text: str) -> None:
         "cpp-header",
         "go-call",
         "ts-base",
+        "lean-use",
     ],
 )
 def test_adding_a_file_reparses_the_files_that_waited_for_it(
@@ -221,6 +235,195 @@ def test_a_go_module_records_its_unresolved_calls(temp_repo: Path) -> None:
     assert "Run" in module[cs.KEY_UNRESOLVED_REFERENCES]
 
 
+def test_a_lean_module_records_the_names_it_could_not_resolve(
+    temp_repo: Path,
+) -> None:
+    """A Lean use may name a declaration of a file that is not there yet, so
+    its last part is what the file that will declare it is matched by: the
+    `helper` of `Util.helper`, as `def Util.helper` offers it."""
+    root = temp_repo / "proj"
+    _materialise(
+        root,
+        {
+            "Main.lean": (
+                "def run (local : Nat) := Util.helper local\ndef known := run 1\n"
+            )
+        },
+    )
+    store = _StatefulIngestor()
+    _index(store, root, cs.SupportedLanguage.LEAN, force=True)
+    module = store.nodes[(cs.NodeLabel.MODULE.value, "proj.Main")]
+    recorded = module[cs.KEY_UNRESOLVED_REFERENCES]
+    assert "helper" in recorded
+    # A local and a use that resolved are not waited on.
+    assert "local" not in recorded
+    assert "run" not in recorded
+
+
+def test_a_lean_module_does_not_wait_on_what_it_already_has(
+    temp_repo: Path,
+) -> None:
+    # Negative: a project type is declared already, and a keyword the
+    # grammar reads as a name in a command it cannot parse names nothing.
+    root = temp_repo / "proj"
+    _materialise(
+        root,
+        {
+            "Main.lean": (
+                "structure Point where\n  x : Nat\n\n"
+                "def run (p : Point) : Nat := if true then p.x else 0\n"
+                "def odd : IO Unit := do\n  for x in xs do\n    pure ()\n"
+            )
+        },
+    )
+    store = _StatefulIngestor()
+    _index(store, root, cs.SupportedLanguage.LEAN, force=True)
+    recorded = store.nodes[(cs.NodeLabel.MODULE.value, "proj.Main")][
+        cs.KEY_UNRESOLVED_REFERENCES
+    ]
+    assert "Point" not in recorded
+    assert not {"if", "then", "else", "for", "in", "do"} & set(recorded)
+
+
+LEAN_PACKAGE: dict[str, str] = {
+    "Main.lean": "import Lib.Base\n\ndef run := base\n",
+    "pkg/Lib/Base.lean": "def base := 1\n",
+}
+
+
+@pytest.mark.parametrize("lakefile", ["pkg/lakefile.toml", "pkg/lakefile.lean"])
+def test_a_lakefile_added_moves_the_imports_it_makes_resolve(
+    temp_repo: Path, lakefile: str
+) -> None:
+    # `pkg/` becomes a source root: `import Lib.Base` in the unchanged
+    # Main.lean is then `pkg/Lib/Base.lean`, as a clean index has it.
+    root = temp_repo / "proj"
+    _materialise(root, LEAN_PACKAGE)
+    store = _StatefulIngestor()
+    _index(store, root, cs.SupportedLanguage.LEAN, force=True)
+    _add_after_cache(root, lakefile, "")
+    _index(store, root, cs.SupportedLanguage.LEAN, force=False)
+
+    clean_root = temp_repo / "clean" / "proj"
+    clean_root.parent.mkdir()
+    _materialise(clean_root, {**LEAN_PACKAGE, lakefile: ""})
+    clean_store = _StatefulIngestor()
+    _index(clean_store, clean_root, cs.SupportedLanguage.LEAN, force=True)
+
+    def imports(store: _StatefulIngestor) -> set[tuple[str, ...]]:
+        return {
+            edge
+            for edge in _snapshot(store)[1]
+            if edge[1] == "proj.Main" and edge[2] == cs.RelationshipType.IMPORTS
+        }
+
+    assert ("Module", "proj.Main", "IMPORTS", "Module", "proj.pkg.Lib.Base") in imports(
+        clean_store
+    )
+    assert imports(store) == imports(clean_store)
+
+
+def test_a_lakefile_removed_moves_the_imports_it_made_resolve(
+    temp_repo: Path,
+) -> None:
+    root = temp_repo / "proj"
+    _materialise(root, {**LEAN_PACKAGE, "pkg/lakefile.toml": ""})
+    store = _StatefulIngestor()
+    _index(store, root, cs.SupportedLanguage.LEAN, force=True)
+    (root / "pkg" / "lakefile.toml").unlink()
+    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+    os.utime(root / "pkg", (cache_mtime + 1, cache_mtime + 1))
+    _index(store, root, cs.SupportedLanguage.LEAN, force=False)
+
+    clean_root = temp_repo / "clean" / "proj"
+    clean_root.parent.mkdir()
+    _materialise(clean_root, LEAN_PACKAGE)
+    clean_store = _StatefulIngestor()
+    _index(clean_store, clean_root, cs.SupportedLanguage.LEAN, force=True)
+    after, clean = _snapshot(store), _snapshot(clean_store)
+    main_edges = {edge for edge in after[1] if edge[1] == "proj.Main"}
+    assert main_edges == {edge for edge in clean[1] if edge[1] == "proj.Main"}
+    assert not [edge for edge in main_edges if edge[4] == "proj.pkg.Lib.Base"]
+
+
+def test_an_unchanged_lean_declaration_keeps_its_owner(temp_repo: Path) -> None:
+    # `Geo.lean`'s `Geo.Point` is `proj.Geo.Geo.Point`, which also starts with
+    # the module of `Geo/Geo.lean`. Editing only the file that extends it must
+    # still find it, as a clean index does.
+    files = {
+        "Geo.lean": "namespace Geo\nstructure Point where\n  x : Nat\nend Geo\n",
+        "Geo/Geo.lean": "def other := 1\n",
+        "Main.lean": "import Geo\n\nstructure P3 extends Geo.Point where\n  z : Nat\n",
+    }
+    root = temp_repo / "proj"
+    _materialise(root, files)
+    store = _StatefulIngestor()
+    _index(store, root, cs.SupportedLanguage.LEAN, force=True)
+    edited = files["Main.lean"] + "-- edited\n"
+    _add_after_cache(root, "Main.lean", edited)
+    _index(store, root, cs.SupportedLanguage.LEAN, force=False)
+
+    clean_root = temp_repo / "clean" / "proj"
+    clean_root.parent.mkdir()
+    _materialise(clean_root, {**files, "Main.lean": edited})
+    clean_store = _StatefulIngestor()
+    _index(clean_store, clean_root, cs.SupportedLanguage.LEAN, force=True)
+
+    def inherits(store: _StatefulIngestor) -> set[tuple[str, ...]]:
+        return {
+            edge
+            for edge in _snapshot(store)[1]
+            if edge[2] == cs.RelationshipType.INHERITS
+        }
+
+    assert ("Class", "proj.Main.P3", "INHERITS", "Class", "proj.Geo.Geo.Point") in (
+        inherits(clean_store)
+    )
+    assert inherits(store) == inherits(clean_store)
+
+
+def test_a_lakefile_removed_settles_an_import_that_was_ambiguous(
+    temp_repo: Path,
+) -> None:
+    # Two packages hold `Lib/Base.lean`: `import Lib.Base` names neither and
+    # writes no edge. Without the second lakefile it names the first.
+    files = {
+        "Main.lean": "import Lib.Base\n\ndef run := 1\n",
+        "pkgA/lakefile.toml": "",
+        "pkgA/Lib/Base.lean": "def base := 1\n",
+        "pkgB/lakefile.toml": "",
+        "pkgB/Lib/Base.lean": "def base := 2\n",
+    }
+    root = temp_repo / "proj"
+    _materialise(root, files)
+    store = _StatefulIngestor()
+    _index(store, root, cs.SupportedLanguage.LEAN, force=True)
+    (root / "pkgB" / "lakefile.toml").unlink()
+    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+    os.utime(root / "pkgB", (cache_mtime + 1, cache_mtime + 1))
+    _index(store, root, cs.SupportedLanguage.LEAN, force=False)
+
+    clean_root = temp_repo / "clean" / "proj"
+    clean_root.parent.mkdir()
+    _materialise(
+        clean_root, {k: v for k, v in files.items() if k != "pkgB/lakefile.toml"}
+    )
+    clean_store = _StatefulIngestor()
+    _index(clean_store, clean_root, cs.SupportedLanguage.LEAN, force=True)
+
+    def imports(store: _StatefulIngestor) -> set[tuple[str, ...]]:
+        return {
+            edge
+            for edge in _snapshot(store)[1]
+            if edge[1] == "proj.Main" and edge[2] == cs.RelationshipType.IMPORTS
+        }
+
+    assert ("Module", "proj.Main", "IMPORTS", "Module", "proj.pkgA.Lib.Base") in (
+        imports(clean_store)
+    )
+    assert imports(store) == imports(clean_store)
+
+
 def test_the_batch_path_asks_both_added_file_lookups(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -327,3 +530,101 @@ def test_a_duplicate_marker_is_not_part_of_a_known_simple_name(
     updater.ingestor.fetch_all = lambda *_a, **_k: rows  # type: ignore[method-assign]
 
     assert updater._known_simple_names_by_path(["m.py"]) == {"m.py": {"Foo", "Bar"}}
+
+
+def _embedded_unresolved(path: Path) -> dict[str, list[str]]:
+    connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        return {
+            key: json.loads(props).get(cs.KEY_UNRESOLVED_REFERENCES)
+            for key, props in connection.execute(
+                "SELECT key, props FROM cgr_nodes WHERE label = ?",
+                (cs.NodeLabel.MODULE.value,),
+            )
+        }
+    finally:
+        connection.close()
+
+
+def _reference_unresolved(root: Path, state: Path) -> dict[str, list[str]]:
+    """Each module's list as a fresh index on the eval store writes it, its
+    hashes kept in `state`, apart from the checkout's own."""
+    store = _StatefulIngestor()
+    parsers, queries = load_parsers()
+    GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name="proj",
+        skip_embeddings=True,
+        state_dir=state,
+    ).run(force=True)
+    return {
+        str(uid): props[cs.KEY_UNRESOLVED_REFERENCES]
+        for (label, uid), props in store.nodes.items()
+        if label == cs.NodeLabel.MODULE.value
+    }
+
+
+def test_the_embedded_store_holds_each_modules_list_and_clears_it(
+    temp_repo: Path,
+) -> None:
+    # Every module's list goes in one statement, its names joined by a
+    # character none of them holds and split again, on the store a user's
+    # sync writes: a fresh index, then a sync that empties one module's list
+    # and changes another's. The reference index keeps its hashes apart, so
+    # the sync still finds both files changed.
+    root = temp_repo / "proj"
+    _materialise(
+        root,
+        {
+            "a.py": "class A(Missing):\n    pass\n",
+            "b.py": "class B(Unknown, Other):\n    pass\n",
+            "c.py": "def ok():\n    return 1\n",
+        },
+    )
+    graph = temp_repo / "graph.sqlite"
+    parsers, queries = load_parsers()
+    edits = {"a.py": "class A:\n    pass\n", "b.py": "class B(Gone):\n    pass\n"}
+    for force in (True, False):
+        if not force:
+            for rel, text in edits.items():
+                _add_after_cache(root, rel, text)
+        with MemgraphIngestor(
+            host="unused",
+            port=0,
+            dialect=get_dialect(DIALECT_SQLITE),
+            sqlite_path=str(graph),
+        ) as embedded:
+            embedded.ensure_constraints()
+            updater = GraphUpdater(
+                embedded,
+                root,
+                parsers,
+                queries,
+                project_name="proj",
+                skip_embeddings=True,
+            )
+            updater.run(force=force)
+
+        assert set(edits) <= updater._reparsed_file_keys
+        expected = _reference_unresolved(root, temp_repo / f"reference-{force}")
+        assert _embedded_unresolved(graph) == expected
+    assert expected["proj.a"] == []
+    assert expected["proj.b"] == ["Gone"]
+
+
+@pytest.mark.parametrize(
+    ("texts", "absent"),
+    [
+        (["run", "pkg.Call"], "\x1f"),
+        (["a\x1fb", "c\x1e"], "\x1d"),
+        (["".join(map(chr, range(1, 0x20)))], ""),
+        ([], "\x1f"),
+    ],
+)
+def test_the_names_are_joined_by_a_character_none_of_them_holds(
+    texts: list[str], absent: str
+) -> None:
+    assert graph_updater._absent_character(texts) == absent

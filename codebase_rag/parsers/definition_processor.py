@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -8,15 +8,16 @@ from loguru import logger
 from tree_sitter import QueryCursor
 
 from .. import constants as cs
-from .. import logs as ls
 from ..language_spec import has_other_language_sibling, own_extension_module_qn
 from ..parser_loader import COMBINED_FUNC_CLASS_IMPORT_QUERIES
 from ..types_defs import (
     ASTNode,
     CppDefinitionSpan,
     CSharpCallShape,
+    CSharpGenericShape,
     DeferredCppInherit,
     DeferredInherit,
+    DeferredLeanInstance,
     FunctionLocations,
     FunctionRegistryTrieProtocol,
     FunctionSpanKey,
@@ -34,6 +35,7 @@ from ..utils.path_utils import (
 )
 from ..utils.source_encoding import grammar_bytes
 from .class_ingest import ClassIngestMixin
+from .constant_nodes import PendingConstantType, emit_declared_constants
 from .cpp import CppTypeInferenceEngine
 from .cpp.preproc_recovery import parse_with_preproc_recovery
 from .csharp_frontend import CallSiteKey
@@ -52,11 +54,13 @@ from .interface_fingerprint import interface_fingerprint
 from .java_generated import generator_hint
 from .js_ts.ingest import JsTsIngestMixin
 from .js_ts.overloads import folded_overload_signatures, implementation_signatures
+from .lean.recovery import lost_lean_declarations
 from .module_docstring import extract_module_docstring
 from .notebook import is_notebook_path
 from .parameter_nodes import PendingParameterType
 from .php.namespaces import declared_namespace
 from .py.overloads import folded_overload_stubs
+from .sql_recovery import lost_sql_functions
 from .utils import (
     get_function_captures,
     safe_decode_with_fallback,
@@ -64,10 +68,12 @@ from .utils import (
 )
 
 if TYPE_CHECKING:
+    from ..engine_frame import ModulePlan
     from ..services import IngestorProtocol
     from ..types_defs import LanguageQueries
     from .handlers import LanguageHandler
     from .import_processor import ImportProcessor
+    from .type_facts import TypeFacts
 from .io_access import FLOW_REGISTERED_LANGUAGES
 
 
@@ -120,6 +126,10 @@ class DefinitionProcessor(
         self.simple_name_lookup = simple_name_lookup
         self.import_processor = import_processor
         self.module_qn_to_file_path = module_qn_to_file_path
+        # The frame's module-name plan pass 2 names each module by on a run
+        # that has one (`GraphUpdater._plan_module_names`), set for that
+        # pass alone; None, Python's naming alone.
+        self.module_plan: ModulePlan | None = None
         self.flow_capture_enabled = flow_capture_enabled
         # The indexer's eligibility policy, needed by the declaration
         # tie-break: a declaration must yield only to an implementation that
@@ -129,6 +139,12 @@ class DefinitionProcessor(
         # {go module qn: its `package` clause name}; Go package membership is
         # (directory, clause), so receiver binding needs both.
         self.go_package_names: dict[str, str] = {}
+        # {SQL file: the bytes its tree was parsed from}, kept only where the
+        # tree's text is the statement-isolated copy (issue #3180), which
+        # blanks the DDL the call pass reads routine references from (issue
+        # #3181). Written at every parse, an evicted tree's reload included,
+        # so they always belong to the tree the call pass walks.
+        self.sql_sources: dict[Path, bytes] = {}
         # Each Go file's build constraint, for telling a name each build
         # declares again (`i_linux.go`, `i_windows.go`) from a redeclaration
         # (shared with the call resolver and type inference).
@@ -185,6 +201,12 @@ class DefinitionProcessor(
         # method resolves via the field's declared type. Populated at class
         # ingestion, read by the type-inference engine at call resolution.
         self.class_field_types: dict[str, dict[str, str]] = {}
+        # {name of a C++ data member a call can invoke (a function pointer, a
+        # `std::function`): the types declaring it}, so `ops->cb()` may still
+        # reach a free `cb` (#3176 review). Keyed by type so a deleted or
+        # re-parsed one takes its names with it (Greptile, PR #3220).
+        # Populated at class ingestion, read at resolution.
+        self.cpp_callable_fields: dict[str, set[str]] = {}
         # Java anonymous-class override methods: (anon_method_qn, method_name,
         # base_type_name, module_qn). An anon class `new Base(){ @Override m(){} }`
         # is not modelled as a subclass, so its overrides register under the
@@ -241,8 +263,19 @@ class DefinitionProcessor(
         # `proj/Core.cs` with `namespace Util` yields
         # `proj.Core.Util.Helper`, which sits under the SIBLING module
         # `proj.Core.Util`. No prefix rule on the qn can recover the
-        # declarer, so the prune reads this map (#1769).
+        # declarer, so the prune reads this map (#1769), and overload ranking
+        # resolves a member's `where` bounds and an `implicit operator`'s
+        # types in it (PR 2814 review). Every C# type has an entry.
         self.csharp_class_owner_module: dict[str, str] = {}
+        # {class qn: its type parameters and the arguments it passes to each
+        # generic base}, so a call on `PersonValidator : Inline<Person>`
+        # ranks `Validator<T>.Validate(T)` as taking a Person (issue #2619).
+        # Only types that take or pass a type argument are recorded.
+        self.csharp_generic_shapes: dict[str, CSharpGenericShape] = {}
+        # {class qn: (source, target) of each `implicit operator` it declares,
+        # as written}, so `M(new Source())` can bind `M(Target)` through
+        # `implicit operator Target(Source s)` (PR 2814 review).
+        self.csharp_implicit_conversions: dict[str, list[tuple[str, str]]] = {}
         # {class qn: namespace-qualified name (`N1.Outer.Widget`)} for every
         # C# type, read from the declaration at ingest: the qn leaves out a
         # namespace the module's directory already spells (issue #1629), so
@@ -354,6 +387,11 @@ class DefinitionProcessor(
         # (`workers: Vec<Worker>` -> {"workers": "Worker"}), applied only when
         # an iterator adaptor's closure parameter binds the element (#1045).
         self.class_field_element_types: dict[str, dict[str, str]] = {}
+        # {enum_qn: {variant_name: payload_type}} for Rust single-field tuple
+        # variants (`Literal(LiteralStrategy)` -> {"Literal":
+        # "LiteralStrategy"}), so a match-arm binding takes the payload's
+        # type, not the variant's name (issue #2923).
+        self.rust_variant_payload_types: dict[str, dict[str, str]] = {}
         # {alias_name: underlying_bare_type} for C++ typedef/using aliases, so a
         # receiver declared with an alias resolves to the aliased class. Collected
         # across all files (an alias in a header is used in a .cc), read by the
@@ -404,6 +442,9 @@ class DefinitionProcessor(
         # Non-C++ INHERITS/IMPLEMENTS held back until every class is
         # registered; resolve_deferred_inherits re-resolves the guesses.
         self._deferred_inherits: list[DeferredInherit] = []
+        # Lean `instance : C T` declarations, held for the same pass: `T`
+        # implements `C` when the registry holds both.
+        self._deferred_lean_instances: list[DeferredLeanInstance] = []
         # Rust `impl Trait for Type` blocks paired with the method qns they
         # ingested. Whether the trait is external is only knowable once every
         # trait is registered, so resolve_deferred_inherits judges it and
@@ -449,6 +490,12 @@ class DefinitionProcessor(
         self.pending_type_facts: list[PendingTypeFact] = []
         self.pending_parameter_types: list[PendingParameterType] = []
         self.pending_field_types: list[PendingFieldType] = []
+        self.pending_constant_types: list[PendingConstantType] = []
+        # The queued Constants read back from the graph rather than parsed:
+        # their annotations resolve through their file's restored imports.
+        self.requeued_parameter_qns: set[str] = set()
+        self.requeued_field_qns: set[str] = set()
+        self.requeued_constant_qns: set[str] = set()
         # Registered qns that are macro definitions (Rust macro_rules!):
         # macros register as Function nodes but live in a separate namespace,
         # so Pass-3 gates macro-invocation call sites to these targets and
@@ -492,6 +539,26 @@ class DefinitionProcessor(
         self.rust_impl_owner_module.clear()
         self.go_proven_pairs.clear()
         self.go_guessed_pairs.clear()
+
+    def _module_qn(self, relative_path: Path, file_path: Path) -> str:
+        # Python's naming always runs: on a run with the frame's plan it is
+        # what the plan's name is checked against, module by module, and
+        # what the run falls back to (engine_frame.ModulePlan).
+        python = self._disambiguate_module_qn(
+            base_module_qn(relative_path, self.project_name), file_path
+        )
+        if self.module_plan is None:
+            return python
+        return self.module_plan.name(relative_path.as_posix(), file_path, python)
+
+    def file_module_qn(self, file_path: Path) -> str:
+        """The module name a file's parse takes now, by the run's plan where
+        it has one (`_module_qn`): a Go file read by the Rust engine takes it
+        at its place in pass 2 without being parsed (go_engine.py), so the
+        plan compares and falls back on its name as on every other."""
+        return self._module_qn(
+            cached_relative_path(file_path, self.repo_path), file_path
+        )
 
     def _disambiguate_module_qn(self, module_qn: str, file_path: Path) -> str:
         # A notebook always carries its extension (`proj.analysis.ipynb`). No
@@ -558,11 +625,17 @@ class DefinitionProcessor(
             f"{module_qn}{cs.SEPARATOR_DOT}{file_path.suffix.lstrip(cs.SEPARATOR_DOT)}"
         )
 
-    def emit_type_edges(self) -> int:
+    def emit_type_edges(
+        self,
+        restore_imports: Callable[[str], None] | None = None,
+        recover_facts: Callable[[PendingTypeFact], TypeFacts | None] | None = None,
+    ) -> int:
         """Resolve queued return/parameter annotations into RETURNS/ACCEPTS.
 
         Runs once the registry holds every file's types (issue #1527); the
         queue empties, so a watch-mode re-parse only re-resolves its own.
+        `restore_imports` loads an unchanged module's imports, by its qn, for
+        the annotations requeued from it (#3007 review).
         """
         from .type_facts import (
             TypeReferenceResolver,
@@ -570,15 +643,21 @@ class DefinitionProcessor(
             emit_type_edges,
         )
 
-        # Every queue, not just the first: a Parameter or Field fact with no
-        # RETURNS/ACCEPTS fact beside it would otherwise be skipped outright,
-        # and OF_TYPE silently absent. A class whose only annotations are on
-        # fields is the case that reaches this (found by the Field regression).
+        # Every queue, not just the first: a Parameter, Field or Constant
+        # fact with no RETURNS/ACCEPTS fact beside it would otherwise be
+        # skipped outright, and OF_TYPE silently absent. A class whose only
+        # annotations are on fields is the case that reaches this (found by
+        # the Field regression); a module whose only annotation is on a
+        # constant is the Constant one.
         if not (
             self.pending_type_facts
             or self.pending_parameter_types
             or self.pending_field_types
+            or self.pending_constant_types
         ):
+            self.requeued_parameter_qns.clear()
+            self.requeued_field_qns.clear()
+            self.requeued_constant_qns.clear()
             return 0
         resolver = TypeReferenceResolver(
             self.function_registry,
@@ -587,6 +666,12 @@ class DefinitionProcessor(
             self.csharp_class_generic_arity,
         )
         resolver.join_partial_groups(self.csharp_partial_groups)
+        resolver.join_csharp_namespaces(
+            self.csharp_namespaced_qns, self.csharp_class_namespaced
+        )
+        resolver.join_unparsed(
+            self.rehydrated_definition_paths, restore_imports, recover_facts
+        )
         emitted = emit_type_edges(self.pending_type_facts, resolver, self.ingestor)
         # Parameter OF_TYPE edges resolve in the same pass, for the same
         # reason: the annotation may name a type from a later file.
@@ -595,10 +680,25 @@ class DefinitionProcessor(
             self.pending_parameter_types,
             resolver,
             self.ingestor,
+            self.requeued_parameter_qns,
         )
         emitted += emit_of_type_edges(
-            cs.NodeLabel.FIELD, self.pending_field_types, resolver, self.ingestor
+            cs.NodeLabel.FIELD,
+            self.pending_field_types,
+            resolver,
+            self.ingestor,
+            self.requeued_field_qns,
         )
+        emitted += emit_of_type_edges(
+            cs.NodeLabel.CONSTANT,
+            self.pending_constant_types,
+            resolver,
+            self.ingestor,
+            self.requeued_constant_qns,
+        )
+        self.requeued_parameter_qns.clear()
+        self.requeued_field_qns.clear()
+        self.requeued_constant_qns.clear()
         return emitted
 
     def process_file(
@@ -610,46 +710,82 @@ class DefinitionProcessor(
         source_bytes: bytes | None = None,
         pre_parsed: tuple[ASTNode, dict[str, list] | None] | None = None,
     ) -> tuple[ASTNode, cs.SupportedLanguage] | None:
+        # Every definition the file registers is recorded as its language's,
+        # which is what keeps a call from fanning out to another language's
+        # namesake (issue #3954).
+        with self.function_registry.in_language(language):
+            return self._process_file(
+                file_path,
+                language,
+                queries,
+                structural_elements,
+                source_bytes,
+                pre_parsed,
+            )
+
+    def _process_file(
+        self,
+        file_path: Path,
+        language: cs.SupportedLanguage,
+        queries: Mapping[cs.SupportedLanguage, LanguageQueries],
+        structural_elements: dict[Path, str | None],
+        source_bytes: bytes | None,
+        pre_parsed: tuple[ASTNode, dict[str, list] | None] | None,
+    ) -> tuple[ASTNode, cs.SupportedLanguage] | None:
         if isinstance(file_path, str):
             file_path = Path(file_path)
         relative_path = cached_relative_path(file_path, self.repo_path)
         relative_path_str = relative_path.as_posix()
-        logger.debug(
-            ls.DEF_PARSING_AST.format(language=language, path=relative_path_str)
-        )
+        logger.debug(f"Parsing and Caching AST for {language}: {relative_path_str}")
 
         try:
             if language not in queries:
-                logger.warning(
-                    ls.DEF_UNSUPPORTED_LANGUAGE.format(
-                        language=language, path=file_path
-                    )
-                )
+                logger.warning(f"Unsupported language '{language}' for {file_path}")
                 return None
 
             self._handler = get_handler(language)
+            source_bytes = self._read_sql_once(file_path, language, source_bytes)
             parsed = self._parse_file_root(
                 file_path, language, queries, source_bytes, pre_parsed
             )
             if parsed is None:
                 return None
             root_node, pre_combined_captures = parsed
+            if language == cs.SupportedLanguage.SQL:
+                self._settle_sql_file(
+                    file_path, relative_path_str, root_node, source_bytes
+                )
+            elif language == cs.SupportedLanguage.LEAN:
+                self._warn_lost_lean_declarations(
+                    file_path, relative_path_str, root_node, source_bytes
+                )
 
-            module_qn = base_module_qn(relative_path, self.project_name)
-            module_qn = self._disambiguate_module_qn(module_qn, file_path)
+            module_qn = self._module_qn(relative_path, file_path)
             self.module_qn_to_file_path[module_qn] = file_path
             if language == cs.SupportedLanguage.GO and (
                 package_name := go_utils.extract_package_name(root_node)
             ):
                 self.go_package_names[module_qn] = package_name
 
-            self._ingest_module_node(
+            module_props = self._ingest_module_node(
                 file_path,
                 relative_path,
                 module_qn,
                 language,
                 root_node,
                 structural_elements,
+            )
+
+            # Module-level constants (issue #1806). AFTER the Module node is
+            # queued: a batch flush writes nodes before relationships, so a
+            # DEFINES_CONSTANT emitted first could match nothing (#1891).
+            emit_declared_constants(
+                self.ingestor,
+                self.pending_constant_types,
+                module_qn,
+                root_node,
+                language,
+                module_props,
             )
 
             combined_captures = self._file_combined_captures(
@@ -763,7 +899,7 @@ class DefinitionProcessor(
             return (root_node, language)
 
         except Exception as e:
-            logger.error(ls.DEF_PARSE_FAILED.format(path=file_path, error=e))
+            logger.error(f"Failed to parse or ingest {file_path}: {e}")
             return None
 
     def _parse_file_root(
@@ -781,7 +917,7 @@ class DefinitionProcessor(
                 source_bytes = file_path.read_bytes()
             parser = queries[language].get(cs.KEY_PARSER)
             if parser is None:
-                logger.warning(ls.DEF_NO_PARSER.format(language=language))
+                logger.warning(f"No parser available for {language}")
                 return None
             tree = parse_with_preproc_recovery(
                 parser, grammar_bytes(source_bytes, language, file_path), language
@@ -789,6 +925,110 @@ class DefinitionProcessor(
             root_node = tree.root_node
             pre_combined_captures = None
         return root_node, pre_combined_captures
+
+    @staticmethod
+    def _read_sql_once(
+        file_path: Path, language: cs.SupportedLanguage, source_bytes: bytes | None
+    ) -> bytes | None:
+        # Read once: the call pass reads DDL from the bytes parsed (#3181).
+        if language == cs.SupportedLanguage.SQL and source_bytes is None:
+            return file_path.read_bytes()
+        return source_bytes
+
+    def _settle_sql_file(
+        self,
+        file_path: Path,
+        relative_path: str,
+        root_node: ASTNode,
+        source: bytes | None,
+    ) -> None:
+        if source is None:
+            return
+        self._warn_lost_sql_functions(file_path, relative_path, root_node, source)
+        self.keep_sql_source(
+            file_path,
+            root_node,
+            grammar_bytes(source, cs.SupportedLanguage.SQL, file_path),
+        )
+
+    def keep_sql_source(
+        self, file_path: Path, root_node: ASTNode, parsed: bytes
+    ) -> None:
+        """Note the bytes a SQL tree was parsed from, when its text is not them."""
+        start, end = root_node.start_byte, root_node.end_byte
+        # A blanked statement that opens or closes the file lies outside the
+        # root's span, where an unrecovered parse leaves only whitespace.
+        if (
+            root_node.text == parsed[start:end]
+            and not parsed[:start].strip()
+            and not parsed[end:].strip()
+        ):
+            self.sql_sources.pop(file_path, None)
+        else:
+            self.sql_sources[file_path] = parsed
+
+    @staticmethod
+    def _warn_lost_sql_functions(
+        file_path: Path, relative_path: str, root_node: ASTNode, source: bytes | None
+    ) -> None:
+        # A function even a statement-isolated parse cannot read is missing
+        # from the graph with its calls; the sync says so (issue #3180).
+        if source is None:
+            source = file_path.read_bytes()
+        if count := lost_sql_functions(source, root_node):
+            logger.warning(
+                "{path}: {count} CREATE FUNCTION statement(s) could not be parsed and are not in the graph (tree-sitter-sql cannot read their header, e.g. OUT/INOUT parameters)",
+                path=relative_path,
+                count=count,
+            )
+
+    @staticmethod
+    def _warn_lost_lean_declarations(
+        file_path: Path, relative_path: str, root_node: ASTNode, source: bytes | None
+    ) -> None:
+        # The grammar reads a subset of Lean's extensible syntax. A
+        # declaration that no parse of its command can read is missing from
+        # the graph with its uses; the sync says so (issue #3838).
+        if source is None:
+            source = file_path.read_bytes()
+        source = grammar_bytes(source, cs.SupportedLanguage.LEAN, file_path)
+        if count := lost_lean_declarations(source, root_node):
+            logger.warning(
+                "{path}: {count} Lean declaration(s) could not be parsed and are not in the graph (tree-sitter-lean4 reads a subset of Lean's syntax)",
+                path=relative_path,
+                count=count,
+            )
+
+    def module_file_props(
+        self, file_path: Path, language: cs.SupportedLanguage
+    ) -> PropertyDict:
+        """What a Module node holds of its file and the run rather than of
+        its source, which the Rust engine's Go rows leave to the run
+        (go_engine.py): its paths, whether the flow pass covers its
+        language, and the generator a generated file names."""
+        relative_path_str = cached_relative_path(file_path, self.repo_path).as_posix()
+        return {
+            **self._module_location_props(file_path, relative_path_str, language),
+            **self._generator_props(relative_path_str),
+        }
+
+    def _module_location_props(
+        self, file_path: Path, relative_path_str: str, language: cs.SupportedLanguage
+    ) -> PropertyDict:
+        return {
+            cs.KEY_PATH: relative_path_str,
+            cs.KEY_ABSOLUTE_PATH: cached_resolve_posix(file_path),
+            cs.KEY_FLOW_COVERED: (
+                self.flow_capture_enabled and language in FLOW_REGISTERED_LANGUAGES
+            ),
+        }
+
+    def _generator_props(self, relative_path_str: str) -> PropertyDict:
+        if self.generated_source_prefixes and (
+            hint := generator_hint(relative_path_str, self.generated_source_prefixes)
+        ):
+            return {cs.KEY_GENERATED: True, cs.KEY_GENERATOR: hint}
+        return {}
 
     def _ingest_module_node(
         self,
@@ -798,30 +1038,24 @@ class DefinitionProcessor(
         language: cs.SupportedLanguage,
         root_node: ASTNode,
         structural_elements: dict[Path, str | None],
-    ) -> None:
+    ) -> PropertyDict:
         relative_path_str = relative_path.as_posix()
         module_props: PropertyDict = {
             cs.KEY_QUALIFIED_NAME: module_qn,
             cs.KEY_NAME: file_path.name,
-            cs.KEY_PATH: relative_path_str,
-            cs.KEY_ABSOLUTE_PATH: cached_resolve_posix(file_path),
-            cs.KEY_FLOW_COVERED: (
-                self.flow_capture_enabled and language in FLOW_REGISTERED_LANGUAGES
-            ),
+            **self._module_location_props(file_path, relative_path_str, language),
         }
         if docstring := self._get_module_docstring(root_node, language):
             module_props[cs.KEY_DOCSTRING] = docstring
         if fingerprint := interface_fingerprint(root_node, language):
             module_props[cs.KEY_INTERFACE_FINGERPRINT] = fingerprint
+        if package := self.go_package_names.get(module_qn):
+            module_props[cs.KEY_GO_PACKAGE] = package
         if language == cs.SupportedLanguage.PHP and (
             namespace := declared_namespace(root_node)
         ):
             module_props[cs.KEY_PHP_NAMESPACE] = namespace
-        if self.generated_source_prefixes and (
-            hint := generator_hint(relative_path_str, self.generated_source_prefixes)
-        ):
-            module_props[cs.KEY_GENERATED] = True
-            module_props[cs.KEY_GENERATOR] = hint
+        module_props.update(self._generator_props(relative_path_str))
         self.ingestor.ensure_node_batch(cs.NodeLabel.MODULE, module_props)
 
         parent_rel_path = relative_path.parent
@@ -849,6 +1083,7 @@ class DefinitionProcessor(
             cs.RelationshipType.CONTAINS_MODULE,
             (cs.NodeLabel.MODULE, cs.KEY_QUALIFIED_NAME, module_qn),
         )
+        return module_props
 
     def _fold_overloads(
         self,
@@ -964,9 +1199,10 @@ class DefinitionProcessor(
             module_qn, self._pending_direct_module_exports
         )
         self._pending_direct_module_exports = []
+        self.record_esm_default_export(root_node, module_qn)
 
     def process_dependencies(self, filepath: Path) -> None:
-        logger.debug(ls.DEF_PARSING_DEPENDENCY.format(path=filepath))
+        logger.debug(f"  Parsing dependency file: {filepath}")
 
         manifest = read_manifest(filepath)
         if manifest.unparsable is not None:
@@ -980,12 +1216,14 @@ class DefinitionProcessor(
         if not dep_name or dep_name.lower() in cs.EXCLUDED_DEPENDENCY_NAMES:
             return
 
-        logger.debug(ls.DEF_FOUND_DEPENDENCY.format(name=dep_name, spec=dep_spec))
+        logger.debug(f"    Found dependency: {dep_name} (spec: {dep_spec})")
         self.ingestor.ensure_node_batch(
             cs.NodeLabel.EXTERNAL_PACKAGE, {cs.KEY_NAME: dep_name}
         )
 
-        rel_properties = {cs.KEY_VERSION_SPEC: dep_spec} if dep_spec else {}
+        rel_properties: PropertyDict = (
+            {cs.KEY_VERSION_SPEC: dep_spec} if dep_spec else {}
+        )
         if properties:
             rel_properties |= properties
 
@@ -1049,7 +1287,7 @@ class DefinitionProcessor(
             if text is not None:
                 result: str = safe_decode_with_fallback(
                     first_statement.children[0]
-                ).strip(cs.DOCSTRING_STRIP_CHARS)
+                ).strip("'\" \n")
                 return result
         return None
 

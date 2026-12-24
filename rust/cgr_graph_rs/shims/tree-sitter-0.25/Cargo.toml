@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MIT
+#
+# Stands in for the tree-sitter 0.25 runtime that tree-sitter-lean4 0.3.0
+# depends on, through `[patch.crates-io]` in ../../Cargo.toml (and in the fuzz
+# workspace's). The grammar uses that runtime for one thing, the `Language`
+# its entry point returns; this crate is that type and nothing else, and
+# compiles no C. Cargo allows one crate per `links` value, and the real 0.25
+# runtime declares the same `links = "tree-sitter"` as the 0.27.2 the tree
+# walks are pinned to, so the two cannot be in one build. Delete this crate
+# and the patch once tree-sitter-lean4 depends on tree-sitter-language, as
+# every other grammar crate does.
+
+[package]
+name = "tree-sitter"
+# Any 0.25 release satisfies the grammar's `tree-sitter = "0.25"`.
+version = "0.25.10"
+edition = "2021"
+description = "The Language type of tree-sitter 0.25, for a grammar crate that names it"
+license = "MIT"
+publish = false
+
+[lib]
+name = "tree_sitter"
+path = "src/lib.rs"

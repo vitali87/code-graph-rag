@@ -37,7 +37,6 @@ EXT_GO = ".go"
 EXT_SCALA = ".scala"
 EXT_SC = ".sc"
 EXT_JAVA = ".java"
-EXT_CLASS = ".class"
 EXT_CPP = ".cpp"
 EXT_H = ".h"
 EXT_HPP = ".hpp"
@@ -56,6 +55,7 @@ EXT_CS = ".cs"
 EXT_DART = ".dart"
 EXT_SQL = ".sql"
 EXT_JL = ".jl"
+EXT_LEAN = ".lean"
 # Data file extensions
 EXT_JSON = ".json"
 
@@ -108,6 +108,7 @@ CS_EXTENSIONS = (EXT_CS,)
 DART_EXTENSIONS = (EXT_DART,)
 SQL_EXTENSIONS = (EXT_SQL,)
 JULIA_EXTENSIONS = (EXT_JL,)
+LEAN_EXTENSIONS = (EXT_LEAN,)
 
 # Package indicator files
 PKG_INIT_PY = "__init__.py"
@@ -116,7 +117,6 @@ PKG_CMAKE_LISTS = "CMakeLists.txt"
 PKG_MAKEFILE = "Makefile"
 PKG_VCXPROJ_GLOB = "*.vcxproj"
 PKG_CONANFILE = "conanfile.txt"
-PKG_PUBSPEC_YAML = "pubspec.yaml"
 
 
 class CppFrontend(StrEnum):
@@ -173,6 +173,54 @@ class GoFrontend(StrEnum):
 # an hour (PR #2417 review).
 GO_FRONTEND_BUILD_FAILURE_TTL_S = 60 * 60
 
+# The Go toolchain's command, found on PATH, and the folder of the go/types
+# helper's sources within the package, which the Rust engine's driver builds
+# from (go_type_checker.py; docs/reports/PHASE3_GO.md, section 2).
+GO_TOOLCHAIN_COMMAND = "go"
+GO_HELPER_SOURCE_PARTS = ("parsers", "go_frontend", "gotypes")
+
+# The go/types helper's loads read a replaced module's source from the folder
+# a local `replace` names (issue #3744), and in a workspace also every module
+# the go.work uses and the folders its own `replace` names. `go mod edit
+# -json` and `go work edit -json` print a file as Go's own parser reads it,
+# quoted paths and `replace ( ... )` blocks included, and a target that
+# carries a version is a module path, not a folder. `go env GOWORK`, run in
+# a module's folder, names the go.work its loads use: the one GOWORK names,
+# none when GOWORK is `off`, else the first one in a folder above. Each of
+# these reads a file or two and fetches nothing, so each is bounded tightly.
+GO_MOD_EDIT_JSON_ARGS = ("mod", "edit", "-json")
+GO_WORK_EDIT_JSON_ARGS = ("work", "edit", "-json")
+GO_ENV_GOWORK_ARGS = ("env", "GOWORK")
+GO_QUERY_TIMEOUT_S = 30
+GO_ENV_GOWORK = "GOWORK"
+GO_WORK_OFF = "off"
+# The GOWORK values that have Go look for a go.work in the folders above.
+GO_WORK_SEARCH = frozenset({"", "auto"})
+# A -modfile in GOFLAGS has the loads read that module file in place of the
+# module's go.mod (issue #3797). Go takes a flag there only as `-name=value`
+# or `--name=value`, and the last one given wins.
+GO_ENV_GOFLAGS = "GOFLAGS"
+GO_FLAG_MODFILE = frozenset({"-modfile", "--modfile"})
+GO_FLAG_VALUE_SEPARATOR = "="
+# The one GOFLAGS flag the go/types helper's own build keeps (issue #3806):
+# it leaves the module cache the build fills writable, so a shared cache
+# stays deletable. Every other flag is meant for the indexed module.
+GO_FLAG_MODCACHERW = frozenset({"-modcacherw", "--modcacherw"})
+# Go's own settings file, where `go env -w` keeps a setting (PR #3804
+# review). GOENV names it, and `off` turns it off; unset or empty, it is
+# `go/env` in the user's config folder: %AppData% on Windows, $HOME/Library/
+# Application Support on macOS and iOS, and elsewhere $XDG_CONFIG_HOME when
+# that is an absolute path, else $HOME/.config.
+GO_ENV_GOENV = "GOENV"
+GO_ENV_FILE_OFF = "off"
+GO_ENV_FILE_PARTS = ("go", "env")
+GO_ENV_APPLE_PLATFORMS = frozenset({"darwin", "ios"})
+GO_ENV_APPLE_CONFIG_PARTS = ("Library", "Application Support")
+# A `replace` can name any folder, `/` or a home directory included, so the
+# listing of one for the pipes, sockets and devices Go would open there stops
+# after this many entries.
+GO_REPLACE_TARGET_MAX_ENTRIES = 100_000
+
 
 # JS/TS import specifier schemes naming genuinely external code (node
 # builtins, registries, URLs). Any OTHER scheme (`ext:` deno aliases,
@@ -207,6 +255,9 @@ TSCONFIG_FILENAMES: tuple[str, ...] = (
     "tsconfig.base.json",
     "jsconfig.json",
 )
+# How many folders below the repository root the search for those files goes
+# (a monorepo's `frontend/` or `packages/web/`).
+TSCONFIG_SEARCH_DEPTH = 2
 # When searching subdirectories for tsconfig files (monorepo `frontend/`,
 # `packages/*`), skip dependency/build/VCS trees: their tsconfigs carry
 # unrelated aliases and node_modules holds thousands of them.
@@ -218,31 +269,18 @@ TS_ALIAS_SKIP_DIRS: frozenset[str] = frozenset(
 # so the JSON and YAML a repo is otherwise full of is never read as a spec.
 CONTRACT_JSON_EXTENSION = EXT_JSON
 CONTRACT_SPEC_EXTENSIONS: frozenset[str] = frozenset({EXT_JSON, ".yaml", ".yml"})
-CONTRACT_PROTO_EXTENSION = ".proto"
 CONTRACT_SPEC_VERSION_KEYS: tuple[str, ...] = ("openapi", "swagger")
 CONTRACT_SPEC_MARKERS: tuple[str, ...] = ("openapi", "swagger")
-CONTRACT_PATHS_KEY = "paths"
 # The keys under an OpenAPI path item that name an operation; every other key
 # there (parameters, servers, summary) describes the path, not an operation.
 CONTRACT_OPERATION_METHODS: frozenset[str] = frozenset(
     {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
 )
-CONTRACT_OPERATION_ID_KEY = "operationId"
-# The mount a spec states its paths are relative to: `basePath` in Swagger 2,
-# the path component of each server URL in OpenAPI 3.
-CONTRACT_BASE_PATH_KEY = "basePath"
-CONTRACT_SERVERS_KEY = "servers"
-CONTRACT_SERVER_URL_KEY = "url"
 # A spec is a document, not a data dump; anything larger is not one, and the
 # cap keeps the walk from parsing a huge generated file.
 CONTRACT_MAX_FILE_BYTES = 8 * 1024 * 1024
 
 JS_INDEX_STEM = "index"
-# package.json fields read when mapping a workspace package name to the source
-# file a specifier names (issue #945). `exports` is the modern declaration and
-# may nest condition objects and `*` patterns; the entry keys are the legacy
-# root-only fallbacks.
-JS_PACKAGE_NAME_KEY = "name"
 JS_PACKAGE_EXPORTS_KEY = "exports"
 JS_PACKAGE_ENTRY_KEYS: tuple[str, ...] = ("main", "module", "types")
 JS_EXPORTS_WILDCARD = "*"
@@ -265,12 +303,7 @@ JS_SOURCE_DIR = "src"
 TS_COMPILER_OPTIONS_KEY = "compilerOptions"
 TS_PATHS_KEY = "paths"
 TS_BASE_URL_KEY = "baseUrl"
-TS_EXTENDS_KEY = "extends"
 TSCONFIG_EXTENSION = EXT_JSON
-PATH_RELATIVE_PREFIX = "./"
-PATH_PARENT_PREFIX = "../"
-CPP_IMPORT_PARTITION_PREFIX = "import :"
-CPP_PARTITION_PREFIX = "partition_"
 
 
 class SupportedLanguage(StrEnum):
@@ -290,10 +323,27 @@ class SupportedLanguage(StrEnum):
     DART = "dart"
     SQL = "sql"
     JULIA = "julia"
+    LEAN = "lean"
 
 
 # The languages the C/C++ frontends cover (issue #1524 re-runs them per file).
 C_FAMILY_LANGUAGES = frozenset({SupportedLanguage.C, SupportedLanguage.CPP})
+
+# The languages py-tree-sitter parses with the grammar compiled into
+# cgr-graph-rs (crate_grammars.py), never with a Python package's: the
+# patched C and C++ forks (issues #555 and #2424), which a PyPI install cannot
+# fetch from git, so both engines parse them alike on every install
+# (docs/reports/PHASE2_FRAME.md, section 11); and Lean 4, whose grammar is
+# published as a crate alone (issue #3838).
+CRATE_GRAMMAR_LANGUAGES = frozenset(
+    {SupportedLanguage.C, SupportedLanguage.CPP, SupportedLanguage.LEAN}
+)
+
+# The languages py-tree-sitter parses with the extension's copy of the Python
+# package's grammar whose external scanner cannot write past the runtime's
+# buffer (crate_grammars.py): tree-sitter-python's overruns it 511
+# indentation levels deep and crashes the process (issue #3831).
+BOUNDED_SCANNER_LANGUAGES = frozenset({SupportedLanguage.PYTHON})
 
 # Languages whose definitions store `positional_params` with the optionality
 # the signature declares (issue #2517); Python stores CPython's positional
@@ -315,6 +365,50 @@ DECLARED_ARITY_LANGUAGES = frozenset(
 ARITY_REJECTS_MISSING = DECLARED_ARITY_LANGUAGES - {SupportedLanguage.JS}
 # Where a surplus argument fails too. PHP and JavaScript drop it at run time.
 ARITY_REJECTS_SURPLUS = ARITY_REJECTS_MISSING - {SupportedLanguage.PHP}
+
+# Languages whose decorators or modifiers the structural delta reads as a
+# calling convention (issue #3259): Python's `@property`, `@staticmethod` and
+# `@classmethod`, the JavaScript and TypeScript `get`, `set` and `static`,
+# and Java's `static`, each with the visibility below where it has one.
+CONVENTION_LANGUAGES = frozenset(
+    {
+        SupportedLanguage.PYTHON,
+        SupportedLanguage.JS,
+        SupportedLanguage.TS,
+        SupportedLanguage.TSX,
+        SupportedLanguage.JAVA,
+    }
+)
+# Where a call through an instance of a static method fails: TypeScript does
+# not type-check it and JavaScript finds no such member. Java allows it.
+STATIC_REJECTS_INSTANCE_CALL = frozenset(
+    {SupportedLanguage.JS, SupportedLanguage.TS, SupportedLanguage.TSX}
+)
+# Visibility modifiers ranked by reach. Java's `protected` reaches its whole
+# package as well as subclasses, so it outranks a member with no modifier,
+# which is package-private in a class but public in an interface; the node
+# does not say which, so a Java member with none is not ranked.
+VISIBILITY_PRIVATE = 0
+VISIBILITY_PROTECTED = 1
+VISIBILITY_PUBLIC = 2
+VISIBILITY_RANKS: dict[SupportedLanguage, dict[str, int]] = {
+    language: {
+        "private": VISIBILITY_PRIVATE,
+        "protected": VISIBILITY_PROTECTED,
+        "public": VISIBILITY_PUBLIC,
+    }
+    for language in (
+        SupportedLanguage.TS,
+        SupportedLanguage.TSX,
+        SupportedLanguage.JAVA,
+    )
+}
+# The rank of a member written with no visibility modifier, where the
+# language fixes it: a TypeScript member is public.
+VISIBILITY_DEFAULT: dict[SupportedLanguage, int] = {
+    SupportedLanguage.TS: VISIBILITY_PUBLIC,
+    SupportedLanguage.TSX: VISIBILITY_PUBLIC,
+}
 
 
 class LanguageStatus(StrEnum):
@@ -401,13 +495,18 @@ LANGUAGE_METADATA: dict[SupportedLanguage, LanguageMetadata] = {
     ),
     SupportedLanguage.SQL: LanguageMetadata(
         LanguageStatus.DEV,
-        "Stored functions (CREATE FUNCTION), schema-qualified names, invocations between routines. CREATE PROCEDURE and in-depth PL/pgSQL bodies await upstream grammar support: the published grammar parses plain SQL statements only",
+        "Stored functions (CREATE FUNCTION), each one a dead-code root, schema-qualified names, invocations between routines, and the DDL that runs a routine by name (trigger EXECUTE FUNCTION, aggregate SFUNC/FINALFUNC, cast WITH FUNCTION, operator FUNCTION, type INPUT/OUTPUT, HANDLER/VALIDATOR, SUPPORT). CREATE PROCEDURE and in-depth PL/pgSQL bodies await upstream grammar support: the published grammar parses plain SQL statements only",
         "SQL (PostgreSQL)",
     ),
     SupportedLanguage.JULIA: LanguageMetadata(
         LanguageStatus.FULL,
         "Modules, struct/abstract/primitive types with single-supertype <: inheritance (the grammar error-recovers a comma supertype list), concise methods, inner constructors, macros (separate @ namespace), arrow functions, using/import, broadcast calls",
         "Julia",
+    ),
+    SupportedLanguage.LEAN: LanguageMetadata(
+        LanguageStatus.FULL,
+        "def/theorem/lemma/abbrev/instance/opaque/axiom declarations, structures, type classes and inductive types with their fields and constructors, extends inheritance, instances as implementations, namespaces, sections and open, attributes, modifiers and doc comments, imports resolved to modules, Lake packages, every use of a declaration as a call (applications, proof terms, tactic arguments, dot notation on typed locals). The grammar reads a subset of Lean's extensible syntax: a command it cannot parse keeps its declaration and loses only what could not be read",
+        "Lean 4",
     ),
 }
 
@@ -422,24 +521,22 @@ INDEX_LUA_INIT = "init"
 MODULE_INDEX_FILE_STEMS = frozenset(
     {INDEX_INIT, INDEX_INDEX, INDEX_MOD, INDEX_LUA_INIT}
 )
+# What an import is pointed at when only modules of another language family
+# hold its name (`require("./util")` beside a lone `util.py`): nothing the
+# importer can load, so no module or definition answers to it (issue #2756).
+IMPORT_TARGET_UNREACHABLE = "unresolved"
 # A Rust library crate's root, where its `pub use` facade lives.
 INDEX_RS_LIB = "lib"
 # Stems of the files a package exposes its internals through (issue #2573):
 # an import of the whole module, or of `*`, reaches what it imports.
 REEXPORT_FACADE_STEMS = MODULE_INDEX_FILE_STEMS | {INDEX_RS_LIB}
 
-# Parser loader paths and args
-GRAMMARS_DIR = "grammars"
 TREE_SITTER_PREFIX = "tree-sitter-"
 TREE_SITTER_MODULE_PREFIX = "tree_sitter_"
-BINDINGS_DIR = "bindings"
 SETUP_PY = "setup.py"
-BUILD_EXT_CMD = "build_ext"
-INPLACE_FLAG = "--inplace"
 LANG_ATTR_PREFIX = "language_"
 LANG_ATTR_TYPESCRIPT = "language_typescript"
 LANG_ATTR_TSX = "language_tsx"
-LANG_ATTR_PHP = "language_php"
 
 
 class TreeSitterModule(StrEnum):
@@ -464,6 +561,7 @@ class TreeSitterModule(StrEnum):
 # everywhere EXCEPT Cargo's first-party src/bin/ binary layout.
 DIR_BIN = "bin"
 DIR_SRC = "src"
+LUA_MODULE_ROOTS = ("lua", DIR_SRC, "lib")
 
 # Default-excluded directory names that hold first-party, committed source as
 # often as build output: Dart's `bin/` entry point, npm and gem executables, a
@@ -536,6 +634,13 @@ IGNORE_PATTERNS = frozenset(
         "venv",
     }
 )
+# Version-control metadata. Unlike the rest of IGNORE_PATTERNS, only a `!`
+# line that names a path through it rescues anything here: a negation that
+# can match at any depth (`!*.[Cc]ache/`) walked into it and recorded Git's
+# own folders as Folder nodes (issue #3642).
+VCS_METADATA_DIRS = frozenset({".git", ".hg", ".svn"})
+# The gitignore segment that matches any number of directories.
+GLOB_DOUBLE_STAR = "**"
 # Machine-generated artefacts: never hand-edited, never first-party. Matched
 # against the whole FILENAME with `str.endswith`, not against `Path.suffix`,
 # because two entries here are not suffixes in pathlib's sense:
@@ -581,6 +686,18 @@ UNCONDITIONAL_IGNORE_FILENAME_ENDINGS = tuple(sorted(UNCONDITIONAL_IGNORE_SUFFIX
 
 # pathspec style for .cgrignore / --exclude patterns (#495).
 GITWILDMATCH_STYLE = "gitignore"
+# Joins the lines of a .gitignore that has `!` lines into one exclude-set
+# entry evaluated in order (issue #2835); no pattern line can contain it.
+IGNORE_BLOCK_SEPARATOR = "\n"
+# How pathspec's gitignore regexes mark a match of a directory ABOVE the path
+# rather than of the path itself, and the regex it gives `*/` and `**/`
+# (every directory). An ordered block reads them to judge each level of a
+# path on its own, as git does (issue #2835).
+PATHSPEC_DIR_MARK_GROUP = "ps_d"
+PATHSPEC_ANY_DIR_REGEX = "(?P<ps_d>/)"
+GITIGNORE_NEGATION = "!"
+# `x/**/`: the directories inside x, which pathspec reads as `x/`.
+GITIGNORE_DIRS_INSIDE_SUFFIX = "/**/"
 
 # JDK binaries the Java frontend probes and runs (issue #1181).
 JAVAC_BIN = "javac"

@@ -9,8 +9,10 @@ import mimetypes
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import uuid
 from collections import deque
@@ -46,7 +48,7 @@ from pydantic_ai.messages import (
 from rich.console import Group
 from rich.live import Live
 from rich.panel import Panel
-from rich.prompt import Prompt
+from rich.prompt import Confirm, Prompt
 from rich.spinner import Spinner
 from rich.table import Table
 from rich.text import Text
@@ -56,12 +58,18 @@ from . import exceptions as ex
 from . import logs as ls
 from .cli_runtime import app_context, connect_memgraph, dim, style
 from .config import (
+    CGRIGNORE_FILENAME,
     ModelConfig,
+    approve_repo_instructions,
+    excludes_once_kept,
     load_ignore_patterns,
     provider_env_api_key,
+    repo_instructions,
     settings,
+    trim_ignore_line,
 )
 from .context_pruning import describe_prune, prune_old_tool_results
+from .editing.transaction import repo_write_lock
 from .models import AppContext
 from .prompts import OPTIMIZATION_PROMPT, OPTIMIZATION_PROMPT_WITH_REFERENCE
 from .providers.base import get_provider_from_config
@@ -74,6 +82,7 @@ from .services.llm import (
     run_to_text_answer,
 )
 from .taint import ReadContentRecord
+from .tools import tool_descriptions as td
 from .tools.ast_grep_service import AstGrepService
 from .tools.code_retrieval import CodeRetriever, create_code_retrieval_tool
 from .tools.codebase_query import create_query_tool
@@ -103,13 +112,19 @@ from .types_defs import (
     GraphData,
     QueryJsonOutput,
     RawToolArgs,
+    ReadFileArgs,
     ReplaceCodeArgs,
     ShellCommandArgs,
     StructuralReplaceArgs,
     ToolArgs,
 )
 from .utils.interruptible_thread import run_in_interruptible_thread
-from .utils.path_utils import derive_project_name, is_symlink_entry
+from .utils.path_utils import (
+    derive_project_name,
+    exclusions_matching,
+    is_symlink_entry,
+    ordered_block_lines,
+)
 from .utils.rich_markdown import LeftAlignedMarkdown
 from .utils.token_utils import estimate_message_tokens
 
@@ -136,16 +151,16 @@ def init_session_log(project_root: Path) -> Path:
     log_dir = project_root / cs.TMP_DIR
     log_dir.mkdir(exist_ok=True)
     app_context.session.log_file = (
-        log_dir / f"{cs.SESSION_LOG_PREFIX}{uuid.uuid4().hex[:8]}{cs.SESSION_LOG_EXT}"
+        log_dir / f"{'session_'}{uuid.uuid4().hex[:8]}{'.log'}"
     )
-    with open(app_context.session.log_file, "w") as f:
-        f.write(cs.SESSION_LOG_HEADER)
+    with open(app_context.session.log_file, "w", encoding=cs.ENCODING_UTF8) as f:
+        f.write("=== CODE-GRAPH RAG SESSION LOG ===\n\n")
     return app_context.session.log_file
 
 
 def log_session_event(event: str) -> None:
     if app_context.session.log_file:
-        with open(app_context.session.log_file, "a") as f:
+        with open(app_context.session.log_file, "a", encoding=cs.ENCODING_UTF8) as f:
             f.write(f"{event}\n")
 
 
@@ -186,7 +201,7 @@ def _autowrap_line(
     if in_fence:
         return [line], in_fence, in_diff
     if not in_diff and line.startswith(cs.DIFF_GIT_HEADER):
-        return [cs.MARKDOWN_FENCE_DIFF, line], in_fence, True
+        return ["```diff", line], in_fence, True
     if in_diff and not _is_diff_continuation(line):
         return [cs.MARKDOWN_FENCE, line], in_fence, False
     return [line], in_fence, in_diff
@@ -198,14 +213,14 @@ def _is_diff_continuation(line: str) -> bool:
 
 def _print_unified_diff(target: str, replacement: str, path: str) -> None:
     separator = dim(cs.HORIZONTAL_SEPARATOR)
-    app_context.console.print(f"\n{cs.UI_DIFF_FILE_HEADER.format(path=path)}")
+    app_context.console.print(f"\n{f'[bold cyan]File: {path}[/bold cyan]'}")
     app_context.console.print(separator)
 
     diff = difflib.unified_diff(
         target.splitlines(keepends=True),
         replacement.splitlines(keepends=True),
-        fromfile=cs.DIFF_LABEL_BEFORE,
-        tofile=cs.DIFF_LABEL_AFTER,
+        fromfile="before",
+        tofile="after",
         lineterm="",
     )
 
@@ -236,7 +251,7 @@ def _print_unified_diff(target: str, replacement: str, path: str) -> None:
 
 def _print_new_file_content(path: str, content: str) -> None:
     separator = dim(cs.HORIZONTAL_SEPARATOR)
-    app_context.console.print(f"\n{cs.UI_NEW_FILE_HEADER.format(path=path)}")
+    app_context.console.print(f"\n{f'[bold cyan]New file: {path}[/bold cyan]'}")
     app_context.console.print(separator)
 
     for line in content.splitlines():
@@ -264,6 +279,8 @@ def _to_tool_args(
             )
         case tool_names.shell_command:
             return ShellCommandArgs(command=raw_args.command)
+        case td.AgenticToolName.READ_FILE:
+            return ReadFileArgs(file_path=raw_args.file_path)
         case tool_names.structural_replace:
             return StructuralReplaceArgs(
                 pattern=raw_args.pattern,
@@ -283,47 +300,58 @@ def _display_tool_call_diff(
 ) -> None:
     match tool_name:
         case tool_names.replace_code:
-            target = str(tool_args.get(cs.ARG_TARGET_CODE, ""))
-            replacement = str(tool_args.get(cs.ARG_REPLACEMENT_CODE, ""))
-            path = str(
-                tool_args.get(cs.ARG_FILE_PATH, file_path or cs.DIFF_FALLBACK_PATH)
-            )
+            target = str(tool_args.get("target_code", ""))
+            replacement = str(tool_args.get("replacement_code", ""))
+            path = str(tool_args.get(cs.ARG_FILE_PATH, file_path or "file"))
             _print_unified_diff(target, replacement, path)
 
         case tool_names.create_file:
             path = str(tool_args.get(cs.ARG_FILE_PATH, ""))
-            content = str(tool_args.get(cs.ARG_CONTENT, ""))
+            content = str(tool_args.get("content", ""))
             _print_new_file_content(path, content)
 
         case tool_names.shell_command:
-            command = tool_args.get(cs.ARG_COMMAND, "")
-            app_context.console.print(f"\n{cs.UI_SHELL_COMMAND_HEADER}")
+            command = tool_args.get("command", "")
+            app_context.console.print(f"\n{'[bold cyan]Shell command:[/bold cyan]'}")
             app_context.console.print(
                 style(f"$ {command}", cs.Color.YELLOW, cs.StyleModifier.NONE)
             )
 
+        case td.AgenticToolName.READ_FILE:
+            app_context.console.print(
+                f"\n{'[bold cyan]Read a file that may hold credentials (its content goes to the model provider):[/bold cyan]'}"
+            )
+            # Literal text, never markup: the model chose this path, and markup
+            # in it could hide part of what the operator approves.
+            app_context.console.print(
+                Text(
+                    _visible(str(tool_args.get(cs.ARG_FILE_PATH, ""))),
+                    style=cs.Color.YELLOW,
+                )
+            )
+
         case tool_names.structural_replace:
-            pattern = str(tool_args.get(cs.ARG_PATTERN, ""))
-            rewrite = str(tool_args.get(cs.ARG_REWRITE, ""))
-            dry_run = tool_args.get(cs.ARG_DRY_RUN, True)
-            app_context.console.print(f"\n{cs.AST_GREP_APPROVAL_HEADER}")
+            pattern = str(tool_args.get("pattern", ""))
+            rewrite = str(tool_args.get("rewrite", ""))
+            dry_run = tool_args.get("dry_run", True)
+            app_context.console.print(f"\n{'Structural replace'}")
             app_context.console.print(
                 style(
-                    cs.AST_GREP_APPROVAL_PATTERN.format(pattern=pattern),
+                    f"pattern:  {pattern}",
                     cs.Color.YELLOW,
                     cs.StyleModifier.NONE,
                 )
             )
             app_context.console.print(
                 style(
-                    cs.AST_GREP_APPROVAL_REWRITE.format(rewrite=rewrite),
+                    f"rewrite:  {rewrite}",
                     cs.Color.YELLOW,
                     cs.StyleModifier.NONE,
                 )
             )
             app_context.console.print(
                 style(
-                    cs.AST_GREP_APPROVAL_DRY_RUN.format(dry_run=dry_run),
+                    f"dry_run:  {dry_run}",
                     cs.Color.YELLOW,
                     cs.StyleModifier.NONE,
                 )
@@ -331,9 +359,7 @@ def _display_tool_call_diff(
 
         case _:
             app_context.console.print(
-                cs.UI_TOOL_ARGS_FORMAT.format(
-                    args=json.dumps(tool_args, indent=cs.JSON_INDENT)
-                )
+                f"    Arguments: {json.dumps(tool_args, indent=cs.JSON_INDENT)}"
             )
 
 
@@ -355,7 +381,7 @@ async def _process_tool_approvals(
 
         if will_prompt:
             app_context.console.print(
-                f"\n{cs.UI_TOOL_APPROVAL.format(tool_name=call.tool_name)}"
+                f"\n{f"[bold yellow]⚠️  Tool '{call.tool_name}' requires approval:[/bold yellow]"}"
             )
         _display_tool_call_diff(call.tool_name, tool_args, tool_names)
 
@@ -368,7 +394,9 @@ async def _process_tool_approvals(
         elif app_context.session.is_yolo():
             deferred_results.approvals[call.tool_call_id] = True
         else:
-            feedback = await _prompt_with_toggle(cs.UI_FEEDBACK_PROMPT)
+            feedback = await _prompt_with_toggle(
+                "Feedback (why rejected, or press Enter to skip)"
+            )
             denial_msg = feedback.strip() or denial_default
             deferred_results.approvals[call.tool_call_id] = ToolDenied(denial_msg)
 
@@ -382,7 +410,7 @@ def _approval_keybindings() -> KeyBindings:
     def _toggle(event: KeyPressEvent) -> None:
         app_context.session.cycle_permission_mode()
         if app_context.session.is_yolo():
-            event.app.exit(result=cs.YES_ANSWER)
+            event.app.exit(result="y")
         else:
             event.app.invalidate()
 
@@ -468,25 +496,25 @@ def _setup_common_initialization(repo_path: str) -> Path:
 
 def _create_configuration_table(
     repo_path: str,
-    title: str = cs.DEFAULT_TABLE_TITLE,
+    title: str = "Code-Graph-RAG Initializing...",
     language: str | None = None,
 ) -> Table:
     table = Table(title=style(title, cs.Color.GREEN))
-    table.add_column(cs.TABLE_COL_CONFIGURATION, style=cs.Color.CYAN)
-    table.add_column(cs.TABLE_COL_VALUE, style=cs.Color.MAGENTA)
+    table.add_column("Configuration", style=cs.Color.CYAN)
+    table.add_column("Value", style=cs.Color.MAGENTA)
 
     if language:
-        table.add_row(cs.TABLE_ROW_TARGET_LANGUAGE, language)
+        table.add_row("Target Language", language)
 
     orchestrator_config = settings.active_orchestrator_config
     table.add_row(
-        cs.TABLE_ROW_ORCHESTRATOR_MODEL,
+        "Orchestrator Model",
         f"{orchestrator_config.model_id} ({orchestrator_config.provider})",
     )
 
     cypher_config = settings.active_cypher_config
     table.add_row(
-        cs.TABLE_ROW_CYPHER_MODEL,
+        "Cypher Model",
         f"{cypher_config.model_id} ({cypher_config.provider})",
     )
 
@@ -500,18 +528,18 @@ def _create_configuration_table(
     )
 
     if orch_endpoint and cypher_endpoint and orch_endpoint == cypher_endpoint:
-        table.add_row(cs.TABLE_ROW_OLLAMA_ENDPOINT, orch_endpoint)
+        table.add_row("Ollama Endpoint", orch_endpoint)
     else:
         if orch_endpoint:
-            table.add_row(cs.TABLE_ROW_OLLAMA_ORCHESTRATOR, orch_endpoint)
+            table.add_row("Ollama Endpoint (Orchestrator)", orch_endpoint)
         if cypher_endpoint:
-            table.add_row(cs.TABLE_ROW_OLLAMA_CYPHER, cypher_endpoint)
+            table.add_row("Ollama Endpoint (Cypher)", cypher_endpoint)
 
     confirmation_status = (
-        cs.CONFIRM_ENABLED if app_context.session.confirm_edits else cs.CONFIRM_DISABLED
+        "Enabled" if app_context.session.confirm_edits else "Disabled (YOLO Mode)"
     )
-    table.add_row(cs.TABLE_ROW_EDIT_CONFIRMATION, confirmation_status)
-    table.add_row(cs.TABLE_ROW_TARGET_REPOSITORY, repo_path)
+    table.add_row("Edit Confirmation", confirmation_status)
+    table.add_row("Target Repository", repo_path)
 
     return table
 
@@ -524,15 +552,17 @@ async def run_optimization_loop(
     tool_names: ConfirmationToolNames,
     reference_document: str | None = None,
 ) -> None:
-    app_context.console.print(cs.UI_OPTIMIZATION_START.format(language=language))
+    app_context.console.print(
+        f"[bold green]Starting {language} optimization session...[/bold green]"
+    )
     document_info = (
-        cs.UI_REFERENCE_DOC_INFO.format(reference_document=reference_document)
+        f" using the reference document: {reference_document}"
         if reference_document
         else ""
     )
     app_context.console.print(
         Panel(
-            cs.UI_OPTIMIZATION_PANEL.format(document_info=document_info),
+            f"[bold yellow]The agent will analyze your codebase{document_info} and propose specific optimizations. You'll be asked to approve each suggestion before implementation. Type 'exit' or 'quit' to end the session.[/bold yellow]",
             border_style=cs.Color.YELLOW,
         )
     )
@@ -550,7 +580,7 @@ async def run_optimization_loop(
         message_history,
         project_root,
         OPTIMIZATION_LOOP_UI,
-        style(cs.PROMPT_YOUR_RESPONSE, cs.Color.CYAN),
+        style("Your response", cs.Color.CYAN),
         tool_names,
         initial_question,
     )
@@ -566,9 +596,7 @@ async def run_with_cancellation[T](
     except (asyncio.CancelledError, KeyboardInterrupt):
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
-        app_context.console.print(
-            f"\n{style(cs.MSG_THINKING_CANCELLED, cs.Color.YELLOW)}"
-        )
+        app_context.console.print(f"\n{style('Thinking cancelled.', cs.Color.YELLOW)}")
         return CancelledResult(cancelled=True)
 
 
@@ -640,17 +668,12 @@ def _record_and_print_turn_usage(
     session.total_cost_usd += turn_cost
     if not turn_priced:
         session.cost_incomplete = True
-    line = cs.UI_TURN_USAGE_TOKENS.format(
-        ti=turn_input,
-        to=turn_output,
-        si=session.total_input_tokens,
-        so=session.total_output_tokens,
-    )
+    line = f"tokens · turn {turn_input:,}→{turn_output:,} · session {session.total_input_tokens:,}→{session.total_output_tokens:,}"
     if turn_priced:
         template = (
-            cs.UI_TURN_USAGE_COST_PARTIAL
+            " · ${tc:.4f} turn · ${sc:.4f}+ session (partial)"
             if session.cost_incomplete
-            else cs.UI_TURN_USAGE_COST
+            else " · ${tc:.4f} turn · ${sc:.4f} session"
         )
         line += template.format(tc=turn_cost, sc=session.total_cost_usd)
     app_context.console.print(dim(line))
@@ -810,7 +833,7 @@ async def _run_agent_response_loop(
             )
         )
 
-        log_session_event(f"{cs.SESSION_PREFIX_ASSISTANT}{output_text}")
+        log_session_event(f"{'ASSISTANT: '}{output_text}")
         _record_and_print_turn_usage(turn_input, turn_output, turn_cost, turn_priced)
         break
 
@@ -857,13 +880,15 @@ def _build_user_prompt(question: str) -> str | list[UserContent]:
     remaining = question
     for path in paths:
         if not path.exists() or not path.is_file():
-            logger.warning(ls.MULTIMODAL_NOT_FOUND.format(path=path))
+            logger.warning(f"Multimodal path referenced but not found: {path}")
             continue
         match_token = next(
             (v for v in _path_variants(str(path)) if v in remaining), None
         )
         if match_token is None:
-            logger.warning(ls.PATH_NOT_IN_QUESTION.format(path=path))
+            logger.warning(
+                f"Could not locate path token in user message for attachment: {path}"
+            )
             continue
         before, _, after = remaining.partition(match_token)
         if before.strip():
@@ -874,9 +899,9 @@ def _build_user_prompt(question: str) -> str | list[UserContent]:
                     data=path.read_bytes(), media_type=_guess_media_type(path)
                 )
             )
-            logger.info(ls.MULTIMODAL_ATTACHED.format(path=path))
+            logger.info(f"Attached multimodal content: {path}")
         except Exception as e:
-            logger.error(ls.MULTIMODAL_READ_FAILED.format(path=path, error=e))
+            logger.error(f"Failed to read multimodal file '{path}': {e}")
             content.append(match_token)
         remaining = after
 
@@ -888,9 +913,9 @@ def _build_user_prompt(question: str) -> str | list[UserContent]:
 
 def _permission_mode_label() -> str:
     return (
-        cs.PERMISSION_MODE_YOLO_LABEL
+        "● YOLO mode (auto-approve, allowlist off)"
         if app_context.session.is_yolo()
-        else cs.PERMISSION_MODE_NORMAL_LABEL
+        else "● Normal mode (asks before destructive)"
     )
 
 
@@ -934,10 +959,10 @@ def _format_tokens(n: int) -> str:
 
 def _token_color(pct: float) -> str:
     if pct >= cs.TOKEN_THRESHOLD_CRITICAL:
-        return cs.TOKEN_COLOR_CRITICAL
+        return "red"
     if pct >= cs.TOKEN_THRESHOLD_WARNING:
-        return cs.TOKEN_COLOR_WARNING
-    return cs.TOKEN_COLOR_OK
+        return "yellow"
+    return "green"
 
 
 def _token_usage() -> tuple[int, int, float]:
@@ -1131,11 +1156,11 @@ async def _refresh_context_tokens(messages: list[ModelMessage]) -> None:
         # unactionable-until-restart message would bury the rest of the log.
         if not app_context.session.token_auth_warned:
             app_context.session.token_auth_warned = True
-            logger.warning(ls.CONTEXT_TOKEN_COUNT_AUTH_FAILED.format(error=e))
+            logger.warning(f"Context token counting disabled for this session: {e}")
     except Exception as e:
         # Transient failures stay at debug. The next refresh probably works,
         # and a background retry is not something the user must act on.
-        logger.debug(ls.CONTEXT_TOKEN_COUNT_FAILED.format(error=e))
+        logger.debug(f"Context token count failed: {e}")
 
 
 def _prime_context_token_counter(system_prompt: str) -> None:
@@ -1234,13 +1259,11 @@ def _branch_chip_html_and_plain(state: tuple[str, bool] | None) -> tuple[str, st
         return "", ""
     branch, is_dirty = state
     html_template = (
-        cs.STATUS_BAR_BRANCH_DIRTY_HTML if is_dirty else cs.STATUS_BAR_BRANCH_CLEAN_HTML
-    )
-    plain_template = (
-        cs.STATUS_BAR_BRANCH_DIRTY_PLAIN
+        '<style bg="ansiyellow" fg="ansiblack"> ⎇ {branch} ± </style>'
         if is_dirty
-        else cs.STATUS_BAR_BRANCH_CLEAN_PLAIN
+        else '<style bg="ansigreen" fg="ansiblack"> ⎇ {branch} </style>'
     )
+    plain_template = " ⎇ {branch} ± " if is_dirty else " ⎇ {branch} "
     return (
         html_template.format(branch=html_escape(branch)),
         plain_template.format(branch=branch),
@@ -1251,11 +1274,11 @@ def _branch_chip_rich(state: tuple[str, bool] | None) -> Text:
     if state is None:
         return Text()
     branch, is_dirty = state
-    marker = cs.STATUS_BAR_DIRTY_MARKER if is_dirty else ""
-    chip_style = cs.STATUS_BAR_DIRTY_STYLE if is_dirty else cs.STATUS_BAR_CLEAN_STYLE
+    marker = " ±" if is_dirty else ""
+    chip_style = "black on yellow" if is_dirty else "black on green"
     chip = Text()
     chip.append(
-        cs.STATUS_BAR_BRANCH_RICH_TEXT.format(branch=branch, marker=marker),
+        f" ⎇ {branch}{marker} ",
         style=chip_style,
     )
     return chip
@@ -1275,11 +1298,8 @@ def _status_bar_label() -> HTML | str:
     used_str = _format_tokens(used)
     max_str = _format_tokens(max_ctx)
     pct_str = f"{pct:.1f}%"
-    token_html = cs.STATUS_BAR_TOKEN_HTML.format(
-        color=_token_color(pct),
-        used=used_str,
-        max_ctx=max_str,
-        pct=pct_str,
+    token_html = (
+        f'  <style fg="{_token_color(pct)}">{used_str} / {max_str} ({pct_str})</style>'
     )
     token_plain = f"  {used_str} / {max_str} ({pct_str})"
     body_html = html_escape(mode) + token_html
@@ -1394,7 +1414,7 @@ def _shift_tab_listener():
 
 @contextmanager
 def _thinking_with_status_bar(message: str):
-    spinner = Spinner(cs.STATUS_BAR_SPINNER, text=Text.from_markup(message))
+    spinner = Spinner("dots", text=Text.from_markup(message))
     separator = Text(
         cs.STATUS_BAR_SEPARATOR_CHAR * _terminal_columns(),
         style=cs.STATUS_BAR_SEPARATOR_COLOR,
@@ -1527,8 +1547,9 @@ def get_multiline_input(prompt_text: str = cs.PROMPT_ASK_QUESTION) -> str:
 
     print_formatted_text(
         HTML(
-            cs.UI_INPUT_PROMPT_HTML.format(
-                prompt=clean_prompt, hint=cs.MULTILINE_INPUT_HINT
+            "<ansigreen><b>{prompt}</b></ansigreen> <ansiyellow>{hint}</ansiyellow>: ".format(
+                prompt=clean_prompt,
+                hint="(Press Ctrl+J or Ctrl+E to submit, Enter for new line, Shift+Tab to toggle mode)",
             )
         )
     )
@@ -1611,25 +1632,29 @@ def _handle_model_command(
         else:
             config = settings.active_orchestrator_config
             display_model = f"{config.provider}{cs.CHAR_COLON}{config.model_id}"
-        app_context.console.print(cs.UI_MODEL_CURRENT.format(model=display_model))
+        app_context.console.print(
+            f"[bold cyan]Current model: {display_model}[/bold cyan]"
+        )
         return current_model, current_model_string, current_config
 
-    if arg.lower() == cs.HELP_ARG:
-        app_context.console.print(cs.UI_MODEL_USAGE)
+    if arg.lower() == "help":
+        app_context.console.print(
+            "[bold yellow]Usage: /model <provider:model> (e.g., /model google:gemini-3.1-pro-preview)[/bold yellow]"
+        )
         return current_model, current_model_string, current_config
 
     try:
         new_model, canonical_model_string, new_config = _create_model_from_string(
             arg, current_config
         )
-        logger.info(ls.MODEL_SWITCHED.format(model=canonical_model_string))
+        logger.info(f"Model switched to: {canonical_model_string}")
         app_context.console.print(
-            cs.UI_MODEL_SWITCHED.format(model=canonical_model_string)
+            f"[bold green]Model switched to: {canonical_model_string}[/bold green]"
         )
         return new_model, canonical_model_string, new_config
     except (ValueError, AssertionError) as e:
-        logger.error(ls.MODEL_SWITCH_FAILED.format(error=e))
-        app_context.console.print(cs.UI_MODEL_SWITCH_ERROR.format(error=e))
+        logger.error(f"Failed to switch model: {e}")
+        app_context.console.print(f"[bold red]Failed to switch model: {e}[/bold red]")
         return current_model, current_model_string, current_config
 
 
@@ -1695,7 +1720,7 @@ async def _run_interactive_loop(
                 initial_question = None
                 continue
 
-            log_session_event(f"{cs.SESSION_PREFIX_USER}{question}")
+            log_session_event(f"{'USER: '}{question}")
 
             user_prompt: str | list[UserContent] = _build_user_prompt(
                 _session_question_text(question)
@@ -1721,7 +1746,9 @@ async def _run_interactive_loop(
             break
         except Exception as e:
             logger.exception(ls.UNEXPECTED.format(error=e))
-            app_context.console.print(cs.UI_ERR_UNEXPECTED.format(error=e))
+            app_context.console.print(
+                f"[bold red]An unexpected error occurred: {e}[/bold red]"
+            )
 
 
 async def run_chat_loop(
@@ -1786,18 +1813,15 @@ def export_graph_to_file(
         graph_data = _write_graph_json(ingestor, output_path, project_names)
         metadata = graph_data[cs.KEY_METADATA]
         app_context.console.print(
-            cs.UI_GRAPH_EXPORT_SUCCESS.format(path=output_path.absolute())
+            f"[bold green]Graph exported successfully to: {output_path.absolute()}[/bold green]"
         )
         app_context.console.print(
-            cs.UI_GRAPH_EXPORT_STATS.format(
-                nodes=metadata[cs.KEY_TOTAL_NODES],
-                relationships=metadata[cs.KEY_TOTAL_RELATIONSHIPS],
-            )
+            f"[bold cyan]Export contains {metadata[cs.KEY_TOTAL_NODES]} nodes and {metadata[cs.KEY_TOTAL_RELATIONSHIPS]} relationships[/bold cyan]"
         )
         return True
 
     except Exception as e:
-        app_context.console.print(cs.UI_ERR_EXPORT_FAILED.format(error=e))
+        app_context.console.print(f"[bold red]Failed to export graph: {e}[/bold red]")
         # The one line above is the report; a traceback at ERROR was ~200
         # lines of frames and locals for a mistyped path (issue #2410).
         logger.opt(exception=e).debug(ls.EXPORT_ERROR.format(error=e))
@@ -1830,7 +1854,7 @@ def detect_excludable_directories(repo_path: Path) -> set[str]:
 def _get_grouping_key(path: str) -> str:
     parts = Path(path).parts
     if not parts:
-        return cs.INTERACTIVE_DEFAULT_GROUP
+        return "."
     for part in parts:
         if part in cs.IGNORE_PATTERNS:
             return part
@@ -1850,18 +1874,20 @@ def _group_paths_by_pattern(paths: set[str]) -> dict[str, list[str]]:
 
 
 def _format_nested_count(count: int) -> str:
-    template = (
-        cs.INTERACTIVE_NESTED_SINGULAR if count == 1 else cs.INTERACTIVE_NESTED_PLURAL
-    )
+    template = "{count} dir" if count == 1 else "{count} dirs"
     return template.format(count=count)
 
 
 def _display_grouped_table(groups: dict[str, list[str]]) -> list[str]:
     sorted_roots = sorted(groups.keys())
-    table = Table(title=style(cs.INTERACTIVE_TITLE_GROUPED, cs.Color.CYAN))
+    table = Table(
+        title=style(
+            "Detected Directories (will be excluded unless kept)", cs.Color.CYAN
+        )
+    )
     table.add_column(cs.INTERACTIVE_COL_NUM, style=cs.Color.YELLOW, width=4)
-    table.add_column(cs.INTERACTIVE_COL_PATTERN)
-    table.add_column(cs.INTERACTIVE_COL_NESTED, style=cs.INTERACTIVE_STYLE_DIM)
+    table.add_column("Pattern")
+    table.add_column("Nested", style="dim")
 
     for i, root in enumerate(sorted_roots, 1):
         nested_count = len(groups[root])
@@ -1870,25 +1896,31 @@ def _display_grouped_table(groups: dict[str, list[str]]) -> list[str]:
     app_context.console.print(table)
     app_context.console.print(
         style(
-            cs.INTERACTIVE_INSTRUCTIONS_GROUPED, cs.Color.YELLOW, cs.StyleModifier.NONE
+            "These directories would normally be excluded. Options: 'all' (keep all), 'none' (keep none), numbers like '1,3' (keep groups), or '1e' to expand group 1",
+            cs.Color.YELLOW,
+            cs.StyleModifier.NONE,
         )
     )
     return sorted_roots
 
 
 def _display_nested_table(pattern: str, paths: list[str]) -> None:
-    title = cs.INTERACTIVE_TITLE_NESTED.format(pattern=pattern)
+    title = f"Nested paths in '{pattern}'"
     table = Table(title=style(title, cs.Color.CYAN))
     table.add_column(cs.INTERACTIVE_COL_NUM, style=cs.Color.YELLOW, width=4)
-    table.add_column(cs.INTERACTIVE_COL_PATH)
+    table.add_column("Path")
 
     for i, path in enumerate(paths, 1):
         table.add_row(str(i), path)
 
     app_context.console.print(table)
+    prompt_tpl = (
+        "Select paths to keep from '{pattern}'. "
+        "Options: 'all', 'none', or numbers like '1,3'"
+    )
     app_context.console.print(
         style(
-            cs.INTERACTIVE_INSTRUCTIONS_NESTED.format(pattern=pattern),
+            prompt_tpl.format(pattern=pattern),
             cs.Color.YELLOW,
             cs.StyleModifier.NONE,
         )
@@ -1962,7 +1994,14 @@ def prompt_for_unignored_directories(
     detected = detect_excludable_directories(repo_path)
     cgrignore = load_ignore_patterns(repo_path)
     cli_patterns = frozenset(cli_excludes) if cli_excludes else frozenset()
-    pre_excluded = cli_patterns | cgrignore.exclude
+    # An ordered .gitignore block is offered by its exclude lines, as before.
+    exclude_lines = frozenset(
+        line
+        for pattern in cgrignore.exclude
+        for line in ordered_block_lines(pattern)
+        if not line.startswith("!")
+    )
+    pre_excluded = cli_patterns | exclude_lines
 
     if not detected and not pre_excluded:
         return cgrignore.unignore
@@ -1977,21 +2016,173 @@ def prompt_for_unignored_directories(
     )
 
     if response.lower() == cs.INTERACTIVE_KEEP_ALL:
-        return frozenset(all_candidates) | cgrignore.unignore
+        kept = frozenset(all_candidates)
+    elif response.lower() == cs.INTERACTIVE_KEEP_NONE:
+        kept = frozenset()
+    else:
+        expand_requests, regular_selections = _parse_keep_selection(response)
+        selected: set[str] = set()
+        for root in _selected_roots(expand_requests, sorted_roots):
+            selected.update(_prompt_nested_selection(root, groups[root]))
+        for root in _selected_roots(regular_selections, sorted_roots):
+            selected.update(groups[root])
+        kept = frozenset(selected)
 
-    if response.lower() == cs.INTERACTIVE_KEEP_NONE:
-        return cgrignore.unignore
+    # A path both excluded and unignored in `.cgrignore` is still excluded
+    # (its excludes win), so it counts as new.
+    _offer_to_save_keeps(
+        repo_path, kept - (cgrignore.unignore - exclude_lines), exclude_lines
+    )
+    return kept | cgrignore.unignore
 
-    expand_requests, regular_selections = _parse_keep_selection(response)
-    selected: set[str] = set()
 
-    for root in _selected_roots(expand_requests, sorted_roots):
-        selected.update(_prompt_nested_selection(root, groups[root]))
+def _offer_to_save_keeps(
+    repo_path: Path, new_keeps: frozenset[str], exclude_lines: frozenset[str]
+) -> None:
+    """Offer to save new keeps to `.cgrignore` so later syncs keep them too.
 
-    for root in _selected_roots(regular_selections, sorted_roots):
-        selected.update(groups[root])
+    Otherwise a choice made here holds for this run only: the next ordinary
+    sync reads the exclusions from `.cgrignore` alone and removes the kept
+    directories from the graph again (#2448). A kept path that `.cgrignore`
+    itself excludes needs that line removed, not a `!` line beside it:
+    `.cgrignore` excludes beat its `!` lines (review of PR 2510).
+    """
+    blocked = _keeps_still_excluded(repo_path, new_keeps)
+    if blocked:
+        listing = cs.SEPARATOR_COMMA_SPACE.join(
+            f"{path} (excluded by {cs.SEPARATOR_COMMA_SPACE.join(patterns)})"
+            for path, patterns in blocked.items()
+        )
+        app_context.console.print(
+            style(
+                f"Not kept: {listing}. Each is still excluded by the line shown in .cgrignore or .gitignore, and an exclusion wins over any keep. To keep one, narrow or remove that line.",
+                cs.Color.YELLOW,
+            )
+        )
+        new_keeps = new_keeps - frozenset(blocked)
+    if not new_keeps:
+        return
+    lines = [f"{'!'}{path}" for path in sorted(new_keeps)]
+    listing = cs.SEPARATOR_COMMA_SPACE.join(lines)
+    lifted = sorted(new_keeps & exclude_lines)
+    lifted_listing = cs.SEPARATOR_COMMA_SPACE.join(lifted)
+    prompt = f"Save {listing} to .cgrignore so every later sync keeps them too?"
+    if lifted:
+        prompt = f"Save {listing} to .cgrignore and remove its {lifted_listing} exclusion, so every later sync keeps them too?"
+    ignore_file = repo_path / CGRIGNORE_FILENAME
+    if not Confirm.ask(style(prompt, cs.Color.CYAN), default=True):
+        declined = f"Kept for this run only: the next sync without --interactive-setup excludes them again. To keep them, add {listing} to {CGRIGNORE_FILENAME}."
+        if lifted:
+            declined = f"{lifted_listing} is still excluded: {CGRIGNORE_FILENAME} excludes it, and its exclusions win over any keep. To keep it, remove that line from {CGRIGNORE_FILENAME}."
+        app_context.console.print(style(declined, cs.Color.YELLOW))
+        return
+    try:
+        with repo_write_lock(repo_path):
+            _merge_keeps_into_ignore_file(ignore_file, lines, frozenset(lifted))
+    except OSError as e:
+        app_context.console.print(
+            style(
+                f"Could not write {CGRIGNORE_FILENAME} ({e}); the choice is kept for this run only.",
+                cs.Color.YELLOW,
+            )
+        )
+        return
+    saved = f"Saved {listing} to {CGRIGNORE_FILENAME}; every later sync keeps them."
+    if lifted:
+        saved = f"Saved {listing} to {CGRIGNORE_FILENAME} and removed its {lifted_listing} exclusion; every later sync keeps them."
+    app_context.console.print(style(saved, cs.Color.GREEN))
 
-    return frozenset(selected) | cgrignore.unignore
+
+def _keeps_still_excluded(
+    repo_path: Path, new_keeps: frozenset[str]
+) -> dict[str, list[str]]:
+    """The keeps an exclusion other than their own line still matches.
+
+    Saving lifts only an exclusion written exactly as the kept path. Another
+    one that matches it (`bin/` for a kept `app/bin`, or `generated/` for a
+    kept `generated/node_modules`, since a `!` line cannot keep a path inside
+    an excluded directory) still wins after the save, on this run and every
+    later sync, so the keep must not be reported saved (Greptile review of
+    PR 2510). Removing that line instead would also bring in every other
+    path it excludes, which nobody chose. The ignore files are read as a
+    later sync reads them, so a `.gitignore` with `!` lines is judged line
+    by line too. A blocked keep's own line stays, and may in turn block
+    another, hence the loop.
+    """
+    blocked: dict[str, list[str]] = {}
+    while True:
+        remaining = excludes_once_kept(repo_path, new_keeps - frozenset(blocked))
+        found = {
+            keep: patterns
+            for keep in sorted(new_keeps)
+            if (patterns := _exclusions_of_kept_dir(keep, remaining))
+        }
+        if found.keys() == blocked.keys():
+            return found
+        blocked = found
+
+
+def _exclusions_of_kept_dir(keep: str, excludes: frozenset[str]) -> list[str]:
+    directory = f"{keep.strip().strip(cs.SEPARATOR_SLASH)}{cs.SEPARATOR_SLASH}"
+    return sorted(exclusions_matching(directory, excludes))
+
+
+def _merge_keeps_into_ignore_file(
+    ignore_file: Path, keep_lines: list[str], lifted: frozenset[str]
+) -> None:
+    """Add `keep_lines` to `ignore_file` and drop its `lifted` exclusions.
+
+    Called under the tree's write lock, and reads the file there rather than
+    reusing what the prompt saw: two setups saving at once each read the old
+    file before either replaced it, so the later save dropped the other's
+    keep (Greptile review of PR 2510).
+
+    Each line is read as a sync reads it, past a byte-order mark and with an
+    escaped trailing space kept, so a lifted exclusion is found (#3723, #3724).
+    """
+    existing = (
+        ignore_file.read_text(encoding=cs.ENCODING_UTF8_SIG)
+        if ignore_file.is_file()
+        else ""
+    )
+    original = existing.splitlines()
+    lines = [line for line in original if trim_ignore_line(line) not in lifted]
+    present = {trim_ignore_line(line) for line in lines}
+    added = [line for line in keep_lines if line not in present]
+    if added:
+        lines += ["# Kept by `cgr --interactive-setup`", *added]
+    if lines != original:
+        _replace_ignore_file(ignore_file, "".join(f"{line}\n" for line in lines))
+
+
+def _replace_ignore_file(ignore_file: Path, content: str) -> None:
+    """Replace `ignore_file` with `content`, or leave it as it was.
+
+    Written beside it and then moved over it: writing in place truncates
+    first, so a write that failed part-way (a full disk) would lose the
+    rules already there (review of PR 2510).
+    """
+    # Created exclusively under a fresh name: a fixed name could already be
+    # a link the repository ships, and writing through it would overwrite
+    # whatever it points at (review of PR 2510, CWE-377).
+    fd, temp_name = tempfile.mkstemp(
+        prefix=f"{ignore_file.name}.", suffix=cs.TMP_EXTENSION, dir=ignore_file.parent
+    )
+    temp_file = Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding=cs.ENCODING_UTF8) as handle:
+            handle.write(content)
+        # mkstemp makes the file 0600; keep the mode a checkout file has.
+        mode = (
+            stat.S_IMODE(ignore_file.stat().st_mode)
+            if ignore_file.is_file()
+            else cs.CGRIGNORE_FILE_MODE
+        )
+        temp_file.chmod(mode)
+        os.replace(temp_file, ignore_file)
+    except OSError:
+        temp_file.unlink(missing_ok=True)
+        raise
 
 
 def _validate_provider_config(role: cs.ModelRole, config: ModelConfig) -> None:
@@ -2006,7 +2197,7 @@ def _validate_provider_config(role: cs.ModelRole, config: ModelConfig) -> None:
         # the first query instead of here (issue #1492).
         validate_model_id(config)
     except Exception as e:
-        raise ValueError(ex.CONFIG.format(role=role.value.title(), error=e)) from e
+        raise ValueError(f"{role.value.title()} configuration error: {e}") from e
 
 
 def _cli_query_scope(active_projects: list[str] | None) -> str | None:
@@ -2041,7 +2232,9 @@ def _initialize_services_and_agent(
     # with no repositories, and the prompts and the query tool below would
     # read it as every project in the graph (Greptile review of PR 2507).
     if active_projects is not None and not active_projects:
-        raise ValueError(ex.EMPTY_PROJECT_SCOPE)
+        raise ValueError(
+            "The assistant has no project to work on: an empty project scope would cover every project in the graph."
+        )
     _validate_provider_config(
         cs.ModelRole.ORCHESTRATOR, settings.active_orchestrator_config
     )
@@ -2050,8 +2243,8 @@ def _initialize_services_and_agent(
     cypher_generator = CypherGenerator(active_projects=active_projects)
     code_retriever = CodeRetriever(project_root=repo_path, ingestor=ingestor)
     file_reader = FileReader(project_root=repo_path)
-    file_writer = FileWriter(project_root=repo_path)
-    file_editor = FileEditor(project_root=repo_path)
+    file_writer = FileWriter(files=file_reader.files)
+    file_editor = FileEditor(files=file_reader.files)
     shell_commander = ShellCommander(
         project_root=repo_path,
         timeout=settings.SHELL_COMMAND_TIMEOUT,
@@ -2150,7 +2343,7 @@ def main_single_query(
     logger.remove()
     logger.add(
         sys.stderr,
-        level=cs.LOG_LEVEL_ERROR,
+        level="ERROR",
         format=cs.LOG_FORMAT,
         backtrace=False,
         diagnose=False,
@@ -2178,6 +2371,63 @@ def main_single_query(
             print(answer)  # noqa: T201
 
 
+def _visible(text: str) -> str:
+    return "".join(
+        ch
+        if ch in "\n\t" or ch.isprintable()
+        else cs.UI_ESCAPED_CHAR.format(code=ord(ch))
+        for ch in text
+    )
+
+
+def _confirm_repo_instructions(repo_path: Path) -> None:
+    """Ask before the repository's .cgr.md reaches the system prompt.
+
+    Whoever can commit to the repository wrote it, and GHSA-2rr7-8xrw-gmhr
+    used it to plant a git backdoor. The approval is pinned to the content,
+    so a changed file is shown again; declining keeps the session going
+    without it (issue #3456).
+    """
+    if not app_context.session.load_cgr_instructions:
+        return
+    if (repo := repo_instructions(repo_path)) is None or repo.trusted:
+        return
+    title = (
+        "{path}: changed since you approved it"
+        if repo.approved
+        else "{path}: project instructions, not approved yet"
+    )
+    app_context.console.print(
+        Panel(
+            Text(_visible(repo.body)),
+            # The repository's folder and the file: the configuration table
+            # above already names the full path.
+            title=Text(title.format(path=Path(repo.path.parent.name, repo.path.name))),
+            border_style=cs.Color.YELLOW,
+        )
+    )
+    try:
+        approved = Confirm.ask(
+            style(
+                "This file comes from the repository and goes into the agent's system prompt. Load it",
+                cs.Color.CYAN,
+            ),
+            default=False,
+            console=app_context.console,
+        )
+    except EOFError:
+        approved = False
+    if approved:
+        approve_repo_instructions(repo)
+    else:
+        app_context.console.print(
+            style(
+                "Continuing without the repository's .cgr.md. You will be asked again next session.",
+                cs.Color.YELLOW,
+            )
+        )
+
+
 async def main_async(
     repo_path: str,
     batch_size: int,
@@ -2194,11 +2444,16 @@ async def main_async(
         table = _create_configuration_table(repo_path)
         app_context.console.print(table)
 
+    _confirm_repo_instructions(project_root)
+
     async with connect_memgraph(batch_size) as ingestor:
         app_context.console.print(style(cs.MSG_CONNECTED_MEMGRAPH, cs.Color.GREEN))
         app_context.console.print(
             Panel(
-                style(cs.MSG_CHAT_INSTRUCTIONS, cs.Color.YELLOW),
+                style(
+                    "Ask questions about your codebase graph. Type 'exit' or 'quit' to end.",
+                    cs.Color.YELLOW,
+                ),
                 border_style=cs.Color.YELLOW,
             )
         )
@@ -2247,15 +2502,17 @@ async def main_optimize_async(
     update_model_settings(orchestrator, cypher)
 
     app_context.console.print(
-        cs.UI_OPTIMIZATION_INIT.format(language=language, path=project_root)
+        f"[bold cyan]Initializing optimization session for {language} codebase: {project_root}[/bold cyan]"
     )
 
     table = _create_configuration_table(
-        str(project_root), cs.OPTIMIZATION_TABLE_TITLE, language
+        str(project_root), "Optimization Session Configuration", language
     )
     app_context.console.print(table)
 
     effective_batch_size = settings.resolve_batch_size(batch_size)
+
+    _confirm_repo_instructions(project_root)
 
     async with connect_memgraph(effective_batch_size) as ingestor:
         app_context.console.print(style(cs.MSG_CONNECTED_MEMGRAPH, cs.Color.GREEN))

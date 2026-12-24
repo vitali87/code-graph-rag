@@ -69,6 +69,7 @@ from .ast_go import (
     TS_GO_TYPE_SPEC,
 )
 from .ast_java import (
+    TS_COMPACT_CONSTRUCTOR_DECLARATION,
     TS_CONSTRUCTOR_DECLARATION,
     TS_JAVA_ANNOTATION_TYPE_DECLARATION,
     TS_JAVA_METHOD_INVOCATION,
@@ -79,12 +80,9 @@ from .ast_java import (
 )
 from .ast_js import (
     TS_ARROW_FUNCTION,
-    TS_CLASS_BODY,
     TS_FUNCTION_DECLARATION,
     TS_FUNCTION_EXPRESSION,
     TS_GENERATOR_FUNCTION,
-    TS_GENERATOR_FUNCTION_DECLARATION,
-    TS_OBJECT,
 )
 from .ast_julia import (
     TS_JULIA_ABSTRACT_DEFINITION,
@@ -101,6 +99,13 @@ from .ast_julia import (
     TS_JULIA_SOURCE_FILE,
     TS_JULIA_STRUCT_DEFINITION,
     TS_JULIA_USING_STATEMENT,
+)
+from .ast_lean import (
+    LEAN_FUNCTION_DEFINITION_TYPES,
+    LEAN_TYPE_DEFINITION_TYPES,
+    TS_LEAN_APPLICATION,
+    TS_LEAN_IMPORT,
+    TS_LEAN_MODULE,
 )
 from .ast_lua import (
     TS_LUA_CHUNK,
@@ -121,7 +126,6 @@ from .ast_nodes import (
     TS_METHOD_DEFINITION,
     TS_NAMESPACE_DEFINITION,
     TS_NEW_EXPRESSION,
-    TS_STATEMENT_BLOCK,
     TS_STRUCT_SPECIFIER,
     TS_UNION_SPECIFIER,
 )
@@ -151,7 +155,6 @@ from .ast_python import (
     TS_PY_IMPORT_FROM_STATEMENT,
     TS_PY_IMPORT_STATEMENT,
     TS_PY_MODULE,
-    TS_PY_PAIR,
     TS_PY_WITH_STATEMENT,
 )
 from .ast_rust import (
@@ -253,29 +256,6 @@ FQN_TS_FUNCTION_TYPES = (
     TS_FUNCTION_SIGNATURE,
 )
 
-# When climbing a nameless arrow's ancestors for its binding declarator,
-# crossing one of these means the arrow lives INSIDE another function's body
-# (a JSX event handler, a `.map()` callback), not bound to the outer const, so
-# it must not inherit that name. Otherwise the inner arrow becomes
-# `Component.Component`/`utils.getInitials.getInitials`, a double-segment phantom
-# with no incoming edge (dead-code false positive) that also steals the
-# enclosing scope from the real inline handler nodes.
-JS_ARROW_NAME_CLIMB_BOUNDARY = frozenset(
-    {
-        TS_STATEMENT_BLOCK,
-        TS_ARROW_FUNCTION,
-        TS_FUNCTION_DECLARATION,
-        TS_FUNCTION_EXPRESSION,
-        TS_METHOD_DEFINITION,
-        TS_GENERATOR_FUNCTION_DECLARATION,
-        TS_CLASS_BODY,
-        # An OBJECT VALUE (`var pets = { list: function(req, res) {...} }`)
-        # is owned by the pair-key naming path; climbing past it would steal
-        # the enclosing declarator's name and register a phantom function.
-        TS_PY_PAIR,
-        TS_OBJECT,
-    }
-)
 
 FQN_RS_SCOPE_TYPES = (
     TS_RS_STRUCT_ITEM,
@@ -304,10 +284,12 @@ FQN_JAVA_SCOPE_TYPES = (
     # func itself, not an ancestor, so its own qn is unaffected.
     TS_METHOD_DECLARATION,
     TS_CONSTRUCTOR_DECLARATION,
+    TS_COMPACT_CONSTRUCTOR_DECLARATION,
 )
 FQN_JAVA_FUNCTION_TYPES = (
     TS_METHOD_DECLARATION,
     TS_CONSTRUCTOR_DECLARATION,
+    TS_COMPACT_CONSTRUCTOR_DECLARATION,
 )
 
 FQN_CPP_SCOPE_TYPES = (
@@ -368,6 +350,12 @@ FQN_JULIA_FUNCTION_TYPES = (
     TS_JULIA_ARROW_FUNCTION_EXPRESSION,
     TS_JULIA_ASSIGNMENT,
 )
+
+# The file root is Lean's only scope node: `namespace` and `end` are sibling
+# commands, so a declaration's namespace comes from its name (lean_get_name),
+# not from its ancestors.
+FQN_LEAN_SCOPE_TYPES = (TS_LEAN_MODULE,)
+FQN_LEAN_FUNCTION_TYPES = LEAN_FUNCTION_DEFINITION_TYPES
 
 # Scopes are the class-like declarations plus the file root; a nested
 # function/method's qn is built through these.
@@ -561,7 +549,11 @@ SPEC_SCALA_CALL_TYPES = (
 )
 SPEC_SCALA_IMPORT_TYPES = (TS_SCALA_IMPORT_DECLARATION,)
 
-SPEC_JAVA_FUNCTION_TYPES = (TS_METHOD_DECLARATION, TS_CONSTRUCTOR_DECLARATION)
+SPEC_JAVA_FUNCTION_TYPES = (
+    TS_METHOD_DECLARATION,
+    TS_CONSTRUCTOR_DECLARATION,
+    TS_COMPACT_CONSTRUCTOR_DECLARATION,
+)
 SPEC_JAVA_CLASS_TYPES = (
     TS_CLASS_DECLARATION,
     TS_INTERFACE_DECLARATION,
@@ -703,3 +695,11 @@ SPEC_JULIA_CALL_TYPES = (
     TS_JULIA_BROADCAST_CALL_EXPRESSION,
 )
 SPEC_JULIA_IMPORT_TYPES = (TS_JULIA_USING_STATEMENT, TS_JULIA_IMPORT_STATEMENT)
+
+SPEC_LEAN_FUNCTION_TYPES = FQN_LEAN_FUNCTION_TYPES
+SPEC_LEAN_CLASS_TYPES = LEAN_TYPE_DEFINITION_TYPES
+SPEC_LEAN_MODULE_TYPES = (TS_LEAN_MODULE,)
+SPEC_LEAN_CALL_TYPES = (TS_LEAN_APPLICATION,)
+# `open` brings a namespace's names into scope, not a module's: it is read
+# where a name is resolved (parsers.lean.utils.lean_scope_at), not here.
+SPEC_LEAN_IMPORT_TYPES = (TS_LEAN_IMPORT,)

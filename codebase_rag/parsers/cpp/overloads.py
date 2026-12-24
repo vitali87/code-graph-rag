@@ -85,8 +85,12 @@ def cpp_overload_signature(method_node: Node) -> OverloadSignature | None:
     mangled), so the caller keeps the plain name.
     """
     declarator = _function_declarator(method_node)
-    if declarator is None:
-        return None
+    return None if declarator is None else cpp_declarator_signature(declarator)
+
+
+def cpp_declarator_signature(declarator: Node) -> OverloadSignature | None:
+    """The signature one `function_declarator` spells, for a declaration that
+    declares several functions (`static int f(int), g(double);`)."""
     parameters = declarator.child_by_field_name(cs.FIELD_PARAMETERS)
     if parameters is None:
         return None
@@ -95,7 +99,7 @@ def cpp_overload_signature(method_node: Node) -> OverloadSignature | None:
         for child in parameters.children
         if child.type in _PARAMETERS or child.type == cs.LANG_ELLIPSIS
     ]
-    if types == [cs.CPP_VOID_PARAMETER]:
+    if types == ["void"]:
         types = []
     qualifiers = [
         _normalize(safe_decode_with_fallback(child))
@@ -199,8 +203,7 @@ def _drop_top_level_cv(text: str) -> str:
         if depths[start] != 0:
             return match.group(0)
         if last_declarator is None or (
-            text[last_declarator] == cs.CPP_POINTER_DECLARATOR
-            and start > last_declarator
+            text[last_declarator] == "*" and start > last_declarator
         ):
             return ""
         return match.group(0)

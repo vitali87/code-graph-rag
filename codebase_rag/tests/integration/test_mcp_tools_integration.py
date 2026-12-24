@@ -8,12 +8,6 @@ from codebase_rag.mcp.tools import MCPToolsRegistry
 pytestmark = [pytest.mark.anyio, pytest.mark.integration]
 
 
-@pytest.fixture(params=["asyncio"])
-def anyio_backend(request: pytest.FixtureRequest) -> str:
-    """Configure anyio to only use asyncio backend."""
-    return str(request.param)
-
-
 @pytest.fixture
 def temp_test_repo(tmp_path: Path) -> Path:
     """Create a temporary test repository with sample code."""
@@ -124,13 +118,13 @@ class TestToolConsistency:
 
         takes_ctx_values = {name: tool.takes_ctx for name, tool in tools.items()}
 
+        # The reader reads `ctx.tool_call_approved` to ask before it returns a
+        # credential file (#3457); the rest need no run context.
         assert takes_ctx_values == {
             "query": False,
             "code": False,
             "editor": False,
-            "reader": False,
+            "reader": True,
             "writer": False,
             "lister": False,
         }
-
-        assert all(not takes_ctx for takes_ctx in takes_ctx_values.values())

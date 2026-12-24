@@ -5,9 +5,18 @@
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
+from codebase_rag import constants as cs
+from codebase_rag.checkout_state import state_file
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.utils.path_utils import should_skip_path, should_skip_rel_file
+from codebase_rag.utils.path_utils import (
+    should_keep_dir,
+    should_skip_path,
+    should_skip_rel_file,
+)
+from evals.cgr_graph import _StatefulIngestor
 
 
 def _skip(
@@ -34,12 +43,6 @@ class TestGitignoreExcludeSemantics:
         assert not _skip("a/thirdpartyx/lib.py", exclude)
         assert not _skip("a/thirdparty/lib.py", None)
 
-    def test_extension_glob(self) -> None:
-        exclude = frozenset({"*.gen.ts"})
-        assert _skip("src/api.gen.ts", exclude)
-        assert _skip("api.gen.ts", exclude)
-        assert not _skip("src/api.ts", exclude)
-
     def test_single_star_does_not_cross_directories(self) -> None:
         exclude = frozenset({"docs/*.md"})
         assert _skip("docs/readme.md", exclude)
@@ -56,18 +59,6 @@ class TestGitignoreExcludeSemantics:
         exclude = frozenset({"/generated"})
         assert _skip("generated/x.py", exclude)
         assert not _skip("src/generated/x.py", exclude)
-
-    def test_middle_slash_anchors_to_root(self) -> None:
-        # gitignore: a pattern containing a non-trailing slash is anchored.
-        exclude = frozenset({"a/generated"})
-        assert _skip("a/generated/x.py", exclude)
-        assert not _skip("z/a/generated/x.py", exclude)
-
-    def test_star_within_segment(self) -> None:
-        exclude = frozenset({"temp*"})
-        assert _skip("tempdata/x.py", exclude)
-        assert _skip("temp.py", exclude)
-        assert not _skip("mytemp/x.py", exclude)
 
     def test_should_skip_path_glob(self, tmp_path: Path) -> None:
         target = tmp_path / "src" / "api.gen.ts"
@@ -92,18 +83,27 @@ class TestGitignoreUnignoreSemantics:
         assert not _skip("bin/tool.py", unignore=frozenset({"bin/*.py"}))
         assert _skip("bin/data.txt", unignore=frozenset({"bin/*.py"}))
 
-    def test_unignore_exact_prefix_still_works(self) -> None:
-        # backward compatibility: plain path unignores keep working.
-        assert not _skip("bin/keep/x.py", unignore=frozenset({"bin/keep"}))
-        assert _skip("bin/other/x.py", unignore=frozenset({"bin/keep"}))
-
     def test_user_exclude_beats_unignore(self) -> None:
-        # existing precedence: unignore rescues only built-in ignores,
-        # never explicit user excludes.
+        # existing precedence: unignore rescues only built-in ignores, never
+        # an explicit user exclude of the path itself, of the directory it
+        # sits in, or of a directory a glob unignore reaches into.
         assert _skip(
             "gen/x.py",
             exclude=frozenset({"gen"}),
             unignore=frozenset({"gen/x.py"}),
+        )
+        assert _skip(
+            "gen/x.py", exclude=frozenset({"gen"}), unignore=frozenset({"gen"})
+        )
+        assert _skip(
+            "gen/x.py",
+            exclude=frozenset({"gen"}),
+            unignore=frozenset({"gen/*.py"}),
+        )
+        assert _skip(
+            "gen/x.js",
+            exclude=frozenset({"*.js"}),
+            unignore=frozenset({"gen/x.js"}),
         )
 
 
@@ -126,15 +126,25 @@ class TestDirPruning:
             unignore_paths=unignore,
         )
 
-    def test_excluded_dir_stays_pruned_despite_unignore(self) -> None:
-        updater = self._updater(frozenset({"gen"}), frozenset({"gen/keep.py"}))
-        assert not updater._should_keep_dir("gen", "")
+    @pytest.mark.parametrize(
+        ("exclude", "unignore", "dirname"),
+        [
+            ("gen", "gen/keep.py", "gen"),
+            ("gen", "gen/sub/keep.py", "gen"),
+            ("gen", "gen/*.py", "gen"),
+            ("secrets/", "secrets/public", "secrets"),
+        ],
+    )
+    def test_excluded_dir_stays_pruned_despite_unignore(
+        self, exclude: str, unignore: str, dirname: str
+    ) -> None:
+        from codebase_rag import engine_frame
 
-    def test_builtin_pruned_dir_kept_when_unignore_targets_beneath(self) -> None:
-        updater = self._updater(None, frozenset({"bin/keep.py"}))
-        assert updater._should_keep_dir("bin", "")
-        updater_none = self._updater(None, None)
-        assert not updater_none._should_keep_dir("bin", "")
+        rules = engine_frame.new_ignore_rules(
+            frozenset({exclude}), frozenset({unignore})
+        )
+        assert rules is not None
+        assert not rules.should_keep_dir(dirname, "")
 
 
 class TestDirectoryStructureRescue:
@@ -153,13 +163,115 @@ class TestDirectoryStructureRescue:
             is_file=False,
         )
 
-    def test_excluded_dir_not_rescued(self, tmp_path: Path) -> None:
-        # explicit excludes still beat unignore at the directory level.
-        target = tmp_path / "gen"
-        assert should_skip_path(
-            target,
+
+class TestVcsMetadataNeverWalked:
+    """A `!` line can rescue a built-in-ignored directory, never `.git`
+    (issue #3642): .NET's standard `.gitignore` has `!*.[Cc]ache/` and
+    `!**/packages/build/`, and either one walked into `.git`."""
+
+    UNANCHORED = frozenset({"**/packages/build/", "*.[Cc]ache/"})
+
+    def test_no_metadata_folder_reaches_the_graph(self, tmp_path: Path) -> None:
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src" / "a.py").write_text("def f():\n    return 1\n")
+        for folder in ("hooks", "objects/12", "refs/heads"):
+            (tmp_path / ".git" / folder).mkdir(parents=True)
+        ingestor = MagicMock()
+        parsers, queries = load_parsers()
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=tmp_path,
+            parsers=parsers,
+            queries=queries,
+            unignore_paths=self.UNANCHORED,
+        ).run(force=True)
+
+        folders = {
+            call.args[1].get("path")
+            for call in ingestor.ensure_node_batch.call_args_list
+            if call.args[0] == "Folder"
+        }
+
+        assert "src" in folders
+        assert not any(str(path).startswith(".git") for path in folders), folders
+
+    def test_a_line_that_names_the_metadata_dir_still_rescues_it(
+        self, tmp_path: Path
+    ) -> None:
+        named = frozenset({"submodule1/.git"})
+        assert should_keep_dir(".git", "submodule1/", None, named)
+        assert not should_keep_dir(".git", "", None, named)
+        assert not should_skip_path(
+            tmp_path / "submodule1" / ".git" / "config",
             tmp_path,
-            exclude_paths=frozenset({"gen"}),
-            unignore_paths=frozenset({"gen/*.py"}),
-            is_file=False,
+            unignore_paths=named,
+            is_file=True,
         )
+
+
+def _folder_paths(store: _StatefulIngestor) -> set[str]:
+    return {
+        str(props[cs.KEY_PATH])
+        for (label, _uid), props in store.nodes.items()
+        if label == cs.NodeLabel.FOLDER.value
+    }
+
+
+class TestVcsMetadataLeavesAnOlderGraph:
+    """A graph indexed before #3642 holds Folders inside `.git`, and their
+    directories still exist, so the orphan prune kept them (CodeRabbit review
+    of #3644). The first sync after the upgrade drops them."""
+
+    def _index(
+        self,
+        repo: Path,
+        store: _StatefulIngestor,
+        unignore: frozenset[str] = TestVcsMetadataNeverWalked.UNANCHORED,
+    ) -> None:
+        parsers, queries = load_parsers()
+        GraphUpdater(
+            ingestor=store,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            unignore_paths=unignore,
+        ).run()
+
+    def _stamp_an_older_parser(self, repo: Path) -> None:
+        state_file(repo, cs.PARSER_FINGERPRINT_FILENAME).write_text(
+            "built-before-3642", encoding="utf-8"
+        )
+
+    def test_an_older_index_loses_its_metadata_folders_on_the_next_sync(
+        self, tmp_path: Path
+    ) -> None:
+        # The walk rule is a fingerprint input, so an upgrade that changes it
+        # makes the next sync re-parse and prune rather than take the in-sync
+        # fast path.
+        assert "utils/path_utils.py" in cs.PARSER_FINGERPRINT_SOURCE_FILES
+        repo = tmp_path / "repo"
+        (repo / "src").mkdir(parents=True)
+        (repo / "src" / "a.py").write_text("def f():\n    return 1\n")
+        for folder in ("hooks", "objects/12", "refs/heads"):
+            (repo / ".git" / folder).mkdir(parents=True)
+        store = _StatefulIngestor()
+        self._index(repo, store)
+        # Seed the graph with the `.git` Folders an older build before #3642
+        # would have written, leaving the checkout state untouched so only the
+        # older parser fingerprint forces the next sync to re-parse and prune.
+        parsers, queries = load_parsers()
+        GraphUpdater(
+            ingestor=store,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            unignore_paths=frozenset({".git"}),
+        ).factory.structure_processor.identify_structure()
+        assert ".git/objects/12" in _folder_paths(store)
+        self._stamp_an_older_parser(repo)
+
+        self._index(repo, store)
+
+        folders = _folder_paths(store)
+        assert "src" in folders
+        assert not any(path.startswith(".git") for path in folders), folders

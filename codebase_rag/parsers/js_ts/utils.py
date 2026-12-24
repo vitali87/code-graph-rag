@@ -1,13 +1,19 @@
 from collections.abc import Mapping
-from typing import TYPE_CHECKING
+from functools import lru_cache
+from typing import TYPE_CHECKING, NamedTuple
 
 from tree_sitter import Language, Node, QueryCursor
 
 from ... import constants as cs
-from ..utils import get_cached_query, safe_decode_text
+from ..utils import get_cached_query, safe_decode_text, sorted_captures
+from .commonjs_exports import LocalBindings
 
 if TYPE_CHECKING:
-    from ...types_defs import LanguageQueries
+    from ...types_defs import (
+        FunctionRegistryTrieProtocol,
+        LanguageQueries,
+        PropertyDict,
+    )
 
 
 def get_js_ts_language_obj(
@@ -380,7 +386,7 @@ def find_return_statements(
         try:
             q = get_cached_query(language_obj, _JS_RETURN_QUERY)
             cursor = QueryCursor(q)
-            captures = cursor.captures(node)
+            captures = sorted_captures(cursor, node)
             return_nodes.extend(captures.get("return_stmt", []))
             return
         except Exception:  # noqa: S110 - a failed query falls back to the walk below
@@ -439,7 +445,7 @@ def construction_at(root: Node, start: int, text: str) -> Node | None:
     # under any parentheses, is returned: `(new Box() || other)` can
     # evaluate to something else.
     text = text.rstrip()
-    if not text.lstrip(cs.JS_RECEIVER_LEADING_CHARS).startswith(cs.JS_NEW_KEYWORD):
+    if not text.lstrip("( \t\r\n").startswith("new"):
         return None
     end = start + len(text.encode(cs.ENCODING_UTF8))
     node = root.named_descendant_for_byte_range(start, end)
@@ -626,6 +632,212 @@ def is_object_literal_method(func_node: Node) -> bool:
     )
 
 
+# Wrappers a TS object literal can sit in without changing which binding holds
+# it: `const api = { ... } as const`, `satisfies Api`, `({ ... })`.
+_OBJECT_LITERAL_WRAPPERS = frozenset(
+    {cs.TS_AS_EXPRESSION, cs.TS_SATISFIES_EXPRESSION, cs.TS_PARENTHESIZED_EXPRESSION}
+)
+
+
+class JsLocalIntro(NamedTuple):
+    """One introduction of a name by a function: the byte span it governs,
+    whether the name binds an object literal there whose members are reached
+    through it (issue #2763), and where the function owning it starts (its
+    literals share one binding)."""
+
+    start: int
+    end: int
+    object_literal: bool
+    owner: int = -1
+
+
+# A caller's introductions, its own and those of every function around it, by
+# name.
+JsLocalIntros = dict[str, tuple[JsLocalIntro, ...]]
+
+
+# The function values an object literal's `pair` member registers as.
+_OBJECT_MEMBER_FUNCTIONS = frozenset(
+    {cs.TS_ARROW_FUNCTION, cs.TS_FUNCTION_EXPRESSION, cs.TS_GENERATOR_FUNCTION}
+)
+
+
+def binds_object_literal(value: Node | None) -> bool:
+    """Whether `value` is an object literal (`{ ... }`, also under `as
+    const`, `satisfies T` or parentheses) that some member is reached
+    through its holder's name from (issue #2763). A `let` written again, or
+    a literal whose every member a later key or spread replaces, binds none:
+    a call through that name reads no literal's member, and must not reach
+    one bound further out (Greptile, PR #3118)."""
+    while value is not None and value.type in _OBJECT_LITERAL_WRAPPERS:
+        value = value.named_child(0)
+    if value is None or value.type != cs.TS_OBJECT:
+        return False
+    for member in value.named_children:
+        func = (
+            member.child_by_field_name(cs.FIELD_VALUE)
+            if member.type == cs.TS_PAIR
+            else member
+        )
+        if (
+            func is not None
+            and (
+                func.type == cs.TS_METHOD_DEFINITION
+                or func.type in _OBJECT_MEMBER_FUNCTIONS
+            )
+            and object_literal_binding(func) is not None
+        ):
+            return True
+    return False
+
+
+def object_literal_binding(func_node: Node) -> str | None:
+    """The name an object literal holding this function is bound to.
+
+    `const api = { fetchUser() {} }` and `{ build: () => 2 }` assigned to
+    `tools` give `api` and `tools`; `export default { run() {} }` gives
+    `default` (issue #2763). A nested object, or one that is passed,
+    returned or assigned to a property, has no name of its own: None.
+    """
+    member = func_node
+    obj = func_node.parent
+    if obj is not None and obj.type == cs.TS_PAIR:
+        value = obj.child_by_field_name(cs.FIELD_VALUE)
+        if value is None or value.id != func_node.id:
+            return None
+        member = obj
+        obj = obj.parent
+    if obj is None or obj.type != cs.TS_OBJECT:
+        return None
+    if _overridden_later(obj, member):
+        return None
+    return _object_holder_name(obj, _member_key(member))
+
+
+def _member_key(member: Node) -> str | None:
+    # The key a `pair`, a method or a shorthand (`{ run }`) of an object
+    # literal names; a quoted key (`"run": ...`) names what it spells.
+    if member.type == cs.TS_SHORTHAND_PROPERTY_IDENTIFIER:
+        return safe_decode_text(member)
+    field = cs.FIELD_KEY if member.type == cs.TS_PAIR else cs.FIELD_NAME
+    key = member.child_by_field_name(field)
+    if key is not None and key.type == cs.TS_STRING:
+        key = next(
+            (c for c in key.named_children if c.type == cs.TS_STRING_FRAGMENT), key
+        )
+    return safe_decode_text(key)
+
+
+def _overridden_later(obj: Node, member: Node) -> bool:
+    # Whether a later spread (`...base`), a later member with the same key,
+    # or a later computed key (`[k]: ...`) may replace this member's value:
+    # the binding's key then holds what is not known here (bot review on
+    # PR #3118).
+    key = _member_key(member)
+    later = False
+    for child in obj.named_children:
+        if child.id == member.id:
+            later = True
+        elif later and (
+            child.type == cs.TS_SPREAD_ELEMENT
+            or (key is not None and _member_key(child) == key)
+            or _computed_key(child)
+        ):
+            return True
+    return False
+
+
+def _computed_key(member: Node) -> bool:
+    field = cs.FIELD_KEY if member.type == cs.TS_PAIR else cs.FIELD_NAME
+    key = member.child_by_field_name(field)
+    return key is not None and key.type == cs.TS_JS_COMPUTED_PROPERTY_NAME
+
+
+def _object_holder_name(obj: Node, key: str | None) -> str | None:
+    # The name the declarator or default export holding an object literal
+    # (through any TS wrapper) binds it to; None for any other holder.
+    holder = obj.parent
+    while holder is not None and holder.type in _OBJECT_LITERAL_WRAPPERS:
+        holder = holder.parent
+    if holder is None:
+        return None
+    if holder.type == cs.TS_VARIABLE_DECLARATOR:
+        name = holder.child_by_field_name(cs.TS_FIELD_NAME)
+        if (
+            name is not None
+            and name.type == cs.TS_IDENTIFIER
+            and (text := safe_decode_text(name))
+            and not _written_again(holder, name, key)
+        ):
+            return text
+        return None
+    if holder.type == cs.TS_EXPORT_STATEMENT and any(
+        child.type == cs.TS_EXPORT_DEFAULT for child in holder.children
+    ):
+        return cs.TS_EXPORT_DEFAULT
+    return None
+
+
+def _written_again(declarator: Node, identifier: Node, key: str | None) -> bool:
+    # Reassigning a `let` or `var` can replace every member. Even a `const`
+    # can lose an individual property, through `api.run = ...` or `delete`.
+    declaration = declarator.parent
+    kind = (
+        declaration.child_by_field_name(cs.FIELD_KIND)
+        if declaration is not None
+        else None
+    )
+    root = declarator
+    while root.parent is not None:
+        root = root.parent
+    return _file_bindings(root).member_written(
+        identifier, key, mutable=kind is None or kind.type != cs.JS_CONST_KEYWORD
+    )
+
+
+# Each caller's introductions ask about the literals around it. Reuse the
+# same scope and write indexes for every member of a tree.
+_WRITTEN_NAMES_CACHE_SIZE = 8
+
+
+@lru_cache(maxsize=_WRITTEN_NAMES_CACHE_SIZE)
+def _file_bindings(root: Node) -> LocalBindings:
+    return LocalBindings(root)
+
+
+def object_binding_qn(func_node: Node, member_qn: str) -> str | None:
+    """The qualified name of the binding an object member is reached through.
+
+    A member registers under the scope its object is written in
+    (`<scope>.<key>`, or a duplicate variant of it), and so does the
+    object's binding: `const api = { fetchUser() {} }` in module `m` gives
+    `m.api` for member `m.fetchUser` (issue #2763).
+    """
+    binding = object_literal_binding(func_node)
+    if binding is None:
+        return None
+    natural = member_qn.split(cs.DUP_QN_MARKER, 1)[0]
+    scope, sep, _key = natural.rpartition(cs.SEPARATOR_DOT)
+    return f"{scope}{cs.SEPARATOR_DOT}{binding}" if sep else None
+
+
+def mark_js_ts_object_binding(
+    registry: "FunctionRegistryTrieProtocol",
+    props: "PropertyDict",
+    qualified_name: str,
+    func_node: Node,
+) -> None:
+    # The binding the member's object is reached through, recorded in the
+    # registry and on the node, which carries it to an incremental run's
+    # rehydrated registry (the is_object_member pattern).
+    binding_qn = object_binding_qn(func_node, qualified_name)
+    key = props.get(cs.KEY_NAME)
+    if binding_qn is None or not isinstance(key, str):
+        return
+    props[cs.KEY_OBJECT_BINDING] = binding_qn
+    registry.mark_object_binding(qualified_name, binding_qn, key)
+
+
 def analyze_return_expression(expr_node: Node, method_qn: str) -> str | None:
     match expr_node.type:
         case cs.TS_NEW_EXPRESSION:
@@ -654,3 +866,145 @@ def analyze_return_expression(expr_node: Node, method_qn: str) -> str | None:
 
         case _:
             return None
+
+
+_JS_TS_DECLARATION_NAMED = frozenset(
+    {
+        cs.TS_FUNCTION_DECLARATION,
+        cs.TS_GENERATOR_FUNCTION_DECLARATION,
+        cs.TS_CLASS_DECLARATION,
+    }
+)
+# `const cb = function r() {}`: the expression binds `r` inside itself only.
+_JS_TS_SELF_NAMED_FUNCTIONS = frozenset(
+    {cs.TS_FUNCTION_EXPRESSION, cs.TS_GENERATOR_FUNCTION}
+)
+_JS_TS_PATTERN_CONTAINERS = frozenset(
+    {
+        cs.TS_OBJECT_PATTERN,
+        cs.TS_ARRAY_PATTERN,
+        cs.TS_REST_PATTERN,
+        cs.TS_JS_FORMAL_PARAMETERS,
+    }
+)
+
+
+_JS_TS_PATTERN_FIELD_BY_TYPE: dict[str, str] = {
+    cs.TS_ASSIGNMENT_PATTERN: cs.FIELD_LEFT,
+    cs.TS_OBJECT_ASSIGNMENT_PATTERN: cs.FIELD_LEFT,
+    cs.TS_PAIR_PATTERN: cs.FIELD_VALUE,
+}
+
+
+def _js_ts_pattern_children(node: Node) -> list[Node]:
+    if (field := _JS_TS_PATTERN_FIELD_BY_TYPE.get(node.type)) is not None:
+        child = node.child_by_field_name(field)
+        return [child] if child is not None else []
+    if (pattern := node.child_by_field_name(cs.TS_FIELD_PATTERN)) is not None:
+        return [pattern]
+    return node.named_children if node.type in _JS_TS_PATTERN_CONTAINERS else []
+
+
+def js_ts_pattern_names(target: Node | None) -> set[str]:
+    # The names a binding target binds. Binding positions only: a default's
+    # right side, a computed key and a pair key read the enclosing scope.
+    if target is None:
+        return set()
+    names: set[str] = set()
+    stack: list[Node] = [target]
+    while stack:
+        node = stack.pop()
+        if node.type in (
+            cs.TS_IDENTIFIER,
+            cs.TS_SHORTHAND_PROPERTY_IDENTIFIER_PATTERN,
+        ):
+            if name := safe_decode_text(node):
+                names.add(name)
+        else:
+            stack.extend(_js_ts_pattern_children(node))
+    return names
+
+
+def js_ts_own_scope_names(func_node: Node) -> frozenset[str]:
+    """Every name a function binds itself rather than reads from the
+    function around it: a function expression's own name, its parameters,
+    its declarations, loop and catch variables, the functions and classes
+    it declares, and a plain name it assigns (which may hold another type
+    by the time it is read). Nested functions are their own scopes and are
+    not entered (issue #3200)."""
+    names: set[str] = set()
+    if func_node.type in _JS_TS_SELF_NAMED_FUNCTIONS and (
+        (name_node := func_node.child_by_field_name(cs.FIELD_NAME)) is not None
+        and (own_name := safe_decode_text(name_node))
+    ):
+        names.add(own_name)
+    for field in (cs.FIELD_PARAMETERS, cs.TS_FIELD_PARAMETER):
+        if (params := func_node.child_by_field_name(field)) is not None:
+            names |= js_ts_pattern_names(params)
+    body = func_node.child_by_field_name(cs.FIELD_BODY)
+    stack: list[Node] = (
+        [c for c in body.named_children if c.named_child_count > 0]
+        if body is not None
+        else []
+    )
+    while stack:
+        node = stack.pop()
+        names |= _js_ts_names_bound_by(node)
+        # A nested function binds its own name here, the rest in its scope.
+        if node.type not in cs.JS_TS_FUNCTION_NODES:
+            stack.extend(c for c in node.named_children if c.named_child_count > 0)
+    return frozenset(names)
+
+
+def js_ts_assigned_names(func_node: Node) -> frozenset[str]:
+    """Every plain name a function assigns in its own body (`r = v`), its
+    nested functions not entered (Greptile on #3331)."""
+    names: set[str] = set()
+    body = func_node.child_by_field_name(cs.FIELD_BODY)
+    stack: list[Node] = (
+        [c for c in body.named_children if c.named_child_count > 0]
+        if body is not None
+        else []
+    )
+    while stack:
+        node = stack.pop()
+        if node.type == cs.TS_JS_ASSIGNMENT_EXPRESSION:
+            left = node.child_by_field_name(cs.FIELD_LEFT)
+            if (
+                left is not None
+                and left.type == cs.TS_IDENTIFIER
+                and (name := safe_decode_text(left))
+            ):
+                names.add(name)
+        if node.type not in cs.JS_TS_FUNCTION_NODES:
+            stack.extend(c for c in node.named_children if c.named_child_count > 0)
+    return frozenset(names)
+
+
+# The node types that bind every name of a pattern, and the field holding it.
+_JS_TS_PATTERN_FIELDS = {
+    cs.TS_VARIABLE_DECLARATOR: cs.FIELD_NAME,
+    cs.TS_JS_FOR_IN_STATEMENT: cs.FIELD_LEFT,
+    cs.TS_JS_CATCH_CLAUSE: cs.FIELD_PARAMETER,
+}
+
+
+def _js_ts_names_bound_by(node: Node) -> set[str]:
+    # The names one node binds in the scope it sits in.
+    names: set[str] = set()
+    if node.type in _JS_TS_DECLARATION_NAMED:
+        name_node = node.child_by_field_name(cs.FIELD_NAME)
+        if name_node is not None and (name := safe_decode_text(name_node)):
+            names.add(name)
+    if (field := _JS_TS_PATTERN_FIELDS.get(node.type)) is not None:
+        if (target := node.child_by_field_name(field)) is not None:
+            names |= js_ts_pattern_names(target)
+    elif node.type == cs.TS_JS_ASSIGNMENT_EXPRESSION:
+        left = node.child_by_field_name(cs.FIELD_LEFT)
+        if (
+            left is not None
+            and left.type == cs.TS_IDENTIFIER
+            and (name := safe_decode_text(left))
+        ):
+            names.add(name)
+    return names

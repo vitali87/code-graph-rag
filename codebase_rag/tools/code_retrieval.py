@@ -6,7 +6,6 @@ from pathlib import Path
 from loguru import logger
 from pydantic_ai import Tool
 
-from .. import logs as ls
 from .. import tool_errors as te
 from ..cypher_queries import CYPHER_FIND_BY_QUALIFIED_NAME, CYPHER_LIST_PROJECTS
 from ..schemas import CodeSnippet
@@ -17,7 +16,7 @@ from ..utils.path_utils import (
     locate_node_source,
     project_roots_from_rows,
 )
-from ..utils.source_encoding import source_codec
+from ..utils.source_extraction import read_source_lines
 from . import tool_descriptions as td
 
 
@@ -30,7 +29,7 @@ class CodeRetriever:
         # ponytail: session-lifetime cache; a project indexed after the first
         # lookup is treated as unknown (permissive) until a new retriever.
         self._project_roots: dict[str, str | None] | None = None
-        logger.info(ls.CODE_RETRIEVER_INIT.format(root=self.project_root))
+        logger.info(f"CodeRetriever initialized with root: {self.project_root}")
 
     async def _get_project_roots(self) -> dict[str, str | None]:
         """Return the indexed projects' roots, caching after the first query."""
@@ -42,7 +41,7 @@ class CodeRetriever:
 
     async def find_code_snippet(self, qualified_name: str) -> CodeSnippet:
         """Look up a qualified name in the graph and read back its source."""
-        logger.info(ls.CODE_RETRIEVER_SEARCH.format(name=qualified_name))
+        logger.info(f"[CodeRetriever] Searching for: {qualified_name}")
 
         params = {"qn": qualified_name}
         try:
@@ -120,10 +119,27 @@ class CodeRetriever:
                     error_message=error_message,
                 )
             full_path = located.path
-            # The recorded lines are lines of the text the indexer parsed,
-            # in the encoding a Python file declares (issue #2901).
-            with full_path.open("r", encoding=source_codec(full_path)) as f:
-                all_lines = f.readlines()
+            # The recorded lines are lines of the text the indexer parsed:
+            # PEP 263 for Python (#2901), wide BOMs (#3153), and U+FFFD
+            # replacement for non-UTF-8 non-Python sources (#3152).
+            try:
+                all_lines = [
+                    line.replace("\r\n", "\n").replace("\r", "\n")
+                    for line in read_source_lines(full_path)
+                ]
+            except UnicodeError as exc:
+                logger.warning(
+                    f"[CodeRetriever] Could not decode {file_path_str}: {exc}"
+                )
+                return CodeSnippet(
+                    qualified_name=qualified_name,
+                    source_code="",
+                    file_path=file_path_str,
+                    line_start=0,
+                    line_end=0,
+                    found=False,
+                    error_message=str(exc),
+                )
 
             if end_line > len(all_lines):
                 return CodeSnippet(
@@ -149,7 +165,7 @@ class CodeRetriever:
                 docstring=docstring if isinstance(docstring, str) else None,
             )
         except Exception as e:
-            logger.exception(ls.CODE_RETRIEVER_ERROR.format(error=e))
+            logger.exception(f"[CodeRetriever] Error: {e}")
             return CodeSnippet(
                 qualified_name=qualified_name,
                 source_code="",
@@ -169,7 +185,7 @@ def create_code_retrieval_tool(
 
     async def get_code_snippet(qualified_name: str) -> CodeSnippet:
         """Fetch the source for a qualified name, recording what it returns."""
-        logger.info(ls.CODE_TOOL_RETRIEVE.format(name=qualified_name))
+        logger.info(f"[Tool:GetCode] Retrieving code for: {qualified_name}")
         snippet = await code_retriever.find_code_snippet(qualified_name)
         if read_record is not None and snippet.found:
             # Feed the egress taint gate (issue #1128).

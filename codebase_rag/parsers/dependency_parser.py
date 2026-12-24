@@ -4,13 +4,12 @@ import tomllib
 from pathlib import Path
 from typing import ClassVar, NamedTuple
 
-import defusedxml.ElementTree as ET
-from defusedxml import DefusedXmlException
 from loguru import logger
 
 from .. import constants as cs
-from .. import logs as ls
 from ..models import Dependency
+from ..types_defs import JsonValue
+from ..utils import safe_xml
 
 
 def _extract_pep508_package_name(dep_string: str) -> tuple[str, str]:
@@ -35,16 +34,34 @@ def _load_toml(file_path: Path) -> dict:
     return tomllib.loads(file_path.read_bytes().decode(cs.ENCODING_UTF8_SIG))
 
 
+# A manifest is repository content, so any value in it can have any type. A
+# section of the wrong type declares nothing, and an entry of the wrong type
+# is skipped or loses its version, so it never costs the entries beside it.
+def _table(value: JsonValue) -> dict[str, JsonValue]:
+    return value if isinstance(value, dict) else {}
+
+
+def _lines(value: JsonValue) -> list[str]:
+    # A string is not a list of requirements: iterating it would read one
+    # package per character.
+    if not isinstance(value, list):
+        return []
+    return [line for line in value if isinstance(line, str)]
+
+
+def _version(value: JsonValue) -> str:
+    return value if isinstance(value, str) else ""
+
+
 # What a manifest's own content raises: not valid JSON, TOML or XML, not
-# UTF-8, or XML entity declarations that defusedxml refuses. Anything else (a
+# UTF-8, or XML entity declarations that safe_xml refuses. Anything else (a
 # file gone or unreadable, a fault in the parser) stays an ERROR, which the
 # #1070 suite gate watches for.
 _CONTENT_ERRORS = (
     json.JSONDecodeError,
     tomllib.TOMLDecodeError,
     UnicodeDecodeError,
-    ET.ParseError,
-    DefusedXmlException,
+    *safe_xml.XML_CONTENT_ERRORS,
 )
 
 
@@ -85,9 +102,11 @@ class DependencyParser:
             self._collect(file_path, dependencies)
         except _CONTENT_ERRORS as e:
             if _is_blank(file_path):
-                logger.debug(ls.DEP_MANIFEST_EMPTY.format(path=file_path))
+                logger.debug(
+                    f"Dependency manifest {file_path} is empty; it declares no dependencies"
+                )
                 return ManifestParse(dependencies)
-            logger.debug(ls.DEP_MANIFEST_UNPARSABLE.format(path=file_path, error=e))
+            logger.debug(f"Dependency manifest {file_path} could not be parsed: {e}")
             return ManifestParse(dependencies, str(e))
         except Exception as e:
             logger.error(self.failure_message.format(path=file_path, error=e))
@@ -99,58 +118,51 @@ class DependencyParser:
 
 class PyProjectTomlParser(DependencyParser):
     __slots__ = ()
-    failure_message = ls.DEP_PARSE_ERROR_PYPROJECT
+    failure_message = "Error parsing pyproject.toml {path}: {error}"
 
     def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
         data = _load_toml(file_path)
-        poetry = data.get(cs.DEP_KEY_TOOL, {}).get(cs.DEP_KEY_POETRY, {})
-        project = data.get(cs.DEP_KEY_PROJECT, {})
-
-        _collect_poetry_table(poetry.get(cs.DEP_KEY_DEPENDENCIES, {}), dependencies)
-        for group_name, group in poetry.get(cs.DEP_KEY_POETRY_GROUP, {}).items():
+        poetry = _table(_table(data.get("tool")).get("poetry"))
+        _collect_poetry_table(poetry.get(cs.DEP_KEY_DEPENDENCIES), dependencies)
+        for group_name, group in _table(poetry.get(cs.DEP_KEY_GROUP)).items():
             _collect_poetry_table(
-                group.get(cs.DEP_KEY_DEPENDENCIES, {}), dependencies, group_name
+                _table(group).get(cs.DEP_KEY_DEPENDENCIES), dependencies, group_name
             )
 
-        _collect_pep508_lines(project.get(cs.DEP_KEY_DEPENDENCIES, []), dependencies)
-        for group_name, deps in project.get(cs.DEP_KEY_OPTIONAL_DEPS, {}).items():
-            _collect_pep508_lines(deps, dependencies, group_name)
-        for group_name, deps in data.get(cs.DEP_KEY_DEPENDENCY_GROUPS, {}).items():
-            _collect_pep508_lines(deps, dependencies, group_name)
+        project = _table(data.get("project"))
+        _collect_pep508_lines(project.get(cs.DEP_KEY_DEPENDENCIES), dependencies)
+        for groups in (
+            project.get("optional-dependencies"),
+            data.get("dependency-groups"),
+        ):
+            for group_name, deps in _table(groups).items():
+                _collect_pep508_lines(deps, dependencies, group_name)
 
 
 def _collect_pep508_lines(
-    lines: list[str | dict], dependencies: list[Dependency], group: str | None = None
+    lines: JsonValue, dependencies: list[Dependency], group: str | None = None
 ) -> None:
-    # The stored spec is the specifier alone, as requirements.txt records it;
-    # the package name is the node the edge points at.
+    # An include-group table names another group, already read.
     properties = {cs.DEP_KEY_GROUP: group} if group is not None else {}
-    for dep_line in lines:
-        if not isinstance(dep_line, str):
-            # `{include-group = "..."}` names another group, already read.
-            continue
-        dep_name, spec = _extract_pep508_package_name(dep_line)
-        if dep_name:
-            dependencies.append(Dependency(dep_name, spec, dict(properties)))
+    for line in _lines(lines):
+        name, spec = _extract_pep508_package_name(line)
+        if name:
+            dependencies.append(Dependency(name, spec, dict(properties)))
 
 
 def _collect_poetry_table(
-    table: dict, dependencies: list[Dependency], group: str | None = None
+    table: JsonValue, dependencies: list[Dependency], group: str | None = None
 ) -> None:
     properties = {cs.DEP_KEY_GROUP: group} if group is not None else {}
-    for dep_name, dep_spec in table.items():
-        if dep_name.lower() == cs.DEP_EXCLUDE_PYTHON:
-            continue
-        if isinstance(dep_spec, dict):
-            # `{version = "^1.0", optional = true}`; a git or path source has
-            # no version to record.
-            dep_spec = dep_spec.get(cs.DEP_KEY_VERSION, "")
-        dependencies.append(Dependency(dep_name, str(dep_spec), dict(properties)))
+    for name, spec in _table(table).items():
+        if name.lower() != "python":
+            version = spec.get(cs.DEP_KEY_VERSION) if isinstance(spec, dict) else spec
+            dependencies.append(Dependency(name, _version(version), dict(properties)))
 
 
 class RequirementsTxtParser(DependencyParser):
     __slots__ = ()
-    failure_message = ls.DEP_PARSE_ERROR_REQUIREMENTS
+    failure_message = "Error parsing requirements.txt {path}: {error}"
 
     def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
         self._collect_file(file_path.resolve(), dependencies, set())
@@ -205,27 +217,27 @@ def is_requirements_manifest(file_path: Path) -> bool:
 
 class PackageJsonParser(DependencyParser):
     __slots__ = ()
-    failure_message = ls.DEP_PARSE_ERROR_PACKAGE_JSON
+    failure_message = "Error parsing package.json {path}: {error}"
 
     def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
         with open(file_path, encoding=cs.ENCODING_UTF8_SIG) as f:
-            data = json.load(f)
+            data = _table(json.load(f))
 
         dependencies.extend(
-            Dependency(dep_name, dep_spec)
+            Dependency(dep_name, _version(dep_spec))
             for key in (
                 cs.DEP_KEY_DEPENDENCIES,
-                cs.DEP_KEY_DEV_DEPS_JSON,
-                cs.DEP_KEY_PEER_DEPS,
-                cs.DEP_KEY_OPTIONAL_DEPS_JSON,
+                "devDependencies",
+                "peerDependencies",
+                "optionalDependencies",
             )
-            for dep_name, dep_spec in data.get(key, {}).items()
+            for dep_name, dep_spec in _table(data.get(key)).items()
         )
 
 
 class CargoTomlParser(DependencyParser):
     __slots__ = ()
-    failure_message = ls.DEP_PARSE_ERROR_CARGO
+    failure_message = "Error parsing Cargo.toml {path}: {error}"
 
     def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
         data = _load_toml(file_path)
@@ -233,34 +245,38 @@ class CargoTomlParser(DependencyParser):
         _collect_cargo_tables(data, dependencies)
         # `[target.'cfg(unix)'.dependencies]` and friends: the same three
         # tables again per platform, recorded with the cfg as their group.
-        for cfg, tables in data.get(cs.DEP_KEY_TARGET, {}).items():
-            _collect_cargo_tables(tables, dependencies, cfg)
+        for cfg, tables in _table(data.get("target")).items():
+            _collect_cargo_tables(_table(tables), dependencies, cfg)
 
 
 _CARGO_DEPENDENCY_TABLES = (
     cs.DEP_KEY_DEPENDENCIES,
-    cs.DEP_KEY_DEV_DEPENDENCIES,
-    cs.DEP_KEY_BUILD_DEPENDENCIES,
+    "dev-dependencies",
+    "build-dependencies",
 )
 
 
 def _collect_cargo_tables(
-    tables: dict, dependencies: list[Dependency], group: str | None = None
+    tables: dict[str, JsonValue],
+    dependencies: list[Dependency],
+    group: str | None = None,
 ) -> None:
     properties = {cs.DEP_KEY_GROUP: group} if group is not None else {}
     for key in _CARGO_DEPENDENCY_TABLES:
-        for dep_name, dep_spec in tables.get(key, {}).items():
+        for dep_name, dep_spec in _table(tables.get(key)).items():
             version = (
-                dep_spec
-                if isinstance(dep_spec, str)
-                else dep_spec.get(cs.DEP_KEY_VERSION, "")
+                dep_spec.get(cs.DEP_KEY_VERSION)
+                if isinstance(dep_spec, dict)
+                else dep_spec
             )
-            dependencies.append(Dependency(dep_name, version, dict(properties)))
+            dependencies.append(
+                Dependency(dep_name, _version(version), dict(properties))
+            )
 
 
 class GoModParser(DependencyParser):
     __slots__ = ()
-    failure_message = ls.DEP_PARSE_ERROR_GOMOD
+    failure_message = "Error parsing go.mod {path}: {error}"
 
     def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
         with open(file_path, encoding=cs.ENCODING_UTF8_SIG) as f:
@@ -268,10 +284,10 @@ class GoModParser(DependencyParser):
             for line in f:
                 line = line.strip()
 
-                if line.startswith(cs.GOMOD_REQUIRE_BLOCK_START):
+                if line.startswith("require ("):
                     in_require_block = True
                     continue
-                if line == cs.GOMOD_BLOCK_END and in_require_block:
+                if line == ")" and in_require_block:
                     in_require_block = False
                     continue
                 dep = (
@@ -285,7 +301,7 @@ class GoModParser(DependencyParser):
 
 def _gomod_require_line(line: str) -> Dependency | None:
     # A single-line `require module version`.
-    if not line.startswith(cs.GOMOD_REQUIRE_LINE_PREFIX):
+    if not line.startswith("require "):
         return None
     parts = line.split()[1:]
     return Dependency(parts[0], parts[1]) if len(parts) >= 2 else None
@@ -304,13 +320,13 @@ def _gomod_block_entry(line: str) -> Dependency | None:
 
 class GemfileParser(DependencyParser):
     __slots__ = ()
-    failure_message = ls.DEP_PARSE_ERROR_GEMFILE
+    failure_message = "Error parsing Gemfile {path}: {error}"
 
     def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
         with open(file_path, encoding=cs.ENCODING_UTF8_SIG) as f:
             for line in f:
                 line = line.strip()
-                if line.startswith(cs.GEMFILE_GEM_PREFIX):
+                if line.startswith("gem "):
                     if gem_match := re.match(
                         r'gem\s+["\']([^"\']+)["\'](?:\s*,\s*["\']([^"\']+)["\'])?',
                         line,
@@ -322,35 +338,33 @@ class GemfileParser(DependencyParser):
 
 class ComposerJsonParser(DependencyParser):
     __slots__ = ()
-    failure_message = ls.DEP_PARSE_ERROR_COMPOSER
+    failure_message = "Error parsing composer.json {path}: {error}"
 
     def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
         with open(file_path, encoding=cs.ENCODING_UTF8_SIG) as f:
-            data = json.load(f)
+            data = _table(json.load(f))
 
-        deps = data.get(cs.DEP_KEY_REQUIRE, {})
+        deps = _table(data.get("require"))
         dependencies.extend(
-            Dependency(dep_name, dep_spec)
+            Dependency(dep_name, _version(dep_spec))
             for dep_name, dep_spec in deps.items()
-            if dep_name != cs.DEP_EXCLUDE_PHP
+            if dep_name != "php"
         )
-        dev_deps = data.get(cs.DEP_KEY_REQUIRE_DEV, {})
+        dev_deps = _table(data.get("require-dev"))
         dependencies.extend(
-            Dependency(dep_name, dep_spec) for dep_name, dep_spec in dev_deps.items()
+            Dependency(dep_name, _version(dep_spec))
+            for dep_name, dep_spec in dev_deps.items()
         )
 
 
 class CsprojParser(DependencyParser):
     __slots__ = ()
-    failure_message = ls.DEP_PARSE_ERROR_CSPROJ
+    failure_message = "Error parsing .csproj {path}: {error}"
 
     def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
-        tree = ET.parse(file_path)
-        root = tree.getroot()
-
-        for pkg_ref in root.iter(cs.DEP_XML_PACKAGE_REF):
-            include = pkg_ref.get(cs.DEP_ATTR_INCLUDE)
-            version = pkg_ref.get(cs.DEP_ATTR_VERSION)
+        for pkg_ref in safe_xml.find_all(file_path, "PackageReference"):
+            include = pkg_ref.get("Include")
+            version = pkg_ref.get("Version")
 
             if include:
                 dependencies.append(Dependency(include, version or ""))
@@ -358,7 +372,7 @@ class CsprojParser(DependencyParser):
 
 class PubspecYamlParser(DependencyParser):
     __slots__ = ()
-    failure_message = ls.DEP_PARSE_ERROR_PUBSPEC
+    failure_message = "Error parsing pubspec.yaml {path}: {error}"
 
     def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
         # pubspec.yaml is flat enough that a line scanner beats adding a YAML
@@ -387,7 +401,7 @@ class _PubspecScanner:
         self.entry_indent: int | None = None
 
     def feed(self, line: str) -> Dependency | None:
-        if not line or line.lstrip().startswith(cs.PUBSPEC_COMMENT_PREFIX):
+        if not line or line.lstrip().startswith("#"):
             return None
         indent = len(line) - len(line.lstrip())
         stripped = line.strip()
@@ -409,19 +423,19 @@ class _PubspecScanner:
 
 def _parser_for(file_path: Path) -> DependencyParser | None:
     match file_path.name.lower():
-        case cs.DEP_FILE_PYPROJECT:
+        case "pyproject.toml":
             return PyProjectTomlParser()
         case _ if is_requirements_manifest(file_path):
             return RequirementsTxtParser()
         case cs.DEP_FILE_PACKAGE_JSON:
             return PackageJsonParser()
-        case cs.DEP_FILE_CARGO:
+        case "cargo.toml":
             return CargoTomlParser()
         case cs.DEP_FILE_GOMOD:
             return GoModParser()
-        case cs.DEP_FILE_GEMFILE:
+        case "gemfile":
             return GemfileParser()
-        case cs.DEP_FILE_COMPOSER:
+        case "composer.json":
             return ComposerJsonParser()
         case cs.DEP_FILE_PUBSPEC:
             return PubspecYamlParser()

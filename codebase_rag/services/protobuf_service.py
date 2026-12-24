@@ -12,32 +12,32 @@ from .. import logs as ls
 from ..types_defs import PropertyDict, PropertyValue
 
 LABEL_TO_ONEOF_FIELD: dict[cs.NodeLabel, str] = {
-    cs.NodeLabel.PROJECT: cs.ONEOF_PROJECT,
-    cs.NodeLabel.PACKAGE: cs.ONEOF_PACKAGE,
-    cs.NodeLabel.FOLDER: cs.ONEOF_FOLDER,
+    cs.NodeLabel.PROJECT: "project",
+    cs.NodeLabel.PACKAGE: "package",
+    cs.NodeLabel.FOLDER: "folder",
     cs.NodeLabel.MODULE: cs.ONEOF_MODULE,
-    cs.NodeLabel.CLASS: cs.ONEOF_CLASS,
-    cs.NodeLabel.FUNCTION: cs.ONEOF_FUNCTION,
-    cs.NodeLabel.METHOD: cs.ONEOF_METHOD,
-    cs.NodeLabel.FILE: cs.ONEOF_FILE,
-    cs.NodeLabel.EXTERNAL_PACKAGE: cs.ONEOF_EXTERNAL_PACKAGE,
-    cs.NodeLabel.EXTERNAL_MODULE: cs.ONEOF_EXTERNAL_MODULE,
-    cs.NodeLabel.MODULE_IMPLEMENTATION: cs.ONEOF_MODULE_IMPLEMENTATION,
-    cs.NodeLabel.MODULE_INTERFACE: cs.ONEOF_MODULE_INTERFACE,
-    cs.NodeLabel.INTERFACE: cs.ONEOF_INTERFACE,
-    cs.NodeLabel.ENUM: cs.ONEOF_ENUM,
-    cs.NodeLabel.TYPE: cs.ONEOF_TYPE,
-    cs.NodeLabel.UNION: cs.ONEOF_UNION,
+    cs.NodeLabel.CLASS: "class_node",
+    cs.NodeLabel.FUNCTION: "function",
+    cs.NodeLabel.METHOD: "method",
+    cs.NodeLabel.FILE: "file",
+    cs.NodeLabel.EXTERNAL_PACKAGE: "external_package",
+    cs.NodeLabel.EXTERNAL_MODULE: "external_module",
+    cs.NodeLabel.MODULE_IMPLEMENTATION: "module_implementation",
+    cs.NodeLabel.MODULE_INTERFACE: "module_interface",
+    cs.NodeLabel.INTERFACE: "interface_node",
+    cs.NodeLabel.ENUM: "enum_node",
+    cs.NodeLabel.TYPE: "type_node",
+    cs.NodeLabel.UNION: "union_node",
     cs.NodeLabel.RESOURCE: cs.ONEOF_RESOURCE,
-    cs.NodeLabel.SECTION: cs.ONEOF_SECTION,
-    cs.NodeLabel.PATTERN: cs.ONEOF_PATTERN,
-    cs.NodeLabel.CODE_SMELL: cs.ONEOF_CODE_SMELL,
-    cs.NodeLabel.SECURITY_ISSUE: cs.ONEOF_SECURITY_ISSUE,
-    cs.NodeLabel.GLOSS: cs.ONEOF_GLOSS,
-    cs.NodeLabel.PARAMETER: cs.ONEOF_PARAMETER,
+    cs.NodeLabel.SECTION: "section",
+    cs.NodeLabel.PATTERN: "pattern",
+    cs.NodeLabel.CODE_SMELL: "code_smell",
+    cs.NodeLabel.SECURITY_ISSUE: "security_issue",
+    cs.NodeLabel.GLOSS: "gloss",
+    cs.NodeLabel.PARAMETER: "parameter",
     cs.NodeLabel.FIELD: cs.ONEOF_FIELD,
-    cs.NodeLabel.ENUM_VARIANT: cs.ONEOF_ENUM_VARIANT,
-    cs.NodeLabel.CONSTANT: cs.ONEOF_CONSTANT,
+    cs.NodeLabel.ENUM_VARIANT: "enum_variant",
+    cs.NodeLabel.CONSTANT: "constant",
 }
 
 ONEOF_FIELD_TO_LABEL: dict[str, cs.NodeLabel] = {
@@ -105,7 +105,7 @@ class ProtobufFileIngestor:
         # (issue #2401). True until the first write, so an empty index is
         # still written.
         self._unflushed = True
-        logger.info(ls.PROTOBUF_INIT.format(path=self.output_dir))
+        logger.info(f"ProtobufFileIngestor initialized to write to: {self.output_dir}")
 
     def _canonical_ref(self, value: str) -> str:
         # Separator-normalized prefix strip: Windows writers hand native
@@ -139,7 +139,9 @@ class ProtobufFileIngestor:
 
         payload_field_name = LABEL_TO_ONEOF_FIELD.get(node_label)
         if not payload_field_name:
-            logger.warning(ls.PROTOBUF_NO_ONEOF_MAPPING.format(label=label))
+            logger.warning(
+                f"No 'oneof' field mapping found for label '{label}'. Skipping node."
+            )
             return
 
         # Repeated ensures of one node MERGE, mirroring the graph sink's
@@ -155,12 +157,31 @@ class ProtobufFileIngestor:
             payload_message = getattr(existing, payload_field_name)
         else:
             if not _message_class_for(label):
-                logger.warning(ls.PROTOBUF_NO_MESSAGE_CLASS.format(label=label))
+                logger.warning(
+                    f"No Protobuf message class found for label '{label}'. Skipping node."
+                )
                 return
             node = pb.Node()
             payload_message = getattr(node, payload_field_name)
             self._nodes[node_key] = node
 
+        self._assign_payload_fields(payload_message, properties)
+
+    def update_node_properties(self, label: str, properties: PropertyDict) -> None:
+        # A node already held takes the given keys; one never written stays
+        # absent, as a graph `MATCH ... SET` matches nothing, rather than
+        # appearing as a record that carries only these keys.
+        node_label = cs.NodeLabel(label)
+        payload_field_name = LABEL_TO_ONEOF_FIELD.get(node_label)
+        node = self._nodes.get((node_label, self._get_node_id(node_label, properties)))
+        if node is None or payload_field_name is None:
+            return
+        self._unflushed = True
+        self._assign_payload_fields(getattr(node, payload_field_name), properties)
+
+    def _assign_payload_fields(
+        self, payload_message: Message, properties: PropertyDict
+    ) -> None:
         for key, value in properties.items():
             if value is not None and hasattr(payload_message, key):
                 self._assign_payload_field(payload_message, key, value)
@@ -194,7 +215,9 @@ class ProtobufFileIngestor:
         else:
             resolved = getattr(pb.Relationship.RelationshipType, rel_type, None)
             if resolved is None:
-                logger.warning(ls.PROTOBUF_UNKNOWN_REL_TYPE.format(rel_type=rel_type))
+                logger.warning(
+                    f"Unknown relationship type '{rel_type}'. Setting to UNSPECIFIED."
+                )
                 resolved = (
                     pb.Relationship.RelationshipType.RELATIONSHIP_TYPE_UNSPECIFIED
                 )
@@ -211,7 +234,8 @@ class ProtobufFileIngestor:
 
         # Site-keyed edges (one CALLS per call site, one IMPORTS per bound
         # name; issue #1522) are distinct records, mirroring the graph sink's
-        # MERGE key; a row without a site still collapses on its endpoints.
+        # MERGE key; a pair's site-less rows share one record of their own,
+        # as they share one edge in the graph (issue #2879).
         site_key = tuple(
             (key, properties[key])
             for key in cs.MERGE_KEY_PROPS_BY_REL.get(rel_type, ())
@@ -232,7 +256,7 @@ class ProtobufFileIngestor:
 
         if not from_val.strip() or not to_val.strip():
             logger.warning(
-                ls.PROTOBUF_INVALID_REL.format(source_id=from_val, target_id=to_val)
+                f"Invalid relationship: source_id={from_val}, target_id={to_val}"
             )
             return
 
@@ -308,8 +332,10 @@ class ProtobufFileIngestor:
 
     def flush_all(self) -> None:
         if not self._unflushed:
-            logger.debug(ls.PROTOBUF_FLUSH_UNCHANGED.format(path=self.output_dir))
+            logger.debug(
+                f"Nothing new since the last write to {self.output_dir}; not rewriting"
+            )
             return
-        logger.info(ls.PROTOBUF_FLUSHING.format(path=self.output_dir))
+        logger.info(f"Flushing data to {self.output_dir}...")
         self._flush_split() if self.split_index else self._flush_joint()
         self._unflushed = False

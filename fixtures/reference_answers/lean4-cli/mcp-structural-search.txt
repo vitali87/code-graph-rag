@@ -1,0 +1,4 @@
+> tools/call structural_search {"language": "lean", "pattern": "optStr $X"}
+isError: true
+--- text
+Unknown or unsupported language 'lean'. Supported: bash, c, cpp, csharp, dart, elixir, go, haskell, java, javascript, kotlin, lua, nix, php, python, ruby, rust, scala, solidity, swift, tsx, typescript

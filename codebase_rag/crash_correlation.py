@@ -58,10 +58,10 @@ _TB_FRAME = re.compile(
 _TB_HEADER = "Traceback (most recent call last):"
 _TB_GROUP_HEADER = "Exception Group Traceback (most recent call last):"
 # The lines that join one section of a chained traceback to the next.
-_TB_CHAIN_LINKS = (
-    "The above exception was the direct cause of the following exception:",
-    "During handling of the above exception, another exception occurred:",
-)
+_TB_CHAIN_LINKS = {
+    "The above exception was the direct cause of the following exception:": cs.TracebackRelation.CAUSE,
+    "During handling of the above exception, another exception occurred:": cs.TracebackRelation.CONTEXT,
+}
 # ``ValueError: boom`` or a bare ``KeyboardInterrupt``; the leading class of
 # characters admits Unicode identifiers, which Python allows in class names.
 _TB_EXCEPTION = re.compile(r"^(?P<type>[^\W\d][\w.]*)(?::\s?(?P<message>.*))?$")
@@ -104,6 +104,9 @@ class ParsedTraceback(NamedTuple):
     # Sub-exceptions the rendering itself left out, past its width or depth
     # limit.
     omitted_members: int = 0
+    causes: tuple[ParsedTraceback, ...] = ()
+    relation: cs.TracebackRelation | None = None
+    omitted_causes: int = 0
 
 
 class _TracebackLine(NamedTuple):
@@ -181,6 +184,9 @@ class TracebackReport(NamedTuple):
     # group's `frames` are the stack that raised it (issue #3235).
     members: tuple[TracebackReport, ...] = ()
     omitted_members: int = 0
+    causes: tuple[TracebackReport, ...] = ()
+    relation: cs.TracebackRelation | None = None
+    omitted_causes: int = 0
 
 
 class ArityError(NamedTuple):
@@ -388,17 +394,17 @@ class RootCauseReport(NamedTuple):
     # failing frame; the group's own ranking anchors where it was raised.
     members: tuple[RootCauseReport, ...] = ()
     omitted_members: int = 0
+    causes: tuple[RootCauseReport, ...] = ()
+    relation: cs.TracebackRelation | None = None
+    omitted_causes: int = 0
 
 
 def parse_python_traceback(text: str) -> ParsedTraceback:
     """Parse CPython traceback text into frames and the exception line.
 
-    Chained tracebacks (``During handling ...``/``direct cause``) contain
-    several sections; the last one is the failure that propagated, so its
-    frames and its trailing exception line are the ones returned. When that
-    failure is an ``ExceptionGroup``, its frames are the stack that raised
-    the group, and each sub-exception printed inside the group's box is
-    parsed the same way into `members`.
+    The top-level frames describe the exception that propagated. Earlier
+    sections appear in printed order under `causes`, with their relation to
+    the next exception. ExceptionGroup members each have their own chain.
     """
     return _parse_section(_traceback_lines(text), 0)
 
@@ -473,15 +479,29 @@ def _member_column(separator: re.Match[str]) -> int:
 
 def _parse_section(lines: list[_TracebackLine], level: int) -> ParsedTraceback:
     """The propagated exception of `lines`, whose own text sits at `level`."""
-    # The last section of a chain propagated. One printed without being
-    # raised has no header, and the last header is then its cause's.
-    links = [
-        index
-        for index, line in enumerate(lines)
-        if line.level == level and line.text.strip() in _TB_CHAIN_LINKS
-    ]
-    if links:
-        lines = lines[links[-1] + 1 :]
+    # Split only at this level, leaving each member's chain in its own
+    # box. A flat list keeps long chains off the Python call stack.
+    causes: list[ParsedTraceback] = []
+    start = omitted = 0
+    for index, line in enumerate(lines):
+        if line.level != level or not (
+            relation := _TB_CHAIN_LINKS.get(line.text.strip())
+        ):
+            continue
+        earlier = _parse_single_section(lines[start:index], level)
+        omitted += earlier.omitted_causes
+        if earlier.exception_type or earlier.frames or earlier.members:
+            causes.append(earlier._replace(relation=relation, omitted_causes=0))
+        else:
+            omitted += 1
+        start = index + 1
+    final = _parse_single_section(lines[start:], level)
+    return final._replace(
+        causes=tuple(causes), omitted_causes=omitted + final.omitted_causes
+    )
+
+
+def _parse_single_section(lines: list[_TracebackLine], level: int) -> ParsedTraceback:
     headers = [
         index
         for index, line in enumerate(lines)
@@ -508,7 +528,12 @@ def _parse_section(lines: list[_TracebackLine], level: int) -> ParsedTraceback:
             break
     members, omitted = _parse_members(tail, level + 1)
     return ParsedTraceback(
-        tuple(frames), exception_type, exception_message, members, omitted
+        tuple(frames),
+        exception_type,
+        exception_message,
+        members,
+        omitted,
+        omitted_causes=max(0, len(headers) - 1),
     )
 
 
@@ -560,21 +585,61 @@ def _anchored(frame: FramePoint, repo_root: Path) -> FramePoint:
     )
 
 
+def _excluded_projects(
+    fetch_all: QueryFn,
+    project_name: str,
+    excluded_projects: tuple[str, ...] | None,
+) -> tuple[str, ...]:
+    if excluded_projects is not None:
+        return excluded_projects
+    from .graph_query import _longer_project_prefixes
+
+    try:
+        return _longer_project_prefixes(fetch_all, project_name)
+    except Exception:  # noqa: BLE001
+        return ()
+
+
+def _in_excluded_project(
+    qn: str,
+    excluded_set: frozenset[str],
+    excluded_prefixes: tuple[str, ...],
+) -> bool:
+    return qn in excluded_set or (
+        bool(excluded_prefixes) and qn.startswith(excluded_prefixes)
+    )
+
+
 class _CrashGraph:
     """The project slice a correlation needs, fetched once."""
 
-    def __init__(self, fetch_all: QueryFn, project_name: str) -> None:
+    def __init__(
+        self,
+        fetch_all: QueryFn,
+        project_name: str,
+        *,
+        excluded_projects: tuple[str, ...] | None = None,
+    ) -> None:
         prefix = f"{project_name}{cs.SEPARATOR_DOT}"
         params = {
             cs.KEY_PROJECT_PREFIX: prefix,
             cs.KEY_PROJECT_NAME: project_name,
         }
+        excluded = _excluded_projects(fetch_all, project_name, excluded_projects)
+        excluded_set = frozenset(excluded)
+        excluded_prefixes = tuple(f"{other}{cs.SEPARATOR_DOT}" for other in excluded)
+
+        def is_excluded(qn: str) -> bool:
+            return _in_excluded_project(qn, excluded_set, excluded_prefixes)
+
         # Deferred: trace.ingest imports the parser stack, which the CLI would
         # otherwise load at start-up through editing -> structural_delta
         # (issue #2253).
         from .trace.ingest import load_callables
 
-        self.nodes: list[CallableNode] = load_callables(fetch_all, prefix)
+        self.nodes: list[CallableNode] = load_callables(
+            fetch_all, prefix, excluded_projects=excluded
+        )
         self.by_qn: dict[str, CallableNode] = {
             node.qualified_name: node for node in self.nodes
         }
@@ -582,7 +647,12 @@ class _CrashGraph:
         self.callees: dict[str, list[str]] = {}
         for row in fetch_all(CYPHER_CRASH_CALLS, {cs.KEY_PREFIX: prefix}):
             from_qn, to_qn = row.get("from_qn"), row.get("to_qn")
-            if isinstance(from_qn, str) and isinstance(to_qn, str):
+            if (
+                isinstance(from_qn, str)
+                and isinstance(to_qn, str)
+                and not is_excluded(from_qn)
+                and not is_excluded(to_qn)
+            ):
                 self.callers.setdefault(to_qn, []).append(from_qn)
                 self.callees.setdefault(from_qn, []).append(to_qn)
         self.positional_params: dict[str, tuple[str, ...]] = {}
@@ -591,6 +661,7 @@ class _CrashGraph:
             path = row.get(cs.KEY_PATH)
             if (
                 isinstance(qn, str)
+                and not is_excluded(qn)
                 and isinstance(declared, list)
                 and not (isinstance(path, str) and _declares_its_arity(path))
             ):
@@ -600,7 +671,12 @@ class _CrashGraph:
         self.flow_sources: dict[str, list[str]] = {}
         for row in fetch_all(CYPHER_FLOW_EDGES, params):
             source, target = row.get("source"), row.get("target")
-            if isinstance(source, str) and isinstance(target, str):
+            if (
+                isinstance(source, str)
+                and isinstance(target, str)
+                and not is_excluded(source)
+                and not is_excluded(target)
+            ):
                 self.flow_sources.setdefault(target, []).append(source)
         # Gaps are fetched unconditionally: a flow edge elsewhere in the
         # project must not hide that the failing file sits outside coverage.
@@ -610,6 +686,7 @@ class _CrashGraph:
                 path
                 for row in gap_rows
                 if isinstance(path := row.get(cs.KEY_PATH), str)
+                and not (isinstance(qn := row.get("qn"), str) and is_excluded(qn))
             )
         )
 
@@ -620,6 +697,7 @@ class _ResolvedStack(NamedTuple):
     inferred_root: str | None
     # The members of an ExceptionGroup, in the parsed order.
     members: tuple[_ResolvedStack, ...] = ()
+    causes: tuple[_ResolvedStack, ...] = ()
 
 
 def _rebase_for(
@@ -647,13 +725,14 @@ def _rebase_for(
 
 
 def _every_frame(parsed: ParsedTraceback) -> list[FramePoint]:
-    # Depth-first, as printed: a section's own frames, then its members'.
+    # Consider frames from every section and every group member together.
     frames: list[FramePoint] = []
     pending = [parsed]
     while pending:
         section = pending.pop()
         frames.extend(section.frames)
         pending.extend(reversed(section.members))
+        pending.extend(reversed(section.causes))
     return frames
 
 
@@ -686,6 +765,7 @@ def _resolve_stack(
             frames=resolved,
             inferred_root=inferred_root,
             members=tuple(resolve(member) for member in section.members),
+            causes=tuple(resolve(cause) for cause in section.causes),
         )
 
     return resolve(parsed)
@@ -716,12 +796,7 @@ def _nothing_resolved_note(stack: _ResolvedStack, repo_root: Path) -> str | None
     )
     if not outside:
         return None
-    return cs.TRACEBACK_NOTE_NOTHING_RESOLVED.format(
-        total=len(stack.frames),
-        outside=outside,
-        root=repo_root.resolve().as_posix(),
-        param=cs.MCPParamName.PATH_PREFIX_MAP,
-    )
+    return f'0 of {len(stack.frames)} frames resolved: {outside} lie outside the indexed checkout {repo_root.resolve().as_posix()}, and no checkout root they share matches a file the graph indexes. If the traceback comes from another machine, a container or a CI runner, pass {cs.MCPParamName.PATH_PREFIX_MAP} to map its checkout root onto the repository, e.g. {{"/app": "."}}.'
 
 
 def _group_note(parsed: ParsedTraceback) -> str | None:
@@ -729,20 +804,31 @@ def _group_note(parsed: ParsedTraceback) -> str | None:
     if not parsed.members and not parsed.omitted_members:
         return None
     listed = len(parsed.members)
-    note = cs.TRACEBACK_NOTE_EXCEPTION_GROUP.format(
+    note = "{type} with {listed} sub-exception{plural}: frames is the stack that raised the group, and each sub-exception is analysed on its own under members.".format(
         type=parsed.exception_type,
         listed=listed,
         plural="" if listed == 1 else "s",
     )
     if parsed.omitted_members:
-        note += cs.TRACEBACK_NOTE_MEMBERS_OMITTED.format(omitted=parsed.omitted_members)
+        note += f" The traceback itself left out {parsed.omitted_members} more, past its max_group_width or max_group_depth."
     return note
 
 
 def _section_note(
     parsed: ParsedTraceback, stack: _ResolvedStack, repo_root: Path
 ) -> str | None:
-    notes = (_nothing_resolved_note(stack, repo_root), _group_note(parsed))
+    omitted_note: str | None = None
+    if parsed.omitted_causes:
+        plural = "" if parsed.omitted_causes == 1 else "s"
+        omitted_note = cs.TRACEBACK_NOTE_CAUSES_OMITTED.format(
+            omitted=parsed.omitted_causes,
+            plural=plural,
+        )
+    notes = (
+        _nothing_resolved_note(stack, repo_root),
+        _group_note(parsed),
+        omitted_note,
+    )
     return " ".join(note for note in notes if note) or None
 
 
@@ -806,6 +892,8 @@ def explain_traceback(
     repo_root: Path,
     traceback_text: str,
     path_prefix_map: Mapping[str, str] | None = None,
+    *,
+    excluded_projects: tuple[str, ...] | None = None,
 ) -> TracebackReport:
     """Resolve each traceback frame and attach its graph neighbourhood.
 
@@ -814,7 +902,7 @@ def explain_traceback(
     root shared by the frames is inferred when they are not under this one.
     """
     parsed = parse_python_traceback(traceback_text)
-    graph = _CrashGraph(fetch_all, project_name)
+    graph = _CrashGraph(fetch_all, project_name, excluded_projects=excluded_projects)
     stack = _resolve_stack(parsed, graph, repo_root, path_prefix_map)
     return _explain_section(parsed, stack, graph, repo_root)
 
@@ -872,6 +960,12 @@ def _explain_section(
             _explain_section(member, member_stack, graph, repo_root)
             for member, member_stack in zip(parsed.members, stack.members, strict=True)
         ),
+        causes=tuple(
+            _explain_section(cause, cause_stack, graph, repo_root)
+            for cause, cause_stack in zip(parsed.causes, stack.causes, strict=True)
+        ),
+        relation=parsed.relation,
+        omitted_causes=parsed.omitted_causes,
         omitted_members=parsed.omitted_members,
     )
 
@@ -910,6 +1004,8 @@ def rank_root_causes(
     repo_root: Path,
     traceback_text: str,
     path_prefix_map: Mapping[str, str] | None = None,
+    *,
+    excluded_projects: tuple[str, ...] | None = None,
 ) -> RootCauseReport:
     """Rank the sites that can explain the failure, best first.
 
@@ -920,7 +1016,7 @@ def rank_root_causes(
     frame itself is reported separately, not ranked.
     """
     parsed = parse_python_traceback(traceback_text)
-    graph = _CrashGraph(fetch_all, project_name)
+    graph = _CrashGraph(fetch_all, project_name, excluded_projects=excluded_projects)
     resolved_stack = _resolve_stack(parsed, graph, repo_root, path_prefix_map)
     return _rank_section(parsed, resolved_stack, graph, repo_root)
 
@@ -937,9 +1033,40 @@ def _rank_section(
             parsed.members, resolved_stack.members, strict=True
         )
     )
+    causes = tuple(
+        _rank_section(cause, cause_stack, graph, repo_root)
+        for cause, cause_stack in zip(parsed.causes, resolved_stack.causes, strict=True)
+    )
+    # Work back from the wrapper through explicit causes only. A new
+    # exception while handling another is a failure in its own right.
+    frames = list(resolved_stack.frames)
+    for cause, cause_stack in zip(
+        reversed(parsed.causes), reversed(resolved_stack.causes), strict=True
+    ):
+        if parsed.omitted_causes or cause.relation != cs.TracebackRelation.CAUSE:
+            break
+        frames.extend(cause_stack.frames)
+    return _rank_stack(
+        parsed, resolved_stack._replace(frames=frames), graph, repo_root, members
+    )._replace(
+        causes=causes, relation=parsed.relation, omitted_causes=parsed.omitted_causes
+    )
+
+
+def _rank_stack(
+    parsed: ParsedTraceback,
+    resolved_stack: _ResolvedStack,
+    graph: _CrashGraph,
+    repo_root: Path,
+    members: tuple[RootCauseReport, ...],
+) -> RootCauseReport:
     note = _section_note(parsed, resolved_stack, repo_root)
     stack = resolved_stack.frames
     stack_qns = [qn for _frame, qn, _label, _reason in stack if qn]
+    if len(stack) > len(parsed.frames):
+        # The handler usually appears on both sides of the boundary.
+        # Count each site once, keeping its position closest to the crash.
+        stack_qns = list(reversed(dict.fromkeys(reversed(stack_qns))))
     failing = stack_qns[-1] if stack_qns else None
     anchor_is_crash_site = bool(stack) and stack[-1][1] is not None
     resolution = _resolution_rate(resolved_stack)

@@ -17,13 +17,10 @@ multiplies quadratic work by sixteen; the bound of 6x sits between the two.
 
 from __future__ import annotations
 
-import inspect
-import sys
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from types import CodeType, FunctionType, ModuleType
+from types import ModuleType
 from unittest.mock import MagicMock
 
 import pytest
@@ -31,11 +28,20 @@ from tree_sitter import Node
 
 from codebase_rag import constants as cs
 from codebase_rag import function_registry
-from codebase_rag.parsers import call_processor, definition_docstring, export_detection
+from codebase_rag.parsers import (
+    call_processor,
+    call_resolver,
+    definition_docstring,
+    export_detection,
+)
+from codebase_rag.parsers.class_ingest import method_override
 from codebase_rag.parsers.csharp import type_inference as cs_type_inference
 from codebase_rag.parsers.java import variable_analyzer
 from codebase_rag.parsers.js_ts import type_inference as js_type_inference
+from codebase_rag.parsers.py import ast_analyzer as py_ast_analyzer
+from codebase_rag.parsers.py import definition_index as py_definition_index
 from codebase_rag.tests.conftest import get_relationships, run_updater
+from codebase_rag.tests.work_counter import lines_executed_in
 
 _EXACT = cs.EdgeResolution.EXACT.value
 
@@ -43,88 +49,6 @@ SMALL = 50
 LARGE = 200
 # LARGE / SMALL is 4: linear work grows ~4x, quadratic work ~16x.
 MAX_GROWTH = 6.0
-
-_MONITOR_NAME = "cgr-linear-scan-counter"
-
-
-class _LineCounter:
-    def __init__(self) -> None:
-        self.lines = 0
-
-    def on_line(self, _code: CodeType, _line: int) -> None:
-        self.lines += 1
-
-
-def _module_code_objects(
-    modules: tuple[ModuleType, ...], functions: frozenset[str] | None = None
-) -> list[CodeType]:
-    """Every code object defined in `modules`, nested and decorated ones too.
-
-    Read off the modules' own namespaces (functions, and the methods of the
-    classes they define) rather than `gc.get_objects()`, which would touch
-    every live object, lazy library proxies included. With `functions`, only
-    those named functions and the code nested in them.
-    """
-    files = {module.__file__ for module in modules}
-    pending: list[CodeType] = []
-    for module in modules:
-        for value in vars(module).values():
-            members = vars(value).values() if isinstance(value, type) else [value]
-            for member in members:
-                if isinstance(member, (staticmethod, classmethod)):
-                    member = member.__func__
-                if isinstance(member, property):
-                    accessors = [member.fget, member.fset]
-                else:
-                    accessors = [inspect.unwrap(member)] if callable(member) else []
-                pending.extend(
-                    accessor.__code__
-                    for accessor in accessors
-                    if isinstance(accessor, FunctionType)
-                )
-    if functions is not None:
-        pending = [code for code in pending if code.co_name in functions]
-    seen: set[CodeType] = set()
-    while pending:
-        code = pending.pop()
-        if code in seen or code.co_filename not in files:
-            continue
-        seen.add(code)
-        pending.extend(c for c in code.co_consts if isinstance(c, CodeType))
-    return list(seen)
-
-
-def _free_tool_id() -> int:
-    for tool in range(2, 6):
-        if sys.monitoring.get_tool(tool) is None:
-            return tool
-    pytest.skip("no free sys.monitoring tool id")
-
-
-@contextmanager
-def _lines_executed_in(
-    *modules: ModuleType, functions: frozenset[str] | None = None
-) -> Iterator[_LineCounter]:
-    """Count the lines run inside `modules` while the block executes.
-
-    Local events on those code objects only, so the rest of the indexer runs
-    unmonitored; a dedicated tool id, so coverage's own tracing is untouched.
-    """
-    monitoring = sys.monitoring
-    tool = _free_tool_id()
-    codes = _module_code_objects(modules, functions)
-    counter = _LineCounter()
-    monitoring.use_tool_id(tool, _MONITOR_NAME)
-    monitoring.register_callback(tool, monitoring.events.LINE, counter.on_line)
-    for code in codes:
-        monitoring.set_local_events(tool, code, monitoring.events.LINE)
-    try:
-        yield counter
-    finally:
-        for code in codes:
-            monitoring.set_local_events(tool, code, monitoring.events.NO_EVENTS)
-        monitoring.register_callback(tool, monitoring.events.LINE, None)
-        monitoring.free_tool_id(tool)
 
 
 @dataclass(frozen=True)
@@ -144,7 +68,7 @@ def _index(root: Path, files: dict[str, str], scan: _Scan, ingestor: MagicMock) 
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     ingestor.reset_mock()
-    with _lines_executed_in(*scan.modules, functions=scan.functions) as counter:
+    with lines_executed_in(*scan.modules, functions=scan.functions) as counter:
         run_updater(root, ingestor, skip_if_missing=scan.grammar)
     return counter.lines
 
@@ -273,6 +197,49 @@ def _js_module_receiver_source(n: int) -> dict[str, str]:
     }
 
 
+def _py_method_source(n: int) -> dict[str, str]:
+    # Each user types `r` from a different method's return, so each call
+    # site looks a method of `Big` up once.
+    methods = "".join(
+        f"    def m{i}(self):\n        return Big()\n\n" for i in range(n)
+    )
+    users = "".join(
+        f"def f{i}():\n    r = Big().m{i}()\n    r.m0()\n\n\n" for i in range(n)
+    )
+    return {
+        "big.py": f"class Big:\n{methods}",
+        "use.py": f"from big import Big\n\n\n{users}",
+    }
+
+
+def _py_function_source(n: int) -> dict[str, str]:
+    # Each user types `r` from a different imported function's return, so
+    # each call site looks a function of `lib` up once.
+    makers = "".join(f"def g{i}():\n    return Big()\n\n\n" for i in range(n))
+    imports = "".join(f"from lib import g{i}\n" for i in range(n))
+    users = "".join(f"def f{i}():\n    r = g{i}()\n    r.run()\n\n\n" for i in range(n))
+    return {
+        "lib.py": f"class Big:\n    def run(self):\n        return 1\n\n\n{makers}",
+        "use.py": f"{imports}\n\n{users}",
+    }
+
+
+# The Python definition lookups and the index behind them; the rest of the
+# type inference is linear and would dilute the ratio.
+_PY_LOOKUPS = frozenset(
+    {
+        "_find_class_node",
+        "_find_function_ast_node",
+        "_find_python_method_in_ast",
+        "_by_name",
+        "_classes_named",
+        "class_node",
+        "top_level_function",
+        "method",
+    }
+)
+
+
 DOCSTRING_CASES = [
     pytest.param(_c_source, "c", id="c"),
     pytest.param(_js_source, "javascript", id="javascript"),
@@ -307,6 +274,66 @@ def test_csharp_bare_call_lookup_is_linear_in_class_members(
     expected = {f"large.Big.N.Big.Handle{i}" for i in range(LARGE)}
     missing = expected - _calls_targets(mock_ingestor)
     assert not missing, f"bare calls lost their method: {sorted(missing)[:5]}"
+
+
+def _csharp_override_source(n: int) -> dict[str, str]:
+    base = "".join(f"    public virtual void M{i}(int x) {{ }}\n" for i in range(n))
+    derived = "".join(f"    public override void M{i}(int x) {{ }}\n" for i in range(n))
+    return {
+        "Big.cs": (
+            "namespace N {\n  public class Base {\n"
+            f"{base}  }}\n  public class Derived : Base {{\n{derived}  }}\n}}\n"
+        )
+    }
+
+
+def test_csharp_override_matching_is_linear_in_base_members(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    """PR 2814 on #2453's indexes: pairing each C# method with its base's
+    members enumerated every member of the base, per method."""
+    scan = _Scan(
+        _csharp_override_source, "c_sharp", (method_override, function_registry)
+    )
+    small, large = _growth(tmp_path, scan, mock_ingestor)
+    _assert_linear(small, large, "C# override matching")
+    linked = {
+        (str(c.args[0][2]), str(c.args[2][2]))
+        for c in get_relationships(mock_ingestor, "OVERRIDES")
+    }
+    assert len(linked) == LARGE, sorted(linked)[:5]
+
+
+def _csharp_explicit_source(n: int) -> dict[str, str]:
+    members = "".join(f"    void M{i}(int x);\n" for i in range(n))
+    bodies = "".join(f"    void IRun.M{i}(int x) {{ }}\n" for i in range(n))
+    calls = "".join(f"      r.M{i}(1);\n" for i in range(n))
+    return {
+        "Big.cs": (
+            f"namespace N {{\n  public interface IRun {{\n{members}  }}\n"
+            f"  public class Runner : IRun {{\n{bodies}  }}\n"
+            f"  public class Use {{\n    public void Go(IRun r) {{\n{calls}"
+            "    }\n  }\n}\n"
+        )
+    }
+
+
+def test_csharp_explicit_body_lookup_is_linear_in_implementer_members(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    """PR 2814 on #2453's indexes: each interface-typed call looked for the
+    sole implementer's explicit body among every member it declares."""
+    scan = _Scan(
+        _csharp_explicit_source,
+        "c_sharp",
+        (call_resolver,),
+        functions=frozenset({"_explicit_members", "_explicit_implementation"}),
+    )
+    small, large = _growth(tmp_path, scan, mock_ingestor)
+    _assert_linear(small, large, "C# explicit-body lookup")
+    expected = {f"large.Big.N.Runner.IRun#M{i}(int)" for i in range(LARGE)}
+    missing = expected - _calls_targets(mock_ingestor)
+    assert not missing, f"explicit bodies lost: {sorted(missing)[:5]}"
 
 
 def test_method_call_ownership_is_linear_in_class_methods(
@@ -412,3 +439,37 @@ def test_js_export_list_scan_stays_linear(
     scan = _Scan(_ts_source, "typescript", (export_detection,))
     small, large = _growth(tmp_path, scan, mock_ingestor)
     _assert_linear(small, large, "export-list detection")
+
+
+def test_python_method_lookup_is_linear_in_class_methods(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    """`r = Big().mK()` found `mK` by running the class query over `big.py`
+    and the function query over the class body, then scanning every method,
+    once per call site; the index runs each query once per tree."""
+    scan = _Scan(
+        _py_method_source,
+        "python",
+        (py_ast_analyzer, py_definition_index),
+        functions=_PY_LOOKUPS,
+    )
+    small, large = _growth(tmp_path, scan, mock_ingestor)
+    _assert_linear(small, large, "Python method lookup")
+    # Exact, not heuristic: every `r` was typed through its method's return.
+    assert _resolutions_into(mock_ingestor, "large.big.Big.m0") == {_EXACT}
+
+
+def test_python_function_lookup_is_linear_in_module_functions(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    """`r = lib.gK()` found `gK` by running the function query over `lib.py`
+    and scanning every function in it, once per call site."""
+    scan = _Scan(
+        _py_function_source,
+        "python",
+        (py_ast_analyzer, py_definition_index),
+        functions=_PY_LOOKUPS,
+    )
+    small, large = _growth(tmp_path, scan, mock_ingestor)
+    _assert_linear(small, large, "Python function lookup")
+    assert _resolutions_into(mock_ingestor, "large.lib.Big.run") == {_EXACT}

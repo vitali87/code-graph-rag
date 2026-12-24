@@ -1,0 +1,1147 @@
+> tools/list
+--- tools
+[
+  {
+    "inputSchema": {
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "name": "list_projects"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "project_name"
+      ],
+      "type": "object"
+    },
+    "name": "delete_project"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "confirm": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "confirm"
+      ],
+      "type": "object"
+    },
+    "name": "wipe_database"
+  },
+  {
+    "inputSchema": {
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "name": "index_repository"
+  },
+  {
+    "inputSchema": {
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "name": "update_repository"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "deleted": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "paths"
+      ],
+      "type": "object"
+    },
+    "name": "reingest"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "type": "object"
+    },
+    "name": "resolve"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "qualified_name"
+      ],
+      "type": "object"
+    },
+    "name": "definition"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "depth": {
+          "type": "integer"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "qualified_name"
+      ],
+      "type": "object"
+    },
+    "name": "callers"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "depth": {
+          "type": "integer"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "qualified_name"
+      ],
+      "type": "object"
+    },
+    "name": "callees"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "depth": {
+          "type": "integer"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "qualified_name"
+      ],
+      "type": "object"
+    },
+    "name": "implementors"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "depth": {
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "qualified_name"
+      ],
+      "type": "object"
+    },
+    "name": "overrides"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "author": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "mentions": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "body",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "name": "annotate"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "type": "object"
+    },
+    "name": "glosses"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "qualified_name"
+      ],
+      "type": "object"
+    },
+    "name": "delete_gloss"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "exclude": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "include_classes": {
+          "type": "boolean"
+        },
+        "include_tests": {
+          "type": "boolean"
+        },
+        "limit": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        },
+        "public_roots": {
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "dead_code"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "base": {
+          "type": "string"
+        },
+        "isolated": {
+          "type": "boolean"
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "check"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "graph_stats"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "max_depth": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        },
+        "rel_types": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sink": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "sink"
+      ],
+      "type": "object"
+    },
+    "name": "find_path"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "cypher": {
+          "type": "string"
+        },
+        "limit": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cypher"
+      ],
+      "type": "object"
+    },
+    "name": "run_cypher"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "directory": {
+          "type": "string"
+        },
+        "include_ignored": {
+          "type": "boolean"
+        },
+        "max_results": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "pattern": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "find_files"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "case_sensitive": {
+          "type": "boolean"
+        },
+        "directory": {
+          "type": "string"
+        },
+        "file_glob": {
+          "type": "string"
+        },
+        "max_results": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "pattern": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "regex": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "type": "object"
+    },
+    "name": "search_text"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "module_qualified_name": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "through_reexports": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "module_qualified_name"
+      ],
+      "type": "object"
+    },
+    "name": "importers"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "max_depth": {
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "qualified_name"
+      ],
+      "type": "object"
+    },
+    "name": "tests_reaching"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "endpoints"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "type": "object"
+    },
+    "name": "endpoint_callers"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "remote_dependencies"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "allow_external_override": {
+          "type": "boolean"
+        },
+        "allow_heuristic": {
+          "type": "boolean"
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "include_details": {
+          "type": "boolean"
+        },
+        "new_name": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "qualified_name",
+        "new_name"
+      ],
+      "type": "object"
+    },
+    "name": "rename"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "allow_heuristic": {
+          "type": "boolean"
+        },
+        "body_replacements": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "include_details": {
+          "type": "boolean"
+        },
+        "mapping": {
+          "type": "object"
+        },
+        "new_params": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "qualified_name",
+        "new_params"
+      ],
+      "type": "object"
+    },
+    "name": "change_signature"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "dry_run": {
+          "type": "boolean"
+        },
+        "keep_alias": {
+          "type": "boolean"
+        },
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        },
+        "target_module": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "qualified_name",
+        "target_module"
+      ],
+      "type": "object"
+    },
+    "name": "move"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "dry_run": {
+          "type": "boolean"
+        },
+        "end_line": {
+          "type": "integer"
+        },
+        "new_name": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        },
+        "start_line": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "qualified_name",
+        "start_line",
+        "end_line",
+        "new_name"
+      ],
+      "type": "object"
+    },
+    "name": "extract"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "dry_run": {
+          "type": "boolean"
+        },
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "qualified_name"
+      ],
+      "type": "object"
+    },
+    "name": "inline"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "allow_duplicates": {
+          "type": "boolean"
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "imports": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "project": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "source"
+      ],
+      "type": "object"
+    },
+    "name": "add_symbol"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "dry_run": {
+          "type": "boolean"
+        },
+        "imports": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "strict": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "qualified_name",
+        "source"
+      ],
+      "type": "object"
+    },
+    "name": "replace_symbol"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "dry_run": {
+          "type": "boolean"
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "project": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "qualified_name"
+      ],
+      "type": "object"
+    },
+    "name": "delete_symbol"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "budget_tokens": {
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "type": "object"
+    },
+    "name": "context"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "natural_language_query": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "natural_language_query"
+      ],
+      "type": "object"
+    },
+    "name": "query_code_graph"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "qualified_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "qualified_name"
+      ],
+      "type": "object"
+    },
+    "name": "get_code_snippet"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "file_path": {
+          "type": "string"
+        },
+        "replacement_code": {
+          "type": "string"
+        },
+        "target_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file_path",
+        "target_code",
+        "replacement_code"
+      ],
+      "type": "object"
+    },
+    "name": "surgical_replace_code"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "file_path": {
+          "type": "string"
+        },
+        "limit": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file_path"
+      ],
+      "type": "object"
+    },
+    "name": "read_file"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "file_path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file_path",
+        "content"
+      ],
+      "type": "object"
+    },
+    "name": "write_file"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "dry_run": {
+          "type": "boolean"
+        },
+        "file_path": {
+          "type": "string"
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file_path"
+      ],
+      "type": "object"
+    },
+    "name": "delete_file"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "dest_path": {
+          "type": "string"
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "overwrite": {
+          "type": "boolean"
+        },
+        "project": {
+          "type": "string"
+        },
+        "rewrite_imports": {
+          "type": "boolean"
+        },
+        "source_path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_path",
+        "dest_path"
+      ],
+      "type": "object"
+    },
+    "name": "move_file"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "count": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "include_diff": {
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "edits_show"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "count": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "edits_undo"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "directory_path": {
+          "default": ".",
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "list_directory"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "language": {
+          "type": "string"
+        },
+        "pattern": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "type": "object"
+    },
+    "name": "structural_search"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "dry_run": {
+          "default": true,
+          "type": "boolean"
+        },
+        "language": {
+          "type": "string"
+        },
+        "pattern": {
+          "type": "string"
+        },
+        "rewrite": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern",
+        "rewrite"
+      ],
+      "type": "object"
+    },
+    "name": "structural_replace"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "limit": {
+          "default": 20,
+          "type": "integer"
+        },
+        "min_size": {
+          "default": 15,
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        },
+        "threshold": {
+          "default": 0.8,
+          "type": "number"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "find_duplicate_code"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "node_id": {
+          "type": "integer"
+        },
+        "qualified_name": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "get_function_source"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "question": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "question"
+      ],
+      "type": "object"
+    },
+    "name": "ask_agent"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "sink_qualified_name": {
+          "type": "string"
+        },
+        "source_qualified_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_qualified_name",
+        "sink_qualified_name"
+      ],
+      "type": "object"
+    },
+    "name": "flow_verdict"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "path_prefix_map": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "project": {
+          "type": "string"
+        },
+        "traceback_text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "traceback_text"
+      ],
+      "type": "object"
+    },
+    "name": "explain_traceback"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "path_prefix_map": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "project": {
+          "type": "string"
+        },
+        "traceback_text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "traceback_text"
+      ],
+      "type": "object"
+    },
+    "name": "rank_root_causes"
+  }
+]

@@ -7,7 +7,6 @@ TS_GO_TYPE_SPEC = "type_spec"
 TS_GO_TYPE_ALIAS = "type_alias"
 TS_GO_STRUCT_TYPE = "struct_type"
 TS_GO_METHOD_ELEM = "method_elem"
-TS_GO_BLOCK = "block"
 TS_GO_SELECTOR_EXPRESSION = "selector_expression"
 TS_GO_TYPE_ASSERTION_EXPRESSION = "type_assertion_expression"
 # A Go source file ending in `_test.go` is compiled only under `go test`; its
@@ -56,7 +55,6 @@ TS_GO_COMMUNICATION_CASE = "communication_case"
 TS_GO_DEFAULT_CASE = "default_case"
 # Legal only as an arm's LAST statement; transfers into the next case.
 TS_GO_FALLTHROUGH_STATEMENT = "fallthrough_statement"
-TS_GO_STATEMENT_LIST = "statement_list"
 TS_GO_BLOCK = "block"
 # Go wraps a block's statements in a single `statement_list` node (unlike JS/Java);
 # the source-order I/O walk unwraps it so per-statement shadowing sees the real
@@ -162,10 +160,6 @@ GO_PREDECLARED_ALIASES = {"byte": "uint8", "rune": "int32"}
 # Appended to a package key (`dir:clause`) for what the package's `_test.go`
 # files declare, which only `go test` compiles: no identifier holds a space.
 GO_TEST_SCOPE_SUFFIX = " [test]"
-# The type of a span-scoped Go binding whose type cannot be read (`x :=
-# f()` shadowing a range variable): inside its span the name is untyped, and
-# never the type an outer declaration of it has.
-GO_UNTYPED_BINDING = ""
 # `for _, s := range xs` declares `s` alone: `_` binds nothing.
 GO_BLANK_IDENTIFIER = "_"
 # A result list read back from the graph's `return_type` text is parsed again

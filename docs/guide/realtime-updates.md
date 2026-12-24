@@ -104,7 +104,19 @@ stopped part-way through a write therefore shows in `cgr status` as an
 unfinished sync, and the MCP server does not trust the partial graph, until
 the next sync of the project finishes. A change that arrives while another
 sync of the project has left its marker down re-indexes the whole repository
-instead of applying that change alone.
+instead of applying that change alone. A full sync (`cgr start
+--update-graph`, or the MCP server's `update_repository` and
+`index_repository`) also takes off the marker an MCP server's run left when
+it stopped part-way through a write, which nothing else clears: it rebuilds
+the whole repository first, then retires that marker with its own. It does so
+only once the process that wrote the marker has exited on this machine. A run
+still going, even one from another checkout under the same project name, keeps
+its marker, and so does a run on another machine or in another container. A
+marker an older release wrote names no process, so it stays too. The check
+needs a machine whose processes cannot be mistaken for another machine's:
+Linux, where the boot id and the pid namespace tell them apart. On macOS and
+Windows, which name the machine by its hostname alone, such a marker stays,
+as it did before.
 
 ### One sync of a checkout at a time
 
@@ -192,9 +204,10 @@ to the same value, the dependents keep their edges and only the edited file is
 re-parsed. A function body whose returned or forwarded values are read through
 a local it binds (`r = A(); return r.run`) is hashed whole, so any edit to it
 re-parses the dependents. A dependent whose edges with the file could not be
-restored by name is still re-parsed, and so is every dependent of a file
-holding a function that invokes a callable another file passes it, since that
-file's parse cannot rebuild the flow edge on its own. The same rule applies to
+restored by name is still re-parsed. When a function invokes a callback,
+its callers supply the callback binding. The updater revisits those callers
+and follows forwarding functions. Callers of unrelated symbols in the same
+module can keep their edges. The same rule applies to
 `cgr start --update-graph`. Python, Java, JavaScript and TypeScript files carry
 the fingerprint; the dependents of any other file are re-parsed as before, as
 they are when a capture group beyond the default ones is enabled or a semantic

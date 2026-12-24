@@ -33,7 +33,11 @@ from tree_sitter import Node, Parser
 from .. import constants as cs
 from ..language_spec import get_language_for_extension
 from ..parser_loader import load_parsers
-from ..utils.source_encoding import encode_source, python_source_view
+from ..utils.source_encoding import (
+    SourceEncodingError,
+    encode_source,
+    strict_python_source_view,
+)
 
 
 class SpanEdit(NamedTuple):
@@ -87,7 +91,7 @@ def line_col_to_byte(source: bytes, line: int, col: int) -> int:
 def byte_to_line_col(source: bytes, offset: int) -> tuple[int, int]:
     """(1-based line, 0-based byte column) of a byte offset."""
     if offset < 0 or offset > len(source):
-        raise PatcherError(cs.PATCH_BAD_OFFSET.format(offset=offset))
+        raise PatcherError(f"Byte offset {offset} is outside the file")
     line = source.count(b"\n", 0, offset) + 1
     line_start = source.rfind(b"\n", 0, offset) + 1
     return line, offset - line_start
@@ -108,7 +112,9 @@ def apply_span_edits(source: bytes, edits: Iterable[SpanEdit]) -> bytes:
         if edit.start < 0 or edit.end > len(source) or edit.start > edit.end:
             raise PatcherError(cs.PATCH_BAD_SPAN.format(start=edit.start, end=edit.end))
         if edit.start < previous_end:
-            raise PatcherError(cs.PATCH_OVERLAP.format(start=edit.start, end=edit.end))
+            raise PatcherError(
+                f"Edit ({edit.start}, {edit.end}) overlaps an earlier edit in the same file"
+            )
         previous_end = max(previous_end, edit.end)
     out = bytearray(source)
     for edit in reversed(ordered):
@@ -127,11 +133,14 @@ _IDENTIFIER_TYPES = frozenset(
         cs.TS_PRIVATE_PROPERTY_IDENTIFIER,
         cs.TS_GO_FIELD_IDENTIFIER,
         cs.TS_GO_PACKAGE_IDENTIFIER,
-        cs.TS_RS_FIELD_IDENTIFIER,
+        "field_identifier",
         cs.TS_PY_IDENTIFIER,
-        cs.PATCH_TS_FIELD_IDENTIFIER,
-        cs.PATCH_TS_NAMESPACE_IDENTIFIER,
-        cs.PATCH_TS_STATEMENT_IDENTIFIER,
+        "namespace_identifier",
+        "statement_identifier",
+        # tree-sitter-php spells every function, method, class and call name
+        # as a `name` node (issue #2768). No other loaded grammar has that
+        # node type; the `name` inside a `$var` stays out (`_identifier_at`).
+        cs.TS_PHP_NAME,
     }
 )
 
@@ -143,15 +152,15 @@ _FORMATTERS: dict[cs.SupportedLanguage, tuple[str, tuple[str, ...], str]] = {
     # gofmt -l prints the file name when it would reformat it.
     cs.SupportedLanguage.GO: (
         cs.PATCH_GOFMT,
-        (cs.PATCH_GOFMT_LIST_FLAG,),
+        ("-l",),
         cs.PATCH_GOFMT_PROBE_FLAG,
     ),
     cs.SupportedLanguage.RUST: (
         cs.PATCH_RUSTFMT,
         (
-            cs.PATCH_RUSTFMT_CHECK_FLAG,
-            cs.PATCH_RUSTFMT_EDITION_FLAG,
-            cs.PATCH_RUSTFMT_EDITION,
+            "--check",
+            "--edition",
+            "2021",
         ),
         cs.PATCH_VERSION_FLAG,
     ),
@@ -173,10 +182,142 @@ def _identifier_at(root: Node, start: int, end: int) -> Node | None:
     # tree-sitter's range end is inclusive; `end` here is exclusive.
     node = root.named_descendant_for_byte_range(start, max(start, end - 1))
     while node is not None and (node.start_byte, node.end_byte) == (start, end):
-        if node.type in _IDENTIFIER_TYPES:
+        if node.type in _IDENTIFIER_TYPES and not _is_php_variable(node):
             return node
         node = node.parent
     return None
+
+
+def _is_php_variable(node: Node) -> bool:
+    # PHP's `$helper` is a `variable_name` holding a `name` node `helper`;
+    # that names a variable, never the function `helper` (bot review on PR
+    # #2895).
+    parent = node.parent
+    return (
+        node.type == cs.TS_PHP_NAME
+        and parent is not None
+        and parent.type == cs.TS_PHP_VARIABLE_NAME
+    )
+
+
+# What passes its operand's value on unchanged: `({ pad })`, `{ pad } as T`.
+_JS_VALUE_WRAPPERS = cs.TS_CAST_WRAPPER_TYPES | {cs.TS_PARENTHESIZED_EXPRESSION}
+_JS_MODULE = cs.JS_MODULE_KEYWORD.encode()
+_JS_EXPORTS = cs.JS_EXPORTS_KEYWORD.encode()
+_JS_OBJECT = cs.JS_OBJECT_NAME.encode()
+_JS_OBJECT_ASSIGN = cs.JS_OBJECT_ASSIGN_METHOD.encode()
+_JS_OBJECT_FREEZE = cs.JS_OBJECT_FREEZE_METHOD.encode()
+_JS_KEY_PASSING_METHODS = frozenset({_JS_OBJECT_ASSIGN, _JS_OBJECT_FREEZE})
+
+
+def _unwrapped(node: Node | None) -> Node | None:
+    while node is not None and node.type in _JS_VALUE_WRAPPERS:
+        node = next(iter(node.named_children), None)
+    return node
+
+
+def _is_module_exports(node: Node | None) -> bool:
+    """`module.exports`, read from its nodes however it is spaced."""
+    node = _unwrapped(node)
+    if node is None or node.type != cs.TS_MEMBER_EXPRESSION:
+        return False
+    owner = node.child_by_field_name(cs.FIELD_OBJECT)
+    field = node.child_by_field_name(cs.FIELD_PROPERTY)
+    return (
+        owner is not None
+        and owner.type == cs.TS_IDENTIFIER
+        and owner.text == _JS_MODULE
+        and field is not None
+        and field.text == _JS_EXPORTS
+    )
+
+
+def _is_export_object(node: Node | None) -> bool:
+    # `exports` is `module.exports` until it is reassigned.
+    bare = _unwrapped(node)
+    return _is_module_exports(bare) or (
+        bare is not None and bare.type == cs.TS_IDENTIFIER and bare.text == _JS_EXPORTS
+    )
+
+
+def _object_method(call: Node) -> bytes | None:
+    """`m` of a call to `Object.m(...)`; None for any other call."""
+    function = _unwrapped(call.child_by_field_name(cs.FIELD_FUNCTION))
+    if function is None or function.type != cs.TS_MEMBER_EXPRESSION:
+        return None
+    owner = function.child_by_field_name(cs.FIELD_OBJECT)
+    field = function.child_by_field_name(cs.FIELD_PROPERTY)
+    if owner is None or owner.text != _JS_OBJECT or field is None:
+        return None
+    return field.text
+
+
+def _is_the_export_object(node: Node) -> bool:
+    """Whether an object literal's keys become the CommonJS export object's.
+
+    Followed through whatever passes the object or its keys on: a wrapper
+    (`({ pad })`), an assignment chain (`module.exports = exports = {...}`),
+    `Object.freeze`, and `Object.assign`, which copies the keys onto its
+    target and returns it (`Object.assign(module.exports, {...})`).
+    """
+    while (parent := node.parent) is not None:
+        if _puts_keys_on_exports(node, parent):
+            return True
+        passed_on = _passed_on_by(node, parent)
+        if passed_on is None:
+            return False
+        node = passed_on
+    return False
+
+
+def _puts_keys_on_exports(node: Node, parent: Node) -> bool:
+    """Whether `parent` makes `node`'s keys the export object's:
+    `module.exports = node` or `Object.assign(module.exports, node)`."""
+    if parent.type == cs.TS_JS_ASSIGNMENT_EXPRESSION:
+        return _assigns(parent, node) and _is_module_exports(
+            parent.child_by_field_name(cs.FIELD_LEFT)
+        )
+    call = parent.parent if parent.type == cs.TS_ARGUMENTS else None
+    if call is None or _object_method(call) != _JS_OBJECT_ASSIGN:
+        return False
+    target = next((arg for arg in parent.named_children if not arg.is_extra), None)
+    return target is not None and target.id != node.id and _is_export_object(target)
+
+
+def _passed_on_by(node: Node, parent: Node) -> Node | None:
+    """The node `parent` passes `node`'s value or keys on through: itself
+    when it wraps or assigns `node`, the `Object.assign` or `Object.freeze`
+    call when `node` is one of its arguments, else None."""
+    if parent.type in _JS_VALUE_WRAPPERS:
+        return parent
+    if parent.type == cs.TS_JS_ASSIGNMENT_EXPRESSION:
+        return parent if _assigns(parent, node) else None
+    call = parent.parent if parent.type == cs.TS_ARGUMENTS else None
+    if call is not None and _object_method(call) in _JS_KEY_PASSING_METHODS:
+        return call
+    return None
+
+
+def _assigns(assignment: Node, node: Node) -> bool:
+    """Whether `node` is the value an assignment expression assigns."""
+    right = assignment.child_by_field_name(cs.FIELD_RIGHT)
+    return right is not None and right.id == node.id
+
+
+def _keeps_its_key(node: Node) -> bool:
+    """Whether a renamed shorthand property must keep its key (issue #3252).
+
+    `{ pad }` is `{ pad: pad }`: a key and a value, and the rename is about
+    the value. Renaming the token moves the key too, which breaks every
+    consumer that reads `obj.pad`, so the edit spells both out. The one
+    exception is the CommonJS export object (`module.exports = { pad }`):
+    its readers (`require("./u").pad`) are linked to the function and
+    renamed with it, so the key moves with them.
+    """
+    if node.type != cs.TS_SHORTHAND_PROPERTY_IDENTIFIER:
+        return False
+    holder = node.parent
+    return holder is None or not _is_the_export_object(holder)
 
 
 @lru_cache(maxsize=8)
@@ -271,6 +412,8 @@ class Patcher:
         self._parsers = parsers
         self._overlay = overlay or {}
         self._sources: dict[str, bytes] = {}
+        self._raw_disk: dict[str, bytes] = {}
+        self._raw_sources: dict[str, bytes] = {}
         # A Python file declaring a non-UTF-8 encoding is patched in the
         # UTF-8 view its graph columns address and re-encoded on apply.
         self._codecs: dict[str, str] = {}
@@ -283,7 +426,7 @@ class Patcher:
         try:
             return path.resolve().relative_to(self.repo_root).as_posix()
         except (OSError, ValueError) as error:
-            raise PatcherError(cs.PATCH_OUTSIDE_ROOT.format(path=file)) from error
+            raise PatcherError(f"Path is outside the repository: {file}") from error
 
     def source(self, file: str | Path) -> bytes:
         key = self._relative(file)
@@ -301,13 +444,28 @@ class Patcher:
                     # A file that vanished or became unreadable between the
                     # check and the read is the same refusal as a missing one.
                     raise PatcherError(cs.PATCH_NO_FILE.format(path=key)) from error
-            view, codec = python_source_view(
-                raw, _language_for(Path(key)), self.repo_root / key
-            )
+                self._raw_disk[key] = raw
+            try:
+                view, codec = strict_python_source_view(
+                    raw,
+                    _language_for(Path(key)),
+                    self.repo_root / key,
+                    display_path=key,
+                )
+            except SourceEncodingError as error:
+                raise PatcherError(str(error)) from error
             if codec is not None:
                 self._codecs[key] = codec
+            self._raw_sources[key] = raw
             self._sources[key] = view
         return self._sources[key]
+
+    def raw_source(self, file: str | Path) -> bytes:
+        """The exact on-disk (or overlay) bytes read before UTF-8 decoding."""
+        key = self._relative(file)
+        if key not in self._raw_sources:
+            self.source(file)
+        return self._raw_sources[key]
 
     def _encoded(self, key: str, content: bytes) -> bytes:
         # Written back in the encoding the file declares: as UTF-8, a
@@ -368,16 +526,17 @@ class Patcher:
                     found=source[start:end].decode(cs.ENCODING_UTF8, errors="replace"),
                 )
             )
+        replacement = new
         _language, parser = self._parser(key)
         if parser is not None:
             root = parser.parse(source).root_node
             node = _identifier_at(root, start, end)
             if node is None or (node.start_byte, node.end_byte) != (start, end):
-                raise PatcherError(
-                    cs.PATCH_NOT_AN_IDENTIFIER.format(path=key, line=line, col=col)
-                )
+                raise PatcherError(f"{key}:{line}:{col} is not a whole identifier")
+            if _keeps_its_key(node):
+                replacement = old + cs.PATCH_SHORTHAND_KEY_SEPARATOR + new
         self._edits.setdefault(key, []).append(
-            SpanEdit(start, end, new.encode(cs.ENCODING_UTF8))
+            SpanEdit(start, end, replacement.encode(cs.ENCODING_UTF8))
         )
 
     @property
@@ -427,7 +586,9 @@ class Patcher:
             )
         return results
 
-    def stage_into(self, transaction: _Stager) -> dict[str, PatchResult]:
+    def stage_into(
+        self, transaction: _Stager, *, check_unchanged: bool = False
+    ) -> dict[str, PatchResult]:
         """Apply, then stage every result that still parses into `transaction`.
 
         A file whose patch no longer parses is not staged: the batch's
@@ -449,8 +610,19 @@ class Patcher:
         checked by nothing is defensible; telling the caller it was checked
         is not (issue #1580).
         """
+        from .transaction import EditTransaction
+
         results = self.apply()
         for key, result in results.items():
             if result.parses is not False:
-                transaction.stage(key, result.content)
+                if (
+                    check_unchanged
+                    and isinstance(transaction, EditTransaction)
+                    and key in self._raw_disk
+                ):
+                    transaction.stage(
+                        key, result.content, expected_before=self._raw_disk[key]
+                    )
+                else:
+                    transaction.stage(key, result.content)
         return results

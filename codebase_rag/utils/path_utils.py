@@ -1,14 +1,17 @@
+import fnmatch
 import hashlib
 import os
 import posixpath
 import re
+import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import lru_cache
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PurePosixPath
+from typing import NamedTuple
 
-from pathspec import PathSpec
+from pathspec import GitIgnoreSpec, PathSpec, RegexPattern
 
 from .. import constants as cs
 
@@ -42,13 +45,10 @@ def nested_project_names(project_name: str, projects: Iterable[str]) -> list[str
 
 
 def default_project_name(repo_path: Path) -> str:
-    """The name a run that names no project writes under.
+    """Default project name: directory name, or digest-suffixed when it contains `.` (#2412).
 
-    The directory name, as before, unless it holds the qualified-name
-    separator: `acme.web/` would write the nodes of project `acme`'s package
-    `web` (#2412). Such a checkout gets the digest-suffixed derived name, not
-    just the `.` dropped, which would give `acme.web/` and `acme_web/` the
-    same project (review of PR 2497).
+    Dots separate qualified-name components, and simply replacing `.` with `_`
+    would collide `acme.web/` with `acme_web/`.
     """
     directory = repo_path.resolve().name
     if cs.SEPARATOR_DOT not in directory:
@@ -57,17 +57,10 @@ def default_project_name(repo_path: Path) -> str:
 
 
 def project_name_error(name: str) -> str | None:
-    """Why `name` cannot be stored as a project name, or None if it can.
-
-    Qualified names join the project name and the package path with `.`, and
-    nodes merge on qualified name, so project `acme.web` would write the
-    nodes of project `acme`'s package `web` (issue #2412).
-    """
+    """Return why `name` cannot be stored as a project name, or None if valid (#2412)."""
     if cs.SEPARATOR_DOT not in name:
         return None
-    return cs.ERR_PROJECT_NAME_HAS_SEPARATOR.format(
-        name=name, suggestion=separator_free_project_name(name)
-    )
+    return f"Project name '{name}' contains '.', which separates the parts of a qualified name: its nodes would merge with those of a package at the same path in another project. Use a name without '.', e.g. '{separator_free_project_name(name)}'."
 
 
 def separator_free_project_name(name: str) -> str:
@@ -80,9 +73,7 @@ def separator_free_project_name(name: str) -> str:
 
 
 def normalize_project_name(project_name: str | None, repo_path: Path) -> str:
-    # The name a sync writes its project under. The CLI's ownership check
-    # asks about the same name, so a padded one cannot pass the check under
-    # one spelling and be written under another (review of PR 2499).
+    # Strip whitespace so CLI ownership checks and sync writes use the same spelling.
     return (project_name and project_name.strip()) or default_project_name(repo_path)
 
 
@@ -95,25 +86,44 @@ def resolve_repo_path(repo_path: str | None, target_default: str) -> Path:
 
 
 def unwritable_output_reason(path: Path) -> str | None:
-    """Why no file can be written at `path`, or None when one can.
+    """Return why no file can be written at `path`, or None if writable (#2410).
 
-    Run before the graph is read or indexed, so a mistyped `-o` fails at once
-    instead of after the work it was meant to save (issue #2410). Missing
-    parent directories are fine: the writer creates them.
+    Uses `stat()` directly so only missing-entry errors count as absent, while
+    unsearchable parents or overlong components surface as a reason (#3688).
     """
-    if path.is_dir():
-        return cs.CLI_ERR_OUTPUT_IS_DIR.format(path=path)
-    if path.exists():
+    try:
+        return _unwritable_output_reason(path)
+    except OSError as error:
+        return cs.CLI_ERR_OUTPUT_UNUSABLE.format(
+            reason=error.strerror or str(error), path=path
+        )
+
+
+def _stat_if_present(path: Path) -> os.stat_result | None:
+    """Stat `path`, returning None only when the entry or a parent is missing."""
+    try:
+        return path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def _unwritable_output_reason(path: Path) -> str | None:
+    entry = _stat_if_present(path)
+    if entry is not None:
+        if stat.S_ISDIR(entry.st_mode):
+            return f"Error: --output is a directory, not a file: {path}"
         if os.access(path, os.W_OK):
             return None
         return cs.CLI_ERR_OUTPUT_NOT_WRITABLE.format(target=path)
-    ancestor = next((parent for parent in path.parents if parent.exists()), None)
-    if ancestor is None:
+    for ancestor in path.parents:
+        ancestor_stat = _stat_if_present(ancestor)
+        if ancestor_stat is None:
+            continue
+        if not stat.S_ISDIR(ancestor_stat.st_mode):
+            return f"Error: --output cannot be created, this is not a directory: {ancestor}"
+        if not os.access(ancestor, os.W_OK | os.X_OK):
+            return cs.CLI_ERR_OUTPUT_NOT_WRITABLE.format(target=ancestor)
         return None
-    if not ancestor.is_dir():
-        return cs.CLI_ERR_OUTPUT_PARENT_NOT_DIR.format(parent=ancestor)
-    if not os.access(ancestor, os.W_OK | os.X_OK):
-        return cs.CLI_ERR_OUTPUT_NOT_WRITABLE.format(target=ancestor)
     return None
 
 
@@ -129,61 +139,148 @@ def cached_resolve_posix(file_path: Path) -> str:
 
 @lru_cache(maxsize=4096)
 def cached_file_identity_posix(file_path: Path) -> str:
-    """Absolute POSIX identity that survives the file's own deletion.
+    """Absolute POSIX identity that survives leaf symlink deletion (#1154).
 
-    ``resolve()`` dereferences a leaf symlink to its target, but once the link
-    is deleted that target can no longer be recovered, so a node keyed on it can
-    never be matched for deletion and leaks (GHSA-85gg aside, issue #1154).
-    Resolving only the parent (which outlives the leaf) and keeping the leaf
-    name yields a key that ingestion and deletion agree on, and one that stays
-    inside the repository for a link whose target points outside it.
+    Resolves only the parent and keeps the leaf name so ingestion and deletion
+    agree on the key and links pointing outside the repo stay keyed inside it.
     """
     return (file_path.parent.resolve() / file_path.name).as_posix()
 
 
 def portable_posix(path: str) -> str:
-    """A path in normalised POSIX form, whichever OS recorded it.
-
-    Nodes store `as_posix()` of the path relative to the root, so `\\`
-    separators, `./` and doubled slashes are spellings of the same file.
-    ``Path.as_posix`` converts only the running host's separator, so a
-    Windows path read on Linux kept its backslashes and never matched a graph
-    path. No real source path contains a backslash on POSIX, so treating one
-    as a separator loses nothing.
-    """
+    """Normalise `path` to POSIX form across OSes (treats `\\` as a separator on all hosts)."""
     return posixpath.normpath(path.replace(cs.SEPARATOR_BACKSLASH, cs.SEPARATOR_SLASH))
 
 
-# #495: .cgrignore lines and --exclude values are interpreted with
-# .gitignore (gitwildmatch) semantics: bare names match at any depth (as
-# before), and globs / anchoring / dir-only trailing slash now work. The
-# spec is compiled once per pattern set (frozensets are hashable).
+def ordered_ignore_block(lines: Iterable[str]) -> str:
+    """Pack ordered `.gitignore` exclude/`!` lines into one exclude-set entry (#2835)."""
+    return cs.IGNORE_BLOCK_SEPARATOR.join(lines)
+
+
+def ordered_block_lines(pattern: str) -> list[str]:
+    return pattern.split(cs.IGNORE_BLOCK_SEPARATOR)
+
+
+class _BlockLine(NamedTuple):
+    line: str
+    pattern: RegexPattern
+
+
+class _OrderedBlock(NamedTuple):
+    lines: tuple[_BlockLine, ...]
+    # Fast-path prefilter: paths matching no exclude line skip per-level evaluation.
+    excludes: GitIgnoreSpec
+
+
+class _IgnoreMatcher(NamedTuple):
+    patterns: PathSpec
+    ordered_blocks: tuple[_OrderedBlock, ...]
+
+    def match_file(self, rel_path_str: str) -> bool:
+        return self.patterns.match_file(rel_path_str) or any(
+            _git_ignores(block, rel_path_str) for block in self.ordered_blocks
+        )
+
+
+def _ordered_block(lines: list[str]) -> _OrderedBlock:
+    spec = GitIgnoreSpec.from_lines(lines)
+    return _OrderedBlock(
+        lines=tuple(
+            _BlockLine(line, pattern)
+            for line, pattern in zip(lines, spec.patterns, strict=True)
+        ),
+        excludes=GitIgnoreSpec.from_lines(
+            line for line in lines if not line.startswith(cs.GITIGNORE_NEGATION)
+        ),
+    )
+
+
+def _git_ignores(block: _OrderedBlock, rel_path_str: str) -> bool:
+    """Evaluate ordered gitignore rules level by level; an excluded parent blocks re-inclusion."""
+    if not block.excludes.match_file(rel_path_str):
+        return False
+    is_dir = rel_path_str.endswith(cs.SEPARATOR_SLASH)
+    parts = rel_path_str.rstrip(cs.SEPARATOR_SLASH).split(cs.SEPARATOR_SLASH)
+    for depth in range(1, len(parts) + 1):
+        level = cs.SEPARATOR_SLASH.join(parts[:depth])
+        level_is_dir = is_dir or depth < len(parts)
+        ignored = False
+        for entry in block.lines:
+            if entry.pattern.include is not None and _matches_level(
+                entry, level, level_is_dir
+            ):
+                ignored = entry.pattern.include
+        if ignored:
+            return True
+    return False
+
+
+def _matches_level(entry: _BlockLine, level: str, is_dir: bool) -> bool:
+    # Match `level` itself (not descendants beneath a matched directory).
+    probe = f"{level}{cs.SEPARATOR_SLASH}" if is_dir else level
+    found = entry.pattern.match_file(probe)
+    if found is None:
+        return False
+    match = found.match
+    if match.re.pattern == cs.PATHSPEC_ANY_DIR_REGEX:
+        return is_dir
+    mark = cs.PATHSPEC_DIR_MARK_GROUP
+    start = match.start(mark) if mark in match.re.groupindex else -1
+    if entry.line.endswith(cs.GITIGNORE_DIRS_INSIDE_SUFFIX):
+        return is_dir and 0 <= start < len(level)
+    if start >= 0:
+        return start == len(level)
+    # `x/**` matches contents of `x`, not the directory probe `x/`.
+    return not (is_dir and match.end() == len(probe))
+
+
+# Compile `.cgrignore` / `--exclude` patterns with gitwildmatch semantics (#495).
 @lru_cache(maxsize=64)
-def compiled_ignore_spec(patterns: frozenset[str]) -> PathSpec:
-    return PathSpec.from_lines(cs.GITWILDMATCH_STYLE, sorted(patterns))
+def compiled_ignore_spec(patterns: frozenset[str]) -> _IgnoreMatcher:
+    blocks = {p for p in patterns if cs.IGNORE_BLOCK_SEPARATOR in p}
+    return _IgnoreMatcher(
+        patterns=PathSpec.from_lines(cs.GITWILDMATCH_STYLE, sorted(patterns - blocks)),
+        ordered_blocks=tuple(
+            _ordered_block(ordered_block_lines(b)) for b in sorted(blocks)
+        ),
+    )
+
+
+def ignore_line_error(line: str) -> ValueError | re.error | None:
+    """Validate one ignore line under both plain gitwildmatch and ordered GitIgnoreSpec (#3723)."""
+    try:
+        PathSpec.from_lines(cs.GITWILDMATCH_STYLE, [line])
+        GitIgnoreSpec.from_lines([line])
+    except (ValueError, re.error) as error:
+        return error
+    return None
 
 
 def matches_ignore_patterns(rel_path_str: str, patterns: frozenset[str]) -> bool:
     return compiled_ignore_spec(patterns).match_file(rel_path_str)
 
 
+def exclusions_matching(
+    match_path: str, exclude_paths: frozenset[str]
+) -> frozenset[str]:
+    """Exclude lines matching `match_path` (directories end in `/`), expanding ordered blocks."""
+    return frozenset(
+        line
+        for pattern in exclude_paths
+        if matches_ignore_patterns(match_path, frozenset({pattern}))
+        for line in ordered_block_lines(pattern)
+        if not line.startswith(cs.GITIGNORE_NEGATION)
+        and matches_ignore_patterns(match_path, frozenset({line}))
+    )
+
+
 _GLOB_MAGIC = re.compile(r"[*?\[]")
 
 
 def unignore_names_this_file(rel_path_str: str, patterns: frozenset[str]) -> bool:
-    """Whether some unignore pattern names THIS FILE rather than a container.
+    """Whether a non-glob unignore pattern explicitly names `rel_path_str` or its filename (#1637).
 
-    `matches_ignore_patterns` cannot answer this: gitwildmatch matches
-    `build/js/jquery.min.js` against the directory pattern `build` just as
-    readily as against the file's own path, so a directory-level `!` would
-    otherwise rescue a bundle inside it.
-
-    This is the "what counts as exact" decision issue #1637 left open. A
-    pattern qualifies when, with any trailing slash removed, it equals the
-    file's path or its bare filename -- so `!docs/js/jquery.min.js` and
-    `!jquery.min.js` both rescue, while `!docs`, `!docs/js` and `!docs/**` do
-    not. Globs are deliberately excluded: `!docs/**` reads as "rescue this
-    subtree", which is the directory-level intent the split preserves.
+    Keeps directory-level `!dir/` or `!dir/**` patterns from rescuing ignored bundles inside `dir`.
     """
     filename = rel_path_str.rsplit(cs.SEPARATOR_SLASH, 1)[-1]
     for pattern in patterns:
@@ -196,14 +293,11 @@ def unignore_names_this_file(rel_path_str: str, patterns: frozenset[str]) -> boo
 
 
 def unignore_could_match_within(pattern: str, rel_dir: str) -> bool:
-    # Dir-pruning guard: keep a pruned-by-default directory when an
-    # unignore pattern could match it or anything beneath it.
+    # Keep a pruned-by-default directory when an unignore pattern could match inside it.
     if "/" not in pattern.rstrip("/"):
-        # slash-free patterns are unanchored: they can match at any depth.
         return True
     head, *glob_rest = _GLOB_MAGIC.split(pattern, 1)
     if glob_rest:
-        # the glob may complete the trailing segment; keep whole segments.
         head = head.rsplit("/", 1)[0]
     head = head.strip("/")
     return (
@@ -220,21 +314,16 @@ def should_keep_dir(
     exclude_paths: frozenset[str] | None = None,
     unignore_paths: frozenset[str] | None = None,
 ) -> bool:
-    """Whether a repository walk descends into this directory.
-
-    The one predicate every whole-repo walk prunes with, so a sweep that
-    reads files the indexer skipped (or skips files the indexer holds)
-    cannot happen by construction (issue #1088).
-    """
+    """Single directory-pruning predicate shared by every whole-repo walk (#1088)."""
     rel_dir = f"{dir_prefix}{dirname}"
-    # an explicit exclude can never be rescued by unignore (excludes win
-    # at the file level too), so prune the subtree outright.
+    # Explicit excludes always win over unignore.
     if exclude_paths and matches_ignore_patterns(f"{rel_dir}/", exclude_paths):
         return False
+    if dirname in cs.VCS_METADATA_DIRS:
+        return unignore_names_vcs_dir(rel_dir, unignore_paths)
     if dirname not in cs.IGNORE_PATTERNS:
         return True
-    # Cargo's src/bin/ holds first-party binaries, not build output;
-    # mirrors has_ignored_dir_part.
+    # Cargo's `src/bin/` holds first-party binaries, not build output; mirrors has_ignored_dir_part.
     if (
         dirname == cs.DIR_BIN
         and dir_prefix.rstrip(cs.SEPARATOR_SLASH).rsplit(cs.SEPARATOR_SLASH, 1)[-1]
@@ -248,45 +337,124 @@ def should_keep_dir(
 
 
 def is_symlink_entry(path: str | os.PathLike[str]) -> bool:
-    """Whether a repository walk leaves this entry out as a symbolic link.
-
-    The one symlink rule every walk applies (issue #2451): a link is never
-    followed, whether it names a file or a directory and wherever it points.
-    A target outside the repository would put content from beyond
-    `--repo-path` into a graph every project shares. A target inside it is
-    indexed once, under its own path, when the walk reaches it; following
-    the link as well made a second module of the same code, while the walk
-    already declined to enter linked directories. `os.path.islink` judges the
-    entry itself and answers False on any error, and a dangling link or a
-    cycle is a link like any other.
-    """
+    """Whether `path` is a symlink; walks never follow symlinks, dangling or live (#2451)."""
     return os.path.islink(path)
 
 
-def is_ignored_filename(name: str) -> bool:
-    """Whether a filename is a machine-generated artefact, by its ending.
+def is_junction_left_out(path: str | os.PathLike[str], repo_path: Path) -> bool:
+    """Whether a Windows junction points outside `repo_path` or cycles to an ancestor (#3740).
 
-    The single definition of the `IGNORE_SUFFIXES` rule, shared by the
-    repository walk and the real-time watcher. It tests the whole filename
-    rather than `Path.suffix` because the list holds endings that are not
-    pathlib suffixes: `Path("jquery.min.js").suffix` is ".js" and
-    `Path("notes.py~").suffix` is ".py~", so a `Path.suffix` membership test
-    matched neither, and the two consumers disagreed about which files belong
-    in the graph -- `~` was live for the watcher and dead for the indexer
-    (issue #1636).
+    Always False off Windows; unreadable junction targets fail closed (left out).
     """
+    if not os.path.isjunction(path):
+        return False
+    try:
+        target = os.readlink(path)
+        folder = Path(os.path.dirname(path))
+        resolved = Path(folder, without_verbatim_prefix(target)).resolve()
+        way_down = [entered.resolve() for entered in _way_down(folder, repo_path)]
+        return junction_left_out(resolved, way_down, repo_path.resolve())
+    except (OSError, RuntimeError, ValueError):
+        return True
+
+
+def junction_left_out(
+    target: PurePath, way_down: Iterable[PurePath], root: PurePath
+) -> bool:
+    """Whether junction `target` escapes `root` or equals any ancestor in `way_down`."""
+    spelled = _comparable(target)
+    return not spelled.is_relative_to(_comparable(root)) or any(
+        spelled == _comparable(entered) for entered in way_down
+    )
+
+
+def _comparable(path: PurePath) -> PurePath:
+    return type(path)(without_verbatim_prefix(str(path)))
+
+
+def _way_down(folder: Path, repo_path: Path) -> list[Path]:
+    """Folders entered from `repo_path` down to `folder` inclusive."""
+    try:
+        parts = folder.relative_to(repo_path).parts
+    except ValueError:
+        return [folder]
+    way_down = [repo_path]
+    for part in parts:
+        way_down.append(way_down[-1] / part)
+    return way_down
+
+
+def without_verbatim_prefix(path: str) -> str:
+    """Strip `\\\\?\\` before a drive letter or UNC share so `Path.resolve()` paths compare."""
+    if path.startswith(cs.WINDOWS_VERBATIM_UNC_PREFIX):
+        return "\\\\" + path[len(cs.WINDOWS_VERBATIM_UNC_PREFIX) :]
+    rest = path[len(cs.WINDOWS_VERBATIM_PREFIX) :]
+    if path.startswith(cs.WINDOWS_VERBATIM_PREFIX) and rest[1:2] == ":":
+        return rest
+    return path
+
+
+def walk_tree(
+    top: str | os.PathLike[str],
+) -> Iterator[tuple[str, list[str], list[str]]]:
+    """`os.walk(top)` pruning escaping/cyclic Windows junctions (`is_junction_left_out`, #3740)."""
+    root = Path(top)
+    for dirpath, dirnames, filenames in os.walk(top):
+        dirnames[:] = [
+            name
+            for name in dirnames
+            if not is_junction_left_out(os.path.join(dirpath, name), root)
+        ]
+        yield dirpath, dirnames, filenames
+
+
+def rglob_files(top: Path, pattern: str) -> Iterator[Path]:
+    """Non-directory matches for `pattern` under `top`, via `walk_tree` to avoid junction loops."""
+    for dirpath, _dirnames, filenames in walk_tree(top):
+        for name in fnmatch.filter(filenames, pattern):
+            yield Path(dirpath, name)
+
+
+def is_special_file_entry(path: str | os.PathLike[str]) -> bool:
+    """Whether `path` is a FIFO, socket, or device (via `lstat`, never opening; #3721)."""
+    try:
+        mode = os.lstat(path).st_mode
+    except OSError:
+        return False
+    return not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode))
+
+
+def is_regular_file(path: str | os.PathLike[str]) -> bool:
+    """Whether `path` resolves to a regular file (excludes FIFOs/devices that block on open; #3721)."""
+    return os.path.isfile(path)
+
+
+def is_enterable_dir(path: str | os.PathLike[str]) -> bool:
+    """Whether `os.walk` can list and traverse `path` (readable and searchable; #3748, #3750)."""
+    return os.path.isdir(path) and os.access(path, os.R_OK | os.X_OK)
+
+
+def is_utf8_name(name: str) -> bool:
+    """Whether `name` encodes as valid UTF-8 (rejects PEP 383 lone surrogates; #3722)."""
+    try:
+        name.encode(cs.ENCODING_UTF8)
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def readable_name(name: str) -> str:
+    """A path `is_utf8_name` rejects, spelled for a log: each bad byte as `\\xff`."""
+    return os.fsencode(name).decode(cs.ENCODING_UTF8, cs.DECODE_ERRORS_BACKSLASHREPLACE)
+
+
+def is_ignored_filename(name: str) -> bool:
+    """Whether `name` ends with a generated-artefact suffix (tests full name for `.min.js`/`~`; #1636)."""
     return name.endswith(cs.IGNORE_FILENAME_ENDINGS)
 
 
 def is_unconditionally_ignored_filename(name: str) -> bool:
-    """Whether a filename is ignored even against an explicit unignore.
-
-    The stricter half of `is_ignored_filename`: compiled output and editor
-    droppings, which no configuration should resurrect. The rest of the list
-    is text a parser can read, so an explicit `!` line rescues it instead
-    (issue #1637). Both walk predicates must ask this question the same way,
-    or the indexer and the watcher disagree about which files are in the graph.
-    """
+    """Whether `name` is compiled output or an editor dropping that unignore never rescues (#1637)."""
     return name.endswith(cs.UNCONDITIONAL_IGNORE_FILENAME_ENDINGS)
 
 
@@ -298,55 +466,156 @@ def should_skip_path(
     is_file: bool | None = None,
 ) -> bool:
     _is_file = path.is_file() if is_file is None else is_file
-    # Ahead of every exclude/unignore check for the UNCONDITIONAL half only:
-    # compiled output is not source in any configuration, so rescuing the
-    # DIRECTORY it sits in must not drag it back in. The rescuable half is
-    # tested after the unignore below, so an explicit `!` line can win.
+    # Unconditional ignores precede exclude/unignore; rescuable endings run before general unignore.
     if _is_file and is_unconditionally_ignored_filename(path.name):
         return True
-    # Containment below is lexical, so a symlink whose target escapes the root
-    # would pass it and let a repo-scoped sweep read or overwrite outside files
-    # (GHSA-85gg-2gfq-q95m). Resolve first, mirroring validate_project_path
-    # (decorators.py) and absolute_path_within_project_root (this module).
+    # Resolve before lexical containment so symlinks cannot escape `repo_path` (GHSA-85gg-2gfq-q95m).
     try:
         path.resolve().relative_to(repo_path.resolve())
     except ValueError:
         return True
     rel_path = cached_relative_path(path, repo_path)
     rel_path_str = rel_path.as_posix()
-    # a trailing slash marks the path as a directory for dir-only patterns.
     match_path = rel_path_str if _is_file else f"{rel_path_str}/"
     if exclude_paths and matches_ignore_patterns(match_path, exclude_paths):
         return True
-    # The rescuable half, decided BEFORE the general unignore below: that check
-    # returns False for a directory-level `!` too, since gitwildmatch matches
-    # `build/js/jquery.min.js` against the pattern `build`. Requiring a pattern
-    # that names the FILE is what keeps `!build/` from resurrecting a bundle
-    # inside it while `!build/js/jquery.min.js` rescues it (issue #1637).
+    dir_parts = rel_path.parent.parts if _is_file else rel_path.parts
+    if (
+        verdict := _vcs_metadata_verdict(
+            dir_parts, rel_path_str, _is_file, unignore_paths
+        )
+    ) is not None:
+        return verdict
+    # Rescuable ignored filenames require an explicit file-naming `!` pattern, not a dir `!` (#1637).
     if _is_file and is_ignored_filename(path.name):
         return not (
             unignore_paths and unignore_names_this_file(rel_path_str, unignore_paths)
         )
-    # unignore rescues only built-in ignores, never explicit user excludes.
-    if unignore_paths and matches_ignore_patterns(match_path, unignore_paths):
+    if _unignore_rescues(match_path, rel_path_str, _is_file, unignore_paths):
         return False
-    if (
-        not _is_file
-        and unignore_paths
-        and any(unignore_could_match_within(u, rel_path_str) for u in unignore_paths)
-    ):
-        # structure traversal must descend into a built-in-ignored dir when
-        # an unignore pattern can match beneath it (mirrors _should_keep_dir),
-        # or rescued files get no Folder/Package ancestry in the graph.
-        return False
-    dir_parts = rel_path.parent.parts if _is_file else rel_path.parts
     return has_ignored_dir_part(dir_parts)
 
 
+def _vcs_metadata_verdict(
+    dir_parts: tuple[str, ...],
+    rel_path_str: str,
+    is_file: bool,
+    unignore_paths: frozenset[str] | None,
+) -> bool | None:
+    if has_unrescued_vcs_part(dir_parts, unignore_paths):
+        return True
+    # Keep explicitly unignored VCS metadata directories so rescued files retain Folder ancestry (#3644).
+    if (
+        not is_file
+        and not cs.VCS_METADATA_DIRS.isdisjoint(dir_parts)
+        and unignore_names_vcs_dir(rel_path_str, unignore_paths)
+    ):
+        return False
+    return None
+
+
+def _unignore_rescues(
+    match_path: str,
+    rel_path_str: str,
+    is_file: bool,
+    unignore_paths: frozenset[str] | None,
+) -> bool:
+    if not unignore_paths:
+        return False
+    if matches_ignore_patterns(match_path, unignore_paths):
+        return True
+    # Descend into built-in-ignored dirs that an unignore can match beneath (mirrors should_keep_dir).
+    return not is_file and any(
+        unignore_could_match_within(u, rel_path_str) for u in unignore_paths
+    )
+
+
+def unignore_names_vcs_dir(rel_dir: str, unignore_paths: frozenset[str] | None) -> bool:
+    """Whether an unignore explicitly names a path through this VCS metadata dir (#3642).
+
+    Prevents broad patterns like `!*.[Cc]ache/` or `!**/build/` from walking into `.git/`.
+    """
+    if not unignore_paths:
+        return False
+    dir_parts = tuple(rel_dir.split(cs.SEPARATOR_SLASH))
+    for pattern in unignore_paths:
+        bare = pattern.strip(cs.SEPARATOR_SLASH)
+        if cs.SEPARATOR_SLASH not in bare:
+            # `!.git/` matches at any depth; `!/.git/` matches only at repo root.
+            anchored = pattern.startswith(cs.SEPARATOR_SLASH)
+            if bare == dir_parts[-1] and (not anchored or len(dir_parts) == 1):
+                return True
+            continue
+        if _pattern_reaches_dir(tuple(bare.split(cs.SEPARATOR_SLASH)), dir_parts):
+            return True
+    return False
+
+
+def _pattern_reaches_dir(
+    pattern_parts: tuple[str, ...], dir_parts: tuple[str, ...]
+) -> bool:
+    # NFA simulation over `(pattern, dir)` positions so repeated `**` segments stay linear;
+    # a trailing VCS metadata dir must match literally, never via wildcards or `**`.
+    last = len(dir_parts) - 1
+    positions = _past_empty_double_stars({0}, pattern_parts)
+    for index, part in enumerate(dir_parts):
+        literal = index == last and part in cs.VCS_METADATA_DIRS
+        positions = _past_empty_double_stars(
+            _positions_after(positions, pattern_parts, part, literal), pattern_parts
+        )
+        if not positions:
+            return False
+    return True
+
+
+def _positions_after(
+    positions: set[int], pattern_parts: tuple[str, ...], part: str, literal: bool
+) -> set[int]:
+    advanced: set[int] = set()
+    for position in positions:
+        if position == len(pattern_parts):
+            continue
+        segment = pattern_parts[position]
+        if segment == cs.GLOB_DOUBLE_STAR:
+            if not literal:
+                advanced.add(position)
+        elif segment == part if literal else fnmatch.fnmatchcase(part, segment):
+            advanced.add(position + 1)
+    return advanced
+
+
+def _past_empty_double_stars(
+    positions: set[int], pattern_parts: tuple[str, ...]
+) -> set[int]:
+    # A `**` may consume zero segments.
+    reachable = set(positions)
+    pending = list(positions)
+    while pending:
+        position = pending.pop()
+        if (
+            position < len(pattern_parts)
+            and pattern_parts[position] == cs.GLOB_DOUBLE_STAR
+            and position + 1 not in reachable
+        ):
+            reachable.add(position + 1)
+            pending.append(position + 1)
+    return reachable
+
+
+def has_unrescued_vcs_part(
+    dir_parts: tuple[str, ...], unignore_paths: frozenset[str] | None
+) -> bool:
+    # Mirrors `should_keep_dir` so file predicates and walks agree on VCS dirs (#3642).
+    for index, part in enumerate(dir_parts):
+        if part in cs.VCS_METADATA_DIRS and not unignore_names_vcs_dir(
+            cs.SEPARATOR_SLASH.join(dir_parts[: index + 1]), unignore_paths
+        ):
+            return True
+    return False
+
+
 def has_ignored_dir_part(dir_parts: tuple[str, ...]) -> bool:
-    # `bin` is a build-output ignore (dotnet's <proj>/bin, repo-root bin/)
-    # EXCEPT directly under src/: Cargo's multi-binary layout puts
-    # first-party binaries in src/bin/, where build systems never emit.
+    # `bin` is ignored as build output except directly under `src/` (Cargo's `src/bin/`).
     for index, part in enumerate(dir_parts):
         if part not in cs.IGNORE_PATTERNS:
             continue
@@ -362,53 +631,31 @@ def should_skip_rel_file(
     exclude_paths: frozenset[str] | None = None,
     unignore_paths: frozenset[str] | None = None,
 ) -> bool:
-    # The filename comes from `rel_path_str` rather than a caller-supplied
-    # suffix: every caller derived that suffix with a last-dot split, which
-    # cannot see a compound ending like ".min.js" no matter what this function
-    # then does with it (issue #1636). First, matching `should_skip_path`; the
-    # two must agree on precedence as well as on the rule.
+    # Precedence matches `should_skip_path`; full filename check catches compound endings like `.min.js` (#1636, #1637).
     filename = rel_path_str.rsplit(cs.SEPARATOR_SLASH, 1)[-1]
     if is_unconditionally_ignored_filename(filename):
         return True
     if exclude_paths and matches_ignore_patterns(rel_path_str, exclude_paths):
         return True
-    # Same position and rule as `should_skip_path`: the rescuable half needs a
-    # pattern naming the FILE, decided before the general unignore below, or a
-    # directory-level `!` would rescue it there (#1637). The two predicates
-    # must agree on precedence, not merely on the ending rule.
+    if has_unrescued_vcs_part(dir_parts, unignore_paths):
+        return True
     if is_ignored_filename(filename):
         return not (
             unignore_paths and unignore_names_this_file(rel_path_str, unignore_paths)
         )
-    # unignore rescues only built-in ignores, never explicit user excludes.
     if unignore_paths and matches_ignore_patterns(rel_path_str, unignore_paths):
         return False
     return has_ignored_dir_part(dir_parts)
 
 
-# Longest first, so `.d.ts` is tried before the `.ts` it ends with. Derived
-# from the language set rather than restated, so an extension added there
-# cannot silently fall through to the single-suffix rule below (issue #1720).
+# Longest first so `.d.ts` matches before `.ts` (#1720).
 _MODULE_EXTS_LONGEST_FIRST: tuple[str, ...] = tuple(
     sorted(cs.JS_TS_MODULE_EXTENSIONS, key=str.__len__, reverse=True)
 )
 
 
 def module_stem(filename: str) -> str:
-    """The filename with its MODULE extension removed, compound ones included.
-
-    ``Path.with_suffix("")`` strips one dot-segment, which is right for `.py`
-    and wrong for `.d.ts`: TypeScript declaration files carry a two-segment
-    extension that the language treats as a unit, and every other part of cgr
-    already does too -- ``JS_TS_MODULE_EXTENSIONS`` lists `.d.ts`, and the
-    JS/TS resolver looks up `pkg/index.d.ts` as the `pkg` entry point. Only the
-    qn derivation disagreed, storing it as `proj.pkg.index.d`, a name no
-    importer ever asks for, so its definitions were unreachable (issue #1720).
-
-    Extensions outside the language set keep the single-suffix behaviour:
-    `archive.tar.gz` is not a module named `archive`, and a `.d` in some other
-    language is not a declaration marker.
-    """
+    """Filename without its module extension, handling compound JS/TS endings like `.d.ts` (#1720)."""
     for ext in _MODULE_EXTS_LONGEST_FIRST:
         if filename.endswith(ext) and len(filename) > len(ext):
             return filename[: -len(ext)]
@@ -431,94 +678,28 @@ _IMPLEMENTATION_EXTS: tuple[str, ...] = tuple(
 
 
 def declaration_extension(filename: str) -> str | None:
-    """The TYPE-ONLY module extension this file carries, if any.
-
-    Partitioned from the one language set rather than listed again, so a
-    declaration form added to ``JS_TS_MODULE_EXTENSIONS`` is classified here
-    without a second edit.
-    """
+    """The type-only JS/TS declaration extension on `filename` (e.g. `.d.ts`), or None."""
     for ext in _DECLARATION_EXTS:
         if filename.endswith(ext) and len(filename) > len(ext):
             return ext
     return None
 
 
-def has_implementation_sibling(
+def _has_indexed_implementation(
     path: Path,
+    candidates: Iterable[Path],
     repo_path: Path,
-    exclude_paths: frozenset[str] | None = None,
-    unignore_paths: frozenset[str] | None = None,
+    exclude_paths: frozenset[str] | None,
+    unignore_paths: frozenset[str] | None,
 ) -> bool:
-    """Will a same-stem NON-declaration module actually be INDEXED?
+    """Whether any candidate exists as an unlinked, non-skipped file.
 
-    Asked of the filesystem rather than of the parse registry deliberately.
-    The registry answers "has one been seen yet", which depends on walk order;
-    the disk answers "does one exist", which does not. The distinction is the
-    whole point -- a `.d.ts` sorts before its `.ts` in an ascending walk, so a
-    registry-based tie-break hands the shared name to the stub every time
-    (issue #1720, and the regression that closed PR #1721).
-
-    But existence alone is too permissive, and the gap is not hypothetical: an
-    excluded `foo.ts` is on disk and will never be a node, so yielding
-    `proj.foo` to it leaves NOTHING owning the name imports of `./foo` resolve
-    to -- #1720 reintroduced by its own fix, under a configuration the first
-    version of this predicate could not see (Greptile P1 on PR #1728).
-
-    So candidates are filtered through `should_skip_path`, the same predicate
-    the repository walk prunes with. Sharing it is what stops this from
-    disagreeing with the indexer about which files exist (issue #1088); asking
-    the question a second way here is how the two would drift apart.
-    """
-    stem = module_stem(path.name)
-    for ext in _IMPLEMENTATION_EXTS:
-        candidate = path.parent / f"{stem}{ext}"
-        # A linked sibling is no sibling: the walk leaves links out (#2451).
-        if not candidate.is_file() or is_symlink_entry(candidate):
-            continue
-        if should_skip_path(
-            candidate,
-            repo_path,
-            exclude_paths=exclude_paths,
-            unignore_paths=unignore_paths,
-            is_file=True,
-        ):
-            continue
-        return True
-    return False
-
-
-def python_stub_has_implementation(
-    path: Path,
-    repo_path: Path,
-    exclude_paths: frozenset[str] | None = None,
-    unignore_paths: frozenset[str] | None = None,
-) -> bool:
-    """Is `path` a `.pyi` stub whose module an indexed `.py` already defines?
-
-    Such a stub is skipped rather than parsed. It strips to the same module qn
-    as its implementation, so parsing it would either overwrite the `.py`'s
-    Module or, disambiguated, add a `proj.x.pyi` twin carrying a second copy
-    of every signature (issue #2445). A stub with NO implementation is kept:
-    for a compiled extension it is the only source the module has.
-
-    The implementation is whatever `import` would load under the same name:
-    `x.py`, or the package `x/__init__.py`, which wins over `x.py` at runtime
-    and so owns `proj.x` in the graph. For `__init__.pyi` it is the
-    `__init__.py` beside it. As with `has_implementation_sibling`, this asks
-    the disk and the walk's own skip predicate, not the parse registry, so the
-    answer does not depend on which file was walked first.
-
-    And the walk's symlink rule (#2451): a candidate that is a link, or a
-    package behind a linked `x/`, is never walked, so it is never indexed.
-    Yielding to one left nothing defining the module, neither the stub nor
-    the implementation it deferred to.
+    Checks disk + `should_skip_path` (not the parse registry) so tie-breaking
+    is independent of walk order and never yields to excluded or symlinked files (#1720, #2451).
     """
     return any(
         candidate.is_file()
-        # A linked implementation is no implementation: the walk leaves links
-        # out (#2451).
         and not is_symlink_entry(candidate)
-        # The walk does not enter a linked package directory `x/` (#2451).
         and not (candidate.parent != path.parent and is_symlink_entry(candidate.parent))
         and not should_skip_path(
             candidate,
@@ -527,18 +708,45 @@ def python_stub_has_implementation(
             unignore_paths=unignore_paths,
             is_file=True,
         )
-        for candidate in python_stub_implementations(path)
+        for candidate in candidates
+    )
+
+
+def has_implementation_sibling(
+    path: Path,
+    repo_path: Path,
+    exclude_paths: frozenset[str] | None = None,
+    unignore_paths: frozenset[str] | None = None,
+) -> bool:
+    """Whether a same-stem non-declaration JS/TS module exists and will be indexed (#1720)."""
+    stem = module_stem(path.name)
+    return _has_indexed_implementation(
+        path,
+        (path.parent / f"{stem}{ext}" for ext in _IMPLEMENTATION_EXTS),
+        repo_path,
+        exclude_paths,
+        unignore_paths,
+    )
+
+
+def python_stub_has_implementation(
+    path: Path,
+    repo_path: Path,
+    exclude_paths: frozenset[str] | None = None,
+    unignore_paths: frozenset[str] | None = None,
+) -> bool:
+    """Whether `path` is a `.pyi` stub whose `.py` or package `__init__.py` will be indexed (#2445)."""
+    return _has_indexed_implementation(
+        path,
+        python_stub_implementations(path),
+        repo_path,
+        exclude_paths,
+        unignore_paths,
     )
 
 
 def declaration_implementations[P: PurePath](path: P) -> list[P]:
-    """The files that may implement the module a declaration file declares,
-    by path alone, as the indexer pairs them: a `.pyi` stub's (see
-    `python_stub_implementations`), and for a TypeScript declaration
-    (`x.d.ts`, `x.d.mts`, `x.d.cts`) every same-stem implementation module
-    (`x.ts`, `x.js`, ...), as `has_implementation_sibling` asks. Nothing for
-    any other file.
-    """
+    """Candidate implementation paths for a `.pyi` stub or JS/TS declaration file, else `[]`."""
     if declaration_extension(path.name) is None:
         return python_stub_implementations(path)
     stem = module_stem(path.name)
@@ -546,10 +754,7 @@ def declaration_implementations[P: PurePath](path: P) -> list[P]:
 
 
 def python_stub_implementations[P: PurePath](path: P) -> list[P]:
-    """The files that may implement the module a `.pyi` stub declares, by
-    path alone: `x.py` or the package `x/__init__.py` for `x.pyi`, and the
-    `__init__.py` beside it for `__init__.pyi`. Nothing for any other file.
-    """
+    """Candidate implementation paths for `x.pyi` (`x.py`, `x/__init__.py`) or `__init__.pyi`."""
     if path.suffix != cs.EXT_PYI:
         return []
     if path.name == cs.INIT_PYI:
@@ -558,15 +763,9 @@ def python_stub_implementations[P: PurePath](path: P) -> list[P]:
 
 
 def base_module_qn(rel_path: Path, project_name: str) -> str:
-    """The module qualified name for a file, BEFORE collision disambiguation.
+    """Module qualified name before collision disambiguation, shared by indexers (#1025).
 
-    Shared by the tree-sitter indexer (``DefinitionProcessor.process_file``)
-    and the C++ module-qn map (``cpp_frontend.qn``), which must agree
-    byte-for-byte: the whole graph keys on these names, and a disagreement
-    silently splits one module into two nodes rather than raising (#1025).
-
-    ``__init__.py`` (and its stub ``__init__.pyi``) and ``mod.rs`` name their
-    PACKAGE rather than themselves, so they drop their own filename segment.
+    `__init__.py`, `__init__.pyi`, and `mod.rs` name their package and drop their filename.
     """
     if rel_path.name in (*cs.PY_PACKAGE_INIT_FILES, cs.MOD_RS):
         parts = rel_path.parent.parts
@@ -578,16 +777,7 @@ def base_module_qn(rel_path: Path, project_name: str) -> str:
 def _walk_dir_keys(
     dirpath: str, repo_prefix_len: int
 ) -> tuple[tuple[str, ...], str, str]:
-    """Derive a walked directory's ``(parts, cache_key, prefix)``.
-
-    Split out of ``walk_eligible_files`` so the walk body reads as filtering
-    alone. The repository root is the special case: it has no relative path,
-    and its cache key is ``ROOT_DIR_KEY`` rather than the empty string.
-
-    The relative directory itself is deliberately not returned: every caller
-    needs it only as the ``dir_prefix`` built here, and handing back both
-    invites the two to be derived independently.
-    """
+    """Derive a walked directory's `(dir_parts, cache_key, dir_prefix)`."""
     if len(dirpath) < repo_prefix_len:
         return (), cs.ROOT_DIR_KEY, ""
     rel_dir = dirpath[repo_prefix_len:].replace(os.sep, "/")
@@ -599,18 +789,43 @@ def _walk_dir_keys(
     )
 
 
-def _skipped_link(
+def _report_skip(
+    skip: bool, rel_path_str: str, callback: Callable[[str], None] | None
+) -> bool:
+    if skip and callback is not None:
+        callback(rel_path_str)
+    return skip
+
+
+def _is_dir_link(dirpath: str, name: str, repo_path: Path) -> bool:
+    path = os.path.join(dirpath, name)
+    return is_symlink_entry(path) or is_junction_left_out(path, repo_path)
+
+
+def walk_position(rel_path: str) -> tuple[tuple[str, ...], str]:
+    """Sort key matching `walk_eligible_files` order: a directory's files, then its subdirs."""
+    path = PurePosixPath(rel_path)
+    return path.parent.parts, path.name
+
+
+def _keep_walk_dir(
     dirpath: str,
     name: str,
-    rel_path_str: str,
+    dir_prefix: str,
+    repo_path: Path,
+    exclude_paths: frozenset[str] | None,
+    unignore_paths: frozenset[str] | None,
     on_symlink: Callable[[str], None] | None,
+    on_undecodable: Callable[[str], None] | None,
 ) -> bool:
-    """Whether the walk leaves this entry out as a link, reporting it if so."""
-    if not is_symlink_entry(os.path.join(dirpath, name)):
-        return False
-    if on_symlink is not None:
-        on_symlink(rel_path_str)
-    return True
+    rel_dir = f"{dir_prefix}{name}"
+    return (
+        should_keep_dir(name, dir_prefix, exclude_paths, unignore_paths)
+        and not _report_skip(
+            _is_dir_link(dirpath, name, repo_path), rel_dir, on_symlink
+        )
+        and not _report_skip(not is_utf8_name(name), rel_dir, on_undecodable)
+    )
 
 
 def walk_eligible_files(
@@ -619,31 +834,16 @@ def walk_eligible_files(
     unignore_paths: frozenset[str] | None = None,
     on_dir: Callable[[str, str], None] | None = None,
     on_symlink: Callable[[str], None] | None = None,
+    on_special: Callable[[str], None] | None = None,
+    on_undecodable: Callable[[str], None] | None = None,
 ) -> Iterator[tuple[str, str, str]]:
-    """Yield ``(dirpath, filename, rel_path)`` for every indexable file, in order.
+    """Yield `(dirpath, filename, rel_path)` for every indexable regular file in canonical order (#1025, #1099).
 
-    The single definition of the repository walk. Both the tree-sitter indexer
-    (``GraphUpdater._collect_eligible_files``) and the C++ module-qn map
-    (``cpp_frontend.qn.build_module_qn_map``) consume it, because the module-qn
-    disambiguation rule hands the base qn to whichever file is seen FIRST and
-    appends an extension to the loser -- so the two must agree on ORDER, not
-    merely on which files are eligible (issues #1025, #1099).
-
-    They previously kept separate copies of this loop that shared only the
-    filter predicates. Nothing forced the two orderings to stay equal, and a
-    set-based parity test cannot see the difference.
-
-    ``on_dir`` receives ``(dir_key, dirpath)`` per visited directory, for the
-    indexer's mtime bookkeeping; it must not mutate the walk.
-
-    A symbolic link is never walked (`is_symlink_entry`), and ``on_symlink``
-    receives the repo-relative path of each one the ignore rules would
-    otherwise have let through, file or directory.
+    Skips symlinks/escaping junctions (`on_symlink`), non-UTF-8 names (`on_undecodable`),
+    and pipes/sockets/devices (`on_special`); notifies `on_dir(dir_key, dirpath)` per visited dir.
     """
     repo_str = str(repo_path)
-    # A repo path that already ends in a separator (the filesystem root, "/")
-    # must not have another counted, or the slice below eats the first
-    # character of every child -- "/tmp" became "mp" (CodeRabbit, PR #1511).
+    # Don't add a separator when `repo_str` already ends with one (e.g. "/").
     repo_prefix_len = len(repo_str) + (0 if repo_str.endswith(os.sep) else 1)
     state_filenames = cs.CGR_STATE_FILENAMES
     for dirpath, dirnames, filenames in os.walk(repo_str):
@@ -653,20 +853,35 @@ def walk_eligible_files(
         dirnames[:] = sorted(
             d
             for d in dirnames
-            if should_keep_dir(d, dir_prefix, exclude_paths, unignore_paths)
-            and not _skipped_link(dirpath, d, f"{dir_prefix}{d}", on_symlink)
+            if _keep_walk_dir(
+                dirpath,
+                d,
+                dir_prefix,
+                repo_path,
+                exclude_paths,
+                unignore_paths,
+                on_symlink,
+                on_undecodable,
+            )
         )
         for fname in sorted(filenames):
             if fname in state_filenames:
                 continue
             rel_path_str = f"{dir_prefix}{fname}"
-            if not should_skip_rel_file(
-                rel_path_str,
-                dir_parts,
-                exclude_paths=exclude_paths,
-                unignore_paths=unignore_paths,
-            ) and not _skipped_link(dirpath, fname, rel_path_str, on_symlink):
-                yield dirpath, fname, rel_path_str
+            entry = os.path.join(dirpath, fname)
+            if (
+                should_skip_rel_file(
+                    rel_path_str,
+                    dir_parts,
+                    exclude_paths=exclude_paths,
+                    unignore_paths=unignore_paths,
+                )
+                or _report_skip(is_symlink_entry(entry), rel_path_str, on_symlink)
+                or _report_skip(not is_utf8_name(fname), rel_path_str, on_undecodable)
+                or _report_skip(is_special_file_entry(entry), rel_path_str, on_special)
+            ):
+                continue
+            yield dirpath, fname, rel_path_str
 
 
 def rescued_files(
@@ -674,13 +889,7 @@ def rescued_files(
     exclude_paths: frozenset[str] | None = None,
     unignore_paths: frozenset[str] | None = None,
 ) -> frozenset[str]:
-    """The files the walk indexes although a default-excluded name is on their path.
-
-    The compiler frontends skip those names on their own, so they must be told
-    which files under them the graph holds: a git-tracked `pkg/out/out.go` or
-    a file a `!` line rescues otherwise reaches the graph without its compiler
-    facts (review of PR 2490).
-    """
+    """Indexed files sitting under a default-excluded directory name (for compiler frontends)."""
     return frozenset(
         rel_path_str
         for _dirpath, _fname, rel_path_str in walk_eligible_files(
@@ -694,14 +903,7 @@ def rescued_files(
 
 
 def frontend_ignored_dirs(rescued: frozenset[str]) -> frozenset[str]:
-    """The default-excluded names a frontend that filters by name may skip whole.
-
-    For gotypes and Roslyn, which can only drop a directory name everywhere:
-    every name a rescued file sits under stays visible. They then also report
-    on untracked files under that name, which is harmless, because every fact
-    joins to a definition by the position the parse registered and a file the
-    walk skipped registers none.
-    """
+    """Default-excluded directory names safe for name-filtering frontends (gotypes/Roslyn) to skip."""
     return cs.IGNORE_PATTERNS - {
         part for rel in rescued for part in rel.split(cs.SEPARATOR_SLASH)[:-1]
     }
@@ -712,14 +914,12 @@ def is_walked_dir(
     exclude_paths: frozenset[str] | None = None,
     unignore_paths: frozenset[str] | None = None,
 ) -> bool:
-    """Whether `walk_eligible_files` descends into this repo-relative directory.
-
-    The walk prunes one level at a time, so a directory is reached only when
-    every ancestor passes `should_keep_dir` too.
-    """
+    """Whether `walk_eligible_files` descends through every level of `dir_parts`."""
     prefix = ""
     for part in dir_parts:
-        if not should_keep_dir(part, prefix, exclude_paths, unignore_paths):
+        if not is_utf8_name(part) or not should_keep_dir(
+            part, prefix, exclude_paths, unignore_paths
+        ):
             return False
         prefix = f"{prefix}{part}{cs.SEPARATOR_SLASH}"
     return True
@@ -730,16 +930,9 @@ def is_eligible_rel_file(
     exclude_paths: frozenset[str] | None = None,
     unignore_paths: frozenset[str] | None = None,
 ) -> bool:
-    """Whether `walk_eligible_files` would yield this repo-relative file.
-
-    For consumers that see one path at a time, such as the real-time watcher.
-    Restating the rule there let the two disagree: the watcher checked
-    directory names against the built-in ignores only, so it dropped every
-    change under a directory the run had unignored, and followed changes
-    under one the user had excluded.
-    """
+    """Single-path equivalent of `walk_eligible_files` (used by the real-time watcher)."""
     *dirs, filename = rel_path_str.split(cs.SEPARATOR_SLASH)
-    if filename in cs.CGR_STATE_FILENAMES:
+    if filename in cs.CGR_STATE_FILENAMES or not is_utf8_name(filename):
         return False
     dir_parts = tuple(dirs)
     if not is_walked_dir(dir_parts, exclude_paths, unignore_paths):
@@ -766,30 +959,41 @@ def project_roots_from_rows(
     return roots
 
 
+def root_proven_missing(root_path: str) -> bool:
+    """Whether `root_path` is provably absent or non-directory (not merely unreadable; #2479).
+
+    Only `FileNotFoundError`, `NotADirectoryError`, or a non-dir stat prove
+    absence; other `OSError`s (e.g. `EACCES`, `EIO`) treat the project as live.
+    """
+    try:
+        st = os.stat(root_path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return not stat.S_ISDIR(st.st_mode)
+
+
+def _owning_project(qualified_name: str, roots: dict[str, str | None]) -> str | None:
+    owner = None
+    for name in roots:
+        if (qualified_name == name or qualified_name.startswith(name + ".")) and (
+            owner is None or len(name) > len(owner)
+        ):
+            owner = name
+    return owner
+
+
 def project_root_for_qualified_name(
     qualified_name: str, roots: dict[str, str | None]
 ) -> Path | None:
-    matches = [
-        name
-        for name in roots
-        if qualified_name == name or qualified_name.startswith(name + ".")
-    ]
-    if not matches:
-        return None
-    owner = matches[0]
-    for name in matches[1:]:
-        if len(name) > len(owner):
-            owner = name
-    root = roots[owner]
+    owner = _owning_project(qualified_name, roots)
+    root = roots[owner] if owner is not None else None
     return Path(root).resolve() if root is not None else None
 
 
 def projects_sharing_root(project_name: str, roots: dict[str, str | None]) -> list[str]:
-    """Other projects indexed from the same directory as `project_name`.
-
-    Folder and File nodes are keyed by absolute path, so such projects hold
-    the same ones (issue #2665).
-    """
+    """Other projects indexed from the same directory as `project_name` (#2665)."""
     root = roots.get(project_name)
     if root is None:
         return []
@@ -806,12 +1010,7 @@ def projects_sharing_root(project_name: str, roots: dict[str, str | None]) -> li
 def absolute_path_within_project_root(
     qualified_name: str, absolute_path: str, roots: dict[str, str | None]
 ) -> bool:
-    """A stored absolute path may only be read from inside its own project's
-    indexed root; projects with no recorded root (legacy graphs) stay
-    readable (issue #425). Project names may contain dots, so the owning
-    project is the longest known name prefixing the qualified name. The
-    resolve() calls are load-bearing: containment is checked lexically, so
-    an unresolved ``..`` segment or symlink would escape the root."""
+    """Check `absolute_path` resolves inside its owning project's root; legacy rootless projects stay readable (#425)."""
     root = project_root_for_qualified_name(qualified_name, roots)
     if root is None:
         return True
@@ -828,24 +1027,12 @@ class SourceMiss(StrEnum):
 
 @dataclass(frozen=True)
 class SourceLocation:
-    """A node's source file, or why there is none. `project` and `root` name
-    the owning project and its recorded root when one is known, so a stale
-    root can be reported as such rather than as a missing file."""
+    """Resolved source path or miss reason, carrying owning `project` and `root` when known."""
 
     path: Path | None
     miss: SourceMiss | None = None
     project: str | None = None
     root: Path | None = None
-
-
-def _owning_project(qualified_name: str, roots: dict[str, str | None]) -> str | None:
-    owner = None
-    for name in roots:
-        if (qualified_name == name or qualified_name.startswith(name + ".")) and (
-            owner is None or len(name) > len(owner)
-        ):
-            owner = name
-    return owner
 
 
 def locate_node_source(
@@ -855,16 +1042,7 @@ def locate_node_source(
     roots: dict[str, str | None],
     unowned_root: Path | None,
 ) -> SourceLocation:
-    """The one fallback sequence both source readers use (issue #2123).
-
-    The recorded absolute path is authoritative when it sits inside the
-    owning project's root and is a file. Otherwise the relative path is
-    joined to that root, or to `unowned_root` for a node no registered
-    project owns; with no root at all the relative path is used as given,
-    the legacy behaviour. A recorded root that is no longer a directory is
-    reported as stale: the repository moved and must be re-indexed, and
-    falling back to another root would read another project's file (#1881).
-    """
+    """Resolve a node's source file: authoritative in-root absolute path, else relative under owning/unowned root (#2123, #1881)."""
     project = _owning_project(qualified_name, roots)
     recorded = roots.get(project) if project is not None else None
     owner_root = Path(recorded).resolve() if recorded is not None else None
@@ -875,11 +1053,9 @@ def locate_node_source(
     ):
         return SourceLocation(Path(absolute_path), project=project, root=owner_root)
     if recorded is not None and owner_root is not None and not owner_root.is_dir():
-        # Reported as recorded: resolving a vanished path rewrites it through
-        # whatever the host maps it to, which is not what the user indexed.
+        # Report the recorded path rather than a resolved path that may be rewritten on vanish.
         return SourceLocation(None, SourceMiss.STALE_ROOT, project, Path(recorded))
     base = owner_root or unowned_root
-    # With no root the path is used exactly as the caller validated it.
     if base is None:
         candidate = (
             Path(relative_path) if isinstance(relative_path, str) else relative_path

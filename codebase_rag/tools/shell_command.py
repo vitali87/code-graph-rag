@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import time
+from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,11 +19,11 @@ from loguru import logger
 from pydantic_ai import ApprovalRequired, RunContext, Tool
 
 from .. import constants as cs
-from .. import logs as ls
 from .. import tool_errors as te
 from ..config import settings
 from ..decorators import async_timing_decorator
 from ..schemas import ShellCommandResult
+from ..sensitive_paths import is_sensitive_path
 from ..taint import ReadContentRecord
 from . import tool_descriptions as td
 
@@ -35,15 +38,22 @@ SEGMENT_PATTERNS_COMPILED = tuple(
 
 
 def _is_outside_single_quotes(command: str, pos: int) -> bool:
+    # Double quotes are tracked too: a `'` inside them is a literal, not the
+    # start of a single-quoted span. Without that, `echo "'" $(id)` read as if
+    # `$(id)` sat inside single quotes, so the whole command passed while its
+    # own segment, checked alone, was refused (fuzz_shell_command).
     in_single = False
+    in_double = False
     i = 0
     while i < pos:
         char = command[i]
         if char == "\\" and not in_single and i + 1 < len(command):
             i += 2
             continue
-        if char == "'":
+        if char == "'" and not in_double:
             in_single = not in_single
+        elif char == '"' and not in_single:
+            in_double = not in_double
         i += 1
     return not in_single
 
@@ -204,6 +214,25 @@ def _rm_operands(args: list[str]) -> list[str]:
     return []
 
 
+# Python 3.12's Path.resolve raises RuntimeError on a symlink loop, so a loop
+# inside the project must be caught alongside the OS errors or it escapes the
+# guard as an exception.
+_UNRESOLVABLE_PATH_ERRORS = (OSError, RuntimeError, ValueError)
+
+
+def _resolve(path: Path) -> Path:
+    # From 3.13 Path.resolve no longer raises on a loop: it returns one of the
+    # loop's own links unresolved. A result that is still a symlink, or sits
+    # beneath one (`loop/sub`), is that loop, so it raises here as 3.12 does,
+    # and a loop gets the same verdict on every supported interpreter.
+    # os.path.islink instead of Path.is_symlink: before 3.14 Path.is_symlink
+    # raises ENAMETOOLONG on an overlong component instead of returning False.
+    resolved = path.resolve()
+    if any(os.path.islink(part) for part in (resolved, *resolved.parents)):
+        raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
+    return resolved
+
+
 def _is_dangerous_rm_path(cmd_parts: list[str], project_root: Path) -> tuple[bool, str]:
     if not cmd_parts or cmd_parts[0] != cs.SHELL_CMD_RM:
         return False, ""
@@ -222,8 +251,8 @@ def _dangerous_rm_target(path_arg: str, project_root: Path) -> str | None:
     # drive-less target such as `/x` would resolve on the Python process's
     # drive rather than the root's, the drive rm runs on.
     try:
-        resolved = (project_root / path_arg).resolve()
-    except (OSError, ValueError):
+        resolved = _resolve(project_root / path_arg)
+    except _UNRESOLVABLE_PATH_ERRORS:
         return f"rm with invalid path: {path_arg}"
     if resolved == project_root:
         return "rm targeting the project root"
@@ -277,6 +306,11 @@ def _git_escapes_project(cmd_parts: list[str], project_root: Path) -> tuple[bool
 
 
 def _git_target_escape(target: str, project_root: Path) -> str | None:
+    if cs.SHELL_FIND_EXEC_PLACEHOLDER in target:
+        return (
+            f"git repository target '{target}' contains a launcher substitution "
+            "placeholder that cannot be verified inside the project"
+        )
     # Joining onto the root is the platform's own absoluteness test: an
     # absolute target replaces the root outright, a relative one lands under
     # it. A `startswith("/")` check is POSIX-only: on Windows a rooted,
@@ -284,8 +318,8 @@ def _git_target_escape(target: str, project_root: Path) -> str | None:
     # drive rather than the root's, which is the drive git itself runs on
     # (its cwd is the root).
     try:
-        resolved = (project_root / target).resolve()
-    except (OSError, ValueError):
+        resolved = _resolve(project_root / target)
+    except _UNRESOLVABLE_PATH_ERRORS:
         return f"git pointed at an unresolvable path: {target}"
     try:
         resolved.relative_to(project_root)
@@ -421,7 +455,7 @@ def _git_config_exec_key(cmd_parts: list[str]) -> str | None:
     if len(cmd_parts) < 3 or cmd_parts[0] != cs.SHELL_CMD_GIT:
         return None
     index = _git_subcommand_index(cmd_parts)
-    if index is None or cmd_parts[index] != cs.SHELL_GIT_SUBCMD_CONFIG:
+    if index is None or cmd_parts[index] != "config":
         return None
 
     args = cmd_parts[index + 1 :]
@@ -523,7 +557,7 @@ def _xargs_launched_command(cmd_parts: list[str]) -> str | None:
     if index is None:
         return None
     if index < 0:
-        return cs.SHELL_XARGS_UNKNOWN_LAUNCH
+        return "<unknown>"
     return cmd_parts[index]
 
 
@@ -626,7 +660,7 @@ def _awk_exec_construct(cmd_parts: list[str]) -> str | None:
     supplied with -f, a newline in the program -- because the command name
     need never appear literally. The constructs cannot be avoided.
     """
-    if not cmd_parts or cmd_parts[0] != cs.SHELL_CMD_AWK:
+    if not cmd_parts or cmd_parts[0] != "awk":
         return None
 
     # A program given with -f lives in a file this validator cannot read, so
@@ -1025,7 +1059,7 @@ def _sed_exec_construct(cmd_parts: list[str]) -> str | None:
     others are harmless -- but CI runs GNU, where they work, and a policy that
     depends on which binary is installed fails open exactly where it matters.
     """
-    if not cmd_parts or cmd_parts[0] != cs.SHELL_CMD_SED:
+    if not cmd_parts or cmd_parts[0] != "sed":
         return None
 
     if _sed_names_script_file(cmd_parts):
@@ -1259,7 +1293,7 @@ def _sed_script_construct(arg: str, ambiguous: bool) -> str | None:
             # appear in a filename slot without a preceding real command,
             # so only the file anchors are meaningful here.
             continue
-        if ambiguous and reason == cs.SHELL_SED_FILE_REASON:
+        if ambiguous and reason == "reads or writes a named file":
             if _sed_ambiguous_slot_writes(skeleton):
                 return reason
             continue
@@ -1272,7 +1306,9 @@ def _sed_script_construct(arg: str, ambiguous: bool) -> str | None:
 def _sed_ambiguous_slot_writes(skeleton: str) -> bool:
     # In this slot the token may be an input filename, so the
     # file command must show a separated or path-like target...
-    if re.search(cs.SHELL_SED_FILE_ESCAPING, skeleton):
+    if re.search(
+        "(?:^|[;{\\n]|[\\d/%+!~,IM$])\\s*[wWrR](?:\\s+\\S|[^\\s;]*/|~)", skeleton
+    ):
         return True
     # ...but a bare `w<name>` is a write to <name> even with no
     # slash in it. BSD sed reads the token AS a script here, so
@@ -1281,7 +1317,7 @@ def _sed_ambiguous_slot_writes(skeleton: str) -> bool:
     # verified emptying the file, rc=1 only AFTER the truncation.
     # GNU reads the operands the other way round and is unharmed,
     # but the policy must deny whichever binary is present.
-    return re.match(cs.SHELL_SED_BARE_WRITE_TOKEN, skeleton) is not None
+    return re.match("[wW][^\\s;]", skeleton) is not None
 
 
 def _program_naming_flag(cmd_parts: list[str], known: frozenset[str]) -> str | None:
@@ -1318,6 +1354,164 @@ def _rg_exec_flag(cmd_parts: list[str]) -> str | None:
     return _program_naming_flag(cmd_parts, cs.SHELL_RG_EXEC_FLAGS)
 
 
+def _sort_exec_flag(cmd_parts: list[str]) -> str | None:
+    """Return a sort flag naming a program sort would execute (incl. GNU prefixes)."""
+    if not cmd_parts or cmd_parts[0] != "sort":
+        return None
+
+    # Do not stop at `--`: GNU sort treats `--` as the value of a preceding
+    # value-taking option (`sort -o -- --compress-program=sh f`) and keeps
+    # parsing options after it. Scanning every argument matches
+    # `_program_naming_flag` and fails closed on every option-value form.
+    for arg in cmd_parts[1:]:
+        if not arg.startswith("--") or arg == "--":
+            continue
+        flag = _flag_name(arg)
+        if len(flag) >= cs.SHELL_SORT_EXEC_FLAG_MIN_ABBREV and any(
+            known.startswith(flag) for known in cs.SHELL_SORT_EXEC_FLAGS
+        ):
+            return flag
+
+    return _program_naming_flag(cmd_parts, cs.SHELL_SORT_EXEC_FLAGS)
+
+
+def _consume_uv_run_flag(rest: list[str], pos: int) -> int | None:
+    """Return the next index after a safe `uv run` option, or None if unsafe."""
+    tok = rest[pos]
+    flag = _flag_name(tok)
+    if flag in cs.SHELL_UV_SAFE_RUN_BOOLEAN_FLAGS and "=" not in tok:
+        return pos + 1
+    if flag not in cs.SHELL_UV_SAFE_RUN_VALUE_FLAGS:
+        return None
+    if "=" in tok:
+        return pos + 1
+    return pos + 2 if pos + 1 < len(rest) else None
+
+
+def _uv_run_launched_parts(rest: list[str]) -> tuple[bool, list[str] | None]:
+    pos = 0
+    while pos < len(rest):
+        tok = rest[pos]
+        if tok == "--":
+            pos += 1
+            break
+        if not tok.startswith("-"):
+            break
+        next_pos = _consume_uv_run_flag(rest, pos)
+        if next_pos is None:
+            return False, None
+        pos = next_pos
+    if pos >= len(rest):
+        return False, None
+    return True, rest[pos:]
+
+
+def _uv_launched_parts(cmd_parts: list[str]) -> tuple[bool, list[str] | None]:
+    """Parse `uv` args into `(allowed_without_launch, launched_cmd_parts)`.
+
+    Returns `(True, None)` for safe read-only uv subcommands (`uv --version`,
+    `uv tree`, `uv pip list`), `(True, parts)` when `uv run` launches a
+    vettable command, and `(False, None)` when any unmodeled or exec-capable
+    flag/subcommand is present (fail-closed).
+    """
+    if not cmd_parts or cmd_parts[0] != cs.SHELL_CMD_UV:
+        return True, None
+
+    args = cmd_parts[1:]
+    index = 0
+    while index < len(args) and args[index].startswith("-"):
+        if args[index] not in cs.SHELL_UV_SAFE_GLOBAL_FLAGS:
+            return False, None
+        index += 1
+
+    if index >= len(args):
+        return True, None
+
+    subcmd = args[index]
+    rest = args[index + 1 :]
+    if subcmd in cs.SHELL_UV_SAFE_READ_SUBCOMMANDS:
+        return True, None
+    if subcmd == "pip":
+        return bool(rest and rest[0] in cs.SHELL_UV_SAFE_PIP_SUBCOMMANDS), None
+    if subcmd != "run":
+        return False, None
+    return _uv_run_launched_parts(rest)
+
+
+def _is_find_exec_terminator(
+    cmd_parts: list[str], index: int, start: int, action: str
+) -> bool:
+    """Whether ``cmd_parts[index]`` terminates a ``find`` exec block.
+
+    ``;`` always terminates; GNU/POSIX ``find`` treats ``+`` as a batching
+    terminator only for ``-exec``/``-execdir`` immediately after ``{}``.
+    """
+    tok = cmd_parts[index]
+    if tok == cs.SHELL_FIND_EXEC_SEMICOLON:
+        return True
+    return (
+        tok == cs.SHELL_FIND_EXEC_PLUS
+        and action in cs.SHELL_FIND_PLUS_ACTIONS
+        and index > start
+        and cmd_parts[index - 1] == cs.SHELL_FIND_EXEC_PLACEHOLDER
+    )
+
+
+def _find_exec_entries(
+    cmd_parts: list[str],
+) -> list[tuple[str, list[str]]] | None:
+    """Extract ``(action, block)`` pairs for every ``find`` exec action."""
+    if not cmd_parts or cmd_parts[0] != cs.SHELL_CMD_FIND:
+        return []
+
+    entries: list[tuple[str, list[str]]] = []
+    index = 1
+    while index < len(cmd_parts):
+        action = cmd_parts[index]
+        if action not in cs.SHELL_FIND_EXEC_ACTIONS:
+            index += 1
+            continue
+        index += 1
+        start = index
+        while index < len(cmd_parts) and not _is_find_exec_terminator(
+            cmd_parts, index, start, action
+        ):
+            index += 1
+        if index >= len(cmd_parts) or index == start:
+            return None
+        entries.append((action, cmd_parts[start:index]))
+        index += 1
+    return entries
+
+
+def _git_repo_location_target(block: list[str], idx: int) -> str:
+    part = block[idx]
+    if "=" in part and _flag_name(part) in cs.SHELL_GIT_REPO_LOCATION_FLAGS:
+        return part.split("=", 1)[1]
+    if part in cs.SHELL_GIT_REPO_LOCATION_FLAGS and idx + 1 < len(block):
+        return block[idx + 1]
+    return ""
+
+
+def _find_exec_git_escape_reason(action: str, block: list[str]) -> str | None:
+    """Reject ``find`` exec blocks that can redirect ``git`` outside the project."""
+    if action in cs.SHELL_FIND_CWD_ACTIONS and cs.SHELL_CMD_GIT in block:
+        return (
+            f"find {action} changes working directory to matched paths, so git "
+            "repository containment cannot be verified"
+        )
+    if block[0] != cs.SHELL_CMD_GIT:
+        return None
+    for idx in range(1, len(block)):
+        target = _git_repo_location_target(block, idx)
+        if cs.SHELL_FIND_EXEC_PLACEHOLDER in target:
+            return (
+                f"git repository target '{target}' contains a find substitution "
+                "placeholder that cannot be verified inside the project"
+            )
+    return None
+
+
 def _is_dangerous_command(
     cmd_parts: list[str], full_segment: str, bypass_allowlist: bool = False
 ) -> tuple[bool, str]:
@@ -1344,6 +1538,9 @@ def _is_dangerous_command(
     if flag := _rg_exec_flag(cmd_parts):
         return True, f"rg {flag} names a program rg will run"
 
+    if flag := _sort_exec_flag(cmd_parts):
+        return True, f"sort {flag} names a program sort will run"
+
     if construct := _sed_exec_construct(cmd_parts):
         return True, f"sed can run a command or write a file via {construct}"
 
@@ -1366,26 +1563,55 @@ def _unconfined_launcher_reason(
     cmd_parts: list[str], bypass_allowlist: bool
 ) -> str | None:
     base_cmd = cmd_parts[0]
-    if not bypass_allowlist or base_cmd not in cs.SHELL_LAUNCHER_COMMANDS:
+    if base_cmd not in cs.SHELL_LAUNCHER_COMMANDS:
         return None
 
-    # Two launchers state what they will run and can be vetted even here;
-    # the rest take no inspectable argument and are blocked outright.
-    # `find` launches a program only via a mutating action, so read-only
-    # find stays usable under yolo -- the point of yolo is unattended work.
+    # Launcher confinement applies in BOTH interactive and YOLO modes: an
+    # allowlisted launcher must never reach an unvetted interpreter.
     if base_cmd == cs.SHELL_CMD_XARGS:
         confined = _xargs_launch_confined(cmd_parts, bypass_allowlist)
     elif base_cmd == cs.SHELL_CMD_FIND:
-        confined = not _find_requires_approval(cmd_parts)
+        if bypass_allowlist:
+            confined = not _find_requires_approval(cmd_parts)
+        else:
+            confined = _find_exec_confined(cmd_parts, bypass_allowlist)
+    elif base_cmd == cs.SHELL_CMD_UV and not bypass_allowlist:
+        confined = _uv_launch_confined(cmd_parts, bypass_allowlist)
     else:
         confined = False
 
     if not confined:
         return (
-            f"{base_cmd} launches arbitrary programs; blocked when the "
-            "allowlist is bypassed"
+            f"{base_cmd} launches arbitrary programs; blocked by launcher confinement"
         )
     return None
+
+
+def _uv_launch_confined(cmd_parts: list[str], bypass_allowlist: bool) -> bool:
+    ok, launched = _uv_launched_parts(cmd_parts)
+    if not ok:
+        return False
+    if launched is None:
+        return True
+    nested_dangerous, _ = _is_dangerous_command(
+        launched, shlex.join(launched), bypass_allowlist
+    )
+    return launched[0] in settings.SHELL_COMMAND_ALLOWLIST and not nested_dangerous
+
+
+def _find_exec_confined(cmd_parts: list[str], bypass_allowlist: bool) -> bool:
+    entries = _find_exec_entries(cmd_parts)
+    if entries is None:
+        return False
+    for action, block in entries:
+        if _find_exec_git_escape_reason(action, block):
+            return False
+        nested_dangerous, _ = _is_dangerous_command(
+            block, shlex.join(block), bypass_allowlist
+        )
+        if block[0] not in settings.SHELL_COMMAND_ALLOWLIST or nested_dangerous:
+            return False
+    return True
 
 
 def _xargs_launch_confined(cmd_parts: list[str], bypass_allowlist: bool) -> bool:
@@ -1408,6 +1634,25 @@ def _xargs_launch_confined(cmd_parts: list[str], bypass_allowlist: bool) -> bool
     return (
         launched_parts[0] in settings.SHELL_COMMAND_ALLOWLIST and not nested_dangerous
     )
+
+
+def _validate_launcher_launches(
+    cmd_parts: list[str],
+    available_commands: str,
+    bypass_allowlist: bool,
+    depth: int,
+    project_root: Path | None,
+) -> str | None:
+    for validator in (
+        _validate_xargs_launch,
+        _validate_uv_launch,
+        _validate_find_exec_launch,
+    ):
+        if refusal := validator(
+            cmd_parts, available_commands, bypass_allowlist, depth, project_root
+        ):
+            return refusal
+    return None
 
 
 def _validate_segment(
@@ -1454,12 +1699,16 @@ def _validate_segment(
         )
 
     if not bypass_allowlist and base_cmd not in settings.SHELL_COMMAND_ALLOWLIST:
-        suggestion = cs.GREP_SUGGESTION if base_cmd == cs.SHELL_CMD_GREP else ""
+        suggestion = (
+            " Use 'rg' instead of 'grep' for text searching."
+            if base_cmd == "grep"
+            else ""
+        )
         return te.COMMAND_NOT_ALLOWED.format(
             cmd=base_cmd, suggestion=suggestion, available=available_commands
         )
 
-    if refusal := _validate_xargs_launch(
+    if refusal := _validate_launcher_launches(
         cmd_parts, available_commands, bypass_allowlist, _depth, project_root
     ):
         return refusal
@@ -1500,6 +1749,13 @@ def _validate_xargs_launch(
                 "the program it would launch cannot be checked"
             ),
         )
+    launched = cmd_parts[launched_index].partition(".")[0]
+    if launched in cs.SHELL_XARGS_DESTRUCTIVE_PROGRAMS:
+        # xargs appends operands read from stdin, so no check of the visible
+        # arguments bounds what the launched program acts on.
+        return te.COMMAND_DANGEROUS_BLOCKED.format(
+            cmd=cmd_parts[0], reason=cs.SHELL_XARGS_DESTRUCTIVE_REASON
+        )
     # Validate the launched command as a segment in its own right, in BOTH
     # modes. Checking only its name lets a launcher through, since every
     # launcher is itself allowlisted -- and nesting hides `git -c`, the
@@ -1518,6 +1774,61 @@ def _validate_xargs_launch(
         depth + 1,
         project_root,
     )
+
+
+def _validate_uv_launch(
+    cmd_parts: list[str],
+    available_commands: str,
+    bypass_allowlist: bool,
+    depth: int,
+    project_root: Path | None,
+) -> str | None:
+    if not cmd_parts or cmd_parts[0] != cs.SHELL_CMD_UV or bypass_allowlist:
+        return None
+    ok, launched = _uv_launched_parts(cmd_parts)
+    if not ok:
+        return te.COMMAND_DANGEROUS_BLOCKED.format(
+            cmd=cmd_parts[0],
+            reason="uv carries an unsupported subcommand or option that may execute unvetted code",
+        )
+    if launched is None:
+        return None
+    return _validate_segment(
+        shlex.join(launched),
+        available_commands,
+        bypass_allowlist,
+        depth + 1,
+        project_root,
+    )
+
+
+def _validate_find_exec_launch(
+    cmd_parts: list[str],
+    available_commands: str,
+    bypass_allowlist: bool,
+    depth: int,
+    project_root: Path | None,
+) -> str | None:
+    if not cmd_parts or cmd_parts[0] != cs.SHELL_CMD_FIND or bypass_allowlist:
+        return None
+    entries = _find_exec_entries(cmd_parts)
+    if entries is None:
+        return te.COMMAND_DANGEROUS_BLOCKED.format(
+            cmd=cmd_parts[0],
+            reason="find exec action is missing a command or terminator and cannot be vetted",
+        )
+    for action, block in entries:
+        if reason := _find_exec_git_escape_reason(action, block):
+            return te.COMMAND_DANGEROUS_BLOCKED.format(cmd=block[0], reason=reason)
+        if refusal := _validate_segment(
+            shlex.join(block),
+            available_commands,
+            bypass_allowlist,
+            depth + 1,
+            project_root,
+        ):
+            return refusal
+    return None
 
 
 def _has_redirect_operators(parts: list[str]) -> bool:
@@ -1630,7 +1941,7 @@ class ShellCommander:
         self.project_root = Path(project_root).resolve()
         self.timeout = timeout
         self.is_yolo = is_yolo or (lambda: False)
-        logger.info(ls.SHELL_COMMANDER_INIT.format(root=self.project_root))
+        logger.info(f"ShellCommander initialized with root: {self.project_root}")
 
     async def _spawn_segment(
         self, segment: str, env: dict[str, str], pipe_stdin: bool
@@ -1761,38 +2072,46 @@ class ShellCommander:
 
         The tool asks this BEFORE any approval prompt: a command the allowlist
         or a danger check rejects is refused whatever the user answers, so
-        prompting for it only interrupts them (issue #2359, comment).
+        prompting for it only interrupts them (issue #2359, comment). It is
+        the whole pre-spawn decision `execute` makes -- subshell syntax,
+        pipeline patterns, an empty command, then per-segment validation --
+        so the fuzz harness checks production rather than a mirror of it.
         """
+        return self._screen(command)[0]
+
+    def _screen(self, command: str) -> tuple[str | None, list[CommandGroup]]:
+        # Returns the parsed groups alongside the verdict so `execute` spawns
+        # exactly the parse that was validated.
         if subshell_pattern := _has_subshell(command):
-            return te.COMMAND_SUBSHELL_NOT_ALLOWED.format(pattern=subshell_pattern)
+            return te.COMMAND_SUBSHELL_NOT_ALLOWED.format(pattern=subshell_pattern), []
         if pattern_reason := _check_pipeline_patterns(command):
-            return te.COMMAND_DANGEROUS_PATTERN.format(reason=pattern_reason)
+            return te.COMMAND_DANGEROUS_PATTERN.format(reason=pattern_reason), []
         groups = _parse_command(command)
         if not groups:
-            return te.COMMAND_EMPTY
-        return self._validation_error(groups)
+            return te.COMMAND_EMPTY, []
+        return self._validation_error(groups), groups
 
     @async_timing_decorator
     async def execute(self, command: str) -> ShellCommandResult:
         """Run a command after the safety checks, capturing both streams."""
-        logger.info(ls.TOOL_SHELL_EXEC.format(cmd=command))
+        logger.info(f"Executing shell command: {command}")
         try:
-            if err_msg := self.refusal(command):
+            err_msg, groups = self._screen(command)
+            if err_msg:
                 logger.error(err_msg)
                 return ShellCommandResult(
                     return_code=cs.SHELL_RETURN_CODE_ERROR, stdout="", stderr=err_msg
                 )
-            groups = _parse_command(command)
 
             last_return_code, final_stdout, final_stderr = await self._run_groups(
                 groups
             )
 
-            logger.info(ls.TOOL_SHELL_RETURN.format(code=last_return_code))
+            logger.info(f"Return code: {last_return_code}")
             if final_stdout:
-                logger.info(ls.TOOL_SHELL_STDOUT.format(stdout=final_stdout))
+                logger.info(f"Stdout: {final_stdout}")
             if final_stderr:
-                logger.warning(ls.TOOL_SHELL_STDERR.format(stderr=final_stderr))
+                logger.warning(f"Stderr: {final_stderr}")
 
             return ShellCommandResult(
                 return_code=last_return_code,
@@ -1806,7 +2125,7 @@ class ShellCommander:
                 return_code=cs.SHELL_RETURN_CODE_ERROR, stdout="", stderr=msg
             )
         except Exception as e:
-            logger.error(ls.TOOL_SHELL_ERROR.format(error=e))
+            logger.error(f"An error occurred while executing command: {e}")
             return ShellCommandResult(
                 return_code=cs.SHELL_RETURN_CODE_ERROR, stdout="", stderr=str(e)
             )
@@ -2001,7 +2320,7 @@ _CONFINED_READ_OPTION_KINDS: dict[str, dict[str, cs.ReadOptionKind]] = {
     }
     for command, table in cs.SHELL_CONFINED_READ_OPTIONS.items()
 }
-_FIND_NEWER_XY = re.compile(cs.SHELL_FIND_NEWER_XY)
+_FIND_NEWER_XY = re.compile("-newer[aBcm][aBcmt]")
 _VALUED_OPTION_KINDS = (cs.ReadOptionKind.VALUE, cs.ReadOptionKind.PATH)
 
 
@@ -2010,6 +2329,10 @@ class _ReadOption(NamedTuple):
     # None when SHELL_CONFINED_READ_OPTIONS does not list the option.
     kind: cs.ReadOptionKind | None
     value: str
+    # The arguments as written, so ripgrep can re-read the option its own
+    # way: it drops the `=` in `-g=*.pem`, where `value` keeps it (Greptile
+    # review on PR #3471).
+    spelling: tuple[str, ...] = ()
 
 
 def _confined_option_denial(parts: list[str], root: Path) -> str | None:
@@ -2061,6 +2384,7 @@ def _parse_long_option(
     rest: Iterator[str],
 ) -> _ReadOption:
     name, attached, value = arg.partition("=")
+    spelling = (arg,)
     kind = kinds.get(name)
     if (
         kind is None
@@ -2073,7 +2397,8 @@ def _parse_long_option(
         kind = None
     elif kind in _VALUED_OPTION_KINDS and not attached:
         value = next(rest, "")
-    return _ReadOption(name, kind, value)
+        spelling = (name, value)
+    return _ReadOption(name, kind, value, spelling)
 
 
 def _parse_short_option_cluster(
@@ -2083,9 +2408,13 @@ def _parse_short_option_cluster(
         name = f"-{arg[offset]}"
         kind = kinds.get(name)
         if kind in _VALUED_OPTION_KINDS:
-            yield _ReadOption(name, kind, arg[offset + 1 :] or next(rest, ""))
+            if attached := arg[offset + 1 :]:
+                yield _ReadOption(name, kind, attached, (name + attached,))
+            else:
+                value = next(rest, "")
+                yield _ReadOption(name, kind, value, (name, value))
             return
-        yield _ReadOption(name, kind, "")
+        yield _ReadOption(name, kind, "", (name,))
 
 
 def _parse_find_options(
@@ -2186,7 +2515,123 @@ def _noninteractive_segment_denial(
         )
     if reason := _confined_option_denial(parts, root):
         return te.COMMAND_NONINTERACTIVE_DENIED.format(command=segment, reason=reason)
+    if _reaches_sensitive_file(parts, root):
+        return te.COMMAND_NONINTERACTIVE_DENIED.format(
+            command=segment, reason=te.NONINTERACTIVE_SENSITIVE_FILE
+        )
     return None
+
+
+def _reaches_sensitive_file(parts: list[str], root: Path) -> bool:
+    """Whether this read would print a likely credential file: an operand or
+    path option naming one, or a ripgrep switch that searches the hidden and
+    ignored files such files live in. Confined reads run without approval, so
+    without this `cat .env` would reach the model unasked (issue #3457)."""
+    command = parts[0]
+    if command not in cs.SHELL_CONTENT_READS:
+        return False
+    kinds = _CONFINED_READ_OPTION_KINDS.get(command, {})
+    options = list(_parse_getopt_options(parts, kinds))
+    names = {option.name for option in options}
+    # Switches that widen what ripgrep searches are refused outright rather than
+    # mirrored into the file-list check below; `--no-ignore` reached an ignored
+    # `server.pem` (CodeRabbit review on PR #3471). Matched by prefix, so a
+    # newer `--no-ignore-*` counts too.
+    if command == cs.SHELL_CMD_RG and (
+        names & cs.SHELL_RG_HIDDEN_SWITCHES
+        or any(name.startswith("--no-ignore") for name in names)
+    ):
+        return True
+    files = [
+        option.value.removeprefix("=")
+        for option in options
+        if option.kind == cs.ReadOptionKind.PATH and option.value
+    ]
+    operands = _read_operands(parts, kinds)
+    if command == cs.SHELL_CMD_RG and not names & cs.SHELL_RG_PATTERN_OPTIONS:
+        operands = operands[1:]
+    if any(is_sensitive_path(root / name) for name in files + operands):
+        return True
+    # os.path.isdir, not Path.is_dir: before 3.14 the latter raises on an
+    # operand too long to be a file name (ENAMETOOLONG), and a gate that
+    # raises is no verdict (fuzz_shell_command).
+    recurses = not operands or any(os.path.isdir(root / name) for name in operands)
+    return (
+        command == cs.SHELL_CMD_RG
+        and cs.SHELL_RG_LIST_FILES not in names
+        and recurses
+        and _rg_searches_sensitive_file(options, operands, root)
+    )
+
+
+def _rg_searches_sensitive_file(
+    options: list[_ReadOption], roots: list[str], root: Path
+) -> bool:
+    """Whether a ripgrep recursing into `roots` would search a credential file.
+
+    Its file list is asked of ripgrep itself (`rg --files` over the same roots
+    and narrowing filters), so ignore files and globs leave out exactly what
+    the search leaves out: `rg KEY certs/` printed an unignored `server.pem`
+    that `cat certs/server.pem` could not (Codex review on PR #3471).
+    """
+    if (rg := shutil.which(cs.SHELL_CMD_RG)) is None:
+        # Without ripgrep the command cannot run, so it reads nothing.
+        return False
+    filters = [
+        token
+        for option in options
+        # A `--no-*` switch can undo what a ripgrep config set: `--no-config`
+        # searched a `server.pem` the config's `--glob=!*.pem` left out of the
+        # list (CodeRabbit review on PR #3471).
+        if option.name in cs.SHELL_RG_FILE_FILTERS
+        or option.name.startswith(cs.SHELL_NEGATION_PREFIX)
+        for token in option.spelling
+    ]
+    try:
+        listed = subprocess.run(
+            [
+                rg,
+                cs.SHELL_RG_LIST_FILES,
+                *filters,
+                "--",
+                *(roots or ["."]),
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding=cs.ENCODING_UTF8,
+            # A file name that is not UTF-8 still maps back to the same path.
+            errors="surrogateescape",
+            timeout=cs.SHELL_RG_LIST_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return True
+    # 1 is ripgrep's "nothing found"; anything else is a list we cannot trust.
+    if listed.returncode not in cs.SHELL_RG_LIST_OK_CODES:
+        return True
+    return any(is_sensitive_path(root / name) for name in listed.stdout.splitlines())
+
+
+def _read_operands(parts: list[str], kinds: dict[str, cs.ReadOptionKind]) -> list[str]:
+    # The arguments `_parse_getopt_options` passes over: it consumes each
+    # option's value from the same iterator, so what is left are operands.
+    operands: list[str] = []
+    rest = iter(parts[1:])
+    for arg in rest:
+        if arg == "--":
+            operands.extend(rest)
+            break
+        if not arg.startswith("-"):
+            operands.append(arg)
+        elif arg == "-":
+            continue
+        elif arg.startswith("--"):
+            _parse_long_option(parts[0], arg, kinds, rest)
+        elif not (parts[0] in cs.SHELL_NUMERIC_COUNT_READS and arg[1:].isdigit()):
+            # Drained only for the values it takes from `rest`.
+            deque(_parse_short_option_cluster(arg, kinds, rest), maxlen=0)
+    return operands
 
 
 def _noninteractive_path_escapes(parts: list[str], root: Path) -> bool:
@@ -2220,7 +2665,14 @@ def _option_value_escapes(arg: str, root: Path) -> bool:
 
 
 def _escapes_root(candidate: Path, root: Path) -> bool:
-    return os.path.lexists(candidate) and not candidate.resolve().is_relative_to(root)
+    # Resolve even when `candidate` does not exist on disk: a path through an
+    # escaping symlink to a missing or non-directory child (`linked_file/{`,
+    # `linked_dir/missing`) makes os.path.lexists return False while still
+    # resolving outside `root` (fuzz_shell_command).
+    try:
+        return not _resolve(candidate).is_relative_to(root)
+    except _UNRESOLVABLE_PATH_ERRORS:
+        return True
 
 
 def create_noninteractive_shell_command_tool(

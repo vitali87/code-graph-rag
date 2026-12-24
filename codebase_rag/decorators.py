@@ -37,7 +37,7 @@ def async_timing_decorator[**P, T](
             elapsed = (time.perf_counter() - start) * 1000
             # `wraps` copied the qualified name onto the wrapper; a bare Callable
             # is not known to carry one.
-            logger.info(ls.FUNC_TIMING.format(func=wrapper.__qualname__, time=elapsed))
+            logger.info(f"{wrapper.__qualname__} completed in {elapsed:.2f}ms")
 
     return wrapper
 
@@ -46,6 +46,8 @@ def validate_project_path[T](
     result_factory: PathResultFactory[T],
     path_arg_name: str,
 ) -> Callable[[Callable[..., Awaitable[T]]], Callable[..., Awaitable[T]]]:
+    """Validate path syntax; file I/O must also use ProjectFiles against races."""
+
     def decorator(func: Callable[..., Awaitable[T]]) -> Callable[..., Awaitable[T]]:
         sig = inspect.signature(func)
 

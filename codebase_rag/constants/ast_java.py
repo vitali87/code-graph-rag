@@ -10,7 +10,6 @@ from .core import ENTITY_FUNCTION, ENTITY_METHOD
 # Tree-sitter Java node types for language_spec
 TS_JAVA_METHOD_INVOCATION = "method_invocation"
 TS_JAVA_ANNOTATION_TYPE_DECLARATION = "annotation_type_declaration"
-TS_JAVA_INTERFACE_BODY = "interface_body"
 
 # Java interface `extends A, B` clause (tree-sitter-java); holds a type_list.
 TS_JAVA_EXTENDS_INTERFACES = "extends_interfaces"
@@ -26,8 +25,6 @@ TS_JAVA_NEW_KEYWORD = "new"
 # Java tree-sitter node types
 TS_FORMAL_PARAMETER = "formal_parameter"
 TS_SPREAD_PARAMETER = "spread_parameter"
-# A method's parameter list; a lambda's may be `inferred_parameters` instead.
-TS_JAVA_FORMAL_PARAMETERS = "formal_parameters"
 TS_LOCAL_VARIABLE_DECLARATION = "local_variable_declaration"
 TS_FIELD_DECLARATION = "field_declaration"
 # An interface field. The grammar names it after what it implicitly is
@@ -52,7 +49,6 @@ TS_JAVA_INTEGER_LITERALS = frozenset(
         TS_BINARY_INTEGER_LITERAL,
     }
 )
-TS_JAVA_CHARACTER_LITERAL = "character_literal"
 TS_DECIMAL_FLOATING_POINT_LITERAL = "decimal_floating_point_literal"
 TS_HEX_FLOATING_POINT_LITERAL = "hex_floating_point_literal"
 TS_JAVA_FLOATING_POINT_LITERALS = frozenset(
@@ -61,31 +57,35 @@ TS_JAVA_FLOATING_POINT_LITERALS = frozenset(
 TS_ARRAY_CREATION_EXPRESSION = "array_creation_expression"
 TS_METHOD_DECLARATION = "method_declaration"
 TS_ENHANCED_FOR_STATEMENT = "enhanced_for_statement"
-# Switch family: colon groups may fall through, arrow rules are exclusive;
-# a default arm is a switch_label with no named children.
-TS_JAVA_SWITCH_EXPRESSION = "switch_expression"
 TS_JAVA_SWITCH_RULE = "switch_rule"
 TS_JAVA_SWITCH_BLOCK_STATEMENT_GROUP = "switch_block_statement_group"
-TS_JAVA_SWITCH_LABEL = "switch_label"
-TS_TRY_WITH_RESOURCES_STATEMENT = "try_with_resources_statement"
 # One declaration inside a try-with-resources header; binds via `name`/`value`
 # fields exactly like a variable_declarator.
 TS_JAVA_RESOURCE = "resource"
+# A catch clause's parameter: its type lives in a `catch_type` child (a
+# `catch_type` holds one type, or several `|`-separated types for a
+# multi-catch), never in a `type` field.
+TS_CATCH_FORMAL_PARAMETER = "catch_formal_parameter"
+TS_JAVA_CONSTRUCTOR_BODY = "constructor_body"
+TS_JAVA_SWITCH_BLOCK = "switch_block"
+TS_JAVA_FOR_STATEMENT = "for_statement"
 TS_RECORD_DECLARATION = "record_declaration"
 TS_TRUE = "true"
 TS_FALSE = "false"
 
-# Java I/O direct-sink walk node types (issue #714). string_literal wraps a
-# `string_fragment` (shared with JS); `block` is the method-body lexical scope;
-# `lambda_expression` is a nested scope pruned from the enclosing walk. field_access
-# / array_access describe member/subscript access (inert for Java, which has no
-# IO_MEMBER_READS entry -- Java env access is a call, System.getenv, not a member).
-TS_JAVA_STRING_LITERAL = "string_literal"
 TS_JAVA_BLOCK = "block"
+# The nodes a local variable declaration is scoped to, the innermost one
+# around it ending its scope: a block, a constructor body, a switch block
+# (whose colon groups share one scope) and a for statement (its header's).
+JAVA_LOCAL_SCOPE_TYPES = frozenset(
+    {
+        TS_JAVA_BLOCK,
+        TS_JAVA_CONSTRUCTOR_BODY,
+        TS_JAVA_SWITCH_BLOCK,
+        TS_JAVA_FOR_STATEMENT,
+    }
+)
 TS_JAVA_LAMBDA_EXPRESSION = "lambda_expression"
-TS_JAVA_ARRAY_ACCESS = "array_access"
-JAVA_FIELD_FIELD = "field"
-JAVA_FIELD_INDEX = "index"
 
 # Tree-sitter field names for child_by_field_name
 TS_FIELD_NAME = "name"
@@ -103,7 +103,6 @@ TS_FIELD_BODY = "body"
 TS_FIELD_LEFT = "left"
 TS_FIELD_RIGHT = "right"
 
-QUERY_CAPTURE_CLASS = "class"
 QUERY_CAPTURE_FUNCTION = "function"
 QUERY_KEY_CLASSES = "classes"
 QUERY_KEY_FUNCTIONS = "functions"
@@ -112,18 +111,6 @@ QUERY_KEY_FUNCTIONS = "functions"
 JAVA_KEYWORD_THIS = "this"
 JAVA_KEYWORD_SUPER = "super"
 
-# Java heuristic patterns
-JAVA_GETTER_PATTERN = "get"
-JAVA_NAME_PATTERN = "name"
-JAVA_ID_PATTERN = "id"
-JAVA_SIZE_PATTERN = "size"
-JAVA_LENGTH_PATTERN = "length"
-JAVA_CREATE_PATTERN = "create"
-JAVA_NEW_PATTERN = "new"
-JAVA_IS_PATTERN = "is"
-JAVA_HAS_PATTERN = "has"
-JAVA_USER_PATTERN = "user"
-JAVA_ORDER_PATTERN = "order"
 
 # Java entity type names
 ENTITY_CONSTRUCTOR = "Constructor"
@@ -137,29 +124,22 @@ JAVA_CALLABLE_ENTITY_TYPES = frozenset(
     {ENTITY_METHOD, ENTITY_CONSTRUCTOR, ENTITY_FUNCTION}
 )
 
-# Java primitive type names
-JAVA_TYPE_STRING = "String"
 JAVA_TYPE_INT = "int"
-JAVA_TYPE_DOUBLE = "double"
 JAVA_TYPE_BOOLEAN = "boolean"
-JAVA_TYPE_LONG = "java.lang.Long"
-JAVA_TYPE_LONG_PRIMITIVE = "long"
-JAVA_TYPE_FLOAT = "float"
-JAVA_TYPE_CHAR = "char"
 # A literal's type is fixed by its suffix: `1L` is a long, `1.5f` a float.
 JAVA_LONG_SUFFIXES = ("l", "L")
 JAVA_FLOAT_SUFFIXES = ("f", "F")
-JAVA_TYPE_STRING_FQN = "java.lang.String"
-JAVA_TYPE_OBJECT = "Object"
 
-# Java heuristic return type names
-JAVA_HEURISTIC_USER = "User"
-JAVA_HEURISTIC_ORDER = "Order"
 
 # Java tree-sitter node types for java_utils
 TS_PACKAGE_DECLARATION = "package_declaration"
 TS_ANNOTATION_TYPE_DECLARATION = "annotation_type_declaration"
 TS_CONSTRUCTOR_DECLARATION = "constructor_declaration"
+# A record's compact canonical constructor (`public Range { ... }`): no
+# parameter list of its own, it takes the record header's components.
+TS_COMPACT_CONSTRUCTOR_DECLARATION = "compact_constructor_declaration"
+# `this(...)` / `super(...)` as a constructor's first statement.
+TS_EXPLICIT_CONSTRUCTOR_INVOCATION = "explicit_constructor_invocation"
 TS_ANNOTATION = "annotation"
 TS_MARKER_ANNOTATION = "marker_annotation"
 TS_GENERIC_TYPE = "generic_type"
@@ -167,7 +147,6 @@ TS_TYPE_PARAMETER = "type_parameter"
 TS_MODIFIERS = "modifiers"
 TS_LINE_COMMENT = "line_comment"
 TS_BLOCK_COMMENT = "block_comment"
-TS_VOID_TYPE = "void_type"
 TS_PROGRAM = "program"
 TS_THIS = "this"
 TS_SUPER = "super"
@@ -218,16 +197,6 @@ JAVA_FIELD_MODIFIERS = frozenset(
     }
 )
 
-# Java visibility values
-JAVA_VISIBILITY_PUBLIC = "public"
-JAVA_VISIBILITY_PROTECTED = "protected"
-JAVA_VISIBILITY_PRIVATE = "private"
-JAVA_VISIBILITY_PACKAGE = "package"
-
-# Java class type suffixes and names
-JAVA_DECLARATION_SUFFIX = "_declaration"
-JAVA_TYPE_METHOD = "method"
-JAVA_TYPE_CONSTRUCTOR = "constructor"
 
 # Java class node types for matching
 JAVA_CLASS_NODE_TYPES = frozenset(
@@ -245,11 +214,10 @@ JAVA_METHOD_NODE_TYPES = frozenset(
     {
         TS_METHOD_DECLARATION,
         TS_CONSTRUCTOR_DECLARATION,
+        TS_COMPACT_CONSTRUCTOR_DECLARATION,
     }
 )
 
-# Java main method constants
-JAVA_MAIN_METHOD_NAME = "main"
 JAVA_MAIN_PARAM_ARRAY = "String[]"
 JAVA_MAIN_PARAM_VARARGS = "String..."
 JAVA_MAIN_PARAM_TYPE = "String"
@@ -257,13 +225,7 @@ JAVA_MAIN_PARAM_TYPE = "String"
 # (issue #2527). The array is read from the syntax: brackets on the type
 # (`String[] a`, `String [] a`) or on the name (`String a[]`), or varargs.
 JAVA_MAIN_PARAM_ELEMENT_TYPES = frozenset({JAVA_MAIN_PARAM_TYPE, "java.lang.String"})
-TS_JAVA_ARRAY_TYPE = "array_type"
 TS_JAVA_FIELD_DIMENSIONS = "dimensions"
-TS_JAVA_FIELD_ELEMENT = "element"
-TS_JAVA_DIMENSION_OPEN = "["
-# A body-less `main` (abstract, or an interface's) has nothing to launch; a
-# native one is implemented outside Java.
-TS_JAVA_NATIVE = "native"
 
 # Java path parsing constants
 JAVA_PATH_JAVA = "java"
@@ -389,11 +351,6 @@ JAVA_LIBRARY_SUPERTYPES: dict[str, tuple[str, ...]] = {
     "WildcardType": ("Type",),
 }
 
-# `void m(C this, int b)`: the explicit receiver, which no caller supplies.
-TS_RECEIVER_PARAMETER = "receiver_parameter"
 
-# An enum body holds its constants first, then an `enum_body_declarations`
-# with the constructors and methods (issue #1807).
-TS_JAVA_ENUM_BODY = "enum_body"
 TS_JAVA_ENUM_CONSTANT = "enum_constant"
 TS_JAVA_ENUM_BODY_DECLARATIONS = "enum_body_declarations"

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -109,6 +110,24 @@ def is_absolute_on_any_os(frame_path: str) -> bool:
     )
 
 
+def _rebase_target_prefix(local_root: str, target: str) -> str:
+    """Resolve a prefix-map target onto a POSIX directory prefix.
+
+    Relative targets anchor to ``local_root``; absolute POSIX or Windows
+    targets stand on their own (``posixpath.join`` only recognises leading
+    ``/`` as absolute and would otherwise concatenate a Windows drive path
+    onto ``local_root``). ``normpath`` lets ``..`` walk out of the checkout,
+    where the containment check then reports the frame as outside it.
+    """
+    target_posix = portable_posix(target)
+    joined = (
+        target_posix
+        if is_absolute_on_any_os(target_posix)
+        else posixpath.join(local_root, target_posix)
+    )
+    return _dir_prefix(posixpath.normpath(joined))
+
+
 @dataclass(frozen=True, slots=True)
 class PathRebase:
     """Moves frames recorded under another checkout root onto this one.
@@ -141,13 +160,7 @@ class PathRebase:
         rules = [
             (
                 _dir_prefix(portable_posix(recorded)),
-                # normpath lets ``..`` walk out of the checkout, where the
-                # containment check then reports the frame as outside it.
-                _dir_prefix(
-                    posixpath.normpath(
-                        posixpath.join(local_root, portable_posix(target))
-                    )
-                ),
+                _rebase_target_prefix(local_root, target),
             )
             for recorded, target in prefix_map.items()
             if recorded
@@ -230,6 +243,11 @@ class CallableNode:
 class ResolvedFrame:
     label: str
     qualified_name: str
+    # The frame has no node of its own (a lambda body, an anonymous function
+    # or class, a closure) and was folded into the node whose span holds it,
+    # so a call from that node into this frame happens inside one node
+    # (issue #2709). Not part of the frame's identity.
+    folded: bool = field(default=False, compare=False)
 
 
 @dataclass(slots=True)
@@ -251,8 +269,8 @@ def _natural_qualified_name(qualified_name: str) -> str:
     return qn_markers.strip_dup_marker(qualified_name)
 
 
-class FrameResolver:
-    """Maps runtime frame identities of one project to graph nodes."""
+class _PathIndexedResolver:
+    """Base for resolvers that index project nodes by repo-relative path."""
 
     def __init__(self, repo_root: Path, nodes: list[CallableNode]) -> None:
         self._root_posix = _repo_root_posix(repo_root)
@@ -263,6 +281,22 @@ class FrameResolver:
                 self._modules_by_path[node.path] = node
             else:
                 self._callables_by_path.setdefault(node.path, []).append(node)
+
+    def _resolve_module_path(
+        self, rel_path: str, stats: ResolutionStats
+    ) -> ResolvedFrame | None:
+        module = self._modules_by_path.get(rel_path)
+        if module is None:
+            stats.record(cs.TraceUnresolvedReason.UNKNOWN_PATH)
+            return None
+        return ResolvedFrame(label=module.label, qualified_name=module.qualified_name)
+
+
+class FrameResolver(_PathIndexedResolver):
+    """Maps runtime frame identities of one project to graph nodes."""
+
+    def __init__(self, repo_root: Path, nodes: list[CallableNode]) -> None:
+        super().__init__(repo_root, nodes)
         self.path_spellings = path_spellings(node.path for node in nodes)
 
     def resolve(
@@ -275,13 +309,7 @@ class FrameResolver:
 
         parts = _runtime_name_parts(frame.qualname)
         if parts == [cs.TRACE_QUALNAME_MODULE]:
-            module = self._modules_by_path.get(rel_path)
-            if module is None:
-                stats.record(cs.TraceUnresolvedReason.UNKNOWN_PATH)
-                return None
-            return ResolvedFrame(
-                label=module.label, qualified_name=module.qualified_name
-            )
+            return self._resolve_module_path(rel_path, stats)
         if any(p.startswith(cs.TRACE_SYNTHETIC_PREFIX) for p in parts):
             stats.record(cs.TraceUnresolvedReason.SYNTHETIC)
             return None
@@ -292,25 +320,19 @@ class FrameResolver:
             return None
 
         by_name = _named_by(candidates, parts)
-        # Prefer a name match whose span contains the runtime line; among name
-        # matches without span data, take the first by qualified name so
-        # resolution stays deterministic. Only when no candidate matches by
-        # name does the line span alone decide.
-        chosen = (
-            self._innermost_span_containing_line(by_name, frame.line)
-            or (min(by_name, key=lambda n: n.qualified_name) if by_name else None)
-            or self._innermost_span_containing_line(candidates, frame.line)
+        # Prefer a name match containing the line, else deterministic first name match;
+        # never fall back to line-only so stale traces do not bind to unrelated functions (#2843).
+        chosen = _innermost_span_containing_line(by_name, frame.line) or (
+            min(by_name, key=lambda n: n.qualified_name) if by_name else None
         )
         if chosen is None:
             stats.record(cs.TraceUnresolvedReason.NO_MATCH)
             return None
-        return ResolvedFrame(label=chosen.label, qualified_name=chosen.qualified_name)
-
-    @staticmethod
-    def _innermost_span_containing_line(
-        candidates: list[CallableNode], line: int
-    ) -> CallableNode | None:
-        return _innermost_span_containing_line(candidates, line)
+        return ResolvedFrame(
+            label=chosen.label,
+            qualified_name=chosen.qualified_name,
+            folded=not by_name and parts[-1:] != [_node_leaf(chosen)],
+        )
 
     def infer_recorded_root(self, frames: Iterable[FramePoint]) -> str | None:
         """The root another checkout recorded these frames under, or None.
@@ -381,18 +403,33 @@ class FrameResolver:
 
 def _runtime_name_parts(qualname: str) -> list[str]:
     """A runtime qualname's scope chain without its ``<locals>`` hops."""
-    return [
-        p for p in qualname.split(cs.SEPARATOR_DOT) if p != cs.TRACE_QUALNAME_LOCALS
-    ]
+    return [p for p in qualname.split(cs.SEPARATOR_DOT) if p != "<locals>"]
+
+
+def _identifier_form(name: str) -> str:
+    """`name` as Python compiles it: the index keeps `def 𝐊()` as written,
+    the frame records `K`, so both sides compare normalized."""
+    return unicodedata.normalize("NFKC", name)
 
 
 def _named_by(candidates: list[CallableNode], parts: list[str]) -> list[CallableNode]:
-    suffix = cs.SEPARATOR_DOT + cs.SEPARATOR_DOT.join(parts)
+    suffix = _identifier_form(cs.SEPARATOR_DOT + cs.SEPARATOR_DOT.join(parts))
+    # Every marker goes, not only the last: a method of a redefined class is
+    # indexed as `C@6.run`, and co_qualname marks no segment.
     return [
         n
         for n in candidates
-        if _natural_qualified_name(n.qualified_name).endswith(suffix)
+        if _identifier_form(qn_markers.strip_all_markers(n.qualified_name)).endswith(
+            suffix
+        )
     ]
+
+
+def _node_leaf(node: CallableNode) -> str:
+    # The last segment of a node's name, as a runtime frame spells it.
+    return _signatureless(_natural_qualified_name(node.qualified_name)).rsplit(
+        cs.SEPARATOR_DOT, 1
+    )[-1]
 
 
 def _innermost_span_containing_line(
@@ -420,27 +457,24 @@ def _signatureless(qualified_name: str) -> str:
     return head if sep else qualified_name
 
 
-class JsFrameResolver:
+def _pick_by_name_or_span(
+    candidates: list[CallableNode], by_name: list[CallableNode], line: int
+) -> CallableNode | None:
+    return (
+        _innermost_span_containing_line(by_name, line)
+        or (min(by_name, key=lambda n: n.qualified_name) if by_name else None)
+        or _innermost_span_containing_line(candidates, line)
+    )
+
+
+class JsFrameResolver(_PathIndexedResolver):
     """Maps V8 profile frames of one project to graph nodes.
 
-    V8 reports bare function names, never dotted scope chains, so the
-    suffix-matching the Python resolver uses cannot work. Resolution anchors
-    on the repo-relative path, narrows to nodes whose final qualified-name
-    part equals the frame's name, and picks the innermost span containing
-    the declaration line (the converter already made V8's 0-based lines
-    1-based, aligning them with node start lines). Anonymous frames resolve
-    by span alone; module toplevels map to the file's Module node.
+    V8 reports bare function names, never dotted scope chains, so resolution
+    anchors on repo-relative path, narrows by leaf name, and picks the
+    innermost span containing the 1-based declaration line. Anonymous frames
+    resolve by span alone; module toplevels map to the file's Module node.
     """
-
-    def __init__(self, repo_root: Path, nodes: list[CallableNode]) -> None:
-        self._root_posix = _repo_root_posix(repo_root)
-        self._callables_by_path: dict[str, list[CallableNode]] = {}
-        self._modules_by_path: dict[str, CallableNode] = {}
-        for node in nodes:
-            if node.label == cs.NodeLabel.MODULE:
-                self._modules_by_path[node.path] = node
-            else:
-                self._callables_by_path.setdefault(node.path, []).append(node)
 
     def resolve(
         self, frame: FramePoint, stats: ResolutionStats
@@ -451,13 +485,7 @@ class JsFrameResolver:
             return None
 
         if frame.qualname == cs.TRACE_QUALNAME_MODULE:
-            module = self._modules_by_path.get(rel_path)
-            if module is None:
-                stats.record(cs.TraceUnresolvedReason.UNKNOWN_PATH)
-                return None
-            return ResolvedFrame(
-                label=module.label, qualified_name=module.qualified_name
-            )
+            return self._resolve_module_path(rel_path, stats)
 
         candidates = self._callables_by_path.get(rel_path)
         if not candidates:
@@ -474,49 +502,31 @@ class JsFrameResolver:
                 )[-1]
                 == frame.qualname
             ]
-        chosen = (
-            _innermost_span_containing_line(by_name, frame.line)
-            or (min(by_name, key=lambda n: n.qualified_name) if by_name else None)
-            or _innermost_span_containing_line(candidates, frame.line)
-        )
+        chosen = _pick_by_name_or_span(candidates, by_name, frame.line)
         if chosen is None:
             stats.record(cs.TraceUnresolvedReason.NO_MATCH)
             return None
-        return ResolvedFrame(label=chosen.label, qualified_name=chosen.qualified_name)
+        # Only a nameless frame folds into its host; named frames landing by span keep real recursion (#2709).
+        return ResolvedFrame(
+            label=chosen.label,
+            qualified_name=chosen.qualified_name,
+            folded=frame.qualname.startswith(cs.TRACE_SYNTHETIC_PREFIX),
+        )
 
 
 _DOTNET_ARITY = re.compile(r"`\d+")
 _PHP_CLOSURE = re.compile(r"^\{closure:(?P<path>.+):(?P<start>\d+)-\d+\}$")
 
 
-class PhpFrameResolver:
-    """Maps Xdebug frames of one project to graph nodes.
-
-    PHP qualified names are path-derived (the namespace declaration is
-    ignored), so resolution is span-first: frames carrying a file position
-    (call sites, recovered defining positions, closure names embedding
-    their file and lines) resolve to the innermost containing node. Leaf
-    callees whose defining file could not be recovered fall back to the
-    runtime name's ``Class.method`` tail, which drops the namespace exactly
-    as the graph does.
-    """
-
-    def __init__(self, repo_root: Path, nodes: list[CallableNode]) -> None:
-        self._root_posix = _repo_root_posix(repo_root)
-        self._callables_by_path: dict[str, list[CallableNode]] = {}
-        self._modules_by_path: dict[str, CallableNode] = {}
-        for node in nodes:
-            if node.label == cs.NodeLabel.MODULE:
-                self._modules_by_path[node.path] = node
-            else:
-                self._callables_by_path.setdefault(node.path, []).append(node)
+class PhpFrameResolver(_PathIndexedResolver):
+    """Maps Xdebug frames of one project to graph nodes (span-first, then `Class.method` tail)."""
 
     def resolve(
         self, frame: FramePoint, stats: ResolutionStats
     ) -> ResolvedFrame | None:
         closure = _PHP_CLOSURE.match(frame.qualname)
         if closure:
-            return self._resolve_position(
+            return self._resolve_closure(
                 closure.group("path"), int(closure.group("start")), stats
             )
         if frame.path:
@@ -535,15 +545,35 @@ class PhpFrameResolver:
         if rel_path is None:
             stats.record(cs.TraceUnresolvedReason.OUTSIDE_REPO)
             return None
-        module = self._modules_by_path.get(rel_path)
-        if module is None:
-            stats.record(cs.TraceUnresolvedReason.UNKNOWN_PATH)
+        return self._resolve_module_path(rel_path, stats)
+
+    def _resolve_closure(
+        self, path: str, start: int, stats: ResolutionStats
+    ) -> ResolvedFrame | None:
+        # A closure is named by its own position. The static tier indexes it
+        # as a node starting there (`outer.anonymous_3_9`), which its own
+        # frame resolves to; only one it did not index folds into the
+        # function that defines it (#2709 review).
+        node = self._node_at(path, start, stats)
+        if node is None:
             return None
-        return ResolvedFrame(label=module.label, qualified_name=module.qualified_name)
+        return ResolvedFrame(
+            label=node.label,
+            qualified_name=node.qualified_name,
+            folded=node.start_line != start,
+        )
 
     def _resolve_position(
         self, path: str, line: int, stats: ResolutionStats
     ) -> ResolvedFrame | None:
+        chosen = self._node_at(path, line, stats)
+        if chosen is None:
+            return None
+        return ResolvedFrame(label=chosen.label, qualified_name=chosen.qualified_name)
+
+    def _node_at(
+        self, path: str, line: int, stats: ResolutionStats
+    ) -> CallableNode | None:
         rel_path = self._relative(path)
         if rel_path is None:
             stats.record(cs.TraceUnresolvedReason.OUTSIDE_REPO)
@@ -555,15 +585,14 @@ class PhpFrameResolver:
         chosen = _innermost_span_containing_line(candidates, line)
         if chosen is None:
             stats.record(cs.TraceUnresolvedReason.NO_MATCH)
-            return None
-        return ResolvedFrame(label=chosen.label, qualified_name=chosen.qualified_name)
+        return chosen
 
     def _resolve_by_name_tail(
         self, qualname: str, stats: ResolutionStats
     ) -> ResolvedFrame | None:
         for separator in (
             cs.TRACE_PHP_INSTANCE_SEPARATOR,
-            cs.TRACE_PHP_STATIC_SEPARATOR,
+            "::",
         ):
             if separator in qualname:
                 owner, _, method = qualname.partition(separator)
@@ -626,6 +655,24 @@ def _owner_chain(owner: str) -> tuple[list[str], str | None]:
     return chain, state_machine_method
 
 
+def _dotnet_lambda_body(name: str) -> bool:
+    """Whether a CLR frame is a lambda body, which demangles to its host.
+
+    The body is a ``<Host>b__N_M`` method, usually on a display class
+    (``<>c``, ``<>c__DisplayClass0_0``); a local function keeps a source name
+    of its own and is not one.
+    """
+    owner, _, method = name.rpartition(cs.SEPARATOR_DOT)
+    # A captured local function sits on the display class too, yet resolves
+    # to a node of its own (#2709 review).
+    if _DOTNET_LOCAL_FUNCTION.match(method):
+        return False
+    return bool(_DOTNET_LAMBDA_BODY.match(method)) or any(
+        _DOTNET_DISPLAY_CLASS.match(part)
+        for part in owner.split(cs.TRACE_DOTNET_NESTED_MARKER)
+    )
+
+
 def _local_function_target(host: str, local: str) -> str:
     """The dotted name of a C# local function under its host.
 
@@ -651,7 +698,7 @@ def _demangle_clr_name(name: str) -> str | None:
     # dotnet-trace keeps CLR generic arity markers (``Dictionary`2``,
     # ``Method`1``); the graph stores the source spelling, so strip them.
     name = _DOTNET_ARITY.sub("", name)
-    if name.endswith(cs.TRACE_DOTNET_CCTOR):
+    if name.endswith("..cctor"):
         return None
     constructor = name.endswith(cs.TRACE_DOTNET_CTOR)
     if constructor:
@@ -712,7 +759,11 @@ class DotnetFrameResolver:
         if chosen is None:
             stats.record(cs.TraceUnresolvedReason.NO_MATCH)
             return None
-        return ResolvedFrame(label=chosen.label, qualified_name=chosen.qualified_name)
+        return ResolvedFrame(
+            label=chosen.label,
+            qualified_name=chosen.qualified_name,
+            folded=_dotnet_lambda_body(frame.qualname),
+        )
 
     def _match(self, demangled: str) -> CallableNode | None:
         suffix = cs.SEPARATOR_DOT + demangled
@@ -754,7 +805,7 @@ class JvmFrameResolver:
     ) -> ResolvedFrame | None:
         class_parts, method = self._split_qualname(frame.qualname)
         anonymous = any(part.isdigit() for part in class_parts)
-        if method == cs.TRACE_JVM_STATIC_INITIALIZER or (
+        if method == "<clinit>" or (
             # An anonymous class's constructor sits at the `new` expression
             # line; span resolution would fabricate a self-edge on the
             # enclosing method.
@@ -780,15 +831,16 @@ class JvmFrameResolver:
                     suffix
                 )
             ]
-        chosen = (
-            _innermost_span_containing_line(by_name, frame.line)
-            or (min(by_name, key=lambda n: n.qualified_name) if by_name else None)
-            or _innermost_span_containing_line(candidates, frame.line)
-        )
+        chosen = _pick_by_name_or_span(candidates, by_name, frame.line)
         if chosen is None:
             stats.record(cs.TraceUnresolvedReason.NO_MATCH)
             return None
-        return ResolvedFrame(label=chosen.label, qualified_name=chosen.qualified_name)
+        # Span-resolved onto a node matching the frame's own leaf keeps real recursion (#2709).
+        return ResolvedFrame(
+            label=chosen.label,
+            qualified_name=chosen.qualified_name,
+            folded=not by_name and _node_leaf(chosen) != method,
+        )
 
     @staticmethod
     def _split_qualname(qualname: str) -> tuple[list[str], str]:
@@ -810,10 +862,7 @@ class JvmFrameResolver:
         span can find them. The same goes for anonymous classes, handled by
         the caller since they are a class-chain property.
         """
-        return not (
-            method.startswith(cs.TRACE_JVM_LAMBDA_PREFIX)
-            or method.startswith(cs.TRACE_JVM_ANONFUN_PREFIX)
-        )
+        return not method.startswith(("lambda$", "$anonfun$"))
 
     def _candidates(self, frame_path: str) -> list[CallableNode]:
         paths = self._paths_by_suffix.get(frame_path)

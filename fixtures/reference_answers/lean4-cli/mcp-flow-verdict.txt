@@ -1,0 +1,16 @@
+> tools/call flow_verdict {"sink_qualified_name": "lean4-cli.Cli.Basic.Cli.Option.optStr", "source_qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.help"}
+isError: false
+--- text
+{
+  "verdict": "UNKNOWN",
+  "path": [],
+  "gaps": [
+    "Cli.lean",
+    "Cli/Basic.lean",
+    "Cli/Extensions.lean",
+    "CliTest/Example.lean",
+    "CliTest/Tests.lean",
+    "README.md"
+  ],
+  "remote_hops": []
+}

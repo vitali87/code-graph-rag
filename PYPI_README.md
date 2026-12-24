@@ -19,7 +19,7 @@ Point it at a repository and it reads every source file, extracts functions, cla
 
 ## Supported Languages
 
-Python, TypeScript, TSX, JavaScript, Rust, Go, Java, C, C++, C#, PHP, Lua, and Dart are fully supported. Scala is in development, and Ruby, Kotlin, Swift, Elixir, Haskell, Solidity, Bash, and Nix have structural support (modules, functions, classes where the language has them, and imports) through the pluggable ast-grep tier, which requires the `ast-grep` extra (`pip install 'code-graph-rag[ast-grep]'`).
+Python, TypeScript, TSX, JavaScript, Rust, Go, Java, C, C++, C#, PHP, Lua, Dart, and Lean 4 are fully supported. Scala is in development, and Ruby, Kotlin, Swift, Elixir, Haskell, Solidity, Bash, and Nix have structural support (modules, functions, classes where the language has them, and imports) through the pluggable ast-grep tier, which requires the `ast-grep` extra (`pip install 'code-graph-rag[ast-grep]'`).
 
 ## Install
 
@@ -42,12 +42,12 @@ With semantic code search (UniXcoder embeddings):
 pip install 'code-graph-rag[semantic]'
 ```
 
-Qdrant is the default vector store for semantic search. To use Milvus Lite,
-install `code-graph-rag[semantic,milvus]`, then set
+The vectors go to a SQLite file beside the embedded graph
+(`~/.cgr/vectors.sqlite`), so semantic search needs no server and no Docker
+either. To use Qdrant instead, set `CGR_VECTOR_STORE_BACKEND=qdrant`. To use
+Milvus Lite, install `code-graph-rag[semantic,milvus]`, then set
 `CGR_VECTOR_STORE_BACKEND=milvus` and `MILVUS_URI=./.milvus_code_embeddings.db`
-before indexing. To keep the vectors in a SQLite file beside the embedded graph
-(`~/.cgr/vectors.sqlite`, no server), install `code-graph-rag[semantic,sqlite-vec]`
-and set `CGR_VECTOR_STORE_BACKEND=sqlite`.
+before indexing.
 
 To compute embeddings on an OpenAI-compatible endpoint (OpenAI, Ollama, vLLM)
 instead of locally, set `CGR_EMBEDDING_PROVIDER=openai` with
@@ -69,10 +69,10 @@ To run code newer than the latest release, install from git with uv:
 uv tool install "code-graph-rag[treesitter-full,ast-grep] @ git+https://github.com/vitali87/code-graph-rag@main"
 ```
 
-Use uv for this: it applies the project's `[tool.uv.sources]`, which build the C
-and C++ grammars from forks that keep the declarations upstream drops after a
-`#define` whose value contains a block comment. `pip` ignores those sources and
-installs the upstream grammars.
+Every install, from PyPI or from git, parses C and C++ with the patched grammars
+compiled into `cgr-graph-rs`, which keep the declarations the upstream grammars
+drop after a `#define` whose value contains a block comment. Lean 4 is parsed
+with the grammar compiled into `cgr-graph-rs` too, as it has no grammar package.
 
 To upgrade, rerun the install with `--upgrade` and the extras you chose, for
 example `pip install --upgrade 'code-graph-rag[treesitter-full,ast-grep]'`. With uv or pipx,
@@ -91,10 +91,10 @@ The knowledge graph is an embedded SQLite file (`~/.cgr/graph.sqlite`), so there
 is no database server to run. Memgraph and Neo4j remain available as opt-in
 backends; see [Graph Backends](https://docs.code-graph-rag.com/architecture/embedded-graph/).
 
-The wheel is pure Python (`py3-none-any`), so it installs on any platform with
-Python 3.12 or newer. On Linux (x86_64, aarch64), macOS and Windows x64 it also
-pulls in `cgr-graph-rs`, a native extension that speeds up the embedded graph;
-elsewhere the same engine runs in pure Python.
+The wheel is pure Python (`py3-none-any`), and it requires `cgr-graph-rs`, the
+native extension that does the work behind it, which ships for CPython 3.12 or
+newer on Linux (x86_64, aarch64), macOS and Windows x64. cgr does not run
+without it, so it installs on those platforms only.
 
 Some distributions ship an older interpreter (Debian Bookworm, and so Raspberry
 Pi OS Bookworm, ships 3.11), which also explains the failed piwheels Bookworm
@@ -116,6 +116,11 @@ cgr start --repo-path ./my-project                  # launch the interactive cha
 The graph is written to `~/.cgr/graph.sqlite`. To use Memgraph instead, install
 `code-graph-rag[memgraph]`, set `GRAPH_BACKEND=memgraph`, and start the packaged
 Memgraph + Qdrant stack with `cgr daemon up`.
+
+This sped-up recording shows `cgr` indexing its own repository with Memgraph
+and printing the graph statistics.
+
+![cgr building a code graph and showing node and relationship counts](https://raw.githubusercontent.com/vitali87/code-graph-rag/fa9bfec9a510178dbfecb16df77d482eedca5b17/assets/demo-indexing.gif)
 
 **Index to protobuf for offline use:**
 

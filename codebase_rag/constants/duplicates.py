@@ -131,10 +131,26 @@ DELTA_ARITY_UNKNOWN = "unknown"
 # #2845): a keyword the new signature does not accept, with no `**kwargs`,
 # and a required parameter no argument fills, with no splat to supply it.
 DELTA_ARITY_UNEXPECTED_KEYWORD = "unexpected_keyword"
-# The verdicts that fail `--fail-on-found`: each is a certain `TypeError`.
+# A Python callee turned `async def` or back (issue #2860): a call written
+# for the old kind gets a coroutine that never runs, or awaits a value.
+DELTA_ARITY_ASYNC_CHANGED = "async_changed"
+# The verdicts that fail `--fail-on-found`: each is a certain failure.
 DELTA_ARITY_DEFINITE = frozenset(
-    {DELTA_ARITY_TOO_MANY, DELTA_ARITY_UNEXPECTED_KEYWORD, DELTA_ARITY_TOO_FEW}
+    {
+        DELTA_ARITY_TOO_MANY,
+        DELTA_ARITY_UNEXPECTED_KEYWORD,
+        DELTA_ARITY_TOO_FEW,
+        DELTA_ARITY_ASYNC_CHANGED,
+    }
 )
+# Edges whose callee is a guess, by name or by fan-out: an arity verdict
+# against one judges a function the site may not call, so it reads
+# `unknown` and never fails `--fail-on-found` (issue #2639).
+DELTA_GUESSED_RESOLUTIONS = frozenset({"heuristic", "overload"})
+# A signature change's `async_change`: the definition became async, or
+# stopped being so (issue #2860).
+DELTA_ASYNC_ADDED = "added"
+DELTA_ASYNC_REMOVED = "removed"
 # Decorators that hand the call to the def as written; any other may change
 # what a caller must pass, so the header alone settles nothing.
 PY_STATICMETHOD = "staticmethod"
@@ -150,6 +166,35 @@ PY_SIGNATURE_PRESERVING_DECORATORS = frozenset(
     }
 )
 
+# How a definition's decorators or modifiers changed the way it is called
+# (issue #3259): one entry per change in `convention_changes[].changes`.
+DELTA_CONVENTION_BECAME_ACCESSOR = "became_accessor"
+DELTA_CONVENTION_NO_LONGER_ACCESSOR = "no_longer_accessor"
+DELTA_CONVENTION_NO_LONGER_STATIC = "no_longer_static"
+DELTA_CONVENTION_NO_LONGER_CLASSMETHOD = "no_longer_classmethod"
+DELTA_CONVENTION_VISIBILITY_NARROWED = "visibility_narrowed"
+# Per-site verdicts of such a change; `ok` and `unknown` are the arity ones.
+# A call of what is now a property or getter.
+DELTA_CONVENTION_CALLS_ACCESSOR = "calls_accessor"
+# A read of what was a property and is now a method.
+DELTA_CONVENTION_READS_METHOD = "reads_method"
+# A call through the class of what is now an instance method.
+DELTA_CONVENTION_NEEDS_INSTANCE = "needs_instance"
+# A call through an instance of what is now static, where the language
+# rejects it.
+DELTA_CONVENTION_NEEDS_CLASS = "needs_class"
+# A Python call whose receiver is bound where it was not, or no longer bound
+# where it was, so every argument lands one parameter over.
+DELTA_CONVENTION_REBOUND = "rebound"
+# A caller outside what the narrower visibility admits.
+DELTA_CONVENTION_INACCESSIBLE = "inaccessible"
+# What a method binds as its receiver, and the receiver a call is written
+# with: an instance (`Cart().total()`, `this.total()`) or the class
+# (`Cart.tax(3)`).
+DELTA_RECEIVER_INSTANCE = "instance"
+DELTA_RECEIVER_CLASS = "class"
+DELTA_RECEIVER_NONE = "none"
+
 
 # What still names a removed or renamed symbol in a structural delta's
 # `dangling_importers` (issue #2516): an import statement binding it, or a
@@ -160,6 +205,16 @@ class DanglingImportKind(StrEnum):
     IMPORT = "import"
     ALL = "__all__"
     MODULE = "module"
+
+
+# What a newly introduced unresolved reference in a structural delta's
+# `unresolved_references` names (issue #3250): a missing named import from a
+# first-party module, a missing attribute called on a first-party module object,
+# or a bare-name call that binds to nothing in scope.
+class UnresolvedRefKind(StrEnum):
+    IMPORT = "import"
+    MISSING_ATTRIBUTE = "missing_attribute"
+    UNKNOWN_NAME = "unknown_name"
 
 
 # Hops the backward test-reach walk follows before giving up.
@@ -178,42 +233,11 @@ KEY_DUPLICATE_GROUPS = "groups"
 KEY_SKIPPED_SYMBOLS = "skipped_symbols"
 KEY_TRUNCATED = "truncated"
 
-# find_duplicate_code agentic tool output.
-MSG_DUPLICATES_NO_PROJECTS = (
-    "No projects are indexed in the graph; index a repository first."
-)
-MSG_DUPLICATES_AMBIGUOUS = (
-    "Multiple projects are indexed: {projects}. Pass project=<name> to pick one."
-)
-MSG_DUPLICATES_NONE = (
-    "No duplicated functions or methods found in project '{project}' "
-    "(threshold {threshold}, min size {min_size})."
-)
-MSG_DUPLICATES_HEADER = (
-    "Found {count} duplicate group(s) in project '{project}' "
-    "(largest first; each function is in one group; 'exact' groups are "
-    "certain copies, 'similar' groups link near-copies and carry a score "
-    "range):"
-)
 MSG_DUPLICATES_GROUP = "{number}. {kind} ({similarity:.0%} similar):"
-MSG_DUPLICATES_GROUP_RANGE = (
-    "{number}. {kind} ({similarity:.0%}-{max_similarity:.0%} similar):"
-)
-MSG_DUPLICATES_MEMBER = "   - {qualified_name}  {path}:{start}-{end}"
 MSG_DUPLICATES_EXACT_SUBGROUP = "   exact copies: {names}"
-MSG_DUPLICATES_TRUNCATED = "... {count} more group(s); raise limit to see them."
-MSG_DUPLICATES_SKIPPED = (
-    "{count} symbol(s) had no structural fingerprint and were not analyzed."
-)
-MSG_DUPLICATES_GROUPS_TRUNCATED = (
-    "Similar-group enumeration reached its cap; some qualifying groups may be "
-    "missing. Narrow the scan with a higher threshold or min_size."
-)
 MSG_DUPLICATES_UNKNOWN_PROJECT = (
     "Project '{project}' is not indexed. Indexed projects: {projects}."
 )
 MSG_DUPLICATES_BAD_THRESHOLD = (
     "threshold must be between 0 and 1 inclusive; got {threshold}."
 )
-MSG_DUPLICATES_BAD_MIN_SIZE = "min_size must be at least 1; got {min_size}."
-MSG_DUPLICATES_BAD_LIMIT = "limit must be at least 1; got {limit}."

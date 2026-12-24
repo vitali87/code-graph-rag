@@ -10,7 +10,8 @@ followed: a barrel may import `foo` for its own use and export another `foo`.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from bisect import bisect_left
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -27,6 +28,13 @@ class JsExport(NamedTuple):
     local: bool
 
 
+class JsNamespaceExport(JsExport):
+    """`export * as ns from "./x"`: the whole `x` module, whose qn may also
+    spell another module's export, so the walk stops there (PR #3282)."""
+
+    __slots__ = ()
+
+
 def follow_js_reexports(
     qn: str,
     import_mapping: Mapping[str, Mapping[str, str]],
@@ -41,8 +49,6 @@ def follow_js_reexports(
     sources exporting it, a cycle, or `<module>.default` for a default export
     known by no name.
     """
-    if qn in function_registry:
-        return qn
     return _ReexportWalk(
         import_mapping, exports, module_paths, function_registry
     ).follow(qn)[0]
@@ -66,10 +72,96 @@ def js_ts_module_qn(module_qn: str, module_paths: Mapping[str, Path]) -> str | N
 
 class _Step(NamedTuple):
     """A qn the walk reached: a module's export, or (`local`) one of its own
-    bindings."""
+    bindings, or (`module`) a whole module a namespace export names."""
 
     qn: str
     local: bool
+    module: bool = False
+
+
+class _Walked(NamedTuple):
+    """What a walk read of the path: whether it met a step on it, which cuts
+    the walk there (`cut`), and which of the steps it met were on the path
+    before the walk began (`met`), not entered by the walk itself."""
+
+    cut: bool
+    met: frozenset[_Step]
+
+    def joined(self, other: _Walked) -> _Walked:
+        return _Walked(self.cut or other.cut, self.met | other.met)
+
+
+_UNCUT = _Walked(cut=False, met=frozenset())
+_CUT = _Walked(cut=True, met=frozenset())
+
+# What one lookup may keep of the walks cycles cut, counted in steps: the
+# steps they met, the shared trails, and the steps a reuse copies onto the
+# trail. A walk past it keeps and takes again no cut walk, and walks each
+# as the walk before #4017 did, which changes no answer: some graphs (a long
+# chain whose steps each meet another ancestor, many barrels re-exporting
+# one long cut chain) would otherwise keep the square of their size (review
+# on #4017). Converging barrels keep a few hundred steps.
+_CUT_WALK_BUDGET = 100_000
+
+
+class _CutWalk(NamedTuple):
+    """A walk a cycle cut: where it ended (`qn`), the steps on the path before
+    it that it met (`met`), and the steps it entered, with those of the cut
+    walks it took again in place of walking them, each once: `trail` from
+    `start` on.
+
+    The cut walks of one `follow` share its trail, so a long cycle keeps one
+    copy of its steps, not one per step it entered (review on #4017)."""
+
+    qn: str
+    met: frozenset[_Step]
+    trail: tuple[_Step, ...]
+    start: int
+
+    def size(self) -> int:
+        return len(self.trail) - self.start
+
+    def entered(self) -> Iterator[_Step]:
+        # By index: `islice` would step through the shared steps before
+        # `start` on every reuse (review on #4017).
+        return (self.trail[at] for at in range(self.start, len(self.trail)))
+
+
+class _SharedTrail:
+    """The steps one `follow` entered, from its first step on, each once and
+    in the order it last stands on the trail: what the walk from any of its
+    steps entered is then a run of them to the end, so all its cut walks
+    share one copy."""
+
+    __slots__ = ("steps", "start", "_last", "_lasts")
+
+    def __init__(self, trail: list[_Step], start: int) -> None:
+        # Read from the end, each step is first seen where it last stands.
+        steps: list[_Step] = []
+        lasts: list[int] = []
+        seen: set[_Step] = set()
+        for at in range(len(trail) - 1, start - 1, -1):
+            if trail[at] not in seen:
+                seen.add(trail[at])
+                steps.append(trail[at])
+                lasts.append(at - start)
+        steps.reverse()
+        lasts.reverse()
+        self.steps = tuple(steps)
+        self.start = start
+        self._lasts = lasts
+        self._last = dict(zip(steps, lasts, strict=True))
+
+    def first(self, place: int) -> int:
+        # Where the steps the walk from `place` entered begin: those standing
+        # on the trail at `place` or after it.
+        return bisect_left(self._lasts, place - self.start)
+
+    def not_entered(self, met: frozenset[_Step], place: int) -> frozenset[_Step]:
+        # The steps of `met` the walk from `place` on did not enter itself:
+        # those that stand nowhere on the trail from there.
+        offset = place - self.start
+        return frozenset(step for step in met if self._last.get(step, -1) < offset)
 
 
 class _ReexportWalk:
@@ -78,9 +170,18 @@ class _ReexportWalk:
     A module two `export *` paths reach is walked on each: the first path can
     end ambiguous where the second does not, so marking the module visited
     for the whole lookup lost the export the second path provides. Only a
-    step on the current path stops a walk, which still ends every cycle; a
-    step settled without meeting one is remembered, so a barrel shared by
-    many paths is still walked once.
+    step on the current path stops a walk, which still ends every cycle.
+
+    A walk reads the path only by asking whether a step is on it, so wherever
+    each answer is the same it ends where it ended before. A walk that met no
+    step on the path is settled for the lookup. A walk a cycle cut is kept
+    with the steps it met and those it entered, and taken again while the
+    path holds every step it met and none it entered: each answer is then the
+    same. Barrels that converge on one barrel and lead back to an ancestor
+    are so walked once each, not once per path to them (review on #4012).
+    Both checks matter: reached again from a step it entered, a walk meets
+    that step where it walked on from it before, and reached again once a
+    step it met has left the path, it walks on from that step.
     """
 
     __slots__ = (
@@ -89,7 +190,10 @@ class _ReexportWalk:
         "_modules",
         "_registry",
         "_path",
+        "_trail",
         "_settled",
+        "_cut",
+        "_kept",
     )
 
     def __init__(
@@ -104,51 +208,163 @@ class _ReexportWalk:
         self._modules = module_paths
         self._registry = function_registry
         self._path: set[_Step] = set()
+        # The steps entered, in order, and in place of a cut walk taken again
+        # the steps it entered: what a walk entered is the trail from its
+        # first step on.
+        self._trail: list[_Step] = []
         self._settled: dict[_Step, str] = {}
+        self._cut: dict[_Step, _CutWalk] = {}
+        self._kept = 0
 
-    def follow(self, qn: str) -> tuple[str, bool]:
+    def follow(self, qn: str) -> tuple[str, _Walked]:
         # `qn` names a module's export, then possibly one of its own bindings
-        # (`local`). Also says whether a cycle cut the walk short: a cut walk
-        # depends on the path that reached it, so it is never settled.
+        # (`local`). Also says what the walk read of the path. A registered
+        # export the module publishes for another binding does not end it.
         step = _Step(qn, local=False)
-        entered: list[_Step] = []
-        cut = False
-        while step.qn not in self._registry:
-            if step in self._settled:
-                step = _Step(self._settled[step], local=False)
-                break
-            if step in self._path:
-                cut = True
+        places: list[int] = []
+        walks: list[_Walked] = []
+        end = _UNCUT
+        while step.qn not in self._registry or (
+            not step.local and self._exported_as_another(step.qn)
+        ):
+            if (recalled := self._recall(step)) is not None:
+                step, end = recalled
                 break
             self._path.add(step)
-            entered.append(step)
-            following, star_cut = self._next(step)
-            cut = cut or star_cut
+            places.append(len(self._trail))
+            self._trail.append(step)
+            following, walked = self._next(step)
+            walks.append(walked)
             if following is None:
                 break
             step = following
-        self._path.difference_update(entered)
-        if not cut:
-            self._settled.update(dict.fromkeys(entered, step.qn))
-        return step.qn, cut
+            if step.module:
+                # A namespace (`export * as math from "./ops"`) has reached
+                # its module. Walked on, `src.lib.ops` read as the `ops`
+                # export of `src/lib/index.ts`, which may name another
+                # module (bot review on PR #3282). Only a namespace stops
+                # the walk: a named re-export landing on a qn that also
+                # spells a file goes on.
+                break
+        return step.qn, self._leave(places, walks, end, step.qn)
 
-    def _next(self, step: _Step) -> tuple[_Step | None, bool]:
-        if step.local:
-            return self._binding(step.qn), False
-        return self._export(step.qn)
+    def _recall(self, step: _Step) -> tuple[_Step, _Walked] | None:
+        """Where the walk from `step` ends without walking it, if known: a
+        settled walk, a cut walk whose every answer from the path would be
+        the same, or `step` itself when the path holds it."""
+        if (settled := self._settled.get(step)) is not None:
+            return _Step(settled, local=False), _UNCUT
+        cut = self._cut.get(step)
+        if cut is not None and self._reusable(cut):
+            self._kept += cut.size()
+            self._trail.extend(cut.entered())
+            return _Step(cut.qn, local=False), _Walked(cut=True, met=cut.met)
+        if step in self._path:
+            return step, _Walked(cut=True, met=frozenset((step,)))
+        return None
 
-    def _export(self, qn: str) -> tuple[_Step | None, bool]:
+    def _reusable(self, cut: _CutWalk) -> bool:
+        # Within the budget, and every answer the path gives it the same.
+        return (
+            self._kept + cut.size() <= _CUT_WALK_BUDGET
+            and self._path.issuperset(cut.met)
+            and self._path.isdisjoint(cut.entered())
+        )
+
+    def _leave(
+        self, places: list[int], walks: list[_Walked], end: _Walked, qn: str
+    ) -> _Walked:
+        # Each step entered ends where the walk does. It read what its own
+        # `_next` read and what the steps after it read, and the steps it met
+        # that it entered itself were not on the path before it.
+        self._path.difference_update(self._trail[place] for place in places)
+        walked = end
+        shared: _SharedTrail | None = None
+        for place, own in zip(reversed(places), reversed(walks), strict=True):
+            walked = own.joined(walked)
+            step = self._trail[place]
+            if not walked.cut:
+                self._settled[step] = qn
+                continue
+            if self._kept >= _CUT_WALK_BUDGET:
+                # No cut walk is kept or taken again past the budget, so
+                # what this one met is never read.
+                walked = _CUT
+                continue
+            if shared is None:
+                # Made at the last step a cycle cut, once: every step
+                # before it was cut too, as a cut walk's steps all are.
+                shared = _SharedTrail(self._trail, places[0])
+                self._kept += len(shared.steps)
+            walked = _Walked(cut=True, met=shared.not_entered(walked.met, place))
+            self._kept += len(walked.met)
+            self._cut[step] = _CutWalk(
+                qn, walked.met, shared.steps, shared.first(place)
+            )
+        if places and (not walked.cut or self._kept >= _CUT_WALK_BUDGET):
+            # A walk that met no step on the path ends the same wherever it
+            # is reached, which is why it is settled, so the cut walks around
+            # it need not stay off the steps it entered. Past the budget no
+            # cut walk is kept, so nothing reads the trail again.
+            del self._trail[places[0] :]
+        return walked
+
+    def _exported_as_another(self, qn: str) -> bool:
+        """Whether the module publishes `qn`'s name for another binding.
+
+        `export { beta as renamed }` or `module.exports = { renamed: beta }`
+        beside a local `renamed`: an importer of `renamed` gets `beta`, so
+        the registered local of that name must not end the walk (bot review
+        on PR #2994).
+        """
         module_qn, separator, name = qn.rpartition(cs.SEPARATOR_DOT)
         barrel = js_ts_module_qn(module_qn, self._modules) if separator else None
         if barrel is None:
-            return None, False
+            return False
+        export = self._exports.get(barrel, {}).get(name)
+        return export is not None and export.target != qn
+
+    def _next(self, step: _Step) -> tuple[_Step | None, _Walked]:
+        if step.local:
+            return self._binding(step.qn), _UNCUT
+        return self._export(step.qn)
+
+    def _export(self, qn: str) -> tuple[_Step | None, _Walked]:
+        module_qn, separator, name = qn.rpartition(cs.SEPARATOR_DOT)
+        if not separator:
+            return None, _UNCUT
+        barrel = js_ts_module_qn(module_qn, self._modules)
+        if barrel is None:
+            # `math.add` where `math` is a namespace a barrel re-exports
+            # (`export * as math from "./math"`): the member is looked up in
+            # the module the namespace names (issue #3249).
+            namespace, walked = self.follow(module_qn)
+            if (
+                namespace == module_qn
+                or js_ts_module_qn(namespace, self._modules) is None
+            ):
+                return None, walked
+            return (
+                _Step(f"{namespace}{cs.SEPARATOR_DOT}{name}", local=False),
+                walked,
+            )
         if (export := self._exports.get(barrel, {}).get(name)) is not None:
-            return _Step(export.target, export.local), False
+            return (
+                _Step(
+                    export.target,
+                    export.local,
+                    module=isinstance(export, JsNamespaceExport),
+                ),
+                _UNCUT,
+            )
         # `export *` passes on every name a source exports except `default`.
         if name == cs.TS_EXPORT_DEFAULT:
-            return None, False
-        star, cut = self._star_source(barrel, name)
-        return (_Step(star, local=False) if star is not None else None), cut
+            return None, _UNCUT
+        star, walked = self._star_source(barrel, name)
+        if star is None:
+            return None, walked
+        # A namespace another module exports, passed on by `export *`.
+        return _Step(star, local=False, module=star in self._modules), walked
 
     def _binding(self, qn: str) -> _Step | None:
         # A binding the module exports but does not define is an import of
@@ -157,21 +373,33 @@ class _ReexportWalk:
         imported = self._imports.get(module_qn, {}).get(name)
         return _Step(imported, local=False) if imported is not None else None
 
-    def _star_source(self, barrel: str, name: str) -> tuple[str | None, bool]:
+    def _star_source(self, barrel: str, name: str) -> tuple[str | None, _Walked]:
         # Each `export * from` source may export the name, itself possibly
         # through further barrels. Two that reach different definitions make
         # the name ambiguous, and TypeScript exports neither, so nothing is
         # guessed; one reached along two paths is one binding. A declaration
-        # its module does not export is never passed on.
+        # its module does not export is never passed on. A namespace a source
+        # exports (`export * as math`) reaches a module, which is passed on
+        # too; a name no export moved stays put even where it spells one.
         reached: set[str] = set()
+        # Gathered in place and frozen once: joining each source's walk into
+        # a new set copied the growing one per source, the square of their
+        # number for a barrel that stars a long chain (review on #4017).
         cut = False
+        met: set[_Step] = set()
         for key, source in self._imports.get(barrel, {}).items():
             if not key.startswith(cs.IMPORTED_NAME_WILDCARD):
                 continue
-            target, branch_cut = self.follow(f"{source}{cs.SEPARATOR_DOT}{name}")
-            cut = cut or branch_cut
-            if target in self._registry and not self._registry.is_module_private(
-                target
+            exported = f"{source}{cs.SEPARATOR_DOT}{name}"
+            target, branch = self.follow(exported)
+            cut = cut or branch.cut
+            met.update(branch.met)
+            if (
+                target in self._registry
+                and not self._registry.is_module_private(target)
+            ) or (
+                target != exported and js_ts_module_qn(target, self._modules) == target
             ):
                 reached.add(target)
-        return (reached.pop() if len(reached) == 1 else None), cut
+        target = reached.pop() if len(reached) == 1 else None
+        return target, _Walked(cut=cut, met=frozenset(met))

@@ -1,0 +1,17 @@
+> tools/call definition {"qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.help"}
+isError: false
+--- text
+{
+  "label": "Function",
+  "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.help",
+  "path": "Cli/Basic.lean",
+  "start_line": 1176,
+  "end_line": 1184,
+  "start_col": 4,
+  "name_line": 1176,
+  "decorators": [],
+  "name": "help",
+  "docstring": "Renders the help for `c`.",
+  "source": "def help (c : Cmd) : String :=\n      lines #[\n        c.metaDataInfo,\n        \"\\n\" ++ c.usageInfo,\n        \"\\n\" ++ c.flagInfo,\n        (if \u00acc.meta.positionalArgs.isEmpty \u2228 c.meta.hasVariableArg then \"\\n\" else \"\") ++ c.positionalArgInfo,\n        (if \u00acc.subCmds.isEmpty then \"\\n\" else \"\") ++ c.subCommandInfo,\n        (if c.meta.hasFurtherInformation then \"\\n\" else \"\") ++ optStr c.meta.furtherInformation?\n      ]",
+  "found": true
+}

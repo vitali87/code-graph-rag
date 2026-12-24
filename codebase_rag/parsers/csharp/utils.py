@@ -1,21 +1,28 @@
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from functools import lru_cache
 from types import MappingProxyType
+from typing import NamedTuple
 
 from tree_sitter import Node
 
 from ... import constants as cs
-from ...types_defs import PropertyDict
-from ..utils import safe_decode_text
+from ...types_defs import (
+    CSharpCallShape,
+    CSharpGenericBase,
+    CSharpGenericShape,
+    PropertyDict,
+)
+from ..param_slots import csharp_param_slots
+from ..utils import safe_decode_text, strip_angle_type_arguments
 
 
 def _first_attribute_list(node: Node) -> Node | None:
     # First attribute_list in document order anywhere under `node` (pre-order
     # DFS), so an attribute nested in an inner `#if` (a conditional block
     # inside another) is still found, not only an immediate grandchild.
-    if node.type == cs.TS_CSHARP_ATTRIBUTE_LIST:
+    if node.type == "attribute_list":
         return node
     for child in node.children:
         if (found := _first_attribute_list(child)) is not None:
@@ -38,7 +45,7 @@ def definition_start_point(node: Node) -> tuple[int, int]:
     point that is nowhere in the source (issue #1071).
     """
     for child in node.children:
-        if child.type == cs.TS_CSHARP_PREPROC_IF_IN_ATTR_LIST:
+        if child.type == "preproc_if_in_attribute_list":
             if (attr_list := _first_attribute_list(child)) is not None:
                 return attr_list.start_point[0] + 1, attr_list.start_point[1]
             continue
@@ -52,16 +59,7 @@ def _normalize_type_name(text: str) -> str:
     # binds), and whitespace, so a parameter signature is stable and matches
     # the registered, generic-free type names. Array brackets are kept (they
     # distinguish overloads).
-    normalized: list[str] = []
-    generic_depth = 0
-    for char in text:
-        if char == cs.CHAR_ANGLE_OPEN:
-            generic_depth += 1
-        elif char == cs.CHAR_ANGLE_CLOSE and generic_depth:
-            generic_depth -= 1
-        elif generic_depth == 0:
-            normalized.append(char)
-    return "".join(normalized).strip().rstrip(cs.CHAR_QUESTION_MARK)
+    return strip_angle_type_arguments(text).strip().rstrip(cs.CHAR_QUESTION_MARK)
 
 
 def strip_generic_arguments(text: str) -> str:
@@ -70,16 +68,7 @@ def strip_generic_arguments(text: str) -> str:
     `Lib.Util<int>.Helper<T>` -> `Lib.Util.Helper`: unlike a cut at the
     first `<`, a generic NON-LEAF segment keeps the segments after it.
     """
-    out: list[str] = []
-    depth = 0
-    for ch in text:
-        if ch == cs.CHAR_ANGLE_OPEN:
-            depth += 1
-        elif ch == cs.CHAR_ANGLE_CLOSE:
-            depth = max(depth - 1, 0)
-        elif depth == 0:
-            out.append(ch)
-    return "".join(out).replace(" ", "")
+    return strip_angle_type_arguments(text).replace(" ", "")
 
 
 def leaf_type_segment(text: str) -> str:
@@ -170,6 +159,37 @@ def annotate_type_ref(text: str) -> str:
     return type_ref(_normalize_type_name(text), generic_arity_of_type_text(text))
 
 
+def array_element_text(type_text: str) -> str | None:
+    """The element type of an array type: `T[]` and `T[,]` give `T`, a
+    jagged `T[][]` gives `T[]`; a type that is no array gives None."""
+    text = type_text.strip().removesuffix(cs.CHAR_QUESTION_MARK)
+    if not text.endswith(cs.CSHARP_ARRAY_RANK_CLOSE):
+        return None
+    element, rank, _ = text.rpartition(cs.CSHARP_ARRAY_RANK_OPEN)
+    if not rank:
+        return None
+    return element.strip() or None
+
+
+def collection_element_text(type_text: str) -> str | None:
+    """The element type a `foreach` over a value of `type_text` binds: an
+    array's element type, and `T` for a known one-argument collection
+    (`List<T>`, `IEnumerable<T>`); anything else gives None (issue #2938)."""
+    if (element := array_element_text(type_text)) is not None:
+        return element
+    text = type_text.strip().removesuffix(cs.CHAR_QUESTION_MARK)
+    head, angle, rest = text.partition(cs.CHAR_ANGLE_OPEN)
+    if (
+        not angle
+        or not rest.endswith(cs.CHAR_ANGLE_CLOSE)
+        or head.strip().rsplit(cs.SEPARATOR_DOT, 1)[-1]
+        not in cs.CSHARP_ENUMERABLE_GENERICS
+        or generic_arity_of_type_text(text) != 1
+    ):
+        return None
+    return rest[: -len(cs.CHAR_ANGLE_CLOSE)].strip() or None
+
+
 def type_ref(name: str, arity: int) -> str:
     return f"{name}{GENERIC_ARITY_MARKER}{arity}" if arity else name
 
@@ -182,6 +202,11 @@ def split_type_ref(name: str) -> tuple[str, int]:
     return name, 0
 
 
+def normalize_csharp_type_text(text: str) -> str:
+    """A written type's normalized name (`normalize_csharp_type_name`)."""
+    return _normalize_type_name(text)
+
+
 def normalize_csharp_type_name(type_node: Node) -> str | None:
     # A type node's normalized name (generic-free, nullable-stripped) or
     # None for unnameable types (`void` callers never chain off it, but a
@@ -190,25 +215,497 @@ def normalize_csharp_type_name(type_node: Node) -> str | None:
     return _normalize_type_name(text) if text else None
 
 
+def written_parameter_type(text: str) -> str:
+    """A parameter's type as overload ranking reads it: as a signature
+    spells it (`signature_type_name`), without a `params` mark, and with the
+    trailing `?` a signature drops kept, since a struct's or a type
+    parameter's `?` may be `Nullable<T>` (`M<T>(T? x) where T : struct`)."""
+    written = text.strip().removeprefix(cs.CSHARP_PARAMS_PREFIX).strip()
+    spelled = signature_type_name(written)
+    if written.endswith(cs.CHAR_QUESTION_MARK) and not spelled.endswith(
+        cs.CHAR_QUESTION_MARK
+    ):
+        return f"{spelled}{cs.CHAR_QUESTION_MARK}"
+    return spelled
+
+
+def signature_type_name(text: str, lifts: Mapping[str, bool] | None = None) -> str:
+    """A type as a method signature spells it: `Ctx< T >?` -> `Ctx<T>`.
+
+    Generic arguments are kept, because `Validate(Ctx<T>)` and
+    `Validate(Ctx)` are two overloads and erasing them made the second a
+    line-suffixed duplicate of the first (issue #2619). They get one
+    canonical spacing so two spellings of a type name one overload. A
+    trailing nullable `?` is dropped as the type maps drop it, except on a
+    known value type: `int?` is `Nullable<int>`, so `F(int)` and `F(int?)`
+    are two overloads (CodeRabbit, PR 2814). `lifts` are the type parameters
+    in scope where the type is written (`nullable_lifts`): a `?` on one is
+    kept as its constraint makes it `Nullable<T>`, whatever type its name
+    also names (`M<String>(String?) where String : struct`; Greptile review
+    of PR 2814).
+    """
+    collapsed = cs.CHAR_SPACE.join(text.split())
+    out: list[str] = []
+    depth = 0
+    for index, char in enumerate(collapsed):
+        if char == cs.CHAR_SPACE:
+            if _drops_signature_space(out, collapsed[index + 1 : index + 2], depth):
+                continue
+        elif char == cs.CHAR_ANGLE_OPEN:
+            depth += 1
+        elif char == cs.CHAR_ANGLE_CLOSE and depth:
+            depth -= 1
+        out.append(char)
+        if char == cs.CHAR_COMMA and depth:
+            out.append(cs.CHAR_SPACE)
+    return _nullable_spelled("".join(out).strip(), lifts)
+
+
+def _nullable_spelled(spelled: str, lifts: Mapping[str, bool] | None) -> str:
+    # `spelled` with its trailing `?` kept only where it makes the type
+    # `Nullable<T>`: on a type parameter in scope as `lifts` say, else on a
+    # known value type.
+    underlying = spelled.rstrip(cs.CHAR_QUESTION_MARK)
+    if underlying == spelled:
+        return underlying
+    lifted = lifts.get(underlying) if lifts is not None else None
+    if lifted is None:
+        lifted = _is_nullable_value_type(underlying)
+    return f"{underlying}{cs.CSHARP_NULLABLE_SUFFIX}" if lifted else underlying
+
+
+def _is_nullable_value_type(underlying: str) -> bool:
+    # A value tuple (`(int, string)?`) or a known value type, however
+    # qualified (`System.Int32?`).
+    if underlying.startswith(cs.CHAR_PAREN_OPEN):
+        return True
+    return (
+        underlying.removeprefix(cs.CSHARP_SYSTEM_PREFIX)
+        in cs.CSHARP_NULLABLE_VALUE_TYPES
+    )
+
+
+def _drops_signature_space(out: list[str], following: str, depth: int) -> bool:
+    # Whether `signature_type_name` leaves out the space between what it has
+    # written so far and `following`, the character after that space.
+    if following == cs.CHAR_ANGLE_OPEN:
+        return True
+    if not depth:
+        return False
+    if out and out[-1] in cs.CSHARP_SIGNATURE_TIGHT_CHARS + cs.CHAR_SPACE:
+        return True
+    return following in cs.CSHARP_SIGNATURE_TIGHT_CHARS
+
+
 def extract_parameter_type_names(method_node: Node) -> list[str]:
     # The declared type of each parameter, in order, for the method-qn
-    # signature that keeps C# overloads distinct. A `params object[]` tail is
-    # not wrapped in a `parameter` node (grammar quirk); its `array_type`
-    # sits directly under the parameter_list, so capture that too.
-    param_list = method_node.child_by_field_name(cs.FIELD_PARAMETERS)
-    if param_list is None:
+    # signature that keeps C# overloads distinct.
+    slots = csharp_param_slots(method_node)
+    if not slots:
         return []
+    lifts = lifts_in_scope(method_node)
+    return [
+        signature_type_name(name, lifts)
+        for slot in slots
+        if not slot.is_unreadable
+        and slot.type_node is not None
+        and slot.type_node.text
+        and (name := safe_decode_text(slot.type_node))
+    ]
+
+
+def nullable_lifts(
+    names: Iterable[str], constraints: Iterable[tuple[str, str]], lifted: bool
+) -> dict[str, bool]:
+    """Whether a `?` on each of `names`, the type parameters one declaration
+    declares, makes it `Nullable<T>` (True) or only annotates it (False), as
+    its `where` clauses (`constraints`) say: `struct` and `unmanaged` make
+    it `Nullable<T>`, and C# 9 reads a `?` on any other type parameter as an
+    annotation, save in an override or an explicit implementation
+    (`lifted`), where it is `Nullable<T>` short of a `class` or `default`
+    constraint (Greptile review of PR 2814)."""
+    kinds: dict[str, set[str]] = {name: set() for name in names}
+    for name, bound in constraints:
+        if name in kinds:
+            kinds[name].add(bound)
+    return {
+        name: bool(bound & cs.CSHARP_LIFTING_CONSTRAINTS)
+        or (lifted and not bound & cs.CSHARP_ANNOTATING_CONSTRAINTS)
+        for name, bound in kinds.items()
+    }
+
+
+def declared_lifts(declaration: Node) -> dict[str, bool]:
+    """`nullable_lifts` of the type parameters a declaration declares."""
+    names = [
+        name
+        for child in declaration.children
+        if child.type == cs.TS_CSHARP_TYPE_PARAMETER_LIST
+        for name in type_parameter_names(child)
+    ]
+    if not names:
+        return {}
+    return nullable_lifts(
+        names, type_parameter_constraints(declaration), _reads_base_member(declaration)
+    )
+
+
+def _reads_base_member(declaration: Node) -> bool:
+    # Whether a declaration overrides or explicitly implements a member,
+    # whose `T?` C# 9 reads as `Nullable<T>` when nothing else is said.
+    if declaration.type != cs.TS_CSHARP_METHOD_DECLARATION:
+        return False
+    return explicit_interface_name(declaration) is not None or any(
+        child.type == cs.TS_CSHARP_MODIFIER
+        and safe_decode_text(child) == cs.TS_CSHARP_MODIFIER_OVERRIDE
+        for child in declaration.children
+    )
+
+
+def call_shape_lifts(shape: CSharpCallShape | None, method_qn: str) -> dict[str, bool]:
+    """`nullable_lifts` of the type parameters a method declares itself, as
+    its call shape records them; none when the shape is not known."""
+    if shape is None:
+        return {}
+    return nullable_lifts(
+        shape.type_parameters,
+        shape.constraints,
+        shape.overrides or is_explicit_member_qn(method_qn),
+    )
+
+
+def lifts_in_scope(node: Node) -> dict[str, bool]:
+    """`declared_lifts` of every declaration from `node` out, which shadows
+    a type parameter of the same name further out."""
+    found: dict[str, bool] = {}
+    current: Node | None = node
+    while current is not None:
+        if current.type in cs.CSHARP_GENERIC_DECLARATIONS:
+            for name, lifted in declared_lifts(current).items():
+                found.setdefault(name, lifted)
+        current = current.parent
+    return found
+
+
+def explicit_interface_name(member_node: Node) -> str | None:
+    """The interface an explicit implementation names, as written:
+    `int IValidator.Validate(Ctx c)` -> `IValidator`; None for any other
+    member."""
+    for child in member_node.children:
+        if child.type == cs.TS_CSHARP_EXPLICIT_INTERFACE_SPECIFIER:
+            named = child.named_children
+            text = safe_decode_text(named[0]) if named else None
+            return signature_type_name(text) if text else None
+    return None
+
+
+def member_qn_leaf(member_node: Node) -> str | None:
+    """The leaf a C# member registers under when its bare name is not enough.
+
+    Parameters give `Validate(Ctx<T>)`, keeping overloads apart. An explicit
+    interface implementation is prefixed with its interface,
+    `IValidator#Validate(Ctx)`: C# reaches it only through that interface,
+    so it is not an overload of the class's own `Validate` and must not
+    share their name (issue #2619). None for a parameterless member that
+    implements nothing explicitly, whose bare name is its leaf.
+    """
+    name, params = extract_method_signature(member_node)
+    if not name:
+        return None
+    if interface := explicit_interface_name(member_node):
+        separator = cs.CSHARP_EXPLICIT_IMPL_SEPARATOR
+        name = f"{interface.replace(cs.SEPARATOR_DOT, separator)}{separator}{name}"
+    elif not params:
+        return None
+    signature = (
+        f"{cs.CHAR_PAREN_OPEN}{cs.SEPARATOR_COMMA_SPACE.join(params)}{cs.CHAR_PAREN_CLOSE}"
+        if params
+        else ""
+    )
+    return f"{name}{signature}"
+
+
+def _base_type_name(node: Node | None) -> Node | None:
+    # The name a base list entry writes its type arguments on: a qualified
+    # base's last segment, a record's positional base's type.
+    while node is not None and node.type in (
+        cs.TS_CSHARP_QUALIFIED_NAME,
+        cs.TS_CSHARP_PRIMARY_CONSTRUCTOR_BASE_TYPE,
+    ):
+        node = (
+            node.child_by_field_name(cs.FIELD_NAME)
+            if node.type == cs.TS_CSHARP_QUALIFIED_NAME
+            else next(iter(node.named_children), None)
+        )
+    return node
+
+
+def _generic_base(entry: Node, lifts: Mapping[str, bool]) -> CSharpGenericBase | None:
+    # A base list entry that passes type arguments, else None: a plain base
+    # binds no parameter.
+    node = _base_type_name(entry)
+    if node is None or node.type != cs.TS_CSHARP_GENERIC_NAME:
+        return None
+    name_node = next(
+        (c for c in node.children if c.type == cs.TS_CSHARP_IDENTIFIER), None
+    )
+    arg_list = next(
+        (c for c in node.children if c.type == cs.TS_CSHARP_TYPE_ARGUMENT_LIST), None
+    )
+    name = safe_decode_text(name_node) if name_node is not None else None
+    if not name or arg_list is None:
+        return None
+    arguments = tuple(
+        signature_type_name(text, lifts)
+        for arg in arg_list.named_children
+        if (text := safe_decode_text(arg))
+    )
+    return CSharpGenericBase(name, arguments) if arguments else None
+
+
+def type_parameter_constraints(declaration: Node) -> tuple[tuple[str, str], ...]:
+    """(type parameter, type) for each type a declaration's `where` clauses
+    write: `where T : Shape, IThing, new()` -> (("T", "Shape"), ("T",
+    "IThing")). `new()`, `class`, `struct` and the like name no type."""
+    constraints: list[tuple[str, str]] = []
+    for clause in declaration.children:
+        if clause.type != "type_parameter_constraints_clause":
+            continue
+        target = next(
+            (c for c in clause.named_children if c.type == cs.TS_CSHARP_IDENTIFIER),
+            None,
+        )
+        name = safe_decode_text(target) if target is not None else None
+        if name:
+            constraints.extend((name, bound) for bound in _constraint_types(clause))
+    return tuple(constraints)
+
+
+def _constraint_types(clause: Node) -> list[str]:
+    # The types one `where` clause constrains its parameter to, and the
+    # kind it constrains it to (`struct`, `class`, `unmanaged`).
     types: list[str] = []
-    for child in param_list.children:
-        type_node: Node | None = None
-        if child.type == cs.TS_CSHARP_PARAMETER:
-            type_node = child.child_by_field_name(cs.FIELD_TYPE)
-        elif child.type == cs.TS_CSHARP_ARRAY_TYPE:
-            type_node = child
-        if type_node is not None and type_node.text:
-            if name := safe_decode_text(type_node):
-                types.append(_normalize_type_name(name))
+    for constraint in clause.named_children:
+        if constraint.type != "type_parameter_constraint":
+            continue
+        inner = next(iter(constraint.named_children), None)
+        if inner is None:
+            if kind := _kind_constraint(constraint):
+                types.append(kind)
+            continue
+        if inner.type == "constructor_constraint":
+            continue
+        text = safe_decode_text(inner)
+        if text in cs.CSHARP_KIND_CONSTRAINTS:
+            types.append(text)
+        elif text and text not in cs.CSHARP_KEYWORD_CONSTRAINTS:
+            types.append(signature_type_name(text))
     return types
+
+
+def _kind_constraint(constraint: Node) -> str | None:
+    # The kind a keyword constraint writes: `class?` is `class`.
+    keyword = next(iter(constraint.children), None)
+    text = safe_decode_text(keyword) if keyword is not None else None
+    return text if text in cs.CSHARP_KIND_CONSTRAINTS else None
+
+
+def type_parameter_names(parameter_list: Node | None) -> tuple[str, ...]:
+    """The names a `type_parameter_list` declares: `<[A] T, out U>` ->
+    ("T", "U"); () for no list."""
+    if parameter_list is None:
+        return ()
+    return tuple(
+        name
+        for param in parameter_list.named_children
+        if (name := safe_decode_text(param.child_by_field_name(cs.FIELD_NAME)))
+    )
+
+
+def type_parameter_variances(parameter_list: Node | None) -> tuple[str, ...]:
+    """The variance each parameter of a `type_parameter_list` declares, in
+    order: `<out T, in U, V>` -> ("out", "in", ""). () when none varies, as
+    a class's or a method's never do."""
+    if parameter_list is None:
+        return ()
+    variances = tuple(
+        next((c.type for c in param.children if c.type in cs.CSHARP_VARIANCES), "")
+        for param in parameter_list.named_children
+        if safe_decode_text(param.child_by_field_name(cs.FIELD_NAME))
+    )
+    return variances if any(variances) else ()
+
+
+def is_value_type_declaration(type_node: Node) -> bool:
+    """Whether a type declaration declares a value type: a struct, or a
+    `record struct`, which tree-sitter parses as a record."""
+    if type_node.type == cs.TS_CSHARP_STRUCT_DECLARATION:
+        return True
+    return type_node.type == cs.TS_CSHARP_RECORD_DECLARATION and any(
+        child.type == "struct" for child in type_node.children
+    )
+
+
+def generic_shape(type_node: Node) -> CSharpGenericShape | None:
+    """`class PersonValidator : Inline<Person>` -> no parameters and the
+    base `Inline<Person>`; `class Inline<T> : Validator<T>` -> `T` and
+    `Validator<T>`; `interface IBox<out T>` -> `T`, covariant; a struct ->
+    a value type. None for a reference type that takes and passes no type
+    argument, which is most of them."""
+    parameters: list[str] = []
+    variances: tuple[str, ...] = ()
+    entries: list[Node] = []
+    for child in type_node.children:
+        if child.type == cs.TS_CSHARP_TYPE_PARAMETER_LIST:
+            parameters.extend(type_parameter_names(child))
+            variances = type_parameter_variances(child)
+        elif child.type == cs.TS_CSHARP_BASE_LIST:
+            entries.extend(child.named_children)
+    lifts = lifts_in_scope(type_node)
+    bases = tuple(
+        base for entry in entries if (base := _generic_base(entry, lifts)) is not None
+    )
+    # An enum's base list writes its underlying type, which is no base.
+    written = [
+        text
+        for entry in entries
+        if type_node.type != cs.TS_CSHARP_ENUM_DECLARATION
+        and (text := _written_base(entry))
+    ]
+    if (implicit := _implicit_base(type_node, parameters)) is not None:
+        written.append(implicit)
+    value_type = is_value_type_declaration(type_node)
+    indexers = _declared_indexers(type_node)
+    if not (parameters or bases or value_type or written or indexers):
+        return None
+    return CSharpGenericShape(
+        tuple(parameters),
+        bases,
+        variances,
+        value_type,
+        tuple(written),
+        indexers,
+        type_parameter_constraints(type_node),
+    )
+
+
+def _declared_indexers(type_node: Node) -> tuple[str, ...]:
+    # Each indexer the type's body declares, as `indexer_entry` stores it.
+    # Local import: the parameter readers import this module.
+    from ..parameter_nodes import csharp_call_shape
+
+    body = type_node.child_by_field_name(cs.FIELD_BODY)
+    if body is None:
+        return ()
+    indexers: list[str] = []
+    for member in body.named_children:
+        # An explicit interface implementation (`Left IA.this[int i]`) is
+        # reached through the interface alone, never the type's own index.
+        if member.type != cs.TS_CSHARP_INDEXER_DECLARATION or any(
+            child.type == cs.TS_CSHARP_EXPLICIT_INTERFACE_SPECIFIER
+            for child in member.children
+        ):
+            continue
+        returned = safe_decode_text(member.child_by_field_name(cs.FIELD_TYPE))
+        if not returned or member.child_by_field_name(cs.FIELD_PARAMETERS) is None:
+            continue
+        indexers.append(
+            indexer_entry(written_parameter_type(returned), csharp_call_shape(member))
+        )
+    return tuple(indexers)
+
+
+def indexer_entry(returned: str, shape: CSharpCallShape) -> str:
+    """An indexer as a type's shape keeps it: its return type, then each
+    parameter's passing mode, written type and name, the name marked as
+    `positional_params` marks a method's (`b?` defaulted, `...xs` a `params`
+    tail), so a named, defaulted or expanded index binds it as a call's
+    arguments bind a method: `Left this[in int a, string b = "x"]` ->
+    `Left=>in int a, string b?`."""
+    last = len(shape.types) - 1
+    parameters = []
+    for index, (written, name) in enumerate(
+        zip(shape.types, shape.names, strict=False)
+    ):
+        if shape.variadic and index == last:
+            marked = f"{cs.POSITIONAL_REST_PREFIX}{name}"
+        elif index >= shape.required:
+            marked = f"{name}{cs.POSITIONAL_OPTIONAL_SUFFIX}"
+        else:
+            marked = name
+        mode = shape.modes[index] if index < len(shape.modes) else ""
+        parameters.append(" ".join(part for part in (mode, written, marked) if part))
+    return (
+        f"{returned}{cs.CSHARP_STORED_PAIR_SEPARATOR}"
+        f"{cs.SEPARATOR_COMMA_SPACE.join(parameters)}"
+    )
+
+
+def _implicit_base(type_node: Node, parameters: list[str]) -> str | None:
+    # A record's `IEquatable<>` of itself, which no base list writes; None
+    # for any other type.
+    if type_node.type != cs.TS_CSHARP_RECORD_DECLARATION:
+        return None
+    name = safe_decode_text(type_node.child_by_field_name(cs.FIELD_NAME))
+    if not name:
+        return None
+    own = (
+        f"{cs.CHAR_ANGLE_OPEN}{cs.SEPARATOR_COMMA_SPACE.join(parameters)}{cs.CHAR_ANGLE_CLOSE}"
+        if parameters
+        else ""
+    )
+    return f"{'System.IEquatable'}{cs.CHAR_ANGLE_OPEN}{name}{own}{cs.CHAR_ANGLE_CLOSE}"
+
+
+def _written_base(entry: Node) -> str | None:
+    # A base list entry's type as written: a record's positional base
+    # (`Animal(Name)`) by its type alone.
+    if entry.type == cs.TS_CSHARP_PRIMARY_CONSTRUCTOR_BASE_TYPE:
+        entry = next(iter(entry.named_children), entry)
+    text = safe_decode_text(entry)
+    return signature_type_name(text) if text else None
+
+
+def is_explicit_member_qn(qn: str) -> bool:
+    """Whether a C# method qn names an explicit interface implementation:
+    its last segment, cut before the parameter list, spells the interface
+    with `#` (`Runner.IRun#Go(int)`), which no C# identifier holds."""
+    head = qn.split(cs.CHAR_PAREN_OPEN, 1)[0]
+    return cs.CSHARP_EXPLICIT_IMPL_SEPARATOR in head.rpartition(cs.SEPARATOR_DOT)[2]
+
+
+def split_explicit_member(leaf: str) -> tuple[str, str] | None:
+    """(`IValidator`, `Validate(Ctx)`) for the leaf `IValidator#Validate(Ctx)`.
+
+    The interface comes back with its dots restored; None for a leaf that
+    is not an explicit interface implementation.
+    """
+    head, paren, params = leaf.partition(cs.CHAR_PAREN_OPEN)
+    interface, separator, name = head.rpartition(cs.CSHARP_EXPLICIT_IMPL_SEPARATOR)
+    if not (separator and interface and name):
+        return None
+    return (
+        interface.replace(separator, cs.SEPARATOR_DOT),
+        f"{name}{paren}{params}",
+    )
+
+
+def names_interface(written: str, interface_path: str, interface_arity: int) -> bool:
+    """Whether the interface an explicit implementation spells (`IRun`,
+    `B.IRun`, `IRun<T>`) can be the one whose namespace-qualified name is
+    `interface_path` (`B.IRun`).
+
+    Every segment the spelling writes must agree, so `A.IRun.Go` and
+    `B.IRun.Go` on one class stay with their own interfaces (issue #2619),
+    and so must the generic arity.
+    """
+    path = written.rpartition(cs.SEPARATOR_DOUBLE_COLON)[2]
+    segments = strip_generic_arguments(path).split(cs.SEPARATOR_DOT)
+    target = strip_generic_arguments(interface_path).split(cs.SEPARATOR_DOT)
+    return (
+        target[-len(segments) :] == segments
+        and generic_arity_of_type_text(path) == interface_arity
+    )
 
 
 _CSHARP_TYPE_DECLARATIONS = frozenset(
@@ -317,6 +814,46 @@ def arity_qualified_name(type_node: Node, name: str) -> str:
     while root.parent is not None:
         root = root.parent
     return type_ref(name, arity) if type_node.id in _arity_twin_ids(root) else name
+
+
+def _enclosing_type_nodes(node: Node) -> tuple[list[str], list[Node]]:
+    # (namespace segments, enclosing type declarations) of `node`,
+    # outermost first — the node form of `_enclosing_scopes`, so each
+    # enclosing type's own arity spelling can be read from it.
+    namespaces: list[str] = []
+    types: list[Node] = []
+    current = node.parent
+    while current is not None:
+        scope = _scope_of(current)
+        if scope is not None:
+            if scope[0]:
+                namespaces.append(scope[1])
+            else:
+                types.append(current)
+        current = current.parent
+    namespaces.reverse()
+    types.reverse()
+    return namespaces, types
+
+
+def arity_qualified_path(type_node: Node) -> str | None:
+    """`N1.Outer`1.Widget` for a type declaration: namespace, enclosing
+    types and own name, each type segment spelled as the definition pass
+    registers it (issue #2579). `namespace_qualified_name` spells every
+    segment plain, so a nested type inside a generic twin would resolve
+    to its non-generic namesake (issue #3339). None for a declaration
+    with no name: its enclosing path alone would be the key of the type
+    that encloses it (bot review)."""
+    own = _declared_name(type_node)
+    if not own:
+        return None
+    namespaces, enclosing = _enclosing_type_nodes(type_node)
+    segments = [
+        *namespaces,
+        *(arity_qualified_name(node, _declared_name(node) or "") for node in enclosing),
+        arity_qualified_name(type_node, own),
+    ]
+    return cs.SEPARATOR_DOT.join(segments)
 
 
 @lru_cache(maxsize=cs.CSHARP_ARITY_TWIN_CACHE_SIZE)
@@ -525,6 +1062,33 @@ def _declared_fields(member: Node) -> list[tuple[str, str]]:
     return declared
 
 
+def member_type_map(type_node: Node) -> dict[str, str]:
+    """{field or property name: type name} of a type declaration: its body's
+    members (`build_field_type_map`) and, for a record, its positional
+    parameters, which are public properties of it."""
+    field_types = build_field_type_map(type_node) or {}
+    if type_node.type == cs.TS_CSHARP_RECORD_DECLARATION:
+        _record_parameter_types(type_node, field_types)
+    return field_types
+
+
+def _record_parameter_types(member_node: Node, field_types: dict[str, str]) -> None:
+    # A record's positional parameters ARE public properties of
+    # the record type; record them as members so receiver typing
+    # and the delegate-invoke gate see them (`Callback();` on a
+    # record param is Action.Invoke, not a first-party call).
+    for pl in member_node.children:
+        if pl.type != cs.TS_CSHARP_PARAMETER_LIST:
+            continue
+        for prm in pl.children:
+            if prm.type != cs.TS_CSHARP_PARAMETER:
+                continue
+            pname = safe_decode_text(prm.child_by_field_name(cs.FIELD_NAME))
+            ptype = safe_decode_text(prm.child_by_field_name(cs.FIELD_TYPE))
+            if pname and ptype:
+                field_types.setdefault(pname, annotate_type_ref(ptype))
+
+
 def build_field_type_map(class_node: Node) -> dict[str, str]:
     # {field-or-property name: type name} for members declared directly on
     # this class body, recorded at ingestion so a receiver typed to a field
@@ -543,6 +1107,28 @@ def build_field_type_map(class_node: Node) -> dict[str, str]:
     return fields
 
 
+def implicit_conversion(method_node: Node) -> tuple[str, str] | None:
+    """(source, target) as written for `implicit operator Target(Source s)`;
+    None for any other member, an `explicit` operator included."""
+    if method_node.type != cs.TS_CSHARP_CONVERSION_OPERATOR_DECLARATION or not any(
+        child.type == "implicit" for child in method_node.children
+    ):
+        return None
+    target = safe_decode_text(method_node.child_by_field_name(cs.TS_CSHARP_FIELD_TYPE))
+    params = method_node.child_by_field_name(cs.FIELD_PARAMETERS)
+    source = next(
+        (
+            safe_decode_text(c.child_by_field_name(cs.FIELD_TYPE))
+            for c in (params.named_children if params is not None else ())
+            if c.type == cs.TS_CSHARP_PARAMETER
+        ),
+        None,
+    )
+    if not (target and source):
+        return None
+    return signature_type_name(source), signature_type_name(target)
+
+
 def _operator_name(method_node: Node) -> str | None:
     """`operator_<symbol>` / `operator_<target-type>`, or None for a non-operator.
 
@@ -550,7 +1136,7 @@ def _operator_name(method_node: Node) -> str | None:
     `operator` field (binary and unary) or the `type` field (conversion).
     """
     if method_node.type == cs.TS_CSHARP_OPERATOR_DECLARATION:
-        field = cs.TS_CSHARP_FIELD_OPERATOR
+        field = "operator"
     elif method_node.type == cs.TS_CSHARP_CONVERSION_OPERATOR_DECLARATION:
         field = cs.TS_CSHARP_FIELD_TYPE
     else:
@@ -617,12 +1203,20 @@ _NAME_BINDERS = frozenset(
         cs.TS_CSHARP_VARIABLE_DECLARATOR,
         cs.TS_CSHARP_PARAMETER,
         cs.TS_CSHARP_DECLARATION_PATTERN,
+        cs.TS_CSHARP_RECURSIVE_PATTERN,
         cs.TS_CSHARP_DECLARATION_EXPRESSION,
         cs.TS_CSHARP_CATCH_DECLARATION,
         cs.TS_CSHARP_PROPERTY_DECLARATION,
         cs.TS_CSHARP_FROM_CLAUSE,
         cs.TS_CSHARP_TUPLE_PATTERN,
+        # A `params T[] xs` tail sits in the list itself, not in a `parameter`.
+        cs.TS_CSHARP_PARAMETER_LIST,
     }
+)
+# Query clauses whose range variable has no `name` field: `let y = ...`,
+# `join z in zs ...` and `... into g`.
+_UNNAMED_QUERY_BINDERS = frozenset(
+    {cs.TS_CSHARP_LET_CLAUSE, cs.TS_CSHARP_JOIN_CLAUSE, cs.TS_CSHARP_JOIN_INTO_CLAUSE}
 )
 _TYPE_DECLARATIONS = frozenset(
     {
@@ -645,26 +1239,39 @@ _FIELD_DECLARATIONS = frozenset(
 _VALUE_SCOPES = frozenset(
     {
         cs.TS_CSHARP_BLOCK,
-        cs.TS_CSHARP_FOR_STATEMENT,
+        "for_statement",
         cs.TS_CSHARP_FOREACH_STATEMENT,
-        cs.TS_CSHARP_USING_STATEMENT,
-        cs.TS_CSHARP_CATCH_CLAUSE,
-        cs.TS_CSHARP_WHILE_STATEMENT,
-        cs.TS_CSHARP_DO_STATEMENT,
-        cs.TS_CSHARP_FIXED_STATEMENT,
-        cs.TS_CSHARP_SWITCH_BODY,
-        cs.TS_CSHARP_SWITCH_EXPRESSION_ARM,
+        "using_statement",
+        "catch_clause",
+        "while_statement",
+        "do_statement",
+        "fixed_statement",
+        "switch_body",
+        "switch_expression_arm",
         cs.TS_CSHARP_QUERY_EXPRESSION,
         *cs.TS_CSHARP_NESTED_SCOPE_TYPES,
     }
 )
 # Statements whose embedded statement, not being part of a statement list,
 # is a scope of its own (§7.3): `if (c) M(o is string s);` binds `s` there.
-_EMBEDDING_STATEMENTS = frozenset(
-    {cs.TS_CSHARP_IF_STATEMENT, cs.TS_CSHARP_LOCK_STATEMENT}
-)
+_EMBEDDING_STATEMENTS = frozenset({"if_statement", "lock_statement"})
 # The scans hold a few trees' nodes at most: one file is parsed at a time.
 _SCOPE_CACHE_SIZE = 64
+# Query clauses that declare a range variable of their own.
+_QUERY_CLAUSES = frozenset(
+    {cs.TS_CSHARP_FROM_CLAUSE, cs.TS_CSHARP_LET_CLAUSE, cs.TS_CSHARP_JOIN_CLAUSE}
+)
+# `join z in zs on x equals z`: past its variable, a join holds its source,
+# then the outer and the inner key; any other count is a malformed parse.
+_JOIN_PARTS = 3
+
+
+class _Binder(NamedTuple):
+    """A binder of a value name and the bytes its name is in scope over."""
+
+    node: Node
+    start: int
+    end: int
 
 
 def _text(node: Node | None) -> str | None:
@@ -678,68 +1285,186 @@ def _binding(node: Node) -> str | None:
     parent = node.parent
     if node.type != cs.TS_CSHARP_IDENTIFIER or parent is None:
         return None
+    return _text(node) if _binds_as_name(node, parent) else None
+
+
+def _binds_as_name(node: Node, parent: Node) -> bool:
     if parent.type in _NAME_BINDERS:
-        return (
-            _text(node) if node == parent.child_by_field_name(cs.FIELD_NAME) else None
-        )
+        # A deconstruction `var (a, b)` names each of its elements.
+        return node in parent.children_by_field_name(cs.FIELD_NAME)
     if parent.type == cs.TS_CSHARP_FOREACH_STATEMENT:
-        return (
-            _text(node) if node == parent.child_by_field_name(cs.FIELD_LEFT) else None
-        )
-    if parent.type == cs.TS_CSHARP_LET_CLAUSE:
+        return node == parent.child_by_field_name(cs.FIELD_LEFT)
+    if parent.type in _UNNAMED_QUERY_BINDERS:
+        written = parent.child_by_field_name(cs.FIELD_TYPE)
         first = next(
-            (c for c in parent.named_children if c.type == cs.TS_CSHARP_IDENTIFIER),
+            (
+                c
+                for c in parent.named_children
+                if c.type == cs.TS_CSHARP_IDENTIFIER and c != written
+            ),
             None,
         )
-        return _text(node) if node == first else None
-    return None
+        return node == first
+    # A query continuation's variable sits in the query itself: `into g`.
+    return parent.type == cs.TS_CSHARP_QUERY_EXPRESSION
 
 
 @lru_cache(maxsize=_SCOPE_CACHE_SIZE)
-def _member_values(member: Node) -> Mapping[str, tuple[Node, ...]]:
-    """Every value name bound inside one type member, nested types aside,
-    with the nodes it is in scope over: the scope nearest each binder."""
-    scopes: dict[str, list[Node]] = {}
+def _member_binders(member: Node) -> Mapping[str, tuple[_Binder, ...]]:
+    """Every value name bound inside one type member, nested types aside:
+    each binder of it, with the bytes of the scope nearest that binder."""
+    binders: dict[str, list[_Binder]] = {}
     stack = [(member, member)]
     while stack:
         node, scope = stack.pop()
         if (name := _binding(node)) is not None:
-            scopes.setdefault(name, []).append(scope)
+            start, end = _query_span(node) or (scope.start_byte, scope.end_byte)
+            binders.setdefault(name, []).append(_Binder(node, start, end))
         inner = node if node.type in _VALUE_SCOPES else scope
         stack.extend(
             (child, _child_scope(node, child, inner))
             for child in node.named_children
             if child.type not in _TYPE_DECLARATIONS
         )
-    return MappingProxyType({name: tuple(nodes) for name, nodes in scopes.items()})
+    return MappingProxyType({name: tuple(found) for name, found in binders.items()})
 
 
 def _child_scope(node: Node, child: Node, inner: Node) -> Node:
     """The scope `child` binds into, `inner` being the one inside `node`.
 
-    An embedded statement of an `if` or a `lock` is its own. A case label's
+    A `foreach` variable is in scope in the loop's body alone, so the
+    collection `foreach (var x in x.All())` still reads the outer `x`. An
+    embedded statement of an `if` or a `lock` is its own. A case label's
     pattern and `when` guard bind into their switch section alone, while
     the section's statements bind into the switch body (§7.3).
     """
+    if (
+        node.type == cs.TS_CSHARP_FOREACH_STATEMENT
+        and child == node.child_by_field_name(cs.FIELD_LEFT)
+    ):
+        body = node.child_by_field_name(cs.FIELD_BODY)
+        return body if body is not None else child
     if node.type in _EMBEDDING_STATEMENTS and (
-        child.type == cs.TS_CSHARP_BLOCK
-        or child.type.endswith(cs.CSHARP_STATEMENT_SUFFIX)
+        child.type == cs.TS_CSHARP_BLOCK or child.type.endswith("_statement")
     ):
         return child
-    if node.type == cs.TS_CSHARP_SWITCH_SECTION and (
-        child.type == cs.TS_CSHARP_WHEN_CLAUSE
-        or child.type.endswith(cs.CSHARP_PATTERN_SUFFIX)
+    if node.type == "switch_section" and (
+        child.type == "when_clause" or child.type.endswith("_pattern")
     ):
         return node
     return inner
 
 
-def _member_binds(member: Node, name: str, site: Node) -> bool:
-    """Whether a binder of `name` in `member` is in scope at `site`."""
-    return any(
-        scope.start_byte <= site.start_byte and site.end_byte <= scope.end_byte
-        for scope in _member_values(member).get(name, ())
+def _query_clause(binder: Node) -> Node | None:
+    """The child of its query that declares the range variable `binder`."""
+    parent = binder.parent
+    if parent is None:
+        return None
+    if parent.type == cs.TS_CSHARP_QUERY_EXPRESSION:
+        return binder
+    if parent.type == cs.TS_CSHARP_JOIN_INTO_CLAUSE:
+        return parent.parent
+    return parent if parent.type in _QUERY_CLAUSES else None
+
+
+def _join_inner_key(join: Node, binder: Node) -> Node | None:
+    written = join.child_by_field_name(cs.FIELD_TYPE)
+    parts = [
+        c
+        for c in join.named_children
+        if c not in (written, binder) and c.type != cs.TS_CSHARP_JOIN_INTO_CLAUSE
+    ]
+    return parts[-1] if len(parts) == _JOIN_PARTS else None
+
+
+def _query_span(binder: Node) -> tuple[int, int] | None:
+    """The bytes a query's range variable is in scope over: the clauses
+    after the one declaring it, up to the next continuation (`... into g`),
+    which starts afresh. The declaring clause itself is not, so the source
+    of `from x in x.All()` still reads the outer `x` (bot review on PR
+    #2990). A `join` variable is in scope from its `equals` key on, and only
+    there when the join ends `into` a group."""
+    clause = _query_clause(binder)
+    query = clause.parent if clause is not None else None
+    if clause is None or query is None or query.type != cs.TS_CSHARP_QUERY_EXPRESSION:
+        return None
+    start = clause.end_byte
+    if clause.type == cs.TS_CSHARP_JOIN_CLAUSE and binder.parent == clause:
+        key = _join_inner_key(clause, binder)
+        if key is not None:
+            if _first_named_child(clause, cs.TS_CSHARP_JOIN_INTO_CLAUSE) is not None:
+                return key.start_byte, key.end_byte
+            start = key.start_byte
+    end = next(
+        (
+            c.start_byte
+            for c in query.named_children
+            if c.type == cs.TS_CSHARP_IDENTIFIER and c.start_byte >= clause.end_byte
+        ),
+        query.end_byte,
     )
+    return start, end
+
+
+def _holds(start: int, end: int, site: Node) -> bool:
+    return start <= site.start_byte and site.end_byte <= end
+
+
+def _member_binder(member: Node, name: str, site: Node) -> Node | None:
+    """The binder of `name` in `member` in scope at `site`, the one whose
+    scope is nearest it."""
+    return _innermost(_member_binders(member).get(name, ()), site)
+
+
+def _value_member(site: Node) -> Node | None:
+    """The type member holding `site`, the file's root for a top-level
+    statement, or None in a type's own header."""
+    child, current = site, site.parent
+    while current is not None:
+        if current.type in _TYPE_DECLARATIONS:
+            return None
+        if (
+            current.type == cs.TS_CSHARP_DECLARATION_LIST
+            and current.parent is not None
+            and current.parent.type in _TYPE_DECLARATIONS
+        ):
+            return child
+        child, current = current, current.parent
+    return child
+
+
+def _innermost(found: tuple[_Binder, ...], site: Node) -> Node | None:
+    nearest: _Binder | None = None
+    for candidate in found:
+        if _holds(candidate.start, candidate.end, site) and (
+            nearest is None
+            or (nearest.start <= candidate.start and candidate.end <= nearest.end)
+        ):
+            nearest = candidate
+    return nearest.node if nearest is not None else None
+
+
+def value_binders_at(site: Node) -> dict[str, Node]:
+    """The innermost binder in scope at `site` of each value name that the
+    member holding it binds: a parameter, a local, or a `foreach`, pattern,
+    out, deconstruction, `catch`, lambda or query variable (bot review on PR
+    #2990). A field of the type is not among them."""
+    member = _value_member(site)
+    if member is None:
+        return {}
+    binders = {
+        name: _innermost(found, site) for name, found in _member_binders(member).items()
+    }
+    return {name: binder for name, binder in binders.items() if binder is not None}
+
+
+def value_binder_at(site: Node, name: str) -> Node | None:
+    """The innermost binder of `name` in scope at `site`, as in
+    `value_binders_at`."""
+    member = _value_member(site)
+    if member is None:
+        return None
+    return _innermost(_member_binders(member).get(name, ()), site)
 
 
 def _first_named_child(node: Node, node_type: str) -> Node | None:
@@ -789,22 +1514,37 @@ def _type_values(type_node: Node) -> frozenset[str]:
 
 def binds_value(site: Node, name: str) -> bool:
     """Whether `name` at `site` may name a parameter, local or member value."""
+    current = site.parent
+    while current is not None:
+        if current.type in _TYPE_DECLARATIONS and name in _type_values(current):
+            return True
+        current = current.parent
+    return binds_local(site, name)
+
+
+def binds_local(site: Node, name: str) -> bool:
+    """Whether `name` at `site` may name a parameter or local in scope there:
+    of the type member holding it, or a top-level statement's."""
+    return local_binder(site, name) is not None
+
+
+def local_binder(site: Node, name: str) -> Node | None:
+    """The binder of the parameter or local `name` in scope at `site`, of
+    the type member holding it or a top-level statement's; None when none
+    is."""
     child: Node = site
     current = site.parent
     top_level = False
     while current is not None:
-        if current.type in _TYPE_DECLARATIONS:
-            if name in _type_values(current):
-                return True
-        elif (
+        if (
             current.type == cs.TS_CSHARP_DECLARATION_LIST
             and child.type not in _TYPE_DECLARATIONS
             and current.parent is not None
             and current.parent.type in _TYPE_DECLARATIONS
-            and _member_binds(child, name, site)
+            and (binder := _member_binder(child, name, site)) is not None
         ):
-            return True
-        top_level = top_level or current.type == cs.TS_CSHARP_GLOBAL_STATEMENT
+            return binder
+        top_level = top_level or current.type == "global_statement"
         child, current = current, current.parent
     # Top-level statements share their outermost locals across the file.
-    return top_level and _member_binds(child, name, site)
+    return _member_binder(child, name, site) if top_level else None

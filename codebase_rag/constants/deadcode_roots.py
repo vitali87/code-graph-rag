@@ -1,11 +1,5 @@
 # Dead-code reachability roots: entry points and framework hooks.
 
-# A C++ operator overload / user-defined literal is defined with the reserved
-# `operator` keyword heading the name (`operator==`, `operator[]`, `operator""_json`).
-# It is invoked by operator/literal syntax, not a named call, so it is a dead-code
-# reachability root; the keyword can only head such definitions, so this prefix on a
-# C++ file uniquely identifies them (member or free function).
-CPP_OPERATOR_PREFIX = "operator"
 
 # C/C++ program entries the OS runtime invokes with no visible call site:
 # hosted `main`/Windows `wmain`, GUI `WinMain`/`wWinMain`, and a DLL's
@@ -59,7 +53,37 @@ DEFAULT_ROOT_DECORATORS: frozenset[str] = frozenset(
         "hybrid_property",
         "setter",
         "deleter",
+        # Registration idioms whose handler the framework or the interpreter
+        # calls with no call site in the code (issue #2736): Celery's
+        # `@shared_task`, Flask's error handler and request hooks, FastAPI /
+        # Starlette's exception handler and middleware, Django's signal
+        # `@receiver`, SQLAlchemy's `@event.listens_for`, `@atexit.register`
+        # and Django's `@admin.register`. Those two are dotted, so a bare
+        # `@registry.register` of the project's own is not rooted by default;
+        # a singledispatch implementation's `@generic.register` lives with its
+        # generic (SINGLEDISPATCH_DECORATORS).
+        "shared_task",
+        "errorhandler",
+        "before_request",
+        "after_request",
+        "teardown_request",
+        "before_app_request",
+        "after_app_request",
+        "teardown_app_request",
+        "exception_handler",
+        "middleware",
+        "receiver",
+        "listens_for",
+        "atexit.register",
+        "admin.register",
     }
+)
+
+# A function decorated with one of these dispatches to the implementations
+# registered with `@<it>.register`, so each implementation is reachable exactly
+# when the generic is (issue #2736).
+SINGLEDISPATCH_DECORATORS: frozenset[str] = frozenset(
+    {"singledispatch", "singledispatchmethod"}
 )
 
 # Go functions the runtime invokes with no explicit call site: `func init()`
@@ -76,7 +100,6 @@ RUST_ROOT_FUNCTION_NAMES: frozenset[str] = frozenset({"main"})
 # Bare names match exactly; scoped runner variants (#[tokio::test],
 # #[async_std::test]) match by the ::test suffix. Gated by .rs (issue #1008).
 RUST_TEST_ATTRIBUTE_NAMES: frozenset[str] = frozenset({"test", "bench"})
-RUST_TEST_ATTRIBUTE_SUFFIX = "::test"
 
 # The `#[cfg(test)] mod tests` convention: a real MODULE node named
 # `tests` or `test` in a .rs file marks inline test code (issue #1008).
@@ -169,6 +192,55 @@ JAVA_SERIALIZATION_METHOD_NAMES: frozenset[str] = frozenset(
     }
 )
 
+# Java annotations that mark a method as invoked by a container or runtime
+# rather than a first-party call the graph can see, so an annotated method is
+# a reachability root, gated by the .java extension (the Java counterpart of
+# CSHARP_ROOT_ATTRIBUTES). Such methods are usually package-private, so the
+# exported rule does not cover them. Names are the lowercased,
+# argument-stripped last segment _norm_decorator produces.
+JAVA_ROOT_ANNOTATIONS: frozenset[str] = frozenset(
+    {
+        # Jakarta/JSR-250 lifecycle callbacks.
+        "postconstruct",
+        "predestroy",
+        # Spring container, scheduling and event dispatch.
+        "bean",
+        "scheduled",
+        "schedules",
+        "eventlistener",
+        "transactionaleventlistener",
+        "exceptionhandler",
+        "modelattribute",
+        "initbinder",
+        # Spring MVC request mappings (not parsed as routes, so the
+        # endpoint-roots switch has nothing to link them to).
+        "requestmapping",
+        "getmapping",
+        "postmapping",
+        "putmapping",
+        "deletemapping",
+        "patchmapping",
+        # Message listeners.
+        "kafkalistener",
+        "rabbitlistener",
+        "jmslistener",
+        "sqslistener",
+        # JAX-RS resource methods (`get`/`post`/`put`/`delete`/`patch` are
+        # already in DEFAULT_ROOT_DECORATORS for every language).
+        "path",
+        "head",
+        "options",
+        # JPA entity lifecycle callbacks.
+        "prepersist",
+        "postpersist",
+        "preupdate",
+        "postupdate",
+        "preremove",
+        "postremove",
+        "postload",
+    }
+)
+
 # C# attributes that mark a method as invoked by a framework/runtime rather
 # than a first-party call the graph can see -- so an attributed method is a
 # reachability root, gated by the .cs extension. Test runners invoke [Fact]/
@@ -208,12 +280,6 @@ CSHARP_ROOT_ATTRIBUTES: frozenset[str] = frozenset(
 # the .cs extension and method-ness (name-scoped, like the Java hooks above).
 CSHARP_DISPOSE_METHOD_NAMES: frozenset[str] = frozenset({"Dispose", "DisposeAsync"})
 
-# The C# program entry point the runtime invokes: a static method with this
-# name, whatever its accessibility (`dotnet new console` declares it without
-# `public`), returning one of these types and taking no parameter or a single
-# string array. Types are compared as _csharp_type_name spells them: without
-# whitespace and with every namespace or `global::` qualifier dropped.
-CSHARP_ENTRY_METHOD_NAME = "Main"
 CSHARP_ENTRY_TASK_RETURN_TYPES: frozenset[str] = frozenset(
     {"Task", "Task<int>", "Task<Int32>"}
 )
@@ -221,7 +287,6 @@ CSHARP_ENTRY_RETURN_TYPES: frozenset[str] = (
     frozenset({"void", "int", "Int32"}) | CSHARP_ENTRY_TASK_RETURN_TYPES
 )
 CSHARP_ENTRY_ARGS_TYPES: frozenset[str] = frozenset({"string[]", "String[]"})
-CSHARP_TYPE_QUALIFIER_PATTERN = r"(?:\w+(?:\.|::))+"
 # A nullable-reference annotation (`string[]?`, `string?[]`, `Task?`) leaves
 # the CLR type unchanged, so it is ignored on the args parameter and on a
 # Task return. On a value type it is not an annotation: `int?` is
@@ -240,13 +305,7 @@ PROTOCOL_BASE_QNS: tuple[str, ...] = ("typing.Protocol", "typing_extensions.Prot
 # handlers have no call site the graph sees. NodeTransformer is a
 # NodeVisitor; a first-party subclass of either inherits the dispatch.
 PY_AST_VISITOR_BASE_QNS: tuple[str, ...] = ("ast.NodeVisitor", "ast.NodeTransformer")
-PY_AST_VISIT_METHOD_PREFIX = "visit_"
-PY_AST_GENERIC_VISIT_METHOD = "generic_visit"
 
-# pytest (through pluggy) calls every `pytest_*` attribute of a registered
-# plugin by name: a conftest.py, a module named by a `pytest11` entry point,
-# `-p` or `pytest_plugins`, or an object passed to `pluginmanager.register`.
-PYTEST_HOOK_PREFIX = "pytest_"
 
 # What marks a repo-relative path as test code (path_filters.matches_test_path).
 # Judged on whole words of path segments, never raw substrings: `test_` as a
@@ -263,7 +322,6 @@ TEST_NAME_WORDS: frozenset[str] = frozenset(
 # source sets), testFixtures/. A leading `Test` is not a marker: FluentValidation
 # ships its TestHelper namespace to users as production API.
 TEST_NAME_CAMEL_SUFFIXES: tuple[str, ...] = ("Test", "Tests")
-TEST_NAME_CAMEL_PREFIX = "test"
 # A dotted qualifier after the first name part: foo.test.ts, foo.spec.tsx,
 # and .NET test projects (Foo.Tests/, Foo.Specs/). `_spec` and a CamelCase
 # Spec stay production (TensorFlow's type_spec.py, PodSpec.java).
@@ -294,13 +352,6 @@ NEST_ROOT_CLASS_DECORATORS: frozenset[str] = frozenset(
     }
 )
 
-# NestJS async-options factory interfaces follow the `XxxOptionsFactory` naming
-# convention (`TypeOrmOptionsFactory`, `MongooseOptionsFactory`,
-# `GqlOptionsFactory`, ...). A class that `implements` one has its factory method
-# invoked by Nest, so its methods are roots. Matched on the interface leaf name
-# so only these framework contracts root (an unrelated third-party interface
-# does not), gated to an EXTERNAL interface (outside the project prefix).
-NEST_OPTIONS_FACTORY_SUFFIX = "OptionsFactory"
 
 # NestJS methods invoked by the framework through a lifecycle or interface
 # contract, never by a named call the graph can see: lifecycle hooks
@@ -333,11 +384,6 @@ NEST_FRAMEWORK_METHOD_NAMES: frozenset[str] = frozenset(
 # identifies it regardless of the import alias.
 REACT_COMPONENT_BASE_NAMES: frozenset[str] = frozenset({"Component", "PureComponent"})
 
-# The module namespace React's `Component`/`PureComponent` base lives in
-# (`react.Component`, `React.Component`). The base's namespace must equal this
-# EXACTLY (lowercased), so a look-alike (`preact.Component`, `notreact.Component`,
-# Ember/Glimmer's `@glimmer/component.Component`) is not mistaken for React.
-REACT_NAMESPACE_TOKEN = "react"
 
 # React class-component lifecycle methods the runtime invokes (mount/update/
 # unmount/render/error), plus the constructor React calls when it instantiates
@@ -378,6 +424,27 @@ PY_ENUM_HOOK_METHOD_NAMES: frozenset[str] = frozenset(
         "_missing_",
     }
 )
+# IPython/Jupyter's rich-display protocol: the display machinery looks each
+# one up by NAME on the object it shows (`getattr(obj, "_repr_html_")`), so,
+# like a dunder, none has a call site the graph can see (issue #2858; rich's
+# `_repr_mimebundle_`). A closed set, as IPython's formatters define it.
+PY_IPYTHON_DISPLAY_METHOD_NAMES: frozenset[str] = frozenset(
+    {
+        "_repr_html_",
+        "_repr_markdown_",
+        "_repr_svg_",
+        "_repr_png_",
+        "_repr_jpeg_",
+        "_repr_latex_",
+        "_repr_json_",
+        "_repr_javascript_",
+        "_repr_pdf_",
+        "_repr_mimebundle_",
+        "_repr_pretty_",
+        "_ipython_display_",
+        "_ipython_key_completions_",
+    }
+)
 
 # (H) ES well-known symbols (incl. Explicit Resource Management: dispose/asyncDispose)
 # (H) These are invoked implicitly by the runtime (e.g. [Symbol.iterator] by for..of)
@@ -410,7 +477,6 @@ JS_WELL_KNOWN_SYMBOLS: frozenset[str] = frozenset(
 # apply to .php files only, so the capitalised directory and the suffixes keep
 # their meaning in other languages.
 PHP_TEST_FILE_SUFFIX = "Test.php"
-PHP_TEST_DIR_SEGMENT = "/Tests/"
 PHP_TEST_CASE_SUFFIX = "TestCase"
 # The external bases that make a PHP class a test, as the graph holds them:
 # by class name alone (spelled fully qualified or never imported), or

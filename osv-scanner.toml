@@ -1,0 +1,31 @@
+# Temporary, time-bounded ignores for unpatched upstream vulnerabilities in
+# uv.lock (root-scoped; osv-scanner does not propagate this file into
+# subdirectories). Remove each entry as soon as a fixed release ships.
+#
+# orjson is only pulled in transitively by the optional `milvus` extra
+# (`pymilvus`), is never imported directly by codebase_rag, and
+# MilvusVectorStore creates a fixed schema (`enable_dynamic_field=False`) with
+# INT64, FLOAT_VECTOR, and VARCHAR fields only (no JSON columns or memoryview
+# payloads). All releases through the latest PyPI release (3.13.0) are
+# affected as of the 2026-12-10 Trail of Bits disclosure, so no upgrade path
+# exists yet.
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4403"
+effectiveUntil = 2027-01-10
+reason = "Unpatched upstream in orjson <=3.13.0 (CVE-2026-111182 / GHSA-8w9h-qcf8-jg86); transitive via optional pymilvus extra only, fixed non-JSON Milvus schema. Re-evaluate when a patched orjson or updated pymilvus releases."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4404"
+effectiveUntil = 2027-01-10
+reason = "Unpatched upstream in orjson 3.12.0-3.13.0 (CVE-2026-111186 / GHSA-gxwc-9pfr-x84p); transitive via optional pymilvus extra only, fixed non-JSON Milvus schema. Re-evaluate when a patched orjson or updated pymilvus releases."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4405"
+effectiveUntil = 2027-01-10
+reason = "Unpatched upstream in orjson <=3.13.0 (CVE-2026-111189 / GHSA-xx49-6mph-j9xm); transitive via optional pymilvus extra only, no memoryview decoding in codebase_rag. Re-evaluate when a patched orjson or updated pymilvus releases."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4406"
+effectiveUntil = 2027-01-10
+reason = "Unpatched upstream in orjson <=3.13.0 (CVE-2026-120506 / GHSA-x24x-6cph-g679); transitive via optional pymilvus extra only, fixed non-JSON Milvus schema. Re-evaluate when a patched orjson or updated pymilvus releases."

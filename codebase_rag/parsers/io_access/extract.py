@@ -1,16 +1,16 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from enum import Enum, auto
 
 from tree_sitter import Node
 
 from ... import constants as cs
 from ..utils import cpp_declarator_name, python_import_bound_names
-from .constants import DYNAMIC_TARGET, PY_SCOPE_BOUNDARIES
+from .constants import DYNAMIC_TARGET, PY_SCOPE_BOUNDARIES, IODirection
 from .descriptor import LanguageDescriptor
-from .models import RenderedText
+from .models import IOSink, RenderedText
 
 # Definition nodes whose BODY is a separate scope but whose HEADER (default arg
 # values, annotations, base classes, decorators) executes in the enclosing scope at
@@ -63,11 +63,8 @@ def _binding_identifiers(target: Node) -> set[str]:
 
 
 def _python_parameter_names(scope_node: Node) -> set[str]:
-    # A function's parameter names are local for the whole function (their scope
-    # IS the body), so `def leak(os):` shadows a module-level `import os` for the
-    # entire body like any assignment (CodeRabbit review on PR #1325). A typed /
-    # default parameter binds only its `name` field -- its annotation / default
-    # expressions are loads in the ENCLOSING scope, never bindings here.
+    # Parameters are local to the entire function body (shadowing module imports);
+    # annotations and defaults evaluate in the enclosing scope, not here.
     names: set[str] = set()
     for param in _python_parameter_nodes(scope_node):
         names |= _python_parameter_bindings(param)
@@ -95,10 +92,8 @@ def _python_parameter_bindings(param: Node) -> set[str]:
             return {name.text.decode(cs.ENCODING_UTF8)}
         return set()
     if param.type == cs.TS_PY_TYPED_PARAMETER:
-        # A typed parameter has no `name` field: the binding identifier is the
-        # DIRECT child before the `type` field (`os: int` -> os); the
-        # annotation identifier sits inside the type field and is never a
-        # binding here.
+        # Typed parameters have no `name` field; take the direct identifier child
+        # (ignoring identifiers inside the `type` annotation).
         name = next(
             (c for c in param.children if c.type == cs.TS_PY_IDENTIFIER),
             None,
@@ -110,14 +105,8 @@ def _python_parameter_bindings(param: Node) -> set[str]:
 
 
 def _global_declared_names(scope_node: Node) -> set[str]:
-    # Identifiers declared `global` in this scope's OWN body (nested
-    # defs/classes pruned): `global os` makes EVERY `os` use here resolve to
-    # the module-level binding, so a same-named assignment is a GLOBAL rebind,
-    # not a local -- the whole-scope locality rule must not treat it as a
-    # shadowing local (CodeRabbit review on PR #1325). A module scope is never
-    # `global`-affected (there it is a legal no-op and the assignment still
-    # rebinds the module name), so callers apply this only for non-module
-    # scopes.
+    # Names declared `global` in this scope's own body (nested scopes pruned).
+    # Assignments to them rebind the module global rather than creating a local.
     names: set[str] = set()
     stack = list(scope_seed_nodes(scope_node))
     while stack:
@@ -133,10 +122,6 @@ def _global_declared_names(scope_node: Node) -> set[str]:
 
 
 def _binding_target(node: Node) -> Node | None:
-    # The LHS target of a Python binding node: the `left` field of an
-    # assignment / augmented assignment / for statement, the alias name of an
-    # as_pattern (`with x as f:` / `except E as e:`), or the `name` field of a
-    # named_expression (walrus `(os := v)`).
     if node.type in (
         cs.TS_PY_ASSIGNMENT,
         cs.TS_PY_AUGMENTED_ASSIGNMENT,
@@ -155,16 +140,9 @@ def _binding_target(node: Node) -> Node | None:
 
 
 def _global_rebind_positions(scope_node: Node, name: str) -> list[int]:
-    # Source-order END offsets of statements that REBIND a `global`-declared
-    # name in this scope's OWN body (nested defs/classes pruned). `global os`
-    # keeps `os` module-scoped, so `os = Fake()` writes the MODULE binding: a
-    # subscript AFTER that offset reads the rebound value, not the imported
-    # module, while one BEFORE it still sees the module (CodeRabbit review on
-    # PR #1325). Augmented (`os += v`) and walrus (`(os := v)`) rebindings
-    # replace the binding just like a plain assignment (Greptile review on
-    # PR #1325). The end offset is used because the target is bound only
-    # AFTER the RHS evaluates: in `os = os.environ['K']` the RHS subscript
-    # still reads through the module (CodeRabbit review on PR #1325).
+    # End offsets of plain/augmented/walrus rebinds to a `global` name in this
+    # scope's own body. Using end_byte ensures `os = os.environ['K']` still sees
+    # the module on its RHS while later reads see the rebound value.
     positions: list[int] = []
     stack = list(scope_seed_nodes(scope_node))
     while stack:
@@ -189,12 +167,8 @@ def _global_rebind_positions(scope_node: Node, name: str) -> list[int]:
 
 
 def python_globally_rebound_before(scope_node: Node, name: str, at_byte: int) -> bool:
-    # True when a `global`-declared name was REBOUND at or before `at_byte` in
-    # this scope's OWN body: the module binding is already replaced, so a use
-    # after the rebind reads the rebound value, while a use before it still
-    # sees the module (CodeRabbit review on PR #1325). A module scope is never
-    # `global`-affected (the rebind is an ordinary local assignment), so it is
-    # rejected here.
+    # True when a `global`-declared name in a non-module scope was rebound at or
+    # before `at_byte` (module scopes treat `global` as a no-op).
     if scope_node.type == cs.TS_PY_MODULE or name not in _global_declared_names(
         scope_node
     ):
@@ -205,26 +179,15 @@ def python_globally_rebound_before(scope_node: Node, name: str, at_byte: int) ->
 
 
 def python_name_shadowed_at(scope_node: Node, name: str, at_byte: int) -> bool:
-    # Whether `name` is shadowed at source offset `at_byte` within the scope:
-    # True when it is a whole-scope local (bound anywhere in the body,
-    # parameters included -- Python makes the name local for the whole
-    # function), or when a `global`-declared name was REBOUND at or before
-    # `at_byte` in source order.
+    # True if `name` is a whole-scope local or a `global` rebound before `at_byte`.
     if name in python_locally_assigned_names(scope_node):
         return True
     return python_globally_rebound_before(scope_node, name, at_byte)
 
 
 def python_locally_assigned_names(scope_node: Node) -> set[str]:
-    # Plain identifiers bound anywhere in this scope's OWN body (nested
-    # defs/classes pruned): assignment / augmented assignment / walrus / with-as
-    # / for targets, including destructuring forms, plus a function's parameter
-    # names. Python makes a name bound anywhere in a function local for the
-    # WHOLE function, so any such name shadows a same-named module import even
-    # before the assignment (a use before it is UnboundLocalError). A `global`
-    # declaration removes the name from this scope's locals: its uses resolve to
-    # the module binding, so an assignment is a global rebind, not a shadowing
-    # local.
+    # Plain identifiers bound anywhere in this scope's own body (minus `global`
+    # declarations in non-module scopes), which shadow module imports body-wide.
     names = _python_parameter_names(scope_node)
     stack = list(scope_seed_nodes(scope_node))
     while stack:
@@ -309,7 +272,7 @@ _PY_READ_PARENTS = frozenset(
     {
         cs.TS_ARGUMENT_LIST,
         cs.TS_PY_SUBSCRIPT,
-        cs.TS_PY_SLICE,
+        "slice",
         cs.TS_PY_BINARY_OPERATOR,
         cs.TS_PY_BOOLEAN_OPERATOR,
         cs.TS_PY_COMPARISON_OPERATOR,
@@ -326,7 +289,7 @@ _PY_READ_PARENTS = frozenset(
         cs.TS_PY_YIELD,
         cs.TS_PY_DICTIONARY_SPLAT,
         cs.TS_PY_DECORATOR,
-        cs.TS_PY_IF_CLAUSE,
+        "if_clause",
         cs.TS_PY_FORMAT_EXPRESSION,
     }
 )
@@ -543,35 +506,64 @@ def definition_header_nodes(node: Node) -> list[Node]:
     return []
 
 
+def _rust_unwrap_step(node: Node) -> Node | None:
+    if node.type in (cs.TS_RS_TRY_EXPRESSION, cs.TS_PARENTHESIZED_EXPRESSION):
+        return next((c for c in node.named_children if c.type != cs.TS_COMMENT), None)
+    fn = node.child_by_field_name(cs.TS_FIELD_FUNCTION)
+    if fn is None or fn.type != cs.TS_RS_FIELD_EXPRESSION:
+        return None
+    field = fn.child_by_field_name(cs.RS_FIELD_FIELD)
+    receiver = fn.child_by_field_name(cs.FIELD_VALUE)
+    if (
+        field is not None
+        and field.text is not None
+        and field.text.decode(cs.ENCODING_UTF8) in cs.RS_RESULT_UNWRAP_METHODS
+        and receiver is not None
+        and receiver.type == cs.TS_RS_CALL_EXPRESSION
+    ):
+        return receiver
+    return None
+
+
 def rust_unwrap_result(node: Node) -> Node:
-    # Rust Result unwrapping: `File::open(p)?` (try_expression) and
-    # `File::create(p).unwrap()` / `.expect(..)` all yield the inner handle. The
-    # node shapes are Rust-specific, so this is inert elsewhere (issue #1204).
-    while True:
-        if node.type in (cs.TS_RS_TRY_EXPRESSION, cs.TS_PARENTHESIZED_EXPRESSION):
-            # `File::create(p)?` (try) and `(File::create(p).unwrap())` (parens)
-            # both wrap the inner handle expression; peel to it.
-            inner = next(
-                (c for c in node.named_children if c.type != cs.TS_COMMENT), None
-            )
-            if inner is None:
-                return node
-            node = inner
-            continue
-        fn = node.child_by_field_name(cs.TS_FIELD_FUNCTION)
-        if fn is not None and fn.type == cs.TS_RS_FIELD_EXPRESSION:
-            field = fn.child_by_field_name(cs.RS_FIELD_FIELD)
-            receiver = fn.child_by_field_name(cs.FIELD_VALUE)
-            if (
-                field is not None
-                and field.text is not None
-                and field.text.decode(cs.ENCODING_UTF8) in cs.RS_RESULT_UNWRAP_METHODS
-                and receiver is not None
-                and receiver.type == cs.TS_RS_CALL_EXPRESSION
-            ):
-                node = receiver
-                continue
-        return node
+    # Peel Rust Result wrappers (`?`, parens, `.unwrap()`/`.expect()`) to the inner call.
+    while (inner := _rust_unwrap_step(node)) is not None:
+        node = inner
+    return node
+
+
+# Wrappers between a callable and the declaration that binds it: `let g = (||
+# ...)`, and Go's expression_list (`g := func() {...}`).
+_BOUND_CALLABLE_WRAPPERS = frozenset(
+    {cs.TS_PARENTHESIZED_EXPRESSION, cs.TS_GO_EXPRESSION_LIST}
+)
+
+
+def is_inline_callback(
+    node: Node,
+    descriptor: LanguageDescriptor,
+    has_own_pass: Callable[[Node], bool],
+) -> bool:
+    # An inline callable (an arrow or lambda passed as an argument, an invoked
+    # Go func literal) that gets no caller pass of its own runs as part of the
+    # enclosing caller, so the lean walks credit its I/O there (issue #2772).
+    # One bound to a local (`let g = || ...`, `g := func() {...}`, `Runnable r
+    # = () -> ...`) is a named callback, like JS `const handler = ...`: it runs
+    # only where that name is called, so the enclosing caller is not credited.
+    if node.type not in descriptor.inline_callable_types or has_own_pass(node):
+        return False
+    return not _bound_to_local(node, descriptor)
+
+
+def _bound_to_local(node: Node, descriptor: LanguageDescriptor) -> bool:
+    parent = node.parent
+    while parent is not None and parent.type in _BOUND_CALLABLE_WRAPPERS:
+        parent = parent.parent
+    if parent is None:
+        return False
+    # A loop clause binds the loop variable, not the callable it iterates.
+    binders = descriptor.extra_declarator_types - descriptor.loop_declarator_types
+    return parent.type == descriptor.declarator_type or parent.type in binders
 
 
 def lean_definition_header_nodes(
@@ -688,6 +680,10 @@ def head_is_genuine_module(base: str | None, head: str) -> bool:
     # (Go) imports are handled separately by package-name matching.
     if base is None:
         return True
+    # A Dart package's main library under its own prefix (`import
+    # 'package:http/http.dart' as http`) is that package (issue #2761).
+    if base.startswith(cs.DART_SCHEME_PACKAGE):
+        return base == f"{cs.DART_SCHEME_PACKAGE}{head}/{head}{cs.DART_EXT}"
     return base.split(cs.SEPARATOR_DOT)[0].removeprefix(cs.NODE_BUILTIN_PREFIX) == head
 
 
@@ -764,13 +760,7 @@ def format_call_target(
         is None
     ):
         return None
-    format_string = literal_target(
-        arg,
-        0,
-        string_type=descriptor.string_type,
-        content_type=descriptor.string_content_type,
-        keyword_arg_type=descriptor.keyword_arg_type,
-    )
+    format_string = literal_target(arg, 0, descriptor=descriptor)
     if format_string == DYNAMIC_TARGET and descriptor.raw_string_type is not None:
         # Go backtick strings are format strings too, in a distinct node type.
         format_string = literal_target(
@@ -1304,6 +1294,7 @@ def literal_target(
     arg_index: int | None,
     arg_keyword: str | None = None,
     *,
+    descriptor: LanguageDescriptor | None = None,
     string_type: str = cs.TS_PY_STRING,
     content_type: str = cs.TS_PY_STRING_CONTENT,
     keyword_arg_type: str | None = cs.TS_PY_KEYWORD_ARGUMENT,
@@ -1311,6 +1302,13 @@ def literal_target(
     template_type: str | None = None,
     substitution_type: str | None = None,
 ) -> str:
+    if descriptor is not None:
+        string_type = descriptor.string_type
+        content_type = descriptor.string_content_type
+        keyword_arg_type = descriptor.keyword_arg_type
+        wrapper_type = descriptor.argument_wrapper_type
+        template_type = descriptor.template_string_type
+        substitution_type = descriptor.template_substitution_type
     return string_literal(
         target_arg_node(
             call_node,
@@ -1324,3 +1322,29 @@ def literal_target(
         template_type=template_type,
         substitution_type=substitution_type,
     )
+
+
+def mode_direction(
+    call_node: Node, sink: IOSink, descriptor: LanguageDescriptor
+) -> IODirection:
+    """The direction a sink with an open-mode argument has at one call.
+
+    No mode argument is the sink's default (`fs.promises.open(p)` reads); a
+    literal mode decides as `effective_direction` reads it; a mode that is
+    not a literal may be any, so the call may both read and write (#2775
+    review).
+    """
+    mode_node = target_arg_node(
+        call_node,
+        sink.mode_arg,
+        keyword_arg_type=descriptor.keyword_arg_type,
+        wrapper_type=descriptor.argument_wrapper_type,
+    )
+    if mode_node is None:
+        return sink.direction
+    mode = string_literal(
+        mode_node, descriptor.string_type, descriptor.string_content_type
+    )
+    if mode == DYNAMIC_TARGET:
+        return IODirection.READ_WRITE
+    return sink.effective_direction(mode)

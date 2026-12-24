@@ -62,6 +62,7 @@ from loguru import logger
 from . import constants as cs
 from . import logs as ls
 from .config import settings
+from .sensitive_paths import is_cgr_state_path, is_vcs_internal
 from .types_defs import JsonValue
 from .utils.path_utils import derive_project_name
 
@@ -249,7 +250,11 @@ def _discard(legacy: Path) -> None:
     try:
         legacy.unlink(missing_ok=True)
     except OSError as error:
-        logger.debug(ls.CHECKOUT_STATE_LEGACY_LEFT, legacy=legacy, error=error)
+        logger.debug(
+            "Could not remove {legacy} from the working tree: {error}",
+            legacy=legacy,
+            error=error,
+        )
 
 
 # --- the edit history an older cgr records in the tree ------------------------
@@ -281,7 +286,7 @@ class TreeLockUnavailable(OSError):
 
     def __init__(self, path: Path, error: OSError) -> None:
         super().__init__(
-            ls.CHECKOUT_STATE_TREE_LOCK_UNAVAILABLE.format(path=path, error=error)
+            f"Cannot take the edit lock an older cgr left at {path} ({error}). Edits of this checkout wait for it, so as never to run beside that cgr: fix the cause, or remove {path} once no older cgr runs against the checkout."
         )
 
 
@@ -357,7 +362,10 @@ def _adopt_history(repo_path: Path, directory: Path) -> None:
     try:
         recorded = _history_entries(legacy)
         if recorded is None:
-            logger.info(ls.CHECKOUT_STATE_HISTORY_DROPPED, legacy=legacy)
+            logger.info(
+                "Removed {legacy} from the working tree: it is not an edit history cgr wrote",
+                legacy=legacy,
+            )
             _discard(legacy)
             return
         kept = _history_entries(target) if target.exists() else []
@@ -365,7 +373,7 @@ def _adopt_history(repo_path: Path, directory: Path) -> None:
             raise EditHistoryPending(
                 legacy,
                 target,
-                ls.CHECKOUT_STATE_HISTORY_NOT_CGRS.format(target=target),
+                f"{target} is not an edit history cgr wrote",
             )
         known = _settled_ids(directory) | {entry[cs.EDIT_KEY_ID] for entry in kept}
         root = repo_path.resolve()
@@ -377,7 +385,7 @@ def _adopt_history(repo_path: Path, directory: Path) -> None:
         if added:
             write_history(repo_path, [*kept, *added])
             logger.info(
-                ls.CHECKOUT_STATE_HISTORY_MERGED,
+                "Added {count} edit history entries an older cgr recorded in {legacy} to {target}",
                 count=len(added),
                 legacy=legacy,
                 target=target,
@@ -445,16 +453,28 @@ def _is_flat(value: JsonValue) -> bool:
 def _is_undoable(entry: dict, root: Path) -> bool:
     """Whether undo can read every file record of `entry` (`entry_files`).
 
-    Each names a file inside the checkout other than cgr's own state, as
-    an undo requires before it stages anything, and holds its before and
-    after content as base64 or None.
+    Each names a file inside the checkout other than cgr's own state or VCS
+    metadata, holds its before and after content as base64 or None, and has a
+    valid permission mode (or None).
     """
     files = entry.get(cs.EDIT_KEY_FILES)
     return bool(files) and all(
         _names_a_checkout_file(root, record.get(cs.KEY_PATH))
         and _is_content(record.get(cs.EDIT_KEY_BEFORE))
         and _is_content(record.get(cs.EDIT_KEY_AFTER))
+        and _is_valid_mode(record.get(cs.EDIT_KEY_MODE))
+        and _is_valid_mode(record.get(cs.EDIT_KEY_AFTER_MODE))
         for record in files
+    )
+
+
+def _is_valid_mode(value: JsonValue) -> bool:
+    if value is None:
+        return True
+    return (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and 0 <= value <= cs.EDIT_MODE_MASK
     )
 
 
@@ -462,10 +482,15 @@ def _names_a_checkout_file(root: Path, rel_path: JsonValue) -> bool:
     if not isinstance(rel_path, str):
         return False
     try:
-        key = (root / rel_path).resolve().relative_to(root).as_posix()
+        resolved = (root / rel_path).resolve()
+        key = resolved.relative_to(root).as_posix()
     except (OSError, ValueError):
         return False
-    return key != "." and key not in cs.CGR_STATE_FILENAMES
+    return (
+        key != "."
+        and not is_cgr_state_path(key)
+        and not is_vcs_internal(resolved, root)
+    )
 
 
 def _is_content(value: JsonValue) -> bool:

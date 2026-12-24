@@ -7,7 +7,6 @@ from loguru import logger
 from tree_sitter import Node
 
 from ... import constants as cs
-from ... import logs as lg
 from ...decorators import recursion_guard
 from ...types_defs import FunctionRegistryTrieProtocol, NodeType, SimpleNameLookup
 from ...utils import qn_markers
@@ -67,6 +66,10 @@ if TYPE_CHECKING:
             self, caller: Node, module_qn: str
         ) -> frozenset[str]: ...
 
+        def shadowed_local_names(
+            self, caller: Node, module_qn: str
+        ) -> frozenset[str]: ...
+
         def own_class_rebinds_import(
             self, module_qn: str, name: str, scope: Node | None = None
         ) -> bool: ...
@@ -120,6 +123,10 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
             and func_node.text is not None
             and (callee := safe_decode_text(func_node))
         ):
+            if scope is not None and callee in self.shadowed_local_names(
+                scope, module_qn
+            ):
+                return None
             if self._names_a_lone_class(callee, module_qn):
                 return callee
             # A lowercase callee is a free-function factory: type from its
@@ -290,6 +297,7 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
                     imported,
                     self.import_processor.import_mapping,
                     self.function_registry,
+                    self.import_processor.python_star_rules,
                 )
             )
         for qn in candidates:
@@ -419,7 +427,7 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
         return (
             cs.CHAR_PAREN_OPEN in call_name
             and cs.CHAR_PAREN_CLOSE in call_name
-            and bool(re.search(cs.REGEX_METHOD_CHAIN_SUFFIX, call_name))
+            and bool(re.search("\\)\\.[^)]*$", call_name))
         )
 
     def _called_chain_hop(self, method_call: str, module_qn: str) -> str | None:
@@ -443,7 +451,7 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
         module_qn: str,
         local_var_types: dict[str, str] | None = None,
     ) -> str | None:
-        match = re.search(cs.REGEX_FINAL_METHOD_CAPTURE, call_name)
+        match = re.search("\\.([^.()]+)$", call_name)
         if not match:
             return None
 
@@ -603,7 +611,11 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
                 return self._analyze_method_return_statements(method_node, method_qn)
             return None
         except Exception as e:
-            logger.debug(lg.PY_INFER_RETURN_FAILED, method=method_call, error=e)
+            logger.debug(
+                "Failed to infer return type for {method}: {error}",
+                method=method_call,
+                error=e,
+            )
             return None
 
     def _resolve_method_qualified_name(
@@ -669,7 +681,7 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
         for qn in self.simple_name_lookup.get(class_name, []):
             if result := self._try_resolve_method(qn, method_name):
                 logger.debug(
-                    lg.PY_RESOLVED_METHOD,
+                    "Resolved {class_name}.{method_name} to {method_qn}",
                     class_name=class_name,
                     method_name=method_name,
                     method_qn=result,
@@ -726,7 +738,11 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
             return instance_vars.get(full_attr_name)
 
         except Exception as e:
-            logger.debug(lg.PY_INFER_ATTR_FAILED, attr=attribute_name, error=e)
+            logger.debug(
+                "Failed to analyze instance variables for {attr}: {error}",
+                attr=attribute_name,
+                error=e,
+            )
             return None
 
     def _find_class_in_scope(self, class_name: str, module_qn: str) -> str | None:

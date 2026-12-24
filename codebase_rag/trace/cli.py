@@ -9,6 +9,7 @@ import click
 from loguru import logger
 
 from .. import cli_help as ch
+from .. import constants as cs
 
 
 @click.group(
@@ -292,9 +293,8 @@ def _convert_profile(
     did not supply, and ``TraceFormatError``/``OSError``/``JSONDecodeError``
     for unreadable or malformed profiles.
     """
-    import json
-
     from .. import constants as cs
+    from ..utils.json_io import loads_json
 
     if language is not None:
         return _convert_for_language(
@@ -321,6 +321,9 @@ def _convert_profile(
             profile_file, output=resolved_output, workload=workload
         )
 
+    from .records import ensure_regular_trace_file, read_bounded_trace_text
+
+    ensure_regular_trace_file(profile_file)
     with profile_file.open("rb") as fh:
         magic = fh.read(2)
 
@@ -335,7 +338,7 @@ def _convert_profile(
             workload=workload,
         )
 
-    raw = json.loads(profile_file.read_text(encoding="utf-8"))
+    raw = loads_json(read_bounded_trace_text(profile_file))
     looks_like_cpuprofile = (isinstance(raw, dict) and "nodes" in raw) or (
         profile_file.suffix == ".cpuprofile"
     )
@@ -532,3 +535,16 @@ def pull_cmd(
         click.secho(str(e), fg="red", err=True)
         sys.exit(1)
     click.echo(f"call records written: {count} -> {resolved_output}")
+
+
+@cli.command(
+    "agent",
+    help=ch.CMD_TRACE_AGENT,
+    short_help=ch.CMD_TRACE_AGENT,
+    epilog=ch.EXAMPLES_TRACE_AGENT,
+)
+@click.argument("language", type=click.Choice([agent.value for agent in cs.TraceAgent]))
+def agent_cmd(language: str) -> None:
+    from .agents import AGENT_PATHS
+
+    click.echo(AGENT_PATHS[cs.TraceAgent(language)])

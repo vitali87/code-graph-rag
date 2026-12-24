@@ -23,6 +23,7 @@ from tree_sitter import Node
 from .. import constants as cs
 from ..services import IngestorProtocol
 from .definition_docstring import extract_definition_docstring
+from .lean import utils as lean_utils
 from .utils import safe_decode_text
 
 # The right-hand sides a positional unpack pairs with its targets.
@@ -51,30 +52,42 @@ def declared_variants(
     variants". `import_map` is the module's, which says what a Python enum
     body's calls refer to."""
     if language == cs.SupportedLanguage.RUST:
-        return _variants_of(
-            enum_node, cs.TS_RS_ENUM_VARIANT_LIST, cs.TS_RS_ENUM_VARIANT
-        )
+        return _variants_of(enum_node, "enum_variant_list", cs.TS_RS_ENUM_VARIANT)
     if language == cs.SupportedLanguage.JAVA:
-        return _variants_of(enum_node, cs.TS_JAVA_ENUM_BODY, cs.TS_JAVA_ENUM_CONSTANT)
+        return _variants_of(enum_node, "enum_body", cs.TS_JAVA_ENUM_CONSTANT)
     if language in (cs.SupportedLanguage.C, cs.SupportedLanguage.CPP):
-        return _variants_of(enum_node, cs.TS_ENUMERATOR_LIST, cs.TS_ENUMERATOR)
+        return _variants_of(enum_node, "enumerator_list", cs.TS_ENUMERATOR)
     if language == cs.SupportedLanguage.CSHARP:
         return _variants_of(
             enum_node,
-            cs.TS_CSHARP_ENUM_MEMBER_DECLARATION_LIST,
-            cs.TS_CSHARP_ENUM_MEMBER_DECLARATION,
+            "enum_member_declaration_list",
+            "enum_member_declaration",
         )
     if language == cs.SupportedLanguage.PHP:
-        return _variants_of(
-            enum_node, cs.TS_PHP_ENUM_DECLARATION_LIST, cs.TS_PHP_ENUM_CASE
-        )
+        return _variants_of(enum_node, "enum_declaration_list", "enum_case")
     if language in (cs.SupportedLanguage.TS, cs.SupportedLanguage.TSX):
         return _ts_variants(enum_node)
     if language == cs.SupportedLanguage.DART:
-        return _variants_of(enum_node, cs.TS_DART_ENUM_BODY, cs.TS_DART_ENUM_CONSTANT)
+        return _variants_of(enum_node, "enum_body", "enum_constant")
     if language == cs.SupportedLanguage.PYTHON:
         return _python_members(enum_node, import_map or {})
+    if language == cs.SupportedLanguage.LEAN:
+        return _lean_constructors(enum_node)
     return []
+
+
+def _lean_constructors(enum_node: Node) -> list[DeclaredVariant]:
+    # An inductive type's constructors, `| circle (r : Nat)`: each is a
+    # case of the type, named by Lean's rule so `mk₁` is `mk₁`.
+    out: list[DeclaredVariant] = []
+    for constructor in enum_node.children_by_field_name("constructors"):
+        name_node = constructor.child_by_field_name(cs.LEAN_FIELD_NAME)
+        name = lean_utils.lean_node_name(name_node) if name_node is not None else None
+        if not name or name_node is None:
+            continue
+        row, col = name_node.start_point
+        out.append(DeclaredVariant(name, row + 1, col, None, constructor))
+    return out
 
 
 def is_python_enum(bases: Iterable[str]) -> bool:
@@ -114,13 +127,13 @@ def _ts_variants(enum_node: Node) -> list[DeclaredVariant]:
     # A bare member is the name node itself, with no wrapper to carry a
     # `name` field, so the shared `_declared_variant` cannot read it.
     body = enum_node.child_by_field_name(cs.FIELD_BODY)
-    if body is None or body.type != cs.TS_JS_ENUM_BODY:
+    if body is None or body.type != "enum_body":
         return []
     out: list[DeclaredVariant] = []
     for child in body.named_children:
         if child.type in (cs.TS_PROPERTY_IDENTIFIER, cs.TS_STRING):
             name_node: Node | None = child
-        elif child.type == cs.TS_JS_ENUM_ASSIGNMENT:
+        elif child.type == "enum_assignment":
             name_node = child.child_by_field_name(cs.FIELD_NAME)
         else:
             continue
@@ -257,7 +270,7 @@ def _py_unpacked_targets(left: Node, value: Node) -> list[tuple[Node, Node | Non
 def _py_ignored_names(assignments: list[Node]) -> frozenset[str]:
     for assignment in assignments:
         left = assignment.child_by_field_name(cs.FIELD_LEFT)
-        if left is None or safe_decode_text(left) != cs.PY_ENUM_IGNORE_ATTR:
+        if left is None or safe_decode_text(left) != "_ignore_":
             continue
         value = assignment.child_by_field_name(cs.FIELD_RIGHT)
         if value is None:

@@ -25,16 +25,66 @@ trivially testable without a server.
 
 from __future__ import annotations
 
+import re
 from typing import Protocol, runtime_checkable
 
 from .constants import (
     CYPHER_MEMORY_LIMIT_SUFFIX,
-    CYPHER_MEMORY_LIMIT_TOKEN,
+    CYPHER_MEMORY_LIMIT_UNIT_MB,
     CYPHER_SEMICOLON,
 )
+from .services.cypher_guard import mask_literals_and_comments
 from .types_defs import ResultRow
 
+_TRAILING_MEMORY_LIMIT_RE = re.compile(
+    r"\bQUERY\s+MEMORY\s+LIMIT\s+(?:UNLIMITED|(\d+)(?:\s*(KB|MB|GB|B))?)$",
+    re.IGNORECASE,
+)
+
+
+def _skip_quoted(text: str, start: int) -> int:
+    """Advance past a single-, double-, or backtick-quoted span from ``start``."""
+    quote = text[start]
+    i = start + 1
+    length = len(text)
+    while i < length:
+        ch = text[i]
+        if ch == "\\" and quote != "`" and i + 1 < length:
+            i += 2
+            continue
+        if ch == quote:
+            if quote == "`" and i + 1 < length and text[i + 1] == "`":
+                i += 2
+                continue
+            return i + 1
+        i += 1
+    return length
+
+
+def _ends_with_line_comment(text: str) -> bool:
+    """Whether ``text`` terminates inside an unclosed ``//`` line comment."""
+    i = 0
+    length = len(text)
+    while i < length:
+        if text[i] in ("'", '"', "`"):
+            i = _skip_quoted(text, i)
+        elif text.startswith("//", i):
+            newline = text.find("\n", i + 2)
+            if newline == -1:
+                return True
+            i = newline + 1
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end == -1:
+                return False
+            i = end + 2
+        else:
+            i += 1
+    return False
+
+
 # Engine identifiers, used by settings and by the registry below.
+DIALECT_ARCADEDB = "arcadedb"
 DIALECT_MEMGRAPH = "memgraph"
 DIALECT_NEO4J = "neo4j"
 DIALECT_SQLITE = "sqlite"
@@ -138,7 +188,24 @@ class MemgraphDialect:
         return "SHOW CONSTRAINT INFO;"
 
     def constraint_row_matches(self, row: ResultRow, label: str, prop: str) -> bool:
-        return row.get("label") == label and row.get("properties") == [prop]
+        return (
+            row.get("constraint type", "unique") == "unique"
+            and row.get("label") == label
+            and row.get("properties") == [prop]
+        )
+
+    @staticmethod
+    def show_indexes() -> str:
+        return "SHOW INDEX INFO;"
+
+    @staticmethod
+    def index_row_matches(row: ResultRow, label: str, prop: str) -> bool:
+        # Memgraph 3 reports a list of property paths, older versions a scalar.
+        return (
+            row.get("index type") == "label+property"
+            and row.get("label") == label
+            and row.get("property") in (prop, [prop])
+        )
 
     def constraint_row_name(self, row: ResultRow) -> str | None:
         # Memgraph drops by pattern, so it never needs one.
@@ -146,12 +213,26 @@ class MemgraphDialect:
         return None
 
     def apply_memory_limit(self, query: str, mb: int) -> str:
-        if CYPHER_MEMORY_LIMIT_TOKEN in query.upper():
-            return query
+        masked = mask_literals_and_comments(
+            query, unquote_identifiers=False, preserve_length=True
+        )
+        trimmed = masked.rstrip()
+        if trimmed.endswith(CYPHER_SEMICOLON):
+            trimmed = trimmed[: -len(CYPHER_SEMICOLON)].rstrip()
+        if match := _TRAILING_MEMORY_LIMIT_RE.search(trimmed):
+            raw_num, raw_unit = match.group(1), match.group(2)
+            if raw_num is not None:
+                unit_key = (raw_unit or "MB").upper()
+                limit_mb = int(raw_num) * CYPHER_MEMORY_LIMIT_UNIT_MB.get(unit_key, 1.0)
+                if limit_mb <= mb:
+                    return query
+            query = query[: match.start()].rstrip()
         stripped = query.rstrip()
         if stripped.endswith(CYPHER_SEMICOLON):
             stripped = stripped[: -len(CYPHER_SEMICOLON)].rstrip()
         suffix = CYPHER_MEMORY_LIMIT_SUFFIX.format(mb=mb)
+        if _ends_with_line_comment(stripped):
+            return f"{stripped}\n{suffix.lstrip()}{CYPHER_SEMICOLON}"
         return f"{stripped}{suffix}{CYPHER_SEMICOLON}"
 
 
@@ -216,6 +297,12 @@ class Neo4jDialect:
         return query
 
 
+class ArcadeDBDialect(Neo4jDialect):
+    """ArcadeDB OpenCypher via Bolt uses Neo4j 5's DDL and catalogue rows."""
+
+    name = DIALECT_ARCADEDB
+
+
 class SqliteDialect(MemgraphDialect):
     """The embedded engine (`codebase_rag.embedded_graph`), a SQLite file.
 
@@ -233,6 +320,7 @@ class SqliteDialect(MemgraphDialect):
 
 
 _DIALECTS: dict[str, type[GraphDialect]] = {
+    DIALECT_ARCADEDB: ArcadeDBDialect,
     DIALECT_MEMGRAPH: MemgraphDialect,
     DIALECT_NEO4J: Neo4jDialect,
     DIALECT_SQLITE: SqliteDialect,

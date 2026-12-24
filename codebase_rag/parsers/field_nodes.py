@@ -13,6 +13,7 @@ docstring extractor can be pointed at it once both land on main.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import NamedTuple
 
 from tree_sitter import Node
@@ -20,6 +21,7 @@ from tree_sitter import Node
 from .. import constants as cs
 from ..services import IngestorProtocol
 from .definition_docstring import extract_definition_docstring
+from .lean import utils as lean_utils
 from .utils import safe_decode_text
 
 # Keyword children that are modifiers in the C-family grammars. Annotations
@@ -65,7 +67,27 @@ def declared_fields(
         return scala_declared_fields(class_node)
     if language == cs.SupportedLanguage.PHP:
         return php_declared_fields(class_node)
+    if language == cs.SupportedLanguage.LEAN:
+        return lean_declared_fields(class_node)
     return []
+
+
+# --- Lean ---------------------------------------------------------------------
+
+
+def lean_declared_fields(class_node: Node) -> list[DeclaredField]:
+    """The fields of a `structure` or a `class`: `x : Nat`, `y : Nat := 0`,
+    and each name of a binder-style field `(a b : Nat)`. An inductive type
+    has constructors, not fields."""
+    out: list[DeclaredField] = []
+    if class_node.type != cs.TS_LEAN_STRUCTURE:
+        return out
+    for member in class_node.children_by_field_name("fields"):
+        type_name = lean_utils.lean_text(member.child_by_field_name(cs.LEAN_FIELD_TYPE))
+        for name_node in lean_utils.lean_binder_names(member):
+            name = lean_utils.lean_node_name(name_node)
+            _add(out, _named_field(name, name_node, type_name, (), False, member))
+    return out
 
 
 # --- Shared helpers -----------------------------------------------------------
@@ -367,9 +389,7 @@ def _java_members(body: Node) -> list[Node]:
 # language does.
 
 _JS_KEYWORDS = frozenset({cs.TS_STATIC})
-_TS_KEYWORDS = frozenset(
-    {cs.TS_STATIC, cs.TS_READONLY, "abstract", "declare", "override"}
-)
+_TS_KEYWORDS = frozenset({cs.TS_STATIC, "readonly", "abstract", "declare", "override"})
 _TS_PARAMETER_TYPES = frozenset({"required_parameter", "optional_parameter"})
 
 
@@ -582,6 +602,73 @@ def _cpp_record(decl: Node, access: str, out: list[DeclaredField]) -> None:
         _add(out, _declared_field(name_node, type_name, modifiers, is_static, decl))
 
 
+# `std::function<int()>`, `boost::function<...>`, `std::move_only_function<...>`.
+_CPP_FUNCTION_WRAPPER = "function<"
+
+
+def add_callable_fields(
+    fields: dict[str, set[str]], type_qn: str, names: Iterable[str]
+) -> None:
+    """Record that `type_qn` declares each callable data member in `names`."""
+    for name in names:
+        fields.setdefault(name, set()).add(type_qn)
+
+
+def drop_callable_fields(fields: dict[str, set[str]], type_qn: str) -> None:
+    """Forget `type_qn`'s callable data members, in place: the resolver reads
+    this same dict, and a name no remaining type declares leaves it."""
+    for name in [name for name, types in fields.items() if type_qn in types]:
+        types = fields[name]
+        types.discard(type_qn)
+        if not types:
+            del fields[name]
+
+
+def cpp_callable_field_names(class_node: Node) -> set[str]:
+    """Data members a call can invoke: function pointers and `std::function`s.
+
+    `ops.cb()` through one calls whatever free function was stored in it, so
+    member syntax does not rule a free function out for these names.
+    """
+    body = class_node.child_by_field_name(cs.FIELD_BODY)
+    names: set[str] = set()
+    if body is not None:
+        _cpp_collect_callable(body, names)
+    return names
+
+
+def _cpp_collect_callable(node: Node, out: set[str]) -> None:
+    # The same member scope `_cpp_collect` walks.
+    for child in node.children:
+        if child.type in cs.CPP_NESTED_SCOPE_NODE_TYPES:
+            continue
+        if child.type != cs.CppNodeType.FIELD_DECLARATION:
+            _cpp_collect_callable(child, out)
+            continue
+        _cpp_record_callable(child, out)
+
+
+def _cpp_record_callable(decl: Node, out: set[str]) -> None:
+    type_text = _type_text(decl.child_by_field_name(cs.FIELD_TYPE)) or ""
+    wrapper = _CPP_FUNCTION_WRAPPER in type_text
+    for declarator in decl.children_by_field_name(cs.FIELD_DECLARATOR):
+        if not (wrapper or _cpp_declares_function(declarator)):
+            continue
+        # A method's declarator is a function_declarator too; only a
+        # parenthesised one (`(*cb)`) names a field.
+        name_node = _cpp_field_identifier(declarator)
+        if name_node is not None and (name := safe_decode_text(name_node)):
+            out.add(name)
+
+
+def _cpp_declares_function(declarator: Node) -> bool:
+    # `(*cb)()`, and `*(*cb)()` returning a pointer, both end in one.
+    node: Node | None = declarator
+    while node is not None and node.type not in _CPP_DECLARATOR_STOP:
+        node = node.child_by_field_name(cs.FIELD_DECLARATOR)
+    return node is not None
+
+
 def _cpp_field_identifier(declarator: Node) -> Node | None:
     """The `field_identifier` under a (pointer/reference/array) declarator; None for a function."""
     node: Node | None = declarator
@@ -687,14 +774,12 @@ def _csharp_record_parameter(param: Node) -> DeclaredField | None:
 # for `static const`, a `static_final_declaration_list`. Each list entry's text
 # includes an initializer (`n = 1`), so the name is its first identifier.
 
-_DART_KEYWORDS = frozenset(
-    {cs.TS_STATIC, cs.TS_DART_CONST_BUILTIN, cs.TS_DART_FINAL_BUILTIN, cs.TS_DART_LATE}
-)
+_DART_KEYWORDS = frozenset({cs.TS_STATIC, "const_builtin", "final_builtin", "late"})
 _DART_NAME_LISTS = frozenset(
-    {cs.TS_DART_INITIALIZED_IDENTIFIER_LIST, cs.TS_DART_STATIC_FINAL_DECLARATION_LIST}
+    {cs.TS_DART_INITIALIZED_IDENTIFIER_LIST, "static_final_declaration_list"}
 )
 _DART_NAME_ENTRIES = frozenset(
-    {cs.TS_DART_INITIALIZED_IDENTIFIER, cs.TS_DART_STATIC_FINAL_DECLARATION}
+    {cs.TS_DART_INITIALIZED_IDENTIFIER, "static_final_declaration"}
 )
 
 
@@ -777,9 +862,7 @@ _SCALA_FIELD_MEMBERS = frozenset(
 
 def scala_declared_fields(class_node: Node) -> list[DeclaredField]:
     out: list[DeclaredField] = _scala_constructor_fields(class_node)
-    body = next(
-        (c for c in class_node.children if c.type == cs.TS_SCALA_TEMPLATE_BODY), None
-    )
+    body = next((c for c in class_node.children if c.type == "template_body"), None)
     if body is None:
         return out
     for member in body.children:
@@ -860,7 +943,7 @@ def _scala_constructor_field(param: Node, is_case: bool) -> DeclaredField | None
 _PHP_MODIFIER_NODES = frozenset(
     {
         cs.TS_PHP_VISIBILITY_MODIFIER,
-        cs.TS_PHP_STATIC_MODIFIER,
+        "static_modifier",
         "readonly_modifier",
         "var_modifier",
     }
@@ -888,7 +971,7 @@ def php_declared_fields(class_node: Node) -> list[DeclaredField]:
         return []
     out: list[DeclaredField] = _php_promoted_properties(class_node)
     for member in body.children:
-        if member.type == cs.TS_PHP_PROPERTY_DECLARATION:
+        if member.type == "property_declaration":
             out.extend(_php_property_fields(member))
     return out
 
@@ -900,7 +983,7 @@ def _php_property_fields(member: Node) -> list[DeclaredField]:
     type_name = _type_text(member.child_by_field_name(cs.FIELD_TYPE))
     out: list[DeclaredField] = []
     for element in member.children:
-        if element.type != cs.TS_PHP_PROPERTY_ELEMENT:
+        if element.type != "property_element":
             continue
         name_node = _php_element_name_node(element)
         name = _php_property_name(name_node)

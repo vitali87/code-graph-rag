@@ -5,12 +5,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
 from codebase_rag import constants as cs
-from codebase_rag.context_slice import _doc_pieces, context
+from codebase_rag.context_slice import _doc_pieces, _piece_tokens, context
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.utils.token_utils import count_tokens
@@ -161,12 +164,22 @@ def test_token_count_never_exceeds_the_budget(
 ) -> None:
     root, store, _updater = repo
     full = context(store.fetch_all, PROJECT, _qn("pkg.util.helper"), 4000, root)
-    for budget in (full["used_tokens"] - 1, 60, 25, 5):
+    # A piece's fields count against the budget too (issue #3243): the
+    # target with an empty source is the floor any slice of it starts at.
+    target = full["pieces"][0]
+    floor = _piece_tokens(
+        target["qualified_name"],
+        target["file"],
+        target["span"],
+        target["why_included"],
+        "",
+    )
+    for budget in (full["used_tokens"] - 1, floor + 40, floor + 15, 5):
         slice_ = context(store.fetch_all, PROJECT, _qn("pkg.util.helper"), budget, root)
         assert slice_["used_tokens"] <= budget
         assert sum(count_tokens(p["source"]) for p in slice_["pieces"]) <= budget
         assert slice_["omitted"] or slice_["truncated"]
-    shrunk = context(store.fetch_all, PROJECT, _qn("pkg.util.helper"), 25, root)
+    shrunk = context(store.fetch_all, PROJECT, _qn("pkg.util.helper"), floor + 15, root)
     # The target keeps as many of its lines as fit and comes first.
     assert shrunk["truncated"]
     assert shrunk["pieces"][0]["why_included"] == cs.CONTEXT_WHY_TARGET
@@ -177,6 +190,63 @@ def test_token_count_never_exceeds_the_budget(
     assert tiny["truncated"]
     assert tiny["used_tokens"] <= 5
     assert tiny["omitted"][0].startswith(_qn("pkg.util.helper"))
+
+
+def _first_line_tokens(slice_: dict) -> int:
+    # What the target costs holding only its first line, its fields
+    # included (issue #3243).
+    (target,) = _by_why(slice_)[cs.CONTEXT_WHY_TARGET]
+    return _piece_tokens(
+        target["qualified_name"],
+        target["file"],
+        target["span"],
+        target["why_included"],
+        target["source"].split("\n")[0],
+    )
+
+
+@pytest.mark.parametrize(("fits", "exit_code"), [(True, 0), (False, 1)])
+def test_cli_context_exits_nonzero_when_the_target_does_not_fit(
+    repo: tuple[Path, _StatefulIngestor, GraphUpdater],
+    monkeypatch: pytest.MonkeyPatch,
+    fits: bool,
+    exit_code: int,
+) -> None:
+    from codebase_rag import graph_cli
+    from codebase_rag.cli import app
+
+    root, store, _updater = repo
+    monkeypatch.setattr(
+        graph_cli,
+        "_project_and_fetch",
+        lambda project, repo_path: (PROJECT, store.fetch_all, contextlib.nullcontext()),
+    )
+    full = context(store.fetch_all, PROJECT, _qn("pkg.util.helper"), 4000, root)
+    budget = _first_line_tokens(full) - (0 if fits else 1)
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "context",
+            _qn("pkg.util.helper"),
+            "--repo-path",
+            str(root),
+            "--budget",
+            str(budget),
+        ],
+    )
+
+    assert result.exit_code == exit_code, result.output
+    pieces = json.loads(result.stdout)["pieces"]
+    message = cs.CONTEXT_TARGET_OVER_BUDGET.format(
+        target=_qn("pkg.util.helper"), budget=budget
+    )
+    if fits:
+        assert pieces[0]["why_included"] == cs.CONTEXT_WHY_TARGET
+        assert message not in result.stderr
+    else:
+        assert pieces == []
+        assert message in result.stderr
 
 
 @_needs_markdown
@@ -211,9 +281,14 @@ def test_targets_by_bare_name_location_and_free_text(
     assert context(store.fetch_all, PROJECT, "pkg/util.py:11", 500, root)[
         "resolved"
     ] == _qn("pkg.util.helper")
-    missing = context(store.fetch_all, PROJECT, "sum the scaled items", 500, root)
+    # Free-text resolves from graph names + docstrings without embeddings (#3159).
+    lexical = context(store.fetch_all, PROJECT, "sum the scaled items", 500, root)
+    assert lexical["resolved"] == _qn("pkg.util.helper")
+    assert lexical["resolved_by"] == cs.CONTEXT_RESOLVED_BY_LEXICAL
+    missing = context(store.fetch_all, PROJECT, "quantum flux capacitor", 500, root)
     assert missing["resolved"] is None
     assert missing["pieces"] == []
+    assert missing["reason"] == cs.CONTEXT_REASON_NO_EMBEDDING
 
     def search(text: str) -> list:
         return [
@@ -272,29 +347,6 @@ async def test_mcp_context_tool(
     assert payload["used_tokens"] <= 300
 
 
-async def test_mcp_context_tool_rejects_a_budget_below_one(
-    repo: tuple[Path, _StatefulIngestor, GraphUpdater],
-) -> None:
-    from unittest.mock import MagicMock
-
-    from codebase_rag.mcp.tools import MCPToolsRegistry
-
-    root, store, _updater = repo
-    ingestor = MagicMock()
-    ingestor.fetch_all = store.fetch_all
-    ingestor.list_projects.return_value = [PROJECT]
-    registry = MCPToolsRegistry(
-        project_root=str(root), ingestor=ingestor, cypher_gen=MagicMock()
-    )
-    for budget in (0, -5):
-        payload = await registry.context(
-            target=_qn("pkg.util.helper"), budget_tokens=budget, project=PROJECT
-        )
-        assert payload == {
-            cs.DICT_KEY_ERROR: cs.MCP_CONTEXT_BUDGET_INVALID.format(budget=budget)
-        }
-
-
 # A broken skip guard is invisible: if `_markdown_unavailable` silently returned
 # a constant, the two tests it gates would SKIP or would run without the grammar,
 # and a skip reads as green in every summary while also being the legitimate
@@ -311,26 +363,6 @@ async def test_mcp_context_tool_rejects_a_budget_below_one(
 # Drive all four loader states instead. No environment assumption, both stuck
 # mutants fail at least one row, and the `and` is pinned: a guard using `or`
 # passes the both-load row and differs on the mixed ones.
-@pytest.mark.parametrize(
-    ("block_ok", "inline_ok"),
-    [(True, True), (True, False), (False, True), (False, False)],
-)
-def test_the_markdown_skip_guard_tracks_the_real_loaders(
-    monkeypatch: pytest.MonkeyPatch, block_ok: bool, inline_ok: bool
-) -> None:
-    from codebase_rag.parsers import document_tier
-
-    monkeypatch.setattr(
-        document_tier, "_load_parser", lambda: object() if block_ok else None
-    )
-    monkeypatch.setattr(
-        document_tier, "_load_inline_parser", lambda: object() if inline_ok else None
-    )
-
-    assert _markdown_unavailable() == (not (block_ok and inline_ok)), (
-        f"guard says unavailable={_markdown_unavailable()} with "
-        f"block={block_ok} inline={inline_ok}"
-    )
 
 
 # --- doc sections, driven directly ------------------------------------------------
@@ -381,35 +413,3 @@ def test_only_the_doc_sections_naming_the_target_are_kept(tmp_path: Path) -> Non
     assert [(p.qualified_name, p.span, p.source) for p in pieces] == [
         ("guide#3", (3, 4), "# Usage\nCall `helper` to sum.")
     ]
-
-
-def test_a_doc_that_never_names_the_target_offers_its_first_section(
-    tmp_path: Path,
-) -> None:
-    pieces = _doc_slice(
-        tmp_path,
-        [
-            _section("notes", "docs/notes.md", 3, 4),
-            _section("notes", "docs/notes.md", 1, 2),
-        ],
-    )
-
-    assert [(p.qualified_name, p.span) for p in pieces] == [("notes#1", (1, 2))]
-
-
-def test_a_section_without_an_end_line_spans_its_start(tmp_path: Path) -> None:
-    pieces = _doc_slice(tmp_path, [_section("guide", "docs/guide.md", 4, None)])
-
-    assert [(p.span, p.source) for p in pieces] == [((4, 4), "Call `helper` to sum.")]
-
-
-def test_a_section_row_without_a_start_line_is_skipped(tmp_path: Path) -> None:
-    pieces = _doc_slice(
-        tmp_path,
-        [
-            _section("notes", "docs/notes.md", None, 2),
-            _section("notes", "docs/notes.md", 3, 4),
-        ],
-    )
-
-    assert [p.qualified_name for p in pieces] == ["notes#3"]

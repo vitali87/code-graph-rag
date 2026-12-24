@@ -1,0 +1,39 @@
+$ cgr -q stats --project lean4-cli
+status: 0
+--- stdout
+Scoped to: lean4-cli
+    Node Statistics    
+┏━━━━━━━━━━━━━┳━━━━━━━┓
+┃ Node Type   ┃ Count ┃
+┡━━━━━━━━━━━━━╇━━━━━━━┩
+│ Function    │   214 │
+│ File        │    12 │
+│ Class       │    11 │
+│ Section     │     7 │
+│ Module      │     6 │
+│ Folder      │     4 │
+│ Enum        │     4 │
+│ Project     │     1 │
+│ Package     │     1 │
+│ Interface   │     1 │
+├─────────────┼───────┤
+│ Total Nodes │   261 │
+└─────────────┴───────┘
+
+    Relationship Statistics    
+┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
+┃ Relationship Type   ┃ Count ┃
+┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
+│ CALLS               │   302 │
+│ DEFINES             │   230 │
+│ CONTAINS_FILE       │    12 │
+│ IMPORTS             │     9 │
+│ CONTAINS_SECTION    │     7 │
+│ CONTAINS_MODULE     │     6 │
+│ CONTAINS_FOLDER     │     4 │
+│ CONTAINS_PACKAGE    │     1 │
+├─────────────────────┼───────┤
+│ Total Relationships │   571 │
+└─────────────────────┴───────┘
+--- stderr
+Fetching graph statistics...

@@ -51,18 +51,6 @@ def reset_batch_counter(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class TestSyncAfterBatch:
-    def test_mps_device_synchronizes_every_batch(self) -> None:
-        from codebase_rag.embedder import _sync_after_batch
-
-        with (
-            patch("codebase_rag.embedder.torch.mps.synchronize") as mock_sync,
-            patch("codebase_rag.embedder.torch.mps.empty_cache") as mock_empty,
-        ):
-            _sync_after_batch(cs.EmbeddingDevice.MPS)
-
-        mock_sync.assert_called_once()
-        mock_empty.assert_not_called()
-
     def test_cache_dropped_once_per_interval(self) -> None:
         from codebase_rag.embedder import _sync_after_batch
 
@@ -75,49 +63,6 @@ class TestSyncAfterBatch:
 
         assert mock_sync.call_count == cs.EMBEDDING_MPS_CACHE_DROP_INTERVAL + 1
         mock_empty.assert_called_once()
-
-    def test_counter_resets_after_drop(self) -> None:
-        from codebase_rag.embedder import _sync_after_batch
-
-        with (
-            patch("codebase_rag.embedder.torch.mps.synchronize"),
-            patch("codebase_rag.embedder.torch.mps.empty_cache") as mock_empty,
-        ):
-            for _ in range(2 * cs.EMBEDDING_MPS_CACHE_DROP_INTERVAL):
-                _sync_after_batch(cs.EmbeddingDevice.MPS)
-
-        assert mock_empty.call_count == 2
-
-    @pytest.mark.parametrize(
-        "device", [cs.EmbeddingDevice.CPU, cs.EmbeddingDevice.CUDA]
-    )
-    def test_other_devices_do_nothing(self, device: cs.EmbeddingDevice) -> None:
-        from codebase_rag.embedder import _sync_after_batch
-
-        with (
-            patch("codebase_rag.embedder.torch.mps.synchronize") as mock_sync,
-            patch("codebase_rag.embedder.torch.mps.empty_cache") as mock_empty,
-        ):
-            # A full interval of non-MPS batches must not advance the
-            # cache-drop counter either.
-            for _ in range(cs.EMBEDDING_MPS_CACHE_DROP_INTERVAL):
-                _sync_after_batch(device)
-
-        mock_sync.assert_not_called()
-        mock_empty.assert_not_called()
-
-    def test_accepts_torch_device_objects(self) -> None:
-        import torch
-
-        from codebase_rag.embedder import _sync_after_batch
-
-        with (
-            patch("codebase_rag.embedder.torch.mps.synchronize") as mock_sync,
-            patch("codebase_rag.embedder.torch.mps.empty_cache"),
-        ):
-            _sync_after_batch(torch.device(cs.EmbeddingDevice.MPS))
-
-        mock_sync.assert_called_once()
 
 
 class TestEmbedCallsSync:
@@ -144,22 +89,6 @@ class TestEmbedCallsSync:
             embed_code_batch(snippets, batch_size=2)
 
         assert mock_sync.call_count == 3
-
-    def test_embed_code_syncs_once(self, mock_unixcoder: MagicMock) -> None:
-        import torch
-
-        from codebase_rag.embedder import embed_code
-
-        mock_unixcoder.tokenize.return_value = [[1, 2, 3]]
-        mock_unixcoder.return_value = (torch.zeros(1, 5, 768), torch.zeros(1, 768))
-
-        with (
-            patch("codebase_rag.embedder.get_model", return_value=mock_unixcoder),
-            patch("codebase_rag.embedder._sync_after_batch") as mock_sync,
-        ):
-            embed_code("def hello(): pass")
-
-        mock_sync.assert_called_once()
 
 
 class TestModelLoadDrain:

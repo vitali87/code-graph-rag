@@ -1,13 +1,30 @@
-FROM ghcr.io/astral-sh/uv:0.13@sha256:4a1f3666816dafadd20ceb71eac9a7d56d7ef30279f7d64048519ab901ada336 AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
-FROM python:3.14-slim@sha256:a2b82f3c48559aa0a8446d9af49826b6e2b2016f4cd2afabfe6013ec53729170 AS builder
+# The crate the project depends on, cgr-graph-rs, is built from rust/ during
+# uv sync. Debian's cargo trails its locked dependencies (trixie ships rustc
+# 1.85; tree-sitter-language needs 1.90), so the toolchain comes from here,
+# no older than RUST_TOOLCHAIN in .clusterfuzzlite/Dockerfile, which the fuzz
+# build proves the crate with on every pull request.
+FROM rust:1.100.1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS rust
+
+FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS builder
 
 COPY --from=uv /uv /uvx /bin/
+COPY --chmod=755 scripts/distrust_ca_roots.sh /usr/local/sbin/
 
+# Naming ca-certificates upgrades it to the archive's current release: the
+# pinned base is a snapshot whose CA store can predate a root's removal, as
+# with emSign ECC Root CA - G3 in October 2026. The eMudhra roots the archive
+# still ships are then deselected. cargo fetches through this store.
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-        cmake build-essential git libssl-dev zlib1g-dev libzstd-dev cargo && \
-    rm -rf /var/lib/apt/lists/*
+        ca-certificates cmake build-essential git libssl-dev zlib1g-dev libzstd-dev && \
+    rm -rf /var/lib/apt/lists/* && \
+    distrust_ca_roots.sh
+
+COPY --from=rust /usr/local/rustup /usr/local/rustup
+COPY --from=rust /usr/local/cargo /usr/local/cargo
+ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
 
 WORKDIR /app
 
@@ -38,11 +55,16 @@ RUN uv sync --frozen --no-dev --extra treesitter-full --extra memgraph --no-inst
 COPY . .
 RUN uv sync --frozen --no-dev --extra treesitter-full --extra memgraph --no-binary-package pymgclient
 
-FROM python:3.14-slim@sha256:a2b82f3c48559aa0a8446d9af49826b6e2b2016f4cd2afabfe6013ec53729170
+FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 
+COPY --chmod=755 scripts/distrust_ca_roots.sh /usr/local/sbin/
+
+# The CA store as in the builder: the LLM clients verify TLS against it
+# through httpx2's truststore context, not certifi.
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends ripgrep libssl3 zlib1g libzstd1 && \
-    rm -rf /var/lib/apt/lists/*
+    apt-get install -y --no-install-recommends ca-certificates ripgrep libssl3 zlib1g libzstd1 && \
+    rm -rf /var/lib/apt/lists/* && \
+    distrust_ca_roots.sh
 
 RUN useradd --create-home appuser
 USER appuser

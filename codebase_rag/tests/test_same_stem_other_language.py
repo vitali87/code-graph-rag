@@ -22,8 +22,6 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-import pytest
-
 from codebase_rag import constants as cs
 from codebase_rag.checkout_state import state_file
 from codebase_rag.graph_updater import GraphUpdater
@@ -173,252 +171,92 @@ def _module_qns(store: _StatefulIngestor) -> dict[str, str]:
     }
 
 
-@pytest.mark.parametrize("reuse", [False, True], ids=["fresh", "reused"])
-def test_adding_a_sibling_in_another_language_hands_it_no_existing_name(
-    tmp_path: Path, reuse: bool
+def test_cross_language_sibling_naming_order_and_removal(tmp_path: Path) -> None:
+    # Adding a sibling never hands it an existing name; removing it restores the graph.
+    for reuse in (False, True):
+        case_dir = tmp_path / f"reuse_{reuse}"
+        root = case_dir / "proj"
+        _write(root, {"util.py": PY_UTIL, "app.py": PY_APP})
+        store = _StatefulIngestor()
+        updater = _updater(store, root)
+        updater.run(force=True)
+        before = _snapshot(store, root)
+        held = {qn for qn, p in _names_by_path(store).items() if p == "util.py"}
+        assert "proj.util.helper" in held
+
+        _write(root, {"util.js": JS_UTIL})
+        _bump(root, "util.js")
+        (updater if reuse else _updater(store, root)).run(force=False)
+        after = _names_by_path(store)
+        assert not {
+            qn: after[qn] for qn in held if after.get(qn, "util.py") != "util.py"
+        }
+        assert _snapshot(store, root) == _clean(
+            case_dir, {"util.py": PY_UTIL, "app.py": PY_APP, "util.js": JS_UTIL}
+        )
+
+        (root / "util.js").unlink()
+        _bump(root)
+        (updater if reuse else _updater(store, root)).run(force=False)
+        assert _snapshot(store, root) == before
+
+    # Cross-language pairs get identical extension-qualified names regardless of order.
+    for idx, (first, second) in enumerate(
+        (
+            (("util.py", PY_UTIL), ("util.js", JS_UTIL)),
+            (("util.js", JS_UTIL), ("util.py", PY_UTIL)),
+            (("util.py", PY_UTIL), ("util.ts", TS_UTIL)),
+            (("util.go", GO_UTIL), ("util.py", PY_UTIL)),
+        )
+    ):
+        case_dir = tmp_path / f"pair_{idx}"
+        root = case_dir / "proj"
+        _write(root, dict([first]))
+        store = _StatefulIngestor()
+        _index(store, root, force=True)
+        assert _module_qns(store) == {first[0]: "proj.util"}
+        _write(root, dict([second]))
+        _bump(root, second[0])
+        _index(store, root, force=False)
+        assert _module_qns(store) == {
+            first[0]: f"proj.{first[0]}",
+            second[0]: f"proj.{second[0]}",
+        }
+        assert _snapshot(store, root) == _clean(case_dir, dict([first, second]))
+
+
+def test_callers_importers_and_submodules_keep_to_their_own_language(
+    tmp_path: Path,
 ) -> None:
-    root = tmp_path / "proj"
-    _write(root, {"util.py": PY_UTIL, "app.py": PY_APP})
-    store = _StatefulIngestor()
-    updater = _updater(store, root)
-    updater.run(force=True)
-    held = {qn for qn, path in _names_by_path(store).items() if path == "util.py"}
-    assert "proj.util.helper" in held, sorted(held)
-
-    _write(root, {"util.js": JS_UTIL})
-    _bump(root, "util.js")
-    (updater if reuse else _updater(store, root)).run(force=False)
-
-    after = _names_by_path(store)
-    taken = {qn: after[qn] for qn in held if after.get(qn, "util.py") != "util.py"}
-    assert not taken, f"util.py's names now name another file's code: {taken}"
-    assert _snapshot(store, root) == _clean(
-        tmp_path, {"util.py": PY_UTIL, "app.py": PY_APP, "util.js": JS_UTIL}
-    )
-
-
-@pytest.mark.parametrize(
-    ("first", "second"),
-    [
-        (("util.py", PY_UTIL), ("util.js", JS_UTIL)),
-        (("util.js", JS_UTIL), ("util.py", PY_UTIL)),
-        (("util.py", PY_UTIL), ("util.ts", TS_UTIL)),
-        (("util.go", GO_UTIL), ("util.py", PY_UTIL)),
-    ],
-    ids=["py-then-js", "js-then-py", "py-then-ts", "go-then-py"],
-)
-def test_a_cross_language_pair_is_named_the_same_whichever_file_came_first(
-    tmp_path: Path, first: tuple[str, str], second: tuple[str, str]
-) -> None:
-    root = tmp_path / "proj"
-    _write(root, dict([first]))
-    store = _StatefulIngestor()
-    _index(store, root, force=True)
-    assert _module_qns(store) == {first[0]: "proj.util"}, "alone, a file is bare"
-
-    _write(root, dict([second]))
-    _bump(root, second[0])
-    _index(store, root, force=False)
-
-    modules = _module_qns(store)
-    assert modules == {
-        first[0]: f"proj.{first[0]}",
-        second[0]: f"proj.{second[0]}",
-    }, modules
-    assert _snapshot(store, root) == _clean(tmp_path, dict([first, second]))
-
-
-@pytest.mark.parametrize("incremental", [False, True], ids=["full", "incremental"])
-def test_callers_and_importers_keep_to_their_own_languages_file(
-    tmp_path: Path, incremental: bool
-) -> None:
-    root = tmp_path / "proj"
     python_side = {"util.py": PY_UTIL, "app.py": PY_APP}
     js_side = {"util.js": JS_UTIL, "jsapp.js": JS_APP}
-    store = _StatefulIngestor()
-    if incremental:
-        _write(root, python_side)
-        _index(store, root, force=True)
-        _write(root, js_side)
-        _bump(root, *js_side)
-    else:
-        _write(root, {**python_side, **js_side})
-    _index(store, root, force=not incremental)
+    for incremental in (False, True):
+        root = tmp_path / f"inc_{incremental}" / "proj"
+        store = _StatefulIngestor()
+        if incremental:
+            _write(root, python_side)
+            _index(store, root, force=True)
+            _write(root, js_side)
+            _bump(root, *js_side)
+        else:
+            _write(root, {**python_side, **js_side})
+        _index(store, root, force=not incremental)
 
-    calls = _edges(store, cs.RelationshipType.CALLS)
-    assert ("app.py:proj.app.run", "util.py:proj.util.py.helper") in calls, calls
-    assert ("jsapp.js:proj.jsapp.go", "util.js:proj.util.js.helper") in calls, calls
-    assert not any(
-        src.startswith("app.py:") and dst.startswith("util.js:") for src, dst in calls
-    ), calls
-    imports = _edges(store, cs.RelationshipType.IMPORTS)
-    assert ("app.py:proj.app", "util.py:proj.util.py") in imports, imports
-    assert ("jsapp.js:proj.jsapp", "util.js:proj.util.js") in imports, imports
-    assert not any(
-        src.startswith("app.py:") and "util.js" in dst for src, dst in imports
-    )
+        calls = _edges(store, cs.RelationshipType.CALLS)
+        assert ("app.py:proj.app.run", "util.py:proj.util.py.helper") in calls
+        assert ("jsapp.js:proj.jsapp.go", "util.js:proj.util.js.helper") in calls
+        assert not any(
+            s.startswith("app.py:") and d.startswith("util.js:") for s, d in calls
+        )
+        imports = _edges(store, cs.RelationshipType.IMPORTS)
+        assert ("app.py:proj.app", "util.py:proj.util.py") in imports
+        assert ("jsapp.js:proj.jsapp", "util.js:proj.util.js") in imports
+        assert not any(s.startswith("app.py:") and "util.js" in d for s, d in imports)
 
-
-@pytest.mark.parametrize("fresh_updater", [False, True], ids=["warm", "fresh"])
-@pytest.mark.parametrize("step", ["add", "delete"])
-def test_the_watcher_path_names_the_pair_as_a_clean_index_does(
-    tmp_path: Path, fresh_updater: bool, step: str
-) -> None:
-    # `reingest` is what the watcher and the MCP server call per event; it
-    # reconciles same-stem siblings on its own path (issue #1569).
-    root = tmp_path / "proj"
-    python_side = {"util.py": PY_UTIL, "app.py": PY_APP}
-    _write(root, python_side if step == "add" else {**python_side, "util.js": JS_UTIL})
-    store = _StatefulIngestor()
-    updater = _updater(store, root)
-    updater.run(force=True)
-    if step == "add":
-        _write(root, {"util.js": JS_UTIL})
-        changed, deleted, final = ["util.js"], [], {**python_side, "util.js": JS_UTIL}
-    else:
-        (root / "util.js").unlink()
-        changed, deleted, final = [], ["util.js"], python_side
-    if fresh_updater:
-        updater = _updater(store, root)
-
-    updater.reingest(changed, deleted=deleted)
-
-    assert _snapshot(store, root) == _clean(tmp_path, final)
-    expected = "proj.util.py.helper" if step == "add" else "proj.util.helper"
-    assert ("app.py:proj.app.run", f"util.py:{expected}") in _edges(
-        store, cs.RelationshipType.CALLS
-    )
-
-
-@pytest.mark.parametrize(
-    ("base", "added", "call"),
-    [
-        (
-            {"util.py": PY_UTIL},
-            ("util.js", JS_UTIL),
-            ("proj.util.js.helper", "proj.util.js.jsHelper"),
-        ),
-        (
-            {"util.h": "static inline int twice(int a) { return a * 2; }\n"},
-            (
-                "util.c",
-                '#include "util.h"\n'
-                "static int helper(int a) { return twice(a); }\n"
-                "int add(int a, int b) { return helper(a) + b; }\n",
-            ),
-            ("proj.util.add", "proj.util.helper"),
-        ),
-    ],
-    ids=["other-language", "same-language"],
-)
-def test_the_added_sibling_keeps_its_calls_after_an_incremental_sync(
-    tmp_path: Path,
-    base: dict[str, str],
-    added: tuple[str, str],
-    call: tuple[str, str],
-) -> None:
-    # Re-parsing the survivor swept the registry under its path-derived qn,
-    # which by then named the sibling parsed just before it; the sibling's
-    # unflushed definitions could not be read back, so its calls resolved
-    # to nothing until a fresh index (reported on #2586).
-    root = tmp_path / "proj"
-    _write(root, base)
-    store = _BufferingStore()
-    _index(store, root, force=True)
-    _write(root, dict([added]))
-    _bump(root, added[0])
-    _index(store, root, force=False)
-
-    calls = {
-        (str(fv), str(tv)) for (_fl, fv, r, _tl, tv) in store.edges if r == "CALLS"
-    }
-    assert call in calls, sorted(calls)
-
-    fresh = _BufferingStore()
-    clean_root = tmp_path / "clean" / "proj"
-    _write(clean_root, {**base, added[0]: added[1]})
-    _index(fresh, clean_root, force=True)
-    clean_calls = {
-        (str(fv), str(tv)) for (_fl, fv, r, _tl, tv) in fresh.edges if r == "CALLS"
-    }
-    assert calls == clean_calls
-
-
-# Negative tests: what the change must leave alone.
-
-
-@pytest.mark.parametrize(
-    ("name", "text"),
-    [("util.py", PY_UTIL), ("util.js", JS_UTIL)],
-    ids=["python", "javascript"],
-)
-def test_a_lone_file_keeps_its_bare_name(tmp_path: Path, name: str, text: str) -> None:
-    root = tmp_path / "proj"
-    _write(root, {name: text})
-    store = _StatefulIngestor()
-    _index(store, root, force=True)
-
-    assert _module_qns(store) == {name: "proj.util"}
-    assert "proj.util.helper" in _names_by_path(store)
-
-
-@pytest.mark.parametrize(
-    ("files", "expected"),
-    [
-        (
-            {"util.py": PY_UTIL, "util/__init__.py": "def pkg():\n    return 0\n"},
-            {"util.py": "proj.util", "util/__init__.py": "proj.util.py"},
-        ),
-        (
-            {"util.h": "int util(void);\n", "util.c": "int util(void) { return 1; }\n"},
-            {"util.c": "proj.util", "util.h": "proj.util.h"},
-        ),
-        (
-            {"util.js": JS_UTIL, "util.ts": TS_UTIL},
-            {"util.js": "proj.util", "util.ts": "proj.util.ts"},
-        ),
-    ],
-    ids=["python-module-and-package", "c-source-and-header", "js-and-ts"],
-)
-def test_a_same_language_pair_keeps_the_first_walked_rule(
-    tmp_path: Path, files: dict[str, str], expected: dict[str, str]
-) -> None:
-    # One language family shares one module system: a header and its source,
-    # a .js and its .ts, are reached through the one extension-less name, so
-    # the first file in walk order keeps it, as before.
-    root = tmp_path / "proj"
-    _write(root, files)
-    store = _StatefulIngestor()
-    _index(store, root, force=True)
-
-    assert _module_qns(store) == expected
-
-
-@pytest.mark.parametrize(
-    ("sibling", "exclude"),
-    [(("util.md", "# util\n"), None), (("util.js", JS_UTIL), frozenset({"util.js"}))],
-    ids=["not-a-source-language", "excluded"],
-)
-def test_a_sibling_that_is_not_indexed_as_a_module_renames_nothing(
-    tmp_path: Path, sibling: tuple[str, str], exclude: frozenset[str] | None
-) -> None:
-    root = tmp_path / "proj"
-    _write(root, {"util.py": PY_UTIL, sibling[0]: sibling[1]})
-    store = _StatefulIngestor()
-    _index(store, root, force=True, exclude=exclude)
-
-    assert _module_qns(store).get("util.py") == "proj.util"
-
-
-def test_an_import_of_a_real_submodule_under_the_stem_is_left_alone(
-    tmp_path: Path,
-) -> None:
-    # `util/sub.py` is its own module (`proj.util.sub`) whatever happens to
-    # `util.py`; re-rooting every name under `proj.util` would send the import
-    # to a `proj.util.py.sub` that does not exist.
-    root = tmp_path / "proj"
+    # Real submodule under the stem stays at `proj.util.sub`.
+    sub_root = tmp_path / "sub" / "proj"
     _write(
-        root,
+        sub_root,
         {
             "util.py": PY_UTIL,
             "util.js": JS_UTIL,
@@ -426,38 +264,327 @@ def test_an_import_of_a_real_submodule_under_the_stem_is_left_alone(
             "app.py": "from util.sub import deep\n\n\ndef run():\n    return deep()\n",
         },
     )
-    store = _StatefulIngestor()
-    _index(store, root, force=True)
+    sub_store = _StatefulIngestor()
+    _index(sub_store, sub_root, force=True)
+    assert ("app.py:proj.app.run", "util/sub.py:proj.util.sub.deep") in _edges(
+        sub_store, cs.RelationshipType.CALLS
+    )
+    assert ("app.py:proj.app", "util/sub.py:proj.util.sub") in _edges(
+        sub_store, cs.RelationshipType.IMPORTS
+    )
 
-    calls = _edges(store, cs.RelationshipType.CALLS)
-    assert ("app.py:proj.app.run", "util/sub.py:proj.util.sub.deep") in calls, calls
-    imports = _edges(store, cs.RelationshipType.IMPORTS)
-    assert ("app.py:proj.app", "util/sub.py:proj.util.sub") in imports, imports
-
-
-@pytest.mark.parametrize("reuse", [False, True], ids=["fresh", "reused"])
-def test_removing_the_other_language_sibling_restores_the_original_graph(
-    tmp_path: Path, reuse: bool
-) -> None:
-    root = tmp_path / "proj"
-    original = {"util.py": PY_UTIL, "app.py": PY_APP}
-    _write(root, original)
-    store = _StatefulIngestor()
-    updater = _updater(store, root)
+    # Lone Python file takes no cross-language JS/TS calls or imports; adding util.js
+    # binds them, and deleting util.js drops them without falling back to util.py.
+    iso_case = tmp_path / "iso"
+    iso_root = iso_case / "proj"
+    _write(
+        iso_root,
+        {
+            "util.py": PY_UTIL,
+            "main.js": JS_APP,
+            "boot.ts": (
+                "import { helper } from './util';\n"
+                "export function boot(): number {\n  return helper();\n}\n"
+            ),
+        },
+    )
+    iso_store = _StatefulIngestor()
+    updater = _updater(iso_store, iso_root)
     updater.run(force=True)
-    before = _snapshot(store, root)
+    for rel in (cs.RelationshipType.CALLS, cs.RelationshipType.IMPORTS):
+        assert not any(
+            "util.py" in dst
+            for src, dst in _edges(iso_store, rel)
+            if "main.js" in src or "boot.ts" in src
+        )
 
-    _write(root, {"util.js": JS_UTIL})
-    _bump(root, "util.js")
-    (updater if reuse else _updater(store, root)).run(force=False)
-    assert _module_qns(store).get("util.py") == "proj.util.py"
+    _write(iso_root, {"util.js": JS_UTIL})
+    _bump(iso_root, "util.js")
+    updater.run(force=False)
+    assert ("main.js:proj.main.go", "util.js:proj.util.js.helper") in _edges(
+        iso_store, cs.RelationshipType.CALLS
+    )
 
-    (root / "util.js").unlink()
-    _bump(root)
-    (updater if reuse else _updater(store, root)).run(force=False)
+    (iso_root / "util.js").unlink()
+    _bump(iso_root)
+    _updater(iso_store, iso_root).run(force=False)
+    for rel in (cs.RelationshipType.CALLS, cs.RelationshipType.IMPORTS):
+        assert not any(
+            "util.py" in dst for src, dst in _edges(iso_store, rel) if "main.js" in src
+        )
 
-    after = _snapshot(store, root)
-    assert after == before, {
-        "extra": sorted(map(str, after[0] - before[0] | after[1] - before[1])),
-        "missing": sorted(map(str, before[0] - after[0] | before[1] - after[1])),
+
+def test_watcher_reingest_and_buffered_incremental_sync(tmp_path: Path) -> None:
+    python_side = {"util.py": PY_UTIL, "app.py": PY_APP}
+    for fresh_updater in (False, True):
+        for step in ("add", "delete"):
+            case_dir = tmp_path / f"watch_{fresh_updater}_{step}"
+            root = case_dir / "proj"
+            _write(
+                root,
+                python_side if step == "add" else {**python_side, "util.js": JS_UTIL},
+            )
+            store = _StatefulIngestor()
+            updater = _updater(store, root)
+            updater.run(force=True)
+            if step == "add":
+                _write(root, {"util.js": JS_UTIL})
+                changed, deleted, final = (
+                    ["util.js"],
+                    [],
+                    {**python_side, "util.js": JS_UTIL},
+                )
+            else:
+                (root / "util.js").unlink()
+                changed, deleted, final = [], ["util.js"], python_side
+            if fresh_updater:
+                updater = _updater(store, root)
+            updater.reingest(changed, deleted=deleted)
+            assert _snapshot(store, root) == _clean(case_dir, final)
+            expected = "proj.util.py.helper" if step == "add" else "proj.util.helper"
+            assert ("app.py:proj.app.run", f"util.py:{expected}") in _edges(
+                store, cs.RelationshipType.CALLS
+            )
+
+    # Buffered store keeps added sibling's own calls across both cross- and same-language pairs.
+    for idx, (base, added, call) in enumerate(
+        (
+            (
+                {"util.py": PY_UTIL},
+                ("util.js", JS_UTIL),
+                ("proj.util.js.helper", "proj.util.js.jsHelper"),
+            ),
+            (
+                {"util.h": "static inline int twice(int a) { return a * 2; }\n"},
+                (
+                    "util.c",
+                    '#include "util.h"\n'
+                    "static int helper(int a) { return twice(a); }\n"
+                    "int add(int a, int b) { return helper(a) + b; }\n",
+                ),
+                ("proj.util.add", "proj.util.helper"),
+            ),
+        )
+    ):
+        root = tmp_path / f"buf_{idx}" / "proj"
+        _write(root, base)
+        store = _BufferingStore()
+        _index(store, root, force=True)
+        _write(root, dict([added]))
+        _bump(root, added[0])
+        _index(store, root, force=False)
+        calls = {
+            (str(fv), str(tv)) for (_fl, fv, r, _tl, tv) in store.edges if r == "CALLS"
+        }
+        assert call in calls
+
+        fresh = _BufferingStore()
+        clean_root = tmp_path / f"buf_clean_{idx}" / "proj"
+        _write(clean_root, {**base, added[0]: added[1]})
+        _index(fresh, clean_root, force=True)
+        clean_calls = {
+            (str(fv), str(tv)) for (_fl, fv, r, _tl, tv) in fresh.edges if r == "CALLS"
+        }
+        assert calls == clean_calls
+
+
+def test_lone_same_language_init_and_unindexed_siblings(tmp_path: Path) -> None:
+    # Lone files stay bare.
+    for idx, (name, text) in enumerate((("util.py", PY_UTIL), ("util.js", JS_UTIL))):
+        root = tmp_path / f"lone_{idx}" / "proj"
+        _write(root, {name: text})
+        store = _StatefulIngestor()
+        _index(store, root, force=True)
+        assert _module_qns(store) == {name: "proj.util"}
+        assert "proj.util.helper" in _names_by_path(store)
+
+    # Same-language pairs keep the first-walked rule.
+    for idx, (files, expected) in enumerate(
+        (
+            (
+                {"util.py": PY_UTIL, "util/__init__.py": "def pkg():\n    return 0\n"},
+                {"util.py": "proj.util", "util/__init__.py": "proj.util.py"},
+            ),
+            (
+                {
+                    "util.h": "int util(void);\n",
+                    "util.c": "int util(void) { return 1; }\n",
+                },
+                {"util.c": "proj.util", "util.h": "proj.util.h"},
+            ),
+            (
+                {"util.js": JS_UTIL, "util.ts": TS_UTIL},
+                {"util.js": "proj.util", "util.ts": "proj.util.ts"},
+            ),
+        )
+    ):
+        root = tmp_path / f"same_{idx}" / "proj"
+        _write(root, files)
+        store = _StatefulIngestor()
+        _index(store, root, force=True)
+        assert _module_qns(store) == expected
+
+    # Package __init__.py / __init__.pyi does not collide with __init__.js.
+    for init in ("__init__.py", "__init__.pyi"):
+        root = tmp_path / f"init_{init}" / "proj"
+        _write(
+            root, {f"pkg/{init}": "def f() -> int: ...\n", "pkg/__init__.js": JS_UTIL}
+        )
+        store = _StatefulIngestor()
+        _index(store, root, force=True)
+        assert _module_qns(store) == {
+            f"pkg/{init}": "proj.pkg",
+            "pkg/__init__.js": "proj.pkg.__init__",
+        }
+
+    # Non-source or excluded sibling renames nothing.
+    for idx, (sibling, exclude) in enumerate(
+        (
+            (("util.md", "# util\n"), None),
+            (("util.js", JS_UTIL), frozenset({"util.js"})),
+        )
+    ):
+        root = tmp_path / f"unidx_{idx}" / "proj"
+        _write(root, {"util.py": PY_UTIL, sibling[0]: sibling[1]})
+        store = _StatefulIngestor()
+        _index(store, root, force=True, exclude=exclude)
+        assert _module_qns(store).get("util.py") == "proj.util"
+
+
+JS_PKG_APP = (
+    "const { helper } = require('./pkg');\nfunction go() {\n  return helper();\n}\n"
+)
+
+
+def test_directory_imports_reach_own_language_index_only(tmp_path: Path) -> None:
+    for idx, others in enumerate(
+        (
+            {"pkg.py": PY_UTIL},
+            {"pkg/__init__.py": PY_UTIL},
+            {"pkg/index.py": PY_UTIL},
+            {"pkg/helper.py": PY_UTIL},
+        )
+    ):
+        root = tmp_path / f"dir_{idx}" / "proj"
+        _write(root, {"pkg/index.js": JS_UTIL, "main.js": JS_PKG_APP, **others})
+        store = _StatefulIngestor()
+        _index(store, root, force=True)
+        index_qn = _module_qns(store)["pkg/index.js"]
+        assert ("main.js:proj.main", f"pkg/index.js:{index_qn}") in _edges(
+            store, cs.RelationshipType.IMPORTS
+        )
+        calls = {
+            dst
+            for src, dst in _edges(store, cs.RelationshipType.CALLS)
+            if src == "main.js:proj.main.go"
+        }
+        assert calls == {f"pkg/index.js:{index_qn}.helper"}
+
+    # Another language's index stem (`init.js`) is not a Node entry point.
+    non_entry = tmp_path / "non_entry" / "proj"
+    _write(
+        non_entry, {"pkg.py": PY_UTIL, "pkg/init.js": JS_UTIL, "main.js": JS_PKG_APP}
+    )
+    store = _StatefulIngestor()
+    _index(store, non_entry, force=True)
+    for rel in (cs.RelationshipType.IMPORTS, cs.RelationshipType.CALLS):
+        assert not [e for e in _edges(store, rel) if e[0].startswith("main.js:")], rel
+
+
+def test_exports_and_directory_imports_with_colliding_names(tmp_path: Path) -> None:
+    # Exporting `helper` from `util.js` stays with the exporter even beside
+    # `util/helper/index.{js,py}` or `util/helper.py`.
+    for idx, (exporter, target) in enumerate(
+        (
+            ({"util.js": JS_UTIL}, "util.js:proj.util.helper"),
+            (
+                {
+                    "util.js": "export { helper } from './impl';\n",
+                    "impl.js": "export function helper() {\n  return 6;\n}\n",
+                },
+                "impl.js:proj.impl.helper",
+            ),
+            (
+                {
+                    "util.js": (
+                        "function impl() {\n  return 8;\n}\n"
+                        "module.exports = { helper: impl };\n"
+                    ),
+                    "util/helper.py": PY_UTIL,
+                },
+                "util.js:proj.util.impl",
+            ),
+        )
+    ):
+        root = tmp_path / f"exp_{idx}" / "proj"
+        _write(
+            root,
+            {
+                **exporter,
+                "util/helper/index.js": (
+                    "module.exports = function other() {\n  return 7;\n};\n"
+                ),
+                "util/helper/index.py": PY_UTIL,
+                "main.js": (
+                    "import { helper } from './util';\n"
+                    "export function go() {\n  return helper();\n}\n"
+                ),
+            },
+        )
+        store = _StatefulIngestor()
+        _index(store, root, force=True)
+        assert ("main.js:proj.main", "util.js:proj.util") in _edges(
+            store, cs.RelationshipType.IMPORTS
+        )
+        calls = {
+            dst
+            for src, dst in _edges(store, cs.RelationshipType.CALLS)
+            if src == "main.js:proj.main.go"
+        }
+        assert calls == {target}
+
+    # Importing `./util/helper` directly reaches the directory index.
+    for idx, importer in enumerate(
+        (
+            "const { other } = require('./util/helper');\nfunction go() {\n  return other();\n}\n",
+            "const m = require('./util/helper');\nfunction go() {\n  return m.other();\n}\n",
+        )
+    ):
+        root = tmp_path / f"dirimp_{idx}" / "proj"
+        _write(
+            root,
+            {
+                "util.js": JS_UTIL,
+                "util/helper/index.js": (
+                    "function other() {\n  return 5;\n}\nmodule.exports = { other };\n"
+                ),
+                "util/helper/index.py": PY_UTIL,
+                "main.js": importer,
+            },
+        )
+        store = _StatefulIngestor()
+        _index(store, root, force=True)
+        index_qn = _module_qns(store)["util/helper/index.js"]
+        assert ("main.js:proj.main", f"util/helper/index.js:{index_qn}") in _edges(
+            store, cs.RelationshipType.IMPORTS
+        )
+        assert (
+            "main.js:proj.main.go",
+            f"util/helper/index.js:{index_qn}.other",
+        ) in _edges(store, cs.RelationshipType.CALLS)
+
+    # Function export stays with JS exporter even when `util/helper.py` shares the qn.
+    sub_root = tmp_path / "sub_collide" / "proj"
+    _write(sub_root, {"util.js": JS_UTIL, "util/helper.py": PY_UTIL, "main.js": JS_APP})
+    store = _StatefulIngestor()
+    _index(store, sub_root, force=True)
+    targets = {
+        (str(rel), str(label), str(qn))
+        for (_fl, src, rel, label, qn) in store.edges
+        if str(src) in ("proj.main", "proj.main.go")
+        and rel in (cs.RelationshipType.IMPORTS, cs.RelationshipType.CALLS)
+    }
+    assert targets == {
+        (cs.RelationshipType.IMPORTS, cs.NodeLabel.MODULE.value, "proj.util"),
+        (cs.RelationshipType.CALLS, cs.NodeLabel.FUNCTION.value, "proj.util.helper"),
     }

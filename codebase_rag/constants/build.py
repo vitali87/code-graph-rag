@@ -28,9 +28,6 @@ WINDOWS_EXECUTABLE_SUFFIX = ".exe"
 BYTES_PER_MB_FLOAT = 1024 * 1024
 
 PYPROJECT_PATH = "pyproject.toml"
-PYPROJECT_KEY_TOOL = "tool"
-PYPROJECT_KEY_SETUPTOOLS = "setuptools"
-PYPROJECT_KEY_PACKAGE_DIR = "package-dir"
 TREESITTER_EXTRA_KEY = "treesitter-full"
 TREESITTER_PKG_PREFIX = "tree-sitter-"
 
@@ -50,6 +47,10 @@ PYINSTALLER_ENTRY_POINT = "main.py"
 # #2356), and a frozen build's executable is cgr itself, with no interpreter
 # behind it to run `python -m` on.
 MGCLIENT_PROBE_CHILD_ARG = "--mgclient-probe-child"
+# Same mechanism for the regex text-search worker (#3869): runs regex matching
+# in a killable child process both from a normal Python install (`python -P -m`)
+# and from a PyInstaller frozen binary (`<binary> --regex-search-child`).
+REGEX_SEARCH_CHILD_ARG = "--regex-search-child"
 
 # `readline` is excluded for its licence, not its size. On Linux the
 # interpreter's module links GNU Readline (GPL-3.0-or-later), and PyInstaller
@@ -88,7 +89,6 @@ PYINSTALLER_PACKAGES: list["PyInstallerPackage"] = [
     PyInstallerPackage(name="rich", collect_all=True),
     PyInstallerPackage(name="typer", collect_all=True),
     PyInstallerPackage(name="loguru", collect_all=True),
-    PyInstallerPackage(name="tomli_w", collect_all=True),
     PyInstallerPackage(name="protobuf", collect_all=True),
     PyInstallerPackage(name="genai_prices", collect_all=True),
     # The embedded graph's Rust half, loaded by name (embedded_graph/
