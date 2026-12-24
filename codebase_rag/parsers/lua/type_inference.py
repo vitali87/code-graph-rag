@@ -8,6 +8,7 @@ from tree_sitter import Node
 from ... import constants as cs
 from ... import logs as ls
 from ...types_defs import FunctionRegistryTrieProtocol, TreeSitterNodeProtocol
+from ..lua_frontend.bindings import LuaCall, selector
 from ..utils import safe_decode_text
 from . import utils as lua_utils
 
@@ -73,6 +74,32 @@ class LuaTypeInferenceEngine:
             count=len(local_var_types),
         )
         return local_var_types
+
+    def annotated_call(self, module: str, call: Node) -> LuaCall | None:
+        bindings = self.import_processor.lua_lsp
+        if not bindings.facts:
+            return None
+        index = call.child_by_field_name(cs.FIELD_NAME)
+        if not index or not (token := selector(index)):
+            return None
+        if result := bindings.call(module, token):
+            return result
+        # A type can be known even when the method is assigned as a function
+        # value and its definition range is not a function declaration.
+        receiver = selector(index.child_by_field_name(cs.TS_LUA_FIELD_TABLE))
+        if not receiver or not (owner := bindings.expression_type(module, receiver)):
+            return None
+        if not (member := safe_decode_text(token)):
+            return None
+        separator = (
+            cs.LUA_METHOD_SEPARATOR
+            if index.type == cs.TS_LUA_METHOD_INDEX_EXPRESSION
+            else cs.LUA_FIELD_SEPARATOR
+        )
+        for qn in lua_utils.member_spellings(owner, member, separator):
+            if qn in self.function_registry:
+                return LuaCall((self.function_registry[qn], qn))
+        return None
 
     def _process_variable_declaration(
         self,

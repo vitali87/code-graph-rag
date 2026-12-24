@@ -2859,6 +2859,23 @@ class GraphUpdater:
             )
         )
 
+    def _run_lua_frontend(self, files: Sequence[tuple[Path, str]]) -> None:
+        bindings = self.factory.import_processor.lua_lsp
+        bindings.prepare(None)
+        frontend = FRONTENDS.get(cs.SupportedLanguage.LUA)
+        selected = [path for path, _ in files if path.suffix == cs.EXT_LUA]
+        if not frontend or not selected:
+            return
+        facts = frontend.run(self.repo_path, selected)
+        if facts.checked_files:
+            bindings.prepare(facts)
+            logger.info(
+                "LuaLS checked {files} annotated files, resolved {calls} calls and typed {types} expressions.",
+                files=len(facts.checked_files),
+                calls=len(facts.resolved_call_sites),
+                types=len(facts.expression_types),
+            )
+
     def _run_scala_frontend(self, files: Sequence[tuple[Path, str]]) -> None:
         bindings = self.factory.import_processor.scala_semanticdb
         bindings.prepare(None)
@@ -3451,6 +3468,9 @@ class GraphUpdater:
         """
         # First: every module of the run is named now, and everything below
         # (inheritance, Pass 3) resolves through the import map.
+        self.factory.import_processor.lua_lsp.join(
+            self.factory.definition_processor.function_locations
+        )
         self.factory.import_processor.scala_semanticdb.join(
             self.factory.definition_processor.function_locations
         )
@@ -7795,6 +7815,21 @@ class GraphUpdater:
             | self._broken_link_waiter_keys(present_keys)
         )
 
+    def _lua_annotation_waiters(
+        self, keys: Iterable[str], eligible: Iterable[str] | None = None
+    ) -> set[str]:
+        # LuaLS classes are workspace globals. A newly annotated table can
+        # redirect callers that had no edge to this file before the edit.
+        if (
+            self._is_full_build
+            or settings.LUA_FRONTEND != cs.LuaFrontend.LUALS
+            or not any(key.endswith(cs.EXT_LUA) for key in keys)
+        ):
+            return set()
+        if eligible is None:
+            eligible = (key for _, key in self._walked_files())
+        return {key for key in eligible if key.endswith(cs.EXT_LUA)}
+
     def _dart_package_waiters(self, keys: Iterable[str]) -> set[str]:
         """Dart importers whose `package:` import a pubspec change moved
         (issue #3278 review).
@@ -10636,6 +10671,9 @@ class GraphUpdater:
             *self._js_resolution_config_waiters({*present, *deleted_before_parse}),
             *self._unresolved_importer_keys(added_keys),
             *self._unresolved_reference_waiters(added_entries, modified_entries),
+            *self._lua_annotation_waiters(
+                {*present, *deleted_before_parse}, eligible_by_key
+            ),
             *self._dart_package_waiters({*present, *deleted_before_parse}),
             *self._lean_lakefile_waiters({*present, *deleted_before_parse}),
             *self._julia_nested_scope_waiters(deleted_before_parse),
@@ -10821,6 +10859,10 @@ class GraphUpdater:
         plan = self._plan_module_names(
             eligible_files, scan.changed_entries, modules_fresh=modules_fresh
         )
+        if settings.LUA_FRONTEND == cs.LuaFrontend.LUALS and any(
+            path.suffix == cs.EXT_LUA for path, *_ in scan.changed_entries
+        ):
+            self._run_lua_frontend(eligible_files)
         if settings.SCALA_SEMANTICDB_ROOT is not None and any(
             path.suffix in cs.SCALA_EXTENSIONS for path, *_ in scan.changed_entries
         ):
@@ -13994,6 +14036,7 @@ class GraphUpdater:
             *self._js_resolution_config_waiters(keys),
             *self._unresolved_importer_keys(sorted(present)),
             *self._unresolved_reference_waiters(created_entries, modified_entries),
+            *self._lua_annotation_waiters(keys),
             *self._dart_package_waiters(keys),
             *self._lean_lakefile_waiters(keys),
             *self._julia_nested_scope_waiters(sorted(gone)),
@@ -14166,6 +14209,11 @@ class GraphUpdater:
             spec = get_language_spec(path.suffix)
             if spec is not None and isinstance(spec.language, cs.SupportedLanguage):
                 touched_languages.add(spec.language)
+        if (
+            cs.SupportedLanguage.LUA in touched_languages
+            and settings.LUA_FRONTEND == cs.LuaFrontend.LUALS
+        ):
+            self._run_lua_frontend(self._walked_files())
         if (
             cs.SupportedLanguage.SCALA in touched_languages
             and settings.SCALA_SEMANTICDB_ROOT is not None

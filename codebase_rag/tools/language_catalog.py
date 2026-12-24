@@ -31,6 +31,7 @@ from ..parsers import (
     dart_frontend,
     go_frontend,
     java_frontend,
+    lua_frontend,
     php_frontend,
     py_frontend,
     rust_frontend,
@@ -257,6 +258,15 @@ def frontend_catalog() -> list[FrontendEntry]:
             cs.DartFrontend.TREESITTER,
             dart_frontend.resolve_dart_frontend,
             dart_frontend.dart_frontend_available,
+        ),
+        _frontend_entry(
+            cs.FrontendName.LUALS,
+            (cs.SupportedLanguage.LUA,),
+            cs.SETTING_LUA_FRONTEND,
+            settings.LUA_FRONTEND,
+            cs.LuaFrontend.HEURISTIC,
+            lua_frontend.resolve_lua_frontend,
+            lua_frontend.lua_frontend_available,
         ),
         _semanticdb_entry(),
         _frontend_entry(
