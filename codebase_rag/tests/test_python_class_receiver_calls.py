@@ -105,3 +105,28 @@ def free(cls): return cls()
         ("A.make", "INSTANTIATES", "A", "exact", 4),
         ("A.nested.captured", "INSTANTIATES", "A", "exact", 16),
     }
+
+
+def test_reassigned_owner_and_mixin_initializer(tmp_path: Path) -> None:
+    edges = _edges(
+        tmp_path,
+        """class Base:
+    def __init__(self): pass
+    @classmethod
+    def make(owner): return owner()
+    @classmethod
+    def alias(owner, callback):
+        owner = callback
+        def late(): return owner()
+        return late
+class Mixin:
+    def __init__(self): pass
+class Child(Mixin, Base): pass
+""",
+    )
+    assert not any(
+        src == "Base.alias.late" and rel == "INSTANTIATES" for src, rel, *_ in edges
+    )
+    assert {
+        dst for src, rel, dst, *_ in edges if src == "Base.make" and rel == "CALLS"
+    } == {"Base.__init__", "Mixin.__init__"}
