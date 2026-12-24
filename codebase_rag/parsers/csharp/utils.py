@@ -1535,7 +1535,7 @@ def assigned_method_group(node: Node) -> tuple[Node, str] | None:
         return None
     if rhs.type == cs.TS_CSHARP_IDENTIFIER and binds_value(rhs, name):
         return None
-    return rhs, name.split(cs.CHAR_ANGLE_OPEN, 1)[0]
+    return rhs, strip_generic_arguments(name)
 
 
 def binds_value(site: Node, name: str) -> bool:

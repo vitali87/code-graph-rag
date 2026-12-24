@@ -12621,15 +12621,19 @@ class CallProcessor:
                 return self._cpp_stored_variants(own, module_qn)
         # Keep the written qualifier. A missing Win::WndProc must never
         # reference a different class's WndProc, or a same-named free fn.
-        if qualified:
-            suffix = (
-                "".join(name.split())
-                .removeprefix(cs.SEPARATOR_DOUBLE_COLON)
-                .replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
-            )
-            if target := self._resolver.cpp_stored_target(suffix, module_qn):
-                return self._cpp_stored_variants(target, module_qn)
-            return [], cs.EdgeResolution.EXACT
+        scope = cpp_utils.extract_namespace_path(site)
+        if qualified or scope:
+            written = "".join(name.split())
+            if written.startswith(cs.SEPARATOR_DOUBLE_COLON):
+                scope = []
+                written = written.removeprefix(cs.SEPARATOR_DOUBLE_COLON)
+            suffix = written.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
+            for depth in range(len(scope), -1, -1):
+                path = cs.SEPARATOR_DOT.join((*scope[:depth], suffix))
+                if target := self._resolver.cpp_stored_target(path, module_qn):
+                    return self._cpp_stored_variants(target, module_qn)
+            if qualified:
+                return [], cs.EdgeResolution.EXACT
         return self._c_function_value_targets(name, module_qn)
 
     def _cpp_stored_variants(self, qn: str, module_qn: str) -> tuple[list[str], str]:

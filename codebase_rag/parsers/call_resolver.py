@@ -2316,7 +2316,9 @@ class CallResolver:
             if module and files[module].name.endswith(
                 cs.C_EXTENSIONS + cs.CPP_EXTENSIONS
             ):
-                matches[module].add(qn_markers.natural_qn(qn))
+                natural = qn_markers.natural_qn(qn)
+                if natural == f"{module}{cs.SEPARATOR_DOT}{suffix}":
+                    matches[module].add(natural)
         # Different executables often declare identically named classes.
         # Prefer the current file, then included headers, to other programs.
         if local := matches.get(module_qn):
