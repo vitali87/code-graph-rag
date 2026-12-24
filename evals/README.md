@@ -250,8 +250,9 @@ embeddings:
 | query | `cgr graph tests-reaching` on the most called function |
 
 The two installs run on the same machine and take turns, and the report
-compares the least CPU time of each over two rounds, or one when an index takes
-over ten minutes. It fails when:
+compares each side's least CPU time and highest memory over two rounds, or one
+when an index takes over ten minutes. A sync or query under ten seconds is timed
+three times a round. It fails when:
 
 - the two graphs are not the same, line for line, so a speedup that loses part
   of the graph does not pass for one;

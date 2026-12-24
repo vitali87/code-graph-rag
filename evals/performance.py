@@ -29,7 +29,7 @@ import tempfile
 import threading
 import time
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from loguru import logger
@@ -270,6 +270,15 @@ class _Run:
             )
         )
 
+    def _time(
+        self, side: PerfSide, stage: ec.PerfStage, command: Callable[[], PerfSample]
+    ) -> None:
+        for _ in range(ec.PERF_SHORT_REPEATS):
+            sample = command()
+            self._record(side, stage, sample)
+            if sample["wall_s"] > ec.PERF_SHORT_COMMAND_S:
+                break
+
     def longest_index_s(self) -> float:
         return max(
             (
@@ -305,13 +314,12 @@ class _Run:
             try:
                 self._record(side, ec.PerfStage.INDEX, visit.sync())
                 state["graph_mib"] = _graph_mib(visit.home)
-                self._record(side, ec.PerfStage.SYNC, visit.sync())
+                self._time(side, ec.PerfStage.SYNC, visit.sync)
                 if first:
                     self._read_graph(visit)
                 if self.result["query"]:
-                    self._record(
-                        side, ec.PerfStage.QUERY, visit.query(self.result["query"])
-                    )
+                    query = self.result["query"]
+                    self._time(side, ec.PerfStage.QUERY, lambda: visit.query(query))
             except CommandFailed as error:
                 state["error"] = str(error)
 
@@ -364,13 +372,13 @@ def problems(result: PerfResult) -> list[str]:
     return found
 
 
-def _least(side: PerfSideResult, stage: ec.PerfStage, field: str) -> float | None:
+def _figure(side: PerfSideResult, stage: ec.PerfStage, field: str) -> float | None:
     samples = side["samples"].get(stage.value, [])
-    values = [
-        sample["rss_mib"] if field == "rss_mib" else sample["cpu_s"]
-        for sample in samples
-    ]
-    return min(values, default=None)
+    if field == "rss_mib":
+        # The most: a system short of memory compresses some of a process's,
+        # which can only make it read lower than it is.
+        return max((sample["rss_mib"] for sample in samples), default=None)
+    return min((sample["cpu_s"] for sample in samples), default=None)
 
 
 def _compared(values: Sequence[float | None], unit: str) -> tuple[str, float | None]:
@@ -414,7 +422,7 @@ def report(results: Sequence[PerfResult], missing: Sequence[str] = ()) -> str:
             f"{result['nodes']:,} nodes, {result['edges']:,} edges",
         ]
         for column, (stage, field, unit) in enumerate(_COLUMNS):
-            values = [_least(side, stage, field) for side in result["sides"].values()]
+            values = [_figure(side, stage, field) for side in result["sides"].values()]
             text, ratio = _compared(values, unit)
             cells.append(text)
             if ratio is not None:

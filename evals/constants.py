@@ -912,6 +912,9 @@ PERF_DEFAULT_REPORT = "evals/results/performance/report.md"
 PERF_DEFAULT_CGR = "head=cgr"
 PERF_SIDE_SEPARATOR = "="
 PERF_DEFAULT_ROUNDS = 2
+# A sync or a query this short is timed several times a round.
+PERF_SHORT_COMMAND_S = 10
+PERF_SHORT_REPEATS = 3
 # An index over this is not run again for a second round.
 PERF_LONG_INDEX_S = 600
 # A repository over this is stopped and reported, so one that never ends
@@ -952,9 +955,9 @@ PERF_ONE_GRAPH = "one side only"
 PERF_DIFFERENT_GRAPH = "{count} lines differ"
 PERF_NO_VALUE = "-"
 PERF_ARROW = " → "
-PERF_LEGEND = "Each cell is the least of its rounds."
+PERF_LEGEND = "CPU time is the least of its rounds, memory the most."
 PERF_LEGEND_COMPARED = (
-    "Each cell is the least of its rounds, `{sides}`; "
+    "Each cell is `{sides}`: CPU time is the least of its rounds, memory the most; "
     "below 1.00x is better. Over 10% either way is marked "
     f"({PERF_BETTER_MARK}, {PERF_WORSE_MARK}); less is within what two runs of "
     "the same code differ by."

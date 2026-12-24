@@ -176,8 +176,35 @@ def test_later_rounds_swap_which_side_goes_first(bench: _Bench) -> None:
     bench.run(bench.cgr("base"), bench.cgr("head"), rounds=2)
 
     order = [call[0] for call in bench.calls() if "start" in call]
-    # Two syncs a visit: the index and the repeat.
-    assert order[::2] == ["base", "head", "head", "base"]
+    # What a visit starts: the index, then the repeats of the sync.
+    visit = 1 + ec.PERF_SHORT_REPEATS
+    assert order[::visit] == ["base", "head", "head", "base"]
+    assert len(order) == 4 * visit
+
+
+@needs_wait4
+def test_a_short_command_is_timed_several_times_a_round(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Two timings of a one-second command differ by more than the 10% the
+    # report marks, so the least of two called an unchanged query slower.
+    monkeypatch.setattr(ec, "PERF_SHORT_COMMAND_S", 60)
+    result = bench.run(bench.cgr("base"), bench.cgr("head"), rounds=2)
+    for side in result["sides"].values():
+        assert len(side["samples"][ec.PerfStage.INDEX]) == 2
+        for stage in (ec.PerfStage.SYNC, ec.PerfStage.QUERY):
+            assert len(side["samples"][stage]) == 2 * ec.PERF_SHORT_REPEATS
+
+
+@needs_wait4
+def test_a_command_that_is_not_short_is_timed_once_a_round(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ec, "PERF_SHORT_COMMAND_S", 0)
+    result = bench.run(bench.cgr("base"), bench.cgr("head"), rounds=2)
+    for side in result["sides"].values():
+        for stage in (ec.PerfStage.SYNC, ec.PerfStage.QUERY):
+            assert len(side["samples"][stage]) == 2
 
 
 @needs_wait4
@@ -300,6 +327,23 @@ def test_a_slower_repository_is_pointed_out_and_noise_is_not() -> None:
     assert ec.PERF_WORSE_MARK in slower
     rows = [line for line in noise.splitlines() if line.startswith("|")]
     assert not any(ec.PERF_WORSE_MARK in row for row in rows)
+
+
+def test_memory_is_compared_by_its_highest_round() -> None:
+    # A machine short of memory compresses some of a process's, which reads
+    # lower than what it needs: one version of the code peaked at 711 MiB in
+    # one round and 468 in the next.
+    result = _result("demo", [10.0, 10.0], [10.0, 10.0])
+    for label, peaks in (("base", (711.0, 468.0)), ("head", (680.0, 651.0))):
+        for sample, peak in zip(
+            result["sides"][label]["samples"][ec.PerfStage.INDEX], peaks, strict=True
+        ):
+            sample["rss_mib"] = peak
+
+    row = next(r for r in perf.report([result]).splitlines() if "`demo`" in r)
+
+    assert f"711.0 MiB{ec.PERF_ARROW}680.0 MiB" in row
+    assert ec.PERF_WORSE_MARK not in row
 
 
 def test_the_legend_names_the_two_sides_in_the_order_the_cells_have() -> None:
