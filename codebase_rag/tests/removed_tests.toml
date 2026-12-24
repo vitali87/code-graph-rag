@@ -39187,12 +39187,6 @@ reason = "Incremental manifest dependency removal micro-regression covered by in
 pull_request = 3958
 
 [[removed]]
-test = "codebase_rag/tests/test_incremental_dependency_removal.py::test_a_lookalike_of_a_manifest_does_not_trigger_a_resync"
-replaced_by = ["codebase_rag/tests/test_graph_updater_incremental.py::test_crash_races_publish_ordering_and_prune_flush"]
-reason = "Incremental manifest dependency removal micro-regression covered by incremental updater suite."
-pull_request = 3958
-
-[[removed]]
 test = "codebase_rag/tests/test_incremental_dependency_removal.py::test_a_package_another_manifest_still_names_survives"
 replaced_by = ["codebase_rag/tests/test_graph_updater_incremental.py::test_crash_races_publish_ordering_and_prune_flush"]
 reason = "Incremental manifest dependency removal micro-regression covered by incremental updater suite."

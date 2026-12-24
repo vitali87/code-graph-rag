@@ -122,29 +122,42 @@ class PyProjectTomlParser(DependencyParser):
 
     def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
         data = _load_toml(file_path)
-
         poetry = _table(_table(data.get("tool")).get("poetry"))
-        dependencies.extend(
-            Dependency(dep_name, str(dep_spec))
-            for dep_name, dep_spec in _table(
-                poetry.get(cs.DEP_KEY_DEPENDENCIES)
-            ).items()
-            if dep_name.lower() != "python"
-        )
-        project = _table(data.get("project"))
-        for dep_line in _lines(project.get(cs.DEP_KEY_DEPENDENCIES)):
-            dep_name, _ = _extract_pep508_package_name(dep_line)
-            if dep_name:
-                dependencies.append(Dependency(dep_name, dep_line))
+        _collect_poetry_table(poetry.get(cs.DEP_KEY_DEPENDENCIES), dependencies)
+        for group_name, group in _table(poetry.get(cs.DEP_KEY_GROUP)).items():
+            _collect_poetry_table(
+                _table(group).get(cs.DEP_KEY_DEPENDENCIES), dependencies, group_name
+            )
 
-        optional_deps = _table(project.get("optional-dependencies"))
-        for group_name, deps in optional_deps.items():
-            for dep_line in _lines(deps):
-                dep_name, _ = _extract_pep508_package_name(dep_line)
-                if dep_name:
-                    dependencies.append(
-                        Dependency(dep_name, dep_line, {"group": group_name})
-                    )
+        project = _table(data.get("project"))
+        _collect_pep508_lines(project.get(cs.DEP_KEY_DEPENDENCIES), dependencies)
+        for groups in (
+            project.get("optional-dependencies"),
+            data.get("dependency-groups"),
+        ):
+            for group_name, deps in _table(groups).items():
+                _collect_pep508_lines(deps, dependencies, group_name)
+
+
+def _collect_pep508_lines(
+    lines: JsonValue, dependencies: list[Dependency], group: str | None = None
+) -> None:
+    # An include-group table names another group, already read.
+    properties = {cs.DEP_KEY_GROUP: group} if group is not None else {}
+    for line in _lines(lines):
+        name, spec = _extract_pep508_package_name(line)
+        if name:
+            dependencies.append(Dependency(name, spec, dict(properties)))
+
+
+def _collect_poetry_table(
+    table: JsonValue, dependencies: list[Dependency], group: str | None = None
+) -> None:
+    properties = {cs.DEP_KEY_GROUP: group} if group is not None else {}
+    for name, spec in _table(table).items():
+        if name.lower() != "python":
+            version = spec.get(cs.DEP_KEY_VERSION) if isinstance(spec, dict) else spec
+            dependencies.append(Dependency(name, _version(version), dict(properties)))
 
 
 class RequirementsTxtParser(DependencyParser):
@@ -152,15 +165,54 @@ class RequirementsTxtParser(DependencyParser):
     failure_message = "Error parsing requirements.txt {path}: {error}"
 
     def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
+        self._collect_file(file_path.resolve(), dependencies, set())
+
+    def _collect_file(
+        self, file_path: Path, dependencies: list[Dependency], seen: set[Path]
+    ) -> None:
+        # `seen` holds every file on the include chain so far: two files that
+        # `-r` each other would otherwise recurse forever.
+        seen.add(file_path)
         with open(file_path, encoding=cs.ENCODING_UTF8_SIG) as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#") or line.startswith("-"):
+            for raw in f:
+                line = raw.strip()
+                if not line or line.startswith(cs.REQUIREMENTS_COMMENT_PREFIX):
+                    continue
+                if line.startswith(cs.REQUIREMENTS_OPTION_PREFIX):
+                    included = _requirements_include(line, file_path)
+                    if included is not None and included not in seen:
+                        self._collect_file(included, dependencies, seen)
                     continue
 
                 dep_name, version_spec = _extract_pep508_package_name(line)
                 if dep_name:
                     dependencies.append(Dependency(dep_name, version_spec))
+
+
+def _requirements_include(line: str, file_path: Path) -> Path | None:
+    """The file a `-r other.txt` / `--requirement=other.txt` line pulls in,
+    resolved against the file that names it; None for any other option line
+    or when the named file does not exist (pip's error, not a dependency)."""
+    flag, _, target = line.partition("=")
+    if not target:
+        flag, _, target = line.partition(" ")
+    if flag not in cs.REQUIREMENTS_INCLUDE_FLAGS:
+        return None
+    included = (file_path.parent / target.strip()).resolve()
+    return included if included.is_file() else None
+
+
+def is_requirements_manifest(file_path: Path) -> bool:
+    """Whether `file_path` is a pip requirements file: `requirements.txt` and
+    its common variants (`requirements-dev.txt`, `dev-requirements.txt`,
+    `requirements/base.txt`), which projects split their pins into."""
+    name = file_path.name.lower()
+    if not name.endswith(cs.DEP_REQUIREMENTS_SUFFIX):
+        return False
+    return (
+        cs.DEP_REQUIREMENTS_STEM in name
+        or file_path.parent.name.lower() == cs.DEP_REQUIREMENTS_STEM
+    )
 
 
 class PackageJsonParser(DependencyParser):
@@ -177,6 +229,7 @@ class PackageJsonParser(DependencyParser):
                 cs.DEP_KEY_DEPENDENCIES,
                 "devDependencies",
                 "peerDependencies",
+                "optionalDependencies",
             )
             for dep_name, dep_spec in _table(data.get(key)).items()
         )
@@ -189,12 +242,36 @@ class CargoTomlParser(DependencyParser):
     def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
         data = _load_toml(file_path)
 
-        for key in (cs.DEP_KEY_DEPENDENCIES, "dev-dependencies"):
-            for dep_name, dep_spec in _table(data.get(key)).items():
-                version = (
-                    dep_spec.get("version") if isinstance(dep_spec, dict) else dep_spec
-                )
-                dependencies.append(Dependency(dep_name, _version(version)))
+        _collect_cargo_tables(data, dependencies)
+        # `[target.'cfg(unix)'.dependencies]` and friends: the same three
+        # tables again per platform, recorded with the cfg as their group.
+        for cfg, tables in _table(data.get("target")).items():
+            _collect_cargo_tables(_table(tables), dependencies, cfg)
+
+
+_CARGO_DEPENDENCY_TABLES = (
+    cs.DEP_KEY_DEPENDENCIES,
+    "dev-dependencies",
+    "build-dependencies",
+)
+
+
+def _collect_cargo_tables(
+    tables: dict[str, JsonValue],
+    dependencies: list[Dependency],
+    group: str | None = None,
+) -> None:
+    properties = {cs.DEP_KEY_GROUP: group} if group is not None else {}
+    for key in _CARGO_DEPENDENCY_TABLES:
+        for dep_name, dep_spec in _table(tables.get(key)).items():
+            version = (
+                dep_spec.get(cs.DEP_KEY_VERSION)
+                if isinstance(dep_spec, dict)
+                else dep_spec
+            )
+            dependencies.append(
+                Dependency(dep_name, _version(version), dict(properties))
+            )
 
 
 class GoModParser(DependencyParser):
@@ -348,7 +425,7 @@ def _parser_for(file_path: Path) -> DependencyParser | None:
     match file_path.name.lower():
         case "pyproject.toml":
             return PyProjectTomlParser()
-        case "requirements.txt":
+        case _ if is_requirements_manifest(file_path):
             return RequirementsTxtParser()
         case cs.DEP_FILE_PACKAGE_JSON:
             return PackageJsonParser()

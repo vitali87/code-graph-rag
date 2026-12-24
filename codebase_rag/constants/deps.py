@@ -17,8 +17,19 @@ DEPENDENCY_FILES = frozenset(
 CSPROJ_SUFFIX = ".csproj"
 
 DEP_KEY_DEPENDENCIES = "dependencies"
+DEP_KEY_GROUP = "group"
+DEP_KEY_VERSION = "version"
 
-
+# Any `*.txt` whose name contains this, or that sits in a directory of this
+# name, is a requirements file (`requirements-dev.txt`, `dev-requirements.txt`,
+# `requirements/base.txt`), not only the one named `requirements.txt`.
+DEP_REQUIREMENTS_STEM = "requirements"
+DEP_REQUIREMENTS_SUFFIX = ".txt"
+# `-r other.txt` / `--requirement other.txt` pulls another file in, relative
+# to the one being read.
+REQUIREMENTS_INCLUDE_FLAGS = frozenset({"-r", "--requirement"})
+REQUIREMENTS_OPTION_PREFIX = "-"
+REQUIREMENTS_COMMENT_PREFIX = "#"
 DEP_FILE_PACKAGE_JSON = "package.json"
 DEP_FILE_GOMOD = "go.mod"
 GO_PACKAGE_MAIN = "main"
