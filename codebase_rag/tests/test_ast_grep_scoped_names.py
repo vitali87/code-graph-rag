@@ -7,7 +7,7 @@
 # the tree-sitter tier does: `<module>.<Type>.<member>` with DEFINES_METHOD
 # from the type, nested functions under their enclosing function, and the
 # function registry's `@line` variant for a true duplicate. The other tier
-# languages keep their flat names: an Elixir multi-clause def and a Haskell
+# languages except Nix keep their flat names: an Elixir multi-clause def and a Haskell
 # multi-equation function are ONE function spread over several matches.
 
 
@@ -263,13 +263,69 @@ fun String?.orBlank(): String = this ?: ""
 """
 
 
+def test_nix_attribute_sets_qualify_members_without_emitting_types(
+    tmp_path: Path,
+) -> None:
+    source = """{lib}: let
+  str = { check = x: builtins.isString x; };
+  int = rec { check = x: builtins.isInt x; };
+  wrapped = lib.mkOptionType { config = { check = x: true; }; };
+  listOf = elem: { check = x: elem.check x; nested = { check = x: true; }; };
+in { inherit str int wrapped listOf; }
+"""
+    graph, module = _index(tmp_path, "types.nix", source)
+    assert sorted(_nodes(graph, module)) == sorted(
+        [
+            (FUNCTION, "str.check", 2),
+            (FUNCTION, "int.check", 3),
+            (FUNCTION, "wrapped.config.check", 4),
+            (FUNCTION, "listOf", 5),
+            (FUNCTION, "listOf.check", 5),
+            (FUNCTION, "listOf.nested.check", 5),
+        ]
+    )
+    assert (MODULE, "<module>", DEFINES, FUNCTION, "str.check") in _edges(graph, module)
+    assert (FUNCTION, "listOf", DEFINES, FUNCTION, "listOf.nested.check") in _edges(
+        graph, module
+    )
+    assert [
+        c.args[1][cs.KEY_NAME]
+        for c in graph.ensure_node_batch.call_args_list
+        if c.args[0] == FUNCTION
+    ].count("check") == 5
+
+
+def test_nix_anonymous_let_bindings_keep_distinct_locations(tmp_path: Path) -> None:
+    source = """[
+  (let check = x: true; in check)
+  (let check = x: false; in check)
+]"""
+    graph, module = _index(tmp_path, "lets.nix", source)
+    assert _nodes(graph, module) == [(FUNCTION, "check", 2), (FUNCTION, "check@3", 3)]
+
+
+def test_nix_bindings_may_be_named_like_registry_bookkeeping(tmp_path: Path) -> None:
+    source = """{
+  outer = x: {
+    __type__ = { check = y: y; };
+    __qn__ = { check = y: y; };
+  };
+}"""
+    graph, module = _index(tmp_path, "dunder.nix", source)
+    assert sorted(_nodes(graph, module)) == [
+        (FUNCTION, "outer", 2),
+        (FUNCTION, "outer.__qn__.check", 4),
+        (FUNCTION, "outer.__type__.check", 3),
+    ]
+
+
 def test_only_the_three_named_languages_opt_in() -> None:
     scoped = {
         config.ast_grep_id
         for config in load_pattern_configs().values()
         if config.scoped_names
     }
-    assert scoped == {"swift", "kotlin", "solidity"}
+    assert scoped == {"swift", "kotlin", "solidity", "nix"}
 
 
 def test_every_definition_is_reachable_from_its_module(tmp_path: Path) -> None:

@@ -97,8 +97,11 @@ PATH_CURRENT_DIR = "."
 PATH_PARENT_DIR = ".."
 GLOB_ALL = "*"
 
-TRIE_TYPE_KEY = "__type__"
-TRIE_QN_KEY = "__qn__"
+# A node's own keys sit beside its children, which are the parts of a
+# qualified name between dots. The leading dot keeps the two apart: no source
+# name can spell one, while a Nix binding may be called `__type__`.
+TRIE_TYPE_KEY = ".type"
+TRIE_QN_KEY = ".qn"
 TRIE_INTERNAL_PREFIX = "__"
 
 BYTES_PER_MB = 1024 * 1024
