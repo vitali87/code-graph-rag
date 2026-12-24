@@ -43,6 +43,8 @@ TS_SCALA_TYPE_IDENTIFIER = "type_identifier"
 # Scala parameter shapes for lean slot extraction (issue #1365). A repeated
 # parameter (`xs: String*`) is spelled as the parameter's TYPE node.
 TS_SCALA_PARAMETER = "parameter"
+TS_SCALA_CLASS_PARAMETER = "class_parameter"
+TS_SCALA_CLASS_PARAMETERS = "class_parameters"
 TS_SCALA_REPEATED_PARAMETER_TYPE = "repeated_parameter_type"
 # Every spelling of scala.Unit. A user-defined type merely ENDING in Unit
 # (`example.Unit`) is a real type whose return value must still compose.

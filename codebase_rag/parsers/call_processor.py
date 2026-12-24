@@ -6217,6 +6217,9 @@ class CallProcessor:
                 # when the receiver type is unknown.
                 if (text := func_child.text) is not None:
                     return decode_node_text(text)
+            case cs.TS_SCALA_FIELD_EXPRESSION if language == cs.SupportedLanguage.SCALA:
+                # Scala stores the receiver in value, C++ in argument (#3030).
+                return safe_decode_text(func_child)
             case cs.TS_CPP_FIELD_EXPRESSION:
                 return self._cpp_field_call_name(func_child)
             case cs.TS_CSHARP_GENERIC_NAME if language == cs.SupportedLanguage.CSHARP:
@@ -7820,25 +7823,8 @@ class CallProcessor:
         selection = scala_utils.scala_selection(node)
         if selection is None:
             return
-        if ctx.scala_bindings is None:
-            ctx.scala_bindings = scala_utils.scala_bindings(ctx.caller_node)
         receiver, member = selection
-        binding = scala_utils.scala_binding_at(
-            ctx.scala_bindings, receiver, node.start_byte
-        )
-        # A local's binding types it; an unbound name is an object named
-        # outright. A local of unknown type is neither, so it binds nothing.
-        receiver_type = binding.type_name if binding is not None else receiver
-        if receiver_type is None:
-            return
-        callee_info = self._resolver.resolve_scala_selection(
-            receiver_type,
-            member,
-            ctx.module_qn,
-            ctx.class_context,
-            node.start_byte,
-            object_scope=ctx.caller_qn if binding is None else None,
-        )
+        callee_info = self._scala_named_selection(ctx, node, receiver, member)
         if callee_info is None:
             return
         call_name = f"{receiver}{cs.SEPARATOR_DOT}{member}"
@@ -9384,7 +9370,7 @@ class CallProcessor:
         self, ctx: _CallScanContext, call_node: Node, call_name: str
     ) -> _ScalaCallee:
         if call_node.type == cs.TS_SCALA_CALL_EXPRESSION:
-            if (selected := self._scala_companion_call(ctx, call_node)) is not None:
+            if (selected := self._scala_member_call(ctx, call_node)) is not None:
                 return selected
         # Named the way the compiler looks it up: the imports in scope at
         # the call, the file, its package's other files. A path-qualified
@@ -9399,7 +9385,7 @@ class CallProcessor:
             )
         )
 
-    def _scala_companion_call(
+    def _scala_member_call(
         self, ctx: _CallScanContext, node: Node
     ) -> _ScalaCallee | None:
         function = node.child_by_field_name(cs.TS_FIELD_FUNCTION)
@@ -9407,23 +9393,56 @@ class CallProcessor:
             function = function.child_by_field_name(cs.TS_FIELD_FUNCTION)
         if function is None or function.type != cs.TS_SCALA_FIELD_EXPRESSION:
             return None
-        selection = scala_utils.named_receiver(function)
-        if selection is None:
-            return None
-        name, member = selection
-        if name == cs.SCALA_THIS:
-            return None
+        receiver = function.child_by_field_name(cs.FIELD_VALUE)
+        member = safe_decode_text(function.child_by_field_name(cs.FIELD_FIELD))
+        if receiver is None or not member:
+            return _ScalaCallee(True, None)
+        # The field expression is decisive even on a miss. A call on an
+        # external value or a compiler-synthesized copy must never fall back
+        # to a similarly named project method.
+        is_super, parent = scala_utils.scala_super_receiver(receiver)
+        if is_super:
+            return _ScalaCallee(
+                True,
+                self._resolver.scala_super_member(ctx.class_context, member, parent),
+            )
+        if receiver.type in (cs.TS_SCALA_IDENTIFIER, cs.TS_SCALA_FIELD_EXPRESSION):
+            if name := safe_decode_text(receiver):
+                return _ScalaCallee(
+                    True, self._scala_named_selection(ctx, node, name, member)
+                )
+        if type_name := scala_utils.scala_value_type_name(receiver):
+            return _ScalaCallee(
+                True,
+                self._resolver.resolve_scala_selection(
+                    type_name, member, ctx.module_qn, ctx.class_context, node.start_byte
+                ),
+            )
+        return _ScalaCallee(True, None)
+
+    def _scala_named_selection(
+        self, ctx: _CallScanContext, node: Node, receiver: str, member: str
+    ) -> tuple[str, str] | None:
         if ctx.scala_bindings is None:
             ctx.scala_bindings = scala_utils.scala_bindings(ctx.caller_node)
-        if scala_utils.scala_binding_at(ctx.scala_bindings, name, node.start_byte):
-            return None
-        companion = self._resolver.scala_object_qn(
-            name, ctx.module_qn, node.start_byte, ctx.caller_qn
+        binding = scala_utils.scala_binding_at(
+            ctx.scala_bindings, receiver, node.start_byte
         )
-        if not companion or not companion.endswith(cs.SCALA_COMPANION_SUFFIX):
+        # A local's binding types it; an unbound name is an object named
+        # outright. A local of unknown type is neither, so it binds nothing.
+        receiver_type = binding.type_name if binding is not None else receiver
+        if receiver_type is None:
             return None
-        return _ScalaCallee(
-            True, self._resolver.scala_companion_callable(companion, member)
+        if receiver == cs.KEYWORD_SUPER:
+            return self._resolver.scala_super_member(ctx.class_context, member, None)
+        return self._resolver.resolve_scala_selection(
+            receiver_type,
+            member,
+            ctx.module_qn,
+            ctx.class_context,
+            node.start_byte,
+            object_scope=ctx.caller_qn if binding is None else None,
+            called=node.type == cs.TS_SCALA_CALL_EXPRESSION,
         )
 
     def _resolve_php_class_callee(

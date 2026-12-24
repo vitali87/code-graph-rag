@@ -9429,6 +9429,15 @@ class CallResolver:
                 result.add(candidate)
         return result
 
+    def scala_companion_callable(
+        self, companion_qn: str, member: str
+    ) -> tuple[str, str] | None:
+        # Nested constructors and methods can both be called through an object.
+        qualified = f"{companion_qn}{cs.SEPARATOR_DOT}{member}"
+        if self.function_registry.get(qualified) == NodeType.CLASS:
+            return cs.NodeLabel.CLASS, qualified
+        return self.scala_member(companion_qn, member)
+
     def resolve_scala_selection(
         self,
         receiver_type: str,
@@ -9438,14 +9447,15 @@ class CallResolver:
         position: int,
         *,
         object_scope: str | None = None,
+        called: bool = False,
     ) -> tuple[str, str] | None:
-        """The method a parameterless Scala selection `receiver.member` runs.
+        """Resolve a Scala selection with or without an argument list.
 
         A `val` read and a parameterless call are spelled alike (`c.size`), so
         only a receiver whose class is KNOWN decides: `this`, a local typed by
         its binding, or an object named outright. `receiver_type` is the type
-        name written for it, or `this`. The member must be a method of that
-        class or an ancestor; no name-wide fallback answers for it.
+        name written for it, or `this`. Only a call through a companion can
+        select a nested constructor. A bare selection requires a method.
         """
         if receiver_type == cs.SCALA_THIS:
             class_qn = class_context
@@ -9453,6 +9463,8 @@ class CallResolver:
             class_qn = self.scala_object_qn(
                 receiver_type, module_qn, position, object_scope
             )
+            if called and class_qn and class_qn.endswith(cs.SCALA_COMPANION_SUFFIX):
+                return self.scala_companion_callable(class_qn, member)
         else:
             class_qn = self.scala_class_qn(receiver_type, module_qn, position)
         if class_qn is None:
@@ -9465,13 +9477,19 @@ class CallResolver:
             return None
         return result
 
-    def scala_companion_callable(
-        self, companion_qn: str, member: str
+    def scala_super_member(
+        self, class_qn: str | None, member: str, parent: str | None
     ) -> tuple[str, str] | None:
-        result = self._try_resolve_method(companion_qn, member)
-        if result is None or result[0] not in (NodeType.METHOD, NodeType.CLASS):
+        if not class_qn:
             return None
-        return result
+        # Scala mixes in the rightmost parent last. A qualified super
+        # selects one direct parent and cannot fall back to another.
+        for base in reversed(self.class_inheritance.get(class_qn, [])):
+            if parent and base.rpartition(cs.SEPARATOR_DOT)[2] != parent:
+                continue
+            if found := self.scala_member(base, member):
+                return found
+        return None
 
     def scala_object_qn(
         self, name: str, module_qn: str, position: int, scope: str
