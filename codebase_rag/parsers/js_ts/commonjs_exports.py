@@ -73,17 +73,33 @@ _FUNCTIONS = frozenset(
         cs.TS_METHOD_DEFINITION,
     }
 )
+# Non-function scopes that create their own `var` scope rather than hoisting
+# into the enclosing function or module.
+_ISOLATED_VAR_SCOPES = frozenset(
+    {
+        cs.TS_CLASS_STATIC_BLOCK,
+        cs.TS_INTERNAL_MODULE,
+        cs.TS_MODULE,
+    }
+)
+# Nodes across which a `var` declaration does not hoist (including ambient
+# `declare ...` statements, which describe globals rather than local bindings).
+_VAR_SCOPE_BOUNDARIES = _FUNCTIONS | _ISOLATED_VAR_SCOPES | {cs.TS_AMBIENT_DECLARATION}
 # A function invoked where it is written, directly or through `.call` /
 # `.apply`, runs its body at once.
 _INVOKABLE = frozenset({cs.TS_FUNCTION_EXPRESSION, cs.TS_ARROW_FUNCTION})
 _INVOKE_METHODS = frozenset({cs.JS_METHOD_CALL, cs.JS_METHOD_APPLY})
-_SCOPES = _FUNCTIONS | {
-    cs.TS_STATEMENT_BLOCK,
-    cs.TS_JS_SWITCH_BODY,
-    cs.TS_JS_CATCH_CLAUSE,
-    cs.TS_JS_FOR_STATEMENT,
-    cs.TS_JS_FOR_IN_STATEMENT,
-}
+_SCOPES = (
+    _FUNCTIONS
+    | _ISOLATED_VAR_SCOPES
+    | {
+        cs.TS_STATEMENT_BLOCK,
+        cs.TS_JS_SWITCH_BODY,
+        cs.TS_JS_CATCH_CLAUSE,
+        cs.TS_JS_FOR_STATEMENT,
+        cs.TS_JS_FOR_IN_STATEMENT,
+    }
+)
 _PATTERNS = frozenset(
     {
         cs.TS_OBJECT_PATTERN,
@@ -226,16 +242,58 @@ _FACTORY_ALIAS_HOPS = 8
 
 
 class LocalBindings:
-    """Whether a `require` call's callee is Node's loader, decided from the
-    scopes of one module, read once."""
+    """Resolve loader and object bindings against one module's scopes."""
 
-    __slots__ = ("_module", "_root", "_builtins", "_rewritten")
+    __slots__ = ("_module", "_root", "_builtins", "_rewritten", "_member_writes")
 
     def __init__(self, root: Node) -> None:
         self._module = _Module(root, strict_blocks=True)
         self._root = root
         self._builtins: dict[_Builtin, _BuiltinBindings] = {}
         self._rewritten: frozenset[_Binding] | None = None
+        self._member_writes: dict[_Binding, set[str | None]] | None = None
+
+    def member_written(
+        self, identifier: Node, key: str | None, *, mutable: bool
+    ) -> bool:
+        """Whether a write may replace this binding's literal member (#3665)."""
+        if not (name := safe_decode_text(identifier)):
+            return False
+        scope = self._module.binding_scope(identifier)
+        if scope is None:
+            return True
+        binding = (name, _key(scope))
+        if mutable and binding in self._reassigned():
+            return True
+        if self._member_writes is None:
+            self._member_writes = self._index_member_writes()
+        keys = self._member_writes.get(binding)
+        return bool(keys and (None in keys or key in keys))
+
+    def _index_member_writes(self) -> dict[_Binding, set[str | None]]:
+        # A computed subscript may replace every key. A write to a parameter
+        # or block local of the same name leaves the outer object intact.
+        writes: dict[_Binding, set[str | None]] = {}
+        for node in _subtree(self._root):
+            if node.type not in (cs.TS_MEMBER_EXPRESSION, cs.TS_SUBSCRIPT_EXPRESSION):
+                continue
+            if not _is_written(node):
+                continue
+            receiver = _cast_free(node.child_by_field_name(cs.FIELD_OBJECT))
+            if receiver is None or receiver.type != cs.TS_IDENTIFIER:
+                continue
+            scope = self._module.binding_scope(receiver)
+            if scope is None or not (name := safe_decode_text(receiver)):
+                continue
+            key = (
+                safe_decode_text(node.child_by_field_name(cs.FIELD_PROPERTY))
+                if node.type == cs.TS_MEMBER_EXPRESSION
+                else _property_key(
+                    _unwrapped(node.child_by_field_name(cs.TS_FIELD_INDEX))
+                )
+            )
+            writes.setdefault((name, _key(scope)), set()).add(key)
+        return writes
 
     def loader_base(self, identifier: Node) -> str | None:
         """The directory, relative to the module's own (`.`), that a loader
@@ -783,15 +841,22 @@ class _Module:
             names = _module_names(scope)
         elif scope.type in _FUNCTIONS:
             names = _function_scope_names(scope, strict)
+        elif scope.type in _ISOLATED_VAR_SCOPES:
+            names = _declared_names(scope, strict)
         else:
             names = _declared_names(scope, strict)
-            function = scope.parent
+            owner = scope.parent
             if (
-                function is not None
-                and function.type in _FUNCTIONS
-                and function.child_by_field_name(cs.FIELD_BODY) == scope
+                owner is not None
+                and owner.type in (_FUNCTIONS | _ISOLATED_VAR_SCOPES)
+                and owner.child_by_field_name(cs.FIELD_BODY) == scope
             ):
-                names = chain(names, _function_scope_names(function, strict))
+                extra = (
+                    _function_scope_names(owner, strict)
+                    if owner.type in _FUNCTIONS
+                    else _declared_names(owner, strict)
+                )
+                names = chain(names, extra)
         return sum(1 for bound in names if bound == name)
 
     def _is_strict(self, scope: Node) -> bool:
@@ -1099,6 +1164,14 @@ def _is_written(node: Node) -> bool:
     # Assigned, updated, deleted, or bound by a `for` head or a pattern.
     child, parent = _outermost(node)
     while parent is not None and parent.type in _PATTERNS:
+        if (
+            parent.type in (cs.TS_ASSIGNMENT_PATTERN, cs.TS_OBJECT_ASSIGNMENT_PATTERN)
+            and parent.child_by_field_name(cs.FIELD_LEFT) != child
+        ) or (
+            parent.type == cs.TS_PAIR_PATTERN
+            and parent.child_by_field_name(cs.FIELD_VALUE) != child
+        ):
+            return False
         child, parent = parent, parent.parent
     if parent is None:
         return False
@@ -1146,12 +1219,31 @@ def _declared_names(scope: Node, strict: bool = False) -> Iterator[str]:
         if initializer is not None:
             yield from _declarator_names(initializer)
         return
+    if scope.type in _ISOLATED_VAR_SCOPES:
+        body = scope.child_by_field_name(cs.FIELD_BODY)
+        if body is not None and body.type == cs.TS_STATEMENT_BLOCK:
+            yield from _hoisted_var_names(list(body.named_children))
+        return
     yield from _function_names(scope, strict)
+
+
+def _hoisted_var_names(pending: list[Node]) -> Iterator[str]:
+    while pending:
+        node = pending.pop()
+        if node.type == cs.TS_VARIABLE_DECLARATION:
+            yield from _declarator_names(node)
+        elif node.type == cs.TS_JS_FOR_IN_STATEMENT and _declares_var(node):
+            yield from _pattern_names(node.child_by_field_name(cs.FIELD_LEFT))
+        if node.type not in _VAR_SCOPE_BOUNDARIES:
+            pending.extend(node.named_children)
 
 
 def _module_names(root: Node) -> Iterator[str]:
     # The names the module's own statements declare or import, once per
-    # declaration.
+    # declaration, including `var` declarations hoisted from module-level
+    # blocks and statements (stopping at functions, static blocks, TypeScript
+    # namespaces/modules, and ambient declarations).
+    pending: list[Node] = []
     for statement in root.named_children:
         node = statement
         if node.type == cs.TS_EXPORT_STATEMENT:
@@ -1162,6 +1254,9 @@ def _module_names(root: Node) -> Iterator[str]:
             yield from _declarator_names(node)
         elif node.type in _NAMED_DECLARATIONS:
             yield from _pattern_names(node.child_by_field_name(cs.FIELD_NAME))
+        elif node.type not in _VAR_SCOPE_BOUNDARIES:
+            pending.append(node)
+    yield from _hoisted_var_names(pending)
 
 
 def _function_names(function: Node, strict: bool = False) -> Iterator[str]:
@@ -1192,7 +1287,7 @@ def _function_scope_names(function: Node, strict: bool = False) -> Iterator[str]
             yield from _declarator_names(node)
         elif node.type == cs.TS_JS_FOR_IN_STATEMENT and _declares_var(node):
             yield from _pattern_names(node.child_by_field_name(cs.FIELD_LEFT))
-        if node.type not in _FUNCTIONS:
+        if node.type not in _VAR_SCOPE_BOUNDARIES:
             pending.extend((child, False) for child in node.named_children)
 
 
@@ -1405,6 +1500,8 @@ def _block_names(block: Node) -> Iterator[str]:
         else block.named_children
     )
     for statement in statements:
+        if statement.type == cs.TS_EXPORT_STATEMENT:
+            statement = statement.child_by_field_name(cs.FIELD_DECLARATION) or statement
         if statement.type == cs.TS_LEXICAL_DECLARATION:
             yield from _declarator_names(statement)
         elif statement.type in _NAMED_DECLARATIONS:
@@ -1618,8 +1715,8 @@ def _rebinds_module_name(node: Node, root: Node) -> bool:
         cs.TS_GENERATOR_FUNCTION_DECLARATION,
     ):
         return False
-    return _nearest_function(node) is None and not any(
-        ancestor.type == cs.TS_ARROW_FUNCTION for ancestor in _ancestors(node)
+    return not any(
+        ancestor.type in _VAR_SCOPE_BOUNDARIES for ancestor in _ancestors(node)
     )
 
 

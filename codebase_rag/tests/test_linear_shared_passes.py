@@ -447,3 +447,55 @@ def test_emit_type_edges_memoization_and_revalidation(
         if call.args[1] == cs.RelationshipType.RETURNS
         and call.args[0][2] == "proj.unchanged.fn2"
     } == {"proj.models.NewType", "proj.models.Trigger"}
+
+
+def test_lua_module_members_share_a_walk_until_a_relevant_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine, registry = _make_type_inference(tmp_path)
+    resolver = CallResolver(
+        function_registry=registry,
+        import_processor=engine.import_processor,
+        type_inference=engine,
+        class_inheritance={},
+    )
+    for n in range(200):
+        registry.insert(f"proj.util.M.F{n}", NodeType.FUNCTION)
+    registry.insert("proj.util", NodeType.MODULE)
+    registry.insert("proj.util.M:run", NodeType.METHOD)
+    registry.insert("proj.util.nested.M.run", NodeType.FUNCTION)
+    registry.insert("proj.util.direct", NodeType.FUNCTION)
+    walks = 0
+    find = FunctionRegistryTrie.find_with_prefix
+
+    def counted(self: FunctionRegistryTrie, prefix: str) -> list[tuple[str, NodeType]]:
+        nonlocal walks
+        walks += 1
+        return find(self, prefix)
+
+    monkeypatch.setattr(FunctionRegistryTrie, "find_with_prefix", counted)
+
+    def lookup(name: str) -> tuple[str, str] | None:
+        return resolver._try_resolve_package_member(
+            "proj.util", name, cs.SupportedLanguage.LUA
+        )
+
+    for n in range(200):
+        assert lookup(f"F{n}") == (NodeType.FUNCTION, f"proj.util.M.F{n}")
+    assert lookup("run") == (NodeType.METHOD, "proj.util.M:run")
+    assert lookup("direct") is None
+    assert lookup("util") is None
+    assert lookup("missing") is None
+    registry.insert("proj.other.M.new", NodeType.FUNCTION)
+    assert lookup("run") == (NodeType.METHOD, "proj.util.M:run")
+    assert walks <= 1
+
+    registry.insert("proj.util.A.run", NodeType.FUNCTION)
+    assert lookup("run") == (NodeType.FUNCTION, "proj.util.A.run")
+    assert resolver.last_resolution == cs.EdgeResolution.HEURISTIC
+    del registry["proj.util.A.run"]
+    assert lookup("run") == (NodeType.METHOD, "proj.util.M:run")
+    del registry["proj.util.M:run"]
+    assert lookup("run") is None
+    registry.insert("proj.util.M:missing", NodeType.METHOD)
+    assert lookup("missing") == (NodeType.METHOD, "proj.util.M:missing")
