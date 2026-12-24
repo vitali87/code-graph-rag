@@ -89,11 +89,19 @@ class FakeIngestor(gs.MemgraphIngestor):
         if query == CYPHER_EXPORT_PROJECT_NODE_IDS:
             self.project_scope_calls["nodes"] += 1
             assert params["project_names"] == ["alpha"]
-            return [{"node_id": n["node_id"]} for n in NODES]
+            return [
+                {"node_id": row["node_id"]}
+                for row in NODES
+                if params["after_id"] is None or row["node_id"] > params["after_id"]
+            ][: params["id_limit"]]
         if query == CYPHER_EXPORT_PROJECT_RELATIONSHIP_IDS:
             self.project_scope_calls["rels"] += 1
             assert params["project_names"] == ["alpha"]
-            return [{"rel_id": r["rel_id"]} for r in RELS]
+            return [
+                {"rel_id": row["rel_id"]}
+                for row in RELS
+                if params["after_id"] is None or row["rel_id"] > params["after_id"]
+            ][: params["id_limit"]]
         if query == CYPHER_EXPORT_NODES_BY_IDS:
             ids = params["ids"]
             self.page_sizes_seen.append(len(ids))
@@ -221,6 +229,18 @@ class TestStreamedExport:
         assert written["metadata"]["total_nodes"] == 4
         assert written["metadata"]["total_relationships"] == 3
 
+    def test_scoped_id_batches_resume_after_gaps(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(gs, "EXPORT_ID_BATCH_SIZE", 3)
+        monkeypatch.setattr(gs, "EXPORT_PAGE_SIZE", 2)
+        ingestor = FakeIngestor(page_size=2)
+        written = _write(ingestor, tmp_path / "paged.json", ("alpha",))
+        assert [n["node_id"] for n in written["nodes"]] == [0, 2, 5, 9]
+        assert len(written["relationships"]) == 3
+        # The three relationships fill one batch exactly. Its final probe
+        # must stop without requesting an empty payload page.
+        assert ingestor.project_scope_calls == {"nodes": 2, "rels": 2}
+        assert ingestor.page_sizes_seen == [2, 1, 1, 2, 1]
+
     def test_failed_export_preserves_previous_file_and_cleans_up_tmp(self, tmp_path):
         out = tmp_path / "graph.json"
         out.write_text('{"original": true}', encoding="utf-8")
@@ -294,3 +314,34 @@ class TestIterIdPaged:
 
         rows = list(gs._iter_id_paged(fetch, "q", {}, max_id=0, page_size=2))
         assert rows == [{"id": 0}]
+
+
+def test_scoped_pages_match_the_embedded_graph_export(tmp_path, monkeypatch):
+    from codebase_rag.embedded_graph.connection import EmbeddedConnection
+    from codebase_rag.graph_dialects import DIALECT_SQLITE, get_dialect
+
+    path = str(tmp_path / "export.sqlite")
+    with EmbeddedConnection(path) as writer:
+        writer.run(
+            "CREATE (a:Project {name:'alpha'})-[:CONTAINS_MODULE]->"
+            "(m:Module {name:'A'})-[:DEFINES]->(f:Function {name:'FN'}), "
+            "(b:Project {name:'beta'})-[:CONTAINS_MODULE]->(n:Module {name:'B'}), "
+            "(f)-[:CALLS]->(n)"
+        )
+    monkeypatch.setattr(gs, "EXPORT_ID_BATCH_SIZE", 2)
+    monkeypatch.setattr(gs, "SCOPED_ROW_PAGE_SIZE", 1)
+    with gs.MemgraphIngestor(
+        "", 0, dialect=get_dialect(DIALECT_SQLITE), sqlite_path=path
+    ) as graph:
+        expected = graph.export_graph_to_dict(["alpha"])
+        nodes = list(graph.iter_export_nodes(["alpha"]))
+        rels = list(graph.iter_export_relationships(["alpha"]))
+        assert len(nodes) == 4
+        assert len(rels) == 3
+        assert sorted(nodes, key=lambda row: row["node_id"]) == sorted(
+            expected["nodes"], key=lambda row: row["node_id"]
+        )
+        assert sorted(rels, key=lambda row: row["from_id"]) == sorted(
+            expected["relationships"], key=lambda row: row["from_id"]
+        )
+        assert list(graph.iter_export_nodes(["absent"])) == []

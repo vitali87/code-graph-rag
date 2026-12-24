@@ -30,13 +30,13 @@ from __future__ import annotations
 
 import importlib
 import types
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Sequence
 from typing import Protocol
 
 from .. import constants as cs
 from .. import exceptions as ex
 from ..exceptions import ReadOnlyQueryError
-from ..types_defs import BatchParams, BatchWrapper, PropertyValue, ResultValue
+from ..types_defs import BatchParams, BatchWrapper, QueryDict, QueryParams, ResultValue
 
 
 # The parts of the driver this module uses, typed here rather than taken
@@ -84,7 +84,7 @@ class _Session(Protocol):
     def run(
         self,
         query: str | _TimedQuery,
-        parameters: Mapping[str, PropertyValue] | BatchWrapper | None = None,
+        parameters: QueryParams | BatchWrapper | None = None,
     ) -> _Result: ...
 
     def close(self) -> None: ...
@@ -124,10 +124,7 @@ class Neo4jCursor:
     def execute(
         self,
         query: str,
-        params: dict[str, PropertyValue]
-        | Sequence[BatchParams]
-        | BatchWrapper
-        | None = None,
+        params: QueryDict | Sequence[BatchParams] | BatchWrapper | None = None,
         *,
         timeout_s: float | None = None,
     ) -> None:
@@ -136,7 +133,7 @@ class Neo4jCursor:
         # `UNWIND $batch AS row` idiom wants. A bare sequence would have
         # no name to bind to, so it is rejected rather than guessed at.
         if params is None:
-            parameters: Mapping[str, PropertyValue] | BatchWrapper = {}
+            parameters: QueryParams | BatchWrapper = {}
         elif isinstance(params, dict):
             parameters = params
         else:
@@ -187,7 +184,7 @@ class Neo4jConnection:
         return Neo4jCursor(self._session)
 
     def explain(self, query: str) -> list[tuple[str, str]]:
-        """Every operator of the query's EXPLAIN plan as (type, Details).
+        """The EXPLAIN operators and details, or ArcadeDB’s single text plan.
 
         EXPLAIN plans without executing, so nothing in `query` runs here.
         """
@@ -215,8 +212,14 @@ class Neo4jConnection:
                 raise ReadOnlyQueryError(
                     ex.READ_ONLY_UNREADABLE_PLAN.format(query=query)
                 )
-            details = args.get("Details")
-            operators.append((str(node.get("operatorType", "")), str(details or "")))
+            operator = str(node.get("operatorType", ""))
+            key = (
+                "string-representation"
+                if operator == cs.ARCADEDB_PLAN_TYPE
+                else "Details"
+            )
+            details = args.get(key)
+            operators.append((operator, details if isinstance(details, str) else ""))
             pending.extend(nodes)
         return operators
 
@@ -251,7 +254,7 @@ class Neo4jDriver:
             neo4j = importlib.import_module(cs.NEO4J_MODULE)
         except ImportError as exc:  # pragma: no cover - depends on extras
             raise ImportError(
-                "The neo4j backend needs the `neo4j` package. "
+                "The neo4j and arcadedb backends need the `neo4j` package. "
                 "Install it with: pip install 'code-graph-rag[neo4j]'"
             ) from exc
 
