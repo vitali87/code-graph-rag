@@ -49,6 +49,7 @@ const PAREN_OPEN: char = '(';
 const PAREN_CLOSE: char = ')';
 const UNION: char = '|';
 const NONE: &str = "None";
+const EXTERNAL_RESULT: &str = "<external>";
 const GLOB_ALL: &str = "*";
 const BUILTIN_PREFIX: &str = "builtin";
 const PROTOTYPE: &str = ".prototype.";
@@ -71,9 +72,8 @@ pub struct Resolver<'v, 'a> {
     pub local_scopes: HashMap<String, HashMap<String, Vec<(usize, usize)>>>,
 }
 
-/// Go's free functions by (package, name): for each (package clause,
-/// whether in an external test package), the first results declared.
-pub type FreeFunctions = HashMap<(String, String), Vec<((Option<String>, bool), Vec<String>)>>;
+/// (package, name) -> (declaring file, first result) for every variant.
+pub type FreeFunctions = HashMap<(String, String), Vec<(String, String)>>;
 
 impl<'v, 'a> Resolver<'v, 'a> {
     pub fn new(view: &'v View<'a>) -> Resolver<'v, 'a> {
@@ -1586,10 +1586,31 @@ impl<'v, 'a> Resolver<'v, 'a> {
                 .ti_resolve_class_name(&field_type, module_qn)
                 .unwrap_or(field_type);
         }
-        let return_type = self
+        let method_qn = format!("{class_qn}{DOT}{}", segments[segments.len() - 1]);
+        let return_type = self.view.chain_return(&method_qn)?;
+        let declaring = self
             .view
-            .chain_return(&format!("{class_qn}{DOT}{}", segments[segments.len() - 1]))?;
-        (!return_type.contains(DOT)).then(|| return_type.to_owned())
+            .method_spec(&method_qn)
+            .and_then(|spec| self.view.path_to_module.get(&spec.file))
+            .map_or_else(|| container_of_or_empty(&class_qn), String::as_str);
+        self.go_declared_result(return_type, declaring)
+    }
+
+    fn go_external_package(&self, package_qn: &str) -> bool {
+        package_qn != self.view.project
+            && (package_qn.contains('/')
+                || !package_qn.starts_with(&format!("{}{DOT}", self.view.project)))
+    }
+
+    fn go_declared_result(&self, written: &str, declaring: &str) -> Option<String> {
+        let Some((qualifier, name)) = written.rsplit_once(DOT) else {
+            return Some(written.to_owned());
+        };
+        let package_qn = self.go_imported_package(qualifier, declaring)?;
+        if self.go_external_package(package_qn) {
+            return Some(EXTERNAL_RESULT.to_owned());
+        }
+        self.go_type_in_package(package_qn, name)
     }
 
     fn go_free_fn_return_type(&self, name: &str, module_qn: &str) -> Option<String> {
@@ -1598,7 +1619,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
             .first_result(&format!("{module_qn}{DOT}{name}"))
             .filter(|ty| !ty.is_empty())
         {
-            return Some(hit.to_owned());
+            return self.go_declared_result(hit, module_qn);
         }
         if !module_qn.contains(DOT) {
             return None;
@@ -1618,17 +1639,21 @@ impl<'v, 'a> Resolver<'v, 'a> {
         admits: impl Fn(Option<&str>, bool) -> bool,
     ) -> Option<String> {
         let index = self.view.free_functions();
-        let mut returns: Vec<&String> = Vec::new();
-        for ((clause, external), types) in index.get(&(package_qn.to_owned(), name.to_owned()))? {
-            if admits(clause.as_deref(), *external) {
-                for ty in types {
-                    if !returns.contains(&ty) {
-                        returns.push(ty);
-                    }
-                }
+        let mut result = None;
+        for (declaring, written) in index.get(&(package_qn.to_owned(), name.to_owned()))? {
+            if !admits(
+                self.view.package(declaring),
+                self.go_external_test(declaring),
+            ) {
+                continue;
             }
+            let ty = self.go_declared_result(written, declaring)?;
+            if result.as_ref().is_some_and(|other| *other != ty) {
+                return None;
+            }
+            result = Some(ty);
         }
-        (returns.len() == 1).then(|| returns[0].clone())
+        result
     }
 
     fn go_package_call_return_type(
@@ -1637,13 +1662,16 @@ impl<'v, 'a> Resolver<'v, 'a> {
         name: &str,
         module_qn: &str,
     ) -> Option<String> {
-        let package_qn = self.go_imported_package(qualifier, module_qn)?.clone();
-        let return_type =
-            self.go_package_fn_return_type(&package_qn, name, |_clause, external| !external)?;
-        if return_type.is_empty() || return_type.contains(DOT) {
-            return None;
+        let package_qn = self.go_imported_package(qualifier, module_qn)?;
+        if self.go_external_package(package_qn) {
+            return Some(EXTERNAL_RESULT.to_owned());
         }
-        self.go_type_in_package(&package_qn, &return_type)
+        let return_type =
+            self.go_package_fn_return_type(package_qn, name, |_clause, external| !external)?;
+        if return_type == EXTERNAL_RESULT || return_type.contains(DOT) {
+            return Some(return_type);
+        }
+        self.go_type_in_package(package_qn, &return_type)
     }
 
     /// `_collect_field_types`: the class's fields over its bases'.
@@ -1971,19 +1999,10 @@ pub(super) fn free_functions(view: &View<'_>) -> FreeFunctions {
         if package.is_empty() {
             continue;
         }
-        let scope = (
-            view.package(module_qn).map(str::to_owned),
-            external_test(view, module_qn),
-        );
-        let by_clause = index.entry((package, fn_name.to_owned())).or_default();
-        match by_clause.iter_mut().find(|(held, _)| *held == scope) {
-            Some((_, types)) => {
-                if !types.contains(return_type) {
-                    types.push(return_type.clone());
-                }
-            }
-            None => by_clause.push((scope, vec![return_type.clone()])),
-        }
+        index
+            .entry((package, fn_name.to_owned()))
+            .or_default()
+            .push((module_qn.to_owned(), return_type.clone()));
     }
     index
 }
