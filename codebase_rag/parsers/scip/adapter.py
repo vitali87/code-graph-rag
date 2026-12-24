@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 from ... import constants as cs
 from ..frontends.protocol import ImplementsPair, ResolvedCallSite, SemanticFacts
-from .index import Symbols
+from .index import Symbols, is_local
 from .schema import Declaration, GeneratedItem, Point
 
 _CALLABLE = {cs.NodeLabel.METHOD, cs.NodeLabel.FUNCTION}
@@ -61,7 +61,11 @@ def to_facts(index: Symbols, source: SourceMap) -> SemanticFacts:
                 facts.resolved_call_sites[key] = ResolvedCallSite(
                     target.name, *target.start
                 )
-        elif index.outside(symbol):
+        elif index.outside(symbol) or (
+            # A closure or a function-typed parameter the file declares: the
+            # call names no function, so a same-named one must not take it.
+            is_local(symbol) and symbol in index.definitions
+        ):
             facts.external_sites.add(key)
     seen: set[ImplementsPair] = set()
     for left, right in sorted(index.implementations | index.references):

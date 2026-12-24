@@ -118,6 +118,17 @@ class TsBindings:
             return TsCall(target)
         return None
 
+    def member_functions(self, module: str, node: Node) -> list[_Target]:
+        """The functions the checker saw assigned to the member `node` calls,
+        for one that a type only declares."""
+        if not self.facts or not (file := self._key(module)):
+            return []
+        name = _token(node)
+        row, col = name.start_point
+        key = file, row + 1, col, safe_decode_text(name) or ""
+        found = (self._target(s) for s in self.facts.member_sites.get(key, ()))
+        return [target for target in dict.fromkeys(found) if target]
+
     def expression_type(self, module: str, node: Node) -> str | None:
         if self.facts and (file := self._key(module)):
             row, col = node.start_point

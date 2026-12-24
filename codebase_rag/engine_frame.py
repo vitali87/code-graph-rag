@@ -315,6 +315,7 @@ type RawGoTypeFacts = tuple[
     list[str],
     list[str],
     list[RawGoPosition],
+    list[tuple[str, int, int, str, int, int]],
 ]
 # One Go caller as the I/O group's walks read it, as `Engine.go_calls` hands
 # it back: its node's kind and byte span, its qualified name, label and
@@ -682,6 +683,7 @@ class Engine(Protocol):
         analysed: Sequence[str],
         checked: Sequence[str],
         compared: Sequence[GoPosition],
+        refuted: Sequence[tuple[GoPosition, GoPosition]],
     ) -> RawGoLink: ...
 
     # Go's calls (phase 3, step 7; go_engine.py): stage 7 on the index the

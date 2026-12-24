@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -21,7 +22,7 @@ import subprocess
 import tempfile
 import time
 from collections import deque
-from collections.abc import Generator, Mapping
+from collections.abc import Generator, Iterable, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
@@ -112,6 +113,9 @@ class GoSemanticFacts(NamedTuple):
     # runs compared. A checked file can declare one they skip, a generic
     # type or interface, and no pair says anything of it.
     compared_types: frozenset[tuple[str, int, int]] = frozenset()
+    # Pairs across two in-repo modules whose method names all match and that
+    # the compiler refused. Within one module a pair's absence says so.
+    refuted: tuple[GoImplements, ...] = ()
 
 
 def _empty_facts() -> GoSemanticFacts:
@@ -555,6 +559,30 @@ def _in_repo(
     )
 
 
+def _parse_pairs(
+    pairs: Iterable[dict[str, str | int]],
+    in_repo: Mapping[str, frozenset[Path]],
+) -> list[GoImplements]:
+    """The pairs of a payload's section, without those a module outside the
+    repository declares one side of."""
+    return [
+        GoImplements(
+            _checked_file(pair["file"]),
+            int(pair["line"]),
+            int(pair["col"]),
+            _checked_file(pair["ifile"]),
+            int(pair["iline"]),
+            int(pair["icol"]),
+        )
+        for pair in pairs
+        if all(
+            pair.get(module) is None
+            or _in_repo(pair.get(module), pair.get(folder), in_repo)
+            for module, folder in (("module", "dir"), ("imodule", "idir"))
+        )
+    ]
+
+
 def _parse_payload(
     stdout: str,
     stderr: str = "",
@@ -565,8 +593,10 @@ def _parse_payload(
     The tool analyses one module and calls everything outside it external,
     a sibling module of the same repository included. An external site
     whose callee's module is one of `in_repo_modules` (module path -> its
-    resolved in-repo directories) is dropped, so the call resolves as
-    first-party instead of being suppressed (issue #2809).
+    resolved in-repo directories) is a call to the declaration the tool
+    names, or, with none named, is dropped, so the call resolves as
+    first-party instead of being suppressed (issue #2809). A pair whose
+    type or interface a sibling module declares holds on the same terms.
 
     None rather than empty facts for every failure path below: empty facts is
     the correct answer for a module the tool analysed and found nothing in, so
@@ -603,24 +633,22 @@ def _parse_payload(
                 ): GoCallSite(
                     site["name"], site["tfile"], int(site["tline"]), int(site["tcol"])
                 )
-                for site in payload.get("calls", [])
+                for site in (
+                    *payload.get("calls", []),
+                    *(
+                        site
+                        for site in payload.get("externals", [])
+                        if site.get("tfile")
+                        and _in_repo(site.get("module"), site.get("dir"), in_repo)
+                    ),
+                )
             },
             external_sites={
                 (site["file"], int(site["line"]), int(site["col"]), site["name"])
                 for site in payload.get("externals", [])
                 if not _in_repo(site.get("module"), site.get("dir"), in_repo)
             },
-            implements=[
-                GoImplements(
-                    pair["file"],
-                    int(pair["line"]),
-                    int(pair["col"]),
-                    pair["ifile"],
-                    int(pair["iline"]),
-                    int(pair["icol"]),
-                )
-                for pair in payload.get("implements", [])
-            ],
+            implements=_parse_pairs(payload.get("implements", []), in_repo),
             checked_files=frozenset(
                 _checked_file(path) for path in payload.get("checked", [])
             ),
@@ -628,6 +656,7 @@ def _parse_payload(
                 (str(_checked_file(fact["file"])), int(fact["line"]), int(fact["col"]))
                 for fact in payload.get("compared", [])
             ),
+            refuted=tuple(_parse_pairs(payload.get("refuted", []), in_repo)),
         )
     except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
         # A malformed fact entry (missing key, non-int position, non-object
@@ -677,7 +706,14 @@ def _prefix_facts(facts: GoSemanticFacts, prefix: str) -> GoSemanticFacts:
         return facts
 
     def _rel(path: str) -> str:
-        return f"{prefix}/{path}"
+        # A sibling module's declaration is spelled from this module's root
+        # (`../core/core.go`).
+        return posixpath.normpath(f"{prefix}/{path}")
+
+    def _pair(pair: GoImplements) -> GoImplements:
+        return pair._replace(
+            impl_file=_rel(pair.impl_file), iface_file=_rel(pair.iface_file)
+        )
 
     return GoSemanticFacts(
         call_sites={
@@ -690,17 +726,8 @@ def _prefix_facts(facts: GoSemanticFacts, prefix: str) -> GoSemanticFacts:
             (_rel(file), line, col, name)
             for file, line, col, name in facts.external_sites
         },
-        implements=[
-            GoImplements(
-                _rel(pair.impl_file),
-                pair.impl_line,
-                pair.impl_col,
-                _rel(pair.iface_file),
-                pair.iface_line,
-                pair.iface_col,
-            )
-            for pair in facts.implements
-        ],
+        implements=[_pair(pair) for pair in facts.implements],
+        refuted=tuple(_pair(pair) for pair in facts.refuted),
         checked_files=frozenset(_rel(path) for path in facts.checked_files),
         compared_types=frozenset(
             (_rel(file), line, col) for file, line, col in facts.compared_types
@@ -1295,6 +1322,7 @@ def run_go_frontend(
     analysed: list[str] = []
     checked: set[str] = set()
     compared: set[tuple[str, int, int]] = set()
+    refuted: list[GoImplements] = []
     in_repo_modules = _in_repo_modules(repo_path)
     special = {
         *_special_files(repo_path),
@@ -1321,9 +1349,11 @@ def run_go_frontend(
             merged.implements.extend(facts.implements)
             checked.update(facts.checked_files)
             compared.update(facts.compared_types)
+            refuted.extend(facts.refuted)
     return merged._replace(
         degraded_modules=tuple(degraded),
         analysed_modules=tuple(analysed),
         checked_files=frozenset(checked),
         compared_types=frozenset(compared),
+        refuted=tuple(refuted),
     )

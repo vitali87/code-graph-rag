@@ -152,12 +152,10 @@ E	CALLS	Function	"anyhow.src.lib.__private.not"	Method	"anyhow.src.lib.__private
 E	CALLS	Function	"anyhow.src.lib.__private.not"	Method	"anyhow.src.lib.__private.not.bool.not"	{"arg_count":0,"call_qualifier":"","col":13,"end_col":18,"end_line":709,"kwarg_names":[],"line":709,"resolution":"exact"}
 E	CALLS	Function	"anyhow.src.lib.__private.not"	Method	"anyhow.src.lib.__private.not.bool.not@727"	{"arg_count":0,"call_qualifier":"","col":13,"end_col":18,"end_line":709,"kwarg_names":[],"line":709,"resolution":"exact"}
 E	CALLS	Function	"anyhow.src.macros.__anyhow"	Function	"anyhow.src.lib.__private.format_err"	{"col":39,"end_col":49,"end_line":229,"line":229,"resolution":"heuristic"}
-E	CALLS	Function	"anyhow.src.macros.__anyhow"	Function	"anyhow.tests.test_chain.error"	{"col":12,"end_col":17,"end_line":235,"line":235,"resolution":"heuristic"}
 E	CALLS	Function	"anyhow.src.macros.__anyhow"	Method	"anyhow.src.error.Error.msg"	{"col":23,"end_col":26,"end_line":240,"line":240,"resolution":"heuristic"}
 E	CALLS	Function	"anyhow.src.macros.anyhow"	Function	"anyhow.src.lib.__private.format_err"	{"col":43,"end_col":53,"end_line":204,"line":204,"resolution":"heuristic"}
 E	CALLS	Function	"anyhow.src.macros.anyhow"	Function	"anyhow.src.lib.__private.must_use"	{"col":27,"end_col":35,"end_line":203,"line":203,"resolution":"heuristic"}
 E	CALLS	Function	"anyhow.src.macros.anyhow"	Function	"anyhow.src.lib.__private.must_use"	{"col":27,"end_col":35,"end_line":209,"line":209,"resolution":"heuristic"}
-E	CALLS	Function	"anyhow.src.macros.anyhow"	Function	"anyhow.tests.test_chain.error"	{"col":16,"end_col":21,"end_line":212,"line":212,"resolution":"heuristic"}
 E	CALLS	Function	"anyhow.src.macros.anyhow"	Method	"anyhow.src.error.Error.msg"	{"col":23,"end_col":26,"end_line":218,"line":218,"resolution":"heuristic"}
 E	CALLS	Function	"anyhow.tests.common.bail_error"	Function	"anyhow.src.macros.bail"	{"col":4,"end_col":57,"end_line":13,"line":13,"resolution":"heuristic"}
 E	CALLS	Function	"anyhow.tests.common.bail_fmt"	Function	"anyhow.src.macros.bail"	{"col":4,"end_col":31,"end_line":9,"line":9,"resolution":"heuristic"}
@@ -364,10 +362,6 @@ E	CALLS	Function	"anyhow.tests.test_ensure.test_as"	Function	"anyhow.tests.test_
 E	CALLS	Function	"anyhow.tests.test_ensure.test_as"	Function	"anyhow.tests.test_ensure.assert_err"	{"arg_count":2,"col":4,"end_col":73,"end_line":546,"kwarg_names":[],"line":546,"resolution":"exact"}
 E	CALLS	Function	"anyhow.tests.test_ensure.test_as"	Function	"anyhow.tests.test_ensure.assert_err"	{"arg_count":2,"col":4,"end_col":75,"end_line":669,"kwarg_names":[],"line":669,"resolution":"exact"}
 E	CALLS	Function	"anyhow.tests.test_ensure.test_as"	Function	"anyhow.tests.test_ensure.assert_err"	{"arg_count":2,"col":4,"end_col":76,"end_line":549,"kwarg_names":[],"line":549,"resolution":"exact"}
-E	CALLS	Function	"anyhow.tests.test_ensure.test_as"	Function	"anyhow.tests.test_fmt.f"	{"col":29,"end_col":30,"end_line":583,"line":583,"resolution":"heuristic"}
-E	CALLS	Function	"anyhow.tests.test_ensure.test_as"	Function	"anyhow.tests.test_fmt.f"	{"col":29,"end_col":30,"end_line":589,"line":589,"resolution":"heuristic"}
-E	CALLS	Function	"anyhow.tests.test_ensure.test_as"	Function	"anyhow.tests.test_fmt.f"	{"col":29,"end_col":30,"end_line":601,"line":601,"resolution":"heuristic"}
-E	CALLS	Function	"anyhow.tests.test_ensure.test_as"	Function	"anyhow.tests.test_fmt.f"	{"col":29,"end_col":30,"end_line":623,"line":623,"resolution":"heuristic"}
 E	CALLS	Function	"anyhow.tests.test_ensure.test_atom"	Function	"anyhow.src.lib.Ok"	{"arg_count":1,"col":18,"end_col":52,"end_line":313,"kwarg_names":[],"line":313,"resolution":"heuristic"}
 E	CALLS	Function	"anyhow.tests.test_ensure.test_atom"	Function	"anyhow.src.lib.Ok"	{"arg_count":1,"col":18,"end_col":54,"end_line":316,"kwarg_names":[],"line":316,"resolution":"heuristic"}
 E	CALLS	Function	"anyhow.tests.test_ensure.test_atom"	Function	"anyhow.src.lib.Ok"	{"arg_count":1,"col":18,"end_col":55,"end_line":306,"kwarg_names":[],"line":306,"resolution":"heuristic"}
@@ -792,8 +786,6 @@ E	CALLS	Module	"anyhow.src.macros"	Function	"anyhow.src.lib.__private.must_use"	
 E	CALLS	Module	"anyhow.src.macros"	Function	"anyhow.src.lib.__private.must_use"	{"col":27,"end_col":35,"end_line":209,"line":209,"resolution":"heuristic"}
 E	CALLS	Module	"anyhow.src.macros"	Function	"anyhow.src.macros.__ensure"	{"col":0,"end_col":1,"end_line":152,"line":126,"resolution":"exact"}
 E	CALLS	Module	"anyhow.src.macros"	Function	"anyhow.src.macros.__ensure"	{"col":0,"end_col":1,"end_line":170,"line":155,"resolution":"exact"}
-E	CALLS	Module	"anyhow.src.macros"	Function	"anyhow.tests.test_chain.error"	{"col":12,"end_col":17,"end_line":235,"line":235,"resolution":"heuristic"}
-E	CALLS	Module	"anyhow.src.macros"	Function	"anyhow.tests.test_chain.error"	{"col":16,"end_col":21,"end_line":212,"line":212,"resolution":"heuristic"}
 E	CALLS	Module	"anyhow.src.macros"	Method	"anyhow.src.error.Error.msg"	{"col":23,"end_col":26,"end_line":218,"line":218,"resolution":"heuristic"}
 E	CALLS	Module	"anyhow.src.macros"	Method	"anyhow.src.error.Error.msg"	{"col":23,"end_col":26,"end_line":240,"line":240,"resolution":"heuristic"}
 E	CALLS	Module	"anyhow.src.macros"	Method	"anyhow.src.error.Error.msg"	{"col":61,"end_col":64,"end_line":131,"line":131,"resolution":"exact"}
@@ -1652,12 +1644,7 @@ E	INHERITS	Interface	"anyhow.src.lib.StdError"	ExternalModule	"core.fmt.Display"
 E	INHERITS	Interface	"anyhow.tests.test_ensure.EqDebug"	ExternalModule	"PartialEq"	{"base_index":0,"col":22,"end_col":31,"end_line":629,"line":629}
 E	INHERITS	Interface	"anyhow.tests.test_ensure.EqDebug"	ExternalModule	"std.fmt.Debug"	{"base_index":1,"col":37,"end_col":42,"end_line":629,"line":629}
 E	INHERITS	Interface	"anyhow.tests.test_ensure.Trait"	ExternalModule	"Sized"	{"base_index":0,"col":13,"end_col":18,"end_line":47,"line":47}
-E	INSTANTIATES	Function	"anyhow.tests.test_context.test_downcast_ref"	Class	"anyhow.tests.test_context.LowLevel"	{"col":21,"end_col":29,"end_line":111,"line":111,"resolution":"exact"}
 E	INSTANTIATES	Function	"anyhow.tests.test_downcast.test_large_alignment"	Class	"anyhow.tests.test_downcast.LargeAlignedError"	{"arg_count":1,"col":27,"end_col":54,"end_line":110,"kwarg_names":[],"line":110,"resolution":"exact"}
-E	INSTANTIATES	Function	"anyhow.tests.test_downcast.test_large_alignment"	Class	"anyhow.tests.test_downcast.LargeAlignedError"	{"col":29,"end_col":46,"end_line":113,"line":113,"resolution":"exact"}
-E	INSTANTIATES	Function	"anyhow.tests.test_ensure.test_closure"	Class	"anyhow.tests.test_ensure.S"	{"col":29,"end_col":30,"end_line":166,"line":166,"resolution":"exact"}
-E	INSTANTIATES	Function	"anyhow.tests.test_repr.test_error_size"	Class	"anyhow.src.lib.Error"	{"col":30,"end_col":35,"end_line":11,"line":11,"resolution":"exact"}
-E	INSTANTIATES	Function	"anyhow.tests.test_repr.test_null_pointer_optimization"	Class	"anyhow.src.lib.Error"	{"col":41,"end_col":46,"end_line":16,"line":16,"resolution":"exact"}
 E	INSTANTIATES	Function	"anyhow.tests.ui.ensure-nonbool.main"	Class	"anyhow.tests.ui.ensure-nonbool.Bool"	{"arg_count":1,"col":16,"end_col":26,"end_line":27,"kwarg_names":[],"line":27,"resolution":"exact"}
 E	INSTANTIATES	Function	"anyhow.tests.ui.ensure-nonbool.main"	Class	"anyhow.tests.ui.ensure-nonbool.DerefBool"	{"arg_count":1,"col":13,"end_col":28,"end_line":32,"kwarg_names":[],"line":32,"resolution":"exact"}
 E	INSTANTIATES	Function	"anyhow.tests.ui.ensure-nonbool.main"	Class	"anyhow.tests.ui.ensure-nonbool.NotBool"	{"arg_count":1,"col":13,"end_col":26,"end_line":36,"kwarg_names":[],"line":36,"resolution":"exact"}

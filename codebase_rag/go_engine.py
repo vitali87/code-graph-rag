@@ -127,6 +127,7 @@ from .capture import CaptureSelection
 from .engine_frame import (
     GoIndexHandle,
     GoModulePath,
+    GoPosition,
     GoReadHandle,
     ModuleClaim,
     RawGoCaller,
@@ -211,13 +212,14 @@ class GoEngineIndex(NamedTuple):
 class GoFacts(NamedTuple):
     """The type checker's facts the join and the link read, as the
     definition processor holds them: each proven pair by its two declaring
-    positions, the module roots it analysed, the files it type-checked and
-    the declarations it compared."""
+    positions, the module roots it analysed, the files it type-checked, the
+    declarations it compared and the pairs across two modules it refused."""
 
     implements: Iterable[ImplementsPair]
     analysed_roots: Iterable[str]
     checked_files: Iterable[str]
     compared_types: Iterable[tuple[str, int, int]]
+    refuted: Iterable[ImplementsPair] = ()
 
 
 # Swaps one source's Go (interface, implementer) pairs in the implementers
@@ -1278,16 +1280,11 @@ def go_link(
         held,
         [(module_qn, list(mapping.items())) for module_qn, mapping in imports.items()],
         others,
-        [
-            (
-                (pair.impl_file, pair.impl_line, pair.impl_col),
-                (pair.iface_file, pair.iface_line, pair.iface_col),
-            )
-            for pair in facts.implements
-        ],
+        _pair_positions(facts.implements),
         sorted(facts.analysed_roots),
         sorted(facts.checked_files),
         sorted(facts.compared_types),
+        _pair_positions(facts.refuted),
     )
     return GoLinkParts(
         relationships=relationships,
@@ -1303,6 +1300,18 @@ def go_link(
         },
         declaration_variants={qn: tuple(group) for qn, group in declaration_variants},
     )
+
+
+def _pair_positions(
+    pairs: Iterable[ImplementsPair],
+) -> list[tuple[GoPosition, GoPosition]]:
+    return [
+        (
+            (pair.impl_file, pair.impl_line, pair.impl_col),
+            (pair.iface_file, pair.iface_line, pair.iface_col),
+        )
+        for pair in pairs
+    ]
 
 
 class GoCallFacts(NamedTuple):

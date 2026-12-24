@@ -134,6 +134,8 @@ class _GoCompilerView:
     # The types and interfaces it compared: a checked file can declare one it
     # skips (a generic type or interface), and no pair speaks for that one.
     compared: frozenset[str] = frozenset()
+    # The (type, interface) pairs across two modules it refused.
+    refuted: frozenset[tuple[str, str]] = frozenset()
     roots: dict[str, str | None] = field(default_factory=dict)
 
     def owns(
@@ -148,6 +150,8 @@ class _GoCompilerView:
             or not all(files and files <= self.checked_files for files in method_files)
         ):
             return False
+        if pair in self.refuted:
+            return True
         type_root = self._root(type_package)
         return (
             type_root is not None
@@ -387,6 +391,7 @@ class GoInterfaceMixin:
         analysed_roots: frozenset[str],
         checked_files: frozenset[str],
         compared: frozenset[str],
+        refuted: frozenset[tuple[str, str]] = frozenset(),
     ) -> int:
         """Embedding, implicit satisfaction and the overrides it implies.
 
@@ -395,7 +400,8 @@ class GoInterfaceMixin:
         type-checked, and `compared` the types and interfaces it compared. A
         type and an interface of one such module that it compared, whose
         declarations it read, are paired by the compiler alone: a pair it did
-        not prove does not hold, whatever the names say. Every other pair, in
+        not prove does not hold, whatever the names say, and neither does one
+        of `refuted`, a type and an interface of two modules. Every other pair, in
         a module it never ran on or whose run failed, resting on a file its
         build left out, or on a type or interface it skips (a generic one),
         is matched by name. Returns the number of IMPLEMENTS edges written
@@ -421,7 +427,7 @@ class GoInterfaceMixin:
             self.go_proven_pairs,
         )
         compiler = _GoCompilerView(
-            self.repo_path, analysed_roots, checked_files, compared
+            self.repo_path, analysed_roots, checked_files, compared, refuted
         )
         types = self._go_implementer_types(owners)
         covered = list(go_ifaces.covering(full.sets, types))

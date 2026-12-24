@@ -133,6 +133,9 @@ def for_tree(
         node = root.descendant_for_byte_range(*site)
         if node is None or extent(node) != site:
             continue
+        if binding.constructor and node.type == cs.TS_CPP_NEW_EXPRESSION:
+            calls.constructions[site] = binding
+            continue
         parent = node.parent
         if binding.constructor and parent and parent.type == cs.TS_DECLARATION:
             declarators = parent.children_by_field_name(cs.FIELD_DECLARATOR)

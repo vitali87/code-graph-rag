@@ -93,6 +93,12 @@ class SemanticFacts:
     # Conflicting exports are invalid in TypeScript. Neither a checker
     # recovery symbol nor the fallback's first matching name proves a call.
     ambiguous_sites: set[CallSiteKey] = field(default_factory=set)
+    # Calls through a member a type only declares (`store.set(1)` on an
+    # interface), and the functions the checker saw assigned to that member:
+    # the known ones, since a value typed `any` hides its own.
+    member_sites: dict[CallSiteKey, tuple[ResolvedCallSite, ...]] = field(
+        default_factory=dict
+    )
     # Declared names in PHP lookup order, keyed by relative path, line
     # and byte column. The graph can also join inherited methods by name.
     php_names: dict[tuple[str, int, int], tuple[str, ...]] = field(default_factory=dict)
@@ -131,6 +137,9 @@ class SemanticFacts:
     # The declarations (file, line, col) of the types and interfaces those
     # analyses compared: a pair resting on any other is the fallback's too.
     compared_types: frozenset[tuple[str, int, int]] = frozenset()
+    # Pairs those analyses refused although the names match, where a pair's
+    # absence alone does not say so: across two modules of the repository.
+    refuted_pairs: tuple[ImplementsPair, ...] = ()
     # Per invocation argument, the locals/parameters the compiler proves
     # reach it (C# Roslyn today, issue #1187). The flow walk unions their
     # taint with its own syntactic evaluation, so an expression shape the
@@ -156,6 +165,7 @@ class SemanticFacts:
             self.resolved_call_sites
             or self.external_sites
             or self.ambiguous_sites
+            or self.member_sites
             or self.php_names
             or self.module_resolutions
             or self.expression_types

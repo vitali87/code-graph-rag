@@ -43,7 +43,7 @@ use super::go::builds::Expr;
 use super::go::facts::{self as go_facts, Groups, Pending, PendingFacts, PendingType, Span};
 use super::go::flow_scan::FlowScan;
 use super::go::gotypes::events::{Event, Field};
-use super::go::gotypes::payload::{self as gotypes_payload, Facts, InRepoModules};
+use super::go::gotypes::payload::{self as gotypes_payload, Facts, InRepoModules, Pair};
 use super::go::gotypes::{self, Limits, Request};
 use super::go::imports::ModulePath;
 use super::go::link::{self, Property};
@@ -959,6 +959,7 @@ impl PyEngine {
         analysed: Vec<String>,
         checked: Vec<String>,
         compared: Vec<(String, usize, usize)>,
+        refuted: Vec<((String, usize, usize), (String, usize, usize))>,
     ) -> PyResult<Bound<'py, PyTuple>> {
         let imports: HashMap<String, HashMap<String, String>> = imports
             .into_iter()
@@ -969,6 +970,7 @@ impl PyEngine {
             analysed_roots: analysed.into_iter().collect(),
             checked_files: checked.into_iter().collect(),
             compared,
+            refuted,
         };
         let (found, others) = py.detach(|| {
             let others = link::Others::new(&index.index, others);
@@ -1290,6 +1292,17 @@ fn limits_from(overrides: Option<&Bound<'_, PyDict>>) -> PyResult<Limits> {
     Ok(limits)
 }
 
+fn pair_row(pair: &Pair) -> (&str, i64, i64, &str, i64, i64) {
+    (
+        pair.implementer.file.as_str(),
+        pair.implementer.line,
+        pair.implementer.col,
+        pair.interface.file.as_str(),
+        pair.interface.line,
+        pair.interface.col,
+    )
+}
+
 /// The type checker's facts as they cross to Python (see the module's doc).
 fn facts_tuple<'py>(py: Python<'py>, facts: &Facts) -> PyResult<Bound<'py, PyTuple>> {
     let calls: Vec<_> = facts
@@ -1312,20 +1325,8 @@ fn facts_tuple<'py>(py: Python<'py>, facts: &Facts) -> PyResult<Bound<'py, PyTup
         .iter()
         .map(|site| (site.file.as_str(), site.line, site.col, site.name.as_str()))
         .collect();
-    let implements: Vec<_> = facts
-        .implements
-        .iter()
-        .map(|pair| {
-            (
-                pair.implementer.file.as_str(),
-                pair.implementer.line,
-                pair.implementer.col,
-                pair.interface.file.as_str(),
-                pair.interface.line,
-                pair.interface.col,
-            )
-        })
-        .collect();
+    let implements: Vec<_> = facts.implements.iter().map(pair_row).collect();
+    let refuted: Vec<_> = facts.refuted.iter().map(pair_row).collect();
     let compared: Vec<_> = facts
         .compared_types
         .iter()
@@ -1340,6 +1341,7 @@ fn facts_tuple<'py>(py: Python<'py>, facts: &Facts) -> PyResult<Bound<'py, PyTup
         &facts.analysed_modules,
         checked,
         compared,
+        refuted,
     )
         .into_pyobject(py)
 }

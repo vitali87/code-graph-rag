@@ -53,7 +53,7 @@ def log_go_type_events(events: Iterable[RawGoTypeEvent]) -> None:
 
 def go_facts_from_engine(raw: RawGoTypeFacts) -> GoSemanticFacts:
     """The engine's facts as `run_go_frontend` returns them."""
-    calls, externals, implements, degraded, analysed, checked, compared = raw
+    calls, externals, implements, degraded, analysed, checked, compared, refuted = raw
     return GoSemanticFacts(
         call_sites={
             (file, line, col, name): GoCallSite(name, tfile, tline, tcol)
@@ -65,6 +65,7 @@ def go_facts_from_engine(raw: RawGoTypeFacts) -> GoSemanticFacts:
         analysed_modules=tuple(analysed),
         checked_files=frozenset(checked),
         compared_types=frozenset(compared),
+        refuted=tuple(GoImplements(*pair) for pair in refuted),
     )
 
 

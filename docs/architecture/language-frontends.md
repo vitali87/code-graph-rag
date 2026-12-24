@@ -221,6 +221,26 @@ missing import cannot bind to a same-named local function. Ambiguous
 receivers keep the existing resolver. Changing the active compiler,
 project settings or package manifests invalidates the index.
 
+A member that a type only declares, such as `setState` on a store interface,
+has no body to bind to. A call through it gets an `overload` edge to each
+function the checker sees assigned to that member, or supplied by a value
+passed where the type is expected. A value typed `any` hides its functions, so
+the list can be incomplete. A type that comes from a dependency needs that
+dependency installed, otherwise its calls keep the `heuristic` label.
+
+## Go
+
+`GO_FRONTEND=auto` type-checks each module of the repository with the Go on
+`PATH`. Modules joined by a local `replace` or a `go.work` are read together:
+a call into a sibling module, and a type that satisfies one of its
+interfaces, are the compiler's facts too, and a pair it refuses gets no edge.
+A call through an interface keeps its edge to the interface method and gets
+an `overload` edge to each proven implementation.
+
+A target only some builds hold is `heuristic`, because of its file name's
+GOOS or GOARCH or its `//go:build` line. The tags `go1.1` to `go1.20` don't
+make it one: every supported Go sets them.
+
 ## Rust
 
 Tree-sitter is the default. To resolve generic calls, trait methods and
@@ -235,7 +255,9 @@ RUST_FRONTEND=scip cgr start --repo-path /path/to/crate --update-graph
 
 `RUST_FRONTEND=auto` enables the same analysis when the tools are available.
 Both modes run the version probes, since a rustup shim alone can exist
-without a working analyzer. `RUST_FRONTEND=treesitter` disables the runner.
+without a working analyzer. The probes run in the repository, and in each
+folder with a `rust-toolchain.toml`, because the shim uses the toolchain
+that file names. `RUST_FRONTEND=treesitter` disables the runner.
 
 The runner uses `cargo metadata` to group selected crates by workspace and
 runs `rust-analyzer scip` once per workspace. Cargo and rust-analyzer can
@@ -247,8 +269,11 @@ resolution while other workspaces can still supply compiler facts.
 
 The [SCIP reader](https://github.com/sourcegraph/scip/blob/main/scip.proto)
 converts positions to byte columns and separates document-local symbols.
-Rust syntax selects call sites and locates the declarations behind `impl`
-blocks. This also works when the [emitter](https://github.com/rust-lang/rust/blob/1.97.1/src/tools/rust-analyzer/crates/rust-analyzer/src/cli/scip.rs)
+Rust syntax selects call sites, including those in macro arguments such as
+`assert!(a.b())`, and locates the declarations behind `impl` blocks. A call
+through a closure or function-typed parameter gets no `CALLS` edge. Code that
+rust-analyzer leaves out of its index, such as a module compiled for another
+platform, keeps the syntax-based edges and their `heuristic` label. This also works when the [emitter](https://github.com/rust-lang/rust/blob/1.97.1/src/tools/rust-analyzer/crates/rust-analyzer/src/cli/scip.rs)
 omits relationship records. An unambiguous macro expansion gets a node at
 the invocation or derive attribute with `generated` and `generator`
 properties. An item the analyzer never reports, or one without a unique
@@ -289,7 +314,9 @@ PHP_FRONTEND=phpstan cgr start --repo-path /path/to/app --update-graph
 PHPStan can use installed dependency declarations from the app's `vendor`
 directory. Install those separately for a trusted app. The indexer never
 runs Composer. The collector accepts a single known receiver type and leaves
-conflicting answers undecided. If analysis fails, the name resolver still
+conflicting answers undecided. A call on an anonymous class takes the named
+class that declares the method. When the anonymous class declares it itself,
+the existing resolver decides. If analysis fails, the name resolver still
 runs. See [toolchain trust](security.md) before enabling either mode.
 
 ## Availability and enablement

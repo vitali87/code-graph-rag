@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from ctypes import byref, c_uint
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -10,10 +11,23 @@ from ..module_names import build_module_qn_map
 from . import constants as fc
 
 if TYPE_CHECKING:
-    from clang.cindex import Cursor
+    from clang.cindex import Cursor, SourceLocation
 
 # Every member function a class body can declare, member templates included.
 _MEMBER_KIND_NAMES = fc.METHOD_KIND_NAMES | fc.FUNCTION_KIND_NAMES
+
+
+def written_offset(location: SourceLocation) -> int:
+    """Where a token is written, for one inside a macro argument too.
+
+    `SourceLocation.offset` answers with the start of the whole expansion.
+    The binding declares no wrapper for the function that tells them apart.
+    """
+    import clang.cindex as ci
+
+    offset = c_uint()
+    ci.conf.lib.clang_getFileLocation(location, None, None, None, byref(offset))
+    return offset.value
 
 
 class CppQnResolver:

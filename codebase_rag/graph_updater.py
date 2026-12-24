@@ -3018,6 +3018,7 @@ class GraphUpdater:
         dp.go_analysed_roots.clear()
         dp.go_checked_files.clear()
         dp.go_compared_types.clear()
+        dp.go_refuted.clear()
         self._go_types_degraded = ()
 
     def _apply_go_semantic_facts(self, facts: SemanticFacts) -> None:
@@ -3029,6 +3030,7 @@ class GraphUpdater:
         self._go_types_degraded = tuple(sorted(facts.degraded_roots))
         dp.go_checked_files.update(facts.checked_files)
         dp.go_compared_types.update(facts.compared_types)
+        dp.go_refuted.extend(facts.refuted_pairs)
 
     def _join_go_implements(self) -> None:
         # go/types proved each implementer->interface pair structurally; both
@@ -3091,6 +3093,22 @@ class GraphUpdater:
                     for position in dp.go_compared_types
                     if (located := dp.go_type_locations.get(position)) is not None
                 ),
+                frozenset(
+                    (impl[0], iface[0])
+                    for pair in dp.go_refuted
+                    if (
+                        impl := dp.go_type_locations.get(
+                            (pair.impl_file, pair.impl_line, pair.impl_col)
+                        )
+                    )
+                    is not None
+                    and (
+                        iface := dp.go_type_locations.get(
+                            (pair.iface_file, pair.iface_line, pair.iface_col)
+                        )
+                    )
+                    is not None
+                ),
             )
 
     def _link_go_interfaces_on_the_engine(
@@ -3115,6 +3133,7 @@ class GraphUpdater:
                 analysed_roots=dp.go_analysed_roots,
                 checked_files=dp.go_checked_files,
                 compared_types=dp.go_compared_types,
+                refuted=dp.go_refuted,
             ),
         )
         go_engine.hand_back_link(
