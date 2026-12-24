@@ -678,6 +678,8 @@ class _StatefulIngestor:
                             cs.KEY_PATH: _str(caller.get(cs.KEY_PATH)),
                             cs.KEY_URL: url,
                         }
+                        if not direct:
+                            row[cs.KEY_DIRECTION] = inbound[2]
                         key = tuple(str(row[k]) for k in sorted(row))
                         if key not in seen:
                             seen.add(key)
@@ -1469,6 +1471,18 @@ class _StatefulIngestor:
         raw_paths = params.get(cs.CYPHER_PARAM_PATHS)
         paths = set(raw_paths) if isinstance(raw_paths, list) else set()
         module = cs.NodeLabel.MODULE.value
+        if query == cq.CYPHER_DELTA_HTTP_ROUTES:
+            return [
+                {
+                    cs.KEY_HANDLER: _str(handler),
+                    cs.KEY_ENDPOINT: _str(props.get(cs.KEY_NAME)),
+                }
+                for _, handler, rel, label, resource in self.edges
+                if rel == cs.RelationshipType.EXPOSES
+                and _str(handler).startswith(prefix)
+                and (props := self.nodes.get((label, resource)))
+                and props.get(cs.KEY_KIND) == "ENDPOINT"
+            ]
         if query == cq.CYPHER_DELTA_CALLERS_OF:
             raw_qns = params.get(cs.KEY_QNS)
             return self._delta_callers_of(
@@ -1621,6 +1635,7 @@ class _StatefulIngestor:
                 | cq.CYPHER_DELTA_MODULE_IMPORTERS
                 | cq.CYPHER_DELTA_BASES
                 | cq.CYPHER_DELTA_CALLERS_OF
+                | cq.CYPHER_DELTA_HTTP_ROUTES
                 | cq.CYPHER_DELTA_REMOTE_CALLERS_OF
                 | cq.CYPHER_DELTA_REMOTE_DIRECT_CALLERS_OF
                 | cq.CYPHER_DELTA_RUST_MODULES
