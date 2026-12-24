@@ -1,11 +1,8 @@
 """The ingestor's engine wiring (issue #1590).
 
 The dialect object being correct is not enough: these tests assert the
-statements that reach the connection, because the failure this guards
-against is silent. `ensure_constraints` and `_ensure_indexes` wrap every
-DDL statement in `except Exception: pass`, so an engine sent the wrong
-syntax builds a graph with no constraints and no indexes rather than
-raising -- and the parallel MERGE flush depends on those constraints.
+statements that reach the connection. The parallel MERGE flush depends
+on the right uniqueness constraints being in force on each engine.
 """
 
 from __future__ import annotations
@@ -100,7 +97,11 @@ class TestConstraintsReachTheConnection:
         memgraph.ensure_constraints()
         neo4j, neo_conn = _ingestor(DIALECT_NEO4J)
         neo4j.ensure_constraints()
-        assert len(mg_conn.log) == len(neo_conn.log)
+        assert mg_conn.log.count("SHOW INDEX INFO;") == 1
+        assert len(mg_conn.log) == len(neo_conn.log) + 1
+        assert sum(q.startswith("CREATE") for q in mg_conn.log) == sum(
+            q.startswith("CREATE") for q in neo_conn.log
+        )
 
     def test_indexes_are_created_for_both_engines(self) -> None:
         for name in (DIALECT_MEMGRAPH, DIALECT_NEO4J):
