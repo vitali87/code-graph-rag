@@ -23,13 +23,14 @@
 //! the name another pass already gave a function's span skips it, and the
 //! first claim of a span holds.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use tree_sitter::Node;
 
+use super::ancestry::Ancestry;
 use super::extract::{
-    arrow_binding_name, kind_in, object_member_marks, qualified, register_function, span, File,
-    Kind, Location,
+    arrow_binding_name, enclosing_parent, kind_in, object_member_marks, qualified,
+    register_function, span, Containment, File, Kind, Location,
 };
 use super::props;
 use super::queries::{Captures, Pass};
@@ -142,8 +143,14 @@ pub struct PrototypeLink {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Extras {
     /// The definition a direct `module.exports = function ...` exports
-    /// (`commonjs_direct_exports`).
+    /// (`commonjs_direct_exports`): the last one's.
     pub direct_export: Option<String>,
+    /// Each definition a direct export marked exported at the end of the
+    /// file that was registered not exported. Pass 2 marks such a
+    /// definition its module's own as it registers it
+    /// (`mark_js_ts_module_private`), and the end of the file, which
+    /// rewrites its row, leaves that mark: the rows no longer say it.
+    pub registered_unexported: HashSet<String>,
     /// What an invoked direct export calls when the module loads: the
     /// label and name of each (the Module's CALLS rows).
     pub load_calls: Vec<(&'static str, String)>,
@@ -151,6 +158,13 @@ pub struct Extras {
     pub default_export: Option<String>,
     /// The prototype links, in the order Python records them.
     pub prototype_links: Vec<PrototypeLink>,
+    /// The functions the direct exports mark exported, in order: pass 2
+    /// writes each a second time with that mark alone, over what its first
+    /// row held, which `unmarked` keeps for the rows (`rows`).
+    pub exported: Vec<(&'static str, String)>,
+    /// Each row the direct exports marked, by its place among the file's
+    /// rows, with what it held of the mark before, if anything.
+    pub unmarked: Vec<(usize, Option<Value>)>,
 }
 
 /// What a module-extras registration writes besides the common properties.
@@ -159,6 +173,20 @@ enum Mark {
     None,
     ObjectMember,
     Exported,
+}
+
+/// What contains a function the module extras register, as each pass has
+/// it.
+enum Within<'a> {
+    /// The module (`ingest_exported_function`).
+    Module,
+    /// The function written around it, else the module
+    /// (`_lexical_defines_fallback`, then `_emit_or_defer_defines`).
+    Lexical,
+    /// The constructor whose prototype it is assigned to, deferred, the
+    /// function written around it to fall back on
+    /// (`_process_prototype_method_captures`).
+    Constructor(&'a str),
 }
 
 /// The module extras of `file`, in `_ingest_js_ts_module_extras`' order.
@@ -236,14 +264,15 @@ fn strip_marker(name: &str) -> &str {
 }
 
 /// A function the module extras register: its name from the registry, the
-/// module function's properties with `mark`'s, the entry and the claim.
+/// module function's properties with `mark`'s, the entry, the claim, and
+/// what contains it, read once it is claimed.
 fn register<'t>(
     file: &mut File<'_, 't>,
     node: Node<'t>,
-    name: &str,
-    natural: &str,
+    (name, natural): (&str, &str),
     keep_beside_type: bool,
     mark: Mark,
+    within: Within<'_>,
 ) -> String {
     let start = node.start_position();
     let qualified_name = if keep_beside_type {
@@ -271,12 +300,17 @@ fn register<'t>(
         }
         Mark::None => {}
     }
-    file.rows.push(NodeRow::new(
-        Kind::Function.label(),
-        &qualified_name,
-        properties,
-    ));
+    let row = NodeRow::new(Kind::Function.label(), &qualified_name, properties);
     claim(file, node, &qualified_name);
+    let containment = match within {
+        Within::Module => Containment::Module,
+        Within::Lexical => Containment::of(enclosing_parent(file, node, &qualified_name)),
+        Within::Constructor(constructor) => Containment::Deferred {
+            qualified_name: constructor.to_owned(),
+            fallback: enclosing_parent(file, node, &qualified_name),
+        },
+    };
+    file.push(row, containment);
     qualified_name
 }
 
@@ -284,11 +318,15 @@ fn register<'t>(
 
 /// `_js_nameless_binding_name`: the binding, key or assignment target a
 /// function with no `name` is the value of.
-fn nameless_binding_name(node: Node<'_>, source: &[u8]) -> Option<String> {
-    if let Some(name) = arrow_binding_name(node, source) {
+fn nameless_binding_name<'t>(
+    node: Node<'t>,
+    source: &[u8],
+    ancestry: &Ancestry<'t>,
+) -> Option<String> {
+    if let Some(name) = arrow_binding_name(node, source, ancestry) {
         return Some(name);
     }
-    let parent = node.parent()?;
+    let parent = ancestry.parent(node)?;
     let binding = match parent.kind() {
         sx::PAIR => parent.child_by_field_name(sx::FIELD_KEY),
         sx::ASSIGNMENT_EXPRESSION => parent.child_by_field_name(sx::FIELD_LEFT),
@@ -302,13 +340,13 @@ fn nameless_binding_name(node: Node<'_>, source: &[u8]) -> Option<String> {
 }
 
 /// `_js_extract_ancestor_name`.
-fn ancestor_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+fn ancestor_name<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> Option<String> {
     if !kind_in(node, &FUNCTION_TYPES) && !kind_in(node, &CLASS_TYPES) {
         return None;
     }
     match node.child_by_field_name(sx::FIELD_NAME) {
         Some(name) if !name.byte_range().is_empty() => Some(text(name, source)),
-        _ => nameless_binding_name(node, source),
+        _ => nameless_binding_name(node, source, ancestry),
     }
 }
 
@@ -321,24 +359,26 @@ fn ancestor_qn<'t>(
     file: &File<'_, 't>,
     name: &str,
 ) -> String {
-    let source = file.reader.source;
+    let (source, ancestry) = (file.reader.source, &file.reader.ancestry);
     let mut parts = Vec::new();
     let mut current = start;
     while let Some(here) = current.filter(|here| here.kind() != sx::PROGRAM) {
         if !kind_in(here, skips) {
-            if let Some(part) = ancestor_name(here, source).filter(|part| !part.is_empty()) {
+            if let Some(part) =
+                ancestor_name(here, source, ancestry).filter(|part| !part.is_empty())
+            {
                 parts.push(part);
             }
         }
-        current = here.parent();
+        current = ancestry.parent(here);
     }
     parts.reverse();
     qualified(file.module_qn, &parts, name)
 }
 
 /// `is_class_method`: a class body comes before the module on the way up.
-fn is_class_method(node: Node<'_>) -> bool {
-    let mut current = node.parent();
+fn is_class_method<'t>(node: Node<'t>, ancestry: &Ancestry<'t>) -> bool {
+    let mut current = ancestry.parent(node);
     while let Some(here) = current {
         if here.kind() == sx::CLASS_BODY {
             return true;
@@ -346,15 +386,15 @@ fn is_class_method(node: Node<'_>) -> bool {
         if kind_in(here, &MODULE_SCOPES) {
             return false;
         }
-        current = here.parent();
+        current = ancestry.parent(here);
     }
     false
 }
 
 /// `is_inside_method_with_object_literals`: an object, then a method, before
 /// a class body.
-fn is_inside_method_with_object_literals(node: Node<'_>) -> bool {
-    let mut current = node.parent();
+fn is_inside_method_with_object_literals<'t>(node: Node<'t>, ancestry: &Ancestry<'t>) -> bool {
+    let mut current = ancestry.parent(node);
     let mut found_object = false;
     while let Some(here) = current {
         match here.kind() {
@@ -363,14 +403,14 @@ fn is_inside_method_with_object_literals(node: Node<'_>) -> bool {
             sx::CLASS_BODY => break,
             _ => {}
         }
-        current = here.parent();
+        current = ancestry.parent(here);
     }
     false
 }
 
 /// `is_export_inside_function`.
-fn is_export_inside_function(node: Node<'_>) -> bool {
-    let mut current = node.parent();
+fn is_export_inside_function<'t>(node: Node<'t>, ancestry: &Ancestry<'t>) -> bool {
+    let mut current = ancestry.parent(node);
     while let Some(here) = current {
         if kind_in(here, &EXPORT_SCOPES) {
             return true;
@@ -378,7 +418,7 @@ fn is_export_inside_function(node: Node<'_>) -> bool {
         if kind_in(here, &MODULE_SCOPES) {
             return false;
         }
-        current = here.parent();
+        current = ancestry.parent(here);
     }
     false
 }
@@ -421,8 +461,10 @@ fn points(node: Node<'_>) -> (usize, usize, usize, usize) {
 /// `_process_single_object_method`.
 fn object_method<'t>(file: &mut File<'_, 't>, name: Node<'t>, function: Node<'t>) {
     let method_name = text_of(name, file);
+    let ancestry = &file.reader.ancestry;
     if method_name.is_empty()
-        || (is_class_method(function) && !is_inside_method_with_object_literals(function))
+        || (is_class_method(function, ancestry)
+            && !is_inside_method_with_object_literals(function, ancestry))
     {
         return;
     }
@@ -433,10 +475,10 @@ fn object_method<'t>(file: &mut File<'_, 't>, name: Node<'t>, function: Node<'t>
     register(
         file,
         function,
-        &method_name,
-        &natural,
+        (&method_name, &natural),
         false,
         Mark::ObjectMember,
+        Within::Lexical,
     );
 }
 
@@ -448,20 +490,28 @@ fn object_method<'t>(file: &mut File<'_, 't>, name: Node<'t>, function: Node<'t>
 /// taken.
 fn export_function<'t>(file: &mut File<'_, 't>, function: Node<'t>, name: &str) {
     let natural = format!("{}{DOT}{name}", file.module_qn);
+    let ancestry = &file.reader.ancestry;
     if claimed_for(file, function, &natural)
-        || is_export_inside_function(function)
+        || is_export_inside_function(function, ancestry)
         || file.names.contains(&natural)
     {
         return;
     }
-    let mut current = function.parent();
+    let mut current = ancestry.parent(function);
     while let Some(here) = current {
         if here.kind() == sx::INTERNAL_MODULE || here.kind() == sx::MODULE {
             return;
         }
-        current = here.parent();
+        current = ancestry.parent(here);
     }
-    register(file, function, name, &natural, false, Mark::Exported);
+    register(
+        file,
+        function,
+        (name, &natural),
+        false,
+        Mark::Exported,
+        Within::Module,
+    );
 }
 
 /// `_ingest_commonjs_exports`: the direct exports first, held for the end
@@ -518,7 +568,7 @@ fn direct_module_exports<'t>(file: &mut File<'_, 't>) -> Vec<(Node<'t>, bool)> {
     {
         if text_of(*module, file) != MODULE
             || text_of(*exports, file) != EXPORTS
-            || is_export_inside_function(*function)
+            || is_export_inside_function(*function, &file.reader.ancestry)
         {
             continue;
         }
@@ -621,9 +671,9 @@ fn member_function<'t>(file: &mut File<'_, 't>, member: Node<'t>, function: Node
         .next()
         .unwrap_or_default()
         .to_owned();
-    let mut start = member.parent();
+    let mut start = file.reader.ancestry.parent(member);
     if let Some(assignment) = start.filter(|node| node.kind() == sx::ASSIGNMENT_EXPRESSION) {
-        start = assignment.parent();
+        start = file.reader.ancestry.parent(assignment);
     }
     let natural = ancestor_qn(start, &ASSIGNMENT_SKIPS, file, &name);
     assigned_function(file, function, &name, &natural, Mark::None);
@@ -638,7 +688,7 @@ fn assigned_function<'t>(
     mark: Mark,
 ) {
     if !claimed_for(file, function, natural) {
-        register(file, function, name, natural, true, mark);
+        register(file, function, (name, natural), true, mark, Within::Lexical);
     }
 }
 
@@ -685,9 +735,17 @@ fn prototypes<'t>(file: &mut File<'_, 't>, extras: &mut Extras) {
         if constructor.is_empty() || method.is_empty() {
             continue;
         }
-        let natural = format!("{}{DOT}{constructor}{DOT}{method}", file.module_qn);
+        let constructor = format!("{}{DOT}{constructor}", file.module_qn);
+        let natural = format!("{constructor}{DOT}{method}");
         if !claimed_for(file, *function, &natural) {
-            register(file, *function, &method, &natural, false, Mark::None);
+            register(
+                file,
+                *function,
+                (&method, &natural),
+                false,
+                Mark::None,
+                Within::Constructor(&constructor),
+            );
         }
     }
 }
@@ -726,18 +784,49 @@ fn finalise_direct_exports<'t>(
             exported.push(landed);
         }
     }
-    mark_exported(&mut file.rows, &exported);
-    if let Some((_, qualified_name)) = exported.pop() {
-        extras.direct_export = Some(qualified_name);
+    extras.registered_unexported = unexported(&file.rows, &exported);
+    extras.unmarked = mark_exported(&mut file.rows, &exported);
+    extras.direct_export = exported
+        .last()
+        .map(|(_, qualified_name)| qualified_name.clone());
+    extras.exported = exported;
+}
+
+/// The qualified names of `exported` whose last row says it is not
+/// exported, before `mark_exported` says it is.
+fn unexported(rows: &[NodeRow], exported: &[(&'static str, String)]) -> HashSet<String> {
+    let wanted: HashSet<(&str, &str)> = exported
+        .iter()
+        .map(|(label, qualified_name)| (*label, qualified_name.as_str()))
+        .collect();
+    let mut last = HashMap::new();
+    for row in rows {
+        let key = (row.label, row.qualified_name.as_str());
+        if wanted.contains(&key) {
+            last.insert(key, row);
+        }
     }
+    last.into_values()
+        .filter(|row| {
+            row.properties
+                .iter()
+                .any(|(key, value)| *key == IS_EXPORTED && *value == Value::Bool(false))
+        })
+        .map(|row| row.qualified_name.clone())
+        .collect()
 }
 
 /// The last row of each `(label, qualified name)` of `exported` marked
-/// exported. The rows are indexed once: looking each up from the end costs
-/// a file of many direct exports the square of their number.
-pub(super) fn mark_exported(rows: &mut [NodeRow], exported: &[(&'static str, String)]) {
+/// exported, as the store merges the second write into the first: each row
+/// marked, by its place, with what it held of the mark before, the first
+/// time it is marked. The rows are indexed once: looking each up from the
+/// end costs a file of many direct exports the square of their number.
+pub(super) fn mark_exported(
+    rows: &mut [NodeRow],
+    exported: &[(&'static str, String)],
+) -> Vec<(usize, Option<Value>)> {
     if exported.is_empty() {
-        return;
+        return Vec::new();
     }
     let mut last = HashMap::new();
     for (at, row) in rows.iter().enumerate() {
@@ -747,17 +836,24 @@ pub(super) fn mark_exported(rows: &mut [NodeRow], exported: &[(&'static str, Str
         .iter()
         .filter_map(|(label, qualified_name)| last.get(&(*label, qualified_name.as_str())).copied())
         .collect();
+    let mut unmarked: Vec<(usize, Option<Value>)> = Vec::new();
+    let mut seen = HashSet::new();
     for at in places {
         let row = &mut rows[at];
-        match row
+        let held = row
             .properties
             .iter_mut()
-            .find(|(key, _)| *key == IS_EXPORTED)
-        {
+            .find(|(key, _)| *key == IS_EXPORTED);
+        let was = held.as_ref().map(|(_, value)| value.clone());
+        match held {
             Some((_, value)) => *value = Value::Bool(true),
             None => row.properties.push((IS_EXPORTED, Value::Bool(true))),
         }
+        if seen.insert(at) {
+            unmarked.push((at, was));
+        }
     }
+    unmarked
 }
 
 /// `_esm_default_export_target`: what the first top-level `export default`

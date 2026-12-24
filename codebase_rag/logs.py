@@ -431,6 +431,11 @@ HASH_CACHE_SAVE_FAILED = (
     "Failed to save hash cache to {path}: {error} "
     "(errno={errno} strerror={strerror} failing_path={failing_path})"
 )
+HASH_CACHE_CHECKPOINT_FAILED = (
+    "Could not mark in the hash cache {path} the unchanged files this sync "
+    "rebuilds ({error}); it stops before deleting them, so the next sync "
+    "finds them as this one did"
+)
 REINGEST_MODULE_PATHS_UNKNOWN = (
     "Re-ingest aborted: the graph's module paths could not be read, so the "
     "module qns already taken are unknown"
@@ -499,6 +504,16 @@ TRACE_EDGES_OUTDATED = (
     "{dropped} dropped (an endpoint no longer exists). Re-run the trace and "
     "`cgr trace ingest` it to refresh them."
 )
+TRACE_CARRY_UNREADABLE = (
+    "Ignoring {path}: no saved trace-derived CALLS edges could be read from it"
+)
+TRACE_CARRY_NOT_SAVED = (
+    "Could not save {count} trace-derived CALLS edge(s) before the re-parse: "
+    "{error}. If this sync is killed, re-ingest the trace to restore them."
+)
+TRACE_CARRY_RESUMED = (
+    "Putting back {count} trace-derived CALLS edge(s) an interrupted sync left out"
+)
 TRACE_CARRY_CAPTURE_FAILED = (
     "Could not read trace-derived CALLS edges before the re-parse; this full "
     "rebuild continues without them. Re-ingest the trace to restore them."
@@ -541,6 +556,39 @@ GO_ENGINE_READ_APART = (
     "(changed or unreadable in between): their definition rows are the "
     "engine's read, and the next update reads them again"
 )
+# The JS/TS preview's fold only compares beside pass 2 (js_ts_engine.py), so
+# an extension without it, or a fold that raises, leaves the update Python's.
+JS_TS_PREVIEW_FOLD_MISSING = (
+    "A preview puts JavaScript, TypeScript and TSX on the Rust engine, but this "
+    "cgr-graph-rs holds no JS/TS fold: the update goes on without the engine's "
+    "comparison. Rebuild the extension from this checkout."
+)
+JS_TS_PREVIEW_FOLD_FAILED = (
+    "The Rust engine's JS/TS fold failed ({error}): the update goes on without "
+    "the engine's comparison"
+)
+JS_TS_ENGINE_DEFINITIONS_WRITTEN = (
+    "The Rust engine's JS/TS definition rows replaced Python's: {files} files, "
+    "{nodes} definitions, {relationships} relationships"
+)
+JS_TS_ENGINE_EXPORTS_HANDED_BACK = (
+    "The Rust engine's JS/TS export tables replaced Python's: {modules} modules"
+)
+JS_TS_RESOLUTION_READ_CHANGED = (
+    "{count} manifest(s) or tsconfig(s) JS/TS module resolution read changed "
+    "since the walk hashed them (first: {path}): the run's JS/TS files are "
+    "read again by the next run"
+)
+JS_TS_ENGINE_ROWS_KEPT = (
+    "The Rust engine did not read {count} JS/TS file(s) as the run did "
+    "(changed or unreadable in between, or read otherwise): every JS/TS "
+    "file keeps pass 2's definition rows and facts"
+)
+JS_TS_ENGINE_IMPORTS_KEPT = (
+    "The Rust engine resolved the imports of {count} JS/TS file(s) otherwise "
+    "than pass 2 did (a file they import moved in between): they keep pass "
+    "2's IMPORTS entries"
+)
 INDEX_ENGINE_NOT_ON_RUST = (
     "CGR_INDEX_ENGINE asks for {language} on Rust, which this build cannot "
     "index it on; {language} indexes on Python"
@@ -556,6 +604,22 @@ JAVA_FRONTEND_BUILD_FAILED = (
 JAVA_FRONTEND_RUN_FAILED = "javac frontend did not finish ({error}); using tree-sitter"
 JAVA_FRONTEND_PARSE_FAILED = (
     "javac frontend emitted unreadable output (stdout={stdout}, stderr={stderr})"
+)
+TSCONFIG_UNPARSEABLE = (
+    "Could not read {path} as JSONC; its `paths` and `baseUrl` are ignored, "
+    "so its alias imports resolve as packages"
+)
+TSCONFIG_EXTENDS_CUT = (
+    "The `extends` chain of {path} reaches more than {budget} configs through "
+    "links; the rest are not read, and every JSON file counts as one of the "
+    "configs a change to which reads the rules again"
+)
+TSCONFIG_EXTENDS_UNPROVEN = (
+    "The `extends` chain of {path} names a config again through a folder link "
+    "back into a folder above it, and names a base above the repository root, "
+    "which that longer spelling may reach inside it; the configs it would name "
+    "are not read, and every JSON file counts as one of the configs a change "
+    "to which reads the rules again"
 )
 
 SYNC_LOCK_UNGUARDED = (

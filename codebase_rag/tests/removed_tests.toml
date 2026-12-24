@@ -93011,3 +93011,33 @@ test = "codebase_rag/tests/unit/test_rust_cpp_flow_unit.py::test_rust_untainted_
 replaced_by = ["codebase_rag/tests/test_flow_edges.py::test_basic_resource_flow_taint_kill_and_capture_controls"]
 reason = "Unit-subdir Rust/C++ flow tests covered by end-to-end flow and libc I/O suites."
 pull_request = 3958
+
+[[removed]]
+test = "rust/cgr_graph_rs/src/engine/js_ts/tests.rs::many_re_exports_of_nothing_read_the_map_each_saw_in_one_pass"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/js_ts/tests.rs::many_re_exports_of_nothing_publish_none_of_the_module_s_imports",
+    "rust/cgr_graph_rs/src/engine/js_ts/tests.rs::a_re_export_from_no_module_publishes_only_the_module_s_own_exports",
+]
+reason = "Checked that 50,000 re-exports from a source naming no module each published what the import map bound the name to just before the statement, in one pass. #4006 made such a re-export publish nothing in Python, as it passes on only its source's exports and binds no local name, so the engine no longer reads the map for it. The first replacement indexes the same statements, imports above and below included, and checks that the table holds none of them, timed; the second checks the barrel of #4006's test (an import of `B as A`, then `export { A }` from `..` and from an empty specifier) publishes only its own function."
+pull_request = 4016
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_a_reingest_reads_no_file_an_earlier_run_parsed"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_a_reingest_folds_its_walk_whatever_engine_go_is_on"]
+reason = "Checked that a re-ingest of a retained updater handed the engine none of the files an earlier run parsed, which held because a re-ingest made the fold's walk only beside Go's index. A re-ingest now folds the repository's walk whenever the JS/TS preview is on, whatever Go runs on (#3992 review): the replacement keeps Go on Python, deletes a file the earlier run parsed, and checks that each fold is handed the walk on disk alone, never that file."
+pull_request = 3992
+
+[[removed]]
+test = "rust/cgr_graph_rs/src/engine/js_ts/fold/tests.rs::a_re_export_of_nothing_publishes_what_the_name_was_imported_as"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/js_ts/fold/tests.rs::a_re_export_of_nothing_publishes_none_of_its_names",
+    "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestTheFoldIsPythons::test_on_each_corner_of_the_fold",
+]
+reason = "Checked that a re-export whose source resolves to no module published the name the module had imported, which Python's import pass no longer does (#4006): a re-export binds no local name, so it publishes nothing. The first replacement folds the same files and checks that the module exports nothing while its import map still binds the name; the corner reexport_from_no_module of the second holds the fold's export table to Python's for the same case (#4003 review)."
+pull_request = 3992
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_a_reingest_reads_the_files_it_re_parses"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_a_reingest_folds_its_walk_whatever_engine_go_is_on"]
+reason = "Checked that a re-ingest of a retained updater handed `js_ts_read` the file it re-parsed, not every file an earlier run parsed (`_parsed_files`, #3989 review), through a claim scope. The preview no longer reads pass 2's parsed files: it folds the repository's walk on every run and re-ingest, which the fold needs whole to register the project's definitions in walk order, so the scope is gone. The replacement checks the same hazard on the fold: a re-ingest hands it the walk on disk, never a file only an earlier run parsed."
+pull_request = 4016

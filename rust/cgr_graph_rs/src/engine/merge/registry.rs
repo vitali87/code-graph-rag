@@ -16,8 +16,14 @@
 //! naming and in nothing else: Python registers every language in one
 //! registry, so a C# class `proj.Core.Util.Helper` of `namespace Util` in
 //! `Core.cs` leaves Go's `func Helper` of `Core/Util.go` its `@line`.
+//!
+//! TypeScript keeps two declaration spaces (`claim_other_space`, issue
+//! #2520): a type (an interface, a type alias) and a value of one name both
+//! keep it, the value holding the entry and the type held beside it as its
+//! twin, so a later declaration of either space takes `@line`
+//! (`register_js_ts`).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Between a natural name and the line of a duplicate (`cs.DUP_QN_MARKER`).
 const LINE_MARKER: char = '@';
@@ -37,6 +43,7 @@ pub enum Label {
     Class,
     Interface,
     Type,
+    Enum,
 }
 
 impl Label {
@@ -48,7 +55,14 @@ impl Label {
             Label::Class => "Class",
             Label::Interface => "Interface",
             Label::Type => "Type",
+            Label::Enum => "Enum",
         }
+    }
+
+    /// Whether it lives in TypeScript's type declaration space alone
+    /// (`TYPE_SPACE_KINDS`): a class or an enum is a value too.
+    pub fn is_type_space(self) -> bool {
+        matches!(self, Label::Interface | Label::Type)
     }
 }
 
@@ -84,8 +98,12 @@ pub struct Held {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Registry {
     labels: HashMap<String, Label>,
-    /// The names other languages' definitions hold (`hold`).
-    held: HashSet<String>,
+    /// The names other languages' definitions hold (`hold`), each with its
+    /// label where it was given.
+    held: HashMap<String, Option<Label>>,
+    /// A name a type and a value both hold, by the type's label
+    /// (`_type_twins`).
+    twins: HashMap<String, Label>,
     registered: Vec<Registered>,
     simple_names: BTreeMap<String, BTreeSet<String>>,
     /// `natural@line` -> the column that first claimed that line.
@@ -134,6 +152,12 @@ impl Registry {
     /// columns and files, so holding before any registration names every
     /// later one as Python does whatever the order.
     pub fn hold(&mut self, held: Held) {
+        self.hold_labelled(held, None);
+    }
+
+    /// `hold`, with the label Python's registry holds the name under, which
+    /// TypeScript's declaration spaces read (`claim_other_space`).
+    pub fn hold_labelled(&mut self, held: Held, label: Option<Label>) {
         if held.qualified_name != held.natural {
             let line_variant = format!("{}{LINE_MARKER}{}", held.natural, held.line);
             self.variant_columns
@@ -145,7 +169,98 @@ impl Registry {
                     .or_insert(origin);
             }
         }
-        self.held.insert(held.qualified_name);
+        self.held.insert(held.qualified_name, label);
+    }
+
+    /// A JS/TS definition registered as pass 2 registers it: under the name
+    /// `register_unique_qn(natural, line, column, kind)` gives it, `kind`
+    /// passed where TypeScript's declaration spaces count (`typed`), then
+    /// inserted with the twin rule (`insert`), and found by its last dotted
+    /// part and by `name` unless that is empty. The name it took.
+    pub fn register_js_ts(
+        &mut self,
+        natural: String,
+        name: String,
+        label: Label,
+        typed: bool,
+        (line, column): (usize, usize),
+    ) -> String {
+        let qualified_name = if typed && self.claims_other_space(&natural, label) {
+            natural.clone()
+        } else {
+            self.unique(&natural, line, column, None)
+        };
+        let kept_by_value = self
+            .entry(&qualified_name)
+            .is_some_and(|held| held != label && self.twins.get(&qualified_name) == Some(&label));
+        if !kept_by_value {
+            self.labels.insert(qualified_name.clone(), label);
+        }
+        let last = last_part(&qualified_name).to_owned();
+        for key in [last, name.clone()] {
+            if !key.is_empty() {
+                self.simple_names
+                    .entry(key)
+                    .or_default()
+                    .insert(qualified_name.clone());
+            }
+        }
+        self.registered.push(Registered {
+            qualified_name: qualified_name.clone(),
+            natural,
+            label,
+            name,
+            line,
+            column,
+            origin: None,
+        });
+        qualified_name
+    }
+
+    /// `claim_other_space` for a name that is taken: a type sharing a
+    /// value's name, or a value a type's, keeps it, once.
+    fn claims_other_space(&mut self, natural: &str, label: Label) -> bool {
+        if !self.contains(natural) {
+            return false;
+        }
+        let Some(held) = self.entry(natural) else {
+            return false;
+        };
+        if self.twins.contains_key(natural) || label.is_type_space() == held.is_type_space() {
+            return false;
+        }
+        let twin = if label.is_type_space() { label } else { held };
+        self.twins.insert(natural.to_owned(), twin);
+        true
+    }
+
+    /// `function_registry.get(qn)`: the label of the entry, a held name's
+    /// included.
+    pub fn entry(&self, qualified_name: &str) -> Option<Label> {
+        self.labels
+            .get(qualified_name)
+            .copied()
+            .or_else(|| self.held.get(qualified_name).copied().flatten())
+    }
+
+    /// `qn in function_registry`, a held name included.
+    pub fn contains(&self, qualified_name: &str) -> bool {
+        self.labels.contains_key(qualified_name) || self.held.contains_key(qualified_name)
+    }
+
+    /// The type twin a value's name holds, if any (`_type_twins`).
+    pub fn twin(&self, qualified_name: &str) -> Option<Label> {
+        self.twins.get(qualified_name).copied()
+    }
+
+    /// The column a `natural@line` variant is claimed at, if it is.
+    pub fn line_claim(&self, line_variant: &str) -> Option<usize> {
+        self.variant_columns.get(line_variant).copied()
+    }
+
+    /// Whether `qualified_name` is a name another language holds.
+    pub fn is_held(&self, qualified_name: &str) -> bool {
+        self.held.contains_key(qualified_name)
     }
 
     /// `register_unique_qn(natural, line, column, origin=origin)`.
@@ -156,7 +271,7 @@ impl Registry {
         column: usize,
         origin: Option<&str>,
     ) -> String {
-        if !self.labels.contains_key(natural) && !self.held.contains(natural) {
+        if !self.labels.contains_key(natural) && !self.held.contains_key(natural) {
             return natural.to_owned();
         }
         let line_variant = format!("{natural}{LINE_MARKER}{line}");

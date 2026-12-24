@@ -5,7 +5,8 @@
 //! A JS/TS file is read whole from the disk, so any bytes reach each of the
 //! three grammars and every walk over the tree: the captures, the names and
 //! their registrations, the documentation, the export rule, the highlights
-//! query and the fingerprints. A panic is a bug, and so is a summary that
+//! query, the fingerprints, and the type facts, parameters, fields and enum
+//! variants with every capture group on. A panic is a bug, and so is a summary that
 //! differs between one thread and four: the three files are read on the
 //! calling thread, as a batch too small to share is, and on a pool of four
 //! that takes every batch, as a repository's many files are. The input is
@@ -17,6 +18,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use cgr_graph_rs::engine::js_ts::facts::Groups;
 use cgr_graph_rs::engine::js_ts::{Claim, JsTsFile, WalkRules};
 use cgr_graph_rs::engine::Engine;
 use cgr_graph_rs::trees::{NodeTypes, Rules};
@@ -164,6 +166,11 @@ fn run(root: &PathBuf, claims: &[Claim], rules: &Rules, engine: &Engine) -> Vec<
     let walk = WalkRules {
         trees: rules,
         interface: None,
+        groups: Groups {
+            parameters: true,
+            fields: true,
+            variants: true,
+        },
     };
     engine.js_ts_read(root, claims, &walk)
 }

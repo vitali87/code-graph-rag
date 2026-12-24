@@ -173,6 +173,25 @@ class NamePartners:
             self._pair(set(probed), by_natural.get(natural, set()) - skip, found)
         return found
 
+    def among(self, keys: Collection[str]) -> set[str]:
+        """The files at `keys` with a stored definition sharing its natural
+        name with a stored definition of another file at `keys`.
+
+        Both sides of such a pair re-parse, whichever rule brought each in:
+        a waiter or a dependent is not `touched`, so `partners` never pairs
+        it, yet the one parsed first must not meet the other's old name.
+        """
+        by_natural = self._index()
+        within = frozenset(keys)
+        return {
+            key
+            for key in within
+            if any(
+                len(by_natural.get(natural, set()) & within) > 1
+                for natural in self._naturals_by_path.get(key, ())
+            )
+        }
+
     def _pair(self, sources: set[str], partners: set[str], found: set[str]) -> None:
         if partners:
             found.update(partners)

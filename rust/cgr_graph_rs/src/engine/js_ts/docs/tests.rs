@@ -12,6 +12,11 @@ use crate::engine::js_ts::{Grammar, Parsers};
 /// What cleaning a long block may take on a debug build, far past what it
 /// takes.
 const LONG_BLOCK_BUDGET: Duration = Duration::from_secs(10);
+/// How many functions a generated declaration binds: counting the
+/// declaration's children again for each, to tell whether it wraps one
+/// function alone, takes the square of their number, minutes on a debug
+/// build.
+const MANY: usize = 50_000;
 
 fn with_tree<R>(source: &str, read: impl FnOnce(Node<'_>, &[u8]) -> R) -> R {
     let tree = Parsers::default()
@@ -175,4 +180,39 @@ fn a_file_takes_the_jsdoc_opening_it_unless_it_touches_a_declaration() {
     assert_eq!(module_doc("// Not JSDoc.\n\nx();\n"), None);
     assert_eq!(module_doc("x();\n/** Late. */\n"), None);
     assert_eq!(module_doc(""), None);
+}
+
+#[test]
+fn each_of_many_functions_one_declaration_binds_climbs_it_once() {
+    // `const f0 = () => 0, f1 = () => 0, ...`: each arrow climbs to its
+    // declarator, and not past the declaration, which binds many; the doc
+    // above it is none of theirs. One declarator alone takes the doc.
+    let bindings: Vec<String> = (0..MANY).map(|k| format!("f{k} = () => {k}")).collect();
+    let source = format!(
+        "/** Many. */\nconst {};\n/** One. */\nconst g = () => 0;\n",
+        bindings.join(", ")
+    );
+    let found = with_tree(&source, |root, bytes| {
+        let mut arrows = Vec::new();
+        let mut pending = vec![root];
+        while let Some(node) = pending.pop() {
+            if node.kind() == "arrow_function" {
+                arrows.push(node);
+            }
+            pending.extend(children(node));
+        }
+        let index = SiblingIndex::default();
+        let started = Instant::now();
+        let docs: Vec<Option<String>> = arrows
+            .iter()
+            .map(|arrow| definition_docstring(*arrow, bytes, &index))
+            .collect();
+        let elapsed = started.elapsed();
+        assert!(elapsed < LONG_BLOCK_BUDGET, "{elapsed:?}");
+        docs
+    });
+
+    assert_eq!(found.len(), MANY + 1);
+    assert_eq!(found.iter().filter(|doc| doc.is_some()).count(), 1);
+    assert!(found.contains(&Some("One.".to_owned())));
 }

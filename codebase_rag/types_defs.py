@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from rich.style import Style
     from tree_sitter import Language, Node, Parser, Query
 
+    from .go_engine import GoPendingFacts
     from .models import LanguageSpec
     from .parsers.frontends.protocol import CallSiteKey
     from .parsers.go.builds import Expr, GoBuilds
@@ -165,6 +166,10 @@ type CypherParams = Mapping[str, CypherParamValue]
 
 type SimpleName = str
 type QualifiedName = str
+# The workspace lookups a reader beside the import pass made in one batch of
+# its requests (`ImportProcessor._js_workspace_import_in_batch`), by
+# specifier, `require` and the importer's custom conditions.
+type JsWorkspaceMemo = dict[tuple[str, bool, frozenset[str]], str | None]
 type SimpleNameLookup = defaultdict[SimpleName, set[QualifiedName]]
 
 NodeIdentifier = tuple[NodeLabel | str, str, str | None]
@@ -1191,8 +1196,8 @@ class JsTsClassParents(NamedTuple):
 class JsTsImports(NamedTuple):
     """One JS/TS module's import tables as the import processor fills them:
     its import map, each binding's site, the names it imports from a
-    non-standard scheme and from a workspace package, the imports that bind
-    no local name (a side-effect import, an `export * as ns`) with their
+    non-standard scheme and from a workspace package, the locals it
+    destructured from a module's object, the imports that bind no local name (a side-effect import, an `export * as ns`) with their
     sites, the relative specifiers naming no file, and the IMPORTS edges the
     CommonJS destructuring fallback defers."""
 
@@ -1200,6 +1205,7 @@ class JsTsImports(NamedTuple):
     sites: dict[str, PropertyDict]
     bare: frozenset[str]
     package: frozenset[str]
+    members: frozenset[str]
     unbound: Sequence[tuple[str, PropertyDict]]
     unresolved: Sequence[str]
     missing: Sequence[str]
@@ -1218,6 +1224,98 @@ class JsTsDefinitionFile(NamedTuple):
     extras: JsTsExtras
     classes: Sequence[JsTsClassParents]
     imports: JsTsImports | None
+
+
+class JsTsExport(NamedTuple):
+    """What a name a JS/TS module exports stands for: the binding, and
+    whether that is one of the module's own (`local`), another module's
+    export (`reexport`), a whole module (`namespace`) or a property
+    destructured from another module's object (`member`)."""
+
+    target: str
+    kind: str
+
+
+class JsTsFoldedFile(NamedTuple):
+    """One JS/TS file as the Rust engine's fold registered it: the module the
+    claims named, what it read of the file under that name, each class's
+    `extends` and `implements` as the class pass resolved them, the
+    module's export table, the Symbol constants it mints by name, the start
+    bytes of its folded overload signatures (TypeScript's alone), and
+    whether the fold read it again over the project's registry, a name it
+    asked about being taken before it."""
+
+    module_qn: str
+    file: JsTsDefinitionFile
+    bases: Sequence[tuple[Sequence[str], Sequence[str]]]
+    exports: Mapping[str, JsTsExport]
+    symbols: frozenset[str]
+    overloads: frozenset[int] | None
+    reread: bool
+
+
+class JsTsResolved(NamedTuple):
+    """What the Rust engine's module resolution makes of one specifier
+    (docs/reports/PHASE4_JSTS.md, section 4): the module or external name it
+    names, whether that is a package, whether it is relative and names no
+    file (`_note_unresolved_js_specifier`), and whether, written with its
+    extension, it names a folder holding only an `index`
+    (`_js_missing_file_modules`)."""
+
+    module_qn: str
+    is_package: bool
+    unresolved: bool
+    missing: bool
+
+
+class JsTsResolution(NamedTuple):
+    """The Rust engine's module resolution of a project: each request's
+    answer, in order; the project index hand-off's `js_package` and
+    `js_tsconfig` lines it writes, sorted; and each manifest and tsconfig it
+    read, by its path from the root, with the md5 of the bytes read, None
+    where it could not be read."""
+
+    answers: Sequence[JsTsResolved]
+    lines: Sequence[str]
+    reads: tuple[tuple[str, str | None], ...]
+
+
+class JsTsMemberGroups(NamedTuple):
+    """The capture groups a run writes JS/TS definitions' members for, as
+    the Rust engine's fold reads them: `parameters` each callable's
+    Parameter nodes, `fields` each class's and interface's Field nodes,
+    `variants` (`enum_variants`) each TypeScript enum's EnumVariant
+    nodes."""
+
+    parameters: bool = False
+    fields: bool = False
+    variants: bool = False
+
+
+class JsTsIndexParts(NamedTuple):
+    """The Rust engine's JS/TS index (docs/reports/PHASE4_JSTS.md, section
+    3): every module the run's claims name, by qualified name, with its path
+    from the root; each JS/TS file folded, in walk order; each definition
+    the JS/TS files registered, in order; the label each name's entry holds;
+    each simple name with the JS/TS definitions it finds; each class's
+    parents and the project index hand-off's JS/TS sections as the engine
+    writes them, when the fold was asked for the project index, else empty;
+    the JS/TS files it could not read; the rows of each file the fold was
+    asked to build them for (`JsTsDefinitionRows`), in walk order; and each
+    manifest and tsconfig its module resolution read, by its path from the
+    root, with the md5 of the bytes read, None where it could not be
+    read."""
+
+    modules: Mapping[str, str]
+    files: Sequence[JsTsFoldedFile]
+    definitions: Sequence[EngineDefinition]
+    labels: Mapping[str, NodeType]
+    simple_names: Mapping[str, frozenset[str]]
+    parents: Mapping[str, Sequence[str]]
+    index_text: str
+    unreadable: tuple[str, ...]
+    rows: Sequence[JsTsDefinitionRows] = ()
+    resolution_reads: tuple[tuple[str, str | None], ...] = ()
 
 
 class GoDefinitionLink(NamedTuple):
@@ -1244,6 +1342,27 @@ class GoDefinitionRows(NamedTuple):
     nodes: Sequence[GoDefinitionRow]
     relationships: Sequence[GoDefinitionLink]
     digest: str | None = None
+
+
+class JsTsDefinitionRows(NamedTuple):
+    """A JS/TS file's rows as the Rust engine builds them (docs/reports/
+    PHASE4_JSTS.md, section 3, "The rows"): its path from the root, its node
+    rows as pass 2 first writes them, its members' (parameters, fields, enum
+    variants) among them when the capture groups ask for those, the nodes
+    pass 2 writes again with a property or two (its Module's unresolved
+    specifiers, a direct export's mark), the relationship rows that contain
+    its Module and each of its definitions with the module extras' INHERITS
+    and CALLS and what declares each member, and the md5 of the bytes the
+    engine read them from, as lowercase hex; and what its pass 2 queues for
+    the passes after stage 6 (type facts, members' types, IMPORTS entries),
+    in Python's order, None where it was not read."""
+
+    path: str
+    nodes: Sequence[GoDefinitionRow]
+    updates: Sequence[GoDefinitionRow]
+    relationships: Sequence[GoDefinitionLink]
+    digest: str
+    pending: GoPendingFacts | None = None
 
 
 class GoFileProps(NamedTuple):
@@ -1281,12 +1400,11 @@ class TsconfigRules(NamedTuple):
     prefix from the root and whether it is a wildcard.
 
     A folder's `baseUrl` and `customConditions` come from the first file
-    found in it (`governs_base_url`, `governs_conditions`): by the folder's
-    dotted name for `baseUrl`, by its path for `customConditions`. Only that
-    file's are read, each through `extends`: `base_url` is a path prefix
-    from the root, or None where no file of the chain sets one, and
-    `custom_conditions` is empty where none does. Another file's are None
-    and empty, unread."""
+    found in it, by its path (`governs_base_url`, `governs_conditions`, the
+    two always alike). Only that file's are read, each through `extends`:
+    `base_url` is a path prefix from the root, or None where no file of the
+    chain sets one as a string, and `custom_conditions` is empty where none
+    does. Another file's are None and empty, unread."""
 
     path: str
     directory: str
@@ -1312,6 +1430,16 @@ class JsProjectIndex(NamedTuple):
     packages: Iterable[tuple[str, Path]]
     tsconfigs: Iterable[TsconfigRules]
     overloads: Mapping[str, frozenset[int]]
+
+
+class JsTsModuleTables(NamedTuple):
+    """The JS/TS tables pass 2 fills for each module it parses, keyed by
+    module: its ESM default export, its CommonJS whole-module export and the
+    start bytes of its folded overload signatures."""
+
+    default_exports: dict[str, str]
+    commonjs_exports: dict[str, str]
+    overloads: dict[str, frozenset[int]]
 
 
 class ProjectIndex(NamedTuple):

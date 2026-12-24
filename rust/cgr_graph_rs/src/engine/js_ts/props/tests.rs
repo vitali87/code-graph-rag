@@ -5,6 +5,7 @@
 use tree_sitter::Node;
 
 use super::*;
+use crate::engine::js_ts::ancestry::Ancestry;
 use crate::engine::js_ts::exports::Exports;
 use crate::engine::js_ts::Parsers;
 use crate::trees::tests::rules;
@@ -25,6 +26,7 @@ fn props_of(grammar: Grammar, source: &str, kind: &str) -> Properties {
         rules: &trees,
         siblings: SiblingIndex::default(),
         exports: Exports::new(root, source.as_bytes()),
+        ancestry: Ancestry::of(root),
     };
     let node = first(root, kind).unwrap_or_else(|| panic!("no {kind}"));
     method(node, "name", &reader)

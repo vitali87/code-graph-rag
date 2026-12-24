@@ -417,14 +417,23 @@ fn namespace_destructures(declaration: Node<'_>, source: &[u8], steps: &mut Vec<
         let (Some(name), Some(value)) = (name, value) else {
             continue;
         };
-        let namespace = text(value, source);
-        if namespace.is_empty() {
+        if value.byte_range().is_empty() {
             continue;
         }
+        let names = destructured_names(name, source);
+        // A declarator that binds no names (`export const data = "…"`)
+        // keeps its step, whose place among the steps counts, but not its
+        // value: a generated module's large initialisers would otherwise
+        // be held for every file until the fold.
+        let namespace = if names.is_empty() {
+            String::new()
+        } else {
+            text(value, source)
+        };
         steps.push(Step::Destructure {
             namespace,
             site: site(declaration),
-            names: destructured_names(name, source),
+            names,
         });
     }
 }
@@ -603,6 +612,12 @@ impl ImportSite {
         }
     }
 
+    /// `_js_binds_whole_module`: a namespace import and `export *` import
+    /// the wildcard, a bare `require` no name.
+    pub fn binds_whole_module(&self) -> bool {
+        self.imported.as_deref().is_none_or(|name| name == WILDCARD)
+    }
+
     /// Where a side-effect import is written, which names nothing.
     fn unnamed(site: Site) -> Self {
         ImportSite {
@@ -625,6 +640,9 @@ pub struct Imports {
     pub bare: Vec<String>,
     /// `js_ts_package_imports[module]`.
     pub package: Vec<String>,
+    /// `js_member_imports[module]`: the locals destructured from a module's
+    /// object, sorted.
+    pub members: Vec<String>,
     /// `_js_unbound_imports[module]`: each import that binds no local name (a
     /// side-effect import, an `export * as ns`), its target and site.
     pub unbound: Vec<(String, ImportSite)>,
@@ -655,6 +673,7 @@ struct Tables {
     site_at: HashMap<String, usize>,
     bare: BTreeSet<String>,
     package: BTreeSet<String>,
+    members: BTreeSet<String>,
     unbound: Vec<(String, ImportSite)>,
     unresolved: BTreeSet<String>,
     missing: Vec<String>,
@@ -696,18 +715,39 @@ impl Tables {
         }
     }
 
-    /// One binding with its site and package note.
+    /// `_note_js_member_import`.
+    fn member(&mut self, local: &str, is_member: bool) {
+        if is_member {
+            self.members.insert(local.to_owned());
+        } else {
+            self.members.remove(local);
+        }
+    }
+
+    /// `binds_js_whole_module` or `is_js_member_import`: whether a name
+    /// destructured from the local is a property of a module's object.
+    fn holds_members(&self, local: &str) -> bool {
+        self.members.contains(local)
+            || self
+                .site_at
+                .get(local)
+                .is_some_and(|at| self.sites[*at].1.binds_whole_module())
+    }
+
+    /// One binding with its site and package note, and whether it is a
+    /// module object's property.
     fn record(
         &mut self,
         local: &str,
         target: String,
         site: Site,
         imported: Option<&str>,
-        is_package: bool,
+        (is_package, is_member): (bool, bool),
     ) {
         self.bind(local, target);
         self.site(local, site, imported);
         self.package(local, is_package);
+        self.member(local, is_member);
     }
 }
 
@@ -718,20 +758,43 @@ pub fn build<'r>(
     steps: &[Step],
     resolve: impl Fn(&Request) -> &'r Target,
 ) -> Imports {
-    let mut tables = Tables {
-        mapping: Vec::new(),
-        at: HashMap::new(),
-        sites: Vec::new(),
-        site_at: HashMap::new(),
-        bare: BTreeSet::new(),
-        package: BTreeSet::new(),
-        unbound: Vec::new(),
-        unresolved: BTreeSet::new(),
-        missing: Vec::new(),
-    };
-    let mut deferred: HashSet<String> = HashSet::new();
+    let mut builder = Builder::new(module_qn);
     for step in steps {
-        let target = step.request().map(&resolve);
+        builder.take(step, step.request().map(&resolve));
+    }
+    builder.finish()
+}
+
+/// The module's tables as the imports pass fills them, one step at a time.
+struct Builder<'m> {
+    module_qn: &'m str,
+    tables: Tables,
+    deferred: HashSet<String>,
+}
+
+impl<'m> Builder<'m> {
+    fn new(module_qn: &'m str) -> Builder<'m> {
+        Builder {
+            module_qn,
+            tables: Tables {
+                mapping: Vec::new(),
+                at: HashMap::new(),
+                sites: Vec::new(),
+                site_at: HashMap::new(),
+                bare: BTreeSet::new(),
+                package: BTreeSet::new(),
+                members: BTreeSet::new(),
+                unbound: Vec::new(),
+                unresolved: BTreeSet::new(),
+                missing: Vec::new(),
+            },
+            deferred: HashSet::new(),
+        }
+    }
+
+    /// The next step taken, its request resolved to `target`.
+    fn take(&mut self, step: &Step, target: Option<&Target>) {
+        let tables = &mut self.tables;
         if let (Some(request), Some(target)) = (step.request(), target) {
             if target.unresolved && !matches!(step, Step::Missing { .. }) {
                 tables.unresolved.insert(request.specifier.clone());
@@ -746,7 +809,7 @@ pub fn build<'r>(
                 },
                 Some(target),
             ) => {
-                import(&mut tables, request, *site, clauses.as_deref(), target);
+                import(tables, request, *site, clauses.as_deref(), target);
             }
             (Step::Require { site, bound, .. }, Some(target)) => match bound {
                 Required::Whole(local) => {
@@ -755,19 +818,20 @@ pub fn build<'r>(
                         target.module_qn.clone(),
                         *site,
                         None,
-                        target.is_package,
+                        (target.is_package, false),
                     );
                 }
                 Required::Names(names) => {
                     for (local, imported) in names {
                         let full = format!("{}{DOT}{imported}", target.module_qn);
-                        tables.record(local, full, *site, Some(imported), target.is_package);
+                        let notes = (target.is_package, true);
+                        tables.record(local, full, *site, Some(imported), notes);
                     }
                 }
                 Required::Nothing => {}
             },
             (Step::Reexport { site, parts, .. }, Some(target)) if !target.module_qn.is_empty() => {
-                reexports(&mut tables, *site, parts, &target.module_qn);
+                reexports(tables, *site, parts, &target.module_qn);
             }
             (
                 Step::Destructure {
@@ -778,12 +842,15 @@ pub fn build<'r>(
                 None,
             ) => {
                 let Some(module) = tables.get(namespace).cloned() else {
-                    continue;
+                    return;
                 };
-                let is_package = tables.package.contains(namespace);
+                let notes = (
+                    tables.package.contains(namespace),
+                    tables.holds_members(namespace),
+                );
                 for (local, imported) in names {
                     let full = format!("{module}{DOT}{imported}");
-                    tables.record(local, full, *site, Some(imported), is_package);
+                    tables.record(local, full, *site, Some(imported), notes);
                 }
             }
             (Step::SideEffect { site, .. }, Some(target)) if !target.module_qn.is_empty() => {
@@ -795,21 +862,31 @@ pub fn build<'r>(
                 let bound = tables.get(name).is_some_and(|bound| {
                     bound == resolved || bound.starts_with(&format!("{resolved}{DOT}"))
                 });
-                if !bound && deferred.insert(format!("{module_qn}->{resolved}")) {
+                if !bound
+                    && self
+                        .deferred
+                        .insert(format!("{}->{resolved}", self.module_qn))
+                {
                     tables.missing.push(resolved.clone());
                 }
             }
             _ => {}
         }
     }
-    Imports {
-        mapping: tables.mapping,
-        sites: tables.sites,
-        bare: tables.bare.into_iter().collect(),
-        package: tables.package.into_iter().collect(),
-        unbound: tables.unbound,
-        unresolved: tables.unresolved.into_iter().collect(),
-        missing: tables.missing,
+
+    /// The tables once every step is taken.
+    fn finish(self) -> Imports {
+        let tables = self.tables;
+        Imports {
+            mapping: tables.mapping,
+            sites: tables.sites,
+            bare: tables.bare.into_iter().collect(),
+            package: tables.package.into_iter().collect(),
+            members: tables.members.into_iter().collect(),
+            unbound: tables.unbound,
+            unresolved: tables.unresolved.into_iter().collect(),
+            missing: tables.missing,
+        }
     }
 }
 
@@ -853,7 +930,7 @@ fn import(
                     target.module_qn.clone(),
                     site,
                     Some(WILDCARD),
-                    target.is_package,
+                    (target.is_package, false),
                 );
                 continue;
             }
@@ -864,6 +941,7 @@ fn import(
             tables.bare.insert(local.clone());
         }
         tables.package(local, target.is_package);
+        tables.member(local, false);
     }
 }
 
@@ -879,6 +957,7 @@ fn reexports(tables: &mut Tables, site: Site, parts: &[Reexport], source_module:
             Reexport::Named { exported, original } => {
                 tables.bind(exported, format!("{source_module}{DOT}{original}"));
                 tables.site(exported, site, Some(original));
+                tables.member(exported, false);
             }
             Reexport::Namespace(name) => {
                 let site = ImportSite::new(name, site, Some(WILDCARD));

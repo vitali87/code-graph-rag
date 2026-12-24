@@ -112,3 +112,17 @@ path = "fuzz_targets/js_ts_extract.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "js_module_resolution"
+path = "fuzz_targets/js_module_resolution.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jsonc"
+path = "fuzz_targets/jsonc.rs"
+test = false
+doc = false
+bench = false
