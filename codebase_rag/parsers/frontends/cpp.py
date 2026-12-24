@@ -1,9 +1,8 @@
 """The C++ (libclang) `EmittingFrontend` adapter (issue #1178).
 
-Unlike the fact-provider frontends, libclang contributes graph elements the
-tree-sitter backbone cannot produce at all -- expanded macros and `#include`
-edges -- so it writes through the ingestor rather than returning a bundle.
-That is what `EmittingFrontend` exists for.
+libclang contributes graph elements absent from tree-sitter, including
+expanded macros and include edges. Return the facts to the builder, which
+publishes them and records their origins alongside the registered names.
 
 Two modes, and the phase is what distinguishes them:
 
@@ -28,9 +27,8 @@ from ...config import settings
 from ..cpp_frontend import (
     cpp_frontend_available,
     find_compile_commands,
-    run_cpp_frontend,
-    run_cpp_frontend_hybrid,
 )
+from ..cpp_frontend.frontend import collect_cpp_facts
 from .protocol import FrontendEmitContext, FrontendEmitResult, FrontendPhase
 from .registry import register_emitting_frontend
 
@@ -69,36 +67,15 @@ class CppLibclangFrontend:
         return find_compile_commands(repo_path) is not None
 
     def emit(self, ctx: FrontendEmitContext) -> FrontendEmitResult:
-        if settings.CPP_FRONTEND == cs.CppFrontend.HYBRID:
-            pending_macro_calls, pending_expansion_calls = run_cpp_frontend_hybrid(
-                ctx.ingestor,
-                ctx.repo_path,
-                ctx.project_name,
-                ctx.compdb_dir,
-                function_registry=ctx.function_registry,
-                simple_name_lookup=ctx.simple_name_lookup,
-                structural_elements=ctx.structural_elements,
-                owned_qns=ctx.owned_qns,
-                exclude_paths=ctx.exclude_paths,
-                unignore_paths=ctx.unignore_paths,
-            )
-            return FrontendEmitResult(
-                pending_macro_calls=list(pending_macro_calls),
-                pending_expansion_calls=list(pending_expansion_calls),
-            )
-        covered = run_cpp_frontend(
-            ctx.ingestor,
+        return collect_cpp_facts(
             ctx.repo_path,
             ctx.project_name,
             ctx.compdb_dir,
+            ctx.structural_elements,
+            ctx.module_names,
             function_registry=ctx.function_registry,
-            simple_name_lookup=ctx.simple_name_lookup,
-            structural_elements=ctx.structural_elements,
-            exclude_paths=ctx.exclude_paths,
-            unignore_paths=ctx.unignore_paths,
-            owned_qns=ctx.owned_qns,
+            hybrid=settings.CPP_FRONTEND == cs.CppFrontend.HYBRID,
         )
-        return FrontendEmitResult(covered_files=frozenset(covered))
 
 
 register_emitting_frontend(CppLibclangFrontend())
