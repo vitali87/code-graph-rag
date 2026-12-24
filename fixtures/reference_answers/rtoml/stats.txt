@@ -1,0 +1,48 @@
+$ cgr -q stats --project rtoml
+status: 0
+--- stdout
+Scoped to: rtoml
+    Node Statistics    
+┏━━━━━━━━━━━━━┳━━━━━━━┓
+┃ Node Type   ┃ Count ┃
+┡━━━━━━━━━━━━━╇━━━━━━━┩
+│ Function    │   121 │
+│ Method      │    43 │
+│ File        │    31 │
+│ Module      │    17 │
+│ Class       │    15 │
+│ Section     │     9 │
+│ Type        │     5 │
+│ Folder      │     5 │
+│ Package     │     2 │
+│ Project     │     1 │
+│ Enum        │     1 │
+├─────────────┼───────┤
+│ Total Nodes │   250 │
+└─────────────┴───────┘
+
+    Relationship Statistics    
+┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
+┃ Relationship Type   ┃ Count ┃
+┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
+│ CALLS               │   184 │
+│ DEFINES             │   142 │
+│ IMPORTS             │   133 │
+│ DEFINES_METHOD      │    43 │
+│ REFERENCES          │    32 │
+│ CONTAINS_FILE       │    31 │
+│ RETURNS             │    27 │
+│ CONTAINS_MODULE     │    17 │
+│ DEPENDS_ON_EXTERNAL │    14 │
+│ CONTAINS_SECTION    │     9 │
+│ INHERITS            │     7 │
+│ INSTANTIATES        │     5 │
+│ CONTAINS_FOLDER     │     5 │
+│ IMPLEMENTS          │     4 │
+│ ACCEPTS             │     3 │
+│ CONTAINS_PACKAGE    │     2 │
+├─────────────────────┼───────┤
+│ Total Relationships │   658 │
+└─────────────────────┴───────┘
+--- stderr
+Fetching graph statistics...

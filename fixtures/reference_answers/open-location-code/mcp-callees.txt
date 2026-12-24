@@ -1,0 +1,39 @@
+> tools/call callees {"qualified_name": "open-location-code.rust.src.interface.encode"}
+isError: false
+--- text
+[
+  {
+    "label": "Function",
+    "qualified_name": "open-location-code.rust.src.interface.encode_integers",
+    "path": "rust/src/interface.rs",
+    "callee_path": "rust/src/interface.rs",
+    "line": 135,
+    "col": 4,
+    "col_char": 4,
+    "end_line": 135,
+    "end_col": 50,
+    "end_col_char": 50,
+    "arg_count": 3,
+    "kwarg_names": [],
+    "resolution": "exact",
+    "depth": 1,
+    "through": "open-location-code.rust.src.interface.encode"
+  },
+  {
+    "label": "Function",
+    "qualified_name": "open-location-code.rust.src.interface.point_to_integers",
+    "path": "rust/src/interface.rs",
+    "callee_path": "rust/src/interface.rs",
+    "line": 133,
+    "col": 29,
+    "col_char": 29,
+    "end_line": 133,
+    "end_col": 50,
+    "end_col_char": 50,
+    "arg_count": 1,
+    "kwarg_names": [],
+    "resolution": "exact",
+    "depth": 1,
+    "through": "open-location-code.rust.src.interface.encode"
+  }
+]

@@ -101,15 +101,29 @@ def _encloses(container: ASTNode, node: ASTNode) -> bool:
     )
 
 
-def _nodes_of_type(root: ASTNode, node_type: str) -> list[ASTNode]:
-    found: list[ASTNode] = []
-    pending = [root]
-    while pending:
-        current = pending.pop()
-        if current.type == node_type:
-            found.append(current)
-        pending.extend(reversed(current.children))
-    return found
+def _nodes_around(enclosing: ASTNode, site: ASTNode) -> list[ASTNode]:
+    """Every node of `enclosing` that `site` is inside, outermost first.
+
+    What `enclosing` declares in scope at `site` is one of these or directly in
+    one, so nothing else is read: a generated method can create hundreds of
+    anonymous classes, each with methods that look here.
+    """
+    around: list[ASTNode] = []
+    current = site.parent
+    while current is not None and current.id != enclosing.id:
+        around.append(current)
+        current = current.parent
+    around.reverse()
+    return around
+
+
+def _children_of_type(parents: list[ASTNode], node_type: str) -> list[ASTNode]:
+    return [
+        child
+        for parent in parents
+        for child in parent.children
+        if child.type == node_type
+    ]
 
 
 class JavaTypeInferenceEngine(
@@ -353,42 +367,45 @@ class JavaTypeInferenceEngine(
         types: dict[str, str] = {}
         self._seed_captures(enclosing, types, module_qn)
         self._analyze_java_parameters(enclosing, types, module_qn)
-        for decl in _nodes_of_type(enclosing, cs.TS_LOCAL_VARIABLE_DECLARATION):
-            if (
-                decl.parent is not None
-                and decl.start_byte < site.start_byte
-                and _encloses(decl.parent, site)
-            ):
+        around = _nodes_around(enclosing, site)
+        for decl in _children_of_type(around, cs.TS_LOCAL_VARIABLE_DECLARATION):
+            if decl.start_byte < site.start_byte:
                 self._process_java_variable_declaration(decl, types, module_qn)
         self._analyze_java_class_fields(enclosing, types, module_qn)
-        self._bind_clause_names_around(enclosing, site, types, module_qn)
+        self._bind_clause_names_around(around, site, types, module_qn)
         return types
 
     def _bind_clause_names_around(
-        self, enclosing: ASTNode, site: ASTNode, types: dict[str, str], module_qn: str
+        self,
+        around: list[ASTNode],
+        site: ASTNode,
+        types: dict[str, str],
+        module_qn: str,
     ) -> None:
-        # The names a statement or clause of `enclosing` around `site` binds,
-        # each nearer than the fields and the method's own names.
+        # The names a statement or clause around `site` binds, each nearer than
+        # the fields and the method's own names.
         # A for-each variable is in scope in the loop's body only, never in
         # its iterable (Greptile on PR #2991).
-        for loop in _nodes_of_type(enclosing, cs.TS_ENHANCED_FOR_STATEMENT):
+        for loop in around:
+            if loop.type != cs.TS_ENHANCED_FOR_STATEMENT:
+                continue
             body = loop.child_by_field_name(cs.FIELD_BODY)
             if body is not None and _encloses(body, site):
                 self._process_enhanced_for_statement(loop, types, module_qn)
         # A catch parameter and a try-with-resources variable are in scope in
         # their clause and statement, nearer than the fields (bot review on
         # PR #2991).
-        for param in _nodes_of_type(enclosing, cs.TS_CATCH_FORMAL_PARAMETER):
-            if param.parent is not None and _encloses(param.parent, site):
-                self._process_catch_formal_parameter(param, types, module_qn)
-        for resource in _nodes_of_type(enclosing, cs.TS_JAVA_RESOURCE):
+        for param in _children_of_type(around, cs.TS_CATCH_FORMAL_PARAMETER):
+            self._process_catch_formal_parameter(param, types, module_qn)
+        headers = _children_of_type(around, cs.TS_JAVA_RESOURCE_SPECIFICATION)
+        for resource in _children_of_type(headers, cs.TS_JAVA_RESOURCE):
             if _resource_in_scope_at(resource, site):
                 self._process_java_resource(resource, types, module_qn)
         # A lambda around `site` binds its parameters nearer than the fields
         # and the method's own names, outermost first so the innermost wins
         # (bot review on PR #2991).
-        for lam in _nodes_of_type(enclosing, cs.TS_JAVA_LAMBDA_EXPRESSION):
-            if _encloses(lam, site):
+        for lam in around:
+            if lam.type == cs.TS_JAVA_LAMBDA_EXPRESSION:
                 self._bind_lambda_parameters(lam, types, module_qn)
 
     def _bind_lambda_parameters(

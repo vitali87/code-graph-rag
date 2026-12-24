@@ -17,15 +17,16 @@ stayed external, with a held updater or a new one.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import NamedTuple
 
 import pytest
 
 from codebase_rag import constants as cs
+from codebase_rag import engine_frame
 from codebase_rag.checkout_state import state_file
-from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.graph_updater import GraphUpdater, ReingestAborted
 from codebase_rag.tests.test_incremental_deleted_dependents import (
     _materialise,
     _snapshot,
@@ -36,6 +37,7 @@ from codebase_rag.tests.test_incremental_js_resolution_config import (
     _run,
     _updater,
 )
+from codebase_rag.trace.carry import CapturedTraceEdge
 from evals.cgr_graph import _StatefulIngestor
 
 
@@ -371,3 +373,213 @@ def test_a_sync_that_adds_a_file_no_import_waits_for_reparses_only_that_file(
         reparsed = {*report.reparsed, *report.affected}
 
     assert reparsed == {added}
+
+
+class _Stopped(Exception):
+    """The sync stopped once its deletes were in the graph."""
+
+
+def _stop_after_the_delete(patch: pytest.MonkeyPatch, mode: str) -> None:
+    if mode == "run":
+        delete_subtrees = GraphUpdater._delete_stale_subtrees
+
+        def deleted_then_stopped(self: GraphUpdater, keys: Iterable[str]) -> None:
+            delete_subtrees(self, keys)
+            raise _Stopped
+
+        patch.setattr(GraphUpdater, "_delete_stale_subtrees", deleted_then_stopped)
+        return
+    delete_reingested = GraphUpdater._reingest_delete
+
+    def reingest_deleted_then_stopped(
+        self: GraphUpdater,
+        reparse: dict[str, Path],
+        gone: dict[str, Path],
+        hashes: dict[str, str],
+    ) -> None:
+        delete_reingested(self, reparse, gone, hashes)
+        raise _Stopped
+
+    patch.setattr(GraphUpdater, "_reingest_delete", reingest_deleted_then_stopped)
+
+
+_STOPPED_CHANGES = {**_ADDED_TARGETS, **_DELETED_TARGETS}
+
+
+@pytest.mark.parametrize("mode", ["run", "reingest"])
+@pytest.mark.parametrize(
+    "change", list(_STOPPED_CHANGES.values()), ids=list(_STOPPED_CHANGES)
+)
+def test_a_sync_stopped_after_its_deletes_is_finished_by_the_next_one(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, change: _Change, mode: str
+) -> None:
+    # The importer, unchanged on disk, re-parses because of another file, and
+    # the sync finds it from rows of its own the delete removes: its
+    # specifier waiting for a file, or its edge into one. Stopped there, the
+    # sync left the next one nothing to find it by, and its unchanged hash
+    # kept it skipped (#3985 review).
+    root = temp_repo / "proj"
+    _materialise(root, change.before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+    written, deleted = _apply(root, change)
+
+    with monkeypatch.context() as patch:
+        _stop_after_the_delete(patch, mode)
+        with pytest.raises(_Stopped):
+            _sync(lambda: _updater(store, root), mode, written, deleted)
+    _updater(store, root).run(force=False)
+
+    clean_root = temp_repo / "clean" / "proj"
+    clean_root.parent.mkdir()
+    _materialise(clean_root, change.after)
+    clean = _StatefulIngestor()
+    _updater(clean, clean_root).run(force=True)
+    synced, fresh = _snapshot(store), _snapshot(clean)
+    assert synced == fresh, sorted(synced[1] ^ fresh[1])
+
+
+def _unreadable_once_planned(patch: pytest.MonkeyPatch) -> None:
+    # The hash cache reads as the sync starts, and turns unreadable for a
+    # moment once the sync has captured what it rebuilds: when it is read
+    # again to mark those files.
+    planned: list[bool] = []
+    capture = GraphUpdater._capture_trace_edges
+    frame_read = engine_frame.frame_read_hash_cache
+    read_bytes = Path.read_bytes
+
+    def captured(self: GraphUpdater, keys: Iterable[str]) -> list[CapturedTraceEdge]:
+        planned.append(True)
+        return capture(self, keys)
+
+    def frame_read_now(path: Path) -> tuple[dict[str, str], str | None]:
+        if planned and path.name == cs.HASH_CACHE_FILENAME:
+            return {}, "unreadable for now"
+        return frame_read(path)
+
+    def read_bytes_now(self: Path) -> bytes:
+        if planned and self.name == cs.HASH_CACHE_FILENAME:
+            raise PermissionError(f"{self.name} is unreadable for now")
+        return read_bytes(self)
+
+    patch.setattr(GraphUpdater, "_capture_trace_edges", captured)
+    patch.setattr(engine_frame, "frame_read_hash_cache", frame_read_now)
+    patch.setattr(Path, "read_bytes", read_bytes_now)
+
+
+@pytest.mark.parametrize(
+    ("mode", "aborted"), [("run", OSError), ("reingest", ReingestAborted)]
+)
+@pytest.mark.parametrize(
+    "change", list(_STOPPED_CHANGES.values()), ids=list(_STOPPED_CHANGES)
+)
+def test_a_sync_that_cannot_read_its_cache_to_mark_stops_before_its_deletes(
+    temp_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change: _Change,
+    mode: str,
+    aborted: type[Exception],
+) -> None:
+    # The mark in the hash cache is all the next sync finds an unchanged file
+    # whose subtree the delete removes by. A sync that could not read the
+    # cache to mark it deleted all the same, and stopped there, it left the
+    # file skipped for good once the cache read again (#3985 review). It
+    # stops before the delete instead.
+    root = temp_repo / "proj"
+    _materialise(root, change.before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+    written, deleted = _apply(root, change)
+
+    with monkeypatch.context() as patch:
+        _unreadable_once_planned(patch)
+        _stop_after_the_delete(patch, mode)
+        with pytest.raises(aborted):
+            _sync(lambda: _updater(store, root), mode, written, deleted)
+    _updater(store, root).run(force=False)
+
+    clean_root = temp_repo / "clean" / "proj"
+    clean_root.parent.mkdir()
+    _materialise(clean_root, change.after)
+    clean = _StatefulIngestor()
+    _updater(clean, clean_root).run(force=True)
+    synced, fresh = _snapshot(store), _snapshot(clean)
+    assert synced == fresh, sorted(synced[1] ^ fresh[1])
+
+
+def test_unencodable_tsconfig_extends_is_ignored_without_raising(
+    tmp_path: Path,
+) -> None:
+    from codebase_rag.parsers import import_processor as ip
+
+    (tmp_path / "tsconfig.json").write_text(
+        '{"extends": "./\\ud800", "compilerOptions": {"baseUrl": "src"}}',
+        encoding="utf-8",
+    )
+    index = ip._load_tsconfig_index(tmp_path)
+    assert index.extended.keys == frozenset()
+
+
+def test_workspace_manifest_lstat_permission_error_is_marked_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from codebase_rag.parsers.js_ts import module_paths
+
+    pkg_dir = tmp_path / "packages" / "a"
+    pkg_dir.mkdir(parents=True)
+    manifest = pkg_dir / cs.DEP_FILE_PACKAGE_JSON
+    manifest.write_text('{"name": "@acme/a"}', encoding="utf-8")
+
+    real_lstat = os.lstat
+
+    def deny_manifest(path: str | os.PathLike[str], *args: object, **kwargs: object):
+        if Path(path) == manifest:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(module_paths.os, "lstat", deny_manifest)
+    workspace = module_paths.discover_js_workspace(tmp_path)
+    assert workspace.packages == []
+    assert workspace.unread == [manifest]
+
+
+def test_extensionless_extends_recorded_even_after_visit_budget_exhausted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from codebase_rag.parsers import import_processor as ip
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    (tmp_path / "rules").mkdir()
+    (tmp_path / "rules" / "base").write_text(
+        '{"compilerOptions": {"baseUrl": "../src"}}', encoding="utf-8"
+    )
+    (tmp_path / "a" / "tsconfig.json").write_text(
+        '{"extends": "../rules/base"}', encoding="utf-8"
+    )
+    (tmp_path / "b" / "tsconfig.json").write_text(
+        '{"extends": "../rules/base"}', encoding="utf-8"
+    )
+    monkeypatch.setattr(cs, "TSCONFIG_EXTENDS_VISIT_BUDGET", 0)
+    index = ip._load_tsconfig_index(tmp_path)
+    assert index.extended.cut is True
+    assert "rules/base" in index.extended.keys
+
+
+def test_require_readable_hash_cache_distinguishes_corrupt_json_from_valid_dict(
+    tmp_path: Path,
+) -> None:
+    from codebase_rag.graph_updater import _require_readable_hash_cache
+
+    corrupt = tmp_path / "corrupt.json"
+    corrupt.write_text("{not valid json", encoding="utf-8")
+    _require_readable_hash_cache(corrupt)
+
+    non_utf8 = tmp_path / "non_utf8.json"
+    non_utf8.write_bytes(b"\xff\xfe")
+    _require_readable_hash_cache(non_utf8)
+
+    valid = tmp_path / "valid.json"
+    valid.write_text('{"src/a.ts": "abc"}', encoding="utf-8")
+    with pytest.raises(OSError):
+        _require_readable_hash_cache(valid)

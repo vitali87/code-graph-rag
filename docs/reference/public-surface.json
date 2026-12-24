@@ -10838,13 +10838,18 @@
           "is_async": false
         },
         {
+          "name": "export_graph_metadata",
+          "signature": "(self, project_names: 'Sequence[str]', total_nodes: 'int', total_relationships: 'int') -> 'GraphMetadata'",
+          "is_async": false
+        },
+        {
           "name": "export_graph_to_dict",
           "signature": "(self, project_names: 'Sequence[str]' = ()) -> 'GraphData'",
           "is_async": false
         },
         {
           "name": "fetch_all",
-          "signature": "(self, query: 'str', params: 'PropertyParams | None' = None) -> 'list[ResultRow]'",
+          "signature": "(self, query: 'str', params: 'QueryParams | None' = None) -> 'list[ResultRow]'",
           "is_async": false
         },
         {
@@ -10865,6 +10870,16 @@
         {
           "name": "flush_relationships",
           "signature": "(self) -> 'None'",
+          "is_async": false
+        },
+        {
+          "name": "iter_export_nodes",
+          "signature": "(self, project_names: 'Sequence[str]' = ()) -> 'Generator[ResultRow, None, None]'",
+          "is_async": false
+        },
+        {
+          "name": "iter_export_relationships",
+          "signature": "(self, project_names: 'Sequence[str]' = ()) -> 'Generator[ResultRow, None, None]'",
           "is_async": false
         },
         {

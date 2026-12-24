@@ -1,0 +1,60 @@
+> tools/call context {"budget_tokens": 1500, "target": "bcrypt-elixir.c_src.bcrypt_nif.bcrypt_hashpass"}
+isError: false
+--- text
+{
+  "target": "bcrypt-elixir.c_src.bcrypt_nif.bcrypt_hashpass",
+  "resolved": "bcrypt-elixir.c_src.bcrypt_nif.bcrypt_hashpass",
+  "resolved_by": "name",
+  "reason": null,
+  "budget_tokens": 1500,
+  "used_tokens": 1488,
+  "pieces": [
+    {
+      "qualified_name": "bcrypt-elixir.c_src.bcrypt_nif.bcrypt_hashpass",
+      "file": "c_src/bcrypt_nif.c",
+      "span": [
+        121,
+        227
+      ],
+      "why_included": "target",
+      "source": "static int bcrypt_hashpass(const char *key, const char *salt, char *encrypted,\n\t\tsize_t encryptedlen)\n{\n\tblf_ctx state;\n\tuint32_t rounds, i, k;\n\tuint16_t j;\n\tsize_t key_len;\n\tuint8_t salt_len, logr, minor;\n\tuint8_t ciphertext[4 * BCRYPT_WORDS] = \"OrpheanBeholderScryDoubt\";\n\tuint8_t csalt[BCRYPT_MAXSALT];\n\tuint32_t cdata[BCRYPT_WORDS];\n\n\tif (encryptedlen < BCRYPT_HASHSPACE)\n\t\tgoto inval;\n\n\t/* Check and discard \"$\" identifier */\n\tif (salt[0] != '$')\n\t\tgoto inval;\n\tsalt += 1;\n\n\tif (salt[0] != BCRYPT_VERSION)\n\t\tgoto inval;\n\n\t/* Check for minor versions */\n\tswitch ((minor = salt[1])) {\n\t\tcase 'a':\n\t\t\tkey_len = (uint8_t)(strlen(key) + 1);\n\t\t\tbreak;\n\t\tcase 'b':\n\t\t\t/* strlen() returns a size_t, but the function calls\n\t\t\t * below result in implicit casts to a narrower integer\n\t\t\t * type, so cap key_len at the actual maximum supported\n\t\t\t * length here to avoid integer wraparound */\n\t\t\tkey_len = strlen(key);\n\t\t\tif (key_len > 72)\n\t\t\t\tkey_len = 72;\n\t\t\tkey_len++; /* include the NUL */\n\t\t\tbreak;\n\t\tdefault:\n\t\t\tgoto inval;\n\t}\n\tif (salt[2] != '$')\n\t\tgoto inval;\n\t/* Discard version + \"$\" identifier */\n\tsalt += 3;\n\n\t/* Check and parse num rounds */\n\tif (!isdigit((unsigned char)salt[0]) ||\n\t\t\t!isdigit((unsigned char)salt[1]) || salt[2] != '$')\n\t\tgoto inval;\n\tlogr = (salt[1] - '0') + ((salt[0] - '0') * 10);\n\tif (logr < BCRYPT_MINLOGROUNDS || logr > 31)\n\t\tgoto inval;\n\t/* Computer power doesn't increase linearly, 2^x should be fine */\n\trounds = 1U << logr;\n\n\t/* Discard num rounds + \"$\" identifier */\n\tsalt += 3;\n\n\tif (strlen(salt) * 3 / 4 < BCRYPT_MAXSALT)\n\t\tgoto inval;\n\n\t/* We dont want the base64 salt but the raw data */\n\tif (decode_base64(csalt, BCRYPT_MAXSALT, salt))\n\t\tgoto inval;\n\tsalt_len = BCRYPT_MAXSALT;\n\n\t/* Setting up S-Boxes and Subkeys */\n\tBlowfish_initstate(&state);\n\tBlowfish_expandstate(&state, csalt, salt_len,\n\t\t\t(uint8_t *)key, key_len);\n\tfor (k = 0; k < rounds; k++) {\n\t\tBlowfish_expand0state(&state, (uint8_t *)key, key_len);\n\t\tBlowfish_expand0state(&state, csalt, salt_len);\n\t}\n\n\t/* This can be precomputed later */\n\tj = 0;\n\tfor (i = 0; i < BCRYPT_WORDS; i++)\n\t\tcdata[i] = Blowfish_stream2word(ciphertext, 4 * BCRYPT_WORDS, &j);\n\n\t/* Now do the encryption */\n\tfor (k = 0; k < 64; k++)\n\t\tblf_enc(&state, cdata, BCRYPT_WORDS / 2);\n\n\tfor (i = 0; i < BCRYPT_WORDS; i++) {\n\t\tciphertext[4 * i + 3] = cdata[i] & 0xff;\n\t\tcdata[i] = cdata[i] >> 8;\n\t\tciphertext[4 * i + 2] = cdata[i] & 0xff;\n\t\tcdata[i] = cdata[i] >> 8;\n\t\tciphertext[4 * i + 1] = cdata[i] & 0xff;\n\t\tcdata[i] = cdata[i] >> 8;\n\t\tciphertext[4 * i + 0] = cdata[i] & 0xff;\n\t}\n\n\tsnprintf(encrypted, 8, \"$2%c$%2.2u$\", minor, logr);\n\tencode_base64(encrypted + 7, csalt, BCRYPT_MAXSALT);\n\tencode_base64(encrypted + 7 + 22, ciphertext, 4 * BCRYPT_WORDS - 1);\n\tsecure_bzero(&state, sizeof(state));\n\tsecure_bzero(ciphertext, sizeof(ciphertext));\n\tsecure_bzero(csalt, sizeof(csalt));\n\tsecure_bzero(cdata, sizeof(cdata));\n\treturn 0;\n\ninval:\n\treturn -1;\n}",
+      "tokens": 1282
+    },
+    {
+      "qualified_name": "bcrypt-elixir.c_src.bcrypt_nif.bcrypt_checkpass_nif",
+      "file": "c_src/bcrypt_nif.c",
+      "span": [
+        258,
+        258
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "if (bcrypt_hashpass((const char *)pass, (const char *)goodhash, hash, sizeof(hash)) != 0)",
+      "tokens": 108
+    },
+    {
+      "qualified_name": "bcrypt-elixir.c_src.bcrypt_nif.bcrypt_hash_nif",
+      "file": "c_src/bcrypt_nif.c",
+      "span": [
+        240,
+        240
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "if (bcrypt_hashpass((const char *)pass, (const char *)salt,",
+      "tokens": 98
+    }
+  ],
+  "omitted": [
+    "bcrypt-elixir.c_src.bcrypt_nif.decode_base64 (direct callee: its signature)",
+    "bcrypt-elixir.c_src.bcrypt_nif.encode_base64 (direct callee: its signature)",
+    "bcrypt-elixir.c_src.bcrypt_nif.secure_bzero (direct callee: its signature)",
+    "bcrypt-elixir.c_src.blowfish.Blowfish_expand0state (direct callee: its signature)",
+    "bcrypt-elixir.c_src.blowfish.Blowfish_expandstate (direct callee: its signature)",
+    "bcrypt-elixir.c_src.blowfish.Blowfish_initstate (direct callee: its signature)",
+    "bcrypt-elixir.c_src.blowfish.Blowfish_stream2word (direct callee: its signature)",
+    "bcrypt-elixir.c_src.blowfish.blf_enc (direct callee: its signature)"
+  ],
+  "omitted_count": 8,
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
+}

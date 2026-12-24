@@ -1,0 +1,38 @@
+$ cgr -q stats --project bcrypt-elixir
+status: 0
+--- stdout
+Scoped to: bcrypt-elixir
+    Node Statistics    
+┏━━━━━━━━━━━━━┳━━━━━━━┓
+┃ Node Type   ┃ Count ┃
+┡━━━━━━━━━━━━━╇━━━━━━━┩
+│ Function    │    45 │
+│ Section     │    20 │
+│ File        │    20 │
+│ Module      │    14 │
+│ Class       │     8 │
+│ Folder      │     4 │
+│ Project     │     1 │
+│ Package     │     1 │
+├─────────────┼───────┤
+│ Total Nodes │   113 │
+└─────────────┴───────┘
+
+    Relationship Statistics    
+┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
+┃ Relationship Type   ┃ Count ┃
+┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
+│ DEFINES             │    53 │
+│ CALLS               │    48 │
+│ IMPORTS             │    20 │
+│ CONTAINS_SECTION    │    20 │
+│ CONTAINS_FILE       │    20 │
+│ CONTAINS_MODULE     │    14 │
+│ CONTAINS_FOLDER     │     4 │
+│ REFERENCES          │     3 │
+│ CONTAINS_PACKAGE    │     1 │
+├─────────────────────┼───────┤
+│ Total Relationships │   183 │
+└─────────────────────┴───────┘
+--- stderr
+Fetching graph statistics...

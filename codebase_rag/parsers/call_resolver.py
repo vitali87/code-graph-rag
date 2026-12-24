@@ -64,6 +64,7 @@ from .py import (
     external_class_members,
     module_assigns_name,
     module_binds_name,
+    name_facts,
     python_literal_text_type,
     resolve_class_name,
 )
@@ -12431,95 +12432,17 @@ def _place_may_bind(qn: str, call_name: str, place: str) -> bool:
 
 
 def _py_node_binds_module_name(node: ast.AST, name: str) -> bool:
-    if isinstance(node, ast.Name):
-        return node.id == name and isinstance(node.ctx, ast.Store | ast.Del)
-    if isinstance(node, ast.alias):
-        return (
-            node.name == cs.GLOB_ALL
-            or (node.asname or node.name.split(cs.SEPARATOR_DOT)[0]) == name
-        )
-    if isinstance(
-        node,
-        ast.FunctionDef
-        | ast.AsyncFunctionDef
-        | ast.ClassDef
-        | ast.ExceptHandler
-        | ast.MatchAs
-        | ast.MatchStar,
-    ):
-        return node.name == name
-    return isinstance(node, ast.MatchMapping) and node.rest == name
-
-
-def _py_arg_header_exprs(args: ast.arguments) -> list[ast.AST]:
-    exprs: list[ast.AST] = [*args.defaults]
-    exprs.extend(default for default in args.kw_defaults if default is not None)
-    all_args = [
-        *args.posonlyargs,
-        *args.args,
-        *args.kwonlyargs,
-        *(arg for arg in (args.vararg, args.kwarg) if arg is not None),
-    ]
-    exprs.extend(arg.annotation for arg in all_args if arg.annotation is not None)
-    return exprs
-
-
-def _py_def_time_children(
-    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda,
-) -> list[ast.AST]:
-    """Expressions evaluated in the enclosing scope when `node` is defined."""
-    if isinstance(node, ast.Lambda):
-        return _py_arg_header_exprs(node.args)
-    if isinstance(node, ast.ClassDef):
-        return [*node.decorator_list, *node.bases, *node.keywords]
-    exprs: list[ast.AST] = [*node.decorator_list, *_py_arg_header_exprs(node.args)]
-    if node.returns is not None:
-        exprs.append(node.returns)
-    return exprs
-
-
-def _py_class_body_declares_global(node: ast.ClassDef, name: str) -> bool:
-    """Whether an import-time class body declares `global <name>`."""
-    stack: list[ast.AST] = list(node.body)
-    while stack:
-        current = stack.pop()
-        if isinstance(current, ast.Global) and name in current.names:
-            return True
-        if isinstance(current, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
-            continue
-        stack.extend(ast.iter_child_nodes(current))
-    return False
-
-
-def _py_ann_assign_exprs(node: ast.AnnAssign) -> list[ast.AST]:
-    exprs: list[ast.AST] = [node.annotation]
-    if not isinstance(node.target, ast.Name):
-        exprs.extend(ast.iter_child_nodes(node.target))
-    return exprs
+    bound = name_facts.bound_name(node)
+    return bound is not None and bound in (name, cs.GLOB_ALL)
 
 
 def _py_nodes_touch_module_name(nodes: Iterable[ast.AST], name: str) -> bool:
     """Whether evaluating `nodes` in module scope (excluding deferred function
     bodies) may bind, import, star-import, or delete `name`."""
-    stack: list[ast.AST] = list(nodes)
-    while stack:
-        node = stack.pop()
-        if _py_node_binds_module_name(node, name):
-            return True
-        if isinstance(
-            node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda
-        ):
-            if isinstance(node, ast.ClassDef) and _py_class_body_declares_global(
-                node, name
-            ):
-                return True
-            stack.extend(_py_def_time_children(node))
-            continue
-        if isinstance(node, ast.AnnAssign) and node.value is None:
-            stack.extend(_py_ann_assign_exprs(node))
-            continue
-        stack.extend(ast.iter_child_nodes(node))
-    return False
+    return any(
+        name in touched or cs.GLOB_ALL in touched
+        for touched in map(name_facts.touched_names, nodes)
+    )
 
 
 def _py_stmt_touches_module_name(stmt: ast.stmt, name: str) -> bool:
@@ -12534,9 +12457,8 @@ def _py_def_header_touches_module_name(
     """Whether a top-level def/class binds `name` via definition-time header
     expressions (decorators, defaults, annotations, class bases/keywords) or a
     `global <name>` inside an import-time class body."""
-    if isinstance(stmt, ast.ClassDef) and _py_class_body_declares_global(stmt, name):
-        return True
-    return _py_nodes_touch_module_name(_py_def_time_children(stmt), name)
+    touched = name_facts.header_names(stmt)
+    return name in touched or cs.GLOB_ALL in touched
 
 
 def _py_import_effect(stmt: ast.Import | ast.ImportFrom, name: str) -> str | None:
@@ -12888,7 +12810,7 @@ def _py_node_has_init_exec(node: ast.AST) -> bool:
         if isinstance(cur, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
             if not isinstance(cur, ast.Lambda) and cur.decorator_list:
                 return True
-            stack.extend(_py_def_time_children(cur))
+            stack.extend(name_facts.def_time_children(cur))
             continue
         if isinstance(
             cur,
@@ -13060,18 +12982,9 @@ def _py_module_prefix_for_pos(
 def _py_scope_defs(
     body: Iterable[ast.stmt], name: str
 ) -> list[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef]:
-    defs: list[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef] = []
-    stack: list[ast.AST] = list(reversed(list(body)))
-    while stack:
-        node = stack.pop()
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-            if node.name == name:
-                defs.append(node)
-            continue
-        if isinstance(node, ast.Lambda):
-            continue
-        stack.extend(reversed(list(ast.iter_child_nodes(node))))
-    return defs
+    return [
+        found for stmt in body for found in name_facts.scope_defs(stmt).get(name, ())
+    ]
 
 
 def _py_def_matches_line(
@@ -13195,7 +13108,7 @@ def _py_scope_has_non_import_binding(body: Iterable[ast.stmt], name: str) -> boo
                 return True
             continue
         if isinstance(node, ast.AnnAssign) and node.value is None:
-            stack.extend(_py_ann_assign_exprs(node))
+            stack.extend(name_facts.ann_assign_exprs(node))
             continue
         if _py_node_binds_module_name(node, name):
             return True
@@ -13306,19 +13219,7 @@ def _py_nested_nonlocal_writer_fns(
 def _py_func_declares_outer(
     fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str
 ) -> str | None:
-    stack: list[ast.AST] = list(fn.body)
-    while stack:
-        node = stack.pop()
-        if isinstance(node, ast.Global) and name in node.names:
-            return "global"
-        if isinstance(node, ast.Nonlocal) and name in node.names:
-            return "nonlocal"
-        if isinstance(
-            node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda
-        ):
-            continue
-        stack.extend(ast.iter_child_nodes(node))
-    return None
+    return name_facts.outer_declarations(fn).get(name)
 
 
 def _py_func_has_param(

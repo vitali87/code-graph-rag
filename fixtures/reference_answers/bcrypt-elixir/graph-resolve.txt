@@ -1,0 +1,13 @@
+$ cgr -q graph resolve hash_nif --project bcrypt-elixir
+status: 0
+--- stdout
+[
+  {
+    "end_line": 61,
+    "label": "Function",
+    "path": "lib/bcrypt/base.ex",
+    "qualified_name": "bcrypt-elixir.lib.bcrypt.base_ex.hash_nif",
+    "start_line": 61
+  }
+]
+--- stderr

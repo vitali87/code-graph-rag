@@ -28,12 +28,17 @@
 //! `object_members` reads a state file's top-level members; `document`
 //! decodes a whole document, every container kept, for the Go type
 //! checker's payload (`engine::go::gotypes`), with an int kept as its
-//! digits so `int()` of it is exact.
+//! digits so `int()` of it is exact. `document_kept` decodes one as
+//! `document` does but keeps a string holding a lone surrogate, the
+//! surrogate as the stand-in `ignore::string_from_code_points` gives it, for
+//! the JS/TS manifests and tsconfigs (`engine::js_ts::resolve`), where a
+//! string Python holds with a surrogate still counts as a string.
 //!
 //! **Writing** produces `json.dump`'s text: `ensure_ascii` strings
 //! (`crate::json_text`), `float.__repr__` numbers, and the hash cache's
 //! `indent=2` layout.
 
+use crate::engine::ignore::string_from_code_points;
 use crate::json_text::push_string;
 
 /// `sys.get_int_max_str_digits()`'s default: `int()` refuses a longer
@@ -108,6 +113,7 @@ pub fn object_members(text: &str) -> Result<Option<Vec<(Text, Value)>>, Error> {
     let mut scanner = Scanner {
         s: text.as_bytes(),
         i: 0,
+        stand_ins: false,
     };
     scanner.whitespace();
     let members = if scanner.peek() == Some(b'{') {
@@ -126,9 +132,20 @@ pub fn object_members(text: &str) -> Result<Option<Vec<(Text, Value)>>, Error> {
 /// The value `text` holds, every container kept, as `json.loads(text)`
 /// decodes it; refused where `json.loads` raises.
 pub fn document(text: &str) -> Result<Node, Error> {
+    scan_document(text, false)
+}
+
+/// `document`, a string holding a lone surrogate kept with the surrogate's
+/// stand-in in its place, so every `Node::Str` holds `Some`.
+pub fn document_kept(text: &str) -> Result<Node, Error> {
+    scan_document(text, true)
+}
+
+fn scan_document(text: &str, stand_ins: bool) -> Result<Node, Error> {
     let mut scanner = Scanner {
         s: text.as_bytes(),
         i: 0,
+        stand_ins,
     };
     scanner.whitespace();
     let node = scanner.tree()?;
@@ -172,6 +189,8 @@ impl Open {
 struct Scanner<'a> {
     s: &'a [u8],
     i: usize,
+    /// Whether a lone surrogate is kept as its stand-in (`document_kept`).
+    stand_ins: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -534,10 +553,16 @@ impl Scanner<'_> {
                 Some(b'r') => '\r',
                 Some(b't') => '\t',
                 Some(b'u') => {
-                    match self.unicode_escape()? {
+                    let code = self.unicode_escape()?;
+                    match char::from_u32(code) {
                         Some(c) => {
                             if keep {
                                 out.push(c);
+                            }
+                        }
+                        None if self.stand_ins => {
+                            if keep {
+                                out.push_str(&string_from_code_points([code]).unwrap_or_default());
                             }
                         }
                         None => lone = true,
@@ -553,10 +578,10 @@ impl Scanner<'_> {
         }
     }
 
-    /// The character a `\uXXXX` escape (with its `u` at `self.i`) spells,
-    /// joined with a low surrogate's escape after a high surrogate's; `None`
-    /// for a surrogate left alone.
-    fn unicode_escape(&mut self) -> Result<Option<char>, Error> {
+    /// The code point a `\uXXXX` escape (with its `u` at `self.i`) spells,
+    /// joined with a low surrogate's escape after a high surrogate's; a
+    /// surrogate left alone is itself.
+    fn unicode_escape(&mut self) -> Result<u32, Error> {
         self.i += 1;
         // Four digits and at least one byte after them, as `_json.c` asks.
         if self.i + 4 >= self.s.len() {
@@ -572,11 +597,10 @@ impl Scanner<'_> {
             let low = self.hex4(self.i + 2)?;
             if (0xdc00..=0xdfff).contains(&low) {
                 self.i += 6;
-                let joined = 0x10000 + (((high - 0xd800) << 10) | (low - 0xdc00));
-                return Ok(char::from_u32(joined));
+                return Ok(0x10000 + (((high - 0xd800) << 10) | (low - 0xdc00)));
             }
         }
-        Ok(char::from_u32(high))
+        Ok(high)
     }
 
     fn hex4(&self, at: usize) -> Result<u32, Error> {

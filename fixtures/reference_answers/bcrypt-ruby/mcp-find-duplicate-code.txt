@@ -1,0 +1,8 @@
+> tools/call find_duplicate_code {}
+isError: false
+--- text
+Found 1 duplicate group(s) in project 'bcrypt-ruby' (largest first; each function is in one group; 'exact' groups are certain copies, 'similar' groups link near-copies and carry a score range):
+1. exact (100% similar):
+   - bcrypt-ruby.ext.jruby.bcrypt_jruby.BCrypt.BCrypt.streamtoword(byte,int)  ext/jruby/bcrypt_jruby/BCrypt.java:544-547
+   - bcrypt-ruby.ext.jruby.bcrypt_jruby.BCrypt.BCrypt.streamtoword_bug(byte,int)  ext/jruby/bcrypt_jruby/BCrypt.java:556-559
+13 symbol(s) had no structural fingerprint and were not analyzed.

@@ -11,8 +11,11 @@ the README. The release workflow prepends feature entries via
 (dropping non-feature themes), and moves the marker below the block it
 inserted; hand edits remain welcome between releases and render too.
 
-- **CodeQL Action**: Bump the codeql-action group across multiple directories with several updates.
+- **Rust Engine Improvements**: Index Go on the Rust engine by default and read JS/TS definitions on the engine.
+- **Security Fixes**: Confine file tool I/O to pinned handles and address potential TOCTOU vulnerabilities.
+- **Integration and Compatibility**: Support self-hosted ArcadeDB and resolve import issues in various languages.
 <!-- latest-release-end -->
+- **CodeQL Action**: Bump the codeql-action group across multiple directories with several updates.
 - **Rust Engine Enhancements**: Index Go on the Rust engine by default and read JS/TS definitions on the engine.
 - **Code Quality & Stability**: Eliminate main build flakes, resolve import issues, and address various test and CI race conditions.
 - **Feature Development**: Index structs, enums, and value types in Solidity, and support self-hosted ArcadeDB over Bolt.

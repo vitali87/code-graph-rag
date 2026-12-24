@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -796,29 +796,20 @@ def is_preceded_by_extends(child: Node, parent_node: Node) -> bool:
 
 
 def _mixin_written_refs(call_expr_node: Node) -> list[str]:
-    arguments = find_child_by_type(call_expr_node, cs.TS_ARGUMENTS)
-    if arguments is None:
-        return []
-    refs: list[str] = []
-    for arg_child in arguments.children:
-        if arg_child.type == cs.TS_CALL_EXPRESSION:
-            refs.extend(_mixin_written_refs(arg_child))
-        elif (
-            arg_child.type == cs.TS_IDENTIFIER
-            and arg_child.text
-            and (parent_name := safe_decode_text(arg_child))
-        ):
-            refs.append(parent_name)
-    return refs
+    return [name for _argument, name in _mixin_arguments(call_expr_node)]
 
 
-def _first_extends_ref(extends_clause: Node) -> str | None:
+def _extends_clause_refs(extends_clause: Node) -> list[str]:
+    # What `_extract_from_extends_clause_with_sites` names, as written: the
+    # first name, or those among the first mixin call's arguments.
     for grandchild in extends_clause.children:
+        if grandchild.type == cs.TS_CALL_EXPRESSION:
+            return _mixin_written_refs(grandchild)
         if grandchild.type in cs.JS_TS_PARENT_REF_TYPES and (
             name := safe_decode_text(grandchild)
         ):
-            return name
-    return None
+            return [name]
+    return []
 
 
 def _ts_heritage_clause_names(clause: Node | None) -> list[str]:
@@ -836,8 +827,7 @@ def _js_ts_heritage_refs(class_heritage_node: Node) -> list[str]:
     refs: list[str] = []
     for child in class_heritage_node.children:
         if child.type == cs.TS_EXTENDS_CLAUSE:
-            if name := _first_extends_ref(child):
-                refs.append(name)
+            refs.extend(_extends_clause_refs(child))
             break
         if not is_preceded_by_extends(child, class_heritage_node):
             continue
@@ -932,31 +922,38 @@ def _extract_mixin_parent_classes_with_sites(
     import_processor: ImportProcessor,
     resolve_to_qn: Callable[[str, str], str],
 ) -> list[tuple[str, SiteSpan | None]]:
-    arguments = find_child_by_type(call_expr_node, cs.TS_ARGUMENTS)
-    if arguments is None:
-        return []
-    parent_classes: list[tuple[str, SiteSpan | None]] = []
-    for arg_child in arguments.children:
+    return [
+        (
+            resolve_js_ts_parent_class(
+                parent_name, module_qn, import_processor, resolve_to_qn
+            ),
+            _node_site(argument),
+        )
+        for argument, parent_name in _mixin_arguments(call_expr_node)
+    ]
+
+
+def _mixin_arguments(call_expr_node: Node) -> Iterator[tuple[Node, str]]:
+    # Each name among a mixin call's arguments, a nested call's in its place,
+    # depth first, on a stack of its own: a call can nest deeper than
+    # Python's holds a frame per level.
+    stack: list[Iterator[Node]] = []
+    if (arguments := find_child_by_type(call_expr_node, cs.TS_ARGUMENTS)) is not None:
+        stack.append(iter(arguments.children))
+    while stack:
+        arg_child = next(stack[-1], None)
+        if arg_child is None:
+            stack.pop()
+            continue
         if arg_child.type == cs.TS_CALL_EXPRESSION:
-            parent_classes.extend(
-                _extract_mixin_parent_classes_with_sites(
-                    arg_child, module_qn, import_processor, resolve_to_qn
-                )
-            )
+            if (nested := find_child_by_type(arg_child, cs.TS_ARGUMENTS)) is not None:
+                stack.append(iter(nested.children))
         elif (
             arg_child.type == cs.TS_IDENTIFIER
             and arg_child.text
             and (parent_name := safe_decode_text(arg_child))
         ):
-            parent_classes.append(
-                (
-                    resolve_js_ts_parent_class(
-                        parent_name, module_qn, import_processor, resolve_to_qn
-                    ),
-                    _node_site(arg_child),
-                )
-            )
-    return parent_classes
+            yield arg_child, parent_name
 
 
 def resolve_js_ts_parent_class(

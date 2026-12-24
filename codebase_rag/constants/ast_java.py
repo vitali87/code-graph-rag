@@ -62,6 +62,7 @@ TS_JAVA_SWITCH_BLOCK_STATEMENT_GROUP = "switch_block_statement_group"
 # One declaration inside a try-with-resources header; binds via `name`/`value`
 # fields exactly like a variable_declarator.
 TS_JAVA_RESOURCE = "resource"
+TS_JAVA_RESOURCE_SPECIFICATION = "resource_specification"
 # A catch clause's parameter: its type lives in a `catch_type` child (a
 # `catch_type` holds one type, or several `|`-separated types for a
 # multi-catch), never in a `type` field.

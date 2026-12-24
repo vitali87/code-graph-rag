@@ -175,6 +175,9 @@ fn position_key(node: Node<'_>) -> PositionKey {
 struct Siblings<'t> {
     nodes: Vec<Node<'t>>,
     places: HashMap<PositionKey, Option<usize>>,
+    /// How many of them are of each kind, which says whether a wrapper
+    /// holds one definition alone (`climb_wrappers`).
+    kinds: HashMap<&'t str, usize>,
 }
 
 /// Each parent's siblings, gathered once per file (`_sibling_index`).
@@ -190,13 +193,19 @@ impl<'t> SiblingIndex<'t> {
         }
         let nodes = children(parent);
         let mut places: HashMap<PositionKey, Option<usize>> = HashMap::new();
+        let mut kinds: HashMap<&'t str, usize> = HashMap::new();
         for (at, node) in nodes.iter().enumerate() {
             places
                 .entry(position_key(*node))
                 .and_modify(|place| *place = None)
                 .or_insert(Some(at));
+            *kinds.entry(node.kind()).or_default() += 1;
         }
-        let siblings = Rc::new(Siblings { nodes, places });
+        let siblings = Rc::new(Siblings {
+            nodes,
+            places,
+            kinds,
+        });
         self.parents
             .borrow_mut()
             .insert(parent.id(), Rc::clone(&siblings));
@@ -211,18 +220,22 @@ pub fn definition_docstring<'t>(
     source: &[u8],
     index: &SiblingIndex<'t>,
 ) -> Option<String> {
-    documented_at(climb_wrappers(node), source, index)
+    documented_at(climb_wrappers(node, index), source, index)
 }
 
 /// `_climb_wrappers`: up through each wrapper holding exactly one child of
 /// the node's kind, so `const a = () => {}, b = () => {}` is not climbed.
-fn climb_wrappers(node: Node<'_>) -> Node<'_> {
+/// Each wrapper's children are counted by kind once (`SiblingIndex`), so a
+/// declaration binding many functions is not read whole for each of them.
+fn climb_wrappers<'t>(node: Node<'t>, index: &SiblingIndex<'t>) -> Node<'t> {
     let mut node = node;
     while let Some(parent) = node.parent().filter(|parent| kind_in(*parent, &WRAPPERS)) {
-        let same = children(parent)
-            .into_iter()
-            .filter(|child| child.kind() == node.kind())
-            .count();
+        let same = index
+            .of(parent)
+            .kinds
+            .get(node.kind())
+            .copied()
+            .unwrap_or_default();
         if same != 1 {
             break;
         }

@@ -194,6 +194,12 @@ class FunctionRegistryTrie:
         with self.in_language(language):
             yield
 
+    def language_of(self, qualified_name: QualifiedName) -> cs.SupportedLanguage | None:
+        """The language `qualified_name` was registered in, None when its
+        file did not say: what tells one engine's definitions from another
+        language's under the same module name."""
+        return self._languages.get(qualified_name)
+
     def mark_language(
         self, qualified_name: QualifiedName, language: cs.SupportedLanguage
     ) -> None:

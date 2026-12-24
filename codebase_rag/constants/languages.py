@@ -258,6 +258,10 @@ TSCONFIG_FILENAMES: tuple[str, ...] = (
 # How many folders below the repository root the search for those files goes
 # (a monorepo's `frontend/` or `packages/web/`).
 TSCONFIG_SEARCH_DEPTH = 2
+# How many configs one `extends` walk reads at most. Folder links can spell
+# the files of a chain in ever more ways without a cycle, doubling the walk at
+# each level (`_ConfigReader.chain`); a real chain is a handful of files.
+TSCONFIG_EXTENDS_VISIT_BUDGET = 10_000
 # When searching subdirectories for tsconfig files (monorepo `frontend/`,
 # `packages/*`), skip dependency/build/VCS trees: their tsconfigs carry
 # unrelated aliases and node_modules holds thousands of them.
@@ -281,6 +285,7 @@ CONTRACT_OPERATION_METHODS: frozenset[str] = frozenset(
 CONTRACT_MAX_FILE_BYTES = 8 * 1024 * 1024
 
 JS_INDEX_STEM = "index"
+JS_PACKAGE_NAME_KEY = "name"
 JS_PACKAGE_EXPORTS_KEY = "exports"
 JS_PACKAGE_ENTRY_KEYS: tuple[str, ...] = ("main", "module", "types")
 JS_EXPORTS_WILDCARD = "*"
@@ -303,6 +308,10 @@ JS_SOURCE_DIR = "src"
 TS_COMPILER_OPTIONS_KEY = "compilerOptions"
 TS_PATHS_KEY = "paths"
 TS_BASE_URL_KEY = "baseUrl"
+TS_EXTENDS_KEY = "extends"
+# TypeScript 5 conditions a tsconfig adds to the `exports` keys it selects
+# (issue #2935).
+TS_CUSTOM_CONDITIONS_KEY = "customConditions"
 TSCONFIG_EXTENSION = EXT_JSON
 
 

@@ -1,0 +1,44 @@
+$ cgr -q stats --project react-native-localize
+status: 0
+--- stdout
+Scoped to: react-native-localize
+    Node Statistics    
+┏━━━━━━━━━━━━━┳━━━━━━━┓
+┃ Node Type   ┃ Count ┃
+┡━━━━━━━━━━━━━╇━━━━━━━┩
+│ File        │   118 │
+│ Function    │    91 │
+│ Method      │    68 │
+│ Section     │    67 │
+│ Folder      │    66 │
+│ Module      │    30 │
+│ Type        │     9 │
+│ Class       │     8 │
+│ Project     │     1 │
+│ Interface   │     1 │
+├─────────────┼───────┤
+│ Total Nodes │   459 │
+└─────────────┴───────┘
+
+    Relationship Statistics    
+┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
+┃ Relationship Type   ┃ Count ┃
+┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
+│ IMPORTS             │   144 │
+│ CONTAINS_FILE       │   118 │
+│ DEFINES             │   109 │
+│ CALLS               │    89 │
+│ REFERENCES          │    84 │
+│ DEFINES_METHOD      │    68 │
+│ CONTAINS_SECTION    │    67 │
+│ CONTAINS_FOLDER     │    66 │
+│ DEPENDS_ON_EXTERNAL │    38 │
+│ CONTAINS_MODULE     │    30 │
+│ RETURNS             │    15 │
+│ ACCEPTS             │     5 │
+│ INHERITS            │     1 │
+├─────────────────────┼───────┤
+│ Total Relationships │   834 │
+└─────────────────────┴───────┘
+--- stderr
+Fetching graph statistics...

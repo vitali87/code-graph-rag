@@ -67,6 +67,7 @@ pub const STATE_FILENAMES: &[&str] = &[
     ".cgr-exclusion-state.json",
     ".cgr-exposes-cleanup-pending",
     ".cgr-hash-cache.json",
+    ".cgr-js-config-hashes.json",
     ".cgr-parser-fingerprint",
     ".cgr-prune-pending",
     ".cgr-sync-lock",

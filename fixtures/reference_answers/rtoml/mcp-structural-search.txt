@@ -1,0 +1,4 @@
+> tools/call structural_search {"language": "python", "pattern": "_rtoml.deserialize($$$ARGS)"}
+isError: false
+--- text
+python/rtoml/__init__.py:44:11  _rtoml.deserialize(toml, none_value=none_value)
