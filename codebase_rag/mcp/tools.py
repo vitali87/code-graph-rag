@@ -7,7 +7,15 @@ import re
 import shlex
 import sys
 import uuid
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Collection,
+    Mapping,
+    Sequence,
+)
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -358,6 +366,16 @@ async def _run_in_thread[**P, T](
     return await _await_to_completion(asyncio.to_thread(fn, *args, **kwargs))
 
 
+@asynccontextmanager
+async def _on_cancel(action: Callable[[], None]) -> AsyncGenerator[None]:
+    """Run `action` before a cancellation leaves the body."""
+    try:
+        yield
+    except asyncio.CancelledError:
+        action()
+        raise
+
+
 def _plain_function(tool: Tool) -> ToolFuncPlain[...]:
     # pydantic-ai types `function` as taking a RunContext or not; every tool
     # this registry calls directly is built without one, which this states
@@ -597,6 +615,9 @@ class MCPToolsRegistry:
         self._incomplete_project: str | None = None
         self._incomplete_projects: set[str] = set()
         self._incomplete_unbounded: bool = False
+        # The projects whose refresh stopped before its first graph write
+        # during the current edit (`_refuse_unrefreshed_on_cancel`).
+        self._unrefreshed_projects: set[str] = set()
 
         self.parsers, self.queries = load_parsers()
 
@@ -2845,7 +2866,7 @@ class MCPToolsRegistry:
     ) -> str:
         # The write and the re-ingest that follows it share the lock, so a
         # rebuild cannot land between the two (issue #1525).
-        async with self._ingestor_lock:
+        async with self._ingestor_lock, self._refuse_unrefreshed_on_cancel():
             self._structural_written = []
             try:
                 result = await _await_to_completion(
@@ -2895,6 +2916,23 @@ class MCPToolsRegistry:
             except OSError:
                 bases[rel] = None
         return bases
+
+    def _refuse_unrefreshed_on_cancel(self) -> AbstractAsyncContextManager[None]:
+        """Entered with the lock by a tool that edits files and refreshes them.
+
+        A refresh that aborts before its first write leaves the old graph up
+        and says so in the tool's result. A cancelled caller never receives
+        that result while its edit stays on disk, so the graph's reads refuse
+        instead of answering from the old definitions (#4268 review).
+        """
+        unrefreshed: set[str] = set()
+        self._unrefreshed_projects = unrefreshed
+
+        def refuse() -> None:
+            for project in sorted(unrefreshed):
+                self._invalidate_graph_for(project)
+
+        return _on_cancel(refuse)
 
     def _delta_after_write(self, paths: list[str]) -> str:
         """The structural delta of a write, as text to append to its result."""
@@ -2979,6 +3017,7 @@ class MCPToolsRegistry:
             logger.warning(lg.MCP_DELTA_FAILED.format(error=e))
             if marked_here is not None:
                 self._abandon_before_writing(marked_here)
+                self._unrefreshed_projects.add(marked_here)
             return None, cs.MCP_DELTA_ERROR.format(error=e)
         except Exception as e:
             logger.warning(lg.MCP_DELTA_FAILED.format(error=e))
@@ -5662,7 +5701,7 @@ class MCPToolsRegistry:
         if refused := self._sensitive_write_refused(file_path):
             return refused
         try:
-            async with self._ingestor_lock:
+            async with self._ingestor_lock, self._refuse_unrefreshed_on_cancel():
                 self._last_surgical_bases = None
                 self._last_surgical_committed = False
                 try:
@@ -5774,7 +5813,7 @@ class MCPToolsRegistry:
         if refused := self._sensitive_write_refused(file_path):
             return refused
         try:
-            async with self._ingestor_lock:
+            async with self._ingestor_lock, self._refuse_unrefreshed_on_cancel():
                 return await _run_in_thread(
                     self._write_file_and_delta, file_path, content
                 )
@@ -5965,7 +6004,7 @@ class MCPToolsRegistry:
         dry_run: bool = False,
         project: str | None = None,
     ) -> object:
-        async with self._ingestor_lock:
+        async with self._ingestor_lock, self._refuse_unrefreshed_on_cancel():
             return await _run_in_thread(
                 self._delete_file_sync, file_path, force, dry_run, project
             )
@@ -6030,7 +6069,7 @@ class MCPToolsRegistry:
         dry_run: bool = False,
         project: str | None = None,
     ) -> object:
-        async with self._ingestor_lock:
+        async with self._ingestor_lock, self._refuse_unrefreshed_on_cancel():
             return await _run_in_thread(
                 self._move_file_sync,
                 source_path,
@@ -6095,7 +6134,7 @@ class MCPToolsRegistry:
     async def edits_undo(self, count: int = 1, project: str | None = None) -> object:
         if count < 1:
             return {cs.DICT_KEY_ERROR: cs.MCP_EDITS_COUNT_INVALID.format(count=count)}
-        async with self._ingestor_lock:
+        async with self._ingestor_lock, self._refuse_unrefreshed_on_cancel():
             return await _run_in_thread(self._edits_undo_sync, count, project)
 
     def _validate_undo_graph_target(

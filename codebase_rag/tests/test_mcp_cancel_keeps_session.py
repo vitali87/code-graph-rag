@@ -21,9 +21,11 @@ from mcp import Client
 from mcp.types import CallToolResult, TextContent
 
 from codebase_rag import constants as cs
+from codebase_rag.graph_updater import ReingestAborted
 from codebase_rag.mcp import server as mcp_server
 from codebase_rag.mcp.tools import MCPToolsRegistry, _run_in_thread
 from codebase_rag.tests.time_bounds import HANDOFF_TIMEOUT_S
+from codebase_rag.utils.path_utils import derive_project_name
 
 # A loop with nothing to do schedules a handful of callbacks in this long; one
 # that is handed the same cancellation again on every pass, thousands.
@@ -297,6 +299,61 @@ async def test_cancelling_file_edit_still_refreshes_graph_before_unlocking(
     assert gate.finished.is_set()
     assert "return 2" in (repo / "lib.py").read_text(encoding="utf-8")
     assert delta_calls == [["lib.py"]]
+
+
+@pytest.mark.parametrize("cancelled", [True, False], ids=["cancelled", "answered"])
+@pytest.mark.parametrize("tool", ["write_file", "surgical_replace_code"])
+async def test_a_cancelled_edit_whose_refresh_aborts_refuses_later_reads(
+    repo: Path, gate: _Gate, tool: str, cancelled: bool
+) -> None:
+    # The refresh stops before its first graph write and says so in the
+    # result. A cancelled caller never gets that result, so the graph's reads
+    # have to refuse in its place (#4268 review).
+    ingestor = MagicMock()
+    project = derive_project_name(repo)
+    ingestor.list_projects.return_value = [project]
+    ingestor.fetch_all.return_value = []
+    registry = MCPToolsRegistry(
+        project_root=str(repo), ingestor=ingestor, cypher_gen=MagicMock()
+    )
+
+    def aborted_observe(*_args: object, **_kwargs: object) -> None:
+        gate()
+        raise ReingestAborted("lib.py could not be read")
+
+    with (
+        patch.object(registry, "_hydrate_reingest_updater", MagicMock()),
+        patch("codebase_rag.mcp.tools.sd.observe", side_effect=aborted_observe),
+    ):
+        answers: list[str] = []
+        with anyio.CancelScope() as scope:
+            async with anyio.create_task_group() as tasks:
+
+                async def let_go() -> None:
+                    await gate.wait_started()
+                    if cancelled:
+                        scope.cancel()
+                    gate.release.set()
+
+                tasks.start_soon(let_go)
+                if tool == "write_file":
+                    answer = await registry.write_file(
+                        "lib.py", "def helper():\n    return 2\n"
+                    )
+                else:
+                    answer = await registry.surgical_replace_code(
+                        "lib.py", "return 1", "return 2"
+                    )
+                answers.append(str(answer))
+
+    assert "return 2" in (repo / "lib.py").read_text(encoding="utf-8")
+    assert scope.cancelled_caught is cancelled
+    refusal = registry._incomplete_refusal(project, cs.MCPToolName.QUERY_CODE_GRAPH)
+    if cancelled:
+        assert refusal is not None
+    else:
+        assert "could not be read" in answers[0]
+        assert refusal is None
 
 
 @pytest.mark.asyncio
