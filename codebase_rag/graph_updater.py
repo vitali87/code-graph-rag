@@ -47,6 +47,7 @@ from .dispatch_dependents import (
     ScannedFile,
     base_change_component_qns,
     build_class_changes,
+    dispatch_caller_rows,
     dispatch_target_prefixes,
     scan_python_classes,
 )
@@ -8353,17 +8354,8 @@ class GraphUpdater:
         if not prefixes and not base_qns:
             return []
         try:
-            caller_rows = (
-                self._graph_rows(
-                    cs.CYPHER_DISPATCH_CALLER_PATHS,
-                    {
-                        cs.CYPHER_PARAM_PATHS: changed_keys,
-                        cs.KEY_PROJECT_PREFIX: prefix,
-                        cs.CYPHER_PARAM_TARGET_PREFIXES: sorted(prefixes),
-                    },
-                )
-                if prefixes
-                else []
+            caller_rows = dispatch_caller_rows(
+                self._graph_rows, prefix, changed_keys, prefixes
             )
             base_rows = (
                 self._graph_rows(
