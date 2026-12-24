@@ -483,6 +483,29 @@ ALL_FORMS = {
         "        pass\n\n"
         "    __all__ = []\n"
     ),
+    # Direct literal mutations preceding a class binding extend only the
+    # module's list. A later write to the class list cannot export Spare.
+    "class_body_appended_before_binding": (
+        '__all__ = ["Other"]\n\n\nclass _Registry:\n'
+        '    __all__.append("Client")\n    __all__ = []\n'
+        '    __all__.append("Spare")\n'
+    ),
+    "class_body_extended_before_binding": (
+        "__all__ = []\n\n\nclass _Registry:\n"
+        '    __all__.append("Other")\n    __all__.extend(["Client"])\n'
+        '    __all__ = ["Spare"]\n'
+    ),
+    "class_body_only_other": (
+        "__all__ = []\n\n\nclass _Registry:\n"
+        '    __all__.append("Other")\n    __all__ = ["Client"]\n'
+    ),
+    # A nested write inside a call argument cannot be read as a plain literal
+    # append, so `__all__` falls back to unreadable (CodeRabbit, PR #4063).
+    "class_body_nested_append_before_binding": (
+        '__all__ = ["Other"]\n\n\nclass _Registry:\n'
+        '    __all__.append("Other", *(__all__.append("Client") or ()))\n'
+        "    __all__ = []\n"
+    ),
     # Once the class body assigns its own `__all__`, a mutation after it
     # changes the class's list and the module's stays readable, while one
     # after an assignment in a block may still reach the module's
@@ -571,6 +594,11 @@ SPARE_BOUND = {
     "nested_default_appended": True,
     "skipped_branch_default": True,
     "class_body_default": True,
+    "class_body_appended_before_binding": False,
+    "class_body_extended_before_binding": False,
+    "class_body_only_other": False,
+    "class_body_nested_append_before_binding": True,
+    "class_body_bound_in_a_branch_then_appended": True,
 }
 
 # `Pool.__enter__` hands back a `Connection`, so typing `with Pool() as c`
@@ -725,6 +753,19 @@ def test_the_all_a_module_builds_decides_what_its_star_binds(
         ("via_nested_default_appended", "nested_default_appended._a.Client.send"),
         ("via_skipped_branch_default", "skipped_branch_default._a.Client.send"),
         ("via_class_body_default", "class_body_default._a.Client.send"),
+        (
+            "via_class_body_appended_before_binding",
+            "class_body_appended_before_binding._a.Client.send",
+        ),
+        (
+            "via_class_body_extended_before_binding",
+            "class_body_extended_before_binding._a.Client.send",
+        ),
+        ("via_class_body_only_other", "class_body_only_other._b.Client.send"),
+        (
+            "via_class_body_nested_append_before_binding",
+            "class_body_nested_append_before_binding._a.Client.send",
+        ),
         (
             "via_class_body_bound_then_appended",
             "class_body_bound_then_appended._b.Client.send",

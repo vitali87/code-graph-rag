@@ -17,7 +17,7 @@ from codebase_rag import constants as cs
 from codebase_rag.types_defs import PropertyParams, ResultRow
 
 from . import constants as ec
-from .cgr_graph import _capture
+from .cgr_graph import _capture, _CapturingIngestor
 from .score import _prf
 from .types_defs import DiffBucket, LocationStats, ScoreResult, ScoreRow
 
@@ -34,7 +34,7 @@ class SemanticCase(NamedTuple):
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
-    dot = sum(x * y for x, y in zip(a, b, strict=False))
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
     na = sum(x * x for x in a) ** 0.5
     nb = sum(y * y for y in b) ** 0.5
     return dot / (na * nb) if na and nb else 0.0
@@ -43,7 +43,10 @@ def _cosine(a: list[float], b: list[float]) -> float:
 def function_snippets(target: Path, project: str) -> dict[str, str]:
     # The source of every first-party function/method, keyed by qualified name,
     # read from the captured node's file and span, the same text cgr embeds.
-    ingestor = _capture(target, project)
+    return _snippets(target, _capture(target, project))
+
+
+def _snippets(target: Path, ingestor: _CapturingIngestor) -> dict[str, str]:
     snippets: dict[str, str] = {}
     for (label, uid), props in ingestor.nodes.items():
         if label not in (_FUNCTION, _METHOD):
@@ -67,24 +70,31 @@ def function_snippets(target: Path, project: str) -> dict[str, str]:
 def cgr_semantic_ranking(
     target: Path, project: str, queries: list[str], top_k: int
 ) -> dict[str, list[str]]:
+    scores = semantic_scores(function_snippets(target, project), queries, top_k)
+    return {query: list(hits) for query, hits in scores.items()}
+
+
+def semantic_scores(
+    snippets: dict[str, str],
+    queries: list[str],
+    top_k: int,
+) -> dict[str, dict[str, float]]:
+    """Keep cosine values as well as their order for the proximity comparison."""
     from codebase_rag.embedder import embed_code_batch
 
-    snippets = function_snippets(target, project)
-    qns = list(snippets)
-    snippet_vecs = embed_code_batch([snippets[qn] for qn in qns])
+    snippet_vecs = embed_code_batch(list(snippets.values()))
     query_vecs = embed_code_batch(queries)
-
-    ranking: dict[str, list[str]] = {}
-    for query, query_vec in zip(queries, query_vecs, strict=False):
+    ranking: dict[str, dict[str, float]] = {}
+    for query, query_vec in zip(queries, query_vecs, strict=True):
         scored = sorted(
             (
                 (qn, _cosine(query_vec, vec))
-                for qn, vec in zip(qns, snippet_vecs, strict=False)
+                for qn, vec in zip(snippets, snippet_vecs, strict=True)
             ),
             key=lambda pair: pair[1],
             reverse=True,
         )
-        ranking[query] = [qn for qn, _score in scored[:top_k]]
+        ranking[query] = dict(scored[:top_k])
     return ranking
 
 
@@ -185,9 +195,12 @@ def proximity_edges(target: Path, project: str) -> dict[str, dict[str, set[str]]
     override-that-calls-up shape (CALLS + OVERRIDES) and make the eval measure
     a different quantity from the reranker it grades.
     """
+    return _adjacency(_capture(target, project))
+
+
+def _adjacency(ingestor: _CapturingIngestor) -> dict[str, dict[str, set[str]]]:
     from codebase_rag.tools.graph_rerank import _PROXIMITY_RELS
 
-    ingestor = _capture(target, project)
     wanted = set(_PROXIMITY_RELS)
     adjacency: dict[str, dict[str, set[str]]] = {}
     for _from_label, from_val, rel_type, _to_label, to_val in ingestor.rels:
@@ -201,10 +214,20 @@ def proximity_edges(target: Path, project: str) -> dict[str, dict[str, set[str]]
     return adjacency
 
 
+def semantic_inputs(
+    target: Path, project: str
+) -> tuple[dict[str, str], dict[str, dict[str, set[str]]]]:
+    """Both conditions use the same files, names and edges from one index."""
+    ingestor = _capture(target, project)
+    return _snippets(target, ingestor), _adjacency(ingestor)
+
+
 def reranked_semantic_ranking(
     ranking: dict[str, list[str]],
     adjacency: dict[str, dict[str, set[str]]],
     weight: float | None = None,
+    *,
+    cosine_scores: dict[str, dict[str, float]] | None = None,
 ) -> dict[str, list[str]]:
     """The same rankings, reordered by in-set graph proximity (issue #385).
 
@@ -213,10 +236,8 @@ def reranked_semantic_ranking(
     difference in recall@k is attributable to it and to nothing else, which is
     what makes the comparison in criterion 3 meaningful.
 
-    Scores are positional rather than cosine values: the baseline discards the
-    similarity when it truncates to top-k, and a rank-derived score preserves
-    the ordering that ranking expressed. Ties keep their baseline position
-    because `rerank_by_graph_proximity` sorts stably.
+    With `cosine_scores` the prototype gets the same gaps as vector search.
+    The historical rank-only comparison stays available as a control.
     """
     from codebase_rag.tools.graph_rerank import (
         DEFAULT_PROXIMITY_WEIGHT,
@@ -246,13 +267,20 @@ def reranked_semantic_ranking(
             )
             for position, qn in index.items()
         }
-        highest = max(degrees.values(), default=0.0)
-        # Descending positional similarity in 0..1, so first place scores 1.0.
+        # The positional control assigns first place 1.0 and last place 0.0.
         span = max(len(qns) - 1, 1)
-        similarity = {position: 1.0 - (position / span) for position in index}
+        scores = [
+            (
+                position,
+                cosine_scores[query][qn]
+                if cosine_scores is not None
+                else 1.0 - position / span,
+            )
+            for position, qn in index.items()
+        ]
         ordered = rerank_by_graph_proximity(
-            _AdjacencyIngestor(degrees, highest),
-            [(position, similarity[position]) for position in index],
+            _AdjacencyIngestor(degrees),
+            scores,
             weight=effective,
         )
         reranked[query] = [index[hit.node_id] for hit in ordered]
@@ -268,9 +296,8 @@ class _AdjacencyIngestor:
     being measured must be the code that would ship.
     """
 
-    def __init__(self, degrees: dict[int, float], highest: float) -> None:
+    def __init__(self, degrees: dict[int, float]) -> None:
         self._degrees = degrees
-        self._highest = highest
 
     def fetch_all(
         self, query: str, params: PropertyParams | None = None
