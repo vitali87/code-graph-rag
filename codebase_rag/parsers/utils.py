@@ -2183,6 +2183,8 @@ def _mark_registered_method(
             function_registry.mark_setter(method_qn)
         if cs.TS_STATIC in modifiers:
             function_registry.mark_static(method_qn)
+    elif language == cs.SupportedLanguage.PYTHON and decorators:
+        function_registry.mark_python_accessor(method_qn, decorators)
     if _is_abstract_member(decorators, method_node, language):
         function_registry.mark_abstract(method_qn)
 
