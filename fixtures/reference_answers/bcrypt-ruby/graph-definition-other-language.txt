@@ -1,0 +1,18 @@
+$ cgr -q graph definition 'bcrypt-ruby.ext.jruby.bcrypt_jruby.BCrypt.BCrypt.hashpw(String,String)' --project bcrypt-ruby --repo-path '<root>'
+status: 0
+--- stdout
+{
+  "decorators": [],
+  "docstring": "Hash a password using the OpenBSD bcrypt scheme\n@param password\tthe password to hash\n@param salt\tthe salt to hash with (perhaps generated\nusing BCrypt.gensalt)\n@return\tthe hashed password",
+  "end_line": 742,
+  "found": true,
+  "label": "Method",
+  "name": "hashpw",
+  "name_line": 732,
+  "path": "ext/jruby/bcrypt_jruby/BCrypt.java",
+  "qualified_name": "bcrypt-ruby.ext.jruby.bcrypt_jruby.BCrypt.BCrypt.hashpw(String,String)",
+  "source": "public static String hashpw(String password, String salt) {\n\t\tbyte passwordb[];\n\n\t\ttry {\n\t\t\tpasswordb = password.getBytes(\"UTF-8\");\n\t\t} catch (UnsupportedEncodingException uee) {\n\t\t\tthrow new AssertionError(\"UTF-8 is not supported\");\n\t\t}\n\n\t\treturn hashpw(passwordb, salt);\n\t}",
+  "start_col": 1,
+  "start_line": 732
+}
+--- stderr

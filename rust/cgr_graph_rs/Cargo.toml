@@ -97,3 +97,6 @@ tree-sitter = { path = "shims/tree-sitter-0.25" }
 lto = "thin"
 codegen-units = 4
 opt-level = 3
+# build.rs has the linker strip the library: the `strip` rustc would run
+# leaves a macOS library that macOS 27 may refuse to load.
+strip = "none"

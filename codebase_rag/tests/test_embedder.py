@@ -35,6 +35,7 @@ def mock_unixcoder() -> MagicMock:
     mock_model.parameters.return_value = iter([mock_param])
 
     mock_model.tokenize.return_value = [[1, 2, 3, 4, 5]]
+    mock_model.config.pad_token_id = 1
 
     return mock_model
 
@@ -204,7 +205,7 @@ def test_embed_code_batch_partial_cache(
 
     assert results[0] == [1.0] * 768
     assert results[1] == [3.0] * 768
-    mock_unixcoder.tokenize.assert_called_once_with(["b"], max_length=512, padding=True)
+    mock_unixcoder.tokenize.assert_called_once_with(["b"], max_length=512)
 
 
 @pytest.mark.skipif(not _has_semantic_deps(), reason="torch/transformers not installed")
@@ -232,7 +233,86 @@ def test_embed_code_batch_respects_batch_size(
         results = embed_code_batch(snippets, batch_size=2)
 
     assert len(results) == 5
-    assert mock_unixcoder.tokenize.call_count == 3
+    batches = [call.args[0] for call in mock_unixcoder.call_args_list]
+    assert [batch.shape[0] for batch in batches] == [2, 2, 1]
+    # Token ids index the embedding table, so the padding must be one of them.
+    assert not any(batch.is_floating_point() for batch in batches)
+
+
+PAD = 1
+
+
+def _embed_recording_batches(
+    model: MagicMock, lengths: list[int], **kwargs: int
+) -> tuple[list[list[float]], list[list[list[int]]]]:
+    """Embed one snippet of each token length on a fake model that answers a
+    row with its token count and first token; the batches the model was given
+    come back beside the vectors."""
+    import torch
+
+    from codebase_rag.embedder import embed_code_batch
+
+    snippets = [f"{index}:{length}" for index, length in enumerate(lengths)]
+    batches: list[list[list[int]]] = []
+
+    def tokenize(
+        inputs: list[str], max_length: int = 512, padding: bool = False
+    ) -> list[list[int]]:
+        rows = []
+        for snippet in inputs:
+            index, length = map(int, snippet.split(":"))
+            row = [100 + index] * min(length, max_length)
+            rows.append(row + [PAD] * (max_length - len(row)) if padding else row)
+        return rows
+
+    def forward(ids: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        batches.append(ids.tolist())
+        return ids, torch.stack([ids.ne(PAD).sum(1), ids[:, 0]], dim=1).float()
+
+    model.config.pad_token_id = PAD
+    model.tokenize.side_effect = tokenize
+    model.side_effect = forward
+    with patch("codebase_rag.embedder.get_model", return_value=model):
+        return embed_code_batch(snippets, **kwargs), batches
+
+
+@pytest.mark.skipif(not _has_semantic_deps(), reason="torch/transformers not installed")
+def test_a_short_snippet_is_not_run_at_a_long_ones_width(
+    mock_unixcoder: MagicMock,
+) -> None:
+    _, batches = _embed_recording_batches(mock_unixcoder, [10, 500, 12, 70])
+    widths = {len(row): len(batch) for batch in batches for row in batch}
+    assert widths == {64: 2, 128: 1, 512: 1}
+
+
+@pytest.mark.skipif(not _has_semantic_deps(), reason="torch/transformers not installed")
+@pytest.mark.parametrize(
+    ("length", "width"),
+    [(1, 64), (64, 64), (65, 128), (448, 448), (449, 500), (500, 500), (900, 500)],
+)
+def test_a_batch_is_never_wider_than_the_limit_nor_narrower_than_its_rows(
+    length: int, width: int, mock_unixcoder: MagicMock
+) -> None:
+    ((kept, _),), ((row,),) = _embed_recording_batches(
+        mock_unixcoder, [length], max_length=500
+    )
+    assert len(row) == width
+    # Nothing but padding was added, and nothing under the limit was cut.
+    assert kept == min(length, 500)
+
+
+@pytest.mark.skipif(not _has_semantic_deps(), reason="torch/transformers not installed")
+def test_vectors_come_back_in_the_order_of_their_snippets(
+    mock_unixcoder: MagicMock,
+) -> None:
+    lengths = [300, 5, 130, 64, 65, 300, 7, 512, 5]
+    vectors, batches = _embed_recording_batches(mock_unixcoder, lengths, batch_size=2)
+    assert vectors == [
+        [float(length), 100.0 + index] for index, length in enumerate(lengths)
+    ]
+    # The control: grouping did reorder the rows, and kept to the batch size.
+    assert [row[0] - 100 for batch in batches for row in batch] != list(range(9))
+    assert max(map(len, batches)) == 2
 
 
 def test_embedding_cache_persistence_roundtrip() -> None:

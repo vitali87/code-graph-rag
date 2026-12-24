@@ -71,6 +71,11 @@ HTTP_OK = 200
 
 UNIXCODER_MODEL = "microsoft/unixcoder-base"
 EMBEDDING_DEFAULT_BATCH_SIZE = 64
+# A batch is as wide as its longest snippet rounded up to a multiple of this.
+# On CPU such widths return the vectors a batch padded to the full length
+# does, bit for bit, where a snippet's exact length differs in the last
+# digits; and a GPU, which prepares itself for each shape, meets few of them.
+EMBEDDING_WIDTH_STEP = 64
 EMBEDDING_PROGRESS_MIN_SECONDS = 10
 EMBEDDING_CACHE_FILENAME = ".embedding_cache.json"
 

@@ -39,6 +39,7 @@ def mock_unixcoder() -> MagicMock:
     mock_param = MagicMock()
     mock_param.device = "cpu"
     mock_model.parameters.return_value = iter([mock_param])
+    mock_model.config.pad_token_id = 1
 
     return mock_model
 

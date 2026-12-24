@@ -1,0 +1,18 @@
+$ cgr -q graph definition bcrypt-elixir.lib.bcrypt.base_ex.hash_nif --project bcrypt-elixir --repo-path '<root>'
+status: 0
+--- stdout
+{
+  "decorators": [],
+  "docstring": null,
+  "end_line": 61,
+  "found": true,
+  "label": "Function",
+  "name": "hash_nif",
+  "name_line": 61,
+  "path": "lib/bcrypt/base.ex",
+  "qualified_name": "bcrypt-elixir.lib.bcrypt.base_ex.hash_nif",
+  "source": "def hash_nif(_, _), do: :erlang.nif_error(:not_loaded)",
+  "start_col": null,
+  "start_line": 61
+}
+--- stderr

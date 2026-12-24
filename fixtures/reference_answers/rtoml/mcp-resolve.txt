@@ -1,0 +1,33 @@
+> tools/call resolve {"target": "deserialize"}
+isError: false
+--- text
+[
+  {
+    "label": "Function",
+    "qualified_name": "rtoml.python.rtoml._rtoml.deserialize",
+    "path": "python/rtoml/_rtoml.pyi",
+    "start_line": 5,
+    "end_line": 5
+  },
+  {
+    "label": "Method",
+    "qualified_name": "rtoml.src.de.PyDeserializer.deserialize",
+    "path": "src/de.rs",
+    "start_line": 29,
+    "end_line": 34
+  },
+  {
+    "label": "Method",
+    "qualified_name": "rtoml.src.de.PyKeySeed.deserialize",
+    "path": "src/de.rs",
+    "start_line": 151,
+    "end_line": 156
+  },
+  {
+    "label": "Function",
+    "qualified_name": "rtoml.src.lib.deserialize",
+    "path": "src/lib.rs",
+    "start_line": 18,
+    "end_line": 22
+  }
+]
