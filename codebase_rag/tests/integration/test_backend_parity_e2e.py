@@ -5,8 +5,7 @@ that those statements are ACCEPTED and mean the same thing. Each test
 takes the ingestor fixture by name and runs identical assertions, so a
 divergence shows up as one engine failing a test the other passes.
 
-The Neo4j tests skip without Docker or the optional `neo4j` package;
-`neo4j_container` handles both.
+The Neo4j and ArcadeDB fixtures need the optional `neo4j` driver and Docker.
 """
 
 from __future__ import annotations
@@ -14,12 +13,13 @@ from __future__ import annotations
 import pytest
 
 from codebase_rag.constants import NODE_UNIQUE_CONSTRAINTS
-from codebase_rag.graph_dialects import DIALECT_NEO4J
+from codebase_rag.exceptions import ReadOnlyQueryError
+from codebase_rag.graph_dialects import DIALECT_ARCADEDB, DIALECT_NEO4J
 from codebase_rag.services.graph_service import MemgraphIngestor
 
 pytestmark = pytest.mark.integration
 
-BACKENDS = ("memgraph_ingestor", "neo4j_ingestor")
+BACKENDS = ("memgraph_ingestor", "neo4j_ingestor", "arcadedb_ingestor")
 
 
 @pytest.fixture
@@ -86,7 +86,7 @@ class TestSchemaSetup:
         created under a name this code would never derive.
         """
         legacy = ingestor._dialect.create_constraint("Folder", "path")
-        if ingestor._dialect.name == DIALECT_NEO4J:
+        if ingestor._dialect.name in (DIALECT_NEO4J, DIALECT_ARCADEDB):
             # Punctuation on purpose: an unquoted DROP of this name is a
             # CypherSyntaxError, and `ensure_constraints` would swallow it.
             legacy = (
@@ -184,3 +184,16 @@ class TestProjectLifecycle:
         assert "proj" not in ingestor.list_projects()
         ingestor.clean_database()
         assert ingestor.fetch_all("MATCH (n) RETURN count(n) AS c")[0]["c"] == 0
+
+
+def test_arcadedb_read_plan_tracks_the_real_server(
+    arcadedb_ingestor: MemgraphIngestor,
+) -> None:
+    graph = arcadedb_ingestor
+    graph.execute_write("CREATE (:Function {qualified_name: 'app.start'})")
+    assert graph.fetch_read_only(
+        "MATCH (f:Function) RETURN f.qualified_name AS name LIMIT 5"
+    ) == [{"name": "app.start"}]
+    with pytest.raises(ReadOnlyQueryError):
+        graph.fetch_read_only("MATCH (f:Function) DELETE f")
+    assert graph.fetch_all("MATCH (f:Function) RETURN count(f) AS n") == [{"n": 1}]
