@@ -8048,7 +8048,18 @@ class CallResolver:
             owner, _, item = target.rpartition(cs.SEPARATOR_DOT)
             owner_map = self.import_processor.import_mapping.get(owner)
             if not owner_map:
-                return None, False
+                # A re-export may name the crate itself, as in
+                # `pub extern crate grep_regex as regex`. Follow that hop
+                # before looking up `regex::RegexMatcher` at the crate root.
+                parent, _, alias = owner.rpartition(cs.SEPARATOR_DOT)
+                module = self.import_processor.import_mapping.get(parent, {}).get(alias)
+                if not module or module not in self.import_processor.import_mapping:
+                    return None, False
+                target = f"{module}{cs.SEPARATOR_DOT}{item}"
+                if target in seen:
+                    return None, False
+                seen.add(target)
+                continue
             hidden = self._rust_names_hidden_from_glob(owner, via_glob_from)
             if (hop := owner_map.get(item)) is not None:
                 if item in hidden:
@@ -9253,23 +9264,11 @@ class CallResolver:
                 spelled := self._rust_module_path_type(class_qn, module_qn)
             ) is not None:
                 return spelled
-        rust_parts = class_qn.split(cs.SEPARATOR_DOUBLE_COLON)
-        class_name = rust_parts[-1]
-
-        # A Rust receiver type may be a struct (Class), an enum (`Frame`), or a
-        # type alias, all of which carry impl methods; match any of them, else an
-        # enum-typed receiver fails to resolve and its type reads as external,
-        # wrongly suppressing the trie fallback.
-        matching_qns = self.function_registry.find_ending_with(class_name)
-        return next(
-            (
-                qn
-                for qn in matching_qns
-                if self.function_registry.get(qn) in _RS_TYPE_NODE_TYPES
-                and (module_qn is None or self._rust_crate_reaches(module_qn, qn))
-            ),
-            class_qn,
-        )
+        # A missing path cannot select whichever same-named type was
+        # registered first. Keep an unresolved path when there is no
+        # unique candidate, just as for an external receiver.
+        name = class_qn.rsplit(cs.SEPARATOR_DOUBLE_COLON, 1)[-1]
+        return self._rust_reachable_type(name, module_qn) or class_qn
 
     def _rust_module_path_type(self, path: str, module_qn: str) -> str | None:
         """The registered type a module path written in `module_qn` names.
@@ -9942,9 +9941,19 @@ class CallResolver:
                     module_qn,
                 )
                 continue
-            current_type = self._member_hop_type(
+            returned = self._member_hop_type(
                 current_type, method, module_qn, language, caller_qn
             )
+            if language == cs.SupportedLanguage.RUST and returned:
+                # A builder that returns its own type keeps its defining
+                # crate even beside another crate's identical API.
+                owner = self._chain_class_qn(current_type, module_qn, caller_qn)
+                scope, _, leaf = owner.rpartition(cs.SEPARATOR_DOT)
+                if returned == leaf:
+                    returned = owner
+                elif scope and cs.SEPARATOR_DOUBLE_COLON in returned:
+                    returned = self._rust_module_path_type(returned, scope) or returned
+            current_type = returned
         return current_type
 
     def _member_hop_type(
@@ -10658,6 +10667,14 @@ class CallResolver:
             # cannot see uniquely (a package's, or two libraries') is no
             # same-named class found anywhere else in the project.
             return self._dart_visible_type(field_type, owner_module) or ""
+        if language == cs.SupportedLanguage.RUST and field_type.partition(
+            cs.SEPARATOR_DOUBLE_COLON
+        )[0] in (cs.KEYWORD_SELF, cs.KEYWORD_SUPER):
+            # A relative path starts in the inline module that owns the
+            # struct, which can be several levels below its source file.
+            scope = owner_qn.rpartition(cs.SEPARATOR_DOT)[0]
+            if scope:
+                return self._rust_module_path_type(field_type, scope) or field_type
         # A Rust struct inside an inline `mod` reads that mod's `use` before
         # the file's, so the owner stands where a caller would.
         return self._chain_class_qn(
@@ -11595,30 +11612,48 @@ class CallResolver:
         # stem shadowing its class name) cannot mask the real class.
         if (package_type := self._go_package_type(class_name, module_qn)) is not None:
             return package_type
-        resolved = resolve_class_name(
+        if self._module_language(module_qn) == cs.SupportedLanguage.RUST:
+            return self._rust_written_type(
+                class_name, module_qn
+            ) or self._rust_reachable_type(class_name, module_qn)
+        return resolve_class_name(
             self._dealias_type(class_name),
             module_qn,
             self.import_processor,
             self.function_registry,
             require_registered=True,
         )
-        if resolved is None or self._rust_crate_reaches(module_qn, resolved):
-            return resolved
-        # Only the last step, the search by simple name, can land in a crate
-        # the caller cannot depend on; search again among those it can.
-        return self._rust_reachable_type(class_name, module_qn)
 
-    def _rust_reachable_type(self, name: str, module_qn: str) -> str | None:
-        matches = [
-            qn
-            for qn in self.function_registry.find_ending_with(name)
-            if self.function_registry.get(qn) in _RS_TYPE_NODE_TYPES
-            and self._rust_crate_reaches(module_qn, qn)
-        ]
-        own = [qn for qn in matches if qn.startswith(f"{module_qn}{cs.SEPARATOR_DOT}")]
-        if own:
-            return min(own, key=len)
-        return matches[0] if matches else None
+    def _rust_reachable_type(self, name: str, module_qn: str | None) -> str | None:
+        """Only one type at the nearest reachable scope can win by name."""
+        imports = self.import_processor
+        package = imports._rust_package_of(module_qn) if module_qn else None
+        local: list[str] = []
+        reachable: list[str] = []
+        for qn in self.function_registry.find_ending_with(name):
+            if self.function_registry.get(qn) not in _RS_TYPE_NODE_TYPES:
+                continue
+            if module_qn and not self._rust_crate_reaches(module_qn, qn):
+                continue
+            owner = imports._rust_package_of(qn)
+            if owner is not None:
+                # Integration tests, examples and benchmarks are separate
+                # targets even when they share the library's Cargo.toml.
+                parts = qn.split(cs.SEPARATOR_DOT)
+                start = len(owner) + 1
+                if start < len(parts) and parts[start] in cs.RS_AUTO_TARGET_DIRS:
+                    # Tests can declare a sibling helper via `mod util;`.
+                    prefix = cs.SEPARATOR_DOT.join(parts[: start + 1])
+                    if not module_qn or not module_qn.startswith(
+                        f"{prefix}{cs.SEPARATOR_DOT}"
+                    ):
+                        continue
+            if package is not None and owner == package:
+                local.append(qn)
+            else:
+                reachable.append(qn)
+        matches = local or reachable
+        return matches[0] if len(matches) == 1 else None
 
     def _rust_crate_reaches(self, module_qn: str, target_qn: str) -> bool:
         # Rust to Rust only: every other language's candidates, and a module

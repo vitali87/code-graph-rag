@@ -60,9 +60,8 @@ class RustTypeInferenceEngine:
         return var_types
 
     def build_field_type_map(self, class_node: Node) -> dict[str, str]:
-        # Map a struct's field names to their bare type names (`struct Handler
-        # { shutdown: Shutdown }` -> {"shutdown": "Shutdown"}), so a field-hop
-        # receiver (`self.shutdown.is_shutdown()`) resolves.
+        # Fields are resolved in the declaring module. Keep the path there
+        # so `ignore::DirEntry` cannot bind to an example's own DirEntry.
         fields: dict[str, str] = {}
         field_list = class_node.child_by_field_name(cs.FIELD_BODY)
         if field_list is None or field_list.type != cs.TS_RS_FIELD_DECLARATION_LIST:
@@ -75,7 +74,7 @@ class RustTypeInferenceEngine:
             if name_node is None or type_node is None:
                 continue
             if (name := safe_decode_text(name_node)) and (
-                type_name := self._bare_type_name(type_node)
+                type_name := self._binding_type_name(type_node)
             ):
                 fields[name] = type_name
         return fields

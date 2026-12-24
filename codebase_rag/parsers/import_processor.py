@@ -8207,7 +8207,7 @@ class ImportProcessor:
     def _parse_rust_imports(self, captures: dict, module_qn: str) -> None:
         self.drop_rust_module_import_state(module_qn)
         for import_node in captures.get(cs.CAPTURE_IMPORT, []):
-            if import_node.type == cs.TS_USE_DECLARATION:
+            if import_node.type in cs.SPEC_RS_IMPORT_TYPES:
                 self._parse_rust_use_declaration(import_node, module_qn)
 
     def _parse_rust_use_declaration(self, use_node: Node, module_qn: str) -> None:
@@ -8237,12 +8237,24 @@ class ImportProcessor:
             else module_qn
         )
         sub_scope = scope_node is not None or scope_parts != []
-        local_mods = rs_utils.enclosing_mod_names(use_node)
+        # An extern crate declaration explicitly names a dependency.
+        # Only a use path can start at a same-named local module.
+        local_mods = (
+            frozenset()
+            if use_node.type == cs.TS_RS_EXTERN_CRATE_DECLARATION
+            else rs_utils.enclosing_mod_names(use_node)
+        )
         resolved_imports: dict[str, str] = {}
         for imported_name, full_path in imports.items():
             resolved = self._rewrite_rust_local_use_path(
                 full_path, resolve_qn, local_mods
             )
+            if (
+                use_node.type == cs.TS_RS_EXTERN_CRATE_DECLARATION
+                and resolved == full_path
+            ):
+                # Only a workspace crate supplies a module we can follow.
+                continue
             if imported_name.startswith(cs.RS_SELF_MODULE_PREFIX):
                 imported_name = imported_name[len(cs.RS_SELF_MODULE_PREFIX) :]
                 # A `{self}` item binds a MODULE, which lives in Rust's type
