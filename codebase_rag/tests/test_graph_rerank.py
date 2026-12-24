@@ -213,7 +213,8 @@ def _degrees_via_shipped_semantics(
             continue
         if source == target:  # id(a) <> id(b)
             continue
-        kinds.setdefault(tuple(sorted((source, target))), set()).add(rel_type)
+        left, right = sorted((source, target))
+        kinds.setdefault((left, right), set()).add(rel_type)
 
     degrees: dict[str, int] = {}
     for (left, right), types in kinds.items():
@@ -304,3 +305,24 @@ def test_repeated_and_distinct_types_are_told_apart() -> None:
     assert _degrees_via_shipped_semantics(distinct, in_set) == {"a": 2, "b": 2}
     assert _degrees_via_eval_adjacency(repeated, in_set) == {"a": 1, "b": 1}
     assert _degrees_via_eval_adjacency(distinct, in_set) == {"a": 2, "b": 2}
+
+
+def test_reranker_uses_the_same_cosine_gaps_in_the_eval_and_search() -> None:
+    from evals.semantic_search import reranked_semantic_ranking
+
+    scores = {"question": {"answer": 0.91, "peer": 0.90, "helper": 0.89}}
+    baseline = {query: list(hits) for query, hits in scores.items()}
+    edges = {"peer": {"helper": {"CALLS"}}, "helper": {"peer": {"CALLS"}}}
+    candidates = list(scores["question"])
+    hits = rerank_by_graph_proximity(
+        _ingestor({0: 0, 1: 1, 2: 1}),
+        list(enumerate(scores["question"].values())),
+    )
+    expected = [candidates[hit.node_id] for hit in hits]
+    assert expected == ["peer", "helper", "answer"]
+    assert (
+        reranked_semantic_ranking(baseline, edges, cosine_scores=scores)["question"]
+        == expected
+    )
+    # Rank alone makes these gaps 0.5, too wide for the boost to cross.
+    assert reranked_semantic_ranking(baseline, edges) == baseline
