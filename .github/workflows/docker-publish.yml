@@ -1,6 +1,17 @@
 name: Docker Publish
 
 on:
+  pull_request:
+    paths:
+      - 'Dockerfile'
+      - '.dockerignore'
+      - '.python-version'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - 'rust/cgr_graph_rs/**'
+      - '.cargo/config.toml'
+      - 'scripts/distrust_ca_roots.sh'
+      - '.github/workflows/docker-publish.yml'
   release:
     types: [published]
   push:
@@ -15,7 +26,34 @@ env:
 permissions: read-all
 
 jobs:
+  # Build the final image on the native runner. Keep PRs out of the
+  # privileged job, including its release gate, registry login and attestation.
+  build-pr:
+    if: github.event_name == 'pull_request'
+    runs-on: >-
+      ${{ vars.CI_DOCKER_POOL == 'cgr-aci-docker' && github.actor == github.repository_owner &&
+          github.ref_type != 'tag' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+          format('cgr-aci-{0}-d{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+
   build-and-push:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:

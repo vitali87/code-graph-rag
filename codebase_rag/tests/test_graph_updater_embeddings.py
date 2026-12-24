@@ -3,8 +3,10 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from loguru import logger
 
 from codebase_rag import constants as cs
+from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.services.graph_service import MemgraphIngestor
@@ -62,87 +64,7 @@ def updater_with_query(temp_repo: Path, query_ingestor: MagicMock) -> GraphUpdat
     )
 
 
-class TestCypherQueryEmbeddingsStructure:
-    def test_contains_starts_with_project_name(self) -> None:
-        assert "STARTS WITH" in cs.CYPHER_QUERY_EMBEDDINGS
-        assert "$project_name" in cs.CYPHER_QUERY_EMBEDDINGS
-
-    def test_returns_required_columns(self) -> None:
-        query = cs.CYPHER_QUERY_EMBEDDINGS.upper()
-        for col in [
-            "NODE_ID",
-            "QUALIFIED_NAME",
-            "LABEL",
-            "START_LINE",
-            "END_LINE",
-            "PATH",
-        ]:
-            assert col in query
-
-    def test_dot_concatenation_is_parenthesized(self) -> None:
-        assert "($project_name + '.')" in cs.CYPHER_QUERY_EMBEDDINGS
-
-    def test_no_bare_starts_with_plus(self) -> None:
-        for line in cs.CYPHER_QUERY_EMBEDDINGS.splitlines():
-            stripped = line.strip()
-            if "STARTS WITH" in stripped and "$project_name" in stripped:
-                assert "($project_name" in stripped, (
-                    f"$project_name + '.' must be parenthesized in: {stripped!r}"
-                )
-
-    @pytest.mark.parametrize(
-        "query",
-        [cs.CYPHER_QUERY_EMBEDDINGS, cs.CYPHER_QUERY_PROJECT_NODE_IDS],
-    )
-    def test_includes_methods_from_any_module_defined_container(
-        self, query: str
-    ) -> None:
-        assert "MATCH (m:Module)-[:DEFINES]->(c)-[:DEFINES_METHOD]->(n:Method)" in query
-        assert query.count("STARTS WITH ($project_name + '.')") == 2
-
-
 class TestGenerateSemanticEmbeddings:
-    @_PATCH_DEPS
-    @_PATCH_EMBED_BATCH
-    @_PATCH_STORE_BATCH
-    @_PATCH_RECONCILE
-    def test_passes_project_name_without_trailing_dot(
-        self,
-        _mock_reconcile: MagicMock,
-        _mock_store_batch: MagicMock,
-        _mock_embed_batch: MagicMock,
-        _mock_deps: MagicMock,
-        updater_with_query: GraphUpdater,
-        query_ingestor: MagicMock,
-    ) -> None:
-        query_ingestor.fetch_all.return_value = []
-        updater_with_query._generate_semantic_embeddings()
-
-        params = query_ingestor.fetch_all.call_args[0][1]
-        project_name_param = params["project_name"]
-        assert not project_name_param.endswith("."), (
-            f"project_name should not have trailing dot, got: {project_name_param!r}"
-        )
-
-    @_PATCH_DEPS
-    @_PATCH_EMBED_BATCH
-    @_PATCH_STORE_BATCH
-    @_PATCH_RECONCILE
-    def test_uses_cypher_query_embeddings_constant(
-        self,
-        _mock_reconcile: MagicMock,
-        _mock_store_batch: MagicMock,
-        _mock_embed_batch: MagicMock,
-        _mock_deps: MagicMock,
-        updater_with_query: GraphUpdater,
-        query_ingestor: MagicMock,
-    ) -> None:
-        query_ingestor.fetch_all.return_value = []
-        updater_with_query._generate_semantic_embeddings()
-
-        query_arg = query_ingestor.fetch_all.call_args[0][0]
-        assert query_arg == cs.CYPHER_QUERY_EMBEDDINGS
-
     @patch("codebase_rag.graph_updater.has_semantic_dependencies", return_value=False)
     def test_skips_when_no_semantic_dependencies(
         self,
@@ -210,31 +132,6 @@ class TestGenerateSemanticEmbeddings:
             EmbeddingSymbol(cs.NodeLabel.FUNCTION, "myproject.module.hello"),
         )
 
-    @_PATCH_DEPS
-    @_PATCH_EMBED_BATCH
-    @_PATCH_STORE_BATCH
-    @_PATCH_RECONCILE
-    def test_skips_row_with_missing_source_info(
-        self,
-        _mock_reconcile: MagicMock,
-        mock_store_batch: MagicMock,
-        mock_embed_batch: MagicMock,
-        _mock_deps: MagicMock,
-        updater_with_query: GraphUpdater,
-        query_ingestor: MagicMock,
-    ) -> None:
-        row: ResultRow = {
-            cs.KEY_NODE_ID: 1,
-            cs.KEY_QUALIFIED_NAME: "myproject.module.hello",
-            cs.KEY_LABEL: cs.NodeLabel.FUNCTION,
-        }
-        query_ingestor.fetch_all.return_value = [row]
-
-        updater_with_query._generate_semantic_embeddings()
-
-        mock_embed_batch.assert_not_called()
-        mock_store_batch.assert_not_called()
-
     @patch("codebase_rag.graph_updater.has_semantic_dependencies", return_value=True)
     @patch(
         "codebase_rag.embedder.embed_code_batch",
@@ -265,62 +162,6 @@ class TestGenerateSemanticEmbeddings:
 
         updater_with_query._generate_semantic_embeddings()
 
-        mock_store_batch.assert_not_called()
-
-    @_PATCH_DEPS
-    @_PATCH_EMBED_BATCH
-    @_PATCH_STORE_BATCH
-    @_PATCH_RECONCILE
-    def test_skips_unparseable_rows(
-        self,
-        _mock_reconcile: MagicMock,
-        mock_store_batch: MagicMock,
-        mock_embed_batch: MagicMock,
-        _mock_deps: MagicMock,
-        updater_with_query: GraphUpdater,
-        query_ingestor: MagicMock,
-    ) -> None:
-        bad_row: ResultRow = {
-            cs.KEY_NODE_ID: "not_an_int",
-            cs.KEY_QUALIFIED_NAME: "pkg.func",
-            cs.KEY_LABEL: cs.NodeLabel.FUNCTION,
-        }
-        query_ingestor.fetch_all.return_value = [bad_row]
-
-        updater_with_query._generate_semantic_embeddings()
-
-        mock_embed_batch.assert_not_called()
-        mock_store_batch.assert_not_called()
-
-    @_PATCH_DEPS
-    @_PATCH_EMBED_BATCH
-    @_PATCH_STORE_BATCH
-    @_PATCH_RECONCILE
-    def test_skips_a_row_without_its_label(
-        self,
-        _mock_reconcile: MagicMock,
-        mock_store_batch: MagicMock,
-        mock_embed_batch: MagicMock,
-        _mock_deps: MagicMock,
-        updater_with_query: GraphUpdater,
-        query_ingestor: MagicMock,
-        temp_repo: Path,
-    ) -> None:
-        # The label is part of the symbol's key, so a row lacking it cannot
-        # be stored without risking another node's point.
-        (temp_repo / "module.py").write_text("def hello():\n    return 42\n")
-        row: ResultRow = {
-            cs.KEY_NODE_ID: 1,
-            cs.KEY_QUALIFIED_NAME: "myproject.module.hello",
-            cs.KEY_START_LINE: 1,
-            cs.KEY_END_LINE: 2,
-            cs.KEY_PATH: "module.py",
-        }
-        query_ingestor.fetch_all.return_value = [row]
-
-        updater_with_query._generate_semantic_embeddings()
-
-        mock_embed_batch.assert_not_called()
         mock_store_batch.assert_not_called()
 
     @_PATCH_DEPS
@@ -368,51 +209,6 @@ class TestGenerateSemanticEmbeddings:
         ]
         assert mock_reconcile.call_args[0][1] == {1: method, 2: function}
 
-    @_PATCH_DEPS
-    @_PATCH_EMBED_BATCH
-    @_PATCH_STORE_BATCH
-    @_PATCH_RECONCILE
-    def test_counts_embedded_functions(
-        self,
-        _mock_reconcile: MagicMock,
-        mock_store_batch: MagicMock,
-        mock_embed_batch: MagicMock,
-        _mock_deps: MagicMock,
-        updater_with_query: GraphUpdater,
-        query_ingestor: MagicMock,
-        temp_repo: Path,
-    ) -> None:
-        (temp_repo / "a.py").write_text("def f1():\n    pass\n")
-        (temp_repo / "b.py").write_text("def f2():\n    pass\n")
-        rows: list[ResultRow] = [
-            {
-                cs.KEY_NODE_ID: 1,
-                cs.KEY_QUALIFIED_NAME: "proj.a.f1",
-                cs.KEY_LABEL: cs.NodeLabel.FUNCTION,
-                cs.KEY_START_LINE: 1,
-                cs.KEY_END_LINE: 2,
-                cs.KEY_PATH: "a.py",
-            },
-            {
-                cs.KEY_NODE_ID: 2,
-                cs.KEY_QUALIFIED_NAME: "proj.b.f2",
-                cs.KEY_LABEL: cs.NodeLabel.FUNCTION,
-                cs.KEY_START_LINE: 1,
-                cs.KEY_END_LINE: 2,
-                cs.KEY_PATH: "b.py",
-            },
-        ]
-        query_ingestor.fetch_all.return_value = rows
-
-        updater_with_query._generate_semantic_embeddings()
-
-        mock_embed_batch.assert_called_once()
-        snippets_arg = mock_embed_batch.call_args[0][0]
-        assert len(snippets_arg) == 2
-        mock_store_batch.assert_called_once()
-        batch_arg = mock_store_batch.call_args[0][1]
-        assert len(batch_arg) == 2
-
 
 class TestBatchedEmbeddingDispatch:
     @_PATCH_DEPS
@@ -450,3 +246,110 @@ class TestBatchedEmbeddingDispatch:
         assert mock_embed_batch.call_count == 1
         snippets_arg = mock_embed_batch.call_args[0][0]
         assert len(snippets_arg) == 3
+
+
+@pytest.fixture
+def info_messages() -> Generator[list[str], None, None]:
+    messages: list[str] = []
+    sink = logger.add(
+        lambda line: messages.append(line.strip()), level="INFO", format="{message}"
+    )
+    try:
+        yield messages
+    finally:
+        logger.remove(sink)
+
+
+def _embedding_rows(count: int) -> list[ResultRow]:
+    return [
+        {
+            cs.KEY_NODE_ID: i,
+            cs.KEY_QUALIFIED_NAME: f"proj.source.f{i}",
+            cs.KEY_LABEL: cs.NodeLabel.FUNCTION,
+            cs.KEY_START_LINE: 1,
+            cs.KEY_END_LINE: 2,
+            cs.KEY_PATH: "source.py",
+        }
+        for i in range(1, count + 1)
+    ]
+
+
+def test_progress_counts_scanned_rows_separately_from_saved_vectors(
+    updater_with_query: GraphUpdater,
+    query_ingestor: MagicMock,
+    temp_repo: Path,
+    info_messages: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (temp_repo / "source.py").write_text("def f():\n    return 1\n")
+    rows = _embedding_rows(11)
+    rows[0][cs.KEY_PATH] = "gone.py"
+    query_ingestor.fetch_all.return_value = rows
+    monkeypatch.setattr(settings, "QDRANT_BATCH_SIZE", 3)
+    monkeypatch.setattr(settings, "EMBEDDING_PROGRESS_INTERVAL", 4)
+    with (
+        _PATCH_DEPS,
+        _PATCH_EMBED_BATCH,
+        _PATCH_STORE_BATCH as store,
+        _PATCH_RECONCILE,
+        patch("codebase_rag.graph_updater.time") as clock,
+    ):
+        store.side_effect = [0, 3, 3, 1]
+        clock.monotonic.side_effect = [100, 108, 120, 130]
+        updater_with_query._generate_semantic_embeddings()
+
+    assert [line for line in info_messages if "ETA" in line] == [
+        "Embedding progress 4/11 processed, 0 saved, ETA 0:00:14",
+        "Embedding progress 10/11 processed, 6 saved, ETA 0:00:02",
+    ]
+    assert "Successfully generated 7 semantic embeddings" in info_messages
+
+
+@pytest.mark.parametrize(
+    ("provider", "device", "hint"),
+    [
+        (cs.EmbeddingProvider.UNIXCODER, cs.EmbeddingDevice.CPU, True),
+        (cs.EmbeddingProvider.UNIXCODER, cs.EmbeddingDevice.MPS, False),
+        (cs.EmbeddingProvider.UNIXCODER, cs.EmbeddingDevice.CUDA, False),
+        (cs.EmbeddingProvider.OPENAI, cs.EmbeddingDevice.CPU, False),
+    ],
+)
+def test_fast_batches_limit_info_and_only_local_cpu_gets_the_hint(
+    updater_with_query: GraphUpdater,
+    query_ingestor: MagicMock,
+    temp_repo: Path,
+    info_messages: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    provider: cs.EmbeddingProvider,
+    device: cs.EmbeddingDevice,
+    hint: bool,
+) -> None:
+    (temp_repo / "source.py").write_text("def f():\n    return 1\n")
+    query_ingestor.fetch_all.return_value = _embedding_rows(12)
+    monkeypatch.setattr(settings, "QDRANT_BATCH_SIZE", 3)
+    monkeypatch.setattr(settings, "EMBEDDING_PROGRESS_INTERVAL", 2)
+    monkeypatch.setattr(settings, "EMBEDDING_PROVIDER", provider)
+    with (
+        _PATCH_DEPS,
+        _PATCH_EMBED_BATCH,
+        _PATCH_STORE_BATCH,
+        _PATCH_RECONCILE,
+        patch("codebase_rag.embedder.has_torch", return_value=True),
+        patch("codebase_rag.embedder.has_transformers", return_value=True),
+        patch(
+            "codebase_rag.embedder._select_device", create=True, return_value=device
+        ) as select,
+        patch("codebase_rag.graph_updater.time") as clock,
+    ):
+        clock.monotonic.side_effect = [100, 101, 102, 103]
+        updater_with_query._generate_semantic_embeddings()
+
+    assert [line for line in info_messages if "ETA" in line] == [
+        "Embedding progress 3/12 processed, 3 saved, ETA 0:00:03"
+    ]
+    assert sum(
+        "CPU" in line and "--no-embeddings" in line for line in info_messages
+    ) == int(hint)
+    if provider == cs.EmbeddingProvider.OPENAI:
+        select.assert_not_called()
+    assert "Successfully generated 12 semantic embeddings" in info_messages

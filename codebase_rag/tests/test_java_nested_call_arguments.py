@@ -10,69 +10,27 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.conftest import get_relationships
 
-_SOURCE = """
-class Wrong {{ }}
-class Right {{ }}
-class Factory {{
-    public Wrong make(int n) {{ return new Wrong(); }}
-    public Right make(String s) {{ return new Right(); }}
-    public void take(Wrong wrong) {{ }}
-    public void take(Right right) {{ }}
-}}
-public class Main {{
-    public static void main(String[] args) {{
-        Factory factory = new Factory();
-        {call}
-    }}
-}}
-"""
 
-
-def _targets(project: Path, mock_ingestor: MagicMock, source: str) -> set[str]:
+def _call_edges(project: Path, source: str) -> set[tuple[str, str]]:
     (project / "src").mkdir(parents=True)
     (project / "src" / "Main.java").write_text(source, encoding="utf-8")
     parsers, queries = load_parsers()
+    mock = MagicMock()
     GraphUpdater(
-        ingestor=mock_ingestor, repo_path=project, parsers=parsers, queries=queries
+        ingestor=mock, repo_path=project, parsers=parsers, queries=queries
     ).run()
-    return {c.args[2][2] for c in get_relationships(mock_ingestor, "CALLS")}
+    return {(c.args[0][2], c.args[2][2]) for c in get_relationships(mock, "CALLS")}
 
 
-def test_nested_call_is_typed_from_its_selected_overload(
-    temp_repo: Path, mock_ingestor: MagicMock
+def _callees(edges: set[tuple[str, str]], caller: str) -> set[str]:
+    return {t for f, t in edges if f.endswith(caller)}
+
+
+def test_nested_call_arguments_overload_selection_field_receiver_and_termination(
+    temp_repo: Path,
 ) -> None:
-    targets = _targets(
+    edges = _call_edges(
         temp_repo / "proj",
-        mock_ingestor,
-        _SOURCE.format(call='factory.take(factory.make("x"));'),
-    )
-    assert "proj.src.Main.Factory.make(String)" in targets
-    assert "proj.src.Main.Factory.take(Right)" in targets
-    assert "proj.src.Main.Factory.take(Wrong)" not in targets
-
-
-def test_the_other_nested_overload_selects_the_other_target(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # The mirror case: the ranking must follow the argument, not the
-    # declaration order of `make`.
-    targets = _targets(
-        temp_repo / "proj",
-        mock_ingestor,
-        _SOURCE.format(call="factory.take(factory.make(1));"),
-    )
-    assert "proj.src.Main.Factory.take(Wrong)" in targets
-    assert "proj.src.Main.Factory.take(Right)" not in targets
-
-
-def test_nested_call_on_a_field_receiver(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # The receiver is a field rather than a local, so it resolves through the
-    # field-type lookup instead of the caller's variable map.
-    targets = _targets(
-        temp_repo / "proj",
-        mock_ingestor,
         """
 class Wrong { }
 class Right { }
@@ -81,54 +39,52 @@ class Factory {
     public Right make(String s) { return new Right(); }
     public void take(Wrong wrong) { }
     public void take(Right right) { }
-}
-public class Main {
-    private Factory factory = new Factory();
-    public void run() {
-        this.factory.take(this.factory.make("x"));
-    }
-}
-""",
-    )
-    assert "proj.src.Main.Factory.take(Right)" in targets
-    assert "proj.src.Main.Factory.take(Wrong)" not in targets
-
-
-def test_a_deeply_nested_argument_chain_terminates(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # Argument typing calls resolution and resolution types arguments, so a
-    # call nested inside its own argument list must not recurse without a
-    # brake; three levels is enough to exercise the descent.
-    targets = _targets(
-        temp_repo / "proj",
-        mock_ingestor,
-        """
-class Factory {
     public String echo(String s) { return s; }
-    public void take(String s) { }
+    public void takeStr(String s) { }
 }
 public class Main {
-    public static void main(String[] args) {
-        Factory factory = new Factory();
-        factory.take(factory.echo(factory.echo(factory.echo("x"))));
+    private Factory fieldFactory = new Factory();
+    public void viaString() {
+        Factory f = new Factory();
+        f.take(f.make("x"));
+    }
+    public void viaInt() {
+        Factory f = new Factory();
+        f.take(f.make(1));
+    }
+    public void viaField() {
+        this.fieldFactory.take(this.fieldFactory.make("x"));
+    }
+    public void deepChain() {
+        Factory f = new Factory();
+        f.takeStr(f.echo(f.echo(f.echo("x"))));
     }
 }
 """,
     )
-    assert "proj.src.Main.Factory.take(String)" in targets
-    assert "proj.src.Main.Factory.echo(String)" in targets
+    via_str = _callees(edges, ".Main.viaString()")
+    assert "proj.src.Main.Factory.make(String)" in via_str
+    assert "proj.src.Main.Factory.take(Right)" in via_str
+    assert "proj.src.Main.Factory.take(Wrong)" not in via_str
+
+    via_int = _callees(edges, ".Main.viaInt()")
+    assert "proj.src.Main.Factory.take(Wrong)" in via_int
+    assert "proj.src.Main.Factory.take(Right)" not in via_int
+
+    via_field = _callees(edges, ".Main.viaField()")
+    assert "proj.src.Main.Factory.take(Right)" in via_field
+    assert "proj.src.Main.Factory.take(Wrong)" not in via_field
+
+    deep = _callees(edges, ".Main.deepChain()")
+    assert "proj.src.Main.Factory.takeStr(String)" in deep
+    assert "proj.src.Main.Factory.echo(String)" in deep
 
 
 def test_field_access_argument_uses_the_active_methods_locals(
-    temp_repo: Path, mock_ingestor: MagicMock
+    temp_repo: Path,
 ) -> None:
-    # `holder` is declared in TWO methods with different types. The base of a
-    # field-access argument must resolve through the CALLER's locals, not a
-    # module-wide name lookup that can land on the other method's variable.
-    targets = _targets(
+    edges = _call_edges(
         temp_repo / "proj",
-        mock_ingestor,
         """
 class Wrong { }
 class Right { }
@@ -151,5 +107,6 @@ public class Main {
 }
 """,
     )
+    targets = _callees(edges, ".Main.run()")
     assert "proj.src.Main.Factory.take(Right)" in targets
     assert "proj.src.Main.Factory.take(Wrong)" not in targets

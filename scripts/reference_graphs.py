@@ -213,7 +213,8 @@ def _index_env(
     # counts as `GO_FRONTEND`. An engine selection arrives only as asked for,
     # through `index_engine`.
     controlled = _setting_env_names() | {
-        name.upper() for name in (*cs.REFERENCE_ENV, cs.REFERENCE_HOME_ENV)
+        name.upper()
+        for name in (*cs.REFERENCE_ENV, cs.REFERENCE_HOME_ENV, cs.REFERENCE_SEED_ENV)
     }
     env = {
         name: value

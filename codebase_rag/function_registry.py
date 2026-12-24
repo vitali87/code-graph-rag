@@ -4,13 +4,23 @@
 # property/object-member/abstract markers, callable params.
 
 import sys
-from collections.abc import Callable, Collection, ItemsView, Iterable, KeysView
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    ItemsView,
+    Iterable,
+    KeysView,
+)
+from contextlib import contextmanager
 
 from . import constants as cs
+from .language_spec import language_family
 from .types_defs import (
     EngineDefinition,
     FunctionRegistry,
     HeldName,
+    LanguageFamily,
     NodeType,
     OverloadSignature,
     QualifiedName,
@@ -43,6 +53,7 @@ class FunctionRegistryTrie:
         "_simple_name_lookup",
         "_ending_with_cache",
         "_ending_with_tails",
+        "_lua_module_members",
         "_duplicates",
         "_variant_columns",
         "_variant_origins",
@@ -72,6 +83,9 @@ class FunctionRegistryTrie:
         "_held_taken",
         "_internal_linkage",
         "_same_definition",
+        "_languages",
+        "_language",
+        "_family",
     )
 
     def __init__(self, simple_name_lookup: SimpleNameLookup | None = None) -> None:
@@ -84,6 +98,7 @@ class FunctionRegistryTrie:
         # instead of scanning the whole cache (issue #1524: a scoped
         # re-ingest of a hub file re-registers thousands of definitions).
         self._ending_with_tails: dict[str, set[str]] = {}
+        self._lua_module_members: dict[str, dict[str, list[QualifiedName]]] = {}
         self._duplicates: dict[QualifiedName, list[QualifiedName]] = {}
         self._variant_columns: dict[QualifiedName, int] = {}
         # The file of each variant registered with one (`origin`).
@@ -142,6 +157,49 @@ class FunctionRegistryTrie:
         # `View.prototype.lookup = function lookup()` is `View.lookup` and
         # module-flat `view.lookup`), each mapped to the other.
         self._same_definition: dict[QualifiedName, set[QualifiedName]] = {}
+        # The language of each definition whose file said (`in_language`,
+        # `mark_language`). One natural name can be held in several
+        # languages: a Python method under a Go module's name takes `@line`
+        # beside Go's function, but it is no duplicate of it (issue #3954).
+        self._languages: dict[QualifiedName, cs.SupportedLanguage] = {}
+        # The language whose definitions are being registered and whose
+        # calls resolved, with its family, while `in_language` holds.
+        self._language: cs.SupportedLanguage | None = None
+        self._family: LanguageFamily | None = None
+
+    @contextmanager
+    def in_language(self, language: cs.SupportedLanguage) -> Generator[None]:
+        """Register and resolve for a file of `language` within the block.
+
+        A definition registered meanwhile is recorded as `language`'s, and
+        `variants` answers only the definitions of its family: a call from Go
+        never reaches a Python method that took `@line` beside Go's function
+        under the same name, nor a Python call Go's function (issue #3954).
+        """
+        held = self._language, self._family
+        self._language, self._family = language, language_family(language)
+        try:
+            yield
+        finally:
+            self._language, self._family = held
+
+    @contextmanager
+    def in_language_of(self, qualified_name: QualifiedName) -> Generator[None]:
+        """`in_language` for the language `qualified_name` was registered
+        in, for a pass that resolves on behalf of a definition rather than a
+        file; nothing for a definition of unknown language."""
+        if (language := self._languages.get(qualified_name)) is None:
+            yield
+            return
+        with self.in_language(language):
+            yield
+
+    def mark_language(
+        self, qualified_name: QualifiedName, language: cs.SupportedLanguage
+    ) -> None:
+        """Record the language of a definition registered outside
+        `in_language`: one read back from the graph, or another engine's."""
+        self._languages[qualified_name] = language
 
     def mark_callable_params(
         self, qualified_name: QualifiedName, params: dict[str, int]
@@ -536,7 +594,28 @@ class FunctionRegistryTrie:
         return twin if twin is not None else self._entries.get(qualified_name)
 
     def variants(self, qualified_name: QualifiedName) -> list[QualifiedName]:
-        return self._duplicates.get(qualified_name, [qualified_name])
+        """Every definition sharing `qualified_name`'s natural name, the
+        natural first, in the family `in_language` resolves for.
+
+        A bucket holds every language's `@line` variants, but only those of
+        one family are duplicates of each other (build variants, overloads,
+        redefinitions); another language's namesake is a different entity.
+        A definition of unknown language stays, and a bucket with nothing in
+        the family is answered whole, as before the languages were told
+        apart.
+        """
+        bucket = self._duplicates.get(qualified_name)
+        if bucket is None:
+            return [qualified_name]
+        if (family := self._family) is None:
+            return bucket
+        languages = self._languages
+        own = [
+            qn
+            for qn in bucket
+            if (language := languages.get(qn)) is None or language in family
+        ]
+        return own or bucket
 
     def register_overload_qn(
         self,
@@ -651,6 +730,9 @@ class FunctionRegistryTrie:
             # value keeps the entry, and the trie already holds the name.
             return
         self._entries[qualified_name] = func_type
+        self._invalidate_lua_modules(qualified_name)
+        if self._language is not None:
+            self._languages[qualified_name] = self._language
 
         simple_name = qualified_name.rsplit(cs.SEPARATOR_DOT, 1)[-1]
         if self._simple_name_lookup is not None:
@@ -727,6 +809,7 @@ class FunctionRegistryTrie:
             return
 
         del self._entries[qualified_name]
+        self._invalidate_lua_modules(qualified_name)
         self._duplicates.pop(qualified_name, None)
         self._type_twins.pop(qualified_name, None)
         # The line this variant claimed is free again, so the next definition
@@ -760,6 +843,7 @@ class FunctionRegistryTrie:
         self._body_scoped_names.discard(qualified_name)
         self._internal_linkage.pop(qualified_name, None)
         self._callable_params.pop(qualified_name, None)
+        self._languages.pop(qualified_name, None)
         self._forget_same_definition(qualified_name)
 
         self._invalidate_ending_with_cache(simple_name)
@@ -810,7 +894,11 @@ class FunctionRegistryTrie:
             del node[part]
 
         is_endpoint = cs.TRIE_QN_KEY in node
-        has_children = any(not key.startswith(cs.TRIE_INTERNAL_PREFIX) for key in node)
+        # A child is any node below, named like a dunder (`__hidden__`) or
+        # not: only the endpoint's own keys hold anything else. Counting
+        # dunder-named parts out pruned a branch whose only definitions sat
+        # under one, which left them registered but out of the trie.
+        has_children = any(isinstance(below, dict) for below in node.values())
         return not has_children and not is_endpoint
 
     def _navigate_to_prefix(self, prefix: str) -> TrieNode | None:
@@ -895,6 +983,36 @@ class FunctionRegistryTrie:
         )
         return [qn for qn, _ in matches]
 
+    def lua_module_members(self, module: str, name: str) -> list[QualifiedName]:
+        """Index a returned table's `M.f` and `M:f` once per Lua module.
+
+        The caller has already tried its known alias. The alias-free lookup
+        needs every matching table (for ambiguity), but no nested members.
+        """
+        if module not in self._lua_module_members:
+            by_name: dict[str, list[QualifiedName]] = {}
+            prefix = f"{module}{cs.SEPARATOR_DOT}"
+            for qn, _ in self.find_with_prefix(module):
+                if qn == module:
+                    continue
+                table, dot, member = qn.removeprefix(prefix).partition(cs.SEPARATOR_DOT)
+                if not dot:
+                    member = table.partition(cs.LUA_METHOD_SEPARATOR)[2]
+                if member and cs.SEPARATOR_DOT not in member:
+                    by_name.setdefault(member, []).append(qn)
+            self._lua_module_members[module] = by_name
+        return list(self._lua_module_members[module].get(name, ()))
+
+    def _invalidate_lua_modules(self, qn: QualifiedName) -> None:
+        if not self._lua_module_members:
+            return
+        # The table is either part of the final segment (M:f) or its own
+        # segment (M.f). No other cached module can contain this member.
+        owner, _, leaf = qn.rpartition(cs.SEPARATOR_DOT)
+        if cs.LUA_METHOD_SEPARATOR in leaf:
+            self._lua_module_members.pop(owner, None)
+        self._lua_module_members.pop(owner.rpartition(cs.SEPARATOR_DOT)[0], None)
+
     def _invalidate_ending_with_cache(self, simple_name: str) -> None:
         if not self._ending_with_cache:
             return
@@ -943,6 +1061,21 @@ class FunctionRegistryTrie:
     def find_with_prefix(self, prefix: str) -> list[tuple[QualifiedName, NodeType]]:
         node = self._navigate_to_prefix(prefix)
         return [] if node is None else self._collect_from_subtree(node)
+
+    def names_under(self, prefix: str) -> list[QualifiedName]:
+        """Every registered qn that is `prefix` or sits beneath it, read off
+        the trie: a part named like a dunder (`__init__`) is a child too,
+        which `find_with_prefix`'s walk passes over. An empty prefix names
+        every qn."""
+        node = self._navigate_to_prefix(prefix)
+        found: list[QualifiedName] = []
+        stack = [node] if node is not None else []
+        while stack:
+            current = stack.pop()
+            if isinstance(qualified_name := current.get(cs.TRIE_QN_KEY), str):
+                found.append(qualified_name)
+            stack.extend(child for child in current.values() if isinstance(child, dict))
+        return found
 
     def has_prefix(self, prefix: str) -> bool:
         """Whether anything is registered at or under `prefix`.

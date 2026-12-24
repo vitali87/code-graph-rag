@@ -23,6 +23,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::builds::{decide, Expr};
 use super::extract::{GoFile, Receiver, Signature};
+use super::facts::{pending_imports, Members, Owner};
+use super::props::{module_row, Enclosing, NodeRow};
+use super::rows::{Child, Contained, Parent};
 use crate::engine::merge::registry::container_of;
 use crate::engine::merge::{Label, ProjectIndex};
 
@@ -62,16 +65,42 @@ pub struct InterfaceDecl {
 
 /// A receiver method waiting for stage 6, with the module and file that
 /// declare it.
+/// A recorded definition's label, its qualified name and its container
+/// (`FunctionLocation`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Location {
+    pub label: Label,
+    pub qualified_name: String,
+    pub container: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Deferred {
     module_qn: String,
     path: String,
     receiver: Receiver,
+    /// Its type facts and parameters, when its file was read for its rows.
+    members: Option<Members>,
 }
 
 /// Go's own tables, and the receiver methods stage 6 places.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GoIndex {
+    /// Package variable to its sole declaring file and initializer, or None for ambiguity.
+    pub package_bindings: BTreeMap<String, Option<(String, String)>>,
+    /// Each definition's name token and start, and each receiver method's
+    /// name token, by module and position, as the definition processor
+    /// records them (`function_locations`): what a call site's caller and
+    /// the type checker's targets are found by.
+    pub locations: HashMap<(String, usize, usize), Location>,
+    /// Each function's and method's single result's type name, under the
+    /// name it asked for (`method_return_types`).
+    pub chain_returns: BTreeMap<String, String>,
+    /// Each struct's fields and their types (`class_field_types`).
+    pub field_types: BTreeMap<String, BTreeMap<String, String>>,
+    /// Each function's and method's parameters its body calls, with their
+    /// places (`callable_params`).
+    pub callable_params: BTreeMap<String, Vec<(String, usize)>>,
     pub packages: BTreeMap<String, String>,
     pub methods: BTreeMap<String, MethodSpec>,
     pub return_types: BTreeMap<String, String>,
@@ -80,6 +109,27 @@ pub struct GoIndex {
     pub interfaces: Vec<(String, InterfaceDecl)>,
     /// Each Go file's build constraint, by its path from the root.
     pub builds: BTreeMap<String, Expr>,
+    /// The run's Go files that could not be read when the index was read
+    /// (`Engine::go_index`), by their path from the root, in walk order.
+    /// They claim nothing, so their rows are missing, and the run marks
+    /// them to be read again, or an unchanged hash would keep them missing.
+    pub unreadable: Vec<String>,
+    /// Whether the files were read for their node properties
+    /// (`Engine::go_index_with`).
+    pub props_read: bool,
+    /// The md5 of the bytes each Go file held when the index read it, as
+    /// lowercase hex, by its path from the root: what the run compares with
+    /// the bytes it commits to its hash cache, as a file edited in between
+    /// has rows and an index that describe another source.
+    pub read_digests: BTreeMap<String, String>,
+    /// Each Go file's node rows, by its path from the root: its Module's,
+    /// its definitions' in registration order, then its receiver methods'
+    /// as stage 6 placed them.
+    pub definition_rows: BTreeMap<String, Vec<NodeRow>>,
+    /// Each such file's module, and what contains each of its definitions,
+    /// in the order of its node rows, for its relationship rows (`rows`);
+    /// with its members and what it queues for after stage 6 (`facts`).
+    pub containment: BTreeMap<String, Contained>,
     deferred: Vec<Deferred>,
 }
 
@@ -90,11 +140,84 @@ impl GoIndex {
         &mut self,
         module_qn: &str,
         path: &str,
-        (names, naturals): (&[String], &[String]),
+        (names, naturals, positions): (&[String], &[String], &[(usize, usize)]),
         go: GoFile,
     ) {
+        let stem = super::calls::view::file_stem(path);
+        let package = module_qn.strip_suffix(stem).unwrap_or(module_qn);
+        for (name, value) in go.package_bindings {
+            self.package_bindings
+                .entry(format!("{package}{name}"))
+                .and_modify(|binding| *binding = None)
+                .or_insert_with(|| value.map(|v| (module_qn.to_owned(), v)));
+        }
         if let Some(clause) = &go.package {
             self.packages.insert(module_qn.to_owned(), clause.clone());
+        }
+        let mut receiver_members: HashMap<usize, Members> = HashMap::new();
+        if let Some(read) = go.props {
+            receiver_members.extend(read.receivers);
+            let rows = self.definition_rows.entry(path.to_owned()).or_default();
+            rows.push(module_row(
+                module_qn,
+                path,
+                read.docstring,
+                go.package.as_deref(),
+            ));
+            let contained = self
+                .containment
+                .entry(path.to_owned())
+                .or_insert_with(|| Contained {
+                    module_qn: module_qn.to_owned(),
+                    ..Contained::default()
+                });
+            let labels: HashMap<usize, Label> = read
+                .definitions
+                .iter()
+                .map(|(at, definition)| (*at, definition.label))
+                .collect();
+            let interface_of: HashMap<usize, usize> = go
+                .interface_method_names
+                .iter()
+                .map(|(at, interface_at, _)| (*at, *interface_at))
+                .collect();
+            let mut enclosed: HashMap<usize, Enclosing> = read.enclosed.into_iter().collect();
+            for (at, definition) in read.definitions {
+                let Some(qn) = names.get(at) else {
+                    continue;
+                };
+                let interface = interface_of.get(&at).and_then(|of| names.get(*of));
+                let parent = match (interface, enclosed.remove(&at)) {
+                    (Some(interface), _) => Parent::Interface(interface.clone()),
+                    (None, Some(enclosing)) => Parent::Enclosing(enclosing),
+                    (None, None) => Parent::Module,
+                };
+                contained.children.push(Child {
+                    label: definition.label,
+                    qualified_name: qn.clone(),
+                    parent,
+                });
+                rows.push(NodeRow::new(
+                    definition.label.name(),
+                    qn,
+                    definition.properties,
+                ));
+            }
+            // In the order pass 2 queues them: each definition's, in
+            // registration order.
+            for (at, members) in read.members {
+                let (Some(qn), Some(label)) = (names.get(at), labels.get(&at)) else {
+                    continue;
+                };
+                let owner = Owner {
+                    label: *label,
+                    qualified_name: qn,
+                    module_qn,
+                    path,
+                };
+                owner.add(members, &mut contained.members, &mut contained.pending);
+            }
+            contained.pending.imports = pending_imports(module_qn, read.imports);
         }
         let package = package_key(path, go.package.as_deref());
         for (at, signature) in go.signatures {
@@ -129,13 +252,70 @@ impl GoIndex {
                 self.return_types.insert(natural.clone(), first);
             }
         }
+        for (at, chain) in go.chain_returns {
+            if let Some(natural) = naturals.get(at) {
+                self.chain_returns.insert(natural.clone(), chain);
+            }
+        }
+        for (at, invoked) in go.callable_params {
+            if let Some(qn) = names.get(at) {
+                self.callable_params.insert(qn.clone(), invoked);
+            }
+        }
+        for (at, fields) in go.fields {
+            if let Some(class_qn) = names.get(at) {
+                self.field_types
+                    .insert(class_qn.clone(), fields.into_iter().collect());
+            }
+        }
+        // A free function's start and its name token, each to the same
+        // location, in registration order: the later write wins.
+        let mut named: HashMap<usize, (usize, usize)> = go.name_positions.into_iter().collect();
+        for (at, qn) in names.iter().enumerate() {
+            let Some(&(line, column)) = positions.get(at) else {
+                continue;
+            };
+            let Some(name) = named.remove(&at) else {
+                continue;
+            };
+            let location = Location {
+                label: Label::Function,
+                qualified_name: qn.clone(),
+                container: None,
+            };
+            self.locations
+                .insert((module_qn.to_owned(), line, column), location.clone());
+            self.locations
+                .insert((module_qn.to_owned(), name.0, name.1), location);
+        }
+        // An interface method's name token, which the type checker names a
+        // call through the interface by.
+        for (at, interface_at, (line, column)) in go.interface_method_names {
+            let (Some(method_qn), Some(interface_qn)) = (names.get(at), names.get(interface_at))
+            else {
+                continue;
+            };
+            self.locations.insert(
+                (module_qn.to_owned(), line, column),
+                Location {
+                    label: Label::Method,
+                    qualified_name: method_qn.clone(),
+                    container: Some(interface_qn.clone()),
+                },
+            );
+        }
         self.builds.insert(path.to_owned(), go.constraint);
-        self.deferred
-            .extend(go.receivers.into_iter().map(|receiver| Deferred {
-                module_qn: module_qn.to_owned(),
-                path: path.to_owned(),
-                receiver,
-            }));
+        self.deferred.extend(
+            go.receivers
+                .into_iter()
+                .enumerate()
+                .map(|(at, receiver)| Deferred {
+                    module_qn: module_qn.to_owned(),
+                    path: path.to_owned(),
+                    receiver,
+                    members: receiver_members.remove(&at),
+                }),
+        );
     }
 }
 
@@ -213,6 +393,12 @@ pub fn place_receivers(index: &mut ProjectIndex) {
             continue;
         };
         let natural = format!("{container}{DOT}{name}");
+        if let Some(chain) = &entry.receiver.chain_return {
+            index
+                .go
+                .chain_returns
+                .insert(natural.clone(), chain.clone());
+        }
         let method_qn = index.registry.register(
             natural,
             name,
@@ -220,6 +406,59 @@ pub fn place_receivers(index: &mut ProjectIndex) {
             (entry.receiver.line, entry.receiver.column),
             Some(&entry.path),
         );
+        if let Some(properties) = entry.receiver.props {
+            index
+                .go
+                .definition_rows
+                .entry(entry.path.clone())
+                .or_default()
+                .push(NodeRow::new(Label::Method.name(), &method_qn, properties));
+            if let Some(contained) = index.go.containment.get_mut(&entry.path) {
+                contained.children.push(Child {
+                    label: Label::Method,
+                    qualified_name: method_qn.clone(),
+                    parent: Parent::Container(container.clone()),
+                });
+                if let Some(members) = entry.members {
+                    let owner = Owner {
+                        label: Label::Method,
+                        qualified_name: &method_qn,
+                        module_qn: &entry.module_qn,
+                        path: &entry.path,
+                    };
+                    owner.add(members, &mut contained.members, &mut contained.receivers);
+                }
+            }
+        }
+        if !entry.receiver.callable_params.is_empty() {
+            index
+                .go
+                .callable_params
+                .insert(method_qn.clone(), entry.receiver.callable_params.clone());
+        }
+        // At its declaration as well as its name, as a free function's is:
+        // the call pass finds a body's method at `func`, where rebuilt from
+        // the receiver a second build's copy (`T.M@3`) was the first's `T.M`
+        // (#3951, Python's #3952).
+        let location = Location {
+            label: Label::Method,
+            qualified_name: method_qn.clone(),
+            container: Some(container.clone()),
+        };
+        index.go.locations.insert(
+            (
+                entry.module_qn.clone(),
+                entry.receiver.line,
+                entry.receiver.column,
+            ),
+            location.clone(),
+        );
+        if let Some((line, column)) = entry.receiver.name_position {
+            index
+                .go
+                .locations
+                .insert((entry.module_qn.clone(), line, column), location);
+        }
         let clause = index.go.packages.get(&entry.module_qn).map(String::as_str);
         index.go.methods.insert(
             method_qn,

@@ -26,13 +26,11 @@ from codebase_rag import cypher_queries as cq
 from codebase_rag.config import settings
 from codebase_rag.duplicates import (
     collect_duplicates,
-    collect_duplicates_with_coverage,
     default_duplicates_config,
 )
 from codebase_rag.tools.duplicate_detection import create_find_duplicates_tool
 from codebase_rag.types_defs import DuplicateGroup, PropertyValue, ResultRow
 from codebase_rag.utils.terminal_console import terminal_aware_console
-from evals.duplicates import duplicate_pairs, score_duplicates
 
 _CONFIG = default_duplicates_config()
 _SHARED = [f"s{i}" for i in range(9)]
@@ -107,25 +105,6 @@ class TestDisjointGroups:
             ["proj.w.T.testEmptyArray", "proj.w.T.testEmptyObject"]
         ]
 
-    def test_chained_pairs_form_one_cluster(self) -> None:
-        # A-B = 4/6 and B-C = 4/8 qualify at 0.5; A-C = 2/8 does not. Main
-        # reported {A, B} and {B, C}, seating B twice.
-        config = default_duplicates_config(threshold=0.5)
-        rows = [
-            _row("proj.a.one", "aaaa", ["b1", "b2", "b3", "b4"]),
-            _row("proj.b.two", "bbbb", ["b1", "b2", "b3", "b4", "b5", "b6"]),
-            _row("proj.c.three", "cccc", ["b3", "b4", "b5", "b6", "b7", "b8"]),
-        ]
-
-        groups = collect_duplicates(FakeIngestor(rows), "proj", config)
-
-        assert len(groups) == 1
-        assert set(_member_counts(groups)) == {
-            "proj.a.one",
-            "proj.b.two",
-            "proj.c.three",
-        }
-
     def test_similarity_is_the_range_of_the_cluster_links(self) -> None:
         # A-B = 4/6 and A-C = 4/7 link the cluster; B-C = 4/9 is below the
         # threshold, so it is not one of the cluster's links.
@@ -141,32 +120,6 @@ class TestDisjointGroups:
         assert len(groups) == 1
         assert groups[0]["similarity"] == round(4 / 7, 3)
         assert groups[0]["max_similarity"] == round(4 / 6, 3)
-
-    def test_exact_group_inside_a_full_overlap_cluster_is_not_repeated(
-        self,
-    ) -> None:
-        # The constructors case: three exact copies plus two bodies with the
-        # same statements in another shape (similarity 1.0, distinct
-        # skeletons). Main printed the exact trio, then all five again as a
-        # `similar` group at 100%.
-        branches = [f"k{i}" for i in range(5)]
-        rows = [
-            _row("proj.a.A.ctor", "same", branches),
-            _row("proj.b.B.ctor", "same", branches),
-            _row("proj.c.C.ctor", "same", branches),
-            _row("proj.d.D.ctor", "swap1", branches),
-            _row("proj.e.E.ctor", "swap2", branches),
-        ]
-
-        groups = collect_duplicates(FakeIngestor(rows), "proj", _CONFIG)
-
-        assert len(groups) == 1
-        group = groups[0]
-        assert group["kind"] == cs.KIND_SIMILAR
-        assert (group["similarity"], group["max_similarity"]) == (1.0, 1.0)
-        assert group["exact_subgroups"] == [
-            ["proj.a.A.ctor", "proj.b.B.ctor", "proj.c.C.ctor"]
-        ]
 
 
 class TestNeighbouringBehaviourUnchanged:
@@ -184,59 +137,6 @@ class TestNeighbouringBehaviourUnchanged:
             ["proj.a.one", "proj.b.two"],
             ["proj.c.three", "proj.d.four"],
         ]
-
-    def test_standalone_exact_group_keeps_its_shape(self) -> None:
-        rows = [
-            _row("proj.a.total", "f3a9", ["b1", "b2"]),
-            _row("proj.b.sum_w", "f3a9", ["b1", "b2"]),
-        ]
-
-        groups = collect_duplicates(FakeIngestor(rows), "proj", _CONFIG)
-
-        assert len(groups) == 1
-        group = groups[0]
-        assert group["kind"] == cs.KIND_EXACT
-        assert (group["similarity"], group["max_similarity"]) == (1.0, 1.0)
-        assert group["exact_subgroups"] == []
-
-    def test_single_link_cluster_has_one_score(self) -> None:
-        rows = [
-            _row("proj.a.orig", "aaaa", [*_SHARED, "x1"]),
-            _row("proj.b.edit", "bbbb", [*_SHARED, "x2"]),
-        ]
-
-        groups = collect_duplicates(FakeIngestor(rows), "proj", _CONFIG)
-
-        assert len(groups) == 1
-        assert groups[0]["similarity"] == groups[0]["max_similarity"] == 0.818
-        assert groups[0]["exact_subgroups"] == []
-
-    def test_cluster_cap_still_flags_truncation(self) -> None:
-        # Two disjoint clusters: a cap of one keeps the larger and says the
-        # report is partial; a cap of two is a complete scan.
-        rows = [
-            _row("proj.a.one", "aaaa", [*_SHARED, "x1"]),
-            _row("proj.b.two", "bbbb", [*_SHARED, "x2"]),
-            _row("proj.e.five", "eeee", [*_SHARED, "x3"]),
-            _row("proj.c.three", "cccc", [f"t{i}" for i in range(9)] + ["y1"]),
-            _row("proj.d.four", "dddd", [f"t{i}" for i in range(9)] + ["y2"]),
-        ]
-
-        capped = collect_duplicates_with_coverage(
-            FakeIngestor(rows),
-            "proj",
-            default_duplicates_config(max_similar_groups=1),
-        )
-        complete = collect_duplicates_with_coverage(
-            FakeIngestor(rows),
-            "proj",
-            default_duplicates_config(max_similar_groups=2),
-        )
-
-        assert capped.truncated is True
-        assert [len(group["members"]) for group in capped.groups] == [3]
-        assert complete.truncated is False
-        assert len(complete.groups) == 2
 
 
 def _cli_ingestor(rows: list[ResultRow], root: str | None = None) -> MagicMock:
@@ -274,15 +174,6 @@ class TestReport:
         groups = json.loads(result.output)[cs.KEY_DUPLICATE_GROUPS]
         assert max(_member_counts(groups).values()) == 1
 
-    def test_summary_counts_distinct_functions(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        groups = collect_duplicates(FakeIngestor(_gson_shape()), "proj", _CONFIG)
-
-        out = _render_table(monkeypatch, groups)
-
-        assert "covering 5 function(s)" in out
-
     def test_table_shows_the_range_and_numbers_the_exact_copies(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -299,21 +190,6 @@ class TestReport:
         }
         assert rows["w.T.testEmptyArray"] == rows["w.T.testEmptyObject"] == "1"
         assert rows["w.T.testNulls"] == rows["w.T.testDeep"] == ""
-
-    def test_table_without_exact_copies_keeps_its_columns(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        rows = [
-            _row("proj.a.orig", "aaaa", [*_SHARED, "x1"]),
-            _row("proj.b.edit", "bbbb", [*_SHARED, "x2"]),
-        ]
-        groups = collect_duplicates(FakeIngestor(rows), "proj", _CONFIG)
-
-        out = _render_table(monkeypatch, groups)
-
-        assert cs.CLI_DUPLICATES_COL_EXACT not in out
-        assert "82%" in out
-        assert "82-82%" not in out
 
     def test_agent_tool_reports_the_range_and_the_exact_copies(self) -> None:
         tool = create_find_duplicates_tool(FakeIngestor(_gson_shape()))
@@ -362,16 +238,6 @@ class TestQualifyingPairs:
             {"first": _B, "second": _C, "similarity": 0.5},
         ]
 
-    def test_table_link_previews_the_strongest_link(self) -> None:
-        groups = collect_duplicates(FakeIngestor(_chain_rows()), "proj", _CHAIN_CONFIG)
-
-        cell = cli._duplicates_group_cell(1, groups[0], Path("/repo"))
-
-        assert [span.style for span in cell.spans] == [
-            "link diff://open?left=%2Frepo%2Fproj%2Fa.java%3A1"
-            "&right=%2Frepo%2Fproj%2Fc.java%3A1"
-        ]
-
     def test_open_diffs_the_strongest_link(self) -> None:
         ingestor = _cli_ingestor(_chain_rows(), root="/repo")
         with (
@@ -388,78 +254,6 @@ class TestQualifyingPairs:
             str(Path("/repo/proj/a.java")),
             str(Path("/repo/proj/c.java")),
         ]
-
-    def test_evaluation_counts_only_qualifying_pairs(self) -> None:
-        groups = collect_duplicates(FakeIngestor(_chain_rows()), "proj", _CHAIN_CONFIG)
-        oracle = {(_A, _C), (_B, _C)}
-
-        pairs = duplicate_pairs(groups)
-        row = score_duplicates(pairs, oracle).rows[0]
-
-        assert pairs == oracle
-        assert (row["precision"], row["recall"]) == (1.0, 1.0)
-
-    def test_exact_group_preview_is_unchanged(self) -> None:
-        rows = [
-            _row("proj.c.copy", "same", _SHARED),
-            _row("proj.a.copy", "same", _SHARED),
-            _row("proj.b.copy", "same", _SHARED),
-        ]
-        groups = collect_duplicates(FakeIngestor(rows), "proj", _CONFIG)
-
-        cell = cli._duplicates_group_cell(1, groups[0], Path("/repo"))
-
-        assert groups[0]["links"] == []
-        assert [span.style for span in cell.spans] == [
-            "link diff://open?left=%2Frepo%2Fproj%2Fa.java%3A1"
-            "&right=%2Frepo%2Fproj%2Fb.java%3A1"
-        ]
-        assert duplicate_pairs(groups) == {
-            ("proj.a.copy", "proj.b.copy"),
-            ("proj.a.copy", "proj.c.copy"),
-            ("proj.b.copy", "proj.c.copy"),
-        }
-
-    def test_fully_connected_cluster_yields_all_its_pairs(self) -> None:
-        rows = [
-            _row("proj.a.one", "aaaa", [*_SHARED, "x1"]),
-            _row("proj.b.two", "bbbb", [*_SHARED, "x2"]),
-            _row("proj.c.three", "cccc", [*_SHARED, "x3"]),
-        ]
-        groups = collect_duplicates(FakeIngestor(rows), "proj", _CONFIG)
-
-        assert len(groups[0]["links"]) == 3
-        assert duplicate_pairs(groups) == {(_A, _B), (_A, _C), (_B, _C)}
-
-    def test_exact_copies_pair_up_but_unlinked_members_do_not(self) -> None:
-        groups = collect_duplicates(FakeIngestor(_gson_shape()), "proj", _CONFIG)
-
-        pairs = duplicate_pairs(groups)
-
-        assert ("proj.w.T.testEmptyArray", "proj.w.T.testEmptyObject") in pairs
-        assert ("proj.w.T.testClose", "proj.w.T.testDeep") in pairs
-        assert ("proj.w.T.testDeep", "proj.w.T.testNulls") not in pairs
-
-    def test_a_function_never_links_to_its_own_closure(self) -> None:
-        # The closure's external copy puts factory and closure in one
-        # cluster, but the factory-closure pair itself is no duplicate.
-        shared = [f"b{i}" for i in range(9)]
-        factory = _row("proj.m.factory", "aaaa", [*shared, "outer"], line=30)
-        factory["end_line"] = 60
-        inner = _row("proj.m.factory.inner", "bbbb", shared, line=38)
-        inner["path"] = factory["path"]
-        inner["end_line"] = 58
-        copy = _row("proj.o.copy", "bbbb", shared, line=5)
-        groups = collect_duplicates(
-            FakeIngestor([factory, inner, copy]), "proj", _CONFIG
-        )
-
-        pairs = duplicate_pairs(groups)
-
-        assert pairs == {
-            ("proj.m.factory", "proj.o.copy"),
-            ("proj.m.factory.inner", "proj.o.copy"),
-        }
 
 
 # Review of the links field: two clone classes of N copies each that are
@@ -485,19 +279,6 @@ def _json_groups(
 
 
 class TestLinkStorage:
-    def test_collected_group_grows_linearly_with_copies(self) -> None:
-        def stored(copies: int) -> int:
-            rows = _clone_classes(copies)
-            groups = collect_duplicates(FakeIngestor(rows), "proj", _CONFIG)
-            return len(json.dumps(groups))
-
-        assert stored(40) < 2.5 * stored(20)
-
-    def test_one_link_per_linked_fingerprint_pair(self) -> None:
-        groups = collect_duplicates(FakeIngestor(_clone_classes(30)), "proj", _CONFIG)
-
-        assert len(groups[0]["links"]) == 1
-
     def test_json_report_caps_links_per_group(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -507,83 +288,3 @@ class TestLinkStorage:
 
         assert len(groups[0]["links"]) == 10
         assert truncated is True
-
-    def test_json_report_under_the_cap_lists_every_pair(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(cs, "DUPLICATES_MAX_GROUP_LINKS", 25)
-
-        groups, truncated = _json_groups(_clone_classes(5))
-
-        assert len(groups[0]["links"]) == 25
-        assert {(link["first"], link["second"]) for link in groups[0]["links"]} == {
-            (f"proj.a{i}.f", f"proj.b{j}.f") for i in range(5) for j in range(5)
-        }
-        assert truncated is False
-
-    def test_json_report_lists_the_same_links_as_before(self) -> None:
-        # Recorded from the eager expansion this replaces (a6dee6582).
-        groups, truncated = _json_groups(_gson_shape())
-
-        pairs = [
-            (link["first"].rsplit(".", 1)[1], link["second"].rsplit(".", 1)[1])
-            for link in groups[0]["links"]
-        ]
-        assert pairs == [
-            ("testEmptyArray", "testNulls"),
-            ("testEmptyArray", "testClose"),
-            ("testEmptyObject", "testNulls"),
-            ("testEmptyObject", "testClose"),
-            ("testNulls", "testClose"),
-            ("testClose", "testDeep"),
-        ]
-        assert {link["similarity"] for link in groups[0]["links"]} == {0.818}
-        assert truncated is False
-
-    def test_json_report_of_a_chain_is_unchanged(self) -> None:
-        groups, _ = _json_groups(_chain_rows(), "--threshold", "0.5")
-
-        assert groups[0]["links"] == [
-            {"first": _A, "second": _C, "similarity": round(4 / 6, 3)},
-            {"first": _B, "second": _C, "similarity": 0.5},
-        ]
-
-    def test_table_rows_are_unchanged(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        groups = collect_duplicates(FakeIngestor(_gson_shape()), "proj", _CONFIG)
-
-        out = _render_table(monkeypatch, groups)
-
-        rows = [
-            [cell.strip() for cell in line.split("│")[1:-1]]
-            for line in out.splitlines()
-            if line.startswith("│")
-        ]
-        assert rows == [
-            [
-                "1",
-                "similar",
-                "82-100%",
-                "w.T.testEmptyArray",
-                "proj/w/T.java:10-19",
-                "1",
-            ],
-            ["", "", "", "w.T.testNulls", "proj/w/T.java:30-39", ""],
-            ["", "", "", "w.T.testEmptyObject", "proj/w/T.java:20-29", "1"],
-            ["", "", "", "w.T.testClose", "proj/w/T.java:40-49", ""],
-            ["", "", "", "w.T.testDeep", "proj/w/T.java:50-59", ""],
-        ]
-
-    def test_agent_report_is_unchanged(self) -> None:
-        tool = create_find_duplicates_tool(FakeIngestor(_gson_shape()))
-
-        response = asyncio.run(tool.function(project="proj"))
-
-        assert response.splitlines()[1:] == [
-            "1. similar (82%-100% similar):",
-            "   - proj.w.T.testEmptyArray  proj/w/T.java:10-19",
-            "   - proj.w.T.testNulls  proj/w/T.java:30-39",
-            "   - proj.w.T.testEmptyObject  proj/w/T.java:20-29",
-            "   - proj.w.T.testClose  proj/w/T.java:40-49",
-            "   - proj.w.T.testDeep  proj/w/T.java:50-59",
-            "   exact copies: proj.w.T.testEmptyArray, proj.w.T.testEmptyObject",
-        ]

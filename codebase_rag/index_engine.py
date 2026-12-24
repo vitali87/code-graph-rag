@@ -2,9 +2,11 @@
 
 Phase 1 of the Rust rewrite (docs/reports/PHASE1_SEAMS.md, section 1). The
 value is parsed into an `IndexEngineSelection`, refused at start-up when it is
-invalid, and resolved to the engine each language runs on. This build lists
-no language the Rust engine indexes, so every selection resolves to Python
-everywhere, unless a preview names one.
+invalid, and resolved to the engine each language runs on. The engine crate
+lists the languages it indexes (`Engine.languages()`): Go, from phase 3's
+step 10 (docs/reports/PHASE3_GO.md, section 6). Go's default is Rust from
+step 12: `go=python` keeps it on Python for one release, until step 13
+deletes Python's Go analysis. Every other default is still Python.
 
 A preview (`PREVIEW`, docs/reports/PHASE3_GO.md, section 10) runs a language
 on the Rust engine while its port is under way, before the build lists it:
@@ -25,13 +27,14 @@ from types import MappingProxyType
 from loguru import logger
 
 from . import constants as cs
-from . import exceptions as ex
+from . import engine_frame
 from . import logs as ls
 from .capture import split_spec
 from .types_defs import IndexEngineSelection
 
 _ENGINES = cs.SEPARATOR_COMMA_SPACE.join(cs.IndexEngine)
 _LANGUAGES = cs.SEPARATOR_COMMA_SPACE.join(cs.SupportedLanguage)
+_LANGUAGE_VALUES = frozenset(language.value for language in cs.SupportedLanguage)
 # The entry of INDEX_ENGINE_DEFAULTS each language falls under: its own, or
 # its family's.
 _UNIT_OF = {language: unit for unit in cs.INDEX_ENGINE_DEFAULTS for language in unit}
@@ -45,13 +48,15 @@ PREVIEW: frozenset[cs.SupportedLanguage] = frozenset()
 
 
 def rust_engine_languages() -> frozenset[cs.SupportedLanguage]:
-    """The languages this build can index on Rust: those a preview names.
-
-    Once a language's port is done this also reads the list the engine crate
-    publishes (docs/reports/PHASE3_GO.md, section 10), which names whole
-    families only.
-    """
-    return PREVIEW
+    """The languages this build can index on Rust: those the engine crate
+    lists (`engine_frame.engine_languages()`, docs/reports/PHASE3_GO.md,
+    section 6), whole families only, and those a preview names."""
+    published = frozenset(
+        cs.SupportedLanguage(name)
+        for name in engine_frame.engine_languages()
+        if name in _LANGUAGE_VALUES
+    )
+    return published | PREVIEW
 
 
 def _engine(name: str) -> cs.IndexEngine:
@@ -59,7 +64,7 @@ def _engine(name: str) -> cs.IndexEngine:
         return cs.IndexEngine(name)
     except ValueError as error:
         raise ValueError(
-            ex.INDEX_ENGINE_UNKNOWN_ENGINE.format(engine=name, engines=_ENGINES)
+            f"{name!r} is not an engine; use one of {_ENGINES}."
         ) from error
 
 
@@ -68,7 +73,7 @@ def _language(name: str) -> cs.SupportedLanguage:
         return cs.SupportedLanguage(name)
     except ValueError as error:
         raise ValueError(
-            ex.INDEX_ENGINE_UNKNOWN_LANGUAGE.format(language=name, languages=_LANGUAGES)
+            f"{name!r} is not a language; use one of {_LANGUAGES}."
         ) from error
 
 
@@ -84,7 +89,7 @@ def _refuse_split_families(selection: IndexEngineSelection) -> None:
         }
         if len(set(asked.values())) > 1:
             raise ValueError(
-                ex.INDEX_ENGINE_FAMILY_SPLIT.format(
+                "{family} take one engine together, as they resolve each other's imports and includes; this value gives them {asked}.".format(
                     family=cs.SEPARATOR_COMMA_SPACE.join(asked),
                     asked=cs.SEPARATOR_COMMA_SPACE.join(
                         f"{language}{cs.INDEX_ENGINE_ASSIGN}{engine}"
@@ -109,17 +114,17 @@ def parse_index_engine(spec: str) -> IndexEngineSelection:
             _engine(token)
             if default is not None:
                 raise ValueError(
-                    ex.INDEX_ENGINE_TWO_DEFAULTS.format(first=default, second=token)
+                    f"{default!r} and {token!r} are both engines on their own; give at most one."
                 )
             default = token
             continue
         language = _language(name)
         if not engine:
             raise ValueError(
-                ex.INDEX_ENGINE_NO_ENGINE.format(token=token, engines=_ENGINES)
+                f"{token!r} names no engine after '='; use one of {_ENGINES}."
             )
         if language in languages:
-            raise ValueError(ex.INDEX_ENGINE_LANGUAGE_TWICE.format(language=name))
+            raise ValueError(f"{name!r} is named twice; name each language once.")
         languages[language] = _engine(engine)
     selection = IndexEngineSelection(
         default=cs.IndexEngine.AUTO if default is None else cs.IndexEngine(default),
@@ -137,10 +142,7 @@ def parse_preview(spec: str) -> frozenset[cs.SupportedLanguage]:
     for unit in cs.INDEX_ENGINE_DEFAULTS:
         if languages & unit and not unit <= languages:
             raise ValueError(
-                ex.INDEX_ENGINE_PREVIEW_SPLIT.format(
-                    family=cs.SEPARATOR_COMMA_SPACE.join(sorted(unit)),
-                    asked=cs.SEPARATOR_COMMA_SPACE.join(sorted(languages & unit)),
-                )
+                f"{cs.SEPARATOR_COMMA_SPACE.join(sorted(unit))} take one engine together, as they resolve each other's imports and includes; this preview names only {cs.SEPARATOR_COMMA_SPACE.join(sorted(languages & unit))}."
             )
     return languages
 
@@ -217,8 +219,6 @@ def resolve_index_engines(
             logger.warning(ls.INDEX_ENGINE_NOT_ON_RUST.format(language=language))
     if by_default:
         logger.debug(
-            ls.INDEX_ENGINE_DEFAULT_NOT_ON_RUST.format(
-                languages=cs.SEPARATOR_COMMA_SPACE.join(by_default)
-            )
+            f"Index engine: this build cannot index {cs.SEPARATOR_COMMA_SPACE.join(by_default)} on Rust, so they index on Python"
         )
     return engines

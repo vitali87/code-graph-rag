@@ -952,3 +952,45 @@ fn go_s_own_definitions_are_never_others() {
 
     assert_eq!(others, Others::default());
 }
+
+// Python's `def M` of `Core/Util/T.py` holds `proj.Core.Util.T.M`, and each
+// build's `M` on Go's `T` takes a variant of it: both override the
+// interface method, as with no holder, and the Python function does not
+// (#3954).
+
+#[test]
+fn a_method_s_builds_beside_another_language_s_holder_override_alone() {
+    let files = owned(&[
+        (
+            "Core/Util.go",
+            "package util\n\ntype I interface {\n\tM()\n}\n\ntype T struct{}\n",
+        ),
+        (
+            "Core/t_linux.go",
+            "//go:build linux\n\npackage util\n\nfunc (T) M() {}\n",
+        ),
+        (
+            "Core/t_windows.go",
+            "//go:build windows\n\npackage util\n\nfunc (T) M() {}\n",
+        ),
+    ]);
+    let repo = Repo::holding(
+        1,
+        "link-variants-held",
+        PROJECT,
+        &files,
+        &[("proj.Core.Util.T.M", "Function")],
+    );
+
+    let found = repo.names();
+
+    let overriding: BTreeSet<String> = edges(&found, super::OVERRIDES)
+        .into_keys()
+        .filter(|(_, target)| target == "proj.Core.Util.I.M")
+        .map(|(source, _)| source)
+        .collect();
+    assert_eq!(overriding.len(), 2, "{overriding:?}");
+    assert!(overriding
+        .iter()
+        .all(|source| source.starts_with("proj.Core.Util.T.M@")));
+}

@@ -4,12 +4,14 @@ from collections import defaultdict
 from collections.abc import (
     Awaitable,
     Callable,
+    Collection,
     ItemsView,
     Iterable,
     KeysView,
     Mapping,
     Sequence,
 )
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -19,6 +21,7 @@ from typing import (
     NamedTuple,
     NotRequired,
     Protocol,
+    Self,
     TypedDict,
     runtime_checkable,
 )
@@ -27,6 +30,7 @@ from .constants import (
     DUPLICATES_MAX_CANDIDATE_PAIRS,
     DUPLICATES_MAX_SIMILAR_GROUPS,
     AuditCheck,
+    EdgeResolution,
     FileTier,
     IndexEngine,
     NodeLabel,
@@ -40,8 +44,10 @@ if TYPE_CHECKING:
     from tree_sitter import Language, Node, Parser, Query
 
     from .models import LanguageSpec
+    from .parsers.frontends.protocol import CallSiteKey
     from .parsers.go.builds import Expr, GoBuilds
     from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec
+    from .parsers.js_ts.reexports import JsExport
 
 type LanguageLoader = Callable[[], Language] | None
 
@@ -451,6 +457,8 @@ class FunctionRegistryTrieProtocol(Protocol):
         self, prefix: str, suffix: str
     ) -> list[QualifiedName]: ...
 
+    def lua_module_members(self, module: str, name: str) -> list[QualifiedName]: ...
+
     def find_ending_with(self, suffix: str) -> list[QualifiedName]: ...
 
     def register_unique_qn(
@@ -467,6 +475,18 @@ class FunctionRegistryTrieProtocol(Protocol):
     def type_kind(self, qualified_name: QualifiedName) -> NodeType | None: ...
 
     def variants(self, qualified_name: QualifiedName) -> list[QualifiedName]: ...
+
+    def in_language(
+        self, language: SupportedLanguage
+    ) -> AbstractContextManager[None]: ...
+
+    def in_language_of(
+        self, qualified_name: QualifiedName
+    ) -> AbstractContextManager[None]: ...
+
+    def mark_language(
+        self, qualified_name: QualifiedName, language: SupportedLanguage
+    ) -> None: ...
 
     def register_overload_qn(
         self,
@@ -975,6 +995,9 @@ class GoIndexParts(NamedTuple):
     interfaces: Mapping[str, GoInterfaceDecl]
     # The names other languages held, which the engine named around.
     held: Sequence[HeldName] = ()
+    # The Go files, by their path from the root, the engine could not read:
+    # they claim nothing, so their rows are missing (PR #3959 review).
+    unreadable: Sequence[str] = ()
 
 
 # A row the Go engine's interface link writes, as the ingestor takes it: a
@@ -1007,6 +1030,136 @@ class GoLinkParts(NamedTuple):
     declaration_variants: Mapping[str, tuple[str, ...]]
 
 
+# A row the Go engine's call pass writes, as the ingestor takes it: `(start
+# label, start qn, rel_type, end label, end qn, properties)`, each end found
+# by its qualified name.
+type GoCallRow = tuple[str, str, str, str, str, list[tuple[str, PropertyValue]]]
+# A Go file as the callable-flow closure reads it on the engine
+# (`go_engine.go_flow_scans`): each function as (name, parameters, invoked
+# positions, forwards as (callee, position, keyword, parameter), returned
+# names); the type names; the factories whose result its calls call; each
+# argument a call hands on as (callee, position, keyword, name or None); and
+# the locals it assigns. No Go argument has a keyword.
+type GoFlowFunction = tuple[
+    str, list[str], list[int], list[tuple[str, int, None, int]], list[str]
+]
+type GoFlowScan = tuple[
+    list[GoFlowFunction],
+    list[str],
+    list[str],
+    list[tuple[str, int, None, str | None]],
+    list[str],
+]
+# What `resolve_function_call` answers for a Go call, with its verdict.
+type GoCallee = tuple[tuple[NodeType, str] | None, EdgeResolution]
+
+
+class GoCaller(NamedTuple):
+    """One Go caller as the I/O group's walks read it from the Rust engine
+    (docs/reports/PHASE3_GO.md, section 5), where Python's call pass would
+    reach it: its node's kind and byte span in the file's tree, its
+    qualified name, its label (`Module` for the file's module-scope pass)
+    and the type a method's calls are made in, its local variable types,
+    its positional parameter slots (None where a slot binds no name) with
+    the index of its variadic slot, and the callee `resolve_function_call`
+    binds each call under it to, keyed as the type checker keys a site,
+    with that binding's verdict."""
+
+    kind: str
+    start_byte: int
+    end_byte: int
+    qualified_name: str
+    label: str
+    class_context: str | None
+    local_types: dict[str, str]
+    parameter_slots: tuple[list[str | None], int | None]
+    callees: Mapping[CallSiteKey, GoCallee]
+
+
+class GoFileCalls(NamedTuple):
+    """What the Rust engine's call pass answers for one Go file (docs/
+    reports/PHASE3_GO.md, section 3, stage 7): its path from the root, its
+    module, its CALLS, INSTANTIATES and REFERENCES rows in the order Python
+    writes them, the names its calls left unresolved, with the I/O group on
+    its callers as that group's walks read them, and the md5 of the bytes
+    the pass read."""
+
+    path: str
+    module_qn: str
+    rows: Sequence[GoCallRow]
+    unresolved: Sequence[str]
+    callers: Sequence[GoCaller] = ()
+    digest: str | None = None
+
+
+class GoCallParts(NamedTuple):
+    """The Rust engine's call pass for a run: each Go file's walk, in walk
+    order, the rows the callable flow's finalize writes after them, the
+    files it could not read again, whose calls are missing, and those it
+    read again as other bytes than its index was read from, whose calls and
+    callable flow it left out."""
+
+    files: Sequence[GoFileCalls]
+    flow_rows: Sequence[GoCallRow]
+    unreadable: Sequence[str]
+    apart: Sequence[str] = ()
+
+
+class GoDefinitionRow(NamedTuple):
+    """One node row the Rust engine reads for a Go file (docs/reports/
+    PHASE3_GO.md, section 3, stage 4): the node's label, its qualified name
+    and the properties pass 2 writes on it, but the file's path."""
+
+    label: NodeLabel
+    qualified_name: str
+    properties: PropertyDict
+
+
+class GoDefinitionFile(NamedTuple):
+    """A Go file's node rows as the Rust engine reads them: its path from
+    the root, then its Module's row, its definitions' in registration order
+    and its receiver methods' as stage 6 placed them."""
+
+    path: str
+    rows: Sequence[GoDefinitionRow]
+
+
+class GoDefinitionLink(NamedTuple):
+    """A relationship row the Rust engine builds for a Go file: what
+    contains its Module or one of its definitions, or declares one of its
+    parameters or fields, `start -[rel_type]-> end`, with the properties
+    Python passes it (a parameter's place), when it passes any."""
+
+    start: NodeIdentifier
+    rel_type: RelationshipType
+    end: NodeIdentifier
+    properties: PropertyDict | None = None
+
+
+class GoDefinitionRows(NamedTuple):
+    """A Go file's rows as the Rust engine builds them (docs/reports/
+    PHASE3_GO.md, section 3, "The rows"): its path from the root, its node
+    rows as `GoDefinitionFile` holds them, the relationship rows that
+    contain its Module and each of its definitions, and the md5 of the
+    bytes the engine read them from, as lowercase hex (None when it read
+    none)."""
+
+    path: str
+    nodes: Sequence[GoDefinitionRow]
+    relationships: Sequence[GoDefinitionLink]
+    digest: str | None = None
+
+
+class GoFileProps(NamedTuple):
+    """What the run adds to a Go file's rows from the engine, as they are
+    its file's rather than its source's: the properties every definition's
+    node holds (its paths), and those its Module's does (its paths, its
+    flow mark and its generator)."""
+
+    definition: PropertyDict
+    module: PropertyDict
+
+
 class GoProjectIndex(NamedTuple):
     """Go's own tables, as the definition processor keeps them once the
     interface link has run (docs/reports/PHASE3_GO.md, section 6): each
@@ -1025,11 +1178,51 @@ class GoProjectIndex(NamedTuple):
     builds: GoBuilds
 
 
+class TsconfigRules(NamedTuple):
+    """One tsconfig or jsconfig file as JS/TS module resolution reads it: its
+    path from the root, its folder as a path prefix from the root (empty at
+    the root), and its own `paths` aliases, each a match prefix, a target
+    prefix from the root and whether it is a wildcard.
+
+    A folder's `baseUrl` and `customConditions` come from the first file
+    found in it (`governs_base_url`, `governs_conditions`): by the folder's
+    dotted name for `baseUrl`, by its path for `customConditions`. Only that
+    file's are read, each through `extends`: `base_url` is a path prefix
+    from the root, or None where no file of the chain sets one, and
+    `custom_conditions` is empty where none does. Another file's are None
+    and empty, unread."""
+
+    path: str
+    directory: str
+    aliases: tuple[tuple[str, str, bool], ...]
+    governs_base_url: bool
+    base_url: str | None
+    governs_conditions: bool
+    custom_conditions: frozenset[str]
+
+
+class JsProjectIndex(NamedTuple):
+    """JS/TS's own tables, as the import and definition processors keep them
+    once the deferred definitions are resolved (docs/reports/PHASE4_JSTS.md,
+    section 7): what each module exports under each name, each module's ESM
+    default export and its CommonJS whole-module export, the workspace
+    packages by name with their folders, the tsconfig files with the rules
+    each gives, and the start bytes of each module's folded overload
+    signatures."""
+
+    exports: Mapping[str, Mapping[str, JsExport]]
+    default_exports: Mapping[str, str]
+    commonjs_exports: Mapping[str, str]
+    packages: Iterable[tuple[str, Path]]
+    tsconfigs: Iterable[TsconfigRules]
+    overloads: Mapping[str, frozenset[int]]
+
+
 class ProjectIndex(NamedTuple):
     """What the project index hand-off reads once the deferred definitions are
     resolved: the module paths, the definition registry and its simple names,
     the import maps and each class's parents, as the indexer keeps them, and
-    Go's own tables."""
+    Go's and JS/TS's own tables."""
 
     modules: Mapping[str, Path]
     definitions: Iterable[tuple[str, NodeType]]
@@ -1037,6 +1230,7 @@ class ProjectIndex(NamedTuple):
     imports: Mapping[str, Mapping[str, str]]
     parents: Mapping[str, Sequence[str]]
     go: GoProjectIndex
+    js: JsProjectIndex
 
 
 class AgentLoopUI(NamedTuple):
@@ -1498,6 +1692,70 @@ class KeysAndGetItem[KT, VT](Protocol):
     def __getitem__(self, key: KT, /) -> VT: ...
 
 
+class ModuleFilePaths(dict[str, Path]):
+    """`module_qn_to_file_path` that knows the qns each file holds.
+
+    Clearing a re-parsed file's state asks which module qns the file holds,
+    and read the whole map for it, twice for each file: a sync of
+    golang/tools that re-parsed 1,170 files compared millions of paths
+    (issue #3781). Every mutator keeps the index, as `FunctionLocations`
+    keeps its own, and `qns_at` answers from the map itself, so an index
+    entry the map no longer holds is never an answer, and one a qn moved
+    away from or a delete left behind costs nothing but its room.
+    """
+
+    def __init__(
+        self,
+        other: KeysAndGetItem[str, Path] | Iterable[tuple[str, Path]] = (),
+        /,
+    ) -> None:
+        super().__init__()
+        self._by_path: dict[Path, set[str]] = {}
+        self.update(other)
+
+    def qns_at(self, path: Path) -> set[str]:
+        """The qns the map holds at `path`, as `{qn for qn, held in
+        self.items() if held == path}` reads them."""
+        return {qn for qn in self._by_path.get(path, ()) if self.get(qn) == path}
+
+    def _index(self, qn: str, path: Path) -> None:
+        self._by_path.setdefault(path, set()).add(qn)
+
+    def __setitem__(self, qn: str, path: Path) -> None:
+        super().__setitem__(qn, path)
+        self._index(qn, path)
+
+    def __ior__(  # type: ignore[override]
+        self, other: KeysAndGetItem[str, Path] | Iterable[tuple[str, Path]]
+    ) -> Self:
+        self.update(other)
+        return self
+
+    def update(  # type: ignore[override]
+        self,
+        other: KeysAndGetItem[str, Path] | Iterable[tuple[str, Path]] = (),
+        /,
+        **named: Path,
+    ) -> None:
+        # dict.update bypasses __setitem__ on a subclass.
+        for qn, path in {**dict(other), **named}.items():
+            self[qn] = path
+
+    def setdefault(self, qn: str, default: Path) -> Path:  # type: ignore[override]
+        if qn not in self:
+            self[qn] = default
+        return self[qn]
+
+    def clear(self) -> None:
+        super().clear()
+        self._by_path.clear()
+
+    def __reduce__(self) -> tuple[type[Self], tuple[dict[str, Path]]]:
+        # A copy or a pickle is built through `__init__`, which makes the
+        # index, rather than filled in place on an instance without one.
+        return (type(self), (dict(self),))
+
+
 class FunctionLocations(dict[FunctionSpanKey, FunctionLocation]):
     """`function_locations` that knows which module each span came from.
 
@@ -1514,10 +1772,43 @@ class FunctionLocations(dict[FunctionSpanKey, FunctionLocation]):
     def __init__(self) -> None:
         super().__init__()
         self._by_module: dict[str, set[FunctionSpanKey]] = {}
+        # The keys each qualified name was recorded under: a re-parsed
+        # file's sweep asks of a few qns whether another module records
+        # them, where it read every span the project recorded for each file
+        # (issue #3781).
+        self._by_qn: dict[str, set[FunctionSpanKey]] = {}
 
     def __setitem__(self, key: FunctionSpanKey, value: FunctionLocation) -> None:
+        if (held := self.get(key)) is not None:
+            self._forget_qn(held.qualified_name, key)
         super().__setitem__(key, value)
         self._by_module.setdefault(key[0], set()).add(key)
+        self._by_qn.setdefault(value.qualified_name, set()).add(key)
+
+    def _forget_qn(self, qualified_name: str, key: FunctionSpanKey) -> None:
+        if (keys := self._by_qn.get(qualified_name)) is not None:
+            keys.discard(key)
+            if not keys:
+                del self._by_qn[qualified_name]
+
+    def recorded_by(self, modules: Collection[str]) -> set[str]:
+        """The qns the spans of `modules` record."""
+        return {
+            location.qualified_name
+            for module in modules
+            for key in self._by_module.get(module, ())
+            if (location := self.get(key)) is not None
+        }
+
+    def recorded_outside(self, qualified_name: str, modules: Collection[str]) -> bool:
+        """Whether a span of a module not among `modules` records
+        `qualified_name`."""
+        return any(
+            key[0] not in modules
+            and (location := self.get(key)) is not None
+            and location.qualified_name == qualified_name
+            for key in self._by_qn.get(qualified_name, ())
+        )
 
     def update(
         self,
@@ -1545,7 +1836,8 @@ class FunctionLocations(dict[FunctionSpanKey, FunctionLocation]):
     def drop_module(self, module_qn: str) -> None:
         """Forget every span record a module contributed, before it re-parses."""
         for key in self._by_module.pop(module_qn, ()):
-            super().pop(key, None)
+            if (held := super().pop(key, None)) is not None:
+                self._forget_qn(held.qualified_name, key)
 
 
 class CppClassLookup(NamedTuple):
@@ -2026,7 +2318,7 @@ NODE_SCHEMAS: tuple[NodeSchema, ...] = (
     ),
     NodeSchema(
         NodeLabel.MODULE,
-        "{qualified_name: string, name: string, path: string, absolute_path: string, docstring: string?, flow_covered: boolean?, generated: boolean?, generator: string?, go_package: string?, start_line: int?, end_line: int?, decorators: list[string]?, rust_cfg_test_mods: list[string]?, rust_ungated_mods: list[string]?, front_matter: list[string]?, broken_links: list[string]?, unresolved_specifiers: list[string]?, unresolved_references: list[string]?, interface_fingerprint: string?, php_namespace: string?}",
+        "{qualified_name: string, name: string, path: string, absolute_path: string, docstring: string?, flow_covered: boolean?, generated: boolean?, generator: string?, go_package: string?, start_line: int?, end_line: int?, decorators: list[string]?, rust_cfg_test_mods: list[string]?, rust_ungated_mods: list[string]?, front_matter: list[string]?, broken_links: list[string]?, unresolved_specifiers: list[string]?, unresolved_references: list[string]?, interface_fingerprint: string?, php_namespace: string?, python_runtime_reexports: list[string]?}",
     ),
     NodeSchema(
         NodeLabel.CLASS,

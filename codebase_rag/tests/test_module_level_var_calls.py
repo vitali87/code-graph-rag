@@ -258,18 +258,15 @@ def test_go_dotted_filename_counts_second_package_var_binding(tmp_path: Path) ->
         "module example.com/demo\n\ngo 1.22\n", encoding="utf-8"
     )
     (repo / "app" / "hook.go").write_text(
-        "package app\n\n"
-        "func first() {}\n"
-        "var Hook = first\n"
-        "func Run() { Hook() }\n",
+        "package app\n\nfunc first() {}\nvar Hook = first\nfunc Run() { Hook() }\n",
         encoding="utf-8",
     )
     (repo / "app" / "hook.gen.go").write_text(
-        "package app\n\n"
-        "func second() {}\n"
-        "var Hook = second\n",
+        "package app\n\nfunc second() {}\nvar Hook = second\n",
         encoding="utf-8",
     )
     calls = _edges_by_caller(repo, cs.RelationshipType.CALLS.value)
     assert "demo.app.hook.first" not in calls.get("demo.app.hook.Run", set()), calls
-    assert "demo.app.hook.gen.second" not in calls.get("demo.app.hook.Run", set()), calls
+    assert "demo.app.hook.gen.second" not in calls.get("demo.app.hook.Run", set()), (
+        calls
+    )
