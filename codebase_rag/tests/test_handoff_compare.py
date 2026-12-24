@@ -276,7 +276,8 @@ def test_compare_parted_languages_and_cli_validation(
         ("python", "go=rust", {L.GO}),
         ("go=python", "go=rust", {L.GO}),
         ("python", "rust", set(L)),
-        ("auto", "python", set()),
+        ("auto", "python", {L.GO}),
+        ("auto", "go=rust", set()),
         ("python", "python;go=python", set()),
     ]:
         assert handoff.parted_languages(first, second) == expected
@@ -323,7 +324,7 @@ def test_compare_parted_languages_and_cli_validation(
             "'fortran' is not a language",
         ),
         (
-            ["compare", "--engines", "auto,python"],
+            ["compare", "--engines", "auto,go=rust"],
             "no repository chosen holds a language",
         ),
         (
