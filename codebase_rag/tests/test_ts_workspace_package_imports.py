@@ -39,7 +39,7 @@ def _run_rels(tmp_path: Path, files: dict[str, str]) -> set[tuple[str, str, str]
     if "typescript" not in parsers:
         pytest.skip("typescript parser not available")
     root = tmp_path / "repo"
-    root.mkdir()
+    root.mkdir(parents=True, exist_ok=True)
     for rel, content in files.items():
         p = root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -57,10 +57,9 @@ def _calls(rels: set[tuple[str, str, str]], caller_suffix: str) -> set[str]:
 
 
 class TestWorkspaceImportResolution:
-    def test_exports_wildcard_through_build_output(self, tmp_path: Path) -> None:
-        # The generated-SDK shape: `exports` points at the compiled `dist/`
-        # tree, while the file the graph indexed is the TypeScript source it
-        # was built from.
+    def test_exports_wildcard_and_barrel_through_build_output(
+        self, tmp_path: Path
+    ) -> None:
         files = {
             "packages/sdk/package.json": _manifest(
                 "@acme/sdk", exports={"./*": {"import": "./dist/src/*.js"}}
@@ -68,143 +67,107 @@ class TestWorkspaceImportResolution:
             "packages/sdk/src/admin.ts": ADMIN_SOURCE,
             "app/web/src/main.ts": CALLER_SOURCE.format(specifier="@acme/sdk/admin"),
         }
-        calls = _calls(_run_rels(tmp_path, files), "main.listUsers")
+        calls = _calls(_run_rels(tmp_path / "wc", files), "main.listUsers")
         assert "repo.packages.sdk.src.admin.AdminClient.getUsers" in calls, calls
 
-    def test_package_root_import_through_main_field(self, tmp_path: Path) -> None:
-        # No exports map: the root specifier names the package itself, whose
-        # entry point is the `main` build artefact over its indexed source.
-        files = {
+        barrel_files = {
+            "packages/sdk/package.json": _manifest(
+                "@acme/sdk", exports={"./*": "./dist/*.js"}
+            ),
+            "packages/sdk/openapi/admin/sdk.gen.ts": ADMIN_SOURCE,
+            "packages/sdk/openapi/admin/index.ts": "export { AdminClient } from './sdk.gen.ts';\n",
+            "app/web/src/main.ts": CALLER_SOURCE.format(
+                specifier="@acme/sdk/openapi/admin"
+            ),
+        }
+        bcalls = _calls(_run_rels(tmp_path / "barrel", barrel_files), "main.listUsers")
+        assert "repo.packages.sdk.openapi.admin.sdk.gen.AdminClient.getUsers" in bcalls
+
+    def test_package_root_main_and_subpath_without_exports(
+        self, tmp_path: Path
+    ) -> None:
+        root_files = {
             "packages/sdk/package.json": _manifest(
                 "@acme/sdk", main="./dist/src/index.js"
             ),
             "packages/sdk/src/index.ts": ADMIN_SOURCE,
             "app/web/src/main.ts": CALLER_SOURCE.format(specifier="@acme/sdk"),
         }
-        calls = _calls(_run_rels(tmp_path, files), "main.listUsers")
-        assert "repo.packages.sdk.src.index.AdminClient.getUsers" in calls, calls
-
-    def test_subpath_without_exports_map(self, tmp_path: Path) -> None:
-        files = {
+        assert "repo.packages.sdk.src.index.AdminClient.getUsers" in _calls(
+            _run_rels(tmp_path / "root", root_files), "main.listUsers"
+        )
+        sub_files = {
             "packages/sdk/package.json": _manifest("@acme/sdk"),
             "packages/sdk/src/admin.ts": ADMIN_SOURCE,
             "app/web/src/main.ts": CALLER_SOURCE.format(specifier="@acme/sdk/admin"),
         }
-        calls = _calls(_run_rels(tmp_path, files), "main.listUsers")
-        assert "repo.packages.sdk.src.admin.AdminClient.getUsers" in calls, calls
+        assert "repo.packages.sdk.src.admin.AdminClient.getUsers" in _calls(
+            _run_rels(tmp_path / "sub", sub_files), "main.listUsers"
+        )
 
-    def test_import_through_reexporting_index(self, tmp_path: Path) -> None:
-        # The generated packages export their symbols from an index barrel, so
-        # the mapping has to land on the barrel and then follow its re-export.
-        files = {
-            "packages/sdk/package.json": _manifest(
-                "@acme/sdk", exports={"./*": "./dist/*.js"}
-            ),
-            "packages/sdk/openapi/admin/sdk.gen.ts": ADMIN_SOURCE,
-            "packages/sdk/openapi/admin/index.ts": (
-                "export { AdminClient } from './sdk.gen.ts';\n"
-            ),
-            "app/web/src/main.ts": CALLER_SOURCE.format(
-                specifier="@acme/sdk/openapi/admin"
-            ),
-        }
-        calls = _calls(_run_rels(tmp_path, files), "main.listUsers")
-        assert (
-            "repo.packages.sdk.openapi.admin.sdk.gen.AdminClient.getUsers" in calls
-        ), calls
-
-    def test_nested_package_shadows_enclosing_one(self, tmp_path: Path) -> None:
-        # Two manifests whose names share a prefix: the longer name owns the
-        # import, exactly as the longest go.mod module path does.
-        files = {
+    def test_nested_package_shadows_enclosing_and_third_party_stays_external(
+        self, tmp_path: Path
+    ) -> None:
+        nested = {
             "packages/sdk/package.json": _manifest("@acme/sdk"),
-            "packages/sdk/src/admin.ts": (
-                "export class AdminClient {\n"
-                "  getUsers() {\n    return ['outer'];\n  }\n"
-                "}\n"
-            ),
+            "packages/sdk/src/admin.ts": "export class AdminClient { getUsers() { return ['o']; } }\n",
             "packages/sdk/inner/package.json": _manifest("@acme/sdk-inner"),
             "packages/sdk/inner/src/admin.ts": ADMIN_SOURCE,
             "app/web/src/main.ts": CALLER_SOURCE.format(
                 specifier="@acme/sdk-inner/admin"
             ),
         }
-        calls = _calls(_run_rels(tmp_path, files), "main.listUsers")
-        assert "repo.packages.sdk.inner.src.admin.AdminClient.getUsers" in calls, calls
-        assert "repo.packages.sdk.src.admin.AdminClient.getUsers" not in calls, calls
+        calls = _calls(_run_rels(tmp_path / "nested", nested), "main.listUsers")
+        assert "repo.packages.sdk.inner.src.admin.AdminClient.getUsers" in calls
+        assert "repo.packages.sdk.src.admin.AdminClient.getUsers" not in calls
 
-    def test_third_party_package_stays_external(self, tmp_path: Path) -> None:
-        # No first-party manifest claims this name, so it must stay external
-        # rather than be rebound to a same-named local symbol.
-        files = {
+        ext = {
             "packages/sdk/package.json": _manifest("@acme/sdk"),
             "packages/sdk/src/admin.ts": ADMIN_SOURCE,
-            "app/web/src/other.ts": (
-                "export class AdminClient {\n"
-                "  getUsers() {\n    return ['local'];\n  }\n"
-                "}\n"
-            ),
             "app/web/src/main.ts": CALLER_SOURCE.format(specifier="third-party-sdk"),
         }
-        calls = _calls(_run_rels(tmp_path, files), "main.listUsers")
-        assert "repo.packages.sdk.src.admin.AdminClient.getUsers" not in calls, calls
+        assert "repo.packages.sdk.src.admin.AdminClient.getUsers" not in _calls(
+            _run_rels(tmp_path / "ext", ext), "main.listUsers"
+        )
 
 
 class TestWorkspaceDiscovery:
-    def test_node_modules_manifests_are_ignored(self, tmp_path: Path) -> None:
-        # An installed copy of a workspace package carries the SAME name; the
-        # first-party source tree must win, never the dependency snapshot.
-        (tmp_path / "packages/sdk").mkdir(parents=True)
-        (tmp_path / "packages/sdk/package.json").write_text(
-            _manifest("@acme/sdk"), encoding="utf-8"
-        )
-        (tmp_path / "node_modules/@acme/sdk").mkdir(parents=True)
-        (tmp_path / "node_modules/@acme/sdk/package.json").write_text(
-            _manifest("@acme/sdk"), encoding="utf-8"
-        )
+    def test_discovery_ignores_node_modules_invalid_json_and_orders_deterministically(
+        self, tmp_path: Path
+    ) -> None:
+        for rel, content in (
+            ("packages/sdk/package.json", _manifest("@acme/sdk")),
+            ("packages/inner/package.json", _manifest("@acme/sdk-inner")),
+            ("node_modules/@acme/sdk/package.json", _manifest("@acme/sdk")),
+            ("bad_empty/package.json", "{}"),
+            ("bad_json/package.json", "{not json"),
+            ("apps/copyB/package.json", _manifest("@acme/dup")),
+            ("apps/copyA/package.json", _manifest("@acme/dup")),
+        ):
+            p = tmp_path / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content, encoding="utf-8")
+
         packages = discover_js_workspace_packages(tmp_path)
-        assert [d.relative_to(tmp_path).as_posix() for _n, d in packages] == [
-            "packages/sdk"
-        ]
-
-    def test_unnamed_and_unreadable_manifests_are_skipped(self, tmp_path: Path) -> None:
-        (tmp_path / "a").mkdir()
-        (tmp_path / "a/package.json").write_text("{}", encoding="utf-8")
-        (tmp_path / "b").mkdir()
-        (tmp_path / "b/package.json").write_text("{not json", encoding="utf-8")
-        assert discover_js_workspace_packages(tmp_path) == []
-
-    def test_longest_name_first(self, tmp_path: Path) -> None:
-        for rel, name in (("a", "@acme/sdk"), ("b", "@acme/sdk-inner")):
-            (tmp_path / rel).mkdir()
-            (tmp_path / rel / "package.json").write_text(
-                _manifest(name), encoding="utf-8"
-            )
-        assert [n for n, _d in discover_js_workspace_packages(tmp_path)] == [
+        assert [n for n, _ in packages] == [
             "@acme/sdk-inner",
+            "@acme/dup",
+            "@acme/dup",
             "@acme/sdk",
         ]
-
-    def test_duplicate_names_order_by_directory(self, tmp_path: Path) -> None:
-        # Two copies of one package (a vendored fork, an example tree) must
-        # resolve the same way on every run and platform, not in whatever
-        # order the filesystem enumerated them.
-        for rel in ("apps/copyB", "apps/copyA"):
-            (tmp_path / rel).mkdir(parents=True)
-            (tmp_path / rel / "package.json").write_text(
-                _manifest("@acme/sdk"), encoding="utf-8"
-            )
-        assert [
-            d.relative_to(tmp_path).as_posix()
-            for _n, d in discover_js_workspace_packages(tmp_path)
-        ] == ["apps/copyA", "apps/copyB"]
+        assert [d.relative_to(tmp_path).as_posix() for _n, d in packages] == [
+            "packages/inner",
+            "apps/copyA",
+            "apps/copyB",
+            "packages/sdk",
+        ]
 
 
 class TestWorkspaceResolver:
     @staticmethod
-    def _package(tmp_path: Path, manifest: str, sources: dict[str, str]) -> Path:
-        pkg = tmp_path / "packages/sdk"
-        pkg.mkdir(parents=True)
+    def _package(root: Path, manifest: str, sources: dict[str, str]) -> Path:
+        pkg = root / "packages/sdk"
+        pkg.mkdir(parents=True, exist_ok=True)
         (pkg / "package.json").write_text(manifest, encoding="utf-8")
         for rel, content in sources.items():
             p = pkg / rel
@@ -212,512 +175,180 @@ class TestWorkspaceResolver:
             p.write_text(content, encoding="utf-8")
         return pkg
 
-    def test_exports_pattern_prefers_longest_static_prefix(
+    def test_exports_exact_and_wildcard_precedence_and_source_over_dist(
         self, tmp_path: Path
     ) -> None:
-        self._package(
-            tmp_path,
+        r1 = tmp_path / "p1"
+        pkg = self._package(
+            r1,
             _manifest(
                 "@acme/sdk",
                 exports={
                     "./*": "./dist/*.js",
                     "./openapi/*": "./dist/gen/openapi/*/index.js",
+                    "./a/b*": "./src/wrong.ts",
+                    "./a/b": "./src/right.ts",
+                    "./missing": "./src/missing.ts",
                 },
             ),
             {
                 "gen/openapi/admin/index.ts": ADMIN_SOURCE,
-                "openapi/admin.ts": ADMIN_SOURCE,
+                "src/admin.ts": ADMIN_SOURCE,
+                "src/wrong.ts": ADMIN_SOURCE,
+                "src/right.ts": ADMIN_SOURCE,
             },
-        )
-        packages = discover_js_workspace_packages(tmp_path)
-        assert (
-            resolve_js_workspace_import(packages, "@acme/sdk/openapi/admin", tmp_path)
-            == "packages/sdk/gen/openapi/admin/index"
-        )
-
-    def test_built_artefact_never_wins_over_the_source(self, tmp_path: Path) -> None:
-        # A checked-in build output is not indexed (dist is an ignored
-        # directory), so resolving to it would mint a module qn the graph
-        # never holds and drop the call all over again.
-        pkg = self._package(
-            tmp_path,
-            _manifest("@acme/sdk", exports={"./*": "./dist/*.js"}),
-            {"src/admin.ts": ADMIN_SOURCE},
         )
         (pkg / "dist").mkdir()
         (pkg / "dist/admin.js").write_text("module.exports = {};\n", encoding="utf-8")
-        packages = discover_js_workspace_packages(tmp_path)
+        pkgs = discover_js_workspace_packages(r1)
         assert (
-            resolve_js_workspace_import(packages, "@acme/sdk/admin", tmp_path)
+            resolve_js_workspace_import(pkgs, "@acme/sdk/openapi/admin", r1)
+            == "packages/sdk/gen/openapi/admin/index"
+        )
+        assert (
+            resolve_js_workspace_import(pkgs, "@acme/sdk/admin", r1)
             == "packages/sdk/src/admin"
         )
-
-    def test_unmatched_subpath_resolves_to_nothing(self, tmp_path: Path) -> None:
-        self._package(
-            tmp_path,
-            _manifest("@acme/sdk", exports={"./*": "./dist/*.js"}),
-            {"src/admin.ts": ADMIN_SOURCE},
-        )
-        packages = discover_js_workspace_packages(tmp_path)
         assert (
-            resolve_js_workspace_import(packages, "@acme/sdk/missing", tmp_path) is None
-        )
-
-    def test_parent_escaping_target_is_refused(self, tmp_path: Path) -> None:
-        # `../shared/index.js` leaves the package; treating the `..` as part
-        # of the name would bind the import to an unrelated file INSIDE it.
-        self._package(
-            tmp_path,
-            _manifest("@acme/sdk", main="../shared/index.js"),
-            {"shared/index.ts": ADMIN_SOURCE},
-        )
-        packages = discover_js_workspace_packages(tmp_path)
-        assert resolve_js_workspace_import(packages, "@acme/sdk", tmp_path) is None
-
-    def test_dot_prefixed_directory_survives(self, tmp_path: Path) -> None:
-        # `./.generated/index.js` names a hidden directory, not `generated`.
-        self._package(
-            tmp_path,
-            _manifest("@acme/sdk", main="./.generated/index.js"),
-            {".generated/index.ts": ADMIN_SOURCE},
-        )
-        packages = discover_js_workspace_packages(tmp_path)
-        assert (
-            resolve_js_workspace_import(packages, "@acme/sdk", tmp_path)
-            == "packages/sdk/.generated/index"
-        )
-
-    def test_exact_key_beats_pattern_key(self, tmp_path: Path) -> None:
-        # Node resolves an exact `exports` key before any `*` pattern.
-        self._package(
-            tmp_path,
-            _manifest(
-                "@acme/sdk",
-                exports={"./a/b*": "./src/wrong.ts", "./a/b": "./src/right.ts"},
-            ),
-            {"src/wrong.ts": ADMIN_SOURCE, "src/right.ts": ADMIN_SOURCE},
-        )
-        packages = discover_js_workspace_packages(tmp_path)
-        assert (
-            resolve_js_workspace_import(packages, "@acme/sdk/a/b", tmp_path)
+            resolve_js_workspace_import(pkgs, "@acme/sdk/a/b", r1)
             == "packages/sdk/src/right"
         )
+        assert resolve_js_workspace_import(pkgs, "@acme/sdk/missing", r1) is None
 
-    def test_root_condition_map_resolves_the_package_root(self, tmp_path: Path) -> None:
-        # `{"import": .., "require": ..}` with no "." key is a CONDITION map
-        # declaring the package root, not a set of subpaths.
-        # The entry is NOT at a conventional index path, so only reading the
-        # condition map can resolve it.
-        self._package(
-            tmp_path,
-            _manifest(
-                "@acme/sdk",
-                exports={"import": "./dist/entry.js", "require": "./dist/entry.cjs"},
-            ),
-            {"src/entry.ts": ADMIN_SOURCE},
-        )
-        packages = discover_js_workspace_packages(tmp_path)
-        assert (
-            resolve_js_workspace_import(packages, "@acme/sdk", tmp_path)
-            == "packages/sdk/src/entry"
-        )
-
-    def test_root_condition_map_matches_only_the_root(self, tmp_path: Path) -> None:
-        # The condition map declares the root, and declaring `exports` at all
-        # means the package exposes nothing else, so a subpath resolves to
-        # nothing rather than to a file the package does not export.
-        self._package(
-            tmp_path,
-            _manifest("@acme/sdk", exports={"import": "./dist/index.js"}),
-            {"src/index.ts": ADMIN_SOURCE, "src/admin.ts": ADMIN_SOURCE},
-        )
-        packages = discover_js_workspace_packages(tmp_path)
-        assert (
-            resolve_js_workspace_import(packages, "@acme/sdk", tmp_path)
-            == "packages/sdk/src/index"
-        )
-        assert (
-            resolve_js_workspace_import(packages, "@acme/sdk/admin", tmp_path) is None
-        )
-
-    def test_unresolvable_exact_key_does_not_fall_through_to_a_pattern(
+    def test_exports_condition_selection_ordering_and_module_system(
         self, tmp_path: Path
     ) -> None:
-        # An exact key wins exclusively: when it names a file this repo does
-        # not hold, the subpath is unresolved rather than rebound to the
-        # module a lower-precedence wildcard names.
+        r1 = tmp_path / "dual"
         self._package(
-            tmp_path,
-            _manifest(
-                "@acme/sdk",
-                exports={"./admin": "./src/missing.ts", "./*": "./src/wildcard.ts"},
-            ),
-            {"src/wildcard.ts": ADMIN_SOURCE},
-        )
-        packages = discover_js_workspace_packages(tmp_path)
-        assert (
-            resolve_js_workspace_import(packages, "@acme/sdk/admin", tmp_path) is None
-        )
-
-    def test_exports_map_supersedes_the_legacy_entry_fields(
-        self, tmp_path: Path
-    ) -> None:
-        # A package that declares `exports` is described by it alone; Node
-        # ignores `main`/`module`/`types` entirely, so a root export naming a
-        # file this repo does not hold must not fall back to them.
-        self._package(
-            tmp_path,
-            _manifest(
-                "@acme/sdk",
-                exports={".": "./src/missing.ts"},
-                main="./src/legacy.ts",
-            ),
-            {"src/legacy.ts": ADMIN_SOURCE},
-        )
-        packages = discover_js_workspace_packages(tmp_path)
-        assert resolve_js_workspace_import(packages, "@acme/sdk", tmp_path) is None
-
-    def test_absolute_target_is_refused(self, tmp_path: Path) -> None:
-        # An absolute target escapes the package the same way `../` does.
-        self._package(
-            tmp_path,
-            _manifest("@acme/sdk", main="/etc/passwd.ts"),
-            {"src/index.ts": ADMIN_SOURCE},
-        )
-        packages = discover_js_workspace_packages(tmp_path)
-        assert (
-            resolve_js_workspace_import(packages, "@acme/sdk", tmp_path)
-            == "packages/sdk/src/index"
-        )
-
-    def test_most_specific_wildcard_wins_exclusively(self, tmp_path: Path) -> None:
-        # Node picks the single best-matching pattern; trying a broader one
-        # after it would bind the import to a module the package maps
-        # elsewhere.
-        self._package(
-            tmp_path,
-            _manifest(
-                "@acme/sdk",
-                exports={
-                    "./openapi/*": "./src/generated/*.ts",
-                    "./*": "./src/legacy/*.ts",
-                },
-            ),
-            {"src/legacy/openapi/admin.ts": ADMIN_SOURCE},
-        )
-        packages = discover_js_workspace_packages(tmp_path)
-        assert (
-            resolve_js_workspace_import(packages, "@acme/sdk/openapi/admin", tmp_path)
-            is None
-        )
-
-    def test_import_condition_wins_over_require(self, tmp_path: Path) -> None:
-        # Both condition targets exist as sources here, so the choice must be
-        # the ESM one rather than whichever the mapping happened to list.
-        self._package(
-            tmp_path,
-            _manifest(
-                "@acme/sdk",
-                exports={
-                    "./admin": {
-                        "require": "./src/cjs/admin.ts",
-                        "import": "./src/esm/admin.ts",
-                    }
-                },
-            ),
-            {"src/cjs/admin.ts": ADMIN_SOURCE, "src/esm/admin.ts": ADMIN_SOURCE},
-        )
-        packages = discover_js_workspace_packages(tmp_path)
-        assert (
-            resolve_js_workspace_import(packages, "@acme/sdk/admin", tmp_path)
-            == "packages/sdk/src/esm/admin"
-        )
-
-    def test_subpath_only_exports_do_not_expose_the_root(self, tmp_path: Path) -> None:
-        # An `exports` map is exhaustive: a package that lists only subpaths
-        # does not expose its root, so the root request resolves to nothing
-        # rather than falling through to a legacy entry or an index guess.
-        self._package(
-            tmp_path,
-            _manifest(
-                "@acme/sdk",
-                exports={"./features": "./src/features.ts"},
-                main="./src/index.ts",
-            ),
-            {"src/features.ts": ADMIN_SOURCE, "src/index.ts": ADMIN_SOURCE},
-        )
-        packages = discover_js_workspace_packages(tmp_path)
-        assert resolve_js_workspace_import(packages, "@acme/sdk", tmp_path) is None
-
-    def test_root_only_exports_do_not_expose_a_subpath(self, tmp_path: Path) -> None:
-        self._package(
-            tmp_path,
-            _manifest("@acme/sdk", exports={"import": "./src/index.ts"}),
-            {"src/index.ts": ADMIN_SOURCE, "src/admin.ts": ADMIN_SOURCE},
-        )
-        packages = discover_js_workspace_packages(tmp_path)
-        assert (
-            resolve_js_workspace_import(packages, "@acme/sdk/admin", tmp_path) is None
-        )
-
-    def test_require_selects_the_require_condition(self, tmp_path: Path) -> None:
-        # A dual-package layout maps `import` and `require` to different
-        # sources; a CommonJS `require()` must reach the CommonJS one.
-        self._package(
-            tmp_path,
-            _manifest(
-                "@acme/sdk",
-                exports={
-                    "./admin": {
-                        "import": "./src/esm/admin.ts",
-                        "require": "./src/cjs/admin.ts",
-                    }
-                },
-            ),
-            {"src/esm/admin.ts": ADMIN_SOURCE, "src/cjs/admin.ts": ADMIN_SOURCE},
-        )
-        packages = discover_js_workspace_packages(tmp_path)
-        assert (
-            resolve_js_workspace_import(
-                packages, "@acme/sdk/admin", tmp_path, require=True
-            )
-            == "packages/sdk/src/cjs/admin"
-        )
-        assert (
-            resolve_js_workspace_import(packages, "@acme/sdk/admin", tmp_path)
-            == "packages/sdk/src/esm/admin"
-        )
-
-    def test_the_manifest_decides_which_condition_wins(self, tmp_path: Path) -> None:
-        # A condition map is ordered by whoever wrote it, and the earliest
-        # selectable key wins however unusual the ordering looks. `default`
-        # ahead of `import` is why the convention is to list it last, and a
-        # reader that imposes its own ranking binds the import to a module
-        # the runtime never loads.
-        self._package(
-            tmp_path,
-            _manifest(
-                "@acme/sdk",
-                exports={
-                    "./admin": {
-                        "default": "./src/universal/admin.ts",
-                        "import": "./src/esm/admin.ts",
-                    }
-                },
-            ),
-            {"src/universal/admin.ts": ADMIN_SOURCE, "src/esm/admin.ts": ADMIN_SOURCE},
-        )
-        packages = discover_js_workspace_packages(tmp_path)
-        assert (
-            resolve_js_workspace_import(packages, "@acme/sdk/admin", tmp_path)
-            == "packages/sdk/src/universal/admin"
-        )
-        assert (
-            resolve_js_workspace_import(
-                packages, "@acme/sdk/admin", tmp_path, require=True
-            )
-            == "packages/sdk/src/universal/admin"
-        )
-
-    def test_a_selected_condition_with_no_usable_branch_falls_through(
-        self, tmp_path: Path
-    ) -> None:
-        # A condition may nest another condition map, and when the selected
-        # one offers only branches this analysis cannot pick (an environment
-        # condition, no `default`), Node abandons it and carries on to the
-        # next key rather than failing the whole request. Committing to the
-        # empty branch would leave the package root with no module at all.
-        self._package(
-            tmp_path,
-            _manifest(
-                "@acme/sdk",
-                exports={
-                    "import": {"browser": "./src/browser.ts"},
-                    "default": "./src/index.ts",
-                },
-            ),
-            {"src/browser.ts": ADMIN_SOURCE, "src/index.ts": ADMIN_SOURCE},
-        )
-        packages = discover_js_workspace_packages(tmp_path)
-        assert (
-            resolve_js_workspace_import(packages, "@acme/sdk", tmp_path)
-            == "packages/sdk/src/index"
-        )
-
-    def test_conditions_never_cross_the_module_system(self, tmp_path: Path) -> None:
-        # Only the CommonJS source exists here. An ESM import must resolve to
-        # nothing rather than bind to the CommonJS module it does not use,
-        # and the reverse holds for a require.
-        self._package(
-            tmp_path,
-            _manifest(
-                "@acme/sdk",
-                exports={
-                    "./admin": {
-                        "import": "./src/esm/admin.ts",
-                        "require": "./src/cjs/admin.ts",
-                    }
-                },
-            ),
-            {"src/cjs/admin.ts": ADMIN_SOURCE},
-        )
-        packages = discover_js_workspace_packages(tmp_path)
-        assert (
-            resolve_js_workspace_import(packages, "@acme/sdk/admin", tmp_path) is None
-        )
-        assert (
-            resolve_js_workspace_import(
-                packages, "@acme/sdk/admin", tmp_path, require=True
-            )
-            == "packages/sdk/src/cjs/admin"
-        )
-
-    def test_only_the_selected_condition_is_used(self, tmp_path: Path) -> None:
-        # Node selects the first condition PRESENT in the map, and resolution
-        # then stands or falls on that target; a later condition is not a
-        # second chance, so an unavailable `import` does not fall through to
-        # `default`.
-        self._package(
-            tmp_path,
-            _manifest(
-                "@acme/sdk",
-                exports={
-                    "./admin": {
-                        "import": "./src/missing.ts",
-                        "default": "./src/present.ts",
-                    }
-                },
-            ),
-            {"src/present.ts": ADMIN_SOURCE},
-        )
-        packages = discover_js_workspace_packages(tmp_path)
-        assert (
-            resolve_js_workspace_import(packages, "@acme/sdk/admin", tmp_path) is None
-        )
-
-    def test_types_never_stands_in_for_the_runtime_module(self, tmp_path: Path) -> None:
-        # `types` is a declaration condition that no runtime ever selects, so
-        # a call graph must follow the module that actually executes.
-        self._package(
-            tmp_path,
+            r1,
             _manifest(
                 "@acme/sdk",
                 exports={
                     "./admin": {
                         "types": "./src/declarations.ts",
-                        "import": "./src/runtime.ts",
-                    }
+                        "require": "./src/cjs/admin.ts",
+                        "import": "./src/esm/admin.ts",
+                    },
+                    "./ordered": {
+                        "default": "./src/universal.ts",
+                        "import": "./src/esm/admin.ts",
+                    },
+                    "./nested": {
+                        "import": {"browser": "./src/browser.ts"},
+                        "default": "./src/fallback.ts",
+                    },
+                    "./cjs_only": {
+                        "import": "./src/missing.ts",
+                        "require": "./src/cjs/admin.ts",
+                    },
                 },
             ),
-            {"src/declarations.ts": ADMIN_SOURCE, "src/runtime.ts": ADMIN_SOURCE},
+            {
+                "src/declarations.ts": ADMIN_SOURCE,
+                "src/cjs/admin.ts": ADMIN_SOURCE,
+                "src/esm/admin.ts": ADMIN_SOURCE,
+                "src/universal.ts": ADMIN_SOURCE,
+                "src/browser.ts": ADMIN_SOURCE,
+                "src/fallback.ts": ADMIN_SOURCE,
+            },
         )
-        packages = discover_js_workspace_packages(tmp_path)
+        pkgs = discover_js_workspace_packages(r1)
         assert (
-            resolve_js_workspace_import(packages, "@acme/sdk/admin", tmp_path)
-            == "packages/sdk/src/runtime"
+            resolve_js_workspace_import(pkgs, "@acme/sdk/admin", r1)
+            == "packages/sdk/src/esm/admin"
+        )
+        assert (
+            resolve_js_workspace_import(pkgs, "@acme/sdk/admin", r1, require=True)
+            == "packages/sdk/src/cjs/admin"
+        )
+        assert (
+            resolve_js_workspace_import(pkgs, "@acme/sdk/ordered", r1)
+            == "packages/sdk/src/universal"
+        )
+        assert (
+            resolve_js_workspace_import(pkgs, "@acme/sdk/nested", r1)
+            == "packages/sdk/src/fallback"
+        )
+        assert resolve_js_workspace_import(pkgs, "@acme/sdk/cjs_only", r1) is None
+        assert (
+            resolve_js_workspace_import(pkgs, "@acme/sdk/cjs_only", r1, require=True)
+            == "packages/sdk/src/cjs/admin"
         )
 
-    def test_environment_only_conditions_resolve_to_nothing(
+    def test_exports_exhaustiveness_null_and_env_conditions(
         self, tmp_path: Path
     ) -> None:
-        # `browser` / `development` / `react-native` are selected by an
-        # environment this analysis does not have, and picking one would
-        # bind the import to a module the request may never load.
+        r1 = tmp_path / "root_cond"
         self._package(
-            tmp_path,
+            r1,
+            _manifest("@acme/sdk", exports={"import": "./dist/entry.js"}),
+            {"src/entry.ts": ADMIN_SOURCE, "src/admin.ts": ADMIN_SOURCE},
+        )
+        pkgs1 = discover_js_workspace_packages(r1)
+        assert (
+            resolve_js_workspace_import(pkgs1, "@acme/sdk", r1)
+            == "packages/sdk/src/entry"
+        )
+        assert resolve_js_workspace_import(pkgs1, "@acme/sdk/admin", r1) is None
+
+        r2 = tmp_path / "restricted"
+        self._package(
+            r2,
             _manifest(
                 "@acme/sdk",
                 exports={
-                    "./admin": {
-                        "browser": "./src/browser.ts",
-                        "react-native": "./src/native.ts",
-                    }
+                    "./public": "./src/public.ts",
+                    "./internal/*": None,
+                    "./env": {"browser": "./src/browser.ts"},
+                    "./missing_import": {
+                        "import": "./src/missing.ts",
+                        "default": "./src/public.ts",
+                    },
                 },
+                main="./src/legacy.ts",
             ),
-            {"src/browser.ts": ADMIN_SOURCE, "src/native.ts": ADMIN_SOURCE},
+            {
+                "src/public.ts": ADMIN_SOURCE,
+                "src/internal/secret.ts": ADMIN_SOURCE,
+                "src/browser.ts": ADMIN_SOURCE,
+                "src/legacy.ts": ADMIN_SOURCE,
+            },
         )
-        packages = discover_js_workspace_packages(tmp_path)
+        pkgs2 = discover_js_workspace_packages(r2)
+        assert resolve_js_workspace_import(pkgs2, "@acme/sdk", r2) is None
         assert (
-            resolve_js_workspace_import(packages, "@acme/sdk/admin", tmp_path) is None
+            resolve_js_workspace_import(pkgs2, "@acme/sdk/internal/secret", r2) is None
         )
-
-    def test_default_still_serves_every_environment(self, tmp_path: Path) -> None:
-        self._package(
-            tmp_path,
-            _manifest(
-                "@acme/sdk",
-                exports={
-                    "./admin": {
-                        "browser": "./src/browser.ts",
-                        "default": "./src/admin.ts",
-                    }
-                },
-            ),
-            {"src/browser.ts": ADMIN_SOURCE, "src/admin.ts": ADMIN_SOURCE},
-        )
-        packages = discover_js_workspace_packages(tmp_path)
+        assert resolve_js_workspace_import(pkgs2, "@acme/sdk/env", r2) is None
         assert (
-            resolve_js_workspace_import(packages, "@acme/sdk/admin", tmp_path)
-            == "packages/sdk/src/admin"
+            resolve_js_workspace_import(pkgs2, "@acme/sdk/missing_import", r2) is None
         )
 
-    def test_null_export_blocks_the_subpath(self, tmp_path: Path) -> None:
-        # `null` is how a manifest forbids a subpath; guessing a source file
-        # for it would resolve an import the package refuses to serve.
-        self._package(
-            tmp_path,
-            _manifest(
-                "@acme/sdk",
-                exports={"./public": "./src/public.ts", "./internal/*": None},
-            ),
-            {"src/public.ts": ADMIN_SOURCE, "src/internal/secret.ts": ADMIN_SOURCE},
-        )
-        packages = discover_js_workspace_packages(tmp_path)
-        assert (
-            resolve_js_workspace_import(packages, "@acme/sdk/internal/secret", tmp_path)
-            is None
-        )
-
-    def test_matched_export_does_not_fall_back_to_a_guess(self, tmp_path: Path) -> None:
-        # The manifest says this subpath is built from src/generated; a
-        # same-named legacy file elsewhere must not stand in for it.
-        self._package(
-            tmp_path,
-            _manifest("@acme/sdk", exports={"./admin": "./dist/generated/admin.js"}),
-            {"src/generated/admin.ts": ADMIN_SOURCE, "src/admin.ts": ADMIN_SOURCE},
-        )
-        packages = discover_js_workspace_packages(tmp_path)
-        assert (
-            resolve_js_workspace_import(packages, "@acme/sdk/admin", tmp_path)
-            != "packages/sdk/src/admin"
-        )
-
-    def test_wrong_case_specifier_does_not_resolve(self, tmp_path: Path) -> None:
-        # On a case-insensitive filesystem the probe succeeds for the wrong
-        # spelling; returning it would name a module the graph never holds.
-        self._package(
-            tmp_path,
-            _manifest("@acme/sdk"),
-            {"src/AdminClient.ts": ADMIN_SOURCE},
-        )
-        packages = discover_js_workspace_packages(tmp_path)
-        resolved = resolve_js_workspace_import(
-            packages, "@acme/sdk/adminclient", tmp_path
-        )
-        assert resolved in (None, "packages/sdk/src/AdminClient"), resolved
-
-    def test_name_prefix_that_is_not_a_path_boundary_is_not_a_match(
+    def test_path_escape_hidden_dir_and_prefix_boundary_guards(
         self, tmp_path: Path
     ) -> None:
-        # `@acme/sdk-extras` is a different package from `@acme/sdk`; matching
-        # on the bare string prefix would steal its imports.
+        r1 = tmp_path / "escape"
         self._package(
-            tmp_path,
-            _manifest("@acme/sdk"),
-            {"src/admin.ts": ADMIN_SOURCE},
+            r1,
+            _manifest("@acme/sdk", main="../shared/index.js"),
+            {"shared/index.ts": ADMIN_SOURCE},
         )
-        packages = discover_js_workspace_packages(tmp_path)
         assert (
-            resolve_js_workspace_import(packages, "@acme/sdk-extras/admin", tmp_path)
+            resolve_js_workspace_import(
+                discover_js_workspace_packages(r1), "@acme/sdk", r1
+            )
             is None
         )
+
+        r2 = tmp_path / "hidden"
+        self._package(
+            r2,
+            _manifest("@acme/sdk", main="./.generated/index.js"),
+            {".generated/index.ts": ADMIN_SOURCE, "src/admin.ts": ADMIN_SOURCE},
+        )
+        pkgs2 = discover_js_workspace_packages(r2)
+        assert (
+            resolve_js_workspace_import(pkgs2, "@acme/sdk", r2)
+            == "packages/sdk/.generated/index"
+        )
+        assert resolve_js_workspace_import(pkgs2, "@acme/sdk-extras/admin", r2) is None

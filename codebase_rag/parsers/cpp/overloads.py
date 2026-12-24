@@ -99,7 +99,7 @@ def cpp_declarator_signature(declarator: Node) -> OverloadSignature | None:
         for child in parameters.children
         if child.type in _PARAMETERS or child.type == cs.LANG_ELLIPSIS
     ]
-    if types == [cs.CPP_VOID_PARAMETER]:
+    if types == ["void"]:
         types = []
     qualifiers = [
         _normalize(safe_decode_with_fallback(child))
@@ -203,8 +203,7 @@ def _drop_top_level_cv(text: str) -> str:
         if depths[start] != 0:
             return match.group(0)
         if last_declarator is None or (
-            text[last_declarator] == cs.CPP_POINTER_DECLARATOR
-            and start > last_declarator
+            text[last_declarator] == "*" and start > last_declarator
         ):
             return ""
         return match.group(0)

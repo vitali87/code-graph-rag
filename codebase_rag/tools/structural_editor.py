@@ -21,7 +21,9 @@ def format_changes(changes: list[StructuralReplaceChange], dry_run: bool) -> str
     """Render each changed file and its diff under a header stating whether
     the rewrite was a dry-run preview or actually applied."""
     header = (
-        cs.AST_GREP_DRY_RUN_HEADER if dry_run else cs.AST_GREP_APPLIED_HEADER
+        "Dry run: {count} file(s) would change. No files written."
+        if dry_run
+        else "Applied: rewrote {count} file(s)."
     ).format(count=len(changes))
     bodies = [f"{c['file']} ({c['matches']} match(es))\n{c['diff']}" for c in changes]
     return "\n\n".join([header, *bodies])

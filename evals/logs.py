@@ -148,9 +148,6 @@ C_ORACLE_MISSING = "libclang (clang.cindex) not importable; cannot run the C ora
 CPP_RETRIEVAL_ORACLE_MISSING = (
     "libclang (clang.cindex) not importable; cannot run the C++ oracle"
 )
-SEMANTIC_MISSING = "semantic dependencies not installed; cannot run semantic eval"
-SEMANTIC_TARGET = "Semantic-search eval over {target} (project={project})"
-SEMANTIC_DONE = "recall@{k}: {hits}/{total} queries retrieved the expected function"
 STATIC_CALLS_TARGET = "Static-calls eval over {target} (project={project})"
 STATIC_CALLS_ORACLE_DONE = "oracle direct first-party call edges: {count}"
 STATIC_CALLS_CGR_DONE = "cgr CALLS edges: {count}"

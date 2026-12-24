@@ -14,7 +14,12 @@ from .. import cypher_queries as cq
 from .. import exceptions as ex
 from .. import graph_audit, parser_loader
 from ..config import PROVIDER_ENV_KEYS, ModelConfig, settings
-from ..graph_dialects import DIALECT_MEMGRAPH, DIALECT_NEO4J, DIALECT_SQLITE
+from ..graph_dialects import (
+    DIALECT_ARCADEDB,
+    DIALECT_MEMGRAPH,
+    DIALECT_NEO4J,
+    DIALECT_SQLITE,
+)
 from ..mgclient_compat import mgclient
 from ..schemas import HealthCheckResult
 from ..services.graph_service import (
@@ -80,7 +85,7 @@ def _connection_error_types() -> tuple[type[BaseException], ...]:
     # GraphUnavailableError is how the ingestor reports an embedded graph
     # file it cannot open, or a Memgraph backend with no driver installed.
     types: list[type[BaseException]] = [_MgclientError, GraphUnavailableError]
-    if settings.GRAPH_BACKEND == DIALECT_NEO4J:
+    if settings.GRAPH_BACKEND in (DIALECT_NEO4J, DIALECT_ARCADEDB):
         # Imported by name, as `services.neo4j_driver` does, so the check
         # reads the same with or without the extra installed.
         try:
@@ -106,6 +111,8 @@ def _backend_engine_name() -> str:
 
 def _backend_endpoint() -> str:
     """The address health output should name, for the configured engine."""
+    if settings.GRAPH_BACKEND == DIALECT_ARCADEDB:
+        return settings.ARCADEDB_URI
     if settings.GRAPH_BACKEND == DIALECT_NEO4J:
         return settings.NEO4J_URI
     if settings.GRAPH_BACKEND == DIALECT_SQLITE:
@@ -127,7 +134,7 @@ def _ollama_models(base_url: str) -> list[str] | None:
     except ValueError:
         # Something other than Ollama is listening on the port.
         return None
-    models = payload.get(cs.OLLAMA_TAGS_MODELS) if isinstance(payload, dict) else None
+    models = payload.get("models") if isinstance(payload, dict) else None
     if not isinstance(models, list):
         return None
     return [
@@ -142,7 +149,7 @@ def _ollama_has_model(pulled: list[str], model_id: str) -> bool:
     # names exactly one pull.
     wanted = {model_id}
     if cs.OLLAMA_TAG_SEPARATOR not in model_id:
-        wanted.add(f"{model_id}{cs.OLLAMA_TAG_SEPARATOR}{cs.OLLAMA_LATEST_TAG}")
+        wanted.add(f"{model_id}{cs.OLLAMA_TAG_SEPARATOR}{'latest'}")
     return any(name in wanted for name in pulled)
 
 
@@ -165,36 +172,36 @@ class HealthChecker:
             if result.returncode == 0:
                 version = result.stdout.strip()
                 return HealthCheckResult(
-                    name=cs.HEALTH_CHECK_DOCKER_RUNNING,
+                    name="Docker daemon is running",
                     passed=True,
-                    message=cs.HEALTH_CHECK_DOCKER_RUNNING_MSG.format(version=version),
+                    message=f"Running (version {version})",
                 )
             else:
                 return HealthCheckResult(
                     name=cs.HEALTH_CHECK_DOCKER_NOT_RUNNING,
                     passed=False,
-                    message=cs.HEALTH_CHECK_DOCKER_NOT_RESPONDING_MSG,
+                    message="Not responding",
                     error=result.stderr.strip() or cs.HEALTH_CHECK_DOCKER_EXIT_CODE,
                 )
         except FileNotFoundError:
             return HealthCheckResult(
                 name=cs.HEALTH_CHECK_DOCKER_NOT_RUNNING,
                 passed=False,
-                message=cs.HEALTH_CHECK_DOCKER_NOT_INSTALLED_MSG,
-                error=cs.HEALTH_CHECK_DOCKER_NOT_IN_PATH,
+                message="Not installed",
+                error="docker command not found in PATH",
             )
         except subprocess.TimeoutExpired:
             return HealthCheckResult(
                 name=cs.HEALTH_CHECK_DOCKER_NOT_RUNNING,
                 passed=False,
-                message=cs.HEALTH_CHECK_DOCKER_TIMEOUT_MSG,
-                error=cs.HEALTH_CHECK_DOCKER_TIMEOUT_ERROR,
+                message="Check timed out",
+                error="The 'docker info' command took more than 5 seconds to respond.",
             )
         except Exception as e:
             return HealthCheckResult(
                 name=cs.HEALTH_CHECK_DOCKER_NOT_RUNNING,
                 passed=False,
-                message=cs.HEALTH_CHECK_DOCKER_FAILED_MSG,
+                message="Check failed",
                 error=str(e),
             )
 
@@ -217,37 +224,29 @@ class HealthChecker:
                 # writes for 3.x, such as generated queries' label
                 # alternation (issue #2906).
                 return HealthCheckResult(
-                    name=cs.HEALTH_CHECK_MEMGRAPH_UNSUPPORTED.format(version=version),
+                    name=f"Memgraph {version} is not supported",
                     passed=False,
-                    message=cs.HEALTH_CHECK_MEMGRAPH_UNSUPPORTED_MSG,
-                    error=cs.HEALTH_CHECK_MEMGRAPH_UNSUPPORTED_ERROR.format(
-                        major=cs.MEMGRAPH_MIN_MAJOR_VERSION
-                    ),
+                    message="Connected, but the server is too old",
+                    error=f"cgr needs Memgraph {cs.MEMGRAPH_MIN_MAJOR_VERSION}.x or later; run `cgr daemon up` to start the supported server",
                 )
             return HealthCheckResult(
-                name=cs.HEALTH_CHECK_GRAPH_SUCCESSFUL.format(
-                    engine=_backend_engine_name()
-                ),
+                name=f"{_backend_engine_name()} connection successful",
                 passed=True,
-                message=cs.HEALTH_CHECK_MEMGRAPH_CONNECTED_MSG.format(
-                    endpoint=_backend_endpoint(),
-                ),
+                message=f"Connected and responsive at {_backend_endpoint()}",
             )
 
         except _connection_error_types() as e:
             return HealthCheckResult(
                 name=cs.HEALTH_CHECK_GRAPH_FAILED.format(engine=_backend_engine_name()),
                 passed=False,
-                message=cs.HEALTH_CHECK_MEMGRAPH_CONNECTION_FAILED_MSG,
-                error=cs.HEALTH_CHECK_GRAPH_ERROR.format(
-                    engine=_backend_engine_name(), error=str(e)
-                ),
+                message="Connection or query failed",
+                error=f"{_backend_engine_name()} error: {str(e)}",
             )
         except Exception as e:
             return HealthCheckResult(
                 name=cs.HEALTH_CHECK_GRAPH_FAILED.format(engine=_backend_engine_name()),
                 passed=False,
-                message=cs.HEALTH_CHECK_MEMGRAPH_UNEXPECTED_FAILURE_MSG,
+                message="Unexpected failure",
                 error=str(e),
             )
         finally:
@@ -304,21 +303,19 @@ class HealthChecker:
                 error=str(e),
             )
         except ValueError:
-            role_var = cs.HEALTH_MODEL_ROLE_KEY_VARIABLE.format(role=role.value.upper())
+            role_var = f"{role.value.upper()}_API_KEY"
             # The gate accepts a provider-owned variable for some providers;
             # read its map rather than restating the rule here.
             provider_var = PROVIDER_ENV_KEYS.get(config.provider.lower())
             error = (
-                cs.HEALTH_CHECK_MODEL_KEY_MISSING_EITHER.format(
-                    env_name=role_var, provider_env=provider_var
-                )
+                f"Set {role_var} (or {provider_var}) in your environment or .env file, or choose a local model."
                 if provider_var
-                else cs.HEALTH_CHECK_MODEL_KEY_MISSING_ERROR.format(env_name=role_var)
+                else f"Set {role_var} in your environment or .env file, or choose a local model."
             )
             return HealthCheckResult(
-                name=cs.HEALTH_CHECK_MODEL_NOT_READY.format(**label),
+                name="{role} model not ready ({provider}:{model})".format(**label),
                 passed=False,
-                message=cs.HEALTH_CHECK_MODEL_KEY_MISSING_MSG,
+                message="API key not set",
                 error=error,
             )
         if config.provider.lower() == cs.Provider.OLLAMA:
@@ -326,9 +323,11 @@ class HealthChecker:
         # Key-based providers are not called over the network here: what
         # passed is the credentials, and the name says so (#2423).
         return HealthCheckResult(
-            name=cs.HEALTH_CHECK_MODEL_CREDENTIALS.format(**label),
+            name="{role} model credentials present ({provider}:{model})".format(
+                **label
+            ),
             passed=True,
-            message=cs.HEALTH_CHECK_MODEL_OK_MSG.format(provider=config.provider),
+            message=f"Credentials accepted for {config.provider}",
         )
 
     def _check_ollama_model(
@@ -343,26 +342,24 @@ class HealthChecker:
         pulled = _ollama_models(base_url)
         if pulled is None:
             return HealthCheckResult(
-                name=cs.HEALTH_CHECK_MODEL_UNREACHABLE.format(**label),
+                name="{role} model not reachable ({provider}:{model})".format(**label),
                 passed=False,
-                message=cs.HEALTH_CHECK_OLLAMA_UNREACHABLE_MSG,
-                error=cs.HEALTH_CHECK_OLLAMA_UNREACHABLE_ERROR.format(
+                message="Ollama not reachable",
+                error="Nothing answering as Ollama at {url}. Install and start Ollama, set OLLAMA_BASE_URL, or set {role}_PROVIDER and {role}_MODEL to another provider.".format(
                     url=base_url, role=role.value.upper()
                 ),
             )
         if not _ollama_has_model(pulled, config.model_id):
             return HealthCheckResult(
-                name=cs.HEALTH_CHECK_MODEL_NOT_PULLED.format(**label),
+                name="{role} model not pulled ({provider}:{model})".format(**label),
                 passed=False,
-                message=cs.HEALTH_CHECK_OLLAMA_NOT_PULLED_MSG,
-                error=cs.HEALTH_CHECK_OLLAMA_NOT_PULLED_ERROR.format(
-                    model=config.model_id
-                ),
+                message="Model not pulled",
+                error=f"Run: ollama pull {config.model_id}",
             )
         return HealthCheckResult(
-            name=cs.HEALTH_CHECK_MODEL_READY.format(**label),
+            name="{role} model ready ({provider}:{model})".format(**label),
             passed=True,
-            message=cs.HEALTH_CHECK_OLLAMA_READY_MSG.format(url=base_url),
+            message=f"Ollama at {base_url} has the model",
         )
 
     def check_tree_sitter_grammars(self) -> HealthCheckResult:
@@ -397,7 +394,7 @@ class HealthChecker:
     ) -> HealthCheckResult:
         cmd = command or tool_name
         check_cmd = [
-            cs.SHELL_CMD_WHERE if os.name == "nt" else cs.SHELL_CMD_WHICH,
+            "where" if os.name == "nt" else "which",
             cmd,
         ]
 
@@ -413,9 +410,9 @@ class HealthChecker:
             if result.returncode == 0:
                 path = result.stdout.strip().splitlines()[0]
                 return HealthCheckResult(
-                    name=cs.HEALTH_CHECK_TOOL_INSTALLED.format(tool_name=tool_name),
+                    name=f"{tool_name} is installed",
                     passed=True,
-                    message=cs.HEALTH_CHECK_TOOL_INSTALLED_MSG.format(path=path),
+                    message=f"Installed ({path})",
                 )
             else:
                 return HealthCheckResult(
@@ -428,14 +425,14 @@ class HealthChecker:
             return HealthCheckResult(
                 name=cs.HEALTH_CHECK_TOOL_NOT_INSTALLED.format(tool_name=tool_name),
                 passed=False,
-                message=cs.HEALTH_CHECK_TOOL_TIMEOUT_MSG,
-                error=cs.HEALTH_CHECK_TOOL_TIMEOUT_ERROR.format(cmd=cmd),
+                message="Check timed out",
+                error=f"The command to find '{cmd}' took more than 4 seconds to respond.",
             )
         except Exception as e:
             return HealthCheckResult(
                 name=cs.HEALTH_CHECK_TOOL_NOT_INSTALLED.format(tool_name=tool_name),
                 passed=False,
-                message=cs.HEALTH_CHECK_TOOL_FAILED_MSG,
+                message="Check failed",
                 error=str(e),
             )
 
@@ -480,7 +477,7 @@ class HealthChecker:
                 HealthCheckResult(
                     name=cs.HEALTH_CHECK_GRAPH_INTEGRITY_FAILED,
                     passed=False,
-                    message=cs.HEALTH_CHECK_GRAPH_INTEGRITY_ERROR_MSG,
+                    message="Audit queries failed",
                     error=str(e),
                 )
             ]
@@ -502,30 +499,26 @@ class HealthChecker:
             HealthCheckResult(
                 name=cs.HEALTH_CHECK_GRAPH_INTEGRITY_FAILED,
                 passed=False,
-                message=cs.HEALTH_CHECK_GRAPH_INTEGRITY_VIOLATIONS_MSG.format(
-                    count=len(violations)
-                ),
+                message=f"{len(violations)} violation(s) found",
                 error=cs.HEALTH_CHECK_GRAPH_INTEGRITY_SEPARATOR.join(
                     v.detail for v in violations
                 ),
             )
             if violations
             else HealthCheckResult(
-                name=cs.HEALTH_CHECK_GRAPH_INTEGRITY_OK,
+                name="Graph structural integrity verified",
                 passed=True,
-                message=cs.HEALTH_CHECK_GRAPH_INTEGRITY_OK_MSG,
+                message="No orphans or schema violations",
             )
         ]
         if interrupted:
             results.append(
                 HealthCheckResult(
-                    name=cs.HEALTH_CHECK_INTERRUPTED_SYNC,
+                    name="Interrupted syncs",
                     passed=False,
-                    message=cs.HEALTH_CHECK_INTERRUPTED_SYNC_MSG.format(
-                        count=len(interrupted)
-                    ),
+                    message=f"{len(interrupted)} project(s) have a sync that was interrupted or is still running",
                     error=cs.HEALTH_CHECK_GRAPH_INTEGRITY_SEPARATOR.join(
-                        cs.HEALTH_CHECK_INTERRUPTED_SYNC_DETAIL.format(project=project)
+                        f"project {project}: last sync was interrupted or is still running; re-run `cgr start --update-graph` if no sync is active"
                         for project in interrupted
                     ),
                 )

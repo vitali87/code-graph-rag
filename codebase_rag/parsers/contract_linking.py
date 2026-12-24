@@ -16,7 +16,6 @@ from pathlib import Path
 from loguru import logger
 
 from .. import constants as cs
-from .. import logs as ls
 from ..services import IngestorProtocol, QueryProtocol
 from ..types_defs import PropertyDict
 from ..utils.path_utils import cached_file_identity_posix, cached_resolve_posix
@@ -109,7 +108,11 @@ def link_contracts(
     created = _link_rpcs(
         ingestor, ingestor, operations, project_name
     ) + _link_endpoints(ingestor, ingestor, operations, project_name)
-    logger.debug(ls.CONTRACT_OPERATIONS, count=len(operations), created=created)
+    logger.debug(
+        "Contract operations: {count} declared, {created} artefact links",
+        count=len(operations),
+        created=created,
+    )
     return created
 
 

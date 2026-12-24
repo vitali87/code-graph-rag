@@ -8,18 +8,6 @@ from codebase_rag.mcp.tools import MCPToolsRegistry
 pytestmark = [pytest.mark.anyio]
 
 
-@pytest.fixture(params=["asyncio"])
-def anyio_backend(request: pytest.FixtureRequest) -> str:
-    """Configure anyio to only use asyncio backend."""
-    return str(request.param)
-
-
-@pytest.fixture
-def temp_project_root(tmp_path: Path) -> Path:
-    """Create a temporary project root directory."""
-    return tmp_path
-
-
 @pytest.fixture
 def sample_directory_structure(temp_project_root: Path) -> Path:
     """Create a sample directory structure for testing."""

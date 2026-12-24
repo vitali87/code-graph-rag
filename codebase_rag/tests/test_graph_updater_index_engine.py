@@ -27,7 +27,6 @@ from codebase_rag import graph_updater as gu
 from codebase_rag.capture import resolve_capture
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
-from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.ast_grep_tier import AstGrepTier, ast_grep_importable
 from codebase_rag.parsers.cpp_frontend import cpp_frontend_available
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
@@ -271,11 +270,6 @@ def _call_counts(calls: list) -> Counter:
 
 
 @pytest.fixture
-def parsers_and_queries() -> tuple:
-    return load_parsers()
-
-
-@pytest.fixture
 def make_updater(
     parsers_and_queries: tuple, tmp_path: Path
 ) -> Callable[..., GraphUpdater]:
@@ -410,7 +404,7 @@ class TestTheSelection:
         assert updater.rust_languages == frozenset({L.GO})
 
     @pytest.mark.usefixtures("no_engine_preview")
-    @pytest.mark.parametrize("spec", ["auto", "python"])
+    @pytest.mark.parametrize("spec", ["python", "auto,go=python"])
     def test_every_language_runs_on_python_in_this_build(
         self, tmp_path: Path, make_updater: Callable[..., GraphUpdater], spec: str
     ) -> None:
@@ -420,11 +414,14 @@ class TestTheSelection:
         assert updater.rust_languages == frozenset()
 
     @pytest.mark.usefixtures("no_engine_preview")
-    @pytest.mark.parametrize("spec", ["rust", "go=rust", "rust,c=python,cpp=python"])
+    @pytest.mark.parametrize(
+        "spec", ["auto", "rust", "go=rust", "rust,c=python,cpp=python"]
+    )
     def test_go_alone_runs_on_rust_where_asked_in_this_build(
         self, tmp_path: Path, make_updater: Callable[..., GraphUpdater], spec: str
     ) -> None:
-        # The engine lists Go since phase 3's step 10, and nothing else yet.
+        # The engine lists Go since phase 3's step 10, and nothing else yet;
+        # `auto` puts Go there since step 12.
         updater = make_updater(tmp_path, index_engine=parse_index_engine(spec))
 
         assert dict(updater.engines) == {**dict.fromkeys(L, E.PYTHON), L.GO: E.RUST}
@@ -506,6 +503,9 @@ class _TierSpy:
         self.took: dict[str, list[cs.FileTier]] = {}
         dp = updater.factory.definition_processor
         self._spy(monkeypatch, dp, "process_file", T.TREE_SITTER)
+        # A Go file the engine read ahead of pass 2 is registered at its place
+        # without a parse (go_engine.py).
+        self._spy(monkeypatch, updater, "_register_go_slot", T.TREE_SITTER)
         self._spy(monkeypatch, dp, "process_dependencies", T.MANIFEST)
         self._spy(monkeypatch, updater, "_process_notebook", T.NOTEBOOK)
         self._spy(monkeypatch, updater.ast_grep_tier, "process_file", T.AST_GREP)

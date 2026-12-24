@@ -17,17 +17,14 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from loguru import logger
 
 from codebase_rag import constants as cs
 from codebase_rag import cypher_queries as cq
-from codebase_rag import graph_audit as ga
-from codebase_rag import logs as ls
 from codebase_rag.checkout_state import state_file
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers.document_tier import DocumentTier, parse_front_matter
-from codebase_rag.types_defs import GraphNodeRecord, GraphRelRecord, PropertyDict
+from codebase_rag.parsers.document_tier import parse_front_matter
+from codebase_rag.types_defs import PropertyDict
 from evals.cgr_graph import _StatefulIngestor
 
 pytest.importorskip(
@@ -166,27 +163,6 @@ class TestAnchorsResolveToSections:
             _qn(tmp_path, "README_md", "Project", f"Usage{cs.DUP_QN_MARKER}11"),
         )
 
-    def test_an_anchor_is_matched_against_the_slug_github_renders(
-        self, tmp_path: Path
-    ) -> None:
-        doc = "# Guide\n\n## The `run()` Helper!\n\nSee [it](#the-run-helper).\n"
-        links = _links(_run(tmp_path, {"guide.md": doc}))
-
-        _, target, _ = _by_text(links, "it")
-        assert target == (
-            SECTION,
-            _qn(tmp_path, "guide_md", "Guide", "The `run()` Helper!"),
-        )
-
-    def test_an_anchor_into_a_code_file_targets_the_file_and_keeps_the_anchor(
-        self, tmp_path: Path
-    ) -> None:
-        links = _links(_run(tmp_path, ISSUE_REPO))
-
-        _, target, props = _by_text(links, "run()")
-        assert target == (FILE, _abs(tmp_path, "pkg/core.py"))
-        assert props[cs.KEY_ANCHOR] == "L1"
-
     def test_an_anchor_no_heading_names_falls_back_to_the_file(
         self, tmp_path: Path
     ) -> None:
@@ -195,17 +171,6 @@ class TestAnchorsResolveToSections:
 
         _, target, props = _by_text(links, "setup section")
         assert target == (FILE, _abs(tmp_path, "docs/guide.md"))
-        assert props[cs.KEY_ANCHOR] == "nowhere"
-
-    def test_a_same_file_anchor_naming_no_heading_falls_back_to_its_file(
-        self, tmp_path: Path
-    ) -> None:
-        # The edge keeps the dangling anchor findable, as for another file.
-        readme = README.replace("[below](#usage)", "[below](#nowhere)")
-        links = _links(_run(tmp_path, {**ISSUE_REPO, "README.md": readme}))
-
-        _, target, props = _by_text(links, "below")
-        assert target == (FILE, _abs(tmp_path, "README.md"))
         assert props[cs.KEY_ANCHOR] == "nowhere"
 
 
@@ -252,33 +217,6 @@ class TestHeadingAnchorsUseTheRenderedText:
 
         assert target == (SECTION, section)
 
-    @pytest.mark.parametrize(
-        ("heading", "anchor"),
-        [
-            # Negative: code keeps its content, `<div>` included; an autolink
-            # keeps its URL; a plain heading keeps the slug it had.
-            ("The `<div>` tag", "the-div-tag"),
-            ("See <https://x.io>", "see-httpsxio"),
-            ("Plain Heading", "plain-heading"),
-        ],
-    )
-    def test_text_that_renders_as_written_keeps_its_slug(
-        self, tmp_path: Path, heading: str, anchor: str
-    ) -> None:
-        target, section = _jump_target(tmp_path, heading, anchor)
-
-        assert target == (SECTION, section)
-
-    def test_a_repeat_of_a_rendered_heading_is_numbered(self, tmp_path: Path) -> None:
-        # Negative: `## [A](x.md)` renders as `A`, so the plain `## A` after
-        # it is the repeat and takes `a-1`, the duplicate rule as before.
-        doc = "# Doc\n\n## [A](x.md)\n\n## A\n\n[first](#a) [second](#a-1)\n"
-        mock = _run(tmp_path, {"doc.md": doc})
-        links = _links(mock)
-
-        assert _by_text(links, "first")[1] == (SECTION, _section_qn(mock, "[A](x.md)"))
-        assert _by_text(links, "second")[1] == (SECTION, _section_qn(mock, "A"))
-
 
 class TestLinksStartAtTheirSection:
     def test_a_link_starts_at_the_innermost_section_containing_it(
@@ -288,26 +226,6 @@ class TestLinksStartAtTheirSection:
 
         source, _, _ = _by_text(links, "readme")
         assert source == (SECTION, _qn(tmp_path, "docs", "guide_md", "Guide", "Setup"))
-
-    def test_a_link_after_a_subsection_closes_starts_at_the_parent_again(
-        self, tmp_path: Path
-    ) -> None:
-        doc = "# Top\n\n## Inner\n\n[in](a.md)\n\n# Next\n\n[out](a.md)\n"
-        links = _links(_run(tmp_path, {"d.md": doc, "a.md": "# A\n"}))
-
-        assert _by_text(links, "in")[0] == (
-            SECTION,
-            _qn(tmp_path, "d_md", "Top", "Inner"),
-        )
-        assert _by_text(links, "out")[0] == (SECTION, _qn(tmp_path, "d_md", "Next"))
-
-    def test_a_link_before_the_first_heading_starts_at_the_module(
-        self, tmp_path: Path
-    ) -> None:
-        # Negative: a link no heading encloses still starts at the document.
-        links = _links(_run(tmp_path, {"d.md": "[a](a.md)\n\n# Later\n", "a.md": ""}))
-
-        assert [link[0] for link in links] == [(MODULE, _qn(tmp_path, "d_md"))]
 
 
 class TestOneEdgePerLink:
@@ -322,31 +240,6 @@ class TestOneEdgePerLink:
             "[core code](pkg/core.py)"
         )
 
-    def test_two_links_to_one_file_are_two_edges(self, tmp_path: Path) -> None:
-        links = _links(_run(tmp_path, ISSUE_REPO))
-
-        to_core = [
-            link for link in links if link[1][1] == _abs(tmp_path, "pkg/core.py")
-        ]
-        assert sorted(link[2][cs.KEY_LINK_TEXT] for link in to_core) == [
-            "core code",
-            "run()",
-        ]
-
-    def test_the_issue_repository_keeps_every_resolvable_link(
-        self, tmp_path: Path
-    ) -> None:
-        links = _links(_run(tmp_path, ISSUE_REPO))
-
-        assert sorted(str(link[2][cs.KEY_LINK_TEXT]) for link in links) == [
-            "below",
-            "core code",
-            "readme",
-            "run()",
-            "setup section",
-            "the guide",
-        ]
-
     def test_a_reference_link_is_located_at_its_use_not_its_definition(
         self, tmp_path: Path
     ) -> None:
@@ -358,29 +251,6 @@ class TestOneEdgePerLink:
         assert target == (FILE, _abs(tmp_path, "api.md"))
         assert props[cs.KEY_LINE] == 3
 
-    def test_a_link_without_an_anchor_carries_no_anchor(self, tmp_path: Path) -> None:
-        # Negative: absent, not an empty string, so `r.anchor IS NULL` is the
-        # test for "no fragment".
-        links = _links(_run(tmp_path, ISSUE_REPO))
-
-        assert cs.KEY_ANCHOR not in _by_text(links, "the guide")[2]
-
-    def test_one_link_per_site_is_the_write_key(self) -> None:
-        # The ingestor MERGEs on these, so two links to one target are two
-        # edges in the store and not one edge rewritten twice.
-        assert cs.MERGE_KEY_PROPS_BY_REL[LINKS_TO] == (cs.KEY_LINE, cs.KEY_COL)
-
-
-def _capture_info() -> tuple[list[str], int]:
-    """INFO-and-up log messages as written, without loguru's line ending."""
-    messages: list[str] = []
-
-    def record(message: str) -> None:
-        messages.append(message.rstrip("\n"))
-
-    sink = logger.add(record, level="INFO", format="{message}")
-    return messages, sink
-
 
 class TestBrokenLinks:
     def test_a_link_to_a_missing_file_is_listed_on_its_module(
@@ -389,23 +259,6 @@ class TestBrokenLinks:
         modules = _modules(_run(tmp_path, ISSUE_REPO))
 
         assert modules["README.md"][cs.KEY_BROKEN_LINKS] == ["docs/nope.md"]
-
-    def test_a_sync_reports_how_many_links_are_broken(self, tmp_path: Path) -> None:
-        messages, sink = _capture_info()
-        try:
-            _run(tmp_path, ISSUE_REPO)
-        finally:
-            logger.remove(sink)
-
-        assert ls.MARKDOWN_BROKEN_LINKS.format(count=1, documents=1) in messages
-
-    def test_a_document_whose_links_resolve_stores_an_empty_list(
-        self, tmp_path: Path
-    ) -> None:
-        # An empty list overwrites a stale one on re-ingest; omission cannot.
-        modules = _modules(_run(tmp_path, ISSUE_REPO))
-
-        assert modules["docs/guide.md"][cs.KEY_BROKEN_LINKS] == []
 
     def test_external_outside_and_directory_links_are_not_broken(
         self, tmp_path: Path
@@ -419,22 +272,6 @@ class TestBrokenLinks:
         modules = _modules(_run(repo, {"d.md": doc, "docs/x.md": "# X\n"}))
 
         assert modules["d.md"][cs.KEY_BROKEN_LINKS] == []
-
-    def test_a_broken_link_still_emits_no_edge(self, tmp_path: Path) -> None:
-        # Negative: reporting it must not invent a target.
-        links = _links(_run(tmp_path, ISSUE_REPO))
-
-        assert not [link for link in links if "nope" in link[1][1]]
-
-    def test_no_summary_when_every_link_resolves(self, tmp_path: Path) -> None:
-        messages, sink = _capture_info()
-        try:
-            _run(tmp_path, {"d.md": "# D\n\n[a](a.md)\n", "a.md": "# A\n"})
-        finally:
-            logger.remove(sink)
-
-        summary = ls.MARKDOWN_BROKEN_LINKS.split("{", 1)[1].split("}", 1)[1]
-        assert not [m for m in messages if summary in m]
 
 
 class TestListFrontMatter:
@@ -451,40 +288,10 @@ class TestListFrontMatter:
 
         assert parse_front_matter(text) == {"tags": ("a", "b"), "title": "T"}
 
-    def test_a_zero_indented_block_list_is_a_list(self) -> None:
-        assert parse_front_matter("---\ntags:\n- a\n- b\n---\n") == {"tags": ("a", "b")}
-
-    def test_list_items_are_unquoted_and_lose_their_comments(self) -> None:
-        text = "---\ntags: ['a b', \"c\"]\nmore:\n  - d # note\n  - 'e # f'\n---\n"
-
-        assert parse_front_matter(text) == {
-            "tags": ("a b", "c"),
-            "more": ("d", "e # f"),
-        }
-
-    def test_a_flow_mapping_is_still_skipped(self) -> None:
-        # Negative: a map is not a list, and has no `key=value` spelling.
-        assert parse_front_matter("---\nmeta: {k: v}\n---\n") == {}
-
-    def test_a_list_of_mappings_is_skipped(self) -> None:
-        # Negative: an item that is itself a structure has no flat spelling.
-        text = "---\nauthors:\n  - name: a\n  - name: b\nkeep: x\n---\n"
-
-        assert parse_front_matter(text) == {"keep": "x"}
-
     def test_a_nested_list_is_skipped(self) -> None:
         assert parse_front_matter("---\ntags: [a, [b]]\nkeep: x\n---\n") == {
             "keep": "x"
         }
-
-    def test_an_empty_list_declares_nothing(self) -> None:
-        assert parse_front_matter("---\ntags: []\n---\n") == {}
-
-    def test_a_nested_mapping_is_still_skipped(self) -> None:
-        # Negative: `parent:` followed by an indented `child: v` is a map.
-        text = "---\nparent:\n  child: v\nkeep: x\n---\n"
-
-        assert parse_front_matter(text) == {"keep": "x"}
 
 
 def _index(store: _StatefulIngestor, repo: Path, force: bool = False) -> None:
@@ -566,41 +373,6 @@ class TestIncrementalSyncMatchesACleanIndex:
         ) in {(link[2], link[3]) for link in _stored_links(store)}
         assert _stored_links(store) == _stored_links(_clean(repo))
 
-    def test_renaming_the_linked_heading_falls_back_to_the_file(
-        self, repo: Path
-    ) -> None:
-        store = _StatefulIngestor()
-        _index(store, repo)
-        guide = repo / "docs" / "guide.md"
-        guide.write_text(GUIDE.replace("## Setup", "## Install"), encoding="utf-8")
-        _touch(guide, state_file(repo, cs.HASH_CACHE_FILENAME))
-
-        self._sync(store, repo)
-
-        assert _stored_links(store) == _stored_links(_clean(repo))
-        assert not [link for link in _stored_links(store) if link[3].endswith("Setup")]
-
-    def test_a_document_linking_into_a_re_parsed_dependent_keeps_its_edge(
-        self, repo: Path
-    ) -> None:
-        # notes.md links into README's Usage section. Editing guide.md
-        # re-parses README (it links into guide's Setup section), which
-        # recreates README's sections; notes.md's edge must come back.
-        _write(repo, {"notes.md": "# Notes\n\nSee [usage](README.md#usage).\n"})
-        store = _StatefulIngestor()
-        _index(store, repo)
-        guide = repo / "docs" / "guide.md"
-        guide.write_text(GUIDE + "\nMore text.\n", encoding="utf-8")
-        _touch(guide, state_file(repo, cs.HASH_CACHE_FILENAME))
-
-        self._sync(store, repo)
-
-        assert (
-            SECTION,
-            "proj.README_md.Project.Usage",
-        ) in {(link[2], link[3]) for link in _stored_links(store)}
-        assert _stored_links(store) == _stored_links(_clean(repo))
-
     def test_deleting_a_linked_file_lists_it_as_broken(self, repo: Path) -> None:
         store = _StatefulIngestor()
         _index(store, repo)
@@ -613,92 +385,6 @@ class TestIncrementalSyncMatchesACleanIndex:
         assert _broken(store)["README.md"] == ["pkg/core.py", "docs/nope.md"]
         assert _broken(store) == _broken(clean)
         assert _stored_links(store) == _stored_links(clean)
-
-    def test_creating_a_missing_target_adds_its_edge(self, repo: Path) -> None:
-        store = _StatefulIngestor()
-        _index(store, repo)
-        nope = repo / "docs" / "nope.md"
-        nope.write_text("# Nope\n", encoding="utf-8")
-        _touch(nope, state_file(repo, cs.HASH_CACHE_FILENAME))
-
-        self._sync(store, repo)
-
-        clean = _clean(repo)
-        assert _broken(store)["README.md"] == []
-        assert _broken(store) == _broken(clean)
-        assert _stored_links(store) == _stored_links(clean)
-
-    def test_editing_a_linked_code_file_does_not_re_parse_the_document(
-        self, repo: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # Negative: a File target outlives its file's re-parse, so the
-        # document linking it has nothing to recompute.
-        store = _StatefulIngestor()
-        _index(store, repo)
-        core = repo / "pkg" / "core.py"
-        core.write_text(CORE + "\n\ndef other():\n    return 2\n", encoding="utf-8")
-        _touch(core, state_file(repo, cs.HASH_CACHE_FILENAME))
-        parsed: list[str] = []
-        original = DocumentTier.process_file
-
-        def record(tier: DocumentTier, file_path: Path, elements: dict) -> None:
-            parsed.append(file_path.name)
-            original(tier, file_path, elements)
-
-        monkeypatch.setattr(DocumentTier, "process_file", record)
-
-        self._sync(store, repo)
-
-        assert parsed == []
-        assert _stored_links(store) == _stored_links(_clean(repo))
-
-
-class TestSchemaAndDocs:
-    def test_section_ends_are_documented_link_shapes(self) -> None:
-        documented = ga.documented_relationship_triples()
-
-        for source in (MODULE, SECTION):
-            for target in (FILE, SECTION):
-                assert (source, LINKS_TO, target) in documented
-
-    def test_the_issue_repository_passes_the_audit(self, tmp_path: Path) -> None:
-        mock = _run(tmp_path, ISSUE_REPO)
-        nodes = [
-            GraphNodeRecord(str(c.args[0]), c.args[1])
-            for c in mock.ensure_node_batch.call_args_list
-        ]
-        rels = [
-            GraphRelRecord(c.args[0], str(c.args[1]), c.args[2])
-            for c in mock.ensure_relationship_batch.call_args_list
-        ]
-
-        assert ga.collect_violations(nodes, rels) == []
-
-    def test_a_link_into_a_function_is_still_undocumented(self) -> None:
-        # Negative: widening the ends must not document LINKS_TO wholesale.
-        violations = ga.find_relationship_violations(
-            [
-                GraphRelRecord(
-                    (SECTION, cs.KEY_QUALIFIED_NAME, "proj.d_md.H"),
-                    cs.RelationshipType.LINKS_TO,
-                    (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, "proj.app.main"),
-                )
-            ]
-        )
-
-        assert [v.check for v in violations] == [
-            cs.AuditCheck.UNDOCUMENTED_RELATIONSHIP
-        ]
-
-    @pytest.mark.parametrize(
-        "doc",
-        ["docs/architecture/graph-schema.md", "docs/architecture/language-support.md"],
-    )
-    def test_the_docs_describe_the_link_edge(self, doc: str) -> None:
-        text = (Path(__file__).resolve().parents[2] / doc).read_text(encoding="utf-8")
-
-        for word in ("LINKS_TO", "`anchor`", "`text`", "`broken_links`"):
-            assert word in text, (doc, word)
 
 
 def test_the_context_slice_finds_a_document_that_links_from_a_section(

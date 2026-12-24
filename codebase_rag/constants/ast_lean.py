@@ -27,19 +27,11 @@ TS_LEAN_STRUCTURE = "structure"
 TS_LEAN_INDUCTIVE = "inductive"
 TS_LEAN_CLASS_INDUCTIVE = "class_inductive"
 TS_LEAN_DECLARATION = "declaration"
-TS_LEAN_EXAMPLE = "example"
 TS_LEAN_WHERE_DECL = "where_decl"
-TS_LEAN_STRUCTURE_FIELD = "structure_field"
 TS_LEAN_CONSTRUCTOR = "constructor"
-TS_LEAN_MATCH_ARM = "match_arm"
-# `module` at the top of a file puts it in Lean's module system, where only
-# a `public import` is passed on to what imports the file.
-TS_LEAN_MODULE_HEADER = "module_header"
-LEAN_FIELD_VISIBILITY = "visibility"
 # The tokens that open a declaration's body, after its signature, and the
 # `in` of `open Foo in`.
 LEAN_BODY_OPENERS = frozenset({":=", "where"})
-LEAN_TOKEN_IN = "in"
 # A keyword the grammar does not know: `mutual` opens a block of
 # declarations that a bare `end` closes.
 LEAN_KEYWORD_MUTUAL = "mutual"
@@ -73,8 +65,6 @@ LEAN_RESERVED_WORDS = frozenset(
         "continue",
     }
 )
-TS_LEAN_ATTRIBUTES = "attributes"
-TS_LEAN_ATTRIBUTE_ENTRY = "attribute_entry"
 
 # Binders.
 TS_LEAN_BINDERS = "binders"
@@ -90,17 +80,11 @@ TS_LEAN_APPLICATION = "application"
 TS_LEAN_PROJECTION = "projection"
 TS_LEAN_IDENTIFIER = "identifier"
 TS_LEAN_ESCAPED_IDENTIFIER = "escaped_identifier"
-TS_LEAN_EXPLICIT = "explicit"
-TS_LEAN_PARENTHESIZED = "parenthesized"
 TS_LEAN_COMMENT = "comment"
 
 # Keyword tokens, which are anonymous nodes named by their text.
 TS_LEAN_KW_DEF = "def"
-TS_LEAN_KW_THEOREM = "theorem"
-TS_LEAN_KW_LEMMA = "lemma"
-TS_LEAN_KW_ABBREV = "abbrev"
 TS_LEAN_KW_INSTANCE = "instance"
-TS_LEAN_KW_STRUCTURE = "structure"
 TS_LEAN_KW_CLASS = "class"
 TS_LEAN_KW_PRIVATE = "private"
 TS_LEAN_KW_PROTECTED = "protected"
@@ -127,21 +111,10 @@ LEAN_BLOCK_COMMENT_CLOSE = "-/"
 
 # Fields.
 LEAN_FIELD_NAME = "name"
-LEAN_FIELD_KIND = "kind"
 LEAN_FIELD_TYPE = "type"
-LEAN_FIELD_BODY = "body"
 LEAN_FIELD_BINDERS = "binders"
 LEAN_FIELD_EXTENDS = "extends"
-LEAN_FIELD_MODULE = "module"
-LEAN_FIELD_NAMESPACE = "namespace"
-LEAN_FIELD_ARGUMENTS = "arguments"
-LEAN_FIELD_TERM = "term"
-LEAN_FIELD_ONLY = "only"
 LEAN_FIELD_ATTRIBUTES = "attributes"
-LEAN_FIELD_FIELDS = "fields"
-LEAN_FIELD_CONSTRUCTORS = "constructors"
-LEAN_FIELD_DEFAULT = "default"
-LEAN_FIELD_HIDING = "hiding"
 
 # The declaration node types, by what cgr records them as.
 LEAN_FUNCTION_DEFINITION_TYPES = (
@@ -180,9 +153,6 @@ LEAN_DOTTED_NAME_PATTERN = f"{LEAN_NAME_ATOM_PATTERN}(?:\\.{LEAN_NAME_ATOM_PATTE
 
 # A name that starts here is absolute, whatever namespace is open.
 LEAN_ROOT_NAMESPACE = "_root_"
-# What an anonymous `instance` is named after, as Lean names it: `inst`
-# followed by the capitalised names of its type.
-LEAN_INSTANCE_NAME_PREFIX = "inst"
 
 # How many full names one opened namespace is tried as. `open A B C` can
 # open `A.B.C`, `B.C`, `A.C` or `C`, and each later open doubles that, so
@@ -193,11 +163,6 @@ LEAN_OPEN_FORMS_LIMIT = 16
 PKG_LAKEFILE_LEAN = "lakefile.lean"
 PKG_LAKEFILE_TOML = "lakefile.toml"
 LEAN_LAKEFILES = (PKG_LAKEFILE_LEAN, PKG_LAKEFILE_TOML)
-# A lakefile's `srcDir`: the package's or a library's, each a source root
-# relative to the lakefile's directory. A key in `lakefile.toml`; in
-# `lakefile.lean`, `srcDir := "src"`.
-LEAN_SRC_DIR_KEY = "srcDir"
-LEAN_SRC_DIR_PATTERN = r'\bsrcDir\s*:=\s*"([^"\n]*)"'
 
 # Between the Lean names a written base can stand for, where they travel as
 # one string (a deferred INHERITS edge's `written_ref`): a character no Lean

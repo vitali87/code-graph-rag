@@ -52,7 +52,7 @@ def php_trait_composition(type_node: Node) -> PhpTraitComposition:
     aliases: list[PhpTraitAlias] = []
     for use in _use_declarations(type_node):
         for listed in use.children:
-            if listed.type == cs.TS_PHP_USE_LIST:
+            if listed.type == "use_list":
                 exclusions.update(_insteadof_pairs(listed))
                 aliases.extend(_as_aliases(listed))
             elif simple := _simple_name(listed):
@@ -103,7 +103,7 @@ def _simple_name(node: Node) -> str | None:
 
 def _insteadof_pairs(use_list: Node) -> Iterator[tuple[str, str]]:
     for clause in use_list.named_children:
-        if clause.type != cs.TS_PHP_USE_INSTEAD_OF_CLAUSE or not clause.named_children:
+        if clause.type != "use_instead_of_clause" or not clause.named_children:
             continue
         # `A::label` then each excluded trait, a `name` or a `qualified_name`.
         access, *excluded = clause.named_children
@@ -117,7 +117,7 @@ def _insteadof_pairs(use_list: Node) -> Iterator[tuple[str, str]]:
 
 def _as_aliases(use_list: Node) -> Iterator[PhpTraitAlias]:
     for clause in use_list.named_children:
-        if clause.type != cs.TS_PHP_USE_AS_CLAUSE or not clause.named_children:
+        if clause.type != "use_as_clause" or not clause.named_children:
             continue
         if (alias := _as_alias(clause)) is not None:
             yield alias
