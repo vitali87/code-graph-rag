@@ -3,6 +3,7 @@ from __future__ import annotations
 from tree_sitter import Node
 
 from ... import constants as cs
+from ..type_bounds import extends_bound
 from .utils import _selector_member_name, dart_body_node
 
 
@@ -21,6 +22,11 @@ class DartTypeInferenceEngine:
         types: dict[str, str] = {}
         conflicts: set[str] = set()
         self._collect_parameters(caller_node, types, conflicts)
+        for name, declared in tuple(types.items()):
+            if bound := extends_bound(caller_node, declared):
+                types[name] = bound
+            else:
+                del types[name]
         body = dart_body_node(caller_node)
         if body is not None:
             self._collect_locals(body, types, conflicts)

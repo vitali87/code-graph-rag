@@ -455,7 +455,7 @@ def factory_result(
     is_defined: Callable[[str], bool] | None = None,
 ) -> str | None:
     """The named result of a class or callable factory, without guessing unions."""
-    wrapper, _, args = annotation.partition("[")
+    wrapper, _, args = annotation.partition(cs.PY_ANNOTATION_ARGS_OPEN)
     if not args.endswith("]"):
         return None
     head, dot, tail = wrapper.strip().partition(SEPARATOR_DOT)
