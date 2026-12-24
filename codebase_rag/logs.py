@@ -431,6 +431,11 @@ HASH_CACHE_SAVE_FAILED = (
     "Failed to save hash cache to {path}: {error} "
     "(errno={errno} strerror={strerror} failing_path={failing_path})"
 )
+HASH_CACHE_CHECKPOINT_FAILED = (
+    "Could not mark in the hash cache {path} the unchanged files this sync "
+    "rebuilds ({error}); it stops before deleting them, so the next sync "
+    "finds them as this one did"
+)
 REINGEST_MODULE_PATHS_UNKNOWN = (
     "Re-ingest aborted: the graph's module paths could not be read, so the "
     "module qns already taken are unknown"
@@ -498,6 +503,16 @@ TRACE_EDGES_OUTDATED = (
     "{stale} newly marked dynamic_stale (an endpoint's definition changed) and "
     "{dropped} dropped (an endpoint no longer exists). Re-run the trace and "
     "`cgr trace ingest` it to refresh them."
+)
+TRACE_CARRY_UNREADABLE = (
+    "Ignoring {path}: no saved trace-derived CALLS edges could be read from it"
+)
+TRACE_CARRY_NOT_SAVED = (
+    "Could not save {count} trace-derived CALLS edge(s) before the re-parse: "
+    "{error}. If this sync is killed, re-ingest the trace to restore them."
+)
+TRACE_CARRY_RESUMED = (
+    "Putting back {count} trace-derived CALLS edge(s) an interrupted sync left out"
 )
 TRACE_CARRY_CAPTURE_FAILED = (
     "Could not read trace-derived CALLS edges before the re-parse; this full "
@@ -590,6 +605,18 @@ JAVA_FRONTEND_PARSE_FAILED = (
 TSCONFIG_UNPARSEABLE = (
     "Could not read {path} as JSONC; its `paths` and `baseUrl` are ignored, "
     "so its alias imports resolve as packages"
+)
+TSCONFIG_EXTENDS_CUT = (
+    "The `extends` chain of {path} reaches more than {budget} configs through "
+    "links; the rest are not read, and every JSON file counts as one of the "
+    "configs a change to which reads the rules again"
+)
+TSCONFIG_EXTENDS_UNPROVEN = (
+    "The `extends` chain of {path} names a config again through a folder link "
+    "back into a folder above it, and names a base above the repository root, "
+    "which that longer spelling may reach inside it; the configs it would name "
+    "are not read, and every JSON file counts as one of the configs a change "
+    "to which reads the rules again"
 )
 
 SYNC_LOCK_UNGUARDED = (

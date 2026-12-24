@@ -206,7 +206,14 @@ from .services import (
 from .services.protobuf_service import ProtobufFileIngestor
 from .services.resource_cleanup import prune_unanchored_resources
 from .sync_lock import holds_sync_lock
-from .trace.carry import CapturedTraceEdge, capture_trace_edges, carry_trace_edges
+from .trace.carry import (
+    CapturedTraceEdge,
+    capture_trace_edges,
+    carry_trace_edges,
+    load_trace_edges,
+    save_trace_edges,
+    unwritten_trace_edges,
+)
 from .types_defs import (
     CppDefinitionSpan,
     EmbeddingPoint,
@@ -873,7 +880,40 @@ def _log_hash_cache_save_failed(cache_path: Path, error: OSError) -> None:
 def _publish_hash_cache(
     cache_path: Path, hashes: FileHashCache, observed_at: float | None
 ) -> bool:
-    """Atomically write, timestamp, sync, and publish the hash cache.
+    """Publish a run's or re-ingest's own hash cache at its commit point
+    (`_replace_hash_cache`)."""
+    return _replace_hash_cache(cache_path, hashes, observed_at)
+
+
+def _require_readable_hash_cache(cache_path: Path) -> None:
+    """Raise OSError when the bytes of the hash cache cannot be read now.
+
+    The frame reports bytes that do not parse and bytes it could not read
+    alike; only the second may read again for the next run, which would then
+    take the files the cache names for current (#3985 review).
+    """
+    try:
+        text = cache_path.read_text(encoding=cs.ENCODING_UTF8)
+    except (FileNotFoundError, UnicodeDecodeError):
+        return
+    except OSError as exc:
+        raise OSError(
+            ls.HASH_CACHE_CHECKPOINT_FAILED.format(path=cache_path, error=exc)
+        ) from exc
+    try:
+        loaded = loads_json(text)
+    except ValueError:
+        return
+    if isinstance(loaded, dict):
+        raise OSError(
+            ls.HASH_CACHE_CHECKPOINT_FAILED.format(path=cache_path, error=None)
+        )
+
+
+def _replace_hash_cache(
+    cache_path: Path, hashes: FileHashCache, observed_at: float | None
+) -> bool:
+    """Write the hash cache and its timestamp as one visible step.
 
     Returns False on any OSError so callers do not advance dir mtimes past an
     unpublished cache; the previous cache file stays intact on failure.
@@ -1002,6 +1042,13 @@ def _embeddings_store_stamp(state_dir: Path, project_name: str) -> Path:
     """
     digest = hashlib.sha256(project_name.encode(cs.ENCODING_UTF8)).hexdigest()
     return state_dir / cs.EMBEDDINGS_STORE_PROJECT_TEMPLATE.format(digest=digest)
+
+
+def _trace_carry_file(state_dir: Path, project_name: str) -> Path:
+    """The file holding `project_name`'s runtime observations between the
+    delete that takes them off the graph and the write that puts them back."""
+    digest = hashlib.sha256(project_name.encode(cs.ENCODING_UTF8)).hexdigest()
+    return state_dir / cs.TRACE_CARRY_PROJECT_TEMPLATE.format(digest=digest)
 
 
 _CALLABLE_NODE_TYPES = frozenset({NodeType.FUNCTION, NodeType.METHOD, NodeType.CLASS})
@@ -1882,6 +1929,15 @@ class _FileScan:
         return cs.ReparseReason.CHANGED
 
 
+def _mark_unread_in_scan(scan: _FileScan, key: str, path: Path) -> None:
+    # Left unparsed, its subtree stays (or is pruned if it vanished), and the
+    # mark has the next run read it again: an unchanged hash would let that run
+    # skip it for good (#3985 review).
+    scan.unreadable_keys.add(key)
+    if key in scan.new_hashes or not _vanished(path):
+        scan.new_hashes[key] = cs.HASH_CACHE_UNREADABLE
+
+
 @dataclass
 class _PruneTally:
     """What `_prune_orphan_nodes` leaves for after its per-label sweeps."""
@@ -2491,6 +2547,9 @@ class GraphUpdater:
         # edges (issue #2429), and the files the run deleted, whose edges must
         # not follow their qualified names onto a same-stem survivor.
         self._captured_trace_edges: list[CapturedTraceEdge] = []
+        # What a killed sync left saved that the current call does not put
+        # back itself, so its end must leave it saved.
+        self._interrupted_trace_edges: list[CapturedTraceEdge] = []
         self._trace_gone_paths: frozenset[str] = frozenset()
         # The edges into re-indexed files that `_process_files` captured, held
         # for `run()` to restore once the deferred stages have registered
@@ -5148,6 +5207,9 @@ class GraphUpdater:
         # still describes it (#2411).
         previous_root = self._previous_project_root(force)
         self._embeddings_interrupted = False
+        # Before the write below as well: it creates the Project whose
+        # absence shows that the graph was wiped.
+        self._discard_trace_edges_of_a_lost_graph()
         self._ensure_project_node()
         logger.info("Ensuring Project: {name}", name=self.project_name)
 
@@ -5388,6 +5450,7 @@ class GraphUpdater:
         self._generate_semantic_embeddings()
         self._prepare_pending_flow_state()
 
+        self._retry_unread_js_configs()
         self._commit_run_state()
         if self._embeddings_interrupted:
             raise ex.EmbeddingsInterrupted
@@ -9788,15 +9851,98 @@ class GraphUpdater:
         and the observations come back by re-ingesting the trace, which the
         warning tells the user to do.
         """
-        if not captured or not isinstance(self.ingestor, QueryingIngestorProtocol):
+        if not isinstance(self.ingestor, QueryingIngestorProtocol):
+            return
+        if captured:
+            try:
+                carry_trace_edges(
+                    self.ingestor, captured, self.repo_path.resolve(), gone_paths
+                )
+            except Exception as error:  # noqa: BLE001 -- see docstring
+                logger.warning(
+                    ls.TRACE_CARRY_FAILED.format(count=len(captured), error=error)
+                )
+                return
+        self._write_trace_carry_file(self._interrupted_trace_edges)
+
+    def _discard_trace_edges_of_a_lost_graph(self) -> None:
+        """Drop what a killed sync saved once its graph is gone.
+
+        A wiped database, or one that now holds another repository under this
+        name, never had these observations.
+        """
+        saved = _trace_carry_file(self.state_dir, self.project_name)
+        if not saved.exists() or not isinstance(self.ingestor, QueryProtocol):
             return
         try:
-            carry_trace_edges(
-                self.ingestor, captured, self.repo_path.resolve(), gone_paths
+            root = self._stored_project_root()
+        except Exception:
+            # Unreadable is not gone. The run decides what an outage means.
+            return
+        if root is None or Path(root).resolve() != self.repo_path.resolve():
+            self._write_trace_carry_file([])
+
+    def _resumed_trace_edges(self) -> list[CapturedTraceEdge]:
+        """The observations a killed sync took off the graph, for this run to
+        put back.
+
+        A single-file run leaves them to a whole one: the files they hang on
+        may still be waiting for their re-parse, and an edge whose endpoint is
+        missing is dropped.
+        """
+        self._interrupted_trace_edges = load_trace_edges(
+            _trace_carry_file(self.state_dir, self.project_name)
+        )
+        if (
+            not self._interrupted_trace_edges
+            or self._single_file is not None
+            or not isinstance(self.ingestor, QueryProtocol)
+        ):
+            return []
+        try:
+            resumed = unwritten_trace_edges(
+                self.ingestor,
+                self._interrupted_trace_edges,
+                self.project_name + cs.SEPARATOR_DOT,
             )
-        except Exception as error:  # noqa: BLE001 -- see docstring
+        except Exception:
+            if not self._is_full_build:
+                raise
+            logger.warning(ls.TRACE_CARRY_CAPTURE_FAILED)
+            return []
+        self._interrupted_trace_edges = []
+        if resumed:
+            logger.info(ls.TRACE_CARRY_RESUMED.format(count=len(resumed)))
+        return resumed
+
+    def _save_captured_trace_edges(
+        self, captured: Sequence[CapturedTraceEdge], gone_paths: Collection[str]
+    ) -> None:
+        """Save `captured` before the delete, for the next sync to put back if
+        this one is killed. An edge of a file that is going is over."""
+        pending = {
+            (edge.caller, edge.callee): edge
+            for edge in (
+                *self._interrupted_trace_edges,
+                *(
+                    edge
+                    for edge in captured
+                    if edge.caller_path not in gone_paths
+                    and edge.callee_path not in gone_paths
+                ),
+            )
+        }
+        self._write_trace_carry_file(list(pending.values()))
+
+    def _write_trace_carry_file(self, edges: Sequence[CapturedTraceEdge]) -> None:
+        try:
+            save_trace_edges(
+                _trace_carry_file(self.state_dir, self.project_name), edges
+            )
+        except OSError as error:
+            # Best effort, like the other markers in the state directory.
             logger.warning(
-                ls.TRACE_CARRY_FAILED.format(count=len(captured), error=error)
+                ls.TRACE_CARRY_NOT_SAVED.format(count=len(edges), error=error)
             )
 
     def _restorable_edge(
@@ -11220,6 +11366,8 @@ class GraphUpdater:
             return True
         if self._embeddings_owed():
             return True
+        if _trace_carry_file(self.state_dir, self.project_name).exists():
+            return True
         if self._changed_excluded_js_configs():
             return True
         # A Go module whose type check did not finish is owed one however
@@ -11462,6 +11610,7 @@ class GraphUpdater:
         )
         added_keys = [key for key, _b in added_entries]
         edited_count = len(scan.changed_entries)
+        edited = {key for _p, key, _n, _b in scan.changed_entries}
         held = self._interface_stable_modules(
             _interface_sources(scan.changed_entries, {*deleted_before_parse, *siblings})
         )
@@ -11593,10 +11742,12 @@ class GraphUpdater:
             eligible_files, scan, is_full_build, deleted_keys | deleted_set
         )
         captured_inbound = self._captured_inbound_edges(reindexed_keys, deleted_set)
-        self._captured_trace_edges = self._capture_trace_edges(
-            (*reindexed_keys, *deleted_before_parse)
-        )
+        self._captured_trace_edges = [
+            *self._capture_trace_edges((*reindexed_keys, *deleted_before_parse)),
+            *self._resumed_trace_edges(),
+        ]
         self._trace_gone_paths = frozenset(deleted_set)
+        self._save_captured_trace_edges(self._captured_trace_edges, deleted_set)
         self._reparsed_file_keys = {
             file_key for _fp, file_key, _new, _b in scan.changed_entries
         }
@@ -11610,6 +11761,9 @@ class GraphUpdater:
             [filepath for filepath, _key, _new, _bytes in scan.changed_entries]
         )
         self._flush_frontend_emission()
+        self._checkpoint_unchanged_reparse(
+            cache_path, [key for key in reindexed_keys if key not in edited]
+        )
         # Every old subtree goes BEFORE any file of this run is parsed, not
         # one by one as each file is reached: a same-stem sibling parsed
         # earlier claims the survivor's old module qn, the MERGE lands on the
@@ -12238,9 +12392,7 @@ class GraphUpdater:
             # good (CodeRabbit, PR #2248).
             if caller_key in self._forgotten_flux_claims:
                 self._restore_unreadable_flux_claims({caller_key})
-            scan.unreadable_keys.add(caller_key)
-            if not _vanished(caller_path):
-                scan.new_hashes[caller_key] = cs.HASH_CACHE_UNREADABLE
+            _mark_unread_in_scan(scan, caller_key, caller_path)
             return None
 
     def _queue_affected_callers(
@@ -12312,7 +12464,14 @@ class GraphUpdater:
             path = eligible_by_key.get(key)
             if path is None or not path.is_file():
                 return None
-            if (raw := _read_planned_bytes(planned_bytes, key, path)) is None:
+            try:
+                raw = _read_planned_bytes(planned_bytes, key, path)
+            except OSError:
+                if not self._changes_only_js_config({*edited, *deleted_keys}):
+                    raise
+                _mark_unread_in_scan(scan, key, path)
+                return None
+            if raw is None:
                 return None
             return path, self._delombok_overlay.get(key, raw)
 
@@ -13198,6 +13357,50 @@ class GraphUpdater:
                 first_failure = first_failure or exc
         return first_failure
 
+    def _checkpoint_unchanged_reparse(
+        self, cache_path: Path, keys: Collection[str]
+    ) -> None:
+        """Mark, in the hash cache on disk, the unchanged files whose subtrees
+        are about to go, before the first delete.
+
+        Such a file re-parses because of another: an importer whose awaited
+        file came, a caller of an edited file. Each run finds it from graph
+        rows the delete removes, so a run stopped between the delete and its
+        rebuild left the next run nothing to find it by, and its unchanged
+        hash kept it skipped: its definitions and edges were gone for good
+        (#3985 review). Marked, it reads as changed until a run publishes its
+        own cache. The cache keeps its time, the instant every file it does
+        not name was last judged, as a re-ingest keeps it.
+
+        A cache there but unreadable this moment raises OSError, so the
+        caller deletes nothing: the next run may read it, and a sync that went
+        on and stopped after the delete left those files skipped as before
+        (#3985 review). With no cache, or one that does not parse, the next
+        run indexes every file afresh and needs no mark. A marked cache that
+        cannot be published is logged and the sync goes on, as a run whose
+        state folder refuses writes completes.
+        """
+        if not keys:
+            return
+        try:
+            observed_at = cache_path.stat().st_mtime
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise OSError(
+                ls.HASH_CACHE_CHECKPOINT_FAILED.format(path=cache_path, error=exc)
+            ) from exc
+        on_disk, error = engine_frame.frame_read_hash_cache(cache_path)
+        if error is not None:
+            _require_readable_hash_cache(cache_path)
+            return
+        marked = dict.fromkeys(
+            (key for key in keys if key in on_disk), cs.HASH_CACHE_UNREADABLE
+        )
+        # Not the run's publish: the previous cache, marked.
+        if marked:
+            _replace_hash_cache(cache_path, {**on_disk, **marked}, observed_at)
+
     def _clear_state_before_reparse(self, filepath: Path, is_new: bool) -> None:
         """Drop a known file's in-memory state before its re-parse."""
         if not is_new:
@@ -13214,20 +13417,27 @@ class GraphUpdater:
         partners: NamePartners,
     ) -> set[Path]:
         """Drop the state of every re-parsed file the Go name rules paired,
-        before any of them parses; the paths dropped.
+        and of every re-parsed file sharing a name with another, before any
+        of them parses; the paths dropped.
 
         The loop drops a file's state only on reaching it, so a reused
         updater still held what a file later in walk order registered last
         run while an earlier one registered: `Core.cs` added beside an
         indexed `Core/Util.go` found the Go function's old `Helper` in place
         and took its `@line` variant, where a fresh index names the class
-        first.
+        first. The pairs the rules find start from the files the run edits;
+        a tsconfig edit re-parses every JS/TS module as a waiter, and
+        `Core.ts`'s `namespace Util { interface Helper }` met
+        `Core/Util.ts`'s old `function Helper` the same way (#3983 review).
         """
-        if not partners.entangled:
+        entangled = partners.entangled | partners.among(
+            [file_key for _path, file_key, _new, _bytes in entries]
+        )
+        if not entangled:
             return set()
         cleared: set[Path] = set()
         for filepath, file_key, is_new, _bytes in entries:
-            if file_key in partners.entangled:
+            if file_key in entangled:
                 self._clear_state_before_reparse(filepath, is_new)
                 cleared.add(filepath)
         return cleared
@@ -15527,6 +15737,46 @@ class GraphUpdater:
         self._reingest_pinned_sources[key] = raw
         return self._delombok_overlay.get(key, raw)
 
+    def _queue_reingest_flow_callers(
+        self,
+        caller_keys: list[str],
+        taken: set[str],
+        passers: dict[str, Path],
+        planned_bytes: dict[str, bytes],
+    ) -> list[tuple[Path, str, bytes]]:
+        queued: list[tuple[Path, str, bytes]] = []
+        for key in caller_keys:
+            # The keys come from the graph: a file replaced by a link
+            # since it was indexed must not be read through it, and an
+            # ignored one is not parsed, as for every other re-parsed file.
+            if key in taken or (path := self._member_file_on_disk(key)) is None:
+                continue
+            if (data := self._pin_reingest_overlay(planned_bytes, key, path)) is None:
+                continue
+            taken.add(key)
+            passers[key] = path
+            queued.append((path, key, data))
+        return queued
+
+    def _read_reingest_flow_file(
+        self,
+        key: str,
+        planned_bytes: dict[str, bytes],
+        changed_keys: set[str],
+    ) -> tuple[Path, bytes] | None:
+        if (path := self._member_file_on_disk(key)) is None:
+            return None
+        try:
+            raw = _read_planned_bytes(planned_bytes, key, path)
+        except OSError:
+            if not self._changes_only_js_config(changed_keys):
+                raise
+            self._mark_unreadable_for_retry([key])
+            return None
+        if raw is None:
+            return None
+        return path, self._delombok_overlay.get(key, raw)
+
     def _reingest_callable_flow_passers(
         self,
         present: dict[str, Path],
@@ -15539,35 +15789,20 @@ class GraphUpdater:
         """On-disk files the re-parse needs to re-derive a callable-flow edge
         out of a re-parsed file, beside `present` and the files it `joined`."""
         passers: dict[str, Path] = {}
-        taken = {*present, *gone, *joined}
+        changed_keys = {*present, *gone}
+        taken = {*changed_keys, *joined}
         # Raw bytes read while planning the flow closure: every file included in
         # the re-parse is pinned in `_reingest_pinned_sources` so interface
         # judgment, flow planning, parsing and hashing observe the same bytes.
         planned_bytes: dict[str, bytes] = dict(self._reingest_pinned_sources)
 
         def queue_callers(caller_keys: list[str]) -> list[tuple[Path, str, bytes]]:
-            queued: list[tuple[Path, str, bytes]] = []
-            for key in caller_keys:
-                # The keys come from the graph: a file replaced by a link
-                # since it was indexed must not be read through it, and an
-                # ignored one is not parsed, as for every other re-parsed file.
-                if key in taken or (path := self._member_file_on_disk(key)) is None:
-                    continue
-                if (
-                    data := self._pin_reingest_overlay(planned_bytes, key, path)
-                ) is None:
-                    continue
-                taken.add(key)
-                passers[key] = path
-                queued.append((path, key, data))
-            return queued
+            return self._queue_reingest_flow_callers(
+                caller_keys, taken, passers, planned_bytes
+            )
 
         def read(key: str) -> tuple[Path, bytes] | None:
-            if (path := self._member_file_on_disk(key)) is None:
-                return None
-            if (raw := _read_planned_bytes(planned_bytes, key, path)) is None:
-                return None
-            return path, self._delombok_overlay.get(key, raw)
+            return self._read_reingest_flow_file(key, planned_bytes, changed_keys)
 
         initial = [
             (path, key, data)
@@ -15616,9 +15851,10 @@ class GraphUpdater:
             for key, path in sorted(present.items())
             if created is None or key not in created
         ]
+        # First, as on the batch path: it reads the rules again.
+        config_waiters = self._js_resolution_config_waiters((*keys, *extra_config_keys))
         waiters = {
-            # First, as on the batch path: it reads the rules again.
-            *self._js_resolution_config_waiters((*keys, *extra_config_keys)),
+            *config_waiters,
             *self._unresolved_importer_keys(sorted(present)),
             *self._unresolved_reference_waiters(created_entries, modified_entries),
             *self._dart_package_waiters(keys),
@@ -15646,6 +15882,10 @@ class GraphUpdater:
                 caller_key not in present
                 and caller_key not in gone
                 and caller_path is not None
+                and (
+                    caller_key not in config_waiters
+                    or self._pinned_config_waiter(caller_key, caller_path)
+                )
             ):
                 affected[caller_key] = caller_path
         for key in self._delombok_stale_keys:
@@ -15656,6 +15896,69 @@ class GraphUpdater:
             ):
                 affected[key] = self.repo_path / key
         return affected
+
+    def _changes_only_js_config(self, keys: Collection[str]) -> bool:
+        """Whether every file a sync changes is one the JS/TS resolution rules
+        are read from.
+
+        The flow planning of a re-parse reads unchanged files for the facts
+        its call sites need, and one there but unreadable aborts the sync
+        before any delete, so a changed call site never commits without the
+        callback edge it hands on (CodeRabbit, PR #3812). A config edit
+        changes no call site: every flow input is unchanged, so one it cannot
+        read is left for the next sync, marked, as an unreadable waiter is,
+        and the edit applies (#3983 review).
+        """
+        import_processor = self.factory.import_processor
+        return bool(keys) and all(
+            import_processor.reads_js_resolution_config(key) for key in keys
+        )
+
+    def _pinned_config_waiter(self, key: str, path: Path) -> bool:
+        """Whether a file a config edit re-parses can be read, its bytes
+        pinned for the re-ingest if so.
+
+        A config edit makes every JS/TS module a waiter, most of them
+        unrelated to what the call names. One there but unreadable this
+        moment raised in the flow planning and aborted the whole call, the
+        config edit with it; it is left as it is instead and marked for the
+        next sync, as a run leaves a caller it cannot read (#3983 review).
+        """
+        try:
+            data = _read_planned_bytes(self._reingest_pinned_sources, key, path)
+        except OSError:
+            data = None
+        if data is not None:
+            return True
+        # Gone between the graph naming it and its read is marked too: back
+        # with the same bytes before the next sync, its unchanged hash would
+        # keep the links the old rules gave it; gone for good, the next sync
+        # deletes it as it would anyway.
+        self._mark_unreadable_for_retry([key])
+        return False
+
+    def _retry_unread_js_configs(self) -> None:
+        """Mark for the next sync the JS/TS config files the rules in use
+        could not read, and read the rules afresh on their next use.
+
+        Such a config is unchanged on disk, so nothing else reads it again,
+        and the importers parsed by rules without it would keep the links
+        they lost under hashes that call them current (#3983 review). Marked,
+        it reads as changed, which reads the rules again and re-parses every
+        JS/TS file.
+        """
+        import_processor = self.factory.import_processor
+        unread = import_processor.unread_js_resolution_configs()
+        if not unread:
+            return
+        import_processor.reset_js_resolution_rules()
+        # A run marks only files its walk hashed: a name its cache does not
+        # hold reads as deleted next time. A re-ingest's cache keeps that rule
+        # itself (`_reingest_update_hashes`). A base the walk never hashes
+        # comes with the found config whose chain reached it, which is marked.
+        if self._pending_hash_cache is not None:
+            unread = unread & self._pending_hash_cache[1].keys()
+        self._mark_unreadable_for_retry(sorted(unread))
 
     def _reingest_interface_stable(
         self,
@@ -16243,6 +16546,13 @@ class GraphUpdater:
             captured = self._capture_inbound_edges(all_keys)
             captured_trace = self._capture_trace_edges(all_keys)
             prefetched_php_paths = self._prefetch_php_route_module_paths(all_keys, gone)
+            # Here, still reading, so a mark it cannot make aborts with the
+            # graph as it was (#3985 review). A refusal by `before_write`
+            # leaves the marks, which cost the next sync a re-parse and
+            # nothing more.
+            self._checkpoint_unchanged_reparse(
+                cache_path, reparse.keys() - present.keys()
+            )
         except Exception as exc:
             self._forget_go_rows()
             self._reingest_pinned_sources = {}
@@ -16315,6 +16625,10 @@ class GraphUpdater:
             self._js_ts_walk_hashes = self._reingest_js_ts_walk_hashes(
                 hashes, reparse, gone, skipped_js_configs
             )
+        self._interrupted_trace_edges = load_trace_edges(
+            _trace_carry_file(self.state_dir, self.project_name)
+        )
+        self._save_captured_trace_edges(captured_trace, gone.keys())
         # Build the File rows for every file about to re-parse BEFORE deleting
         # stale subtrees, matching the batch path so a failure here leaves the
         # existing subtrees and inbound edges intact (#3766).
@@ -16382,6 +16696,7 @@ class GraphUpdater:
         # skip the post-passes entirely -- so an unflushed queue here is lost
         # for good rather than retried (raised by CodeRabbit on #1852).
         self.ingestor.flush_all()
+        self._retry_unread_js_configs()
         # A Go file the engine holds no read of wrote no rows: not current.
         unread_go = self._go_unread_ahead()
         self._mark_unreadable_for_retry(sorted(unread_go))

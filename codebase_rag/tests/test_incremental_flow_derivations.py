@@ -26,6 +26,7 @@
 # | attribute store (`Spec(handler=h)`, then `spec.handler()`) | the construction sites' bindings and the class's ctor metadata | per-project flow state records field sites, field calls and ctor metadata (#3835): a re-parsed field call brings in its sites and ctors, and an edited or deleted site/ctor brings in its field calls, sibling sites and ctors |
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Mapping
 from pathlib import Path
@@ -1372,7 +1373,7 @@ def test_flow_state_save_failure_surfaces_and_holds_hash_cache(
     _updater(store, root).run(force=True)
 
     cache = state_file(root, cs.HASH_CACHE_FILENAME)
-    before_hashes = cache.read_bytes()
+    before_hashes = json.loads(cache.read_bytes())
     _apply_files(root, before, {**before, "site.py": "def make():\n    return None\n"})
 
     def fail_save(_path: Path, _state: object) -> None:
@@ -1387,7 +1388,15 @@ def test_flow_state_save_failure_surfaces_and_holds_hash_cache(
     else:
         with pytest.raises(OSError, match="disk full"):
             synced.reingest([root / "site.py"])
-    assert cache.read_bytes() == before_hashes
+    held = json.loads(cache.read_bytes())
+    assert held.keys() == before_hashes.keys()
+    assert held["site.py"] == before_hashes["site.py"]
+    # PR #3985: the unchanged files re-parsed with the edited one are marked
+    # before their rows go, so the next run reads them again.
+    assert all(
+        held[key] in (digest, cs.HASH_CACHE_UNREADABLE)
+        for key, digest in before_hashes.items()
+    )
     assert not synced.committed
 
 

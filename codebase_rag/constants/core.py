@@ -266,6 +266,11 @@ EMBEDDINGS_STORE_PROJECT_TEMPLATE = ".cgr-embeddings-store-{digest}"
 # that live under graph-excluded directories, so edits to them trigger a JS/TS
 # refresh without indexing the excluded config itself.
 JS_CONFIG_STATE_FILENAME = ".cgr-js-config-hashes.json"
+# The runtime observations a sync took off the graph and has not put back yet,
+# one file per project for the same reason; likewise never written into the
+# tree. They have no other copy, so one found here is from a sync that was
+# killed, and the next sync puts them back.
+TRACE_CARRY_PROJECT_TEMPLATE = ".cgr-trace-carry-{digest}.json"
 # Per-project callable-flow closure state (callable-field sites/calls/ctors and
 # Go/C++ call-site fingerprints, issue #3835); one file per project in
 # state_dir, never written into the working tree.
