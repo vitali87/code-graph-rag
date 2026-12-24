@@ -109,7 +109,6 @@ E	CALLS	Method	"ky.source.core.Ky.Ky.create"	Method	"ky.source.types.options.KyO
 E	CALLS	Module	"ky.source.core.constants"	Function	"ky.source.core.constants.iife_arrow_4_39"	{"arg_count":0,"col":38,"end_col":4,"end_line":33,"kwarg_names":[],"line":5,"resolution":"exact"}
 E	CALLS	Module	"ky.source.core.constants"	Function	"ky.source.core.constants.validate"	{"arg_count":0,"col":0,"end_col":4,"end_line":44,"kwarg_names":[],"line":42,"resolution":"exact"}
 E	CALLS	Module	"ky.source.index"	Function	"ky.source.index.createInstance"	{"arg_count":0,"col":11,"end_col":27,"end_line":33,"kwarg_names":[],"line":33,"resolution":"exact"}
-E	CALLS	Module	"ky.test.browser"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":60,"end_col":64,"end_line":113,"line":113,"resolution":"heuristic"}
 E	CALLS	Module	"ky.test.browser"	Function	"ky.test.browser.addKyScriptToPage"	{"arg_count":1,"col":7,"end_col":30,"end_line":117,"kwarg_names":[],"line":117,"resolution":"exact"}
 E	CALLS	Module	"ky.test.browser"	Function	"ky.test.browser.addKyScriptToPage"	{"arg_count":1,"col":7,"end_col":30,"end_line":151,"kwarg_names":[],"line":151,"resolution":"exact"}
 E	CALLS	Module	"ky.test.browser"	Function	"ky.test.browser.addKyScriptToPage"	{"arg_count":1,"col":7,"end_col":30,"end_line":203,"kwarg_names":[],"line":203,"resolution":"exact"}
@@ -209,30 +208,14 @@ E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.anonymous_48_49"	{"col":4
 E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.anonymous_5_51"	{"col":51,"end_col":1,"end_line":47,"line":6,"resolution":"exact"}
 E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.anonymous_61_49"	{"col":49,"end_col":1,"end_line":66,"line":62,"resolution":"exact"}
 E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.anonymous_67_44"	{"col":44,"end_col":1,"end_line":79,"line":68,"resolution":"exact"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch"	{"col":10,"end_col":21,"end_line":20,"line":20,"resolution":"overload"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch"	{"col":10,"end_col":21,"end_line":27,"line":27,"resolution":"overload"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch"	{"col":10,"end_col":21,"end_line":34,"line":34,"resolution":"overload"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch"	{"col":10,"end_col":21,"end_line":41,"line":41,"resolution":"overload"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch"	{"col":32,"end_col":43,"end_line":17,"line":17,"resolution":"overload"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch"	{"col":34,"end_col":45,"end_line":46,"line":46,"resolution":"overload"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch"	{"col":34,"end_col":45,"end_line":59,"line":59,"resolution":"overload"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch"	{"col":39,"end_col":50,"end_line":78,"line":78,"resolution":"overload"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch@54"	{"col":10,"end_col":21,"end_line":20,"line":20,"resolution":"overload"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch@54"	{"col":10,"end_col":21,"end_line":27,"line":27,"resolution":"overload"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch@54"	{"col":10,"end_col":21,"end_line":34,"line":34,"resolution":"overload"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch@54"	{"col":10,"end_col":21,"end_line":41,"line":41,"resolution":"overload"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch@54"	{"col":32,"end_col":43,"end_line":17,"line":17,"resolution":"overload"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch@54"	{"col":34,"end_col":45,"end_line":46,"line":46,"resolution":"overload"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch@54"	{"col":34,"end_col":45,"end_line":59,"line":59,"resolution":"overload"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch@54"	{"col":39,"end_col":50,"end_line":78,"line":78,"resolution":"overload"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch@73"	{"col":10,"end_col":21,"end_line":20,"line":20,"resolution":"overload"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch@73"	{"col":10,"end_col":21,"end_line":27,"line":27,"resolution":"overload"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch@73"	{"col":10,"end_col":21,"end_line":34,"line":34,"resolution":"overload"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch@73"	{"col":10,"end_col":21,"end_line":41,"line":41,"resolution":"overload"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch@73"	{"col":32,"end_col":43,"end_line":17,"line":17,"resolution":"overload"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch@73"	{"col":34,"end_col":45,"end_line":46,"line":46,"resolution":"overload"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch@73"	{"col":34,"end_col":45,"end_line":59,"line":59,"resolution":"overload"}
-E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch@73"	{"col":39,"end_col":50,"end_line":78,"line":78,"resolution":"overload"}
+E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch"	{"col":10,"end_col":21,"end_line":20,"line":20,"resolution":"exact"}
+E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch"	{"col":10,"end_col":21,"end_line":27,"line":27,"resolution":"exact"}
+E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch"	{"col":10,"end_col":21,"end_line":34,"line":34,"resolution":"exact"}
+E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch"	{"col":10,"end_col":21,"end_line":41,"line":41,"resolution":"exact"}
+E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch"	{"col":32,"end_col":43,"end_line":17,"line":17,"resolution":"exact"}
+E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch"	{"col":34,"end_col":45,"end_line":46,"line":46,"resolution":"exact"}
+E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch@54"	{"col":34,"end_col":45,"end_line":59,"line":59,"resolution":"exact"}
+E	CALLS	Module	"ky.test.fetch"	Function	"ky.test.fetch.customFetch@73"	{"col":39,"end_col":50,"end_line":78,"line":78,"resolution":"exact"}
 E	CALLS	Module	"ky.test.headers"	Function	"ky.source.index.createInstance.ky"	{"arg_count":2,"col":23,"end_col":3,"end_line":124,"kwarg_names":[],"line":120,"resolution":"exact"}
 E	CALLS	Module	"ky.test.headers"	Function	"ky.test.headers.anonymous_107_22"	{"col":22,"end_col":1,"end_line":114,"line":108,"resolution":"exact"}
 E	CALLS	Module	"ky.test.headers"	Function	"ky.test.headers.anonymous_115_38"	{"col":38,"end_col":1,"end_line":126,"line":116,"resolution":"exact"}
@@ -319,11 +302,6 @@ E	CALLS	Module	"ky.test.headers"	Method	"ky.test.headers.Headers.constructor"	{"
 E	CALLS	Module	"ky.test.headers"	Method	"ky.test.headers.Headers.constructor"	{"arg_count":1,"col":11,"end_col":4,"end_line":376,"kwarg_names":[],"line":374,"resolution":"exact"}
 E	CALLS	Module	"ky.test.headers"	Method	"ky.test.headers.Headers.constructor"	{"arg_count":1,"col":11,"end_col":4,"end_line":395,"kwarg_names":[],"line":392,"resolution":"exact"}
 E	CALLS	Module	"ky.test.headers"	Method	"ky.test.headers.Headers.constructor"	{"arg_count":1,"col":11,"end_col":4,"end_line":427,"kwarg_names":[],"line":425,"resolution":"exact"}
-E	CALLS	Module	"ky.test.hooks"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":13,"end_col":17,"end_line":326,"line":326,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.hooks"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":13,"end_col":17,"end_line":496,"line":496,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.hooks"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":17,"end_col":21,"end_line":257,"line":257,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.hooks"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":42,"end_col":46,"end_line":101,"line":101,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.hooks"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":42,"end_col":46,"end_line":130,"line":130,"resolution":"heuristic"}
 E	CALLS	Module	"ky.test.hooks"	Function	"ky.source.index.createInstance.ky"	{"arg_count":2,"col":15,"end_col":10,"end_line":283,"kwarg_names":[],"line":277,"resolution":"exact"}
 E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer"	{"arg_count":0,"col":22,"end_col":44,"end_line":113,"kwarg_names":[],"line":113,"resolution":"exact"}
 E	CALLS	Module	"ky.test.hooks"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer"	{"arg_count":0,"col":22,"end_col":44,"end_line":142,"kwarg_names":[],"line":142,"resolution":"exact"}
@@ -416,11 +394,6 @@ E	CALLS	Module	"ky.test.http-error"	Method	"ky.source.errors.HTTPError.HTTPError
 E	CALLS	Module	"ky.test.http-error"	Method	"ky.source.errors.HTTPError.HTTPError.constructor"	{"arg_count":3,"col":15,"end_col":2,"end_line":48,"kwarg_names":[],"line":44,"resolution":"exact"}
 E	CALLS	Module	"ky.test.http-error"	Method	"ky.source.errors.HTTPError.HTTPError.constructor"	{"arg_count":4,"col":15,"end_col":2,"end_line":37,"kwarg_names":[],"line":32,"resolution":"exact"}
 E	CALLS	Module	"ky.test.http-error"	Method	"ky.source.errors.HTTPError.HTTPError.constructor"	{"arg_count":5,"col":15,"end_col":2,"end_line":25,"kwarg_names":[],"line":19,"resolution":"exact"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":16,"end_col":20,"end_line":844,"line":844,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":16,"end_col":20,"end_line":871,"line":871,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":27,"end_col":31,"end_line":107,"line":107,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":27,"end_col":31,"end_line":172,"line":172,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":27,"end_col":31,"end_line":216,"line":216,"resolution":"heuristic"}
 E	CALLS	Module	"ky.test.main"	Function	"ky.source.index.createInstance.ky"	{"arg_count":1,"col":12,"end_col":26,"end_line":29,"kwarg_names":[],"line":29,"resolution":"exact"}
 E	CALLS	Module	"ky.test.main"	Function	"ky.source.index.createInstance.ky"	{"arg_count":1,"col":12,"end_col":28,"end_line":761,"kwarg_names":[],"line":761,"resolution":"exact"}
 E	CALLS	Module	"ky.test.main"	Function	"ky.source.index.createInstance.ky"	{"arg_count":1,"col":18,"end_col":29,"end_line":727,"kwarg_names":[],"line":727,"resolution":"exact"}
@@ -621,7 +594,6 @@ E	CALLS	Module	"ky.test.main"	Function	"ky.test.main.anonymous_890_49"	{"col":49
 E	CALLS	Module	"ky.test.main"	Function	"ky.test.main.anonymous_896_18"	{"col":18,"end_col":2,"end_line":901,"line":897,"resolution":"exact"}
 E	CALLS	Module	"ky.test.main"	Function	"ky.test.main.anonymous_91_18"	{"col":18,"end_col":1,"end_line":110,"line":92,"resolution":"exact"}
 E	CALLS	Module	"ky.test.main"	Function	"ky.test.main.anonymous_95_18"	{"col":18,"end_col":2,"end_line":99,"line":96,"resolution":"exact"}
-E	CALLS	Module	"ky.test.main"	Method	"ky.test.headers.Headers.constructor"	{"arg_count":1,"col":12,"end_col":45,"end_line":211,"kwarg_names":[],"line":211,"resolution":"heuristic"}
 E	CALLS	Module	"ky.test.methods"	Function	"ky.source.index.createInstance.ky"	{"arg_count":2,"col":2,"end_col":4,"end_line":21,"kwarg_names":[],"line":12,"resolution":"exact"}
 E	CALLS	Module	"ky.test.methods"	Function	"ky.source.index.createInstance.ky"	{"arg_count":2,"col":2,"end_col":4,"end_line":46,"kwarg_names":[],"line":37,"resolution":"exact"}
 E	CALLS	Module	"ky.test.methods"	Function	"ky.test.helpers.create-http-test-server.createHttpTestServer"	{"arg_count":0,"col":22,"end_col":44,"end_line":28,"kwarg_names":[],"line":28,"resolution":"exact"}
@@ -1603,7 +1575,6 @@ E	INSTANTIATES	Module	"ky.test.http-error"	Class	"ky.source.errors.HTTPError.HTT
 E	INSTANTIATES	Module	"ky.test.http-error"	Class	"ky.source.errors.HTTPError.HTTPError"	{"arg_count":3,"col":15,"end_col":2,"end_line":48,"kwarg_names":[],"line":44,"resolution":"exact"}
 E	INSTANTIATES	Module	"ky.test.http-error"	Class	"ky.source.errors.HTTPError.HTTPError"	{"arg_count":4,"col":15,"end_col":2,"end_line":37,"kwarg_names":[],"line":32,"resolution":"exact"}
 E	INSTANTIATES	Module	"ky.test.http-error"	Class	"ky.source.errors.HTTPError.HTTPError"	{"arg_count":5,"col":15,"end_col":2,"end_line":25,"kwarg_names":[],"line":19,"resolution":"exact"}
-E	INSTANTIATES	Module	"ky.test.main"	Class	"ky.test.headers.Headers"	{"arg_count":1,"col":12,"end_col":45,"end_line":211,"kwarg_names":[],"line":211,"resolution":"heuristic"}
 E	LINKS_TO	Module	"ky.readme_md"	Section	"ky.readme_md.Browser support"	{"anchor":"browser-support","col":11,"end_col":46,"end_line":45,"line":45,"text":"modern browsers"}
 E	LINKS_TO	Section	"ky.readme_md.API.ky_delete(input, options?)"	Section	"ky.readme_md.API.ky(input, options?)"	{"anchor":"kyinput-options","col":91,"end_col":117,"end_line":154,"line":154,"text":"`ky()`"}
 E	LINKS_TO	Section	"ky.readme_md.API.ky_delete(input, options?).options.hooks.hooks_beforeRetry"	Section	"ky.readme_md.API.ky_stop"	{"anchor":"kystop","col":262,"end_col":282,"end_line":308,"line":308,"text":"`ky.stop`"}

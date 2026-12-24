@@ -136,10 +136,9 @@ status: 0
     "body-parser.lib.types.text.text.textParser (direct caller: the call line)",
     "body-parser.lib.types.urlencoded.urlencoded (direct caller: the call line)",
     "body-parser.lib.types.urlencoded.urlencoded.parse (direct callee: its signature)",
-    "body-parser.lib.types.urlencoded.urlencoded.urlencodedParser (direct caller: the call line)",
-    "body-parser.test.utils.verify (direct callee: its signature)"
+    "body-parser.lib.types.urlencoded.urlencoded.urlencodedParser (direct caller: the call line)"
   ],
-  "omitted_count": 6,
+  "omitted_count": 5,
   "truncated": false,
   "source_unavailable": false,
   "warning": null

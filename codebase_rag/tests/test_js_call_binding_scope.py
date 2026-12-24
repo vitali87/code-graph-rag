@@ -234,6 +234,7 @@ def test_same_file_declaration_self_stored_and_exported_fn_expr_resolve(
                 "function callHandle () { return handle() }\n"
             ),
             "lib/app.js": "exports.handle = function handle () {}\n",
+            "lib/use.js": "const { handle } = require('./app'); handle()\n",
             "test/app.test.js": _TEST_CALLBACKS.replace("createError", "f"),
         },
     )
@@ -242,9 +243,8 @@ def test_same_file_declaration_self_stored_and_exported_fn_expr_resolve(
         cs.EdgeResolution.EXACT
     )
     assert _targets_of(edges, f"{project}.lib.a.callSame") == {f"{project}.lib.a.same"}
-    assert _targets_of(edges, f"{project}.lib.a.callHandle") == {
-        f"{project}.lib.app.handle"
-    }
+    assert not _targets_of(edges, f"{project}.lib.a.callHandle")
+    assert _targets_of(edges, f"{project}.lib.use") == {f"{project}.lib.app.handle"}
 
 
 def test_recursive_named_function_expressions_and_shadowing(temp_repo: Path) -> None:
@@ -356,3 +356,163 @@ def test_callback_edges_getter_access_and_mixed_fanout_preserved(
     }
     mixed_mod = f"{project}.test.use.test"
     assert {f"{mixed_mod}.fn3@4", f"{mixed_mod}.fn3@8"} <= _targets_of(edges, mixed_mod)
+
+
+def _call_sites(
+    root: Path, files: dict[str, str], suffix: str
+) -> set[tuple[str, int, str, str]]:
+    _write(root, files)
+    ingestor = MagicMock()
+    create_and_run_updater(
+        root, ingestor, skip_if_missing="typescript" if suffix == "ts" else "javascript"
+    )
+    sites: set[tuple[str, int, str, str]] = set()
+    for edge in get_relationships(ingestor, cs.RelationshipType.CALLS):
+        props = edge.kwargs.get("properties") or (
+            edge.args[3] if len(edge.args) > 3 else {}
+        )
+        sites.add(
+            (
+                edge.args[0][2].removeprefix(f"{root.name}."),
+                props.get(cs.KEY_LINE, 0),
+                edge.args[2][2].removeprefix(f"{root.name}."),
+                props.get(cs.KEY_RESOLUTION, ""),
+            )
+        )
+    return sites
+
+
+@pytest.mark.parametrize("suffix", ["js", "ts"])
+def test_bare_calls_and_arguments_need_a_binding(temp_repo: Path, suffix: str) -> None:
+    sites = _call_sites(
+        temp_repo,
+        {
+            f"keys.test.{suffix}": """suite('keys', () => {
+  test('binary', () => {
+    [1].forEach(os => {
+      function test(k) { return k + os }
+      test(1)
+    })
+  })
+})
+""",
+            f"arrays.test.{suffix}": "suite('arrays', () => test('first', () => {}))",
+            f"client.{suffix}": """export function load(url) { return fetch(url) }
+export function use(xs) { for (const item of xs) sink(item) }
+export function run() { return published() }
+""",
+            f"net.{suffix}": """function fetch(url) { return url }
+function item() {}
+export function published() { return fetch('a') }
+""",
+            f"imported.{suffix}": "import { published } from './net'; published()",
+            f"common.{suffix}": "const { published } = require('./net'); published()",
+        },
+        suffix,
+    )
+    assert {
+        s
+        for s in sites
+        if s[2] in {"keys.test.test", "net.fetch", "net.item", "net.published"}
+    } == {
+        ("keys.test", 5, "keys.test.test", "exact"),
+        ("net.published", 3, "net.fetch", "exact"),
+        ("imported", 1, "net.published", "exact"),
+        ("common", 1, "net.published", "exact"),
+    }
+
+
+@pytest.mark.parametrize("suffix", ["js", "ts"])
+def test_callback_helpers_shadow_only_inside_their_callback(
+    temp_repo: Path, suffix: str
+) -> None:
+    sites = _call_sites(
+        temp_repo,
+        {
+            f"cases.{suffix}": """function helper() {}
+suite('cases', () => {
+  test('first', () => {
+    helper()
+    function helper() {}
+    [1].forEach(() => helper())
+  })
+  test('second', function () {
+    const helper = () => 2
+    helper()
+    sink(helper)
+  })
+  test('third', helper => helper())
+  helper()
+})
+helper()
+"""
+        },
+        suffix,
+    )
+    assert {
+        (line, target, resolution)
+        for _, line, target, resolution in sites
+        if target.startswith("cases.helper")
+    } == {
+        (4, "cases.helper@5", "exact"),
+        (6, "cases.helper@5", "exact"),
+        (10, "cases.helper@9", "exact"),
+        (11, "cases.helper@9", "exact"),
+        (14, "cases.helper", "exact"),
+        (16, "cases.helper", "exact"),
+    }
+
+
+def test_sibling_callback_receivers_keep_their_own_type(temp_repo: Path) -> None:
+    sites = _call_sites(
+        temp_repo,
+        {
+            "storage.ts": "export class Storage { close() {} }\nexport class Database { close() {} }",
+            "storage.test.ts": """import { Storage, Database } from './storage'
+suite('storage', () => {
+  test('storage', () => { const store = new Storage(); store.close() })
+  test('database', () => { const store = new Database(); store.close() })
+})
+""",
+        },
+        "ts",
+    )
+    assert {
+        (line, target, resolution)
+        for _, line, target, resolution in sites
+        if target.endswith(".close")
+    } == {
+        (3, "storage.Storage.close", "exact"),
+        (4, "storage.Database.close", "exact"),
+    }
+
+
+def test_bare_import_alias_and_shadowed_callback(temp_repo: Path) -> None:
+    sites = _call_sites(
+        temp_repo,
+        {
+            "dom.ts": "export function $(name: string) { return name }",
+            "other.ts": "export function $() {}",
+            "ui.ts": """import * as dom from './dom'
+const $ = dom.$
+const render = dom.$
+$('root')
+test('local', () => {
+  function $() {}
+  $()
+})
+test('parameter', render => render('inner'))
+render('again')
+""",
+        },
+        "ts",
+    )
+    assert {
+        (line, target, resolution)
+        for _, line, target, resolution in sites
+        if target.endswith(".$")
+    } == {
+        (4, "dom.$", "exact"),
+        (7, "ui.$", "exact"),
+        (10, "dom.$", "exact"),
+    }
