@@ -26,7 +26,7 @@ FRONTEND_BUILD_ARTIFACT_STALE = (
     "its sources; using tree-sitter"
 )
 CSHARP_FRONTEND_BUILD_FAILED = (
-    "C# Roslyn frontend tool failed to build; using tree-sitter"
+    "C# Roslyn frontend tool failed to build; using tree-sitter.\noutput: {output}"
 )
 CSHARP_FRONTEND_PARSE_FAILED = (
     "C# Roslyn frontend produced no parseable JSON; using tree-sitter.\n"

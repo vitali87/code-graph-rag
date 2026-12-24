@@ -265,6 +265,7 @@ class MCPParamName(StrEnum):
     INCLUDE_DIFF = "include_diff"
     INCLUDE_TESTS = "include_tests"
     INCLUDE_CLASSES = "include_classes"
+    INCLUDE_GENERATED = "include_generated"
     PUBLIC_ROOTS = "public_roots"
     EXCLUDE = "exclude"
     BASE = "base"

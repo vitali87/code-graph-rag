@@ -124,24 +124,8 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "keyName",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser.keyName",
-    "path": "shared/src/main/scala/scopt/OParser.scala",
-    "start_line": 219,
-    "end_line": 223
-  },
-  {
-    "label": "Method",
-    "name": "apply",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser@257.apply",
-    "path": "shared/src/main/scala/scopt/OParser.scala",
-    "start_line": 258,
-    "end_line": 261
-  },
-  {
-    "label": "Method",
     "name": "showTryHelp",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser@257.showTryHelp",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser$.showTryHelp",
     "path": "shared/src/main/scala/scopt/OParser.scala",
     "start_line": 280,
     "end_line": 280
@@ -149,7 +133,7 @@ status: 0
   {
     "label": "Method",
     "name": "showTryHelp",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser@257.showTryHelp@284",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser$.showTryHelp@284",
     "path": "shared/src/main/scala/scopt/OParser.scala",
     "start_line": 284,
     "end_line": 284
@@ -157,7 +141,7 @@ status: 0
   {
     "label": "Method",
     "name": "showUsageAsError",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser@257.showUsageAsError",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser$.showUsageAsError",
     "path": "shared/src/main/scala/scopt/OParser.scala",
     "start_line": 279,
     "end_line": 279
@@ -165,10 +149,18 @@ status: 0
   {
     "label": "Method",
     "name": "showUsageAsError",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser@257.showUsageAsError@283",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser$.showUsageAsError@283",
     "path": "shared/src/main/scala/scopt/OParser.scala",
     "start_line": 283,
     "end_line": 283
+  },
+  {
+    "label": "Method",
+    "name": "keyName",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser.keyName",
+    "path": "shared/src/main/scala/scopt/OParser.scala",
+    "start_line": 219,
+    "end_line": 223
   },
   {
     "label": "Method",
@@ -548,6 +540,14 @@ status: 0
   },
   {
     "label": "Method",
+    "name": "makeSuccess",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDef$.makeSuccess",
+    "path": "shared/src/main/scala/scopt/OptionDef.scala",
+    "start_line": 306,
+    "end_line": 306
+  },
+  {
+    "label": "Method",
     "name": "abbr",
     "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDef.abbr",
     "path": "shared/src/main/scala/scopt/OptionDef.scala",
@@ -892,19 +892,11 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "generateId",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDef@294.generateId",
+    "name": "onChange",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDefCallback.onChange",
     "path": "shared/src/main/scala/scopt/OptionDef.scala",
-    "start_line": 305,
-    "end_line": 305
-  },
-  {
-    "label": "Method",
-    "name": "makeSuccess",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDef@294.makeSuccess",
-    "path": "shared/src/main/scala/scopt/OptionDef.scala",
-    "start_line": 306,
-    "end_line": 306
+    "start_line": 310,
+    "end_line": 310
   },
   {
     "label": "Method",
@@ -1180,6 +1172,70 @@ status: 0
   },
   {
     "label": "Method",
+    "name": "immutableSeqRead",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.Read.Read$.immutableSeqRead",
+    "path": "shared/src/main/scala/scopt/Read.scala",
+    "start_line": 114,
+    "end_line": 116
+  },
+  {
+    "label": "Method",
+    "name": "immutableSeqTupleRead",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.Read.Read$.immutableSeqTupleRead",
+    "path": "shared/src/main/scala/scopt/Read.scala",
+    "start_line": 128,
+    "end_line": 130
+  },
+  {
+    "label": "Method",
+    "name": "mapRead",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.Read.Read$.mapRead",
+    "path": "shared/src/main/scala/scopt/Read.scala",
+    "start_line": 119,
+    "end_line": 121
+  },
+  {
+    "label": "Method",
+    "name": "optionRead",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.Read.Read$.optionRead",
+    "path": "shared/src/main/scala/scopt/Read.scala",
+    "start_line": 132,
+    "end_line": 135
+  },
+  {
+    "label": "Method",
+    "name": "seqRead",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.Read.Read$.seqRead",
+    "path": "shared/src/main/scala/scopt/Read.scala",
+    "start_line": 110,
+    "end_line": 112
+  },
+  {
+    "label": "Method",
+    "name": "seqTupleRead",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.Read.Read$.seqTupleRead",
+    "path": "shared/src/main/scala/scopt/Read.scala",
+    "start_line": 124,
+    "end_line": 126
+  },
+  {
+    "label": "Method",
+    "name": "splitKeyValue",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.Read.Read$.splitKeyValue",
+    "path": "shared/src/main/scala/scopt/Read.scala",
+    "start_line": 95,
+    "end_line": 100
+  },
+  {
+    "label": "Method",
+    "name": "tupleRead",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.Read.Read$.tupleRead",
+    "path": "shared/src/main/scala/scopt/Read.scala",
+    "start_line": 87,
+    "end_line": 94
+  },
+  {
+    "label": "Method",
     "name": "arity",
     "qualified_name": "scopt.shared.src.main.scala.scopt.Read.Read.arity",
     "path": "shared/src/main/scala/scopt/Read.scala",
@@ -1188,83 +1244,19 @@ status: 0
   },
   {
     "label": "Method",
+    "name": "reads",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.Read.Read.reads",
+    "path": "shared/src/main/scala/scopt/Read.scala",
+    "start_line": 10,
+    "end_line": 10
+  },
+  {
+    "label": "Method",
     "name": "tokensToRead",
     "qualified_name": "scopt.shared.src.main.scala.scopt.Read.Read.tokensToRead",
     "path": "shared/src/main/scala/scopt/Read.scala",
     "start_line": 9,
     "end_line": 9
-  },
-  {
-    "label": "Method",
-    "name": "immutableSeqRead",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.Read.Read@17.immutableSeqRead",
-    "path": "shared/src/main/scala/scopt/Read.scala",
-    "start_line": 114,
-    "end_line": 116
-  },
-  {
-    "label": "Method",
-    "name": "immutableSeqTupleRead",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.Read.Read@17.immutableSeqTupleRead",
-    "path": "shared/src/main/scala/scopt/Read.scala",
-    "start_line": 128,
-    "end_line": 130
-  },
-  {
-    "label": "Method",
-    "name": "mapRead",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.Read.Read@17.mapRead",
-    "path": "shared/src/main/scala/scopt/Read.scala",
-    "start_line": 119,
-    "end_line": 121
-  },
-  {
-    "label": "Method",
-    "name": "optionRead",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.Read.Read@17.optionRead",
-    "path": "shared/src/main/scala/scopt/Read.scala",
-    "start_line": 132,
-    "end_line": 135
-  },
-  {
-    "label": "Method",
-    "name": "reads",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.Read.Read@17.reads",
-    "path": "shared/src/main/scala/scopt/Read.scala",
-    "start_line": 21,
-    "end_line": 24
-  },
-  {
-    "label": "Method",
-    "name": "seqRead",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.Read.Read@17.seqRead",
-    "path": "shared/src/main/scala/scopt/Read.scala",
-    "start_line": 110,
-    "end_line": 112
-  },
-  {
-    "label": "Method",
-    "name": "seqTupleRead",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.Read.Read@17.seqTupleRead",
-    "path": "shared/src/main/scala/scopt/Read.scala",
-    "start_line": 124,
-    "end_line": 126
-  },
-  {
-    "label": "Method",
-    "name": "splitKeyValue",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.Read.Read@17.splitKeyValue",
-    "path": "shared/src/main/scala/scopt/Read.scala",
-    "start_line": 95,
-    "end_line": 100
-  },
-  {
-    "label": "Method",
-    "name": "tupleRead",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.Read.Read@17.tupleRead",
-    "path": "shared/src/main/scala/scopt/Read.scala",
-    "start_line": 87,
-    "end_line": 94
   },
   {
     "label": "Method",

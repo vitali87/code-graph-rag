@@ -5616,7 +5616,7 @@ class ImportProcessor:
             # An external import target has no file pass to create its
             # node; without one here the IMPORTS edge MERGEs against
             # nothing and is silently dropped (issue #652).
-            self._ensure_external_module_node(module_path, entry.full_name)
+            self.ensure_external_module_node(module_path)
         else:
             verified = self._verify_internal_import_target(
                 module_path,
@@ -5633,7 +5633,7 @@ class ImportProcessor:
                 if absolute := self._python_absolute_fallback(
                     module_path, entry.module_qn
                 ):
-                    self._ensure_external_module_node(absolute, entry.full_name)
+                    self.ensure_external_module_node(absolute)
                     target_label = cs.NodeLabel.EXTERNAL_MODULE
                     verified = absolute
             if verified is None:
@@ -5688,7 +5688,7 @@ class ImportProcessor:
         # `_flush_resolved_import` reads the last one as an imported name
         # (`@scope`, `zone`), where `import x from` the same specifier
         # reaches the package.
-        self._ensure_external_module_node(entry.full_name, entry.full_name)
+        self.ensure_external_module_node(entry.full_name)
         self._emit_import_edge(entry, cs.NodeLabel.EXTERNAL_MODULE, entry.full_name)
         return True
 
@@ -5958,6 +5958,38 @@ class ImportProcessor:
         for importer in importers:
             self._rewrite_scala_imports(importer, index, importer in requeue)
 
+    def _scala_companion_target(
+        self, target: ScalaImportTarget, *, is_wildcard: bool
+    ) -> ScalaImportTarget:
+        # In Scala, member and wildcard imports (`import app.C.make`,
+        # `import app.C.{make => factory}`, `import app.C._`) select from the
+        # singleton object, never an instance of the companion class. When a
+        # companion pair registers the object under `C$` (#3330), rewrite
+        # container segments to their `$` scope (Greptile P1, #4075).
+        member_qn = target.member_qn
+        registry = self.function_registry
+        if member_qn is None or registry is None or not target.declaring:
+            return target
+        owner_module = next(iter(target.declaring))
+        prefix = f"{owner_module}{cs.SEPARATOR_DOT}"
+        if not member_qn.startswith(prefix):
+            return target
+        segments = member_qn[len(prefix) :].split(cs.SEPARATOR_DOT)
+        container_count = len(segments) if is_wildcard else len(segments) - 1
+        if container_count <= 0:
+            return target
+        cur = owner_module
+        for seg in segments[:container_count]:
+            companion = f"{cur}{cs.SEPARATOR_DOT}{seg}{cs.SCALA_COMPANION_SUFFIX}"
+            if registry.get(companion) == cs.NodeLabel.CLASS:
+                cur = companion
+            else:
+                cur = f"{cur}{cs.SEPARATOR_DOT}{seg}"
+        rewritten = cur if is_wildcard else f"{cur}{cs.SEPARATOR_DOT}{segments[-1]}"
+        if rewritten == member_qn:
+            return target
+        return ScalaImportTarget(member_qn=rewritten, declaring=target.declaring)
+
     def _rewrite_scala_imports(
         self, importer: str, index: ScalaPackageIndex, requeue: bool
     ) -> None:
@@ -5967,6 +5999,11 @@ class ImportProcessor:
         members: dict[str, str] = {}
         for binding in self._scala_imports[importer]:
             target = resolve_scala_import(binding.path, binding.enclosing, index)
+            if target is not None and target.member_qn is not None:
+                target = self._scala_companion_target(
+                    target,
+                    is_wildcard=binding.local_name.startswith(cs.SCALA_WILDCARD_PREFIX),
+                )
             if binding.block is None:
                 mapping = file_mapping
                 if target is not None and target.member_qn is not None:
@@ -6090,6 +6127,8 @@ class ImportProcessor:
         enclosing = self._scala_enclosing_packages(module_qn, position)
         if rest:
             target = resolve_scala_import(written, enclosing, self._scala_package_index)
+            if target is not None and target.member_qn is not None:
+                target = self._scala_companion_target(target, is_wildcard=False)
             return target.member_qn if target is not None else None
         return self._scala_simple_type_qn(module_qn, written, enclosing)
 
@@ -8137,12 +8176,9 @@ class ImportProcessor:
         return cs.NodeLabel.EXTERNAL_MODULE
 
     def ensure_external_module_node(self, module_path: str) -> None:
-        # Public entry for non-import callers (deferred inheritance): an external
-        # base keeps its edge by targeting the same ExternalModule node an import of
-        # it would mint.
-        self._ensure_external_module_node(module_path, module_path)
-
-    def _ensure_external_module_node(self, module_path: str, full_name: str) -> None:
+        # Imports and deferred inheritance share nodes keyed by module.
+        # Store that canonical path, not one import's member name: a scoped
+        # re-ingest can update these shared nodes in a different order.
         if not self.ingestor or not module_path:
             return
         if cs.SEPARATOR_DOUBLE_COLON in module_path:
@@ -8154,7 +8190,7 @@ class ImportProcessor:
             {
                 cs.KEY_NAME: name,
                 cs.KEY_QUALIFIED_NAME: module_path,
-                cs.KEY_PATH: full_name,
+                cs.KEY_PATH: module_path,
             },
         )
 
@@ -8167,7 +8203,7 @@ class ImportProcessor:
             cs.SEPARATOR_DOUBLE_COLON.join(parts[:-1]) if len(parts) > 1 else parts[0]
         )
 
-        self._ensure_external_module_node(module_path, import_path)
+        self.ensure_external_module_node(module_path)
         return module_path
 
     def _resolve_module_path(
@@ -8201,7 +8237,7 @@ class ImportProcessor:
 
         module_path = self.stdlib_extractor.extract_module_path(full_name, language)
         if not module_path.startswith(project_prefix):
-            self._ensure_external_module_node(module_path, full_name)
+            self.ensure_external_module_node(module_path)
         return module_path
 
     def _handle_python_import_from_statement(
@@ -9717,7 +9753,7 @@ class ImportProcessor:
             # the import is not a library's either.
             self.note_unresolved(entry.module_qn, entry.full_name)
             return 0
-        self._ensure_external_module_node(entry.full_name, entry.full_name)
+        self.ensure_external_module_node(entry.full_name)
         self._emit_import_edge(entry, cs.NodeLabel.EXTERNAL_MODULE, entry.full_name)
         return 1
 

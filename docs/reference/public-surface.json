@@ -456,6 +456,24 @@
           "hidden": false,
           "default": false,
           "envvar": []
+        },
+        {
+          "name": "include_generated",
+          "kind": "option",
+          "flags": [
+            "--include-generated"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": false,
+          "envvar": []
         }
       ]
     },
@@ -764,6 +782,24 @@
           "flags": [
             "--classes",
             "--no-classes"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": false,
+          "envvar": []
+        },
+        {
+          "name": "include_generated",
+          "kind": "option",
+          "flags": [
+            "--include-generated"
           ],
           "type": "boolean",
           "nargs": 1,
@@ -1396,6 +1432,24 @@
           "is_flag": false,
           "hidden": false,
           "default": null,
+          "envvar": []
+        },
+        {
+          "name": "include_generated",
+          "kind": "option",
+          "flags": [
+            "--include-generated"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": false,
           "envvar": []
         }
       ]
@@ -5248,6 +5302,9 @@
           "base": {
             "type": "string"
           },
+          "include_generated": {
+            "type": "boolean"
+          },
           "isolated": {
             "type": "boolean"
           },
@@ -5306,6 +5363,9 @@
             "type": "array"
           },
           "include_classes": {
+            "type": "boolean"
+          },
+          "include_generated": {
             "type": "boolean"
           },
           "include_tests": {
@@ -5636,6 +5696,10 @@
       "name": "find_duplicate_code",
       "input_schema": {
         "properties": {
+          "include_generated": {
+            "default": false,
+            "type": "boolean"
+          },
           "limit": {
             "default": 20,
             "type": "integer"
@@ -7557,7 +7621,7 @@
     },
     {
       "label": "Class",
-      "properties": "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, non_method_members: list[string]?, callable_fields: list[string]?, type_checking_only: boolean?, type_parameters: list[string]?, type_constraints: list[string]?, generic_bases: list[string]?, value_type: boolean?, base_types: list[string]?, indexer_types: list[string]?, field_types: list[string]?}"
+      "properties": "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, non_method_members: list[string]?, callable_fields: list[string]?, type_checking_only: boolean?, kind: string?, type_parameters: list[string]?, type_constraints: list[string]?, generic_bases: list[string]?, value_type: boolean?, base_types: list[string]?, indexer_types: list[string]?, field_types: list[string]?}"
     },
     {
       "label": "Function",
@@ -9582,6 +9646,12 @@
           "number": 10,
           "type": "STRING",
           "repeated": true
+        },
+        {
+          "name": "kind",
+          "number": 11,
+          "type": "STRING",
+          "repeated": false
         },
         {
           "name": "path",

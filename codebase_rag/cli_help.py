@@ -787,6 +787,10 @@ HELP_DEADCODE_PUBLIC_ROOTS = (
     "stay roots, having no call graph."
 )
 
+HELP_INCLUDE_GENERATED = "Include symbols in generated files in this report."
+HELP_CHECK_INCLUDE_GENERATED = (
+    "Include generated files when checking for new duplicates."
+)
 HELP_DUPLICATES_THRESHOLD = (
     "Minimum branch-overlap similarity for a near-duplicate pair, 0-1."
 )

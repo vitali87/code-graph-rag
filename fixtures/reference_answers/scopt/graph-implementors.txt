@@ -5,31 +5,31 @@ status: 0
   {
     "label": "Class",
     "path": "shared/src/main/scala/scopt/OEffect.scala",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OEffect.OEffect.DisplayToErr",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OEffect.OEffect$.DisplayToErr",
     "relationship": "INHERITS"
   },
   {
     "label": "Class",
     "path": "shared/src/main/scala/scopt/OEffect.scala",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OEffect.OEffect.DisplayToOut",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OEffect.OEffect$.DisplayToOut",
     "relationship": "INHERITS"
   },
   {
     "label": "Class",
     "path": "shared/src/main/scala/scopt/OEffect.scala",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OEffect.OEffect.ReportError",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OEffect.OEffect$.ReportError",
     "relationship": "INHERITS"
   },
   {
     "label": "Class",
     "path": "shared/src/main/scala/scopt/OEffect.scala",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OEffect.OEffect.ReportWarning",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OEffect.OEffect$.ReportWarning",
     "relationship": "INHERITS"
   },
   {
     "label": "Class",
     "path": "shared/src/main/scala/scopt/OEffect.scala",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OEffect.OEffect.Terminate",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OEffect.OEffect$.Terminate",
     "relationship": "INHERITS"
   }
 ]

@@ -88,6 +88,7 @@ async def test_find_duplicate_code_without_a_project_scans_the_servers(
         threshold=cs.DUPLICATES_DEFAULT_THRESHOLD,
         min_size=cs.DUPLICATES_DEFAULT_MIN_NODES,
         limit=cs.DUPLICATES_DEFAULT_GROUP_LIMIT,
+        include_generated=False,
     )
 
 
@@ -116,4 +117,5 @@ async def test_a_named_project_is_still_passed_through(
         threshold=cs.DUPLICATES_DEFAULT_THRESHOLD,
         min_size=cs.DUPLICATES_DEFAULT_MIN_NODES,
         limit=cs.DUPLICATES_DEFAULT_GROUP_LIMIT,
+        include_generated=False,
     )

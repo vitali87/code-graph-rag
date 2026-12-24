@@ -11,9 +11,11 @@ import json
 import sqlite3
 import threading
 from collections.abc import Generator, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import NamedTuple
+
+from loguru import logger
 
 from . import constants as cs
 from . import exceptions as ex
@@ -49,6 +51,36 @@ def _float32(vector: Sequence[float]) -> bytes:
     from sqlite_vec import serialize_float32
 
     return serialize_float32(list(vector))
+
+
+def file_may_hold_project(path: Path, project: str) -> bool:
+    """Whether the vectors file has points of `project`, without sqlite-vec.
+
+    The points' own table is an ordinary one, so any SQLite reads it. A file
+    that cannot be read may hold anything, so it counts as holding some, and
+    never raises: the callers have already marked the project as being written.
+    """
+    try:
+        if not path.is_file():
+            return False
+        with closing(
+            sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        ) as conn:
+            conn.execute(f"PRAGMA busy_timeout={cs.SQLITE_VEC_BUSY_TIMEOUT_MS}")
+            if not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = 'cgr_vector_points'"
+            ).fetchone():
+                return False
+            return (
+                conn.execute(
+                    "SELECT 1 FROM cgr_vector_points WHERE project = ? LIMIT 1",
+                    (project,),
+                ).fetchone()
+                is not None
+            )
+    except (OSError, sqlite3.Error) as exc:
+        logger.warning(f"Could not read the vector store file {path}: {exc}")
+        return True
 
 
 def open_sqlite_vector_client(path: Path) -> SqliteVectorClient:

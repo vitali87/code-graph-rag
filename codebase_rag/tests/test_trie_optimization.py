@@ -31,6 +31,20 @@ class TestTrieOptimization:
 
         assert len(trie) == 5
 
+    def test_a_name_part_never_collides_with_a_nodes_own_keys(self) -> None:
+        """`a` is a definition whose members sit under parts that once
+        spelled the keys the trie keeps `a`'s type and name in."""
+        trie = FunctionRegistryTrie()
+        names = ["m.a", "m.a.__type__.f", "m.a.__qn__.f", "m.a.type.f", "m.a.qn.f"]
+        for name in names:
+            trie.insert(name, NodeType.FUNCTION)
+
+        assert sorted(trie.names_under("m.a")) == sorted(names)
+
+        del trie["m.a"]
+        assert sorted(trie.names_under("m")) == sorted(names[1:])
+        assert trie.has_prefix("m")
+
     def test_trie_prefix_and_suffix_search(self) -> None:
         """Test the optimized prefix+suffix search functionality."""
         trie = FunctionRegistryTrie()

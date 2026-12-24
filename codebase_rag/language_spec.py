@@ -407,6 +407,26 @@ def _php_get_name(node: Node) -> str | None:
     return _generic_get_name(node)
 
 
+def scala_scope_name(node: Node) -> str | None:
+    """Use the JVM singleton suffix only for an object with a sibling type.
+
+    A companion can precede its class or trait, so consult the source scope
+    before the registry assigns duplicate names (#3330).
+    """
+    name = _generic_get_name(node)
+    if (
+        name
+        and node.type == cs.TS_SCALA_OBJECT_DEFINITION
+        and (parent := node.parent) is not None
+        and any(
+            other.type in cs.SCALA_COMPANION_TYPES and _generic_get_name(other) == name
+            for other in parent.named_children
+        )
+    ):
+        return name + cs.SCALA_COMPANION_SUFFIX
+    return name
+
+
 def _php_get_scope_name(node: Node) -> str | None:
     if node.type == cs.TS_PHP_ANONYMOUS_CLASS:
         from .parsers.php import utils as php_utils
@@ -563,6 +583,7 @@ GO_FQN_SPEC = FQNSpec(
 SCALA_FQN_SPEC = FQNSpec(
     scope_node_types=frozenset(cs.FQN_SCALA_SCOPE_TYPES),
     function_node_types=frozenset(cs.FQN_SCALA_FUNCTION_TYPES),
+    get_scope_name=scala_scope_name,
     get_name=_generic_get_name,
     file_to_module_parts=_generic_file_to_module,
 )

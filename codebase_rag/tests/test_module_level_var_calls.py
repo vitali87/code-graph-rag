@@ -356,6 +356,27 @@ def test_names_that_hold_one_function_are_followed(tmp_path: Path) -> None:
     assert calls["demo.mod.runs"] == {"demo.mod.g"}
 
 
+@pytest.mark.parametrize(
+    "hooks",
+    ["from source import f\n\nhook = f\n", "import source\n\nhook = source.f\n"],
+)
+@pytest.mark.parametrize("bound_again", ["f = g\n", "for f in (g,):\n    pass\n"])
+def test_an_imported_name_is_what_its_module_leaves_in_it(
+    bound_again: str, hooks: str, tmp_path: Path
+) -> None:
+    root = tmp_path / "demo"
+    root.mkdir()
+    (root / "source.py").write_text(_TWO + bound_again, encoding="utf-8")
+    (root / "hooks.py").write_text(hooks, encoding="utf-8")
+    (root / "use.py").write_text(
+        "from hooks import hook\n\n\ndef run():\n    hook()\n", encoding="utf-8"
+    )
+
+    calls = _edges_by_caller(root, cs.RelationshipType.CALLS.value)
+
+    assert "demo.use.run" not in calls
+
+
 def test_a_module_is_read_once_however_many_calls_miss(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

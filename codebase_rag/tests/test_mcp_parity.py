@@ -54,10 +54,11 @@ async def test_find_duplicate_code_and_get_function_source_exposure_and_dispatch
             threshold=cs.DUPLICATES_DEFAULT_THRESHOLD,
             min_size=cs.DUPLICATES_DEFAULT_MIN_NODES,
             limit=cs.DUPLICATES_DEFAULT_GROUP_LIMIT,
+            include_generated=False,
         )
         mock_dup.reset_mock()
         await mcp_registry.find_duplicate_code(
-            project="proj", threshold=0.5, min_size=7, limit=3
+            project="proj", threshold=0.5, min_size=7, limit=3, include_generated=True
         )
         mock_dup.assert_awaited_once_with(
             mcp_registry.ingestor,
@@ -65,6 +66,7 @@ async def test_find_duplicate_code_and_get_function_source_exposure_and_dispatch
             threshold=0.5,
             min_size=7,
             limit=3,
+            include_generated=True,
         )
 
     # get_function_source schema, dispatch, and node_id forwarding.
@@ -132,3 +134,29 @@ def test_deliberate_mcp_absences_and_agent_toolset_preserved(
     names = {s.name for s in mcp_registry.get_tool_schemas()}
     assert cs.MCPToolName.FIND_DUPLICATE_CODE in names
     assert cs.MCPToolName.GET_FUNCTION_SOURCE in names
+
+
+async def test_generated_code_is_opt_in_for_mcp_reports(
+    mcp_registry: MCPToolsRegistry,
+) -> None:
+    for tool in (
+        cs.MCPToolName.FIND_DUPLICATE_CODE,
+        cs.MCPToolName.DEAD_CODE,
+        cs.MCPToolName.CHECK,
+    ):
+        schema = _schema(mcp_registry, tool)
+        assert schema is not None
+        option = cs.MCPParamName.INCLUDE_GENERATED
+        assert schema.inputSchema["properties"][option]["type"] == "boolean"
+        assert option not in schema.inputSchema["required"]
+
+    mcp_registry.ingestor.list_projects.return_value = ["proj"]
+    with patch.object(mcp_registry, "_run_dead_code", return_value={}) as dead:
+        await mcp_registry.dead_code(project="proj")
+        await mcp_registry.dead_code(project="proj", include_generated=True)
+        assert [call.args[-1] for call in dead.call_args_list] == [False, True]
+
+    with patch.object(mcp_registry, "_run_check_sync", return_value={}) as check:
+        await mcp_registry.check(project="proj")
+        await mcp_registry.check(project="proj", include_generated=True)
+        assert [call.args[-1] for call in check.call_args_list] == [False, True]

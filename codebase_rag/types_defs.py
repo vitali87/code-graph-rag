@@ -1552,6 +1552,7 @@ class DeadCodeConfig(NamedTuple):
     # symbol roots only as an entry point, test, decorated handler or runtime
     # hook, so an application's unused public code is reported (issue #2527).
     public_roots: bool = True
+    include_generated: bool = False
 
 
 class ProjectSync(NamedTuple):
@@ -1582,6 +1583,7 @@ class DuplicatesConfig(NamedTuple):
     exclude_patterns: tuple[str, ...] = ()
     max_similar_groups: int = DUPLICATES_MAX_SIMILAR_GROUPS
     max_candidate_pairs: int = DUPLICATES_MAX_CANDIDATE_PAIRS
+    include_generated: bool = False
 
 
 class DuplicateMember(TypedDict):
@@ -1634,6 +1636,7 @@ class DuplicatesReport(NamedTuple):
     # (indexed before the feature): "no duplicates" would be vacuous and the
     # CLI recommends a re-index instead.
     analyzed_symbols: int = 0
+    generated_symbols: int = 0
 
 
 class GraphQueryClient(Protocol):
@@ -2449,7 +2452,7 @@ NODE_SCHEMAS: tuple[NodeSchema, ...] = (
     ),
     NodeSchema(
         NodeLabel.CLASS,
-        "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, non_method_members: list[string]?, callable_fields: list[string]?, type_checking_only: boolean?, type_parameters: list[string]?, type_constraints: list[string]?, generic_bases: list[string]?, value_type: boolean?, base_types: list[string]?, indexer_types: list[string]?, field_types: list[string]?}",
+        "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, non_method_members: list[string]?, callable_fields: list[string]?, type_checking_only: boolean?, kind: string?, type_parameters: list[string]?, type_constraints: list[string]?, generic_bases: list[string]?, value_type: boolean?, base_types: list[string]?, indexer_types: list[string]?, field_types: list[string]?}",
     ),
     NodeSchema(
         NodeLabel.FUNCTION,

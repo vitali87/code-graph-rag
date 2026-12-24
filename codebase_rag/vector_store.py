@@ -38,6 +38,7 @@ from .sqlite_vectors import (
     SqliteVectorClient,
     SqliteVectorPoint,
     SqliteVectorRow,
+    file_may_hold_project,
     open_sqlite_vector_client,
 )
 from .types_defs import EmbeddingPoint, EmbeddingSymbol
@@ -1328,17 +1329,28 @@ def store_embedding_batch(project_name: str, points: Sequence[EmbeddingPoint]) -
     return vector_store.store_embedding_batch(project_name, points)
 
 
+def _unopened_store_may_hold(project_name: str) -> bool:
+    """Whether the store this install has no client for may hold the project.
+
+    A run without the client writes no vectors, but one with it may have:
+    two installs can share a CGR_HOME, and an extra can be dropped on an
+    upgrade. The sqlite file, the default, is read without sqlite-vec, so an
+    install that never embedded anything is not told it left vectors behind.
+    A Qdrant or Milvus store cannot be asked, and is only ever in use because
+    a setting names it.
+    """
+    if _selected_backend() == VectorStoreBackend.SQLITE:
+        return file_may_hold_project(settings.vector_db_file, project_name)
+    return True
+
+
 def delete_project_embeddings(
     project_name: str, node_ids: Sequence[int], nested_projects: Sequence[str] = ()
 ) -> bool:
-    """Delete a project's vectors, and say whether they are gone.
-
-    With no vector store there is nothing to delete: a run without one
-    writes no vectors.
-    """
+    """Delete a project's vectors, and say whether they are gone."""
     vector_store = _get_vector_store()
     if vector_store is None:
-        return True
+        return not _unopened_store_may_hold(project_name)
     return vector_store.delete_project_embeddings(
         project_name, node_ids, nested_projects
     )

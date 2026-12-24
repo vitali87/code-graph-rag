@@ -1905,6 +1905,9 @@ def check_command(
         False, "--fail-on-found", help=ch.HELP_CHECK_FAIL_ON_FOUND
     ),
     isolated: bool = typer.Option(False, "--isolated", help=ch.HELP_CHECK_ISOLATED),
+    include_generated: bool = typer.Option(
+        False, "--include-generated", help=ch.HELP_CHECK_INCLUDE_GENERATED
+    ),
 ) -> None:
     from .structural_check import CheckError, indexed_scope, run_check
     from .structural_delta import has_findings
@@ -1932,6 +1935,7 @@ def check_command(
                 unignore_paths=unignore_paths,
                 project_named=project is not None,
                 isolated=isolated,
+                include_generated=include_generated,
             )
         except CheckError as error:
             typer.echo(str(error), err=True)
@@ -3168,6 +3172,7 @@ def _dead_code_config(
     min_resolution: cs.EdgeResolution | None = None,
     endpoint_roots: bool = True,
     public_roots: bool = True,
+    include_generated: bool = False,
 ) -> DeadCodeConfig:
     from .dead_code import normalize_decorator_root
 
@@ -3182,6 +3187,7 @@ def _dead_code_config(
         min_resolution=str(min_resolution) if min_resolution is not None else None,
         endpoint_roots=endpoint_roots,
         public_roots=public_roots,
+        include_generated=include_generated,
     )
 
 
@@ -3306,8 +3312,16 @@ def _emit_dead_code(
     project_name: str,
     structural_tier_symbols: int = 0,
     public_roots: bool = True,
+    generated_symbols: int = 0,
 ) -> None:
+    generated = (
+        cs.MSG_GENERATED_SYMBOLS.format(count=generated_symbols)
+        if generated_symbols
+        else ""
+    )
     if output_format == cs.DeadCodeFormat.JSON:
+        if generated:
+            typer.echo(generated, err=True)
         payload = json.dumps(candidates, indent=2)
         if output is not None:
             with _open_report_file(output) as fh:
@@ -3330,6 +3344,7 @@ def _emit_dead_code(
         if structural_tier_symbols
         else ""
     )
+    notice = "\n".join(filter(None, (notice, generated)))
     table = _build_dead_code_table(candidates, project_name)
     if output is not None:
         _save_dead_code_table(output, table, notice, public_roots, bool(candidates))
@@ -3414,6 +3429,9 @@ def dead_code(
         "--classes/--no-classes",
         help=ch.HELP_DEADCODE_CLASSES,
     ),
+    include_generated: bool = typer.Option(
+        False, "--include-generated", help=ch.HELP_INCLUDE_GENERATED
+    ),
     output_format: cs.DeadCodeFormat = typer.Option(
         cs.DeadCodeFormat.TABLE, "--format", help=ch.HELP_DEADCODE_FORMAT
     ),
@@ -3439,6 +3457,8 @@ def dead_code(
 ) -> None:
     from .dead_code import collect_dead_code_with_coverage
 
+    generated_skips: set[str] = set()
+
     chosen = _scan_project_option(project, project_name)
     _exit_if_report_unwritable(output)
     show_progress = (
@@ -3462,6 +3482,11 @@ def dead_code(
             if (resolved := choice.name) is not None:
                 logger.info(f"Scanning project '{resolved}' for dead code")
                 try:
+                    nested_projects = tuple(
+                        p
+                        for p in projects
+                        if p.startswith(f"{resolved}{cs.SEPARATOR_DOT}")
+                    )
                     rows, structural_tier_symbols = collect_dead_code_with_coverage(
                         ingestor,
                         resolved,
@@ -3473,7 +3498,10 @@ def dead_code(
                             min_resolution,
                             endpoint_roots,
                             public_roots,
+                            include_generated,
                         ),
+                        nested_projects=nested_projects,
+                        generated_skips=generated_skips,
                     )
                 except ex.EndpointDataMissingError as e:
                     # Held until the connection closes: a finding about the
@@ -3505,6 +3533,7 @@ def dead_code(
         resolved,
         structural_tier_symbols,
         public_roots,
+        len(generated_skips),
     )
 
     if fail_on_found and candidates:
@@ -3638,6 +3667,7 @@ def _emit_duplicates_json(
     output: Path | None,
     skipped_symbols: int,
     truncated: bool,
+    generated_symbols: int = 0,
 ) -> None:
     from .duplicates import reported_groups
 
@@ -3649,6 +3679,11 @@ def _emit_duplicates_json(
     payload = json.dumps(
         {
             cs.KEY_DUPLICATE_GROUPS: reported,
+            **(
+                {cs.KEY_GENERATED_SYMBOLS: generated_symbols}
+                if generated_symbols
+                else {}
+            ),
             cs.KEY_SKIPPED_SYMBOLS: skipped_symbols,
             cs.KEY_TRUNCATED: truncated or links_truncated,
         },
@@ -3713,16 +3748,23 @@ def _emit_duplicates(
     truncated: bool = False,
     analyzed_symbols: int = 0,
     root_path: Path | None = None,
+    generated_symbols: int = 0,
 ) -> None:
     if output_format == cs.DuplicatesFormat.JSON:
-        _emit_duplicates_json(groups, output, skipped_symbols, truncated)
+        _emit_duplicates_json(
+            groups, output, skipped_symbols, truncated, generated_symbols
+        )
         return
 
     # Every symbol skipped and none analyzed: the graph was indexed before
     # fingerprint stamping, so "no duplicates" would be vacuous and the
     # pattern-tier wording a misdiagnosis - recommend a re-index instead.
-    all_skipped = skipped_symbols > 0 and analyzed_symbols == 0
+    all_skipped = (
+        skipped_symbols > 0 and analyzed_symbols == 0 and not generated_symbols
+    )
     notices = _duplicates_notices(skipped_symbols, truncated, all_skipped)
+    if generated_symbols:
+        notices.append(cs.MSG_GENERATED_SYMBOLS.format(count=generated_symbols))
     # A broken CGR_EDITOR_URL_TEMPLATE degrades to plain locations; the
     # notice says so instead of the template error aborting mid-table.
     if root_path is not None and (problem := url_template_problem()) is not None:
@@ -3859,6 +3901,9 @@ def duplicates(
     open_group: int | None = typer.Option(
         None, "--open", min=1, help=ch.HELP_DUPLICATES_OPEN
     ),
+    include_generated: bool = typer.Option(
+        False, "--include-generated", help=ch.HELP_INCLUDE_GENERATED
+    ),
 ) -> None:
     from .duplicates import collect_duplicates_with_coverage
 
@@ -3894,6 +3939,7 @@ def duplicates(
                         min_nodes=min_size,
                         exact_only=exact_only,
                         exclude_patterns=tuple(exclude),
+                        include_generated=include_generated,
                     ),
                 )
     except GraphUnavailableError:
@@ -3917,6 +3963,7 @@ def duplicates(
         report.truncated,
         report.analyzed_symbols,
         root_path,
+        report.generated_symbols,
     )
 
     if open_group is not None:
@@ -4000,12 +4047,14 @@ def delete_project(
                     cs.Color.YELLOW,
                 )
             )
-            _cleanup_project_embeddings(ingestor, project_name, projects)
+            vectors_gone = _cleanup_project_embeddings(ingestor, project_name, projects)
             try:
                 ingestor.delete_project(project_name)
             except Exception:
                 _sweep_glosses_after_failed_delete(ingestor, project_name)
                 raise
+            if not vectors_gone:
+                _say_vectors_left(project_name)
             # A Gloss is out of the delete's reach by design, which is what
             # lets it survive an index's delete-then-rebuild, so the
             # deliberate delete sweeps the project's notes, as MCP
@@ -4261,6 +4310,12 @@ def _purge_if_root(
     return node_rows if fired else None
 
 
+def _say_vectors_left(project_name: str) -> None:
+    _say(
+        f"Vectors of '{project_name}' could not be deleted and may remain in the vector store -- the graph purge stands. Clearing the store removes them, along with every other project's vectors."
+    )
+
+
 def _delete_pruned_vectors(
     ingestor: MemgraphIngestor,
     project_name: str,
@@ -4281,9 +4336,7 @@ def _delete_pruned_vectors(
         logger.warning(f"Embedding deletion failed for {project_name}: {e}")
         deleted = False
     if not deleted:
-        _say(
-            f"Vectors of '{project_name}' could not be deleted and remain in the vector store -- the graph purge stands; clear the store if the orphans matter."
-        )
+        _say_vectors_left(project_name)
 
 
 @app.command(

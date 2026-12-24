@@ -3,7 +3,7 @@
 # wrong. The wiring decides which path runs, gated on CSHARP_FRONTEND + a
 # discoverable .csproj + a usable dotnet toolchain.
 
-
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -13,8 +13,10 @@ from codebase_rag import constants as cs
 from codebase_rag import graph_updater as gu
 from codebase_rag.parsers.csharp_frontend import (
     csharp_frontend_available,
+    resolve_csharp_frontend,
     run_csharp_frontend,
 )
+from codebase_rag.parsers.csharp_frontend import frontend as fe
 from codebase_rag.parsers.csharp_frontend.frontend import (
     _parse_payload,
     find_csharp_project,
@@ -187,3 +189,103 @@ def test_auto_mode_falls_back_silently_without_dotnet(
     frontend_runner.assert_not_called()
     inherits = _pairs(ingestor, "INHERITS")
     assert not _has(inherits, "N.Button", "N.IWidget"), inherits
+
+
+def _dotnet_on_path(
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: subprocess.CompletedProcess[str] | Exception,
+) -> tuple[Path, MagicMock]:
+    """A `dotnet` found on PATH whose `--list-sdks` gives `answer`."""
+    dotnet = root / "dotnet-home" / "dotnet"
+    dotnet.parent.mkdir()
+    dotnet.write_text("", encoding="utf-8")
+    probe = MagicMock(side_effect=[answer])
+    monkeypatch.setattr(fe.shutil, "which", lambda _name: str(dotnet))
+    monkeypatch.setattr(fe.subprocess, "run", probe)
+    return dotnet, probe
+
+
+class TestAvailabilityNeedsAnSdk:
+    """A runtime runs .NET programs but builds none, so the tool never compiles."""
+
+    @pytest.mark.parametrize(
+        ("answer", "available"),
+        [
+            pytest.param(
+                subprocess.CompletedProcess([], 0, stdout="\n", stderr=""),
+                False,
+                id="runtime-only",
+            ),
+            pytest.param(
+                subprocess.CompletedProcess([], 145, stdout="", stderr="no host"),
+                False,
+                id="broken-install",
+            ),
+            pytest.param(
+                subprocess.CompletedProcess(
+                    [], 0, stdout="10.0.400 [/opt/dotnet/sdk]\n", stderr=""
+                ),
+                True,
+                id="sdk-kept-elsewhere",
+            ),
+            pytest.param(
+                subprocess.TimeoutExpired("dotnet", 30), True, id="slow-machine"
+            ),
+        ],
+    )
+    def test_dotnet_is_asked_when_no_sdk_sits_beside_it(
+        self,
+        temp_repo: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        answer: subprocess.CompletedProcess[str] | Exception,
+        available: bool,
+    ) -> None:
+        dotnet, probe = _dotnet_on_path(temp_repo, monkeypatch, answer)
+        # The version directory an uninstalled SDK can leave is no SDK.
+        (dotnet.parent / "sdk" / "9.0.100").mkdir(parents=True)
+
+        assert csharp_frontend_available() is available
+        assert probe.call_args.args[0] == [str(dotnet), "--list-sdks"]
+
+    def test_an_sdk_beside_dotnet_needs_no_process(
+        self, temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        dotnet, probe = _dotnet_on_path(temp_repo, monkeypatch, OSError())
+        sdk = dotnet.parent / "sdk" / "10.0.400"
+        sdk.mkdir(parents=True)
+        (sdk / "dotnet.dll").write_text("", encoding="utf-8")
+
+        assert csharp_frontend_available() is True
+        probe.assert_not_called()
+
+    def test_auto_reads_with_tree_sitter_where_only_a_runtime_is(
+        self, temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _dotnet_on_path(
+            temp_repo,
+            monkeypatch,
+            subprocess.CompletedProcess([], 0, stdout="", stderr=""),
+        )
+        monkeypatch.setattr(fe.settings, "CSHARP_FRONTEND", cs.CSharpFrontend.AUTO)
+
+        assert resolve_csharp_frontend() is cs.CSharpFrontend.TREESITTER
+
+
+def test_a_failed_tool_build_says_why(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warnings: list[str] = []
+    monkeypatch.setattr(fe.logger, "warning", warnings.append)
+    monkeypatch.setattr(
+        fe.subprocess,
+        "run",
+        lambda *_args, **_kwargs: subprocess.CompletedProcess(
+            [], 1, stdout="error CS0246: no Workspace\n", stderr="{no SDK}\n"
+        ),
+    )
+
+    assert not fe._compile_tool("dotnet", temp_repo / "src", temp_repo / "out")
+    (warning,) = warnings
+    assert "error CS0246: no Workspace" in warning
+    assert "{no SDK}" in warning

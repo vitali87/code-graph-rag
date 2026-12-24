@@ -186,7 +186,15 @@ the type, a nested function is `<module>.<outer>.<name>`, and a second
 definition of one name (an overload) gets an `@<line>` suffix, so overloads
 and same-named methods of different types stay distinct nodes. A Swift
 `extension T` and a Kotlin extension function `fun T.f()` add their members to
-`T` rather than declaring a second `T`. The other languages here keep flat
+`T` without declaring a second `T`.
+
+Nix qualifies functions by their enclosing bindings. For example,
+`str = { check = x: true; };` defines `<module>.str.check`. Ordinary
+attribute sets supply names without adding class nodes. Functions nested
+in a lambda belong to that function, and repeated names in anonymous
+scopes get a location suffix.
+
+The other languages here keep flat
 `<module>.<name>` names: an Elixir multi-clause `def` or a Haskell equation
 per pattern is one function, which a per-line suffix would split. It requires the `ast-grep`
 extra (`pip install 'code-graph-rag[ast-grep]'`).
