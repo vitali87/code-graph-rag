@@ -497,9 +497,15 @@ def _capture_entries(capture: "CaptureSelection | None") -> list[str]:
     selection = capture if capture is not None else default_capture()
     rels = sorted(rel.value for rel in selection.enabled_rels)
     labels = sorted(label.value for label in selection.enabled_node_labels)
+    shared: list[str] = []
+    if selection.rel_enabled(cs.RelationshipType.SAME_TABLE):
+        from .database_schema.sharing import sharing_groups
+
+        shared = [f"shared-database:{group!r}" for group in sharing_groups()]
     # Prefixed and counted so a relationship named like a node label cannot
     # move between the two lists without changing the digest.
     return [
+        *shared,
         f"capture-rel:{len(rels)}",
         *rels,
         f"capture-node:{len(labels)}",

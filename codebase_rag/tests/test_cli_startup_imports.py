@@ -189,6 +189,26 @@ def test_embedder_and_vector_store_defer_heavy_ml_and_backend_imports() -> None:
         "assert os.environ.get('MILVUS_URI') == './concurrent_milvus.db'\n",
         (),
     )
+    # Device selection in a cold process must only import torch (never
+    # transformers / torch._dynamo), even when torch.backends.mps.is_available
+    # is mocked by a caller or test.
+    assert (
+        _loaded_by(
+            "from unittest.mock import patch\n"
+            "from codebase_rag.utils.dependencies import has_torch, has_transformers\n"
+            "if has_torch() and has_transformers():\n"
+            "    import torch\n"
+            "    from codebase_rag import constants as cs\n"
+            "    from codebase_rag.embedder import _select_device\n"
+            "    with (\n"
+            "        patch.object(torch.cuda, 'is_available', return_value=False),\n"
+            "        patch.object(torch.backends.mps, 'is_available', return_value=False),\n"
+            "    ):\n"
+            "        assert _select_device() == cs.EmbeddingDevice.CPU\n",
+            ("transformers",),
+        )
+        == []
+    )
     # In-process check so coverage observes the unknown-attribute error path
     # without triggering any heavy lazy import.
     import pytest

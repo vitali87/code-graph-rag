@@ -199,6 +199,7 @@ from .services import (
     QueryProtocol,
 )
 from .services.resource_cleanup import prune_unanchored_resources
+from .source_symbols import SourceSymbols
 from .sync_lock import holds_sync_lock
 from .trace.carry import CapturedTraceEdge, capture_trace_edges, carry_trace_edges
 from .types_defs import (
@@ -2285,6 +2286,7 @@ class GraphUpdater:
         # And holds what pass 2 queues of them for the passes after stage 6
         # (type facts, members' types, IMPORTS entries) until the engine's
         # take its place (go_engine.py).
+        self._schema_symbols: SourceSymbols | None = None
         self._go_facts = go_engine.GoFactsGate()
         self._sink: IngestorProtocol = self._go_rows
         self._single_file: Path | None = None
@@ -4628,6 +4630,7 @@ class GraphUpdater:
         self._go_engine_index = None
         self._go_engine_calls = None
         self._forget_go_rows()
+        self._start_schema_capture()
         self._unreadable_for_retry.clear()
         self._go_types_degraded = ()
         self._go_index_unreadable = frozenset()
@@ -4932,6 +4935,7 @@ class GraphUpdater:
         self._captured_trace_edges = []
 
         self._link_endpoint_resources()
+        self._refresh_database_schema(force=force)
 
         self._prune_orphan_nodes()
         self._reanchor_glosses()
@@ -5703,6 +5707,38 @@ class GraphUpdater:
             if isinstance(qn, str) and isinstance(rel_path, str) and self._owns(qn):
                 out.append((qn, self.repo_path / rel_path))
         return out
+
+    def _start_schema_capture(self) -> None:
+        if self.capture.node_enabled(cs.NodeLabel.TABLE):
+            self._schema_symbols = SourceSymbols()
+            self._go_rows.observe_node = self._schema_symbols.record
+
+    def _refresh_database_schema(self, *, force: bool = False) -> None:
+        symbols = self._schema_symbols
+        if symbols is None and not self._parser_changed and not force:
+            return
+        from .database_schema.graph import clear_schema, index_schema
+
+        if symbols is None:
+            if isinstance(self.ingestor, QueryProtocol):
+                clear_schema(self.ingestor, self.project_name)
+            return
+        self._go_rows.observe_node = None
+        self._schema_symbols = None
+        self.ingestor.flush_all()
+        if not self._is_full_build and isinstance(self.ingestor, QueryProtocol):
+            symbols.load(self.ingestor, self.project_name, self._owns)
+        index_schema(
+            self._sink,
+            self.ingestor,
+            self.project_name,
+            self.repo_path,
+            self._collect_eligible_files()
+            if self._single_file
+            else self._walked_files(),
+            self.parsers,
+            symbols,
+        )
 
     def _link_endpoint_resources(self) -> None:
         # After flush_all so this run's Resource nodes are queryable; NETWORK
@@ -14733,6 +14769,7 @@ class GraphUpdater:
         # (raised in review of #1852).
         self._reingest_rebuild_findings(reparse)
         self._link_endpoint_resources()
+        self._refresh_database_schema()
         # Unconditionally, because neither post-pass guarantees one:
         # `_reingest_rebuild_findings` only QUEUES its nodes and edges, and
         # `_link_endpoint_resources` returns early when RESOLVES_TO is

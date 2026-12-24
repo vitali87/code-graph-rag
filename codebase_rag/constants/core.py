@@ -415,9 +415,15 @@ EDIT_KEY_PROJECT = "project"
 # relative to the codebase_rag package root.
 # `analyzers` holds the ast-grep finding analyzer: it decides which finding
 # nodes a file gets and how they are keyed, exactly as a parser decides edges.
-PARSER_FINGERPRINT_SOURCE_DIRS: tuple[str, ...] = ("parsers", "constants", "analyzers")
+PARSER_FINGERPRINT_SOURCE_DIRS: tuple[str, ...] = (
+    "parsers",
+    "constants",
+    "analyzers",
+    "database_schema",
+)
 PARSER_FINGERPRINT_SOURCE_FILES: tuple[str, ...] = (
     "graph_updater.py",
+    "source_symbols.py",
     "function_registry.py",
     "ast_cache.py",
     "language_spec.py",

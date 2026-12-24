@@ -33,6 +33,25 @@ Run `cgr language list-languages` to see every language below, its tier, and whe
 | SystemVerilog | In Development | .sv, .svh, .v, .vh | ✓ | ✓ | ✓ | - | Design units, packages, classes, functions, tasks, instances, static calls, package imports and includes |
 <!-- /SECTION:supported_languages -->
 
+## Database columns
+
+[Schema capture](../guide/schema.md) is opt-in. Recall below counts labelled
+file, line, column and direction combinations in the two
+[pinned samples](https://github.com/vitali87/code-graph-rag/blob/main/evals/README.md#database-column-access).
+It describes those files only.
+
+| Language | Sources | Read recall | Write recall |
+|---|---|---|---|
+| Python | Django, SQLAlchemy, Alembic, literal SQL | 30/30 | 2/2 |
+| Java | JPA mappings and accessors, JDBC calls, Flyway SQL | 9/13 | 10/10 |
+| Go | GORM tags, `TableName` and literal queries | Unmeasured | Unmeasured |
+| C# | EF Core attributes, `DbSet`, `ToTable` and SQL commands | Unmeasured | Unmeasured |
+| JavaScript, TypeScript | TypeORM, Drizzle, Knex, Prisma client and literal queries | Unmeasured | Unmeasured |
+| SQL, Prisma, Ruby | SQL DDL, Prisma models and Rails `schema.rb` | Declarations | Declarations |
+
+Neither sample produced extra accesses. The four missing Java reads came
+from untyped stream lambdas and the getters chained from them.
+
 ## SystemVerilog
 
 Install the `treesitter-full` extra for [tree-sitter-systemverilog](https://pypi.org/project/tree-sitter-systemverilog/).

@@ -1325,6 +1325,35 @@ uv run python -m evals.csharp_l1 --target /path/to/csharp/repo --project-name my
 
 Validated on `App-vNext/Polly` (~6,550 nodes): nodes/DEFINES/DEFINES_METHOD 0.9998, INHERITS and IMPLEMENTS exact 1.0 (224 and 147 edges, same-scope arity pairs included per #764), spans 0.9997. The residual is exactly the documented preprocessor-split artifact.
 
+## Database column access
+
+```bash
+uv run --extra treesitter-full python -m evals.database_schema --repeats 5
+```
+
+This opt-in evaluation fetches pinned revisions of
+[django/djangoproject.com](https://github.com/django/djangoproject.com/tree/0c26fcc1ca92eca7fa629f97673a214060b7623a/blog)
+and [yildizmy/pet-clinic](https://github.com/yildizmy/pet-clinic/tree/24df86d10743445a745cbed88fe73789a317e189/backend/src/main).
+The inputs are Python sources under `blog/` and Java and Flyway SQL under
+`backend/src/main/`. No application build, database or credentials are needed.
+By default the checkouts are temporary. A dedicated disposable `--cache`
+can be reused. The indexing harness resets these checkouts to their pins.
+
+The labels in `database_schema.py` cover `blog/models.py` and four Java
+services (`Auth`, `Pet`, `Type` and `User`). Each observed read or write in a
+labelled file must match its path, line and physical table and column.
+Occurrences of the same access on one source line count once. The oracle
+counts explicit fields, query filters, sort keys and getters or setters.
+Implicit persistence, DTO properties, join-table collections and repository
+method names are outside the oracle. The JSON includes precision, recall,
+missed sites and extra sites separately for each relationship.
+
+Each timed pair builds a fresh SQLite graph with defaults and with
+`+schema`, alternating the order after an untimed warmup pair. Times
+include parsing, resolution and graph writes. Fetching the sources, loading
+the parsers and querying the result are outside the timer. The delta
+compares medians on the same machine.
+
 ## Definition coverage across tiers
 
 ```bash

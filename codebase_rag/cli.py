@@ -53,6 +53,7 @@ from .checkout_state import prepare_state_dir
 from .cli_runtime import app_context, connect_memgraph, dim, style
 from .config import load_ignore_patterns, settings, settings_errors
 from .console_marks import status_mark
+from .database_schema.cli import cli as schema_cli
 from .editing.cli import cli as edits_cli
 from .editing.crud_types import (
     AddSymbolReport,
@@ -2292,6 +2293,18 @@ def trace_command(ctx: typer.Context) -> None:
 )
 def edits_command(ctx: typer.Context) -> None:
     _run_delegated_group(edits_cli, ctx)
+
+
+@app.command(
+    name=ch.CLICommandName.SCHEMA.value,
+    help=ch.CMD_SCHEMA,
+    short_help=ch.CMD_SCHEMA,
+    add_help_option=False,
+    context_settings=_DELEGATED_GROUP_CONTEXT,
+    rich_help_panel=ch.PANEL_GRAPH,
+)
+def schema_command(ctx: typer.Context) -> None:
+    _run_delegated_group(schema_cli, ctx)
 
 
 @app.command(

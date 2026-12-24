@@ -24,6 +24,12 @@ from codebase_rag import logs as lg
 from codebase_rag import structural_delta as sd
 from codebase_rag import tool_errors as te
 from codebase_rag.config import load_ignore_patterns, settings
+from codebase_rag.database_schema.queries import (
+    MigrationImpact,
+    Schema,
+    SchemaError,
+    Use,
+)
 from codebase_rag.editing.crud_types import (
     AddSymbolReport,
     DeleteSymbolReport,
@@ -81,6 +87,7 @@ from codebase_rag.types_defs import (
     DeleteProjectResult,
     DeleteProjectSuccessResult,
     GraphRowsPage,
+    JsonValue,
     ListProjectsErrorResult,
     ListProjectsResult,
     ListProjectsSuccessResult,
@@ -254,6 +261,7 @@ _READS_THE_GRAPH = frozenset(
         cs.MCPToolName.OVERRIDES,
         cs.MCPToolName.IMPORTERS,
         cs.MCPToolName.TESTS_REACHING,
+        *cs.MCP_SCHEMA_TOOLS,
         cs.MCPToolName.ENDPOINTS,
         cs.MCPToolName.ENDPOINT_CALLERS,
         cs.MCPToolName.REMOTE_DEPENDENCIES,
@@ -277,11 +285,12 @@ _READS_THE_GRAPH = frozenset(
     }
 )
 
-# The relationships each cross-service tool needs for a non-empty answer:
+# The relationships each tool needs for a non-empty answer:
 # every one its queries MATCH, not the ones they only count or optionally
-# join. All sit in the opt-in `io` group, so on a project synced without one
+# join. All sit in opt-in groups, so on a project synced without one
 # an empty answer means "never recorded", not "none" (issue #2521).
 _CAPTURE_READ_BY: dict[cs.MCPToolName, frozenset[cs.RelationshipType]] = {
+    **dict.fromkeys(cs.MCP_SCHEMA_TOOLS, cs.CAPTURE_GROUP_RELS[cs.CaptureGroup.SCHEMA]),
     cs.MCPToolName.ENDPOINTS: frozenset({cs.RelationshipType.EXPOSES}),
     # A caller reaches the handler's EXPOSES through its own READS_FROM or
     # WRITES_TO, by way of RESOLVES_TO for a URL: with any of them left out
@@ -893,6 +902,42 @@ class MCPToolsRegistry:
                 [P.QUALIFIED_NAME],
                 with_project=True,
             ),
+            T.TABLES: self._tool(T.TABLES, self.tables, with_project=True),
+            T.COLUMNS: self._tool(
+                T.COLUMNS,
+                self.columns,
+                {P.TABLE: _prop(td.MCP_PARAM_TABLE)},
+                [P.TABLE],
+                with_project=True,
+            ),
+            T.COLUMN_READERS: self._tool(
+                T.COLUMN_READERS,
+                self.column_readers,
+                {P.COLUMN: _prop(td.MCP_PARAM_COLUMN)},
+                [P.COLUMN],
+                with_project=True,
+            ),
+            T.COLUMN_WRITERS: self._tool(
+                T.COLUMN_WRITERS,
+                self.column_writers,
+                {P.COLUMN: _prop(td.MCP_PARAM_COLUMN)},
+                [P.COLUMN],
+                with_project=True,
+            ),
+            T.TABLE_FOR_MODEL: self._tool(
+                T.TABLE_FOR_MODEL,
+                self.table_for_model,
+                {P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME)},
+                [P.QUALIFIED_NAME],
+                with_project=True,
+            ),
+            T.MIGRATION_IMPACT: self._tool(
+                T.MIGRATION_IMPACT,
+                self.migration_impact,
+                {P.PATH: _prop(td.MCP_PARAM_MIGRATION_PATH)},
+                [P.PATH],
+                with_project=True,
+            ),
             T.ENDPOINTS: self._tool(T.ENDPOINTS, self.endpoints, with_project=True),
             T.ENDPOINT_CALLERS: self._tool(
                 T.ENDPOINT_CALLERS,
@@ -1489,6 +1534,11 @@ class MCPToolsRegistry:
                 sink_qualified_name,
             )
         return {
+            **(
+                {"terminating_column": result.path[-1]}
+                if result.path and result.path[-1].startswith(cs.TABLE_QN_PREFIX)
+                else {}
+            ),
             "verdict": result.verdict,
             "path": list(result.path),
             "gaps": list(result.gaps),
@@ -3024,13 +3074,13 @@ class MCPToolsRegistry:
 
     # --- deterministic graph queries (issue #1523) -------------------------------
 
-    async def _graph_query(
+    async def _graph_query[T](
         self,
         tool: cs.MCPToolName,
         project: str | None,
-        run: Callable[[str], object],
+        run: Callable[[str], T],
         target: str | None = None,
-    ) -> object:
+    ) -> T | dict[str, JsonValue]:
         # Every path that reads the graph, the project check included, runs
         # under the ingestor lock so an index/update rebuild cannot tear the
         # read (issue #1471). A typo in `project` would otherwise read as a
@@ -3605,6 +3655,98 @@ class MCPToolsRegistry:
             ),
             # Refused as `callers` refuses an unknown name (issue #3244).
             target=qualified_name,
+        )
+
+    def _schema_read[T](
+        self,
+        tool: cs.MCPToolName,
+        name: str,
+        query: Callable[[Schema], list[T]],
+    ) -> list[T] | dict[str, str]:
+        try:
+            rows = query(Schema(self.ingestor.fetch_all, name))
+        except SchemaError as exc:
+            return self._uncaptured_refusal(tool, name, []) or {
+                cs.DICT_KEY_ERROR: str(exc)
+            }
+        return self._uncaptured_refusal(tool, name, rows)
+
+    async def tables(
+        self, project: str | None = None
+    ) -> list[ResultRow] | dict[str, str] | dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.TABLES,
+            project,
+            lambda name: self._schema_read(
+                cs.MCPToolName.TABLES,
+                name,
+                lambda schema: schema.tables,
+            ),
+        )
+
+    async def columns(
+        self, table: str, project: str | None = None
+    ) -> list[ResultRow] | dict[str, str] | dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.COLUMNS,
+            project,
+            lambda name: self._schema_read(
+                cs.MCPToolName.COLUMNS,
+                name,
+                lambda schema: schema.columns(table),
+            ),
+        )
+
+    async def column_readers(
+        self, column: str, project: str | None = None
+    ) -> list[Use] | dict[str, str] | dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.COLUMN_READERS,
+            project,
+            lambda name: self._schema_read(
+                cs.MCPToolName.COLUMN_READERS,
+                name,
+                lambda schema: [u for u in schema.impact(column) if not u["write"]],
+            ),
+        )
+
+    async def column_writers(
+        self, column: str, project: str | None = None
+    ) -> list[Use] | dict[str, str] | dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.COLUMN_WRITERS,
+            project,
+            lambda name: self._schema_read(
+                cs.MCPToolName.COLUMN_WRITERS,
+                name,
+                lambda schema: [u for u in schema.impact(column) if u["write"]],
+            ),
+        )
+
+    async def table_for_model(
+        self, qualified_name: str, project: str | None = None
+    ) -> list[ResultRow] | dict[str, str] | dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.TABLE_FOR_MODEL,
+            project,
+            lambda name: self._schema_read(
+                cs.MCPToolName.TABLE_FOR_MODEL,
+                name,
+                lambda schema: schema.for_model(qualified_name),
+            ),
+        )
+
+    async def migration_impact(
+        self, path: str, project: str | None = None
+    ) -> list[MigrationImpact] | dict[str, str] | dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.MIGRATION_IMPACT,
+            project,
+            lambda name: self._schema_read(
+                cs.MCPToolName.MIGRATION_IMPACT,
+                name,
+                lambda schema: schema.migration(path),
+            ),
         )
 
     async def endpoints(self, project: str | None = None) -> object:

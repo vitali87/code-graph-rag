@@ -27,6 +27,7 @@ from .types_defs import (
 )
 from .utils import qn_markers
 
+_LIVE_MODEL = "live_model"
 _MODULE = cs.NodeLabel.MODULE.value
 _FUNCTION = cs.NodeLabel.FUNCTION.value
 _METHOD = cs.NodeLabel.METHOD.value
@@ -822,6 +823,7 @@ def _is_root(
         # never by a first-party call, so it is a root.
         lambda: props.get(cs.KEY_OVERRIDES_EXTERNAL) is True,
         lambda: qn in declaration_roots,
+        lambda: props.get(_LIVE_MODEL) is True,
         # A `.pyi` definition declares an API whose body lives elsewhere,
         # usually in a compiled extension that is not source; no first-party
         # call is needed for it to be used, and deleting it from the stub
@@ -1645,6 +1647,17 @@ def collect_dead_code_with_coverage(
             to_qn := str(row.get(cs.KEY_TO_QN) or ""), nested_projects
         )
     ]
+
+    if config.include_classes and any(
+        r[2] == cs.RelationshipType.MAPS_TO for r in rels
+    ):
+        from .database_schema.queries import Schema
+
+        for model in Schema(
+            ingestor.fetch_all, project_name, shared=True
+        ).live_models():
+            if (props := nodes.get((_CLASS, model))) is not None:
+                props[_LIVE_MODEL] = True
 
     endpoint_links = (
         None

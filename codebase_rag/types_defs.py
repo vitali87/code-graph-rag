@@ -2380,6 +2380,17 @@ NODE_SCHEMAS: tuple[NodeSchema, ...] = (
         "{qualified_name: string, name: string, kind: string, project: string?}",
     ),
     NodeSchema(
+        NodeLabel.TABLE,
+        "{qualified_name: string, name: string, schema: string, project: string, "
+        "path: string, start_line: int, end_line: int, source_kind: string, "
+        "database_ids: list[string]?}",
+    ),
+    NodeSchema(
+        NodeLabel.COLUMN,
+        "{qualified_name: string, name: string, project: string, path: string, "
+        "start_line: int, data_type: string?, nullable: boolean?, is_primary_key: boolean?}",
+    ),
+    NodeSchema(
         NodeLabel.SECTION,
         "{qualified_name: string, name: string, heading_level: int, "
         "start_line: int, end_line: int, path: string, absolute_path: string}",
@@ -2404,6 +2415,24 @@ class RelationshipPropertySchema(NamedTuple):
 # every CALLS/REFERENCES/INSTANTIATES edge locates its producing expression
 # and every IMPORTS edge its statement; FLOWS_TO carries its conduit shape.
 RELATIONSHIP_PROPERTY_SCHEMAS: tuple[RelationshipPropertySchema, ...] = (
+    RelationshipPropertySchema((RelationshipType.DEFINES_TABLE,), "{step: int}"),
+    RelationshipPropertySchema(
+        (RelationshipType.ALTERS_TABLE,),
+        "{step: int, op: string, column: string?, to_name: string?, line: int}",
+    ),
+    RelationshipPropertySchema(
+        (RelationshipType.MAPS_TO,),
+        "{fields: list[string], field_types: list[string]}",
+    ),
+    RelationshipPropertySchema(
+        (
+            RelationshipType.READS_TABLE,
+            RelationshipType.WRITES_TABLE,
+            RelationshipType.READS_COLUMN,
+            RelationshipType.WRITES_COLUMN,
+        ),
+        "{line: int, col: int, via: string, language: string, column: string?, bind_site: string?}",
+    ),
     RelationshipPropertySchema(
         (
             RelationshipType.CALLS,
@@ -2641,6 +2670,66 @@ RELATIONSHIP_SCHEMAS: tuple[RelationshipSchema, ...] = (
         (NodeLabel.FUNCTION, NodeLabel.METHOD, NodeLabel.FILE),
         RelationshipType.EXPOSES,
         (NodeLabel.RESOURCE,),
+    ),
+    RelationshipSchema(
+        (NodeLabel.PROJECT,), RelationshipType.HAS_TABLE, (NodeLabel.TABLE,)
+    ),
+    RelationshipSchema(
+        (NodeLabel.FILE,), RelationshipType.DEFINES_TABLE, (NodeLabel.TABLE,)
+    ),
+    RelationshipSchema(
+        (NodeLabel.FILE,), RelationshipType.ALTERS_TABLE, (NodeLabel.TABLE,)
+    ),
+    RelationshipSchema(
+        (NodeLabel.TABLE,), RelationshipType.HAS_COLUMN, (NodeLabel.COLUMN,)
+    ),
+    RelationshipSchema(
+        (
+            NodeLabel.CLASS,
+            NodeLabel.TYPE,
+            NodeLabel.INTERFACE,
+        ),
+        RelationshipType.MAPS_TO,
+        (NodeLabel.TABLE,),
+    ),
+    RelationshipSchema(
+        (
+            NodeLabel.MODULE,
+            NodeLabel.FUNCTION,
+            NodeLabel.METHOD,
+        ),
+        RelationshipType.READS_TABLE,
+        (NodeLabel.TABLE,),
+    ),
+    RelationshipSchema(
+        (
+            NodeLabel.MODULE,
+            NodeLabel.FUNCTION,
+            NodeLabel.METHOD,
+        ),
+        RelationshipType.WRITES_TABLE,
+        (NodeLabel.TABLE,),
+    ),
+    RelationshipSchema(
+        (
+            NodeLabel.MODULE,
+            NodeLabel.FUNCTION,
+            NodeLabel.METHOD,
+        ),
+        RelationshipType.READS_COLUMN,
+        (NodeLabel.COLUMN,),
+    ),
+    RelationshipSchema(
+        (
+            NodeLabel.MODULE,
+            NodeLabel.FUNCTION,
+            NodeLabel.METHOD,
+        ),
+        RelationshipType.WRITES_COLUMN,
+        (NodeLabel.COLUMN,),
+    ),
+    RelationshipSchema(
+        (NodeLabel.TABLE,), RelationshipType.SAME_TABLE, (NodeLabel.TABLE,)
     ),
     RelationshipSchema(
         (NodeLabel.RESOURCE,),
