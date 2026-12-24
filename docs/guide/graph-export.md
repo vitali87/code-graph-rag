@@ -162,3 +162,18 @@ changes, so a diff can also say the analyzer sees less than it used to.
 Renames report as remove plus add in this first cut. Artifacts recorded
 under different codec schemas refuse to diff (exit 2): field semantics may
 differ between schema versions, so the comparison would be meaningless.
+
+The manifests must also record the same effective capture selection. If
+they differ, `diff-index` exits 2 and lists the labels and relationships
+unique to each snapshot. To compare only the shared categories, run
+
+```bash
+cgr diff-index --old ./snapshot-a --new ./snapshot-b --allow-capture-mismatch
+```
+
+The JSON delta lists excluded labels and relationships in
+`capture.old_only` and `capture.new_only`. If only one index captured
+`FLOWS_TO`, the diff omits the flow coverage fields and still compares
+module counts. An empty structural delta then means the **shared** facts
+are unchanged. The flag still requires matching schemas and valid capture
+metadata in both manifests.

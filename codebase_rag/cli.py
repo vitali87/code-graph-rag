@@ -1861,11 +1861,16 @@ def diff_index_command(
     old_dir: str = typer.Option(..., "--old", help=ch.HELP_DIFF_OLD),
     new_dir: str = typer.Option(..., "--new", help=ch.HELP_DIFF_NEW),
     json_out: str | None = typer.Option(None, "--json-out", help=ch.HELP_DIFF_JSON_OUT),
+    allow_capture_mismatch: bool = typer.Option(
+        False, "--allow-capture-mismatch", help=ch.HELP_DIFF_ALLOW_CAPTURE_MISMATCH
+    ),
 ) -> None:
     try:
-        diff = diff_indexes(Path(old_dir), Path(new_dir))
+        diff = diff_indexes(
+            Path(old_dir), Path(new_dir), allow_capture_mismatch=allow_capture_mismatch
+        )
     except DiffError as error:
-        app_context.console.print(style(str(error), cs.Color.RED))
+        app_context.console.print(style(escape(str(error)), cs.Color.RED))
         raise typer.Exit(2) from error
     rendered = json.dumps(diff, indent=2, sort_keys=True)
     if json_out is not None:
@@ -1879,8 +1884,13 @@ def diff_index_command(
     if diff_is_empty(diff):
         # Without --json-out, stdout is the JSON and nothing else: a status
         # line after it would stop `json.loads(stdout)` from parsing it.
+        msg = (
+            cs.CLI_MSG_DIFF_EMPTY_SHARED
+            if cs.KEY_CAPTURE in diff
+            else cs.CLI_MSG_DIFF_EMPTY
+        )
         with _console_on_stderr() if json_out is None else nullcontext():
-            _info(style(cs.CLI_MSG_DIFF_EMPTY, cs.Color.GREEN))
+            _info(style(msg, cs.Color.GREEN))
 
 
 @app.command(

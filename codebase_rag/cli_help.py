@@ -901,4 +901,7 @@ HELP_TRUSTED_MANIFEST_SHA = (
 )
 HELP_DIFF_OLD = "Directory holding the OLD snapshot artifacts."
 HELP_DIFF_NEW = "Directory holding the NEW snapshot artifacts."
+HELP_DIFF_ALLOW_CAPTURE_MISMATCH = (
+    "Compare only shared capture categories and report exclusions in the JSON delta."
+)
 HELP_DIFF_JSON_OUT = "Write the JSON delta to FILE instead of stdout."
