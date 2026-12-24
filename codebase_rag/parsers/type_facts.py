@@ -913,6 +913,19 @@ class TypeReferenceResolver:
             return None
         if absolute:
             return self._root_nearest_unique(matches)
+        # A Java import often points at the file rather than its class.
+        # Follow it before guessing by distance, while preserving a nearer
+        # member type declared in this file (#2660).
+        if (
+            self._resolve_java_type is not None
+            and (bound := self.imports_for(module_qn).get(name))
+            and (imported := self._resolve_java_type(bound, module_qn))
+            and imported in matches
+            and not any(
+                qn.startswith(f"{module_qn}{cs.SEPARATOR_DOT}") for qn in matches
+            )
+        ):
+            return imported
         return self._nearest_unique(matches, module_qn)
 
     @staticmethod

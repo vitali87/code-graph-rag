@@ -219,6 +219,24 @@ class JavaTypeInferenceEngine(
         self._class_methods.clear()
         self._supertype_walks.clear()
 
+    def construction_type_qn(
+        self, creation: ASTNode, name: str, module_qn: str
+    ) -> str | None:
+        # An enclosing instance selects the member in `outer.new Item()`.
+        # An import or a class around the call cannot select it instead.
+        if self._creation_instance(creation) is not None:
+            return None
+        if cs.SEPARATOR_DOT in name:
+            return self._static_import_class_qn(name, module_qn)
+        if member := self._scoped_member_type(name, module_qn, creation):
+            return member
+        # Single-type imports name the file module. Bind the class inside
+        # it before the same-package and simple-name fallbacks (#2660).
+        imports = self.import_processor.import_mapping.get(module_qn)
+        if imports and (target := imports.get(name)):
+            return self._imported_class_qn(target, module_qn)
+        return None
+
     def resolve_java_call_site(
         self, call_node: ASTNode, module_qn: str
     ) -> tuple[str, str] | None:

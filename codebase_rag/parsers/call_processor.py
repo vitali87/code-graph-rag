@@ -9010,19 +9010,15 @@ class CallProcessor:
             return None
         if self._is_callback_value(ctx, call_node, call_name):
             return None
-        if (
-            ctx.is_java
-            and call_node.type == cs.TS_OBJECT_CREATION_EXPRESSION
-            and cs.SEPARATOR_DOT in call_name
-            and (
-                qualified := self._resolver.type_inference.resolve_java_qualified_type(
-                    call_name, ctx.module_qn
-                )
-            )
-            and (kind := self._resolver.function_registry.get(qualified))
-        ):
-            self._resolver.last_resolution = cs.EdgeResolution.EXACT
-            return kind, qualified
+        if ctx.is_java and call_node.type == cs.TS_OBJECT_CREATION_EXPRESSION:
+            java = self._resolver.type_inference.java_type_inference
+            qualified = java.construction_type_qn(call_node, call_name, ctx.module_qn)
+            if (
+                qualified
+                and self._resolver.function_registry.get(qualified) == NodeType.CLASS
+            ):
+                self._resolver.last_resolution = cs.EdgeResolution.EXACT
+                return NodeType.CLASS, qualified
         if (
             ctx.language == cs.SupportedLanguage.SCALA
             and (scala := self._resolve_scala_callee(ctx, call_node, call_name)).decided
