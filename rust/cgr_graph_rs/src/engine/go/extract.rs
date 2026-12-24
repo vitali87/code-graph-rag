@@ -219,6 +219,10 @@ pub fn extract_members(
             struct_embeds: Vec::new(),
             callable_params: Vec::new(),
             props: rules.map(|_| FileProps {
+                constants: groups
+                    .constant_limit
+                    .map(|limit| super::facts::declared_constants(root, source, limit))
+                    .unwrap_or_default(),
                 docstring: super::docs::module_docstring(root, source),
                 ..FileProps::default()
             }),

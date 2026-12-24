@@ -27,6 +27,10 @@ TS_DART_LIST_LITERAL = "list_literal"
 TS_DART_SET_OR_MAP_LITERAL = "set_or_map_literal"
 TS_DART_PAIR = "pair"
 TS_DART_FUNCTION_EXPRESSION_BODY = "function_expression_body"
+TS_DART_STATIC_FINAL_DECLARATION_LIST = "static_final_declaration_list"
+TS_DART_CONST_BUILTIN = "const_builtin"
+TS_DART_FINAL_BUILTIN = "final_builtin"
+TS_DART_NULLABLE_TYPE = "nullable_type"
 TS_DART_STATIC_FINAL_DECLARATION = "static_final_declaration"
 TS_DART_IF_ELEMENT = "if_element"
 TS_DART_FOR_ELEMENT = "for_element"
@@ -280,3 +284,7 @@ DART_CORE_MEMBERS = {
 DART_DYNAMIC_TYPE = "dynamic"
 
 DART_ITERABLE_TYPES = frozenset({"List", "Iterable", "Set"})
+
+DART_CONSTANT_TYPE_PARTS = frozenset(
+    {TS_DART_TYPE_IDENTIFIER, TS_DART_TYPE_ARGUMENTS, TS_DART_NULLABLE_TYPE}
+)

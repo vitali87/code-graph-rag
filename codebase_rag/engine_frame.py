@@ -472,6 +472,10 @@ class GoReadHandle(Protocol):
     `Engine.go_index` to fold at stage 6. Meanwhile it hands back what pass
     2 registers of each file."""
 
+    def go_constants(
+        self, path: str
+    ) -> list[tuple[str, int, int, str | None, str | None, str | None]]: ...
+
     def go_definitions(
         self, paths: Sequence[str]
     ) -> list[list[RawGoSlotDefinition] | None]: ...
@@ -661,6 +665,7 @@ class Engine(Protocol):
         rules: TreeRules | None = None,
         rows_paths: Sequence[str] | None = None,
         members: tuple[bool, bool] = (False, False),
+        constant_limit: int | None = None,
     ) -> GoReadHandle: ...
 
     # Go's interfaces (phase 3, step 6; go_engine.py): the type checker's

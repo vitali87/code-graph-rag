@@ -38,7 +38,7 @@ A label marked opt-in belongs to a [capture group](#capture-groups) that a defau
 | Parameter (opt-in: [`parameters`](#capture-groups)) | `{qualified_name: string, name: string, index: int, path: string, absolute_path: string, start_line: int?, start_col: int?, type_name: string?, is_variadic: boolean?, has_default: boolean?}` |
 | Field (opt-in: [`fields`](#capture-groups)) | `{qualified_name: string, name: string, path: string, absolute_path: string, start_line: int?, start_col: int?, type_name: string?, modifiers: list[string]?, is_static: boolean?, docstring: string?}` |
 | EnumVariant (opt-in: [`enum_variants`](#capture-groups)) | `{qualified_name: string, name: string, path: string, absolute_path: string, start_line: int?, start_col: int?, index: int, value: string?, docstring: string?}` |
-| Constant (opt-in: [`constants`](#capture-groups)) | `{qualified_name: string, name: string, path: string, absolute_path: string, start_line: int?, start_col: int?, type_name: string?, value: string?}` |
+| Constant (opt-in: [`constants`](#capture-groups)) | `{qualified_name: string, name: string, path: string, absolute_path: string, start_line: int?, start_col: int?, type_name: string?, value: string?, docstring: string?}` |
 <!-- /SECTION:node_schemas -->
 
 `start_col` and `name_start_col` are 0-based UTF-8 byte offsets into their line, the unit tree-sitter counts, not characters: on a line with non-ASCII text before the definition they are larger than the column an editor shows (issue #3162).
@@ -100,7 +100,7 @@ Every relationship type belongs to exactly one [capture group](#capture-groups).
 | Function, Method | HAS_PARAMETER (opt-in: [`parameters`](#capture-groups)) | Parameter |
 | Class, Interface, Enum, Type, Union | HAS_FIELD (opt-in: [`fields`](#capture-groups)) | Field |
 | Enum, Class | HAS_VARIANT (opt-in: [`enum_variants`](#capture-groups)) | EnumVariant |
-| Module | DEFINES_CONSTANT (opt-in: [`constants`](#capture-groups)) | Constant |
+| Module, Class, Interface, Enum, Type, Union | DEFINES_CONSTANT (opt-in: [`constants`](#capture-groups)) | Constant |
 | Parameter, Field, Constant | OF_TYPE (opt-in: [`parameters`](#capture-groups)) | Class, Interface, Enum, Type, Union |
 <!-- /SECTION:relationship_schemas -->
 
@@ -240,7 +240,7 @@ Which parts of the schema above an index writes is chosen per capture group. Eve
 | `parameters` | - | Parameter | HAS_PARAMETER, OF_TYPE | One node per declared parameter of a function or method, and the OF_TYPE edge from a parameter or field to the project type its annotation names. |
 | `fields` | - | Field | HAS_FIELD | One node per field of a class, interface, enum, type or union. A field's OF_TYPE edge belongs to parameters, so field types need both. |
 | `enum_variants` | - | EnumVariant | HAS_VARIANT | One node per enum member, with its position and value. |
-| `constants` | - | Constant | DEFINES_CONSTANT | One node per module-level constant, with its declared type and value. A constant's OF_TYPE edge belongs to parameters, so constant types need both. |
+| `constants` | - | Constant | DEFINES_CONSTANT | One node per constant declared by a module or type, with its declared type and value. A constant's OF_TYPE edge belongs to parameters, so constant types need both. |
 <!-- /SECTION:capture_groups -->
 
 ### Choosing Groups
@@ -276,6 +276,35 @@ cgr start --repo-path . --update-graph --capture -OVERRIDES
 *Recorded on pallets/itsdangerous.*
 
 The selection is part of the parser fingerprint, so enabling a group on an indexed project needs no `--clean`: the next `--update-graph` re-parses the project once and writes the group's nodes and relationships (see [Document Support](language-support.md#document-support-document-tier)).
+
+### Constants
+
+Use `--capture constants` to add a `Constant` for each named declaration below. Add `--capture parameters` for `OF_TYPE` links to project types. For example, the following query lists the stored names and initializers.
+
+```cypher
+MATCH (owner)-[:DEFINES_CONSTANT]->(c:Constant)
+RETURN owner.qualified_name, c.name, c.type_name, c.value, c.docstring
+ORDER BY c.qualified_name
+```
+
+| Language | Declarations captured |
+|---|---|
+| Python | Module-level uppercase names and bindings annotated with `Final`. |
+| Go | Package `const`, including grouped declarations. Blank names are skipped. |
+| Rust | Module `const` and immutable `static`, including inside inline modules. |
+| JavaScript, TypeScript, TSX | Top-level `const`, including exports and destructured names. |
+| Java | `static final` fields and implicit interface constants. |
+| C# | `const` fields. |
+| Dart | Top-level `const`, `static const` and `static final` fields. |
+| PHP | File and class-like `const` declarations. |
+| C, C++ | Simple file-scope `const` and `constexpr` bindings, plus static C++ members. Pointer declarators are excluded. |
+| Scala | Simple `final val` bindings at file scope or in singleton objects. |
+| Julia | File-scope `const` assignments to a single name. |
+| Lua | File-scope locals marked `<const>`. |
+
+The graph records the initializer as written, without evaluating it. Values longer than 200 characters are omitted. A destructured name has no individual initializer. In a Go group, a declaration with an omitted initializer keeps the preceding explicit type and has no stored value. Each named constant receives the group comment and any documentation on its own declaration.
+
+A class constant can also appear as a `Field` when you enable `fields`. The two nodes share a qualified name. Match by label to select the one you need.
 
 ## Resource Kinds
 

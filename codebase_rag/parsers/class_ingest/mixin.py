@@ -32,6 +32,7 @@ from ...types_defs import (
 from ...utils import qn_markers
 from ...utils.path_utils import cached_relative_path, cached_resolve_posix
 from ..anchor_hash import anchor_hash_props
+from ..constant_nodes import PendingConstantType, emit_declared_constants
 from ..cpp import CppTypeInferenceEngine
 from ..cpp import local_types as cpp_local_types
 from ..cpp import utils as cpp_utils
@@ -428,6 +429,7 @@ class ClassIngestMixin:
     pending_type_facts: list[PendingTypeFact]
     pending_parameter_types: list[PendingParameterType]
     pending_field_types: list[PendingFieldType]
+    pending_constant_types: list[PendingConstantType]
     folded_overloads: dict[str, frozenset[int]]
 
     def _namespace_qn(self, class_qn: str, module_qn: str) -> str:
@@ -1702,6 +1704,24 @@ class ClassIngestMixin:
             language,
             class_props,
         )
+        if language in (
+            cs.SupportedLanguage.JAVA,
+            cs.SupportedLanguage.PHP,
+            cs.SupportedLanguage.CSHARP,
+            cs.SupportedLanguage.SCALA,
+            cs.SupportedLanguage.CPP,
+            cs.SupportedLanguage.DART,
+        ):
+            emit_declared_constants(
+                self.ingestor,
+                self.pending_constant_types,
+                module_qn,
+                member_node,
+                language,
+                class_props,
+                owner_label=cs.NodeLabel(node_type.value),
+                owner_qn=class_qn,
+            )
         # When the opt-in Roslyn frontend ran, hand this type's exact base
         # classifications (keyed by its rel-path + start line) to the split so
         # INHERITS/IMPLEMENTS is semantic, not the I-prefix guess. Empty/absent
@@ -2949,6 +2969,19 @@ class ClassIngestMixin:
         # resolution stays per-twin through each mod body's own uses
         # (#1163), so only the node's location properties are lossy.
         self.ingestor.ensure_node_batch(cs.NodeLabel.MODULE, module_props)
+        if (
+            lang_config.language == cs.SupportedLanguage.RUST
+            and (body := module_node.child_by_field_name(cs.FIELD_BODY)) is not None
+        ):
+            emit_declared_constants(
+                self.ingestor,
+                self.pending_constant_types,
+                module_qn,
+                body,
+                cs.SupportedLanguage.RUST,
+                module_props,
+                owner_qn=inline_module_qn,
+            )
         # Record the inline module qn so deferred import verification
         # counts it as a real internal target.
         self.declared_module_qns.add(inline_module_qn)

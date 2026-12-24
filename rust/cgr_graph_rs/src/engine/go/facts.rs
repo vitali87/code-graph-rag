@@ -167,6 +167,75 @@ pub struct DeclaredField {
     pub docstring: Option<String>,
 }
 
+/// A module-level constant as written. A spec without an expression list
+/// inherits the previous type, but has no written value of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredConstant {
+    pub name: String,
+    pub line: usize,
+    pub column: usize,
+    pub type_name: Option<String>,
+    pub value: Option<String>,
+    pub docstring: Option<String>,
+}
+
+pub fn declared_constants(root: Node<'_>, source: &[u8], limit: usize) -> Vec<DeclaredConstant> {
+    use super::syntax::{COMMENT, CONST_DECLARATION, CONST_SPEC, FIELD_VALUE};
+    let siblings = SiblingIndex::default();
+    let mut out = Vec::new();
+    for group in named_children(root)
+        .into_iter()
+        .filter(|c| c.kind() == CONST_DECLARATION)
+    {
+        let shared = docs::definition_docstring(group, source, &siblings);
+        let mut type_name = None;
+        for spec in named_children(group)
+            .into_iter()
+            .filter(|c| c.kind() == CONST_SPEC)
+        {
+            let docstring = match (&shared, docs::definition_docstring(spec, source, &siblings)) {
+                (Some(group), Some(local)) => Some(format!("{group}\n\n{local}")),
+                (_, local) => local.or_else(|| shared.clone()),
+            };
+            let mut values = Vec::new();
+            if let Some(expressions) = spec.child_by_field_name(FIELD_VALUE) {
+                type_name = spec
+                    .child_by_field_name(FIELD_TYPE)
+                    .map(|ty| text(ty, source))
+                    .filter(|s| !s.is_empty());
+                values = named_children(expressions)
+                    .into_iter()
+                    .filter(|c| c.kind() != COMMENT)
+                    .collect();
+            }
+            let mut cursor = spec.walk();
+            let names: Vec<_> = spec
+                .children_by_field_name(FIELD_NAME, &mut cursor)
+                .filter(|n| n.kind() == IDENTIFIER)
+                .collect();
+            for (i, name) in names.iter().copied().enumerate() {
+                let (line, column) = start(name);
+                let name = text(name, source);
+                if name.is_empty() || name == BLANK {
+                    continue;
+                }
+                let value = (names.len() == values.len())
+                    .then(|| strip(&text(values[i], source)).to_owned())
+                    .filter(|s| !s.is_empty() && s.chars().count() <= limit);
+                out.push(DeclaredConstant {
+                    name,
+                    line,
+                    column,
+                    type_name: type_name.clone(),
+                    value,
+                    docstring: docstring.clone(),
+                });
+            }
+        }
+    }
+    out
+}
+
 /// What one definition contributes beyond its own node: its type facts,
 /// when pass 2 queues any (`queue_type_facts`), and its parameters and
 /// fields, when their groups are on.
@@ -189,6 +258,8 @@ impl Members {
 pub struct Groups {
     pub parameters: bool,
     pub fields: bool,
+    /// Maximum value length in characters, only when constants were requested.
+    pub constant_limit: Option<usize>,
 }
 
 /// What reading one file's annotations keeps across them: the type

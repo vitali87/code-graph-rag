@@ -592,3 +592,6 @@ CPP_LIST_OPEN_SUFFIXES = (b",", b"(")
 CPP_CTOR_INIT_COLON_PATTERN = rb"(?:^|\)|\bnoexcept)\s*:$"
 CPP_LIST_ITEM_PREFIXES = (b",", b":")
 CPP_SCOPE_RESOLUTION_PREFIX = b"::"
+
+CPP_CONSTANT_QUALIFIERS = frozenset({"const", "constexpr"})
+TS_CPP_FIELD_IDENTIFIER = "field_identifier"

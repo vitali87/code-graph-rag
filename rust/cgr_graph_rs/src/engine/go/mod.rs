@@ -286,6 +286,22 @@ impl GoRead {
         extracted.as_ref().map(|file| file.definitions.as_slice())
     }
 
+    /// The constant rows are consumed by pass 2 before the fold, alongside
+    /// the slot definitions. No second file read or parse is needed.
+    pub fn constants(&self, path: &str) -> &[facts::DeclaredConstant] {
+        self.files
+            .get(path)
+            .and_then(|file| file.as_ref())
+            .and_then(|(extracted, _)| extracted.as_ref())
+            .and_then(|file| file.go.props.as_ref())
+            .map(|props| props.constants.as_slice())
+            .unwrap_or_default()
+    }
+
+    pub fn constant_limit(&self) -> Option<usize> {
+        self.groups.constant_limit
+    }
+
     /// The md5 of the bytes this read read of the Go file at `path`; None
     /// for one it could not read, or does not hold.
     pub fn digest(&self, path: &str) -> Option<&str> {
