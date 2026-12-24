@@ -509,6 +509,9 @@ TRACE_CARRY_FAILED = (
 )
 
 PRUNE_PENDING_NOT_UPDATED = "Orphan-prune pending marker not updated"
+DISPATCH_CALLER_FALLBACK = (
+    "Fast dispatch caller lookup failed; retrying the original query."
+)
 PRUNE_QUERY_FAILED = "Could not read {label} paths from the graph; skipping its prune."
 PRUNE_DELETING = "Pruning orphan {label}: {path}"
 INCREMENTAL_UNREADABLE_RETRY = (

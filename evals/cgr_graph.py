@@ -2174,7 +2174,10 @@ class _StatefulIngestor:
                     and from_label == cs.NodeLabel.CLASS.value
                     and _str(from_val) in wanted
                 ]
-            case cs.CYPHER_DISPATCH_CALLER_PATHS:
+            case (
+                cs.CYPHER_DISPATCH_CALLER_PATHS
+                | cs.CYPHER_DISPATCH_CALLER_PATHS_FALLBACK
+            ):
                 # Mirrors CYPHER_DISPATCH_CALLER_PATHS (issue #3338):
                 # files holding a CALLS edge into a dispatch target.
                 raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
@@ -2182,9 +2185,7 @@ class _StatefulIngestor:
                     set(raw_paths) if isinstance(raw_paths, list) else set()
                 )
                 prefix = str(params.get(cs.KEY_PROJECT_PREFIX, "")) if params else ""
-                raw_prefixes = (
-                    params.get(cs.CYPHER_PARAM_TARGET_PREFIXES) if params else None
-                )
+                raw_prefixes = (params or {}).get(cs.CYPHER_PARAM_TARGET_PREFIXES)
                 target_prefixes: set[str] = (
                     set(raw_prefixes) if isinstance(raw_prefixes, list) else set()
                 )
@@ -2203,14 +2204,13 @@ class _StatefulIngestor:
                         or caller_path in excluded
                         or not _str(from_val).startswith(prefix)
                         or not target_qn.startswith(prefix)
-                        or not any(
-                            target_qn == target_prefix
-                            or target_qn.startswith(f"{target_prefix}@")
-                            for target_prefix in target_prefixes
-                        )
                     ):
                         continue
-                    callers.add(caller_path)
+                    if target_qn in target_prefixes or any(
+                        target_qn.startswith(target_prefix + cs.DUP_QN_MARKER)
+                        for target_prefix in target_prefixes
+                    ):
+                        callers.add(caller_path)
                 return [{cs.KEY_CALLER_PATH: path} for path in sorted(callers)]
             case cs.CYPHER_DISPATCH_BASE_PATHS:
                 # Mirrors CYPHER_DISPATCH_BASE_PATHS (issue #3338): the

@@ -1951,7 +1951,22 @@ CYPHER_DISPATCH_METHODS_FOR_CLASSES = (
 # `ClassQn.method` strings; a target whose qualified name merely shares a
 # prefix (`Foo.getaway` for prefix `Foo.get`) never matches, because the
 # remainder after the prefix must be empty or a duplicate marker.
+# Ordinary names take exact set membership; only names with a duplicate
+# marker need the prefix predicate. Keep both tests in one graph read and
+# return only matching paths, avoiding a project-sized client result.
 CYPHER_DISPATCH_CALLER_PATHS = (
+    "MATCH (caller)-[:CALLS]->(target) "
+    "WHERE caller.path IS NOT NULL AND NOT caller.path IN $paths "
+    "AND caller.qualified_name STARTS WITH $project_prefix "
+    "AND target.qualified_name STARTS WITH $project_prefix "
+    "AND (target.qualified_name IN $target_prefixes "
+    "OR (target.qualified_name CONTAINS '@' "
+    "AND ANY(prefix IN $target_prefixes WHERE target.qualified_name "
+    "STARTS WITH (prefix + '@')))) "
+    "RETURN DISTINCT caller.path AS caller_path"
+)
+# Retain the original query if the optimized predicate fails.
+CYPHER_DISPATCH_CALLER_PATHS_FALLBACK = (
     "MATCH (caller)-[:CALLS]->(target) "
     "WHERE caller.path IS NOT NULL AND NOT caller.path IN $paths "
     "AND caller.qualified_name STARTS WITH $project_prefix "
