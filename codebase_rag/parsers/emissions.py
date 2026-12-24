@@ -14,6 +14,7 @@ from ..types_defs import (
     PropertyValue,
     SimpleNameLookup,
 )
+from .cpp_calls import Invocation
 
 type _Endpoint = tuple[str, str, PropertyValue]
 
@@ -39,6 +40,7 @@ class FrontendEmitResult:
     pending_macro_calls: list[PendingMacroCall] = field(default_factory=list)
     pending_expansion_calls: list[PendingExpansionCall] = field(default_factory=list)
     facts: list[NodeFact | EdgeFact] = field(default_factory=list)
+    cpp_calls: list[Invocation] = field(default_factory=list)
 
     def publish(
         self,

@@ -98,6 +98,8 @@ from .parsers.constant_nodes import (
 from .parsers.contract_linking import link_contracts
 from .parsers.cpp.included_tables import TableReader
 from .parsers.cpp.preproc_recovery import parse_with_preproc_recovery
+from .parsers.cpp_calls import Invocation
+from .parsers.cpp_calls import bind as bind_cpp_calls
 from .parsers.cpp_frontend import (
     cpp_frontend_available,
     find_compile_commands,
@@ -2346,6 +2348,7 @@ class GraphUpdater:
         # Hybrid-mode expansion-produced calls (call text lives inside a
         # macro body): BOTH ends join to tree-sitter spans after Pass 2.
         self._pending_cpp_expansion_calls: list[PendingExpansionCall] = []
+        self._pending_cpp_calls: list[Invocation] = []
         # Definition spans read back from the graph on incremental runs:
         # an expansion call's CALLEE may live in an UNCHANGED file whose
         # spans Pass 2 never recorded this run.
@@ -2595,6 +2598,11 @@ class GraphUpdater:
                 exclude_paths=self.exclude_paths,
                 unignore_paths=self.unignore_paths,
                 module_names=modules,
+                state_dir=self.state_dir,
+                parser_fingerprint=self._pending_parser_fingerprint
+                or _load_parser_fingerprint(
+                    self.state_dir / cs.PARSER_FINGERPRINT_FILENAME
+                ),
             )
         )
         result.publish(self._sink, self.function_registry, self.simple_name_lookup)
@@ -2646,6 +2654,7 @@ class GraphUpdater:
         self._cpp_frontend_covered = frozenset()
         self._pending_cpp_macro_calls = []
         self._pending_cpp_expansion_calls = []
+        self._pending_cpp_calls = []
         if settings.CPP_FRONTEND not in (
             cs.CppFrontend.LIBCLANG,
             cs.CppFrontend.HYBRID,
@@ -2677,6 +2686,7 @@ class GraphUpdater:
             return
         result = self._emit_frontend(frontend, compdb_dir)
         if settings.CPP_FRONTEND == cs.CppFrontend.HYBRID:
+            self._pending_cpp_calls = result.cpp_calls
             self._pending_cpp_macro_calls = result.pending_macro_calls
             self._pending_cpp_expansion_calls = result.pending_expansion_calls
             logger.info(
@@ -3390,6 +3400,15 @@ class GraphUpdater:
                 "Registered {} C/C++ function prototypes with no definition",
                 kept_prototypes,
             )
+
+        # Bind only after rehydration and deferred out-of-class definitions.
+        self.factory.call_processor.cpp_calls = bind_cpp_calls(
+            self._pending_cpp_calls,
+            self.factory.definition_processor.cpp_definition_spans,
+            self._rehydrated_cpp_spans,
+            self._reparsed_file_keys,
+        )
+        self._pending_cpp_calls = []
 
         # After forward declarations so a base whose only representation is
         # a kept forward declaration still resolves to a real node.
@@ -6525,7 +6544,13 @@ class GraphUpdater:
             and os.path.splitext(path)[1].lower() in _CPP_SPAN_FILE_EXTENSIONS
         ):
             self._rehydrated_cpp_spans.setdefault(path, []).append(
-                CppDefinitionSpan(start, end, node_type.value, qn)
+                CppDefinitionSpan(
+                    start,
+                    end,
+                    node_type.value,
+                    qn,
+                    _persisted_int(row.get(cs.KEY_START_COL)) or 0,
+                )
             )
         if path.endswith(cs.EXT_GO) and self._go_read_back():
             self._rehydrate_go_package_clause(path)

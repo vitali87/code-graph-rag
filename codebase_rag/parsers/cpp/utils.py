@@ -287,6 +287,10 @@ def _extract_name_from_function_definition(func_node: Node) -> str | None:
             return extract_function_name(node)
 
         for child in node.children:
+            if child.type == cs.CppNodeType.OPERATOR_CAST:
+                if target := child.child_by_field_name(cs.FIELD_TYPE):
+                    if name := type_name_text(target):
+                        return convert_operator_symbol_to_name(name)
             if child.type in (
                 cs.CppNodeType.POINTER_DECLARATOR,
                 cs.CppNodeType.REFERENCE_DECLARATOR,
@@ -353,6 +357,8 @@ def _extract_name_from_function_declarator(func_node: Node) -> str | None:
             and child.text
         ):
             return safe_decode_text(child)
+        if child.type == cs.TS_CPP_TEMPLATE_FUNCTION:
+            return type_name_text(child)
         if child.type == cs.CppNodeType.QUALIFIED_IDENTIFIER:
             return _find_rightmost_name(child)
         if child.type == cs.CppNodeType.OPERATOR_NAME:
@@ -370,6 +376,8 @@ def _find_rightmost_name(node: Node) -> str | None:
         match qchild.type:
             case cs.CppNodeType.IDENTIFIER | cs.CppNodeType.FIELD_IDENTIFIER:
                 last_name = safe_decode_text(qchild)
+            case cs.TS_CPP_TEMPLATE_FUNCTION:
+                last_name = type_name_text(qchild)
             case cs.CppNodeType.OPERATOR_NAME:
                 last_name = extract_operator_name(qchild)
             case cs.CppNodeType.DESTRUCTOR_NAME:

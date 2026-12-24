@@ -45,6 +45,7 @@ class CppNodeType(StrEnum):
     CONSTRUCTOR_OR_DESTRUCTOR_DEFINITION = "constructor_or_destructor_definition"
     CONSTRUCTOR_OR_DESTRUCTOR_DECLARATION = "constructor_or_destructor_declaration"
     INLINE_METHOD_DEFINITION = "inline_method_definition"
+    OPERATOR_CAST = "operator_cast"
     OPERATOR_CAST_DEFINITION = "operator_cast_definition"
     TYPE_IDENTIFIER = "type_identifier"
     PARAMETER_LIST = "parameter_list"
