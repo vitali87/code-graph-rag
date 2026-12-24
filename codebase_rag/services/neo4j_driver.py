@@ -187,7 +187,7 @@ class Neo4jConnection:
         return Neo4jCursor(self._session)
 
     def explain(self, query: str) -> list[tuple[str, str]]:
-        """Every operator of the query's EXPLAIN plan as (type, Details).
+        """The EXPLAIN operators and details, or ArcadeDB’s single text plan.
 
         EXPLAIN plans without executing, so nothing in `query` runs here.
         """
@@ -215,8 +215,14 @@ class Neo4jConnection:
                 raise ReadOnlyQueryError(
                     ex.READ_ONLY_UNREADABLE_PLAN.format(query=query)
                 )
-            details = args.get("Details")
-            operators.append((str(node.get("operatorType", "")), str(details or "")))
+            operator = str(node.get("operatorType", ""))
+            key = (
+                "string-representation"
+                if operator == cs.ARCADEDB_PLAN_TYPE
+                else "Details"
+            )
+            details = args.get(key)
+            operators.append((operator, details if isinstance(details, str) else ""))
             pending.extend(nodes)
         return operators
 
@@ -251,7 +257,7 @@ class Neo4jDriver:
             neo4j = importlib.import_module(cs.NEO4J_MODULE)
         except ImportError as exc:  # pragma: no cover - depends on extras
             raise ImportError(
-                "The neo4j backend needs the `neo4j` package. "
+                "The neo4j and arcadedb backends need the `neo4j` package. "
                 "Install it with: pip install 'code-graph-rag[neo4j]'"
             ) from exc
 

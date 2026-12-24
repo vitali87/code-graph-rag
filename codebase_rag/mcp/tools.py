@@ -500,6 +500,9 @@ def _explained_section(report: "TracebackReport") -> dict:
         "resolution": _resolution_section(report.resolution),
         "note": report.note,
         "members": [_explained_section(member) for member in report.members],
+        "causes": [_explained_section(cause) for cause in report.causes],
+        "omitted_causes": report.omitted_causes,
+        **({"relation": report.relation} if report.relation else {}),
         "omitted_members": report.omitted_members,
     }
 
@@ -515,6 +518,9 @@ def _ranked_section(report: "RootCauseReport") -> dict:
         "resolution": _resolution_section(report.resolution),
         "note": report.note,
         "members": [_ranked_section(member) for member in report.members],
+        "causes": [_ranked_section(cause) for cause in report.causes],
+        "omitted_causes": report.omitted_causes,
+        **({"relation": report.relation} if report.relation else {}),
         "omitted_members": report.omitted_members,
     }
 

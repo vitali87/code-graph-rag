@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from functools import cache, partial
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 import click
 import typer
@@ -88,10 +88,12 @@ from ..embedded_graph.lexer import CypherSyntaxError
 from ..embedded_graph.native import NativeGraph, RelMerge
 from ..embedded_graph.store import EmbeddedGraphUnsupported
 from ..graph_dialects import (
+    DIALECT_ARCADEDB,
     DIALECT_MEMGRAPH,
     DIALECT_NEO4J,
     DIALECT_SQLITE,
     GraphDialect,
+    MemgraphDialect,
     get_dialect,
 )
 from ..mgclient_compat import MGCLIENT_AVAILABLE, mgclient
@@ -110,6 +112,7 @@ from ..types_defs import (
 )
 from ..utils.path_utils import project_roots_from_rows
 from .cypher_guard import (
+    check_arcadedb_plan,
     check_plan,
     memgraph_plan_operators,
     neo4j_plan_operators,
@@ -265,7 +268,7 @@ def _missing_endpoints(row: ResultRow) -> str:
     )
 
 
-def _retry_transient[T](execute: Callable[[], T]) -> T:
+def _retry_transient[T](execute: Callable[[], T], *, quiet: bool = False) -> T:
     """Run `execute`, again after a doubling wait while Memgraph reports a
     transient conflict (issue #2441).
 
@@ -278,7 +281,8 @@ def _retry_transient[T](execute: Callable[[], T]) -> T:
             return execute()
         except _MgclientTransientError as exc:
             delay = MG_TRANSIENT_RETRY_BASE_DELAY_S * 2 ** (attempt - 1)
-            logger.warning(
+            log = logger.debug if quiet else logger.warning
+            log(
                 f"Memgraph reported a conflicting transaction; retrying in {delay:.1f}s (attempt {attempt} of {MG_TRANSIENT_RETRY_ATTEMPTS}): {exc}"
             )
             time.sleep(delay)
@@ -369,7 +373,7 @@ class MemgraphIngestor:
             and settings.memgraph_set_without_backend
         ):
             _note_memgraph_set_without_backend()
-        self._driver: object | None = None
+        self._driver: Neo4jDriver | None = None
         self._driver_lock = threading.Lock()
         # The embedded engine's file; None reads SQLITE_GRAPH_PATH at connect.
         self._sqlite_path = sqlite_path
@@ -421,9 +425,9 @@ class MemgraphIngestor:
                 f"Could not connect to Memgraph at {self._host}:{self._port}: {e}"
             )
             raise
-        # One SQLite file takes one writer at a time: a worker per label
-        # would only queue on its lock, so the embedded engine flushes serially.
-        if self._dialect.name != DIALECT_SQLITE:
+        # SQLite serializes writes. ArcadeDB can abort concurrent batches
+        # touching the same vertex, even for different relationship types.
+        if self._dialect.name not in (DIALECT_SQLITE, DIALECT_ARCADEDB):
             self._executor = ThreadPoolExecutor(
                 max_workers=settings.FLUSH_THREAD_POOL_SIZE
             )
@@ -539,9 +543,15 @@ class MemgraphIngestor:
         self,
         query: str,
         params: dict[str, PropertyValue] | None = None,
+        *,
+        schema: bool = False,
     ) -> list[ResultRow]:
         params = params or {}
         with self._get_cursor() as cursor:
+            if schema:
+                # The schema loop owns retries and reports the whole backlog.
+                cursor.execute(query, params)
+                return self._cursor_to_results(cursor)
             try:
                 _retry_transient(partial(cursor.execute, query, params))
                 return self._cursor_to_results(cursor)
@@ -563,7 +573,7 @@ class MemgraphIngestor:
         create per flush group. For Neo4j that is a session drawn from a
         shared, pooled `Driver`; for Memgraph it is a real socket.
         """
-        if self._dialect.name == DIALECT_NEO4J:
+        if self._dialect.name in (DIALECT_NEO4J, DIALECT_ARCADEDB):
             return self._neo4j_driver().connect()
         if self._dialect.name == DIALECT_SQLITE:
             return self._embedded_connection(read_only=False)
@@ -605,7 +615,7 @@ class MemgraphIngestor:
         """
         driver = self._driver
         if driver is not None:
-            cast("Neo4jDriver", driver).close()
+            driver.close()
             self._driver = None
 
     def _neo4j_driver(self) -> Neo4jDriver:
@@ -621,14 +631,27 @@ class MemgraphIngestor:
         # once, so an unguarded `if self._driver is None` would build and
         # leak more than one connection pool.
         with self._driver_lock:
-            if self._driver is None:
+            if self._driver is not None:
+                return self._driver
+            if self._dialect.name == DIALECT_ARCADEDB:
+                if not settings.ARCADEDB_USERNAME or not settings.ARCADEDB_PASSWORD:
+                    raise ValueError(
+                        "Set both ARCADEDB_USERNAME and ARCADEDB_PASSWORD for ArcadeDB."
+                    )
+                self._driver = _Neo4jDriver(
+                    uri=settings.ARCADEDB_URI,
+                    username=settings.ARCADEDB_USERNAME,
+                    password=settings.ARCADEDB_PASSWORD,
+                    database=settings.ARCADEDB_DATABASE,
+                )
+            else:
                 self._driver = _Neo4jDriver(
                     uri=settings.NEO4J_URI,
                     username=settings.NEO4J_USERNAME,
                     password=settings.NEO4J_PASSWORD,
                     database=settings.NEO4J_DATABASE,
                 )
-            return cast("Neo4jDriver", self._driver)
+            return self._driver
 
     def _execute_batch_on(
         self,
@@ -785,17 +808,90 @@ class MemgraphIngestor:
         issue #897 migration purged, so a caller knows whether the graph
         lost structure it must rebuild."""
         logger.info("Ensuring constraints...")
-        purged = self._migrate_legacy_path_keys()
+        existing = self._execute_query(self._dialect.show_constraints())
+        purged = self._migrate_legacy_path_keys(existing)
+        indexes = [
+            *NODE_UNIQUE_CONSTRAINTS.items(),
+            *((label, KEY_NAME) for label in NODE_NAME_INDEXES),
+            *((label, KEY_PATH) for label in NODE_PATH_INDEXES),
+        ]
+        if self._dialect.name == DIALECT_MEMGRAPH:
+            self._ensure_memgraph_schema(existing, indexes)
+        else:
+            self._ensure_generic_schema(indexes)
+        return purged
+
+    def _ensure_generic_schema(self, indexes: list[tuple[str, str]]) -> None:
         for label, prop in NODE_UNIQUE_CONSTRAINTS.items():
             try:
                 self._execute_query(self._dialect.create_constraint(label, prop))
             except Exception:  # noqa: S110 - _execute_query logged it; DDL failure must not stop ingestion
                 pass
-        logger.info("Constraints checked/created.")
-        self._ensure_indexes()
-        return purged
+        logger.info(ls.MG_CONSTRAINTS_DONE)
+        logger.info("Ensuring label-property indexes for MERGE performance...")
+        for label, prop in indexes:
+            try:
+                self._execute_query(self._dialect.create_index(label, prop))
+            except Exception:  # noqa: S110 - best effort on other engines
+                pass
+        logger.info(ls.MG_INDEXES_DONE)
 
-    def _migrate_legacy_path_keys(self) -> int:
+    def _apply_pending_schema_ddl(self, pending: dict[str, str]) -> None:
+        while pending:
+            key = next(iter(pending))
+            try:
+                self._execute_query(pending[key], schema=True)
+            except _MgclientDatabaseError as error:
+                if ERR_SUBSTR_ALREADY_EXISTS not in str(error).lower():
+                    raise
+            del pending[key]
+
+    def _ensure_memgraph_schema(
+        self, existing: list[ResultRow], indexes: list[tuple[str, str]]
+    ) -> None:
+        index_rows = self._execute_query(MemgraphDialect.show_indexes())
+        constraints = {
+            f"{label}.{prop}": self._dialect.create_constraint(label, prop)
+            for label, prop in NODE_UNIQUE_CONSTRAINTS.items()
+            if not any(
+                self._dialect.constraint_row_matches(row, label, prop)
+                for row in existing
+            )
+        }
+        missing_indexes = {
+            f"{label}.{prop}": self._dialect.create_index(label, prop)
+            for label, prop in indexes
+            if not any(
+                MemgraphDialect.index_row_matches(row, label, prop)
+                for row in index_rows
+            )
+        }
+
+        def create_missing() -> None:
+            # One retry budget covers the whole schema. Resume at the first
+            # uncommitted statement after losing exclusive access.
+            self._apply_pending_schema_ddl(constraints)
+            self._apply_pending_schema_ddl(missing_indexes)
+
+        try:
+            _retry_transient(create_missing, quiet=True)
+        except _MgclientError as error:
+            names = ", ".join(missing_indexes)
+            if constraints:
+                raise GraphUnavailableError(
+                    f"Cannot enforce uniqueness for {', '.join(constraints)}. "
+                    f"Pending indexes: {names}. "
+                    f"Stopped before ingestion. Retry once competing transactions finish. {error}"
+                ) from error
+            logger.warning(
+                f"Could not create indexes for {names}. MERGE and lookups may be slow "
+                f"until a later sync creates them. {error}"
+            )
+            return
+        logger.info(ls.MG_CONSTRAINTS_DONE)
+        logger.info(ls.MG_INDEXES_DONE)
+
+    def _migrate_legacy_path_keys(self, existing_rows: list[ResultRow]) -> int:
         """Retire the superseded Folder/File relative-path keys (issue #897).
 
         A database that still enforces the legacy constraints was written by
@@ -808,7 +904,6 @@ class MemgraphIngestor:
         keys off the data, not the constraints: damage outlives the schema
         when an earlier partial upgrade already dropped them.
         """
-        existing_rows = self._execute_query(self._dialect.show_constraints())
         # Carry the server's own name for each match: engines that drop by
         # name (Neo4j) must drop the constraint that actually exists, not
         # one whose name we derived -- a legacy constraint predates this
@@ -849,28 +944,6 @@ class MemgraphIngestor:
                 f"Purged {purged} Folder/File node(s) written by the superseded relative-path key (issue #897); re-run with --update-graph for affected projects to rebuild their containment."
             )
         return purged
-
-    def _ensure_indexes(self) -> None:
-        logger.info("Ensuring label-property indexes for MERGE performance...")
-        for label, prop in NODE_UNIQUE_CONSTRAINTS.items():
-            try:
-                self._execute_query(self._dialect.create_index(label, prop))
-            except Exception:  # noqa: S110 - _execute_query logged it; DDL failure must not stop ingestion
-                pass
-        # The unique-key indexes serve MERGE at write time; generated Cypher
-        # reads filter on bare `name`, which needs its own label+name index
-        # or every lookup is a full label scan.
-        for label in NODE_NAME_INDEXES:
-            try:
-                self._execute_query(self._dialect.create_index(label, KEY_NAME))
-            except Exception:  # noqa: S110 - _execute_query logged it; DDL failure must not stop ingestion
-                pass
-        for label in NODE_PATH_INDEXES:
-            try:
-                self._execute_query(self._dialect.create_index(label, KEY_PATH))
-            except Exception:  # noqa: S110 - _execute_query logged it; DDL failure must not stop ingestion
-                pass
-        logger.info("Indexes checked/created.")
 
     def ensure_node_batch(
         self, label: str, properties: dict[str, PropertyValue]
@@ -1345,10 +1418,10 @@ class MemgraphIngestor:
         """Run an untrusted (LLM-generated) query so that it cannot write.
 
         The text checks in `services.llm` are the first layer; this is the
-        one that does not depend on reading the query text correctly. On both
+        one that does not depend on reading the query text correctly. On all
         engines the query is planned with EXPLAIN and refused before it runs
         unless every planned operator is a known read and every procedure is
-        allowed. Neo4j additionally runs it in a READ access-mode session,
+        allowed. Both Bolt drivers also run it in a READ access-mode session,
         which its driver documents as a routing hint rather than access
         control, so it is not relied on.
         """
@@ -1356,9 +1429,13 @@ class MemgraphIngestor:
             query, settings.QUERY_MEMORY_LIMIT_MB, self._dialect
         )
         logger.debug(ls.MG_FETCH_QUERY, query=bounded_query, params=None)
-        if self._dialect.name == DIALECT_NEO4J:
+        if self._dialect.name in (DIALECT_NEO4J, DIALECT_ARCADEDB):
             with self._neo4j_driver().connect(read_only=True) as conn:
-                check_plan(neo4j_plan_operators(conn.explain(bounded_query)), query)
+                plan = conn.explain(bounded_query)
+                if self._dialect.name == DIALECT_ARCADEDB:
+                    check_arcadedb_plan(plan, query)
+                else:
+                    check_plan(neo4j_plan_operators(plan), query)
                 cursor = conn.cursor()
                 cursor.execute(bounded_query, timeout_s=settings.QUERY_TIMEOUT_S)
                 return self._cursor_to_results(cursor)

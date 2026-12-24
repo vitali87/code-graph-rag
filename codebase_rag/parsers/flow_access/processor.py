@@ -1486,6 +1486,7 @@ class FlowProcessor:
             jc = jc._replace(env_aliases=jc.env_aliases.for_scope(node))
         self._inline_callback_depth += 1
         try:
+            self._seed_env_destructured_parameters(node, inner, jc)
             for stmt in self._lean_body_statements(node, jc.flow, jc.descriptor):
                 inner = self._walk_flat_stmt(stmt, inner, jc)
         finally:
