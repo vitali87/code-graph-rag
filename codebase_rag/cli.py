@@ -4499,12 +4499,14 @@ def delete_project(
                     cs.Color.YELLOW,
                 )
             )
-            _cleanup_project_embeddings(ingestor, project_name, projects)
+            vectors_gone = _cleanup_project_embeddings(ingestor, project_name, projects)
             try:
                 ingestor.delete_project(project_name)
             except Exception:
                 _sweep_glosses_after_failed_delete(ingestor, project_name)
                 raise
+            if not vectors_gone:
+                _say_vectors_left(project_name)
             # A Gloss is out of the delete's reach by design, which is what
             # lets it survive an index's delete-then-rebuild, so the
             # deliberate delete sweeps the project's notes, as MCP
@@ -4760,6 +4762,12 @@ def _purge_if_root(
     return node_rows if fired else None
 
 
+def _say_vectors_left(project_name: str) -> None:
+    _say(
+        f"Vectors of '{project_name}' could not be deleted and may remain in the vector store -- the graph purge stands. Clearing the store removes them, along with every other project's vectors."
+    )
+
+
 def _delete_pruned_vectors(
     ingestor: MemgraphIngestor,
     project_name: str,
@@ -4780,9 +4788,7 @@ def _delete_pruned_vectors(
         logger.warning(f"Embedding deletion failed for {project_name}: {e}")
         deleted = False
     if not deleted:
-        _say(
-            f"Vectors of '{project_name}' could not be deleted and remain in the vector store -- the graph purge stands; clear the store if the orphans matter."
-        )
+        _say_vectors_left(project_name)
 
 
 @app.command(
