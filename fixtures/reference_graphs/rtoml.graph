@@ -434,10 +434,20 @@ E	DEFINES_METHOD	Class	"rtoml.tests.test_dump.NoOffset"	Method	"rtoml.tests.test
 E	DEFINES_METHOD	Class	"rtoml.tests.test_dump.NoOffset"	Method	"rtoml.tests.test_dump.NoOffset.tzname"	{}
 E	DEFINES_METHOD	Class	"rtoml.tests.test_dump.NoOffset"	Method	"rtoml.tests.test_dump.NoOffset.utcoffset"	{}
 E	DEFINES_METHOD	Class	"rtoml.tests.test_fuzz.NoRepr"	Method	"rtoml.tests.test_fuzz.NoRepr.__repr__"	{}
+E	DEPENDS_ON_EXTERNAL	Project	"rtoml"	ExternalPackage	"coverage"	{"group":"dev","version_spec":">=7.6.9"}
+E	DEPENDS_ON_EXTERNAL	Project	"rtoml"	ExternalPackage	"dirty-equals"	{"group":"dev","version_spec":">=0.8.0"}
+E	DEPENDS_ON_EXTERNAL	Project	"rtoml"	ExternalPackage	"hypothesis"	{"group":"dev","version_spec":">=6.100"}
+E	DEPENDS_ON_EXTERNAL	Project	"rtoml"	ExternalPackage	"maturin"	{"group":"dev","version_spec":">=1.7.8"}
+E	DEPENDS_ON_EXTERNAL	Project	"rtoml"	ExternalPackage	"mypy"	{"group":"lint","version_spec":">=1.13.0"}
 E	DEPENDS_ON_EXTERNAL	Project	"rtoml"	ExternalPackage	"pyo3"	{"version_spec":"0.29.3"}
+E	DEPENDS_ON_EXTERNAL	Project	"rtoml"	ExternalPackage	"pytest"	{"group":"dev","version_spec":">=8.3.4"}
+E	DEPENDS_ON_EXTERNAL	Project	"rtoml"	ExternalPackage	"pytest-pretty"	{"group":"dev","version_spec":">=1.2.0"}
+E	DEPENDS_ON_EXTERNAL	Project	"rtoml"	ExternalPackage	"pytest-speed"	{"group":"dev","version_spec":">=0.3.5"}
+E	DEPENDS_ON_EXTERNAL	Project	"rtoml"	ExternalPackage	"ruff"	{"group":"lint","version_spec":">=0.8.2"}
 E	DEPENDS_ON_EXTERNAL	Project	"rtoml"	ExternalPackage	"serde"	{"version_spec":"1.0.228"}
 E	DEPENDS_ON_EXTERNAL	Project	"rtoml"	ExternalPackage	"toml"	{"version_spec":"1.1"}
 E	DEPENDS_ON_EXTERNAL	Project	"rtoml"	ExternalPackage	"toml_writer"	{"version_spec":"1.1"}
+E	DEPENDS_ON_EXTERNAL	Project	"rtoml"	ExternalPackage	"tzdata"	{"group":"dev","version_spec":">=2024.1"}
 E	IMPLEMENTS	Class	"rtoml.src.de.PyDeserializer"	ExternalModule	"serde.de.DeserializeSeed"	{"col":10,"end_col":25,"end_line":26,"line":26}
 E	IMPLEMENTS	Class	"rtoml.src.de.PyDeserializer"	ExternalModule	"serde.de.Visitor"	{"col":10,"end_col":17,"end_line":37,"line":37}
 E	IMPLEMENTS	Class	"rtoml.src.de.PyKeySeed"	ExternalModule	"serde.de.DeserializeSeed"	{"col":15,"end_col":30,"end_line":148,"line":148}
@@ -699,10 +709,20 @@ N	ExternalModule	"tomllib"	{"name":"tomllib","path":"tomllib"}
 N	ExternalModule	"types"	{"name":"types","path":"types.ModuleType"}
 N	ExternalModule	"typing"	{"name":"typing","path":"typing.Any"}
 N	ExternalModule	"zoneinfo"	{"name":"zoneinfo","path":"zoneinfo.ZoneInfo"}
+N	ExternalPackage	"coverage"	{}
+N	ExternalPackage	"dirty-equals"	{}
+N	ExternalPackage	"hypothesis"	{}
+N	ExternalPackage	"maturin"	{}
+N	ExternalPackage	"mypy"	{}
 N	ExternalPackage	"pyo3"	{}
+N	ExternalPackage	"pytest"	{}
+N	ExternalPackage	"pytest-pretty"	{}
+N	ExternalPackage	"pytest-speed"	{}
+N	ExternalPackage	"ruff"	{}
 N	ExternalPackage	"serde"	{}
 N	ExternalPackage	"toml"	{}
 N	ExternalPackage	"toml_writer"	{}
+N	ExternalPackage	"tzdata"	{}
 N	File	"<root>/.github/workflows/ci.yml"	{"extension":".yml","name":"ci.yml","path":".github/workflows/ci.yml"}
 N	File	"<root>/.github/zizmor.yml"	{"extension":".yml","name":"zizmor.yml","path":".github/zizmor.yml"}
 N	File	"<root>/.gitignore"	{"extension":"","name":".gitignore","path":".gitignore"}
