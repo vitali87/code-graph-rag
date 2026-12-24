@@ -9192,11 +9192,27 @@ class CallResolver:
         # Lua checks the receiver before consulting its metatable. Both
         # spellings on this table take precedence over either on its parent.
         imports = self.import_processor
-        seen: set[str] = set()
-        while owner not in seen:
-            seen.add(owner)
-            yield from lua_utils.member_spellings(owner, member, separator)
+        seen: set[tuple[str, str]] = set()
+        while (owner, member) not in seen:
+            seen.add((owner, member))
             module, _, table = owner.rpartition(cs.SEPARATOR_DOT)
+            # A copied field on an intermediate table shadows its parents.
+            key = f"{table}{cs.SEPARATOR_DOT}{member}"
+            if alias := imports.lua_member_aliases.get(module, {}).get(key):
+                module = alias.module_qn
+                name = (
+                    self._lua_export_key(module, alias.name)
+                    if alias.imported
+                    else alias.name
+                )
+                table, _, member = name.rpartition(cs.SEPARATOR_DOT)
+                if not table:
+                    yield f"{module}{cs.SEPARATOR_DOT}{member}"
+                    return
+                owner = f"{module}{cs.SEPARATOR_DOT}{table}"
+                separator = cs.LUA_FIELD_SEPARATOR
+                continue
+            yield from lua_utils.member_spellings(owner, member, separator)
             parent = imports.lua_table_parents.get(module, {}).get(table)
             if not parent:
                 return

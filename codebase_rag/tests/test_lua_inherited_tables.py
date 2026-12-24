@@ -167,3 +167,61 @@ function Fake:call() self:f() end
     )
     for name in ("Reset", "Fake"):
         assert "exact" not in _callees(calls, f"local.{name}:call").values()
+
+
+def test_alternative_return_does_not_prove_inheritance(tmp_path: Path) -> None:
+    calls = _calls(
+        tmp_path,
+        {
+            "tables.lua": """local Base = {}
+Base.__index = Base
+function Base:hello() end
+function Base:extend(empty)
+    if empty then return {} end
+    return setmetatable({}, self)
+end
+local Child = Base:extend(true)
+function Child:run() self:hello() end
+"""
+        },
+        "lua",
+    )
+    # A unique name can still give a heuristic match, never an exact parent.
+    assert "exact" not in _callees(calls, "tables.Child:run").values()
+
+
+def test_replaced_metatable_has_no_previous_index(tmp_path: Path) -> None:
+    calls = _calls(
+        tmp_path,
+        {
+            "tables.lua": """local Base = {}
+function Base:hello() end
+local Meta = {__index = Base}
+Meta = {}
+local Child = setmetatable({}, Meta)
+function Child:run() self:hello() end
+"""
+        },
+        "lua",
+    )
+    # A unique name can still give a heuristic match, never an exact parent.
+    assert "exact" not in _callees(calls, "tables.Child:run").values()
+
+
+def test_copied_method_precedes_grandparent(tmp_path: Path) -> None:
+    calls = _calls(
+        tmp_path,
+        {
+            "tables.lua": """local Base = {}
+function Base:f() end
+local Other = {}
+function Other.f(self) end
+local Parent = setmetatable({}, {__index = Base})
+Parent.f = Other.f
+local Child = setmetatable({}, {__index = Parent})
+function Child:run() self:f() end
+"""
+        },
+        "lua",
+    )
+    assert _callees(calls, "tables.Child:run") == {"tables.Other.f": "exact"}
