@@ -162,6 +162,14 @@ _RECEIVERS: dict[str, tuple[str, str, str | None]] = {
         + "function run() { logic.boot(); }",
         "Logic.boot",
     ),
+    # The object's own function runs, not the interface's declaration.
+    "ts_annotated_object": (
+        "a.ts",
+        "interface Logic { boot(): void }\n"
+        "const logic: Logic = { boot() {} };\n"
+        "function run() { logic.boot(); }\n",
+        "boot",
+    ),
     "js_block_binding": (
         "a.js",
         _LOGIC_AND_DECOY.format(returned="")

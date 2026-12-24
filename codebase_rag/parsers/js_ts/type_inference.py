@@ -699,9 +699,13 @@ class JsTypeInferenceEngine:
         if target is None or target.type != cs.TS_IDENTIFIER:
             return None
         annotation = declarator.child_by_field_name(cs.FIELD_TYPE)
+        value = declarator.child_by_field_name(cs.FIELD_VALUE)
+        # `const provider: Provider = { run() {} }` runs the object's own
+        # `run`, which a call finds by the variable's name.
+        if value is not None and value.type == cs.TS_OBJECT:
+            return None
         if annotation is not None:
             return self._annotation_type(annotation, module_qn)
-        value = declarator.child_by_field_name(cs.FIELD_VALUE)
         if value is None:
             return None
         if value.type == cs.TS_CALL_EXPRESSION:
