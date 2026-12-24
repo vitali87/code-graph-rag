@@ -7,7 +7,7 @@ isError: false
   "resolved_by": "name",
   "reason": null,
   "budget_tokens": 1500,
-  "used_tokens": 1500,
+  "used_tokens": 1408,
   "pieces": [
     {
       "qualified_name": "leveldb.db.db_impl.leveldb.SanitizeOptions",
@@ -54,17 +54,6 @@ isError: false
       "tokens": 103
     },
     {
-      "qualified_name": "leveldb.db.fault_injection_test.leveldb.FaultInjectionTestEnv.RenameFile",
-      "file": "db/fault_injection_test.cc",
-      "span": [
-        310,
-        310
-      ],
-      "why_included": "direct callee: its signature",
-      "source": "Status FaultInjectionTestEnv::RenameFile(const std::string& s,\n                                         const std::string& t) {",
-      "tokens": 111
-    },
-    {
       "qualified_name": "leveldb.db.filename.leveldb.InfoLogFileName",
       "file": "db/filename.cc",
       "span": [
@@ -109,6 +98,39 @@ isError: false
       "tokens": 96
     },
     {
+      "qualified_name": "leveldb.include.leveldb.env.leveldb.Env.CreateDir",
+      "file": "include/leveldb/env.h",
+      "span": [
+        142,
+        142
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "virtual Status CreateDir(const std::string& dirname) = 0;",
+      "tokens": 95
+    },
+    {
+      "qualified_name": "leveldb.include.leveldb.env.leveldb.Env.NewLogger",
+      "file": "include/leveldb/env.h",
+      "span": [
+        211,
+        211
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "virtual Status NewLogger(const std::string& fname, Logger** result) = 0;",
+      "tokens": 99
+    },
+    {
+      "qualified_name": "leveldb.include.leveldb.env.leveldb.Env.RenameFile",
+      "file": "include/leveldb/env.h",
+      "span": [
+        168,
+        168
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "virtual Status RenameFile(const std::string& src,\n                            const std::string& target) = 0;",
+      "tokens": 105
+    },
+    {
       "qualified_name": "leveldb.include.leveldb.options.leveldb.Options",
       "file": "include/leveldb/options.h",
       "span": [
@@ -118,43 +140,11 @@ isError: false
       "why_included": "type it returns",
       "source": "struct LEVELDB_EXPORT Options {",
       "tokens": 83
-    },
-    {
-      "qualified_name": "leveldb.include.leveldb.status.leveldb.Status.ok",
-      "file": "include/leveldb/status.h",
-      "span": [
-        57,
-        57
-      ],
-      "why_included": "direct callee: its signature",
-      "source": "bool ok() const { return (state_ == nullptr); }",
-      "tokens": 93
-    },
-    {
-      "qualified_name": "leveldb.util.cache.leveldb.NewLRUCache",
-      "file": "util/cache.cc",
-      "span": [
-        399,
-        399
-      ],
-      "why_included": "direct callee: its signature",
-      "source": "Cache* NewLRUCache(size_t capacity) { return new ShardedLRUCache(capacity); }",
-      "tokens": 96
-    },
-    {
-      "qualified_name": "leveldb.util.env_posix.leveldb.PosixEnv.CreateDir",
-      "file": "util/env_posix.cc",
-      "span": [
-        597,
-        597
-      ],
-      "why_included": "direct callee: its signature",
-      "source": "Status CreateDir(const std::string& dirname) override {",
-      "tokens": 91
     }
   ],
   "omitted": [
-    "leveldb.util.env_posix.leveldb.PosixEnv.NewLogger (direct callee: its signature)",
+    "leveldb.include.leveldb.status.leveldb.Status.ok (direct callee: its signature)",
+    "leveldb.util.cache.leveldb.NewLRUCache (direct callee: its signature)",
     "leveldb.db.autocompact_test.leveldb.AutoCompactTest.AutoCompactTest (test reaching it at depth 3 through leveldb.include.leveldb.db.leveldb.DB.Open)",
     "leveldb.db.corruption_test.leveldb.CorruptionTest.RepairDB (test reaching it at depth 3 through leveldb.db.repair.leveldb.RepairDB)",
     "leveldb.db.corruption_test.leveldb.CorruptionTest.TryReopen (test reaching it at depth 3 through leveldb.include.leveldb.db.leveldb.DB.Open)",
@@ -162,8 +152,7 @@ isError: false
     "leveldb.db.db_test.leveldb.DBTest.TryReopen (test reaching it at depth 3 through leveldb.include.leveldb.db.leveldb.DB.Open)",
     "leveldb.db.fault_injection_test.leveldb.FaultInjectionTest.OpenDB (test reaching it at depth 3 through leveldb.include.leveldb.db.leveldb.DB.Open)",
     "leveldb.db.recovery_test.leveldb.RecoveryTest.OpenWithStatus (test reaching it at depth 3 through leveldb.include.leveldb.db.leveldb.DB.Open)",
-    "leveldb.table.table_test.leveldb.DBConstructor.NewDB (test reaching it at depth 3 through leveldb.include.leveldb.db.leveldb.DB.Open)",
-    "leveldb.db.c_test.main (test reaching it at depth 4 through leveldb.db.c.leveldb_open)"
+    "leveldb.table.table_test.leveldb.DBConstructor.NewDB (test reaching it at depth 3 through leveldb.include.leveldb.db.leveldb.DB.Open)"
   ],
   "omitted_count": 25,
   "truncated": false,

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 from tree_sitter import Node
 
 from ... import constants as cs
 from ...types_defs import CppParameterType
+from ..cpp.receiver_types import element_type, expression_type
+from ..cpp.utils import std_receiver_type
 from ..utils import safe_decode_text
 from . import local_types
 
@@ -308,7 +310,8 @@ class CppTypeInferenceEngine:
     def _record_field(self, node: Node, field_types: dict[str, str]) -> None:
         type_node = node.child_by_field_name(cs.FIELD_TYPE)
         if type_node is None or not (
-            type_name := self._receiver_type_name(type_node)
+            type_name := std_receiver_type(type_node)
+            or self._receiver_type_name(type_node)
             or self._local_defined_type_name(type_node)
         ):
             return
@@ -368,6 +371,71 @@ class CppTypeInferenceEngine:
             # variable declared only in an inner block still resolves; conflicting
             # redecls across scopes are reconciled by the caller (drop-on-conflict).
             stack.extend(reversed(child.children))
+
+    def receiver_bindings(
+        self,
+        caller: Node,
+        types: dict[str, str],
+        factory: Callable[[Node], str | None],
+    ) -> list[tuple[int, int, str, str]]:
+        """Point-sensitive types for auto, smart pointers and range variables."""
+        body = caller.child_by_field_name(cs.FIELD_BODY)
+        if body is None:
+            return []
+        decls = [
+            (node, end)
+            for node, end in _scope_declarations(body)
+            if node.type in (cs.TS_CPP_FOR_RANGE_LOOP, cs.CppNodeType.DECLARATION)
+        ]
+        func = self._function_declarator(caller)
+        params = func.child_by_field_name(cs.KEY_PARAMETERS) if func else None
+        if params is not None:
+            decls.extend((p, body.end_byte) for p in params.named_children)
+        bindings: list[tuple[int, int, str, str]] = []
+        for node, end in sorted(decls, key=lambda item: item[0].start_byte):
+            typ = node.child_by_field_name(cs.FIELD_TYPE)
+            if typ is None:
+                continue
+            declared = std_receiver_type(typ)
+            loop = node.type == cs.TS_CPP_FOR_RANGE_LOOP
+            auto = typ.type == cs.TS_CPP_PLACEHOLDER_TYPE
+            if not (declared or loop or auto or bindings):
+                continue
+            for decl in node.children_by_field_name(cs.FIELD_DECLARATOR):
+                name = self._declarator_name(decl)
+                if not name:
+                    continue
+                result = declared
+                if not (declared or loop or auto):
+                    # A normal block local can hide an inferred outer binding.
+                    if not any(
+                        n == name and a <= node.start_byte < b
+                        for a, b, n, _ in bindings
+                    ):
+                        continue
+                    result = self._receiver_type_name(typ)
+                start = decl.end_byte
+                if loop:
+                    block = node.child_by_field_name(cs.FIELD_BODY)
+                    if block is None:
+                        continue
+                    start, end = block.start_byte, block.end_byte
+                    result = declared or self._receiver_type_name(typ)
+                if auto:
+                    expr = (
+                        node.child_by_field_name(cs.FIELD_RIGHT)
+                        if loop
+                        else decl.child_by_field_name(cs.FIELD_VALUE)
+                    )
+                    visible = types | {
+                        n: t for a, b, n, t in bindings if a <= node.start_byte < b
+                    }
+                    result = expression_type(expr, visible, factory)
+                    if loop:
+                        result = element_type(result, cs.CPP_STD_RANGES)
+                if result or (auto and name in types):
+                    bindings.append((start, end, name, result or ""))
+        return bindings
 
     def declaration_scopes(
         self, caller_node: Node, *, fields: bool = True

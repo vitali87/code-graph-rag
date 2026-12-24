@@ -114,6 +114,36 @@ CPP_STD_STRING_ALIAS_TEMPLATES: dict[str, tuple[str, str]] = {
     "u16string_view": ("basic_string_view", "char16_t"),
     "u32string_view": ("basic_string_view", "char32_t"),
 }
+TS_CPP_PLACEHOLDER_TYPE = "placeholder_type_specifier"
+CPP_STD_SHARED_POINTER = "std.shared_ptr"
+CPP_STD_SMART_POINTERS = frozenset({"std.unique_ptr", CPP_STD_SHARED_POINTER})
+CPP_STD_WEAK_POINTER = "std.weak_ptr"
+CPP_STD_OPTIONAL = "std.optional"
+CPP_STD_INDIRECT = CPP_STD_SMART_POINTERS | {CPP_STD_OPTIONAL}
+CPP_STD_RANGES = frozenset(
+    {
+        "std.array",
+        "std.vector",
+        "std.list",
+        "std.forward_list",
+        "std.deque",
+        "std.span",
+        "std.set",
+        "std.multiset",
+        "std.unordered_set",
+        "std.unordered_multiset",
+        "std.initializer_list",
+    }
+)
+CPP_STD_RECEIVERS = CPP_STD_RANGES | CPP_STD_INDIRECT | {CPP_STD_WEAK_POINTER}
+CPP_STD_FACTORIES = {
+    "std.make_unique": "std.unique_ptr",
+    "std.make_shared": CPP_STD_SHARED_POINTER,
+    "std.make_optional": CPP_STD_OPTIONAL,
+}
+CPP_SMART_GET = "get"
+CPP_WEAK_LOCK = "lock"
+CPP_MEMBER_ARROW = "->"
 CPP_STD_NAMESPACE = "std"
 # The cv-qualifiers: on a by-value parameter they are no part of the
 # function's type; on what a pointer or reference refers to they are.
@@ -262,6 +292,7 @@ CPP_NAMESPACE_SCOPE_TYPES = frozenset(
     {TS_CPP_TRANSLATION_UNIT, TS_CPP_DECLARATION_LIST, TS_CPP_LINKAGE_SPECIFICATION}
 )
 TS_CPP_CALL_EXPRESSION = "call_expression"
+TS_CPP_COMPOUND_LITERAL_EXPRESSION = "compound_literal_expression"
 TS_CPP_ASSIGNMENT_EXPRESSION = "assignment_expression"
 TS_CPP_FIELD_EXPRESSION = "field_expression"
 TS_CPP_SUBSCRIPT_EXPRESSION = "subscript_expression"

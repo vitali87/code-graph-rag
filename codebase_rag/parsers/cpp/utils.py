@@ -639,6 +639,33 @@ def new_expression_class_path(type_node: Node) -> str | None:
     return _return_type_path(type_node)
 
 
+def std_receiver_type(node: Node, depth: int = 0) -> str | None:
+    """Retain a standard wrapper's first type argument, including nested pointers."""
+    if (
+        depth >= cs.MAX_RECEIVER_CHAIN_HOPS
+        or node.type != cs.CppNodeType.QUALIFIED_IDENTIFIER
+    ):
+        return None
+    scope = node.child_by_field_name(cs.FIELD_SCOPE)
+    template = node.child_by_field_name(cs.FIELD_NAME)
+    if safe_decode_text(scope) != cs.CPP_STD_NAMESPACE or template is None:
+        return None
+    name = safe_decode_text(template.child_by_field_name(cs.FIELD_NAME))
+    outer = f"{cs.CPP_STD_NAMESPACE}{cs.SEPARATOR_DOT}{name}"
+    outer = cs.CPP_STD_FACTORIES.get(outer, outer)
+    if outer not in cs.CPP_STD_RECEIVERS:
+        return None
+    args = template.child_by_field_name(cs.FIELD_ARGUMENTS)
+    if args is None or not args.named_child_count:
+        return None
+    first = args.named_children[0]
+    inner = first.child_by_field_name(cs.FIELD_TYPE)
+    if inner is None or first.type != cs.CppNodeType.TYPE_DESCRIPTOR:
+        return None
+    element = std_receiver_type(inner, depth + 1) or _return_type_path(inner)
+    return f"{outer}<{element}>" if element else None
+
+
 def extract_return_type_name(func_node: Node) -> str | None:
     # The qualified class path a C++ function/method returns, for chained-call
     # typing (`parser(...).parse(...)`). Unwraps a template_declaration to the
@@ -650,7 +677,7 @@ def extract_return_type_name(func_node: Node) -> str | None:
     type_node = inner.child_by_field_name(cs.FIELD_TYPE)
     if type_node is None:
         return None
-    return _return_type_path(type_node)
+    return std_receiver_type(type_node) or _return_type_path(type_node)
 
 
 def _has_missing_scope_separator(node: Node) -> bool:
