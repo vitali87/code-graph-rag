@@ -14,6 +14,7 @@ from codebase_rag import constants as cs
 from codebase_rag import go_types_owed
 from codebase_rag import logs as ls
 from codebase_rag.go_types_owed import GoTypesOwed, GoTypesOwedState
+from codebase_rag.graph_updater import _go_manifest_removed
 from codebase_rag.tests.test_engine_merge import _warnings
 
 _OWED = GoTypesOwed(frozenset({".", "sub"}), frozenset({"tools"}))
@@ -180,3 +181,24 @@ class TestWriting:
         monkeypatch.setattr(os, "replace", real_replace)
         state.write(path, owed)
         assert _read(path)[0] == GoTypesOwedState(owed)
+
+
+class TestAModulesManifest:
+    @pytest.mark.parametrize("target", ["absent.mod", cs.DEP_FILE_GOMOD])
+    def test_a_link_to_nothing_or_to_itself_is_removed(
+        self, tmp_path: Path, target: str
+    ) -> None:
+        """No run checks such a module, so its debt must not stay."""
+        manifest = tmp_path / "sub" / cs.DEP_FILE_GOMOD
+        manifest.parent.mkdir()
+        try:
+            manifest.symlink_to(target)
+        except OSError:
+            pytest.skip("symlinks unavailable on this platform")
+
+        assert _go_manifest_removed(tmp_path, "sub")
+
+    def test_a_manifest_that_is_there_is_not_removed(self, tmp_path: Path) -> None:
+        (tmp_path / cs.DEP_FILE_GOMOD).write_text("module demo\n", encoding="utf-8")
+
+        assert not _go_manifest_removed(tmp_path, ".")

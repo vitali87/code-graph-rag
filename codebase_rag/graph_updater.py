@@ -2155,18 +2155,16 @@ def _go_manifest_removed(repo_path: Path, root: str) -> bool:
     """Whether the `go.mod` of the module at `root` is confirmed removed:
     nothing at its path, or no regular file there.
 
-    A link to nothing counts as removed: `go_utils.module_root` and the
-    module discovery both pass over one, so the folder's files are the
-    enclosing module's, which takes the debt. A manifest that is there but
+    A link to nothing, or round to itself, counts as removed:
+    `go_utils.module_root` and the module discovery both pass over one, so the
+    folder's files are the enclosing module's, which takes the debt. A manifest that is there but
     cannot be read, or whose folder cannot be searched, is not: the
     discovery leaves its module out of the type checker's run, but its
     files still map to it, and nothing else would owe their check."""
     try:
         mode = (repo_path / root / cs.DEP_FILE_GOMOD).stat().st_mode
-    except (FileNotFoundError, NotADirectoryError):
-        return True
-    except OSError:
-        return False
+    except OSError as exc:
+        return _is_gone_error(exc)
     return not stat.S_ISREG(mode)
 
 
