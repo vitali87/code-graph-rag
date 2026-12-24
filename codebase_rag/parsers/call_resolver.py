@@ -57,7 +57,9 @@ from .php.utils import (
     type_declaration_qn,
 )
 from .py import (
+    class_object_target,
     external_class_members,
+    module_assigns_name,
     module_binds_name,
     python_literal_text_type,
     resolve_class_name,
@@ -729,10 +731,47 @@ class CallResolver:
             return self._field_bindings.get((next(iter(classes)), field), set()), True
         return set(), False
 
+    def _is_defined_in_module(self, name: str, module_qn: str) -> bool:
+        if f"{module_qn}{cs.SEPARATOR_DOT}{name}" in self.function_registry:
+            return True
+        root_node = self._cached_module_root(module_qn)
+        return root_node is not None and module_assigns_name(root_node, name)
+
+    def is_class_object_type(self, var_type: str, module_qn: str) -> bool:
+        stripped = self._strip_optional(var_type)
+        if "[" not in stripped:
+            return False
+        import_map = self.import_processor.import_mapping.get(module_qn, {})
+        return (
+            class_object_target(
+                stripped,
+                import_map,
+                is_defined=lambda name: self._is_defined_in_module(name, module_qn),
+            )
+            is not None
+        )
+
     def _resolve_class_qn_from_type(
-        self, var_type: str, import_map: dict[str, str], module_qn: str
+        self,
+        var_type: str,
+        import_map: dict[str, str],
+        module_qn: str,
+        *,
+        allow_class_object: bool = True,
     ) -> str:
         var_type = self._strip_optional(var_type)
+        if (
+            allow_class_object
+            and "[" in var_type
+            and (
+                target := class_object_target(
+                    var_type,
+                    import_map,
+                    is_defined=lambda name: self._is_defined_in_module(name, module_qn),
+                )
+            )
+        ):
+            var_type = target
         if cs.SEPARATOR_DOUBLE_COLON in var_type:
             return self._resolve_rust_class_qn(var_type, module_qn)
         if cs.SEPARATOR_DOT in var_type:
@@ -9356,7 +9395,9 @@ class CallResolver:
         if not local_var_types or not (var_type := local_var_types.get(operand_text)):
             return set()
         import_map = self.import_processor.import_mapping.get(module_qn, {})
-        class_qn = self._resolve_class_qn_from_type(var_type, import_map, module_qn)
+        class_qn = self._resolve_class_qn_from_type(
+            var_type, import_map, module_qn, allow_class_object=False
+        )
         if not class_qn:
             return set()
         if class_qn in self._protocol_classes():
@@ -11006,7 +11047,9 @@ class CallResolver:
         if not returned:
             return set()
         import_map = self.import_processor.import_mapping.get(module_qn, {})
-        class_qn = self._resolve_class_qn_from_type(returned, import_map, module_qn)
+        class_qn = self._resolve_class_qn_from_type(
+            returned, import_map, module_qn, allow_class_object=False
+        )
         if not class_qn or self.function_registry.get(class_qn) != NodeType.CLASS:
             return set()
         hit = self._try_resolve_method(class_qn, cs.PY_DUNDER_CALL)
