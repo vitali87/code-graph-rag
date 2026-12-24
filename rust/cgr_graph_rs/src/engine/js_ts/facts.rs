@@ -1047,9 +1047,9 @@ impl Owner<'_> {
 
 /// A file's IMPORTS entries from its import tables, as
 /// `_defer_module_import_edges` and the missing patterns queue them: each
-/// binding of the import map in its order, at its site; then each
-/// side-effect import at its; then each target the CommonJS destructuring
-/// fallback defers, at none.
+/// binding of the import map in its order, at its site; then each import
+/// that binds no local name, at its; then each target the CommonJS
+/// destructuring fallback defers, at none.
 pub fn pending_imports(imports: &Imports) -> Vec<PendingImport> {
     let sites: HashMap<&str, &ImportSite> = imports
         .sites
@@ -1064,19 +1064,10 @@ pub fn pending_imports(imports: &Imports) -> Vec<PendingImport> {
             site: sites.get(local.as_str()).map(|site| (*site).clone()),
         })
         .collect();
-    pending.extend(
-        imports
-            .side_effects
-            .iter()
-            .map(|(target, site)| PendingImport {
-                full_name: target.clone(),
-                site: Some(ImportSite {
-                    site: *site,
-                    alias: None,
-                    imported: None,
-                }),
-            }),
-    );
+    pending.extend(imports.unbound.iter().map(|(target, site)| PendingImport {
+        full_name: target.clone(),
+        site: Some(site.clone()),
+    }));
     pending.extend(imports.missing.iter().map(|target| PendingImport {
         full_name: target.clone(),
         site: None,

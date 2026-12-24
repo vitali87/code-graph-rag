@@ -1186,15 +1186,16 @@ class JsTsClassParents(NamedTuple):
 class JsTsImports(NamedTuple):
     """One JS/TS module's import tables as the import processor fills them:
     its import map, each binding's site, the names it imports from a
-    non-standard scheme and from a workspace package, its side-effect
-    imports with their sites, the relative specifiers naming no file, and
-    the IMPORTS edges the CommonJS destructuring fallback defers."""
+    non-standard scheme and from a workspace package, the imports that bind
+    no local name (a side-effect import, an `export * as ns`) with their
+    sites, the relative specifiers naming no file, and the IMPORTS edges the
+    CommonJS destructuring fallback defers."""
 
     mapping: dict[str, str]
     sites: dict[str, PropertyDict]
     bare: frozenset[str]
     package: frozenset[str]
-    side_effects: Sequence[tuple[str, PropertyDict]]
+    unbound: Sequence[tuple[str, PropertyDict]]
     unresolved: Sequence[str]
     missing: Sequence[str]
 

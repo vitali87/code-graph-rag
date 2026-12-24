@@ -56,7 +56,7 @@ from ..io_access import (
     python_locally_assigned_names,
     python_name_binding_sites,
     python_name_shadowed_at,
-    python_stream_target,
+    python_stream_targets,
     registry_match,
     scope_seed_nodes,
     string_literal,
@@ -77,10 +77,22 @@ from ..io_access.handles import (
     type_decl_handle_bindings,
 )
 from ..io_access.py_handles import (
-    inherited_python_handles,
+    PY_COMPREHENSIONS as _PY_COMPREHENSIONS,
+)
+from ..io_access.py_handles import (
+    PY_WALRUS_SCOPE_STOPS as _PY_WALRUS_SCOPE_STOPS,
+)
+from ..io_access.py_handles import (
+    inherited_python_handle_sets,
     python_binding_from_node,
     python_bound_target,
     python_handle_access,
+)
+from ..io_access.py_handles import (
+    python_in_lambda_body as _py_in_lambda_body,
+)
+from ..io_access.py_handles import (
+    python_walrus_may_not_run as _py_walrus_may_not_run,
 )
 from ..io_access.registry import LIBC_STD_STREAMS
 from ..io_access.resource_names import resource_qn
@@ -571,38 +583,6 @@ def _py_bind_names(state: _TaintMap, bindings: list[tuple[str, Taint | None]]) -
             state.pop(name, None)
 
 
-def _py_walrus_may_not_run(node: Node) -> bool:
-    # A walrus in the right operand of `and`/`or`, an arm of `x if c else
-    # y`, a comprehension, a chained comparison past its first link or an
-    # assert runs only on some paths of its statement.
-    child, parent = node, node.parent
-    while parent is not None and parent.type not in _PY_WALRUS_SCOPE_STOPS:
-        if _py_may_skip_operand(parent, child):
-            return True
-        child, parent = parent, parent.parent
-    return False
-
-
-def _py_may_skip_operand(parent: Node, child: Node) -> bool:
-    if parent.type in _PY_COMPREHENSIONS or parent.type == cs.TS_PY_ASSERT_STATEMENT:
-        # An assert's message runs only when its test fails, and `python -O`
-        # drops the whole statement.
-        return True
-    if parent.type == cs.TS_PY_BOOLEAN_OPERATOR:
-        right = parent.child_by_field_name(cs.TS_FIELD_RIGHT)
-        return right is not None and right.id == child.id
-    if parent.type == cs.TS_PY_CONDITIONAL_EXPRESSION:
-        # Named children are [consequence, condition, alternative].
-        values = parent.named_children
-        return len(values) > 1 and values[1].id != child.id
-    if parent.type == cs.TS_PY_COMPARISON_OPERATOR:
-        # `a < b < (t := c)` stops at the first false link, so only the
-        # first two operands always run.
-        links = parent.children_by_field_name(cs.TS_FIELD_OPERATORS)
-        return sum(op.start_byte < child.start_byte for op in links) > 1
-    return False
-
-
 def _py_annotation_runs(annotation: Node, deferred: bool) -> bool:
     # Annotations never evaluate at runtime under PEP 563, `if TYPE_CHECKING:`,
     # PEP 695 type aliases, or function-body variable annotations (PEP 526).
@@ -664,19 +644,6 @@ def _py_future_features(statement: Node) -> list[str]:
     return features
 
 
-def _py_in_lambda_body(node: Node) -> bool:
-    # A lambda's body runs, with names of its own, only when the lambda is
-    # called; its defaults run where it is defined.
-    child, parent = node, node.parent
-    while parent is not None and parent.type not in _PY_WALRUS_SCOPE_STOPS:
-        if parent.type == cs.TS_PY_LAMBDA:
-            body = parent.child_by_field_name(cs.FIELD_BODY)
-            if body is not None and body.id == child.id:
-                return True
-        child, parent = parent, parent.parent
-    return False
-
-
 # Python values built out of every element they hold (issue #2588): string
 # pieces, container elements and dict keys and values, splats, the awaited
 # value. The result carries the union of their taints.
@@ -705,27 +672,6 @@ _PY_FIELD_TRANSFORMS: dict[str, tuple[str, ...]] = {
     cs.TS_PY_ATTRIBUTE: (cs.FIELD_OBJECT,),
     cs.TS_PY_SUBSCRIPT: (cs.FIELD_VALUE,),
 }
-_PY_COMPREHENSIONS = frozenset(
-    {
-        cs.TS_PY_LIST_COMPREHENSION,
-        cs.TS_PY_SET_COMPREHENSION,
-        cs.TS_PY_DICTIONARY_COMPREHENSION,
-        cs.TS_PY_GENERATOR_EXPRESSION,
-    }
-)
-# Where the expression a walrus sits in ends: a statement, or a body.
-_PY_WALRUS_SCOPE_STOPS = frozenset(
-    {
-        cs.TS_PY_EXPRESSION_STATEMENT,
-        cs.TS_PY_IF_STATEMENT,
-        cs.TS_PY_ELIF_CLAUSE,
-        cs.TS_PY_WHILE_STATEMENT,
-        cs.TS_PY_FOR_STATEMENT,
-        cs.TS_PY_RETURN_STATEMENT,
-        cs.TS_PY_BLOCK,
-        cs.TS_PY_MODULE,
-    }
-)
 # What uses its operands' values only after every operand ran.
 _PY_USES_AFTER_OPERANDS = frozenset(
     {cs.TS_PY_CALL, cs.TS_PY_RETURN_STATEMENT, cs.TS_PY_AUGMENTED_ASSIGNMENT}
@@ -880,7 +826,7 @@ _FLAT_LOOP_TYPES = frozenset(
         cs.TS_JS_WHILE_STATEMENT,
         cs.TS_ENHANCED_FOR_STATEMENT,
         cs.TS_CPP_FOR_RANGE_LOOP,
-        "for_expression",
+        cs.TS_RS_FOR_EXPRESSION,
         "while_expression",
         "foreach_statement",
     }
@@ -3310,9 +3256,23 @@ class FlowProcessor:
             # ponytail: two passes, not a full fixpoint; iterate to stability
             # only if deeper loop-carried taint chains ever matter. Edges are
             # MERGE-idempotent, so the re-walk never duplicates graph edges.
-            once = self._walk_stmt(body, dict(state), ctx)
-            merged = self._merge([state, once])
-            twice = self._walk_stmt(body, dict(merged), ctx)
+            # A for target rebinds on every iteration, including the
+            # second pass. Leave the zero-iteration path untouched (#3664).
+            target = node.child_by_field_name(cs.TS_FIELD_LEFT)
+            keys = (
+                [_py_handle_key(name) for name in _py_pattern_names(target)]
+                if target is not None
+                else []
+            )
+
+            def iteration(incoming: _TaintMap) -> _TaintMap:
+                local = dict(incoming)
+                for key in keys:
+                    local.pop(key, None)
+                return self._walk_stmt(body, local, ctx)
+
+            once = iteration(state)
+            twice = iteration(self._merge([state, once]))
             state = self._merge([state, twice])
         for clause in node.children:
             if clause.type == cs.TS_PY_ELSE_CLAUSE:
@@ -3444,7 +3404,14 @@ class FlowProcessor:
             scope, local = found
             with self._py_comprehension_locals(local):
                 taint = self._py_value_taint(value, scope, ctx)
+        key = _py_handle_key(bound)
+        previous = state.get(key)
+        self._bind_py_handle(node, state, ctx)
         if _py_walrus_may_not_run(node):
+            if previous is not None:
+                state[key] = (
+                    _merge_taint(previous, state[key]) if key in state else previous
+                )
             # Short-circuited walrus MAY leave the previous binding intact.
             taint = _merge_optional_taints(state.get(bound), taint)
         if taint is not None:
@@ -3823,19 +3790,7 @@ class FlowProcessor:
             return
         sink = registry_match(ctx.write_sinks, raw, ctx.import_map)
         if sink is not None:
-            dst = self._write_sink_target(node, sink, ctx)
-            if dst is None:
-                return
-            kind, dst_identity = dst
-            # The stream argument is where the data goes, not data itself.
-            stream_via = (
-                None
-                if sink.stream_kw is None
-                else VIA_KW_FORMAT.format(name=sink.stream_kw)
-            )
-            for taint, via in arg_taints:
-                if via != stream_via:
-                    self._emit_taint_to_sink(taint, kind, dst_identity, ctx.caller_qn)
+            self._emit_write_sink(node, sink, arg_taints, ctx)
             return
         if self._flow_into_py_handles(node, tainted, arg_taints, ctx):
             return
@@ -3868,8 +3823,8 @@ class FlowProcessor:
         # Enclosing-scope handles (`self.conn`, module `f`) unless rebound locally.
         local_names = python_locally_assigned_names(caller_node)
         return {
-            _py_handle_key(name): Taint(frozenset({binding}), frozenset())
-            for name, binding in inherited_python_handles(
+            _py_handle_key(name): Taint(bindings, frozenset())
+            for name, bindings in inherited_python_handle_sets(
                 caller_node, ctx.import_map, self._py_handle_ctors
             ).items()
             if name not in local_names
@@ -3938,18 +3893,39 @@ class FlowProcessor:
             for i in range(width)
         ]
 
+    def _emit_write_sink(
+        self,
+        node: Node,
+        sink: IOSink,
+        arg_taints: list[tuple[Taint, str]],
+        ctx: _FlowCtx,
+    ) -> None:
+        targets = self._write_sink_targets(node, sink, ctx)
+        if not targets:
+            return
+        # The stream argument is where the data goes, not data itself.
+        stream_via = (
+            None
+            if sink.stream_kw is None
+            else VIA_KW_FORMAT.format(name=sink.stream_kw)
+        )
+        data_taints = [taint for taint, via in arg_taints if via != stream_via]
+        for kind, dst_identity in targets:
+            for taint in data_taints:
+                self._emit_taint_to_sink(taint, kind, dst_identity, ctx.caller_qn)
+
     @staticmethod
-    def _write_sink_target(
+    def _write_sink_targets(
         node: Node, sink: IOSink, ctx: _FlowCtx
-    ) -> tuple[ResourceKind, str] | None:
+    ) -> tuple[tuple[ResourceKind, str], ...]:
         if sink.stream_kw is None:
-            return sink.kind, literal_target(node, sink.target_arg, sink.target_kw)
+            return ((sink.kind, literal_target(node, sink.target_arg, sink.target_kw)),)
         # `print(x, file=...)` writes where `file=` says (issue #2776); a
         # named stream's binding is looked up in the enclosing scope.
         ctor_by_name = {
             c.callee: c for c in IO_HANDLE_CONSTRUCTORS.get(ctx.language, ())
         }
-        return python_stream_target(node, sink, ctx.import_map, ctor_by_name)
+        return python_stream_targets(node, sink, ctx.import_map, ctor_by_name)
 
     def _flow_arg_into_callee(
         self,

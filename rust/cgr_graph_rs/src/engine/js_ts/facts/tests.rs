@@ -584,7 +584,14 @@ fn the_imports_are_the_maps_in_order_then_the_side_effects_then_the_fallbacks() 
             ("n2".to_owned(), "proj.b.x".to_owned()),
         ],
         sites: vec![("n2".to_owned(), site(2)), ("n1".to_owned(), site(1))],
-        side_effects: vec![("proj.c".to_owned(), (3, 0, 3, 12))],
+        unbound: vec![(
+            "proj.c".to_owned(),
+            ImportSite {
+                site: (3, 0, 3, 12),
+                alias: None,
+                imported: None,
+            },
+        )],
         missing: vec!["proj.d".to_owned()],
         ..Imports::default()
     };

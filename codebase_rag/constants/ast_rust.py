@@ -64,6 +64,7 @@ RS_FIELD_FIELD = "field"
 TS_RS_LET_DECLARATION = "let_declaration"
 TS_RS_PARAMETER = "parameter"
 TS_RS_SELF_PARAMETER = "self_parameter"
+TS_RS_TUPLE_STRUCT_PATTERN = "tuple_struct_pattern"
 TS_RS_REFERENCE_PATTERN = "reference_pattern"
 TS_RS_REF_PATTERN = "ref_pattern"
 TS_RS_MUT_PATTERN = "mut_pattern"
@@ -83,6 +84,9 @@ TS_RS_MATCH_ARM = "match_arm"
 # `&s` / `&mut s`: a borrow is value-preserving, unwrapped by the lean flow
 # walk so the referent's taint carries through (issue #714).
 TS_RS_REFERENCE_EXPRESSION = "reference_expression"
+TS_RS_FOR_EXPRESSION = "for_expression"
+TS_RS_LET_CONDITION = "let_condition"
+TS_RS_TYPE_BINDING = "type_binding"
 # A Rust call node whose callee is descended for chain flattening: a plain call
 # or a turbofish generic_function (`f::<T>()`).
 RS_CALL_OR_GENERIC_FN = (TS_RS_CALL_EXPRESSION, TS_GENERIC_FUNCTION)
@@ -396,6 +400,11 @@ RS_ITER_NEUTRAL_HOPS = frozenset(
 )
 # Sequence containers whose FIRST generic argument is the element type.
 RS_ELEMENT_CONTAINERS = frozenset({"Vec", "VecDeque"})
+RS_ITER_TYPES = frozenset({"Iter", "IterMut", "IntoIter"})
+RS_ITER_TRAIT = "Iterator"
+RS_ITER_ITEM = "Item"
+RS_ITER_NEXT = "next"
+RS_PAYLOAD_VARIANTS = {"Option": "Some", "Result": "Ok"}
 TS_RS_ARRAY_TYPE = "array_type"
 
 # `self: Box<Self>`: the receiver spelt as a typed `parameter` whose pattern

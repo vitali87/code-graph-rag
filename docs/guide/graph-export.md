@@ -102,6 +102,12 @@ repo-relative. Two exports of the same source state with the same analyzer
 version and capture configuration are byte-identical, wherever the repo is
 checked out.
 
+With `--capture io`, the index links client URLs to matching endpoints and
+anchors HTTP and RPC implementations to operations in indexed contract
+files. These `RESOLVES_TO` edges use the same matching rules as the live
+graph. Only resources in this snapshot can participate, so links across
+separate repositories require a shared graph.
+
 Alongside the artifacts, `manifest.json` records the provenance: the source
 commit and a dirty-tree flag (null when the target is not a git repository),
 the analyzer version, the sha256 of the codec schema, the capture
@@ -156,3 +162,18 @@ changes, so a diff can also say the analyzer sees less than it used to.
 Renames report as remove plus add in this first cut. Artifacts recorded
 under different codec schemas refuse to diff (exit 2): field semantics may
 differ between schema versions, so the comparison would be meaningless.
+
+The manifests must also record the same effective capture selection. If
+they differ, `diff-index` exits 2 and lists the labels and relationships
+unique to each snapshot. To compare only the shared categories, run
+
+```bash
+cgr diff-index --old ./snapshot-a --new ./snapshot-b --allow-capture-mismatch
+```
+
+The JSON delta lists excluded labels and relationships in
+`capture.old_only` and `capture.new_only`. If only one index captured
+`FLOWS_TO`, the diff omits the flow coverage fields and still compares
+module counts. An empty structural delta then means the **shared** facts
+are unchanged. The flag still requires matching schemas and valid capture
+metadata in both manifests.

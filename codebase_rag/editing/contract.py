@@ -26,7 +26,7 @@ from loguru import logger
 
 from .. import constants as cs
 from ..graph_query import QueryFn
-from ..structural_delta import StructuralDelta, TestReach, observe
+from ..structural_delta import Snapshot, StructuralDelta, TestReach, observe
 from ..types_defs import ReingestReport
 from .transaction import (
     TransactionConflict,
@@ -884,6 +884,8 @@ def measure(
     reingest: Reingest,
     declared_renames: Iterable[tuple[str, str]] = (),
     reshaped_renames: Iterable[tuple[str, str]] = (),
+    *,
+    snapshot_observer: Callable[[Snapshot, Snapshot], None] | None = None,
 ) -> StructuralDelta:
     """The delta of files an operation just wrote, through the re-ingest.
 
@@ -905,6 +907,7 @@ def measure(
         declared_renames=frozenset(declared_renames),
         reshaped_renames=frozenset(reshaped_renames),
         base_source=_transaction_base_source(repo_root, tx_id) if tx_id else None,
+        snapshot_observer=snapshot_observer,
     )
 
 
