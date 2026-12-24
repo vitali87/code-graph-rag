@@ -91,7 +91,7 @@ With the `io` capture group enabled, a route handler such as
 `EXPOSES` edge, and a client call like
 `requests.get("http://user-service:8000/users/42")` becomes a network
 resource connected to its caller by `READS_FROM`/`WRITES_TO`. After each
-indexing run, literal client URLs are matched against the endpoint path
+indexing run, known client URLs are matched against the endpoint path
 templates in the graph (`{id}` matches one path segment) and linked with
 `RESOLVES_TO`, so a request in one service traces to the handler in
 another:
@@ -109,8 +109,8 @@ RETURN caller.qualified_name, handler.qualified_name
 
 ![Both services indexed with --capture io, then the query in mgconsole linking order-service's fetch_user to user-service's get_user handler](../assets/demos/multi-project-tracing.gif)
 
-Matching uses the URL path only: dynamic (non-literal) URLs and requests
-whose paths match no known template stay unlinked.
+Matching uses the URL path. Requests stay unlinked when the URL cannot
+be determined or its path matches no known template.
 
 ### Cross-service edges
 
@@ -146,14 +146,23 @@ segments and `{...slug?}` also accepts an empty tail. The indexer reads
 source files and never runs framework configuration.
 
 A client URL links to an endpoint when its path matches the endpoint's
-template. Python and JS/TS URLs may be built: an f-string or template
-literal substitution, or any non-literal operand of a `+`, stands for one
-path segment (`"/orders/" + id` reads `/orders/{id}`), and a module-level
-string constant bound once (`BASE = "http://localhost:5000"`, a JS/TS
-`const`) folds in as literal text, so `f"{BASE}/users/{uid}"` and
-`BASE + "/users"` link. A URL whose base is a parameter, a local or any
-other computed value stays unlinked and shows up as an unresolved
-dependency rather than as a wrong link. RPC and dispatch resources join
+template. With `--capture io`, Python and JS/TS clients can use a string
+constant defined once in the same file or imported by name from a
+first-party module. For example, if `settings.py` defines
+`API = "http://users:8000"`, then `from settings import API` followed by
+`requests.get(f"{API}/users/{uid}")` records
+`http://users:8000/users/{uid}`. A template substitution or unknown part
+of a concatenation can stand for a path segment. The `constants` capture
+group is optional.
+
+The index also reads Go string constants, Java `static final` fields in
+`new URL(...)` and C# `const` fields in HTTP client calls. It combines an
+HTTPX `base_url` or Axios `baseURL` with a relative path. In Go, a
+`NewRequest` URL counts when a recognised HTTP client sends the request
+with `Do`. An environment variable's default cannot establish a host.
+Shadowed or reassigned names can leave a placeholder or `<dynamic>`.
+
+RPC and dispatch resources join
 their callers directly (`READS_FROM`/`WRITES_TO` on the resource itself)
 and need no `RESOLVES_TO`.
 

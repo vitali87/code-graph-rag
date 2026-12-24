@@ -76,6 +76,7 @@ from ..io_access.handles import (
     resolve_lean_handles,
     type_decl_handle_bindings,
 )
+from ..io_access.models import PYTHON_URL_GRAMMAR
 from ..io_access.py_handles import (
     inherited_python_handles,
     python_binding_from_node,
@@ -95,6 +96,7 @@ from ..io_access.shared import (
     resolve_sink,
     stream_chain,
 )
+from ..io_access.url_resolution import RequestUrls
 from ..py.ast_analyzer import under_type_checking
 from ..py.patterns import case_always_matches
 from ..semantic_call_join import call_site_key
@@ -1139,7 +1141,9 @@ class FlowProcessor:
         selection: CaptureSelection,
         function_locations: dict[FunctionSpanKey, FunctionLocation] | None = None,
         project_name: str | None = None,
+        urls: RequestUrls | None = None,
     ) -> None:
+        self._urls = urls or RequestUrls({}, None)
         self.ingestor = ingestor
         self._import_processor = import_processor
         # Scopes a same-origin URL's resource exactly as the I/O pass does, so
@@ -2066,10 +2070,22 @@ class FlowProcessor:
         if not args:
             return
         self._apply_csharp_out_writes(node, args, tainted, jc)
+        if request := self._urls.client_request(
+            node, raw, jc.descriptor.url_grammar, jc.flow.import_map
+        ):
+            direction, identity = request
+            if direction != IODirection.READ:
+                for _, taint in args:
+                    if taint:
+                        self._emit_taint_to_sink(
+                            taint, ResourceKind.NETWORK, identity, jc.flow.caller_qn
+                        )
+            return
         if (sink := self._js_match_sink(raw, jc.flow.write_sinks, jc)) is not None:
             self._js_emit_sink_flows(node, sink, args, jc)
             return
-        if handles and self._emit_handle_write(raw, args, handles, jc):
+        # A tainted write through a bound resource handle (issue #1204).
+        if handles and self._emit_handle_write(node, raw, args, handles, jc):
             return
         callee = self._resolve(raw, jc.flow, call_node=node)
         if callee is None:
@@ -2080,6 +2096,9 @@ class FlowProcessor:
             return
         self._js_emit_arg_edges(node, callee, args, jc)
 
+    def _js_target(self, node: Node, sink: IOSink, jc: _JsCtx) -> str:
+        return self._urls.target_identity(node, sink, jc.descriptor, jc.flow.import_map)
+
     def _js_emit_sink_flows(
         self,
         node: Node,
@@ -2087,9 +2106,7 @@ class FlowProcessor:
         args: list[tuple[str, Taint | None]],
         jc: _JsCtx,
     ) -> None:
-        dst_identity = literal_target(
-            node, sink.target_arg, sink.target_kw, descriptor=jc.descriptor
-        )
+        dst_identity = self._js_target(node, sink, jc)
         for _via, taint in args:
             if taint is not None:
                 self._emit_taint_to_sink(
@@ -2111,6 +2128,7 @@ class FlowProcessor:
         self, rhs: Node | None, handles: _HandleMap, jc: _JsCtx
     ) -> frozenset[HandleBinding]:
         env = HandleResolveEnv(
+            urls=self._urls,
             descriptor=jc.descriptor,
             tables=jc.handles,
             import_map=jc.flow.import_map,
@@ -2123,6 +2141,7 @@ class FlowProcessor:
 
     def _emit_handle_write(
         self,
+        node: Node,
         raw: str,
         args: list[tuple[str, Taint | None]],
         handles: _HandleMap,
@@ -2143,7 +2162,12 @@ class FlowProcessor:
             for _via, taint in args:
                 if taint is not None:
                     self._emit_taint_to_sink(
-                        taint, binding.kind, binding.identity, jc.flow.caller_qn
+                        taint,
+                        binding.kind,
+                        self._urls.handle_identity(
+                            node, binding, jc.descriptor, method
+                        ),
+                        jc.flow.caller_qn,
                     )
         return emitted
 
@@ -2472,7 +2496,7 @@ class FlowProcessor:
         if (sink := self._js_match_sink(raw, jc.flow.write_sinks, jc)) is not None:
             self._emit_dart_sink_args(selector, sink, args, jc.flow.caller_qn)
             return
-        if handles and self._emit_handle_write(raw, args, handles, jc):
+        if handles and self._emit_handle_write(selector, raw, args, handles, jc):
             return
         self._dart_walk_read_callbacks(raw, selector, tainted, handles, jc)
         callee = self._resolve(raw, jc.flow)
@@ -2978,6 +3002,15 @@ class FlowProcessor:
         return HandleBinding(kind=hit[0], identity=hit[1]) if hit is not None else None
 
     def _js_read_source(self, node: Node, raw: str, jc: _JsCtx) -> HandleBinding | None:
+        if request := self._urls.client_request(
+            node, raw, jc.descriptor.url_grammar, jc.flow.import_map
+        ):
+            direction, identity = request
+            return (
+                HandleBinding(ResourceKind.NETWORK, identity)
+                if direction != IODirection.WRITE
+                else None
+            )
         sink = self._js_match_sink(raw, jc.flow.read_sinks, jc)
         if sink is None:
             return None
@@ -2987,9 +3020,7 @@ class FlowProcessor:
             and mode_direction(node, sink, jc.descriptor) == IODirection.WRITE
         ):
             return None
-        identity = literal_target(
-            node, sink.target_arg, sink.target_kw, descriptor=jc.descriptor
-        )
+        identity = self._js_target(node, sink, jc)
         return HandleBinding(kind=sink.kind, identity=identity)
 
     @staticmethod
@@ -3916,7 +3947,7 @@ class FlowProcessor:
             for handles in self._py_handle_views(tainted)
             if (
                 access := python_handle_access(
-                    node, ctx.import_map, self._py_handle_ctors, handles
+                    node, ctx.import_map, self._py_handle_ctors, handles, self._urls
                 )
             )
             is not None
@@ -3938,12 +3969,16 @@ class FlowProcessor:
             for i in range(width)
         ]
 
-    @staticmethod
     def _write_sink_target(
-        node: Node, sink: IOSink, ctx: _FlowCtx
+        self, node: Node, sink: IOSink, ctx: _FlowCtx
     ) -> tuple[ResourceKind, str] | None:
         if sink.stream_kw is None:
-            return sink.kind, literal_target(node, sink.target_arg, sink.target_kw)
+            identity = self._urls.network_identity(
+                node, sink, PYTHON_URL_GRAMMAR, ctx.import_map
+            )
+            return sink.kind, identity if identity is not None else literal_target(
+                node, sink.target_arg, sink.target_kw
+            )
         # `print(x, file=...)` writes where `file=` says (issue #2776); a
         # named stream's binding is looked up in the enclosing scope.
         ctor_by_name = {
@@ -4676,8 +4711,8 @@ class FlowProcessor:
                 return names[index]
         return None
 
-    @staticmethod
     def _source_binding(
+        self,
         call_node: Node,
         raw_name: str,
         import_map: dict[str, str],
@@ -4686,7 +4721,11 @@ class FlowProcessor:
         sink = registry_match(read_sinks, raw_name, import_map)
         if sink is None:
             return None
-        identity = literal_target(call_node, sink.target_arg, sink.target_kw)
+        identity = self._urls.network_identity(
+            call_node, sink, PYTHON_URL_GRAMMAR, import_map
+        )
+        if identity is None:
+            identity = literal_target(call_node, sink.target_arg, sink.target_kw)
         return HandleBinding(kind=sink.kind, identity=identity)
 
     def _emit_resource_flow(

@@ -328,3 +328,303 @@ def test_unresolved_and_non_url_expressions_do_not_fold(tmp_path: Path) -> None:
         kind="FILE",
     )
     assert _urls(file_acc, "load") == {DYNAMIC_TARGET}
+
+
+def test_python_constant_client_urls(tmp_path: Path) -> None:
+    accesses = _accesses(
+        tmp_path,
+        {
+            "settings.py": """API_URL = "http://inventory:9000"
+""",
+            "app.py": """import requests, httpx, os
+from settings import API_URL as INVENTORY
+BASE = "https://api.stripe.com"
+PAYMENTS = os.environ.get("PAYMENTS_URL", "http://payments:8080")
+api = httpx.Client(base_url=INVENTORY)
+def charge(): return requests.post(f"{BASE}/v1/charges")
+def refund(rid): return requests.post(BASE + "/v1/refunds/" + rid)
+def health(): return httpx.Client(base_url="http://inventory:9000").get("/health")
+def imported(): return requests.get(INVENTORY + "/status")
+def stock(): return api.get("/stock")
+def orders(oid):
+    c = httpx.Client(base_url=BASE + "/v1")
+    return c.get(f"/orders/{oid}")
+def pay(): return requests.post(f"{PAYMENTS}/pay")
+""",
+        },
+        "python",
+    )
+    assert _urls(accesses, "charge") == {"https://api.stripe.com/v1/charges"}
+    assert _urls(accesses, "refund") == {"https://api.stripe.com/v1/refunds/{rid}"}
+    assert _urls(accesses, "pay") == {"{PAYMENTS}/pay"}
+    assert _urls(accesses, "health") == {"http://inventory:9000/health"}
+    assert _urls(accesses, "stock") == {"http://inventory:9000/stock"}
+    assert _urls(accesses, "imported") == {"http://inventory:9000/status"}
+    assert _urls(accesses, "orders") == {"https://api.stripe.com/v1/orders/{oid}"}
+
+
+def test_javascript_constant_client_urls(tmp_path: Path) -> None:
+    accesses = _accesses(
+        tmp_path,
+        {
+            "config.js": """export const API = "https://api.github.com";
+""",
+            "web.js": """import { API as HOST } from "./config";
+import axios from "axios";
+const git = axios.create({baseURL: HOST + "/v1/"});
+export function repos(user) { return fetch(`${HOST}/users/${user}/repos`); }
+export function branch(n) { return git.get("/branch/" + n); }
+export function local() {
+    const service = axios.create({baseURL: "https://local"});
+    return service.post("/resource", {});
+}
+""",
+        },
+        "javascript",
+    )
+    assert _urls(accesses, "repos") == {"https://api.github.com/users/{user}/repos"}
+    assert _urls(accesses, "branch") == {"https://api.github.com/v1/branch/{n}"}
+    assert _urls(accesses, "local") == {"https://local/resource"}
+
+
+def test_go_constant_client_urls(tmp_path: Path) -> None:
+    accesses = _accesses(
+        tmp_path,
+        {
+            "metrics.go": """package metrics
+import "net/http"
+const metricsURL = "http://metrics:9090/api/v1/query"
+const (
+    root = `http://metrics:9090`
+    base = root + "/api"
+)
+func Scrape() { http.Get(metricsURL) }
+func Detail(id string) { http.Get(base + "/stats/" + id) }
+func Send(id string) {
+    req, _ := http.NewRequest("GET", base + "/jobs/" + id, nil)
+    http.DefaultClient.Do(req)
+}
+""",
+        },
+        "go",
+    )
+    assert _urls(accesses, "Scrape") == {"http://metrics:9090/api/v1/query"}
+    assert _urls(accesses, "Detail") == {"http://metrics:9090/api/stats/{id}"}
+    assert _urls(accesses, "Send") == {"http://metrics:9090/api/jobs/{id}"}
+
+
+def test_client_base_cannot_override_an_absolute_url_or_supply_an_unknown_path(
+    tmp_path: Path,
+) -> None:
+    accesses = _accesses(
+        tmp_path,
+        {
+            "calls.py": """import httpx
+client = httpx.AsyncClient(base_url="https://api.example/v1")
+async def direct(): return await client.get("https://other.example/status")
+async def variable(url): return await client.get(url)
+async def relative(uid): return await client.request("GET", url=f"/users/{uid}")
+async def rebound(client): return await client.get("/not-ours")
+"""
+        },
+        "python",
+    )
+    assert _urls(accesses, "direct") == {"https://other.example/status"}
+    assert _urls(accesses, "relative") == {"https://api.example/v1/users/{uid}"}
+    assert _urls(accesses, "variable") == {DYNAMIC_TARGET}
+    assert not _urls(accesses, "rebound")
+
+
+def test_imported_constant_keeps_shadow_and_dynamic_guards(tmp_path: Path) -> None:
+    py = _accesses(
+        tmp_path / "py",
+        {
+            "config.py": """import os
+HOST = "https://unsafe.example"
+OTHER = os.environ.get("URL", "https://fallback.example")
+X = "https://one"
+X = "https://two"
+""",
+            "main.py": """from config import HOST, OTHER, X
+import httpx
+def shadow(HOST): return httpx.get(f"{HOST}/health")
+def env(): return httpx.get(OTHER + "/path")
+def multiple(): return httpx.get(X)
+""",
+        },
+        "python",
+    )
+    assert _urls(py, "shadow") == {"{HOST}/health"}
+    assert _urls(py, "env") == {"{OTHER}/path"}
+    assert _urls(py, "multiple") == {DYNAMIC_TARGET}
+    js = _accesses(
+        tmp_path / "ts",
+        {
+            "config.ts": 'export const HOST = "https://unsafe.example";\n',
+            "client.ts": """import { HOST } from "./config";
+export function shadow(HOST: string) { return fetch(HOST + "/health"); }
+""",
+        },
+        "typescript",
+    )
+    assert _urls(js, "shadow") == {"{HOST}/health"}
+
+
+def test_go_shadowed_const_and_an_unsent_request(tmp_path: Path) -> None:
+    accesses = _accesses(
+        tmp_path,
+        {
+            "client.go": """package client
+import "net/http"
+const host = "https://api.example"
+func Load(host string) { http.Get(host + "/items") }
+func Build() { http.NewRequest("GET", host + "/items", nil) }
+"""
+        },
+        "go",
+    )
+    assert _urls(accesses, "Load") == {"{host}/items"}
+    assert not _urls(accesses, "Build")
+
+
+def test_java_class_constant_url(tmp_path: Path) -> None:
+    accesses = _accesses(
+        tmp_path,
+        {
+            "Api.java": """import java.net.URL;
+public class Api {
+    static final String BASE = "https://java.example";
+    public void read(String id) throws Exception {
+        URL url = new URL(BASE + "/jobs/" + id);
+        url.openStream();
+    }
+}
+"""
+        },
+        "java",
+    )
+    assert _urls(accesses, "read(String)") == {"https://java.example/jobs/{id}"}
+
+
+def test_c_sharp_class_constant_url(tmp_path: Path) -> None:
+    accesses = _accesses(
+        tmp_path,
+        {
+            "Client.cs": """using System.Net.Http;
+class Client {
+    const string Host = "https://cs.example";
+    void Read(string id) {
+        var client = new HttpClient();
+        client.GetAsync(Host + "/jobs/" + id);
+    }
+}
+"""
+        },
+        "c_sharp",
+    )
+    assert _urls(accesses, "Read(string)") == {"https://cs.example/jobs/{id}"}
+
+
+def test_url_client_scope_and_explicit_overrides(tmp_path: Path) -> None:
+    js = _accesses(
+        tmp_path / "js",
+        {
+            "client.js": """import axios from "axios";
+const baseURL = "https://service";
+const api = axios.create({baseURL});
+const uncertain = axios.create({baseURL, ...opts});
+function ok() { return api.get("ok"); }
+function override() { return api.get("https://other.example/items"); }
+function options() { return uncertain.get("items"); }
+function shadow(apiProxy) { return apiProxy.get("/not-the-api"); }
+function define() { const hidden = axios.create({baseURL}); }
+function use() { return hidden.get("no"); }
+"""
+        },
+        "javascript",
+    )
+    assert _urls(js, "ok") == {"https://service/ok"}
+    assert _urls(js, "override") == {"https://other.example/items"}
+    assert not _urls(js, "use") | _urls(js, "shadow") | _urls(js, "options")
+
+
+def test_go_request_requires_http_client_and_the_original_request(
+    tmp_path: Path,
+) -> None:
+    accesses = _accesses(
+        tmp_path,
+        {
+            "client.go": """package client
+import h "net/http"
+import "context"
+const jobs = "https://jobs.example"
+func Post(client *h.Client, ctx context.Context) {
+    req, _ := h.NewRequestWithContext(ctx, h.MethodPost, jobs + "/new", nil)
+    client.Do(req)
+}
+func Read() {
+    c := &h.Client{}
+    req, _ := h.NewRequest("GET", jobs, nil)
+    c.Do(req)
+}
+func Changed(r *h.Request) {
+    req, _ := h.NewRequest("GET", jobs, nil)
+    req = r
+    h.DefaultClient.Do(req)
+}
+type Fake struct{}
+func (f Fake) Do(r *h.Request) {}
+func Other(c Fake) {
+    req, _ := h.NewRequest("GET", jobs, nil)
+    c.Do(req)
+}
+"""
+        },
+        "go",
+    )
+    assert accesses.get("Post") == {("WRITES_TO", "https://jobs.example/new")}
+    assert accesses.get("Read") == {("READS_FROM", "https://jobs.example")}
+    assert not _urls(accesses, "Changed") | _urls(accesses, "Other")
+
+
+def test_axios_factory_must_name_the_import(tmp_path: Path) -> None:
+    js = _accesses(
+        tmp_path,
+        {
+            "custom.js": """function make(axios) {
+    const c = axios.create({baseURL: "https://not-axios.example"});
+    return c.get("/unknown");
+}
+"""
+        },
+        "javascript",
+    )
+    assert not _urls(js, "make")
+
+
+def test_axios_request_config_and_changed_defaults(tmp_path: Path) -> None:
+    js = _accesses(
+        tmp_path,
+        {
+            "client.js": """import axios from "axios";
+const api = axios.create({baseURL: "https://svc/v1"});
+const edited = axios.create({baseURL: "https://svc/v1"});
+edited.defaults.baseURL = "https://svc/v2";
+function post(payload) { api.post("/jobs", payload, {baseURL: "https://svc/v2"}); }
+function read() { api.get("/jobs", {"baseURL": "https://other"}); }
+function remove() { api.delete("/jobs", {baseURL: "https://svc/v3"}); }
+function send() { api.put("/jobs", {baseURL: "https://data"}); }
+function unknown(opts) { api.patch("/jobs", {}, {...opts}); }
+function untouched() { api.get("/jobs", {timeout: 5}); }
+function changed() { edited.post("/jobs", {}); }
+function overridden() { edited.post("/jobs", {}, {baseURL: "https://other"}); }
+"""
+        },
+        "javascript",
+    )
+    assert _urls(js, "post") == {"https://svc/v2/jobs"}
+    assert _urls(js, "read") == {"https://other/jobs"}
+    assert _urls(js, "remove") == {"https://svc/v3/jobs"}
+    assert _urls(js, "send") == _urls(js, "untouched") == {"https://svc/v1/jobs"}
+    assert _urls(js, "unknown") == _urls(js, "changed") == {DYNAMIC_TARGET}
+    assert _urls(js, "overridden") == {"https://other/jobs"}

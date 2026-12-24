@@ -3248,6 +3248,7 @@ class CallProcessor:
             selection=selection,
             function_locations=self.function_locations,
             project_name=project_name,
+            urls=self._io_processor.urls,
         )
 
     def _emit_rel(

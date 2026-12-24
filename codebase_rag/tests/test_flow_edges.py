@@ -661,3 +661,39 @@ def test_closure_capture_negative_and_non_capture_controls(tmp_path: Path) -> No
         "K_KWLBL",
     ):
         assert not _has_env_to_stdout(edges, key), key
+
+
+def test_client_url_flows_use_the_same_resource_as_the_request(tmp_path: Path) -> None:
+    if "javascript" not in load_parsers()[0]:
+        pytest.skip("javascript parser not available")
+    files = {
+        "config.js": """export const API = "https://service";
+""",
+        "web.js": """import { API } from "./config";
+import axios from "axios";
+const client = axios.create({baseURL: API});
+function write() { const input = process.env.INPUT; return axios.post(API + "/jobs", input); }
+function submit() { const input = process.env.OTHER; return client.post("/batch", input); }
+""",
+        "settings.py": """API = "https://service"
+""",
+        "app.py": """import requests, httpx, os
+from settings import API
+client = httpx.Client(base_url=API)
+def send():
+    requests.post(API + "/upload", data=os.getenv("SECRET"))
+def push():
+    client.post("/data", data=os.getenv("TOKEN"))
+def read():
+    print(requests.get(f"{API}/read"))
+""",
+    }
+    pairs = {(src, dst) for src, dst, _ in _run_flow(tmp_path, files)}
+    api = "resource::NETWORK::https://service"
+    assert pairs == {
+        ("resource::ENV::INPUT", f"{api}/jobs"),
+        ("resource::ENV::OTHER", f"{api}/batch"),
+        ("resource::ENV::SECRET", f"{api}/upload"),
+        ("resource::ENV::TOKEN", f"{api}/data"),
+        (f"{api}/read", "resource::STDOUT::<dynamic>"),
+    }
