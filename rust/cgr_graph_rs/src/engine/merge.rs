@@ -530,7 +530,12 @@ impl Namer<'_> {
         let naming = self.inputs.naming;
         let dot_suffix = self.inputs.dot_suffix;
         let mut qn = naming.base_name(self.inputs.project_name, file, dot_suffix);
-        if suffix(file.name, dot_suffix) == naming.notebook_suffix {
+        // A script claimed by its shebang has no grammar suffix to strip.
+        // Keep an unknown suffix as part of the name, just as Python does.
+        let extension = suffix(file.name, dot_suffix);
+        if extension == naming.notebook_suffix
+            || (!extension.is_empty() && !naming.languages.contains_key(extension))
+        {
             qn = naming.own_extension(&qn, file.name, dot_suffix);
         }
         if self.has_other_language_sibling(file, listing)? {

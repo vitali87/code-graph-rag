@@ -70,6 +70,8 @@ from .language_spec import (
     get_indexed_language,
     get_language_for_extension,
     get_language_spec,
+    indexed_path_language,
+    parser_extension,
     sql_object_reference_name,
 )
 from .name_partners import DiscardingIngestor, NamePartners
@@ -279,14 +281,14 @@ def _stored_strings(value: object) -> list[str]:
     )
 
 
-def _stored_language(path: object) -> cs.SupportedLanguage | None:
-    # The language a stored definition was indexed as, from its file's
-    # extension: a notebook's cells are Python (PR #3956 review).
-    return (
-        get_indexed_language(PurePosixPath(path).suffix)
-        if isinstance(path, str)
-        else None
-    )
+def _stored_language(
+    path: ResultValue | None, repo_path: Path | None = None
+) -> cs.SupportedLanguage | None:
+    if not isinstance(path, str):
+        return None
+    if repo_path is not None:
+        return indexed_path_language(repo_path, path)
+    return get_indexed_language(PurePosixPath(path).suffix)
 
 
 def _julia_module_name(node: Node) -> str | None:
@@ -6116,7 +6118,9 @@ class GraphUpdater:
         self.function_registry[qn] = node_type
         # Its file's language, as parsing records it: a re-parsed caller fans
         # out only over the variants of its own language (issue #3954).
-        if (language := _stored_language(row.get(cs.KEY_PATH))) is not None:
+        if (
+            language := _stored_language(row.get(cs.KEY_PATH), self.repo_path)
+        ) is not None:
             self.function_registry.mark_language(qn, language)
         # A `@line` variant rejoins its natural qn's duplicate list: a call
         # into the name fans out to every same-named definition, and one read
@@ -6160,7 +6164,10 @@ class GraphUpdater:
         self.function_registry.index_name(qn, name)
 
     def _rehydrate_js_ts_modifiers(self, qn: str, row: ResultRow) -> None:
-        if _stored_language(row.get(cs.KEY_PATH)) not in cs.JS_TS_LANGUAGES:
+        if (
+            _stored_language(row.get(cs.KEY_PATH), self.repo_path)
+            not in cs.JS_TS_LANGUAGES
+        ):
             return
         stored_mods = _stored_strings(row.get(cs.KEY_MODIFIERS))
         if cs.TS_SET_ACCESSOR_KEYWORD in stored_mods:
@@ -6197,7 +6204,7 @@ class GraphUpdater:
         if parser_utils.is_stored_abstract_member(
             _stored_strings(row.get(cs.KEY_DECORATORS)),
             _stored_strings(row.get(cs.KEY_MODIFIERS)),
-            _stored_language(row.get(cs.KEY_PATH)),
+            _stored_language(row.get(cs.KEY_PATH), self.repo_path),
         ):
             self.function_registry.mark_abstract(qn)
         # Restore the object-member set for unchanged files, or a re-parsed
@@ -8071,7 +8078,7 @@ class GraphUpdater:
         a parse of its bytes with the language's combined query: what a
         waiting module wrote as a base or a callee (issue #1568). A language
         without a parser or a combined query offers nothing."""
-        language = get_language_for_extension(PurePosixPath(key).suffix)
+        language = get_language_for_extension(parser_extension(self.repo_path / key))
         parser = self.parsers.get(language) if language is not None else None
         query = COMBINED_FUNC_CLASS_IMPORT_QUERIES.get(language) if language else None
         if parser is None or query is None or language is None:
@@ -9066,7 +9073,7 @@ class GraphUpdater:
                 file_path, set()
             )
         elif (
-            get_language_for_extension(file_path.suffix) is not None
+            get_language_for_extension(parser_extension(file_path)) is not None
             and module_map.get(path_derived_qn) is None
         ):
             module_qn_prefixes = {path_derived_qn}
@@ -12354,7 +12361,8 @@ class GraphUpdater:
         shares that module's qn, and parsing it would claim or twin the
         Module (issue #2445).
         """
-        spec = get_language_spec(filepath.suffix)
+        extension = parser_extension(filepath)
+        spec = get_language_spec(extension)
         language = (
             spec.language
             if spec is not None
@@ -12383,7 +12391,7 @@ class GraphUpdater:
             return FileRoute(cs.FileTier.MANIFEST)
         if is_notebook_path(filepath):
             return FileRoute(cs.FileTier.NOTEBOOK)
-        if self.ast_grep_tier.handles(filepath.suffix):
+        if self.ast_grep_tier.handles(extension):
             return FileRoute(cs.FileTier.AST_GREP)
         if self.document_tier.handles(filepath.suffix):
             return FileRoute(cs.FileTier.DOCUMENT)
@@ -12418,14 +12426,14 @@ class GraphUpdater:
         # A file no tier took still gets its File node; the ast-grep tier
         # counts the ones it only skipped for lack of its extra, and a
         # tree-sitter language's file counts when its grammar is missing.
-        self.ast_grep_tier.note_unparsed(filepath.suffix)
+        self.ast_grep_tier.note_unparsed(parser_extension(filepath))
         self._note_missing_grammar(filepath)
         return False
 
     def _note_missing_grammar(self, filepath: Path) -> None:
         # A file no tier took is a bare File node; count it when its
         # language is one a grammar would have parsed (issue #2905).
-        lang_config = get_language_spec(filepath.suffix)
+        lang_config = get_language_spec(parser_extension(filepath))
         if (
             lang_config is not None
             and isinstance(lang_config.language, cs.SupportedLanguage)
@@ -12508,7 +12516,7 @@ class GraphUpdater:
         """
         if is_notebook_path(file_path):
             return self._load_notebook_ast(file_path)
-        language = get_language_for_extension(file_path.suffix)
+        language = get_language_for_extension(parser_extension(file_path))
         if language is None or language not in self.parsers:
             return None
         parser = self.queries[language].get(cs.KEY_PARSER)

@@ -58,7 +58,7 @@ from pathlib import Path
 
 from . import constants as cs
 from .canonical_graph import canonical_json
-from .language_spec import get_language_for_extension
+from .language_spec import get_language_for_extension, parser_extension
 from .parsers.go.builds import ALWAYS, canonical_text
 from .parsers.js_ts.reexports import JsExport, JsNamespaceExport
 from .parsers.notebook import is_notebook_path
@@ -136,7 +136,7 @@ def module_language(path: Path) -> cs.SupportedLanguage | None:
     # resolver reads a module's language.
     if is_notebook_path(path):
         return cs.SupportedLanguage.PYTHON
-    return get_language_for_extension(path.suffix)
+    return get_language_for_extension(parser_extension(path))
 
 
 def module_line(module_qn: str, path: str, language: str | None) -> str:
