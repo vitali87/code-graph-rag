@@ -182,10 +182,14 @@ def _import_vector_store() -> None:
     importlib.import_module(".vector_store", __package__)
 
 
-def update_model_settings(*args: Any, **kwargs: Any) -> None:
+def update_model_settings(orchestrator: str | None, cypher: str | None) -> None:
+    # `main` is the chat and loads the LLM packages: a sync naming no model
+    # has nothing to apply and must not wait for them.
+    if not orchestrator and not cypher:
+        return
     from .main import update_model_settings as impl
 
-    return impl(*args, **kwargs)
+    impl(orchestrator, cypher)
 
 
 def prompt_for_unignored_directories(*args: Any, **kwargs: Any) -> frozenset[str]:
