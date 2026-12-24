@@ -16,10 +16,11 @@ import hashlib
 import json
 import os
 import subprocess
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from datetime import UTC, datetime
 from importlib import metadata
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from loguru import logger
 
@@ -27,6 +28,7 @@ import codec.schema_pb2 as pb
 
 from .. import constants as cs
 from ..language_spec import get_language_spec
+from ..utils.path_utils import separator_free_project_name
 
 type JsonDict = dict[str, object]
 _DIST_NAME = "code-graph-rag"
@@ -88,6 +90,34 @@ def _git_line(repo_path: Path, *args: str) -> str | None:
     return proc.stdout.strip()
 
 
+def _origin_repository(remote: str) -> str | None:
+    # Keep just the basename. The authority, parent directories and query
+    # may contain credentials or a local checkout path.
+    try:
+        if "://" in remote:
+            path = urlsplit(remote).path
+        else:
+            # Git also accepts host:owner/repo.git and local paths.
+            path = remote.partition("?")[0].partition("#")[0].rpartition(":")[2]
+    except ValueError:
+        return None
+    name = path.replace("\\", "/").rstrip("/").rpartition("/")[2]
+    name = name.removesuffix(".git").strip()
+    return name if name and name not in (".", "..") else None
+
+
+def index_project_name(repo_path: Path, override: str | None) -> str:
+    """Snapshots share a namespace across clones and Git worktrees (#2673)."""
+    if override and override.strip():
+        return override.strip()
+    # A subtree exported on its own must not inherit a parent repo's name.
+    origin = None
+    if (repo_path / ".git").exists():
+        origin = _git_line(repo_path, "config", "--local", "--get", "remote.origin.url")
+    name = _origin_repository(origin) if origin else None
+    return separator_free_project_name(name or repo_path.resolve().name)
+
+
 def head_commit(repo_path: Path) -> str | None:
     """The checkout's HEAD commit, or None when it is not a git repository."""
     return _git_line(repo_path, "rev-parse", "HEAD")
@@ -124,7 +154,12 @@ def _coverage_from_nodes(nodes: list[pb.Node]) -> dict[str, dict[str, int]]:
     return {lang: per_language[lang] for lang in sorted(per_language)}
 
 
-def _coverage_summary(index_dir: Path) -> dict[str, dict[str, int]]:
+def project_from_nodes(nodes: Iterable[pb.Node]) -> str | None:
+    """Read the namespace of the exported graph, including pre-manifest projects."""
+    return next((node.project.name for node in nodes if node.HasField("project")), None)
+
+
+def _index_summary(index_dir: Path) -> tuple[dict[str, dict[str, int]], str | None]:
     nodes = []
     for name in (cs.PROTOBUF_INDEX_FILE, cs.PROTOBUF_NODES_FILE):
         artifact = index_dir / name
@@ -137,7 +172,7 @@ def _coverage_summary(index_dir: Path) -> dict[str, dict[str, int]]:
         except OSError:
             continue
         nodes.extend(index.nodes)
-    return _coverage_from_nodes(nodes)
+    return _coverage_from_nodes(nodes), project_from_nodes(nodes)
 
 
 def _analyzer_version() -> str:
@@ -187,14 +222,16 @@ def build_manifest(
     artifacts = {
         name: {_HASH_ALGORITHM: _sha256(index_dir / name)} for name in artifact_names
     }
+    coverage, project_name = _index_summary(index_dir)
     return {
+        cs.KEY_PROJECT_NAME: project_name,
         "manifest_version": _MANIFEST_VERSION,
         "analyzer_version": _analyzer_version(),
         "codec_schema_sha256": _codec_schema_sha256(),
         cs.KEY_CAPTURE: capture,
         "source": source,
         "artifacts": artifacts,
-        "coverage": _coverage_summary(index_dir),
+        "coverage": coverage,
         # Provenance metadata only: the timestamp binds nothing and is
         # deliberately outside every hash so double exports stay comparable.
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -241,9 +278,14 @@ def _check_trusted_digest(manifest_path: Path, trusted: str) -> list[str]:
     return []
 
 
-def _coverage_problems(index_dir: Path, manifest: dict) -> list[str]:
+def _summary_problems(index_dir: Path, manifest: dict) -> list[str]:
     claimed = manifest.get("coverage")
-    actual_coverage = _coverage_summary(index_dir)
+    actual_coverage, project_name = _index_summary(index_dir)
+    if (
+        cs.KEY_PROJECT_NAME in manifest
+        and manifest[cs.KEY_PROJECT_NAME] != project_name
+    ):
+        return ["The manifest project name disagrees with the graph"]
     if claimed != actual_coverage:
         return [
             "coverage summary disagrees with the graph: "
@@ -308,5 +350,5 @@ def verify_index(
         artifacts = {}
     problems.extend(_check_artifacts(index_dir, artifacts))
     if not problems:
-        problems.extend(_coverage_problems(index_dir, manifest))
+        problems.extend(_summary_problems(index_dir, manifest))
     return problems

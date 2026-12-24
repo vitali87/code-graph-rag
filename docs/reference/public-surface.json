@@ -2584,6 +2584,24 @@
           "envvar": []
         },
         {
+          "name": "project_name",
+          "kind": "option",
+          "flags": [
+            "--project-name"
+          ],
+          "type": "str",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
           "name": "output_proto_dir",
           "kind": "option",
           "flags": [

@@ -86,6 +86,7 @@ from .services.graph_service import GraphUnavailableError, MemgraphIngestor
 from .services.protobuf_service import ProtobufFileIngestor
 from .services.provenance import (
     capture_description,
+    index_project_name,
     source_state,
     verify_index,
     write_manifest,
@@ -1665,6 +1666,12 @@ def index(
     repo_path: str | None = typer.Option(
         None, "--repo-path", help=ch.HELP_REPO_PATH_INDEX
     ),
+    project_name: str | None = typer.Option(
+        None,
+        cs.CLI_OPT_PROJECT_NAME,
+        help=ch.HELP_PROJECT_NAME_INDEX,
+        callback=_storable_project_name,
+    ),
     output_proto_dir: str = typer.Option(
         ...,
         "-o",
@@ -1731,6 +1738,7 @@ def index(
             updater = GraphUpdater(
                 ingestor=ingestor,
                 repo_path=repo_to_index,
+                project_name=index_project_name(repo_to_index, project_name),
                 parsers=parsers,
                 queries=queries,
                 unignore_paths=unignore_paths,
