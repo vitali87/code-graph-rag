@@ -141,6 +141,8 @@ class Relationship(_message.Message):
         INJECTS: _ClassVar[Relationship.RelationshipType]
         DEFINES_ENV: _ClassVar[Relationship.RelationshipType]
         MAY_REACH: _ClassVar[Relationship.RelationshipType]
+        PUBLISHES_TO: _ClassVar[Relationship.RelationshipType]
+        CONSUMES_FROM: _ClassVar[Relationship.RelationshipType]
     RELATIONSHIP_TYPE_UNSPECIFIED: Relationship.RelationshipType
     CONTAINS_PACKAGE: Relationship.RelationshipType
     CONTAINS_FOLDER: Relationship.RelationshipType
@@ -196,6 +198,8 @@ class Relationship(_message.Message):
     INJECTS: Relationship.RelationshipType
     DEFINES_ENV: Relationship.RelationshipType
     MAY_REACH: Relationship.RelationshipType
+    PUBLISHES_TO: Relationship.RelationshipType
+    CONSUMES_FROM: Relationship.RelationshipType
     TYPE_FIELD_NUMBER: _ClassVar[int]
     SOURCE_ID_FIELD_NUMBER: _ClassVar[int]
     TARGET_ID_FIELD_NUMBER: _ClassVar[int]

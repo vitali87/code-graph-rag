@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from tree_sitter import Node
 
 if TYPE_CHECKING:
+    from ...messaging.plan import Plan as MessagePlan
     from ...types_defs import FunctionLocation, FunctionSpanKey
 
 from ... import constants as cs
@@ -1164,6 +1165,7 @@ class FlowProcessor:
         self._function_locations = (
             function_locations if function_locations is not None else {}
         )
+        self.messages: MessagePlan | None = None
         self._enabled = selection.rel_enabled(cs.RelationshipType.FLOWS_TO)
         # Per-function return-taint SUMMARY collected during the walk: caller QN
         # -> the Taint it returns (resolved origins + pending callee QNs whose
@@ -2146,6 +2148,10 @@ class FlowProcessor:
         args = self._js_arg_taints(node, tainted, jc)
         if not args:
             return
+        if self.messages and self.messages.in_file:
+            self._message_payloads(
+                node, tainted, [(taint, via) for via, taint in args if taint], jc.flow
+            )
         self._apply_csharp_out_writes(node, args, tainted, jc)
         if (sink := self._js_match_sink(raw, jc.flow.write_sinks, jc)) is not None:
             self._js_emit_sink_flows(node, sink, args, jc)
@@ -3961,6 +3967,48 @@ class FlowProcessor:
             scope = scope.parent
         return None
 
+    def _message_payloads(
+        self,
+        node: Node,
+        tainted: _TaintMap,
+        args: list[tuple[Taint, str]],
+        ctx: _FlowCtx,
+    ) -> None:
+        if not self.messages:
+            return
+        start = node.start_point
+        for payload in self.messages.in_file.get((start.row + 1, start.column), ()):
+            # For SDK objects, examine only their body fields. The whole
+            # request also contains the address, credentials and headers.
+            values = [
+                value
+                for value, via in args
+                if "*" in payload.channels
+                or via.replace("_", "").lower() in payload.channels
+            ]
+            if not payload.channels:
+                for field in payload.nested:
+                    if field.env:
+                        source = HandleBinding(ResourceKind.ENV, field.env)
+                        values.append(Taint(frozenset((source,)), frozenset()))
+                    elif value := tainted.get(field.reference.partition(".")[0]):
+                        values.append(value)
+            for value in values:
+                self._emit_taint_to_sink(
+                    value, ResourceKind.TOPIC, payload.identity, ctx.caller_qn
+                )
+                if value.params:
+                    self.ingestor.ensure_relationship_batch(
+                        ctx.caller_spec,
+                        cs.RelationshipType.FLOWS_TO,
+                        (
+                            cs.NodeLabel.RESOURCE,
+                            cs.KEY_QUALIFIED_NAME,
+                            self._ensure_resource(ResourceKind.TOPIC, payload.identity),
+                        ),
+                        properties={KEY_KIND: FlowKind.ARG.value, KEY_VIA: "payload"},
+                    )
+
     def _apply_call(self, node: Node, tainted: _TaintMap, ctx: _FlowCtx) -> None:
         raw = call_name(node)
         if raw is None:
@@ -3968,6 +4016,8 @@ class FlowProcessor:
         # Before the no-args early return: zero-arg `send()` commits closure cell state.
         self._note_capture_call(raw, tainted)
         arg_taints = self._arg_taints(node, tainted, ctx)
+        if self.messages and self.messages.in_file:
+            self._message_payloads(node, tainted, arg_taints, ctx)
         if not arg_taints:
             return
         sink = registry_match(ctx.write_sinks, raw, ctx.import_map)
@@ -4576,6 +4626,9 @@ class FlowProcessor:
         self, resolved: dict[str, frozenset[HandleBinding]], handoffs: _HandoffIndex
     ) -> None:
         param_sink_closure = self._resolve_param_sinks()
+        if self.messages:
+            self.messages.summarize(self._positional_params, param_sink_closure)
+            self.messages = None
         for arg_taint, callee_qn, via, _token, scope in self._param_call_sites:
             pname = self._param_name_for_via(callee_qn, via)
             if pname is None:

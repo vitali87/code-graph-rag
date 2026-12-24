@@ -9,6 +9,7 @@ from typing import NamedTuple, Protocol
 
 from . import constants as cs
 from .cypher_queries import CYPHER_LIST_PROJECTS
+from .messaging.constants import MESSAGE_VIA, TOPIC_PREFIX
 from .types_defs import PropertyParams, ResultRow
 
 FLOW_VERDICT_FOUND = "FOUND"
@@ -142,6 +143,23 @@ class FlowVerdict(NamedTuple):
     # (issue #1603). Empty for a path inside one service.
     remote_hops: tuple[tuple[str, str], ...] = ()
 
+    @property
+    def async_hops(self) -> tuple[tuple[str, str], ...]:
+        return tuple(
+            (source, target)
+            for source, target in zip(self.path, self.path[1:], strict=False)
+            if source.startswith(TOPIC_PREFIX) and not _is_resource(target)
+        )
+
+
+_DELIVERIES = """
+MATCH (t:Resource {kind:'TOPIC'})-[flow:FLOWS_TO]->(d)
+OPTIONAL MATCH (t)-[:RESOLVES_TO]->(p:Resource {kind:'TOPIC'})
+RETURN t.qualified_name AS topic, p.qualified_name AS publisher,
+       d.qualified_name AS target, flow.via AS via, flow.scope AS scope
+ORDER BY topic, target, scope
+"""
+
 
 _COLUMN_WRITERS = """
 MATCH (f)-[w:WRITES_COLUMN]->(c:Column {qualified_name:$column})
@@ -177,11 +195,86 @@ def _column_edges(fetch: QueryFn, project: str, column: str) -> list[ResultRow]:
     return rows
 
 
+class _Deliveries:
+    """Resolve broker edges once, and retain the handlers for the reported path."""
+
+    def __init__(self) -> None:
+        self.projects: tuple[str, ...] = ()
+        self.through: dict[tuple[str, str], str] = {}
+
+    def connect(
+        self,
+        fetch: QueryFn,
+        graph: _FlowGraph,
+        remote: dict[str, set[str]],
+        projects: tuple[str, ...],
+        sink_qn: str,
+    ) -> None:
+        self.projects = projects
+        # Message summaries are scoped to the consumer, whereas the walk
+        # reaches the topic in the publisher's project. Follow only a proven
+        # message-parameter sink, never arbitrary writes made by that handler.
+        for row in fetch(_DELIVERIES, None):
+            target = row.get("target")
+            if not isinstance(target, str):
+                continue
+            for source in (row.get("topic"), row.get("publisher")):
+                if not isinstance(source, str):
+                    continue
+                if row.get("via") == MESSAGE_VIA:
+                    handler = row.get("scope")
+                    if not isinstance(handler, str) or (
+                        target != sink_qn and not target.startswith(TOPIC_PREFIX)
+                    ):
+                        continue
+                    self.through.setdefault((source, target), handler)
+                else:
+                    remote.setdefault(source, set()).add(target)
+                destinations = graph.shared.setdefault(source, [])
+                if target not in destinations:
+                    destinations.append(target)
+
+    def expand(self, verdict: FlowVerdict, project_name: str) -> FlowVerdict:
+        projects = self.projects
+        through = self.through
+        if not verdict.path or not through:
+            return verdict
+        # A resource summary is one edge on disk. Show the handler that
+        # proved it so the answer names the actual asynchronous boundary.
+        path = [verdict.path[0]]
+        hops = []
+        owner = project_name
+        for source, target in zip(verdict.path, verdict.path[1:], strict=False):
+            if handler := through.get((source, target)):
+                path.append(handler)
+                if _project_of(handler, projects) != owner:
+                    hops.append((source, handler))
+                owner = _project_of(handler, projects)
+            if (source, target) in verdict.remote_hops:
+                hops.append((source, target))
+            if not _is_resource(target):
+                owner = _project_of(target, projects)
+            path.append(target)
+        return verdict._replace(path=tuple(path), remote_hops=tuple(hops))
+
+
 def flow_reachability_verdict(
     fetch_all: QueryFn,
     project_name: str,
     source_qn: str,
     sink_qn: str,
+) -> FlowVerdict:
+    deliveries = _Deliveries()
+    verdict = _trace(fetch_all, project_name, source_qn, sink_qn, deliveries)
+    return deliveries.expand(verdict, project_name)
+
+
+def _trace(
+    fetch_all: QueryFn,
+    project_name: str,
+    source_qn: str,
+    sink_qn: str,
+    deliveries: _Deliveries,
 ) -> FlowVerdict:
     projects = _registered_projects(fetch_all, project_name)
     graph = _FlowGraph({}, {}, {})
@@ -200,6 +293,11 @@ def flow_reachability_verdict(
     loaded = {project_name}
     while True:
         reached = _reachable(graph, source_qn, sink_qn, project_name, projects)
+        if not deliveries.projects and any(
+            qn.startswith(TOPIC_PREFIX) for qn in reached
+        ):
+            deliveries.connect(fetch_all, graph, remote, projects, sink_qn)
+            continue
         entered = {
             _project_of(target, projects)
             for resource in reached

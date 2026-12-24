@@ -27,6 +27,10 @@ from .types_defs import (
 )
 from .utils import qn_markers
 
+_SUBSCRIBER = "subscriber_has_publisher"
+_BROKER_DECORATORS = frozenset(
+    {"task", "shared_task", "agent", "kafkalistener", "rabbitlistener", "sqslistener"}
+)
 _LIVE_MODEL = "live_model"
 _MODULE = cs.NodeLabel.MODULE.value
 _FUNCTION = cs.NodeLabel.FUNCTION.value
@@ -792,6 +796,22 @@ def _is_root(
     path = str(props.get(cs.KEY_PATH, ""))
     is_method = qn in method_qns
     bare_leaf = leaf.split(cs.CHAR_PAREN_OPEN, 1)[0]
+    if _SUBSCRIBER in props:
+        # Exporting a handler and registering it with the broker are not
+        # evidence of a publisher. Independent roots and ordinary calls stand.
+        return (
+            props[_SUBSCRIBER] is True
+            or any(
+                _norm_decorator(d) not in _BROKER_DECORATORS
+                and _is_root_decorator(d, config.root_decorators)
+                for d in _str_items(props.get(cs.KEY_DECORATORS))
+            )
+            or bool(endpoint_links and endpoint_links.get(qn))
+            or _is_named_entry_point(qn, config)
+            or _is_rooted_test_symbol(
+                props, qn, path, config, rust_test_modules, rust_test_spans
+            )
+        )
     # With endpoint roots off, a handler that EXPOSES an endpoint is live only
     # if an indexed call site reaches the endpoint (issue #1603). That verdict
     # must come before the rules below: every framework registers a handler
@@ -1659,6 +1679,17 @@ def collect_dead_code_with_coverage(
             if (props := nodes.get((_CLASS, model))) is not None:
                 props[_LIVE_MODEL] = True
 
+    waiting: set[str] = set()
+    if any(rel[2] == cs.RelationshipType.CONSUMES_FROM for rel in rels):
+        from .messaging.queries import Topics
+
+        roots = Topics(ingestor.fetch_all).roots(project_name)
+        for (label, qn), props in nodes.items():
+            if label in (_FUNCTION, _METHOD) and isinstance(qn, str) and qn in roots:
+                props[_SUBSCRIBER] = roots[qn]
+                if not roots[qn]:
+                    waiting.add(qn)
+
     endpoint_links = (
         None
         if config.endpoint_roots
@@ -1675,5 +1706,11 @@ def collect_dead_code_with_coverage(
         raise ex.EndpointDataMissingError(project_name, handlers)
     dead = dead_code_from_graph(nodes, rels, prefix, config, endpoint_links)
     rows = [row for row in node_rows if _row_qn(row) in dead]
+    if waiting:
+        from .messaging.queries import NO_PUBLISHERS
+
+        for row in rows:
+            if _row_qn(row) in waiting:
+                row["reason"] = NO_PUBLISHERS
     rows.sort(key=_row_qn)
     return rows, count_structural_tier_symbols(node_rows)

@@ -21,6 +21,7 @@ class CLICommandName(StrEnum):
     TRACE = "trace"
     EDITS = "edits"
     CONFIG = "config"
+    TOPICS = "topics"
     TOPOLOGY = "topology"
     SCHEMA = "schema"
     GRAPH = "graph"
@@ -131,6 +132,11 @@ HELP_EDITS_REPO_PATH = (
 )
 HELP_EDITS_DIFF = "Print each transaction's unified diff."
 CMD_CONFIG = "Find missing or unused configuration and trace keys to readers."
+CMD_TOPICS = "List message topics and counts of publish and consume sites by project."
+HELP_TOPICS_DEAD = (
+    "Show destinations with no indexed publishers or no indexed consumers."
+)
+HELP_TOPICS_IMPACT = "Follow message deliveries from this topic to downstream handlers."
 CMD_TOPOLOGY = "Compare declared service paths with observed requests."
 HELP_CONFIG_JSON = "Print the report as JSON."
 HELP_CONFIG_DOT = "Print the service graph in Graphviz DOT format."
@@ -906,6 +912,7 @@ CLI_COMMANDS: dict[CLICommandName, str] = {
     CLICommandName.TRACE: CMD_TRACE,
     CLICommandName.EDITS: CMD_EDITS,
     CLICommandName.CONFIG: CMD_CONFIG,
+    CLICommandName.TOPICS: CMD_TOPICS,
     CLICommandName.TOPOLOGY: CMD_TOPOLOGY,
     CLICommandName.SCHEMA: CMD_SCHEMA,
     CLICommandName.GRAPH: CMD_GRAPH,

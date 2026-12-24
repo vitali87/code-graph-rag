@@ -1325,6 +1325,26 @@ uv run python -m evals.csharp_l1 --target /path/to/csharp/repo --project-name my
 
 Validated on `App-vNext/Polly` (~6,550 nodes): nodes/DEFINES/DEFINES_METHOD 0.9998, INHERITS and IMPLEMENTS exact 1.0 (224 and 147 edges, same-scope arity pairs included per #764), spans 0.9997. The residual is exactly the documented preprocessor-split artifact.
 
+## Messaging evidence
+
+Run `uv run --extra treesitter-full python -m evals.messaging`. The runner
+checks out the pinned [Spring Kafka services](https://github.com/piomin/sample-spring-kafka-microservices/tree/dd5586f826131b9bf3eedc801cdc15e958dc4f79)
+and [Flask Celery app](https://github.com/miguelgrinberg/flask-celery-example/tree/76f785ebe6a049e873a8c28b4f25686b64c4fa55)
+and indexes production Java and Python sources in temporary SQLite graphs.
+It does not run the applications. Only pass `--cache` a disposable directory.
+The checkout helper resets a dirty pin.
+
+The manual labels in `evals/messaging.py` record topic identities and
+publish and consume sites by project, filename and expression start line.
+Every pair on the same labelled destination is an expected delivery.
+The output lists missing and spurious answers alongside precision and recall.
+The full apps contain five topics and fourteen pairs. Separate views of each
+Spring service give six positive unmatched cases across the three views.
+`dead_false_positive_rate` divides matched destinations reported dead by
+all matched destinations. It is null for a view with no matched destination.
+The samples measure these client patterns and do not estimate coverage for
+other brokers.
+
 ## Deployment evidence
 
 Run `uv run --extra treesitter-full python -m evals.deployment` for two

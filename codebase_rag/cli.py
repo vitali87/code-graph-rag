@@ -2310,6 +2310,32 @@ def config_command(ctx: typer.Context) -> None:
 
 
 @app.command(
+    name=ch.CLICommandName.TOPICS.value,
+    help=ch.CMD_TOPICS,
+    short_help=ch.CMD_TOPICS,
+    rich_help_panel=ch.PANEL_GRAPH,
+)
+def topics_command(
+    project: str | None = typer.Option(
+        None, "--project", "-p", help=ch.HELP_GRAPH_PROJECT
+    ),
+    repo_path: Path = typer.Option(
+        Path(cs.MCP_DEFAULT_DIRECTORY),
+        "--repo-path",
+        exists=True,
+        file_okay=False,
+        help=ch.HELP_GRAPH_REPO_PATH,
+    ),
+    dead: bool = typer.Option(False, "--dead", help=ch.HELP_TOPICS_DEAD),
+    impact: str | None = typer.Option(None, "--impact", help=ch.HELP_TOPICS_IMPACT),
+    as_json: bool = typer.Option(False, "--json", help=ch.HELP_CONFIG_JSON),
+) -> None:
+    from .messaging.cli import show_topics
+
+    show_topics(project, repo_path, dead, impact, as_json)
+
+
+@app.command(
     name=ch.CLICommandName.TOPOLOGY.value,
     help=ch.CMD_TOPOLOGY,
     short_help=ch.CMD_TOPOLOGY,
@@ -3689,7 +3715,7 @@ def _filter_excluded_rows(rows: list[ResultRow], exclude: list[str]) -> list[Res
 def _to_dead_code_row(row: ResultRow) -> DeadCodeRow:
     start = row.get(cs.KEY_START_LINE, 0)
     end = row.get(cs.KEY_END_LINE, 0)
-    return DeadCodeRow(
+    candidate = DeadCodeRow(
         label=str(row.get(cs.KEY_LABEL, "")),
         name=str(row.get(cs.KEY_NAME, "")),
         qualified_name=str(row.get(cs.KEY_QUALIFIED_NAME, "")),
@@ -3697,6 +3723,9 @@ def _to_dead_code_row(row: ResultRow) -> DeadCodeRow:
         start_line=int(start) if isinstance(start, int | float) else 0,
         end_line=int(end) if isinstance(end, int | float) else 0,
     )
+    if reason := row.get("reason"):
+        candidate["reason"] = str(reason)
+    return candidate
 
 
 def _width_set_by_user() -> bool:
@@ -3748,7 +3777,10 @@ def _build_dead_code_table(candidates: list[DeadCodeRow], project_name: str) -> 
             row["label"],
             # Text, not str: a plain str cell is parsed as markup, which drops
             # route segments like `[id]` from the name (issue #2662).
-            Text(row["qualified_name"]),
+            Text(
+                row["qualified_name"]
+                + ("\n" + row["reason"] if "reason" in row else "")
+            ),
             Text(row["path"]),
             "{start}-{end}".format(start=row["start_line"], end=row["end_line"]),
         )

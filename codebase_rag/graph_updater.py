@@ -74,6 +74,7 @@ from .language_spec import (
     parser_extension,
     sql_object_reference_name,
 )
+from .messaging.plan import Plan as MessagePlan
 from .name_partners import DiscardingIngestor, NamePartners
 from .parser_fingerprint import compute_parser_fingerprint
 from .parser_loader import COMBINED_FUNC_CLASS_IMPORT_QUERIES
@@ -2286,7 +2287,8 @@ class GraphUpdater:
         # And holds what pass 2 queues of them for the passes after stage 6
         # (type facts, members' types, IMPORTS entries) until the engine's
         # take its place (go_engine.py).
-        self._schema_symbols: SourceSymbols | None = None
+        self._message_plan: MessagePlan | None = None
+        self._source_symbols: SourceSymbols | None = None
         self._go_facts = go_engine.GoFactsGate()
         self._sink: IngestorProtocol = self._go_rows
         self._single_file: Path | None = None
@@ -4630,7 +4632,7 @@ class GraphUpdater:
         self._go_engine_index = None
         self._go_engine_calls = None
         self._forget_go_rows()
-        self._start_schema_capture()
+        self._start_source_capture()
         self._unreadable_for_retry.clear()
         self._go_types_degraded = ()
         self._go_index_unreadable = frozenset()
@@ -4935,7 +4937,7 @@ class GraphUpdater:
         self._captured_trace_edges = []
 
         resolved = self._link_endpoint_resources()
-        self._refresh_database_schema(force=force)
+        self._refresh_source_facts(force=force)
         self._refresh_deployment(resolved, force=force)
 
         self._prune_orphan_nodes()
@@ -5709,37 +5711,78 @@ class GraphUpdater:
                 out.append((qn, self.repo_path / rel_path))
         return out
 
-    def _start_schema_capture(self) -> None:
-        if self.capture.node_enabled(cs.NodeLabel.TABLE):
-            self._schema_symbols = SourceSymbols()
-            self._go_rows.observe_node = self._schema_symbols.record
+    def _start_source_capture(self) -> None:
+        self._message_plan = None
+        if self.capture.node_enabled(cs.NodeLabel.TABLE) or self.capture.topics_enabled:
+            self._source_symbols = SourceSymbols()
+            self._go_rows.observe_node = self._source_symbols.record
 
-    def _refresh_database_schema(self, *, force: bool = False) -> None:
-        symbols = self._schema_symbols
-        if symbols is None and not self._parser_changed and not force:
-            return
-        from .database_schema.graph import clear_schema, index_schema
+    def _refresh_source_facts(self, *, force: bool = False) -> None:
+        symbols = self._source_symbols
+        tables = self.capture.node_enabled(cs.NodeLabel.TABLE)
+        if (
+            not tables
+            and (self._parser_changed or force)
+            and isinstance(self.ingestor, QueryProtocol)
+        ):
+            from .database_schema.graph import clear_schema
 
+            clear_schema(self.ingestor, self.project_name)
+        # Topic cleanup reads the other projects' routing rules before it
+        # deletes anything. Leave them intact if a full rebuild has already
+        # found the graph unreadable.
+        if (
+            not self.capture.topics_enabled
+            and (self._parser_changed or force)
+            and not (self._is_full_build and self._graph_state_unknown)
+        ):
+            from .messaging.graph import clear_topics
+
+            clear_topics(self.ingestor, self.project_name)
         if symbols is None:
-            if isinstance(self.ingestor, QueryProtocol):
-                clear_schema(self.ingestor, self.project_name)
             return
         self._go_rows.observe_node = None
-        self._schema_symbols = None
+        self._source_symbols = None
         self.ingestor.flush_all()
-        if not self._is_full_build and isinstance(self.ingestor, QueryProtocol):
-            symbols.load(self.ingestor, self.project_name, self._owns)
-        index_schema(
-            self._sink,
-            self.ingestor,
-            self.project_name,
-            self.repo_path,
-            self._collect_eligible_files()
+        files = (
+            self._message_plan.paths
+            if self._message_plan
+            else self._collect_eligible_files()
             if self._single_file
-            else self._walked_files(),
-            self.parsers,
-            symbols,
+            else self._walked_files()
         )
+        if tables:
+            from .database_schema.graph import index_schema
+
+            if not self._is_full_build and isinstance(self.ingestor, QueryProtocol):
+                symbols.load(self.ingestor, self.project_name, self._owns)
+            index_schema(
+                self._sink,
+                self.ingestor,
+                self.project_name,
+                self.repo_path,
+                files,
+                self.parsers,
+                symbols,
+            )
+        if self.capture.topics_enabled:
+            from .messaging.graph import index_topics
+
+            index_topics(
+                self._sink,
+                self.ingestor,
+                self.project_name,
+                self.repo_path,
+                files,
+                self.parsers,
+                symbols,
+                load_existing=not tables and not self._is_full_build,
+                owns=self._owns,
+                single=self._single_file is not None,
+                capture=self.capture,
+                plan=self._message_plan,
+            )
+            self._message_plan = None
 
     def _refresh_deployment(self, resolved: int | None, *, force: bool = False) -> None:
         enabled = self.capture.node_enabled(cs.NodeLabel.SERVICE)
@@ -13045,6 +13088,17 @@ class GraphUpdater:
             if only is None
             else [(fp, lang) for fp, lang in self._parsed_files if fp in only]
         )
+        if self._source_symbols and self.capture.topics_enabled:
+            from .messaging.graph import prepare
+
+            sources = (
+                self._collect_eligible_files()
+                if self._single_file
+                else self._walked_files()
+            )
+            self._message_plan = prepare(
+                self.repo_path, sources, self.parsers, self.capture
+            )
         go_on_the_engine = self._go_calls_on_the_engine()
         for file_path, language in files:
             # Neither pre-pass reads Go, and a Go file whose calls the engine
@@ -13112,6 +13166,10 @@ class GraphUpdater:
             # Do not re-add it.
             #
             # Uncached files were always walked, so the walk is now uniform.
+            if self._message_plan:
+                self.factory.call_processor.select_messages(
+                    self._message_plan, file_path
+                )
             self.factory.call_processor.process_calls_in_file(
                 file_path,
                 root_node,
@@ -14809,7 +14867,7 @@ class GraphUpdater:
         # (raised in review of #1852).
         self._reingest_rebuild_findings(reparse)
         resolved = self._link_endpoint_resources()
-        self._refresh_database_schema()
+        self._refresh_source_facts()
         self._refresh_deployment(resolved)
         # Unconditionally, because neither post-pass guarantees one:
         # `_reingest_rebuild_findings` only QUEUES its nodes and edges, and

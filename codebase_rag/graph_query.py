@@ -105,6 +105,7 @@ class EndpointCallerRow(TypedDict):
 
 
 class RemoteDependencyRow(TypedDict):
+    via: NotRequired[str]
     label: str
     qualified_name: str
     path: str | None
@@ -1740,14 +1741,17 @@ def _unknown_endpoint(exposed: list[ResultRow], project_name: str, target: str) 
 
 
 def remote_dependencies(
-    fetch_all: QueryFn, project_name: str
+    fetch_all: QueryFn, project_name: str, *, allowed: frozenset[str] | None = None
 ) -> list[RemoteDependencyRow]:
-    """Every network access a project makes, with the handler and project it
-    resolves to; an unresolved row (no endpoint) is a dependency the graph
-    cannot place -- a dynamic URL, or a service not indexed."""
+    """Network requests and publishes, including destinations with no handler."""
+    from .messaging.constants import ASYNC_HOP
+    from .messaging.queries import Topics, dynamic
+
     params = {cs.KEY_PROJECT_PREFIX: _prefix(project_name)}
-    return [
-        RemoteDependencyRow(
+    result: list[RemoteDependencyRow] = []
+    topics: Topics | None = None
+    for row in fetch_all(cq.CYPHER_GRAPH_REMOTE_DEPENDENCIES, params):
+        dependency = RemoteDependencyRow(
             label=str(row.get(cs.KEY_LABEL) or ""),
             qualified_name=str(row.get(cs.KEY_QUALIFIED_NAME) or ""),
             path=_opt_str(row.get(cs.KEY_PATH)),
@@ -1757,8 +1761,23 @@ def remote_dependencies(
             handler=_opt_str(row.get(cs.KEY_HANDLER)),
             handler_project=_opt_str(row.get(cs.KEY_HANDLER_PROJECT)),
         )
-        for row in fetch_all(cq.CYPHER_GRAPH_REMOTE_DEPENDENCIES, params)
-    ]
+        if dependency["direction"] != cs.RelationshipType.PUBLISHES_TO:
+            result.append(dependency)
+            continue
+        dependency["via"] = ASYNC_HOP
+        if topics is None:
+            topics = Topics(fetch_all, allowed)
+        name = dependency["url"] or ""
+        readers = sorted(topics.reads(name)) if not dynamic(name) else []
+        if not readers:
+            result.append(dependency)
+        for site in readers:
+            target = dependency.copy()
+            target["handler"] = site.caller
+            target["handler_project"] = site.project
+            target["endpoint"] = site.topic
+            result.append(target)
+    return result
 
 
 # --- unknown projects and names (issue #2461) ----------------------------------

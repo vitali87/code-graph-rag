@@ -55,7 +55,7 @@ def stub(calls: _Calls) -> Iterator[MemgraphIngestor]:
         _self: MemgraphIngestor, query: str, params: PropertyParams | None = None
     ) -> list[ResultRow]:
         calls.fetched.append(query)
-        if query == cq.CYPHER_DEPLOYMENT_PRESENT:
+        if query in (cq.CYPHER_DEPLOYMENT_PRESENT, cq.CYPHER_TOPIC_BINDINGS):
             return []
         return calls.reads.pop(0) if calls.reads else []
 
@@ -153,7 +153,7 @@ def test_stub_delete_project_routing_conditional_and_unconditional(
     # Unconditional delete ignores root and runs plain delete + sweep.
     _reset()
     assert stub.delete_project("proj__1") is True
-    assert calls.fetched == [cq.CYPHER_DEPLOYMENT_PRESENT]
+    assert calls.fetched == [cq.CYPHER_TOPIC_BINDINGS, cq.CYPHER_DEPLOYMENT_PRESENT]
     assert calls.executed[0] == (
         cq.CYPHER_DELETE_PROJECT,
         {cs.KEY_PROJECT_NAME: "proj__1"},

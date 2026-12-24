@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from ... import constants as cs
+from . import brokers
 from .constants import IODirection, ResourceKind
 from .models import ArgHandleSink, HandleConstructor, IOSink
 
@@ -1253,3 +1254,8 @@ IO_IDENTITY_UNWRAP_CALLS[cs.SupportedLanguage.SCALA] = IO_IDENTITY_UNWRAP_CALLS[
 IO_IDENTITY_UNWRAP_NEW_TYPES[cs.SupportedLanguage.SCALA] = IO_IDENTITY_UNWRAP_NEW_TYPES[
     cs.SupportedLanguage.JAVA
 ]
+
+
+# Client method names collide across brokers and ordinary application code.
+# Resolve them against imports and client bindings before registering a site.
+TOPIC_SINKS = brokers.SINKS

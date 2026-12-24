@@ -420,6 +420,7 @@ PARSER_FINGERPRINT_SOURCE_DIRS: tuple[str, ...] = (
     "constants",
     "analyzers",
     "database_schema",
+    "messaging",
 )
 PARSER_FINGERPRINT_SOURCE_FILES: tuple[str, ...] = (
     "graph_updater.py",

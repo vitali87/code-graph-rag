@@ -27,6 +27,13 @@ class CaptureSelection:
         return label in self.enabled_node_labels
 
     @property
+    def topics_enabled(self) -> bool:
+        return (
+            cs.RelationshipType.PUBLISHES_TO in self.enabled_rels
+            or cs.RelationshipType.CONSUMES_FROM in self.enabled_rels
+        )
+
+    @property
     def io_enabled(self) -> bool:
         return (
             cs.RelationshipType.READS_FROM in self.enabled_rels

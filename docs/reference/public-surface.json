@@ -4907,6 +4907,111 @@
       "params": []
     },
     {
+      "command": "cgr topics",
+      "hidden": false,
+      "params": [
+        {
+          "name": "project",
+          "kind": "option",
+          "flags": [
+            "--project",
+            "-p"
+          ],
+          "type": "str",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "repo_path",
+          "kind": "option",
+          "flags": [
+            "--repo-path"
+          ],
+          "type": "directory",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": {
+            "exists": true,
+            "file_okay": false,
+            "dir_okay": true,
+            "readable": true,
+            "writable": false,
+            "resolve_path": false,
+            "allow_dash": false
+          },
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": ".",
+          "envvar": []
+        },
+        {
+          "name": "dead",
+          "kind": "option",
+          "flags": [
+            "--dead"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": false,
+          "envvar": []
+        },
+        {
+          "name": "impact",
+          "kind": "option",
+          "flags": [
+            "--impact"
+          ],
+          "type": "str",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "as_json",
+          "kind": "option",
+          "flags": [
+            "--json"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": false,
+          "envvar": []
+        }
+      ]
+    },
+    {
       "command": "cgr topology",
       "hidden": false,
       "params": [
@@ -7865,6 +7970,85 @@
       "needs_extra": null
     },
     {
+      "name": "topic_consumers",
+      "input_schema": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "topic": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "topic"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
+      "name": "topic_publishers",
+      "input_schema": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "topic": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "topic"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
+      "name": "topics",
+      "input_schema": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
       "name": "topology",
       "input_schema": {
         "properties": {
@@ -9666,6 +9850,28 @@
       "targets": [
         "Interface",
         "Enum"
+      ]
+    },
+    {
+      "type": "PUBLISHES_TO",
+      "sources": [
+        "Module",
+        "Function",
+        "Method"
+      ],
+      "targets": [
+        "Resource"
+      ]
+    },
+    {
+      "type": "CONSUMES_FROM",
+      "sources": [
+        "Module",
+        "Function",
+        "Method"
+      ],
+      "targets": [
+        "Resource"
       ]
     },
     {
@@ -12285,7 +12491,9 @@
         "BUILDS": 51,
         "INJECTS": 52,
         "DEFINES_ENV": 53,
-        "MAY_REACH": 54
+        "MAY_REACH": 54,
+        "PUBLISHES_TO": 55,
+        "CONSUMES_FROM": 56
       }
     }
   ],

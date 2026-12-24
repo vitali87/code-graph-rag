@@ -5,8 +5,12 @@ from pathlib import Path
 from codebase_rag import constants as cs
 from codebase_rag import cypher_queries as cq
 from codebase_rag import graph_updater as gu
+from codebase_rag import source_symbols
 from codebase_rag.capture import resolve_capture
 from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.messaging import graph as topic_graph
+from codebase_rag.messaging import linking as topic_linking
+from codebase_rag.messaging import queries as topic_queries
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.flow_access.constants import (
     KEY_KIND,
@@ -1584,6 +1588,70 @@ class _StatefulIngestor:
             )
         ]
 
+    def _is_topic(self, node: _NodeId) -> bool:
+        return (
+            node[0] == _RESOURCE_LABEL
+            and self.nodes.get(node, {}).get(cs.KEY_KIND) == "TOPIC"
+        )
+
+    def _message_sites(self) -> list[ResultRow]:
+        rows: list[ResultRow] = []
+        for edge in self.keyed_edges:
+            label, source, role, target, destination, _ = edge
+            if role not in (
+                cs.RelationshipType.PUBLISHES_TO,
+                cs.RelationshipType.CONSUMES_FROM,
+            ):
+                continue
+            if not self._is_topic((target, destination)):
+                continue
+            rows.append(
+                {
+                    **_result_props(self.props_for(edge)),
+                    "topic": _text(self.nodes[target, destination].get(cs.KEY_NAME)),
+                    "label": label,
+                    "caller": _text(source),
+                    "role": role,
+                    "file": _text(self.nodes.get((label, source), {}).get(cs.KEY_PATH)),
+                }
+            )
+        return rows
+
+    def _clear_messages(self, query: str, params: PropertyDict) -> None:
+        paths = params.get("paths")
+        for edge in self.keyed_edges:
+            label, source, role, target, destination, _ = edge
+            src, dst = (label, source), (target, destination)
+            props = self.edge_props.get(edge, {})
+            if query == topic_linking._CLEAR_LINKS:
+                remove = role == cs.RelationshipType.RESOLVES_TO and self._is_topic(src)
+            elif query == topic_linking._STALE_DELIVERIES:
+                remove = (
+                    role == _FLOWS_TO
+                    and self._is_topic(src)
+                    and not any(
+                        incoming[2] == cs.RelationshipType.CONSUMES_FROM
+                        and incoming[1] == props.get(KEY_SCOPE)
+                        and self.edge_props.get(incoming, {}).get("parameter")
+                        is not None
+                        for incoming in self._in.get(src, ())
+                    )
+                )
+            else:
+                remove = (
+                    role
+                    in (
+                        cs.RelationshipType.PUBLISHES_TO,
+                        cs.RelationshipType.CONSUMES_FROM,
+                    )
+                    and props.get(cs.KEY_PROJECT) == params.get(cs.KEY_PROJECT)
+                    and (not isinstance(paths, list) or props.get(cs.KEY_PATH) in paths)
+                )
+            if remove:
+                self.edge_props.pop(edge, None)
+                self._out.get(src, set()).discard(edge)
+                self._in.get(dst, set()).discard(edge)
+
     def reset_edges(self) -> None:
         self.edge_props = {}
         self._out = {}
@@ -1603,6 +1671,36 @@ class _StatefulIngestor:
         match query:
             case cq.CYPHER_LIST_PROJECTS:
                 return self._project_rows()
+            case cq.CYPHER_TOPIC_BINDINGS:
+                return [
+                    {
+                        "project": _text(uid),
+                        "bindings": _result_props(props)["_topic_bindings"],
+                    }
+                    for (label, uid), props in self.nodes.items()
+                    if label == cs.NodeLabel.PROJECT
+                    and props.get("_topic_bindings") is not None
+                ]
+            case topic_linking._SITES | topic_queries._SITES:
+                return self._message_sites()
+            case topic_queries._BINDINGS:
+                return [
+                    {
+                        "receiver": _text(self.nodes[src].get(cs.KEY_NAME)),
+                        "source": _text(self.nodes[dst].get(cs.KEY_NAME)),
+                    }
+                    for src, dst in self._matched_edges(cs.RelationshipType.RESOLVES_TO)
+                    if self._is_topic(src) and self._is_topic(dst)
+                ]
+            case source_symbols._SYMBOLS:
+                prefix = _str(params.get(cs.KEY_PROJECT_PREFIX)) if params else ""
+                project = _str(params.get(cs.KEY_PROJECT_NAME)) if params else ""
+                return [
+                    {"label": label, **_result_props(props)}
+                    for (label, qn), props in self.nodes.items()
+                    if label in source_symbols._LABELS
+                    and (qn == project or _str(qn).startswith(prefix))
+                ]
             case cq.CYPHER_DEPLOYMENT_PRESENT:
                 for label, uid in self.nodes:
                     if label == cs.NodeLabel.ENVIRONMENT:
@@ -2572,6 +2670,33 @@ class _StatefulIngestor:
         if self._remove_node_keys(query, params or {}):
             return None
         match query:
+            case topic_linking._SET_RULES if params:
+                node = self.nodes.get((_PROJECT_LABEL, params[cs.KEY_PROJECT]))
+                if node is not None:
+                    node["_topic_bindings"] = params.get("bindings")
+            case (
+                topic_graph.CLEAR_PATHS
+                | topic_graph.CLEAR_PROJECT
+                | topic_linking._CLEAR_LINKS
+                | topic_linking._STALE_DELIVERIES
+            ):
+                self._clear_messages(query, params or {})
+            case topic_graph._ORPHANS:
+                self._detach_delete(
+                    {
+                        node
+                        for node in self.nodes
+                        if self._is_topic(node)
+                        and not any(
+                            e[2]
+                            in (
+                                cs.RelationshipType.PUBLISHES_TO,
+                                cs.RelationshipType.CONSUMES_FROM,
+                            )
+                            for e in self._in.get(node, ())
+                        )
+                    }
+                )
             case cq.CYPHER_RECORD_PROJECT_SYNC if params:
                 # MATCH, not MERGE: a project that is not there stays absent.
                 project_key = (cs.NodeLabel.PROJECT.value, params[cs.KEY_PROJECT_NAME])

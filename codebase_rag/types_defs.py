@@ -1399,6 +1399,7 @@ class CodeSnippetResultDict(TypedDict, total=False):
 
 
 class DeadCodeRow(TypedDict):
+    reason: NotRequired[str]
     label: str
     name: str
     qualified_name: str
@@ -2309,6 +2310,12 @@ _GLOSS_NODE_PROPS = (
     "mentions_lost: list[string]?}"
 )
 
+# Live sync state, audited like any other property. The snapshot and the
+# model-facing query schema expose the resulting edges, not the relink cache.
+INDEX_NODE_SCHEMAS: tuple[NodeSchema, ...] = (
+    NodeSchema(NodeLabel.PROJECT, "{_topic_bindings: list[string]?}"),
+)
+
 NODE_SCHEMAS: tuple[NodeSchema, ...] = (
     # `captured_relationships` is written by every sync from issue #2521 on;
     # a graph synced before that has none, which reads as "capture unknown".
@@ -2433,6 +2440,10 @@ class RelationshipPropertySchema(NamedTuple):
 # every CALLS/REFERENCES/INSTANTIATES edge locates its producing expression
 # and every IMPORTS edge its statement; FLOWS_TO carries its conduit shape.
 RELATIONSHIP_PROPERTY_SCHEMAS: tuple[RelationshipPropertySchema, ...] = (
+    RelationshipPropertySchema(
+        (RelationshipType.PUBLISHES_TO, RelationshipType.CONSUMES_FROM),
+        "{line: int, col: int, end_line: int, end_col: int, project: string, path: string, env: string?, parameter: int?}",
+    ),
     RelationshipPropertySchema((RelationshipType.INJECTS,), "{as_name: string}"),
     RelationshipPropertySchema((RelationshipType.DEFINES_ENV,), "{project: string}"),
     RelationshipPropertySchema(
@@ -2677,6 +2688,16 @@ RELATIONSHIP_SCHEMAS: tuple[RelationshipSchema, ...] = (
         (NodeLabel.MODULE, NodeLabel.FUNCTION, NodeLabel.METHOD),
         RelationshipType.REFERENCES,
         (NodeLabel.INTERFACE, NodeLabel.ENUM),
+    ),
+    RelationshipSchema(
+        (NodeLabel.MODULE, NodeLabel.FUNCTION, NodeLabel.METHOD),
+        RelationshipType.PUBLISHES_TO,
+        (NodeLabel.RESOURCE,),
+    ),
+    RelationshipSchema(
+        (NodeLabel.MODULE, NodeLabel.FUNCTION, NodeLabel.METHOD),
+        RelationshipType.CONSUMES_FROM,
+        (NodeLabel.RESOURCE,),
     ),
     RelationshipSchema(
         (NodeLabel.MODULE, NodeLabel.FUNCTION, NodeLabel.METHOD),

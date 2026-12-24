@@ -757,6 +757,9 @@ class MemgraphIngestor:
             return False
         # The last manifest may be the one being deleted. Its host and
         # database decisions join nodes belonging to other projects.
+        from ..messaging import linking
+
+        rules = linking.stored(self)
         deployed = active(self)
         if expected_root is None:
             self._execute_query(CYPHER_DELETE_PROJECT, name_params)
@@ -792,6 +795,8 @@ class MemgraphIngestor:
         # their edges above; drop the ones this project alone anchored.
         prune_unanchored_resources(self)
         self._execute_query(CYPHER_DELETE_ORPHAN_EXTERNAL_MODULES)
+        if rules.pop(project_name, None) is not None:
+            linking.refresh(self, self, rules)
         if deployed:
             refresh(self)
         logger.info(f"--- Project {project_name} deleted. ---")

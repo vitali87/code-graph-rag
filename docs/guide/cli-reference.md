@@ -46,6 +46,7 @@ Every top-level command, from the CLI's own help registry:
 | `cgr trace` | Ingest runtime call traces as dynamic CALLS edges |
 | `cgr edits` | Show or undo recorded edit transactions (multi-file edits applied through cgr). |
 | `cgr config` | Find missing or unused configuration and trace keys to readers. |
+| `cgr topics` | List message topics and counts of publish and consume sites by project. |
 | `cgr topology` | Compare declared service paths with observed requests. |
 | `cgr schema` | Find database columns, their readers and writers, migration risks and ORM drift. |
 | `cgr graph` | Deterministic graph queries (resolve, definition, callers, callees, implementors, overrides, importers, tests-reaching) as JSON, no LLM. |
@@ -269,6 +270,13 @@ cgr dead-code [OPTIONS]
 <!-- /SECTION:cli_options_dead_code -->
 
 ![cgr dead-code --project-name listing unreachable C functions in pallets/markupsafe](../assets/demos/cli-dead-code.gif)
+
+### `cgr topics`
+
+Index with `--capture +io`. Use `cgr topics -p billing` for site counts by
+project, `--dead` for unmatched destinations or `--impact kafka::orders` for
+downstream handlers. All three reports accept `--json`. See
+[Messaging](messaging.md) for supported clients and queue bindings.
 
 ### `cgr config` and `cgr topology`
 
