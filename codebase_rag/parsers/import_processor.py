@@ -2351,7 +2351,7 @@ class ImportProcessor:
         "_python_deferred_modules",
         "_emitted_py_runtime_edges",
         "_cpp_shadowed_include_sites",
-        "_js_side_effect_imports",
+        "_js_unbound_imports",
         "_dart_packages",
         "_rust_dir_listing",
         "_rust_entry_mod_decls",
@@ -2581,8 +2581,9 @@ class ImportProcessor:
             dict[str, set[tuple[str, str | None, str | None]]] | None
         ) = None
         self._cpp_shadowed_include_sites: dict[tuple[str, str], list[PropertyDict]] = {}
-        # JS/TS side-effect-only imports (`import "./x"`, `require("./x")`) with statement sites (#3267).
-        self._js_side_effect_imports: dict[str, list[tuple[str, PropertyDict]]] = {}
+        # JS/TS side-effect imports and namespace re-exports have a site
+        # but no local binding, so the import map cannot carry them.
+        self._js_unbound_imports: dict[str, list[tuple[str, PropertyDict]]] = {}
         # Lazy Dart pubspec `name:` -> `lib/` qn map (#3278).
         self._dart_packages: dict[str, str] | None = None
         # PHP function/const imports, declared dotted namespaces, and folded FQCN class index (#1185, #3117).
@@ -2743,7 +2744,7 @@ class ImportProcessor:
         nothing the edited file no longer says.
         """
         self.import_mapping[module_qn] = {}
-        self._js_side_effect_imports.pop(module_qn, None)
+        self._js_unbound_imports.pop(module_qn, None)
         self._lean_private_imports.pop(module_qn, None)
         # Re-recorded once the Scala parse completes; a parse that fails
         # midway must not leave the previous imports to be restored.
@@ -2986,8 +2987,8 @@ class ImportProcessor:
                     site=site,
                 )
             )
-        # Side-effect imports bind no name, so the map above never lists them.
-        for target, site in self._js_side_effect_imports.get(module_qn, ()):
+        # The map above only carries imports with a local binding.
+        for target, site in self._js_unbound_imports.get(module_qn, ()):
             self._deferred_import_edges.append(
                 DeferredImportEdge(
                     module_qn=module_qn,
@@ -4312,6 +4313,12 @@ class ImportProcessor:
             if language in cs.JS_TS_LANGUAGES
             else (full_name, None)
         )
+        if (
+            language in cs.JS_TS_LANGUAGES
+            and source in self._js_missing_file_modules
+            and source not in module_paths
+        ):
+            return full_name
         if member is None:
             return self._own_language_target(full_name, family, module_paths, siblings)
         # The site says where the source module ends, so a member is
@@ -4719,6 +4726,12 @@ class ImportProcessor:
         def reachable(qn: str) -> bool:
             return self._reachable_module(known_module_paths.get(qn, ""), family)
 
+        if (
+            language in cs.JS_TS_LANGUAGES
+            and module_path in self._js_missing_file_modules
+            and module_path not in known_module_paths
+        ):
+            return None
         module_path = self._own_language_target(
             module_path, family, known_module_paths, siblings or {}, names_module=True
         )
@@ -6776,7 +6789,7 @@ class ImportProcessor:
     def _record_js_side_effect_import(
         self, module_qn: str, target: str, statement: Node
     ) -> None:
-        self._js_side_effect_imports.setdefault(module_qn, []).append(
+        self._js_unbound_imports.setdefault(module_qn, []).append(
             (target, _import_site_props(statement, cs.IMPORTED_NAME_WILDCARD, None))
         )
 
@@ -7513,16 +7526,20 @@ class ImportProcessor:
         self.js_export_bindings.setdefault(current_module, {})[namespace] = (
             JsNamespaceExport(source_module, local=False)
         )
-        # It binds no local `math`, so the map entry only carries the
-        # IMPORTS edge and never displaces an import of that name.
-        if namespace not in self.import_mapping[current_module]:
-            self.import_mapping[current_module][namespace] = source_module
-            self._record_import_site(
-                current_module,
-                namespace,
-                export_node,
-                cs.IMPORTED_NAME_WILDCARD,
-            )
+        # No local binding. A separate import of `math` in this barrel
+        # keeps its target and site whichever statement comes first.
+        site = _import_site_props(export_node, namespace, cs.IMPORTED_NAME_WILDCARD)
+        self._js_unbound_imports.setdefault(current_module, []).append(
+            (source_module, site)
+        )
+
+    def js_namespace_export_targets(self, module_qn: str) -> list[str]:
+        """Target modules named by `export * as ns from ...` in `module_qn`."""
+        return [
+            export.target
+            for export in self.js_export_bindings.get(module_qn, {}).values()
+            if isinstance(export, JsNamespaceExport)
+        ]
 
     def _record_js_reexport_specifier(
         self,
@@ -7581,18 +7598,13 @@ class ImportProcessor:
     ) -> str:
         """Where a JS/TS import of `qn` leads through the barrels re-exporting
         it; see `js_ts.reexports.follow_js_reexports`."""
-        module_qn = qn.rpartition(cs.SEPARATOR_DOT)[0]
-        if module_qn in self._js_missing_file_modules and module_qn not in module_paths:
-            # `import { trim } from "./fmt.js"` beside only `fmt/index.js`:
-            # Node and TypeScript never resolve it to the index (bot review
-            # on PR #3282), so neither does the walk.
-            return qn
         return follow_js_reexports(
             qn,
             self.import_mapping,
             self.js_export_bindings,
             module_paths,
             function_registry,
+            self._js_missing_file_modules,
         )
 
     def follow_module_reexports(

@@ -4101,7 +4101,7 @@ class GraphUpdater:
         # Read again after each restore, which can displace more.
         displaced = import_processor.displaced_include_targets()
         # The walk is a closure, so the order scopes are taken in is moot.
-        pending = list(mapping)
+        pending = list(dict.fromkeys((*mapping, *import_processor.js_export_bindings)))
         walked = set(pending)
         restored = 0
         while pending:
@@ -4155,6 +4155,7 @@ class GraphUpdater:
         # (`use crate::api::inner::Widget`) leads on from there.
         targets = [
             *import_processor.import_mapping.get(scope, {}).values(),
+            *import_processor.js_namespace_export_targets(scope),
             *import_processor.python_runtime_export_targets(scope),
             *displaced.get(scope, ()),
             *import_processor.rust_mod_scope_targets(scope),
