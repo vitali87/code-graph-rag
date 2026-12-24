@@ -281,6 +281,7 @@ def test_optional_frontends_listing_toolchain_status_and_single_probe(
         "php-parser",
         "TypeScript",
         "Dart SDK",
+        "SemanticDB",
         "Rust SCIP",
         "Jedi",
     }

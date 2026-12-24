@@ -2859,6 +2859,25 @@ class GraphUpdater:
             )
         )
 
+    def _run_scala_frontend(self, files: Sequence[tuple[Path, str]]) -> None:
+        bindings = self.factory.import_processor.scala_semanticdb
+        bindings.prepare(None)
+        if settings.SCALA_SEMANTICDB_ROOT is None:
+            return
+        frontend = FRONTENDS.get(cs.SupportedLanguage.SCALA)
+        selected = [path for path, _ in files if path.suffix in cs.SCALA_EXTENSIONS]
+        if not frontend or not selected:
+            return
+        facts = frontend.run(self.repo_path, selected)
+        if facts.checked_files:
+            bindings.prepare(facts)
+            logger.info(
+                "SemanticDB checked {files} Scala files, resolved {calls} calls and found {synthetics} implicit calls",
+                files=len(facts.checked_files),
+                calls=len(facts.resolved_call_sites),
+                synthetics=len(facts.query_calls),
+            )
+
     def _run_dart_frontend(self, files: Sequence[tuple[Path, str]]) -> None:
         bindings = self.factory.import_processor.dart_analyzer
         bindings.prepare(None)
@@ -3192,12 +3211,20 @@ class GraphUpdater:
             )
 
     def _emit_csharp_query_calls(self) -> None:
-        # LINQ query syntax has no invocation nodes for tree-sitter to see;
-        # each Roslyn query-operator fact becomes a direct CALLS edge, both
-        # ends resolved through the Pass-2 function-location registry (a miss
-        # on either end drops the fact rather than risk a dangling edge).
-        if not self._csharp_query_calls:
-            return
+        if self._csharp_query_calls:
+            if emitted := self._emit_query_calls(self._csharp_query_calls):
+                logger.info(
+                    f"C# Roslyn frontend emitted {emitted} LINQ query CALLS edge(s)"
+                )
+
+    def _emit_scala_query_calls(self) -> None:
+        facts = self.factory.import_processor.scala_semanticdb.facts
+        if facts and facts.query_calls:
+            self._emit_query_calls(facts.query_calls)
+
+    def _emit_query_calls(self, calls: Sequence[QueryCall]) -> int:
+        # Implicit calls have no invocation node. Join both ends to the
+        # registered declarations and respect the capture filter at _sink.
         dp = self.factory.definition_processor
         rel_to_module = {
             cached_relative_path(path, self.repo_path).as_posix(): qn
@@ -3211,24 +3238,32 @@ class GraphUpdater:
             return dp.function_locations.get((module_qn, line, col))
 
         emitted = 0
-        for fact in self._csharp_query_calls:
+        for fact in calls:
             caller = located(fact.caller_file, fact.caller_line, fact.caller_col)
             target = located(fact.target_file, fact.target_line, fact.target_col)
             if caller is None or target is None:
                 continue
-            # Through _sink (the capture-filtering wrapper), not the raw
-            # ingestor, so a capture that disables CALLS suppresses these
-            # synthesized LINQ query-operator edges too (issue #1236).
-            self._sink.ensure_relationship_batch(
-                (caller.label, cs.KEY_QUALIFIED_NAME, caller.qualified_name),
-                cs.RelationshipType.CALLS,
-                (target.label, cs.KEY_QUALIFIED_NAME, target.qualified_name),
-            )
+            source = (caller.label, cs.KEY_QUALIFIED_NAME, caller.qualified_name)
+            destination = (target.label, cs.KEY_QUALIFIED_NAME, target.qualified_name)
+            if fact.site:
+                self._sink.ensure_relationship_batch(
+                    source,
+                    cs.RelationshipType.CALLS,
+                    destination,
+                    {
+                        cs.KEY_LINE: fact.site[0],
+                        cs.KEY_COL: fact.site[1],
+                        cs.KEY_END_LINE: fact.site[2],
+                        cs.KEY_END_COL: fact.site[3],
+                        cs.KEY_RESOLUTION: fact.resolution,
+                    },
+                )
+            else:
+                self._sink.ensure_relationship_batch(
+                    source, cs.RelationshipType.CALLS, destination
+                )
             emitted += 1
-        if emitted:
-            logger.info(
-                f"C# Roslyn frontend emitted {emitted} LINQ query CALLS edge(s)"
-            )
+        return emitted
 
     def _tightest_containing_span(
         self, rel_path: str, line: int
@@ -3416,6 +3451,9 @@ class GraphUpdater:
         """
         # First: every module of the run is named now, and everything below
         # (inheritance, Pass 3) resolves through the import map.
+        self.factory.import_processor.scala_semanticdb.join(
+            self.factory.definition_processor.function_locations
+        )
         self.factory.import_processor.dart_analyzer.join(
             self.factory.definition_processor.function_locations
         )
@@ -4832,6 +4870,7 @@ class GraphUpdater:
         # LINQ query-operator edges join AFTER Pass 3 with the complete
         # function-location registry (both ends must be registered nodes).
         self._emit_csharp_query_calls()
+        self._emit_scala_query_calls()
         self._write_unresolved_references()
 
         self.factory.definition_processor.process_all_method_overrides(
@@ -6280,6 +6319,17 @@ class GraphUpdater:
                 ts_col,
                 label,
                 qn,
+            )
+        if (
+            settings.SCALA_SEMANTICDB_ROOT is not None
+            and node_type in (NodeType.CLASS, NodeType.INTERFACE, NodeType.ENUM)
+            and isinstance(scala_path := row.get(cs.KEY_PATH), str)
+            and scala_path.endswith(cs.SCALA_EXTENSIONS)
+            and isinstance(scala_line := row.get(cs.KEY_START_LINE), int)
+            and isinstance(scala_col := row.get(cs.KEY_START_COL), int)
+        ):
+            self.factory.import_processor.scala_semanticdb.register_type(
+                self._recorded_module_qn(scala_path), scala_line, scala_col, label, qn
             )
         if (
             settings.DART_FRONTEND != cs.DartFrontend.TREESITTER
@@ -10771,6 +10821,10 @@ class GraphUpdater:
         plan = self._plan_module_names(
             eligible_files, scan.changed_entries, modules_fresh=modules_fresh
         )
+        if settings.SCALA_SEMANTICDB_ROOT is not None and any(
+            path.suffix in cs.SCALA_EXTENSIONS for path, *_ in scan.changed_entries
+        ):
+            self._run_scala_frontend(eligible_files)
         if any(path.suffix == cs.EXT_DART for path, *_ in scan.changed_entries):
             self._run_dart_frontend(eligible_files)
         if settings.RUST_FRONTEND != cs.RustFrontend.TREESITTER and any(
@@ -14113,6 +14167,11 @@ class GraphUpdater:
             if spec is not None and isinstance(spec.language, cs.SupportedLanguage):
                 touched_languages.add(spec.language)
         if (
+            cs.SupportedLanguage.SCALA in touched_languages
+            and settings.SCALA_SEMANTICDB_ROOT is not None
+        ):
+            self._run_scala_frontend(self._walked_files())
+        if (
             cs.SupportedLanguage.DART in touched_languages
             and settings.DART_FRONTEND != cs.DartFrontend.TREESITTER
         ):
@@ -14193,6 +14252,7 @@ class GraphUpdater:
         import_processor.requeue_csharp_import_edges()
         import_processor.flush_deferred_import_edges(known_module_paths)
         self._emit_csharp_query_calls()
+        self._emit_scala_query_calls()
         self._write_unresolved_references()
         self.factory.definition_processor.process_all_method_overrides(
             self._csharp_type_scopes, self.known_module_paths()

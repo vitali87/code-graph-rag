@@ -49,9 +49,10 @@ def test_register_frontend_returns_the_frontend() -> None:
         def run(self, repo_path: object, files: object) -> SemanticFacts:
             return empty_facts()
 
+    previous = FRONTENDS[cs.SupportedLanguage.SCALA]
     fake = _Fake()
     try:
         assert register_frontend(fake) is fake
         assert FRONTENDS[cs.SupportedLanguage.SCALA] is fake
     finally:
-        FRONTENDS.pop(cs.SupportedLanguage.SCALA, None)
+        FRONTENDS[cs.SupportedLanguage.SCALA] = previous

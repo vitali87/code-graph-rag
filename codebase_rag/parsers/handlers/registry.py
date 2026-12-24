@@ -13,6 +13,7 @@ from .php import PhpHandler
 from .protocol import LanguageHandler
 from .python import PythonHandler
 from .rust import RustHandler
+from .scala import ScalaHandler
 
 _HANDLERS: dict[SupportedLanguage, type[BaseLanguageHandler]] = {
     SupportedLanguage.PYTHON: PythonHandler,
@@ -24,6 +25,7 @@ _HANDLERS: dict[SupportedLanguage, type[BaseLanguageHandler]] = {
     SupportedLanguage.JAVA: JavaHandler,
     SupportedLanguage.JULIA: JuliaHandler,
     SupportedLanguage.LUA: LuaHandler,
+    SupportedLanguage.SCALA: ScalaHandler,
     SupportedLanguage.PHP: PhpHandler,
 }
 

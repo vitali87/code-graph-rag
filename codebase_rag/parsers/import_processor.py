@@ -116,6 +116,7 @@ from .scala import (
     scala_package_owner,
     scan_scala_packages,
 )
+from .scala_frontend.bindings import ScalaBindings
 from .stdlib_extractor import (
     StdlibCacheStats,
     StdlibExtractor,
@@ -2263,6 +2264,7 @@ class ImportProcessor:
         "js_ts_bare_imports",
         "js_ts_package_imports",
         "dart_analyzer",
+        "scala_semanticdb",
         "rust_scip",
         "ts_bindings",
         "_tsconfig_rules",
@@ -2561,6 +2563,7 @@ class ImportProcessor:
         self.js_ts_bare_imports: dict[str, set[str]] = {}
         self.js_ts_package_imports: dict[str, set[str]] = {}
         self.dart_analyzer = DartBindings(repo_path, self.module_qn_to_file_path)
+        self.scala_semanticdb = ScalaBindings(repo_path, self.module_qn_to_file_path)
         self.rust_scip = RustBindings()
         # The rules a JS/TS import resolves by, read from the tsconfig and
         # jsconfig files and from every package.json on first use, and again
@@ -2762,6 +2765,7 @@ class ImportProcessor:
         # PR #2040).
         self.dart_prefix_shadows.pop(module_qn, None)
         self.dart_import_aliases.pop(module_qn, None)
+        self.scala_semanticdb.drop_module(module_qn)
         self.dart_analyzer.drop_module(module_qn)
         self.dart_bare_imports.pop(module_qn, None)
         self.dart_exports.pop(module_qn, None)

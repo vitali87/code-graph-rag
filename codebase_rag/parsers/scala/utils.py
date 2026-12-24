@@ -407,7 +407,9 @@ def _enumerator_binding(node: Node) -> ScalaBinding | None:
     first = node.named_children[0] if node.named_children else None
     if first is None or first.type != cs.TS_SCALA_IDENTIFIER:
         return None
-    return _scoped(safe_decode_text(first), None, _ancestor(node, "for_expression"))
+    return _scoped(
+        safe_decode_text(first), None, _ancestor(node, cs.TS_SCALA_FOR_EXPRESSION)
+    )
 
 
 def _binding(node: Node) -> ScalaBinding | None:
@@ -422,7 +424,7 @@ def _binding(node: Node) -> ScalaBinding | None:
             return _typed_pattern_binding(node)
         case cs.TS_SCALA_CASE_CLAUSE:
             return _scoped(_identifier_pattern(node), None, node)
-        case "enumerator":
+        case cs.TS_SCALA_ENUMERATOR:
             return _enumerator_binding(node)
     return None
 
