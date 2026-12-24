@@ -75,6 +75,7 @@ from .java import type_inference as java_ti
 from .java import utils as java_utils
 from .java.method_resolver import java_signature_accepts
 from .js_ts import utils as js_ts_utils
+from .js_ts.type_inference import module_factory_constants, returned_local_function
 from .julia import utils as julia_utils
 from .lean import calls as lean_calls
 from .lean import utils as lean_utils
@@ -3095,6 +3096,8 @@ class CallProcessor:
         "_c_file_scopes",
         "_c_include_closures",
         "_js_factory_classes",
+        "_js_factory_constants",
+        "_js_factory_functions",
     )
 
     def __init__(
@@ -3204,6 +3207,8 @@ class CallProcessor:
         # factory qn -> the class its returns construct, read once per pass
         # (issue #2453). Strings only, so no tree is pinned.
         self._js_factory_classes: dict[str, str | None] = {}
+        self._js_factory_constants: dict[str, dict[str, str]] = {}
+        self._js_factory_functions: dict[str, str | None] = {}
 
         # The import processor owns the record (#1568); every pass notes
         # through it so the empty-name guard lives in one place.
@@ -3780,6 +3785,8 @@ class CallProcessor:
         self._c_include_closures = {}
         # A re-parsed factory may construct something else now.
         self._js_factory_classes = {}
+        self._js_factory_constants = {}
+        self._js_factory_functions = {}
         self._js_ts_program_env_cache = None
         # The C# per-class member index (issue #2453) is read off the
         # registry, which a re-parse just changed.
@@ -8388,10 +8395,17 @@ class CallProcessor:
         call_name: str,
         call_var_types: dict[str, str] | None,
     ) -> None:
-        callee_info = self._resolve_call_callee(
-            ctx, call_node, call_name, call_var_types
-        )
-        callee_info = self._fallback_callee(ctx, call_node, call_name, callee_info)
+        if ctx.is_js_ts and (
+            factory := self._js_module_factory(ctx, call_node, call_name)
+        ):
+            # A known factory result can only reach what the factory returned.
+            # The name fallback could pick any nested namesake (#3604).
+            callee_info = self._js_factory_return_function(factory)
+        else:
+            callee_info = self._resolve_call_callee(
+                ctx, call_node, call_name, call_var_types
+            )
+            callee_info = self._fallback_callee(ctx, call_node, call_name, callee_info)
 
         if (
             ctx.language == cs.SupportedLanguage.GO
@@ -18525,6 +18539,64 @@ class CallProcessor:
                 ):
                     return node.child_by_field_name(cs.TS_FIELD_RIGHT)
             stack.extend(node.children)
+        return None
+
+    def _js_module_binding(self, module_qn: str, name: str) -> str | None:
+        imports = self._resolver.import_processor
+        imported = imports.import_mapping.get(module_qn, {}).get(name)
+        if imported is None:
+            return f"{module_qn}{cs.SEPARATOR_DOT}{name}"
+        if imports.binds_js_whole_module(module_qn, name):
+            return None
+        return imports.follow_js_reexports(
+            imported,
+            self._resolver.type_inference.module_qn_to_file_path,
+            self._resolver.function_registry,
+        )
+
+    def _js_module_factory(
+        self, ctx: _CallScanContext, call: Node, name: str
+    ) -> str | None:
+        if (
+            call.type != cs.TS_CALL_EXPRESSION
+            or not (callee := call.child_by_field_name(cs.FIELD_FUNCTION))
+            or callee.type != cs.TS_IDENTIFIER
+            or not (binding := self._js_module_binding(ctx.module_qn, name))
+        ):
+            return None
+        module, _, local = binding.rpartition(cs.SEPARATOR_DOT)
+        inference = self._resolver.type_inference
+        if module not in self._js_factory_constants:
+            path = inference.module_qn_to_file_path.get(module)
+            entry = inference.ast_cache.load(path) if path is not None else None
+            self._js_factory_constants[module] = (
+                module_factory_constants(entry[0]) if entry else {}
+            )
+        factory = self._js_factory_constants[module].get(local)
+        if not factory or inference.js_type_inference._js_bound_by_enclosing_callable(
+            call, name, ctx.language
+        ):
+            return None
+        # Only first-party factories have a body to inspect. Keep existing
+        # handling of loaders such as `const f = require("./f")`.
+        qn = self._js_module_binding(module, factory)
+        if qn and self._resolver.function_registry.get(qn) == NodeType.FUNCTION:
+            return qn
+        return None
+
+    def _js_factory_return_function(self, factory: str) -> tuple[str, str] | None:
+        registry = self._resolver.function_registry
+        if factory not in self._js_factory_functions:
+            node = self._js_function_node_by_qn(factory)
+            self._js_factory_functions[factory] = (
+                returned_local_function(node)
+                if node is not None and js_ts_utils.declaring_block(node) is None
+                else None
+            )
+        if name := self._js_factory_functions[factory]:
+            target = f"{factory}{cs.SEPARATOR_DOT}{name}"
+            if registry.get(target) == NodeType.FUNCTION:
+                return NodeType.FUNCTION, target
         return None
 
     def _js_factory_return_class(self, fn_qn: str | None) -> str | None:
