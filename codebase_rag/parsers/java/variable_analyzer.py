@@ -206,6 +206,40 @@ def _try_body_end(resource: ASTNode) -> int:
     return (body or statement).end_byte
 
 
+# The nodes that give a name its type, besides parameters and class fields.
+_NAME_SITE_TYPES = frozenset(
+    {
+        cs.TS_LOCAL_VARIABLE_DECLARATION,
+        cs.TS_ASSIGNMENT_EXPRESSION,
+        cs.TS_ENHANCED_FOR_STATEMENT,
+        cs.TS_JAVA_RESOURCE,
+        cs.TS_CATCH_FORMAL_PARAMETER,
+    }
+)
+# The scope being typed and the files its names are looked up in. Small, because
+# every entry keeps its parse tree alive.
+_NAME_SITES_CACHE_SIZE = 8
+
+
+@lru_cache(maxsize=_NAME_SITES_CACHE_SIZE)
+def _name_sites(scope_node: ASTNode) -> Mapping[str, Sequence[ASTNode]]:
+    """The nodes of each of `_NAME_SITE_TYPES` under a scope, in source order.
+
+    A name looked up in a file types every declaration of the file, so walking
+    the tree for each kind and each name cost a file of N names O(N^2). Keyed
+    on the node, which tree-sitter compares by tree, so a re-parsed file is
+    walked anew.
+    """
+    found: dict[str, list[ASTNode]] = {kind: [] for kind in _NAME_SITE_TYPES}
+    pending = [scope_node]
+    while pending:
+        current = pending.pop()
+        if (sites := found.get(current.type)) is not None:
+            sites.append(current)
+        pending.extend(reversed(current.children))
+    return found
+
+
 def _first_type_identifier_text(parent: ASTNode) -> str | None:
     for sibling in parent.children:
         if sibling.type == cs.TS_TYPE_IDENTIFIER and (
@@ -257,13 +291,11 @@ class JavaVariableAnalyzerMixin:
         self, scope_node: ASTNode, local_var_types: dict[str, str], module_qn: str
     ) -> None:
         self._analyze_java_parameters(scope_node, local_var_types, module_qn)
-        self._traverse_for(
-            scope_node,
-            cs.TS_LOCAL_VARIABLE_DECLARATION,
-            self._process_java_variable_declaration,
-            local_var_types,
-            module_qn,
-        )
+        sites = _name_sites(scope_node)
+        for declaration in sites[cs.TS_LOCAL_VARIABLE_DECLARATION]:
+            self._process_java_variable_declaration(
+                declaration, local_var_types, module_qn
+            )
         self._analyze_java_class_fields(scope_node, local_var_types, module_qn)
         for node_type, process in (
             (cs.TS_ASSIGNMENT_EXPRESSION, self._process_java_assignment),
@@ -271,9 +303,8 @@ class JavaVariableAnalyzerMixin:
             (cs.TS_JAVA_RESOURCE, self._process_java_resource),
             (cs.TS_CATCH_FORMAL_PARAMETER, self._process_catch_formal_parameter),
         ):
-            self._traverse_for(
-                scope_node, node_type, process, local_var_types, module_qn
-            )
+            for site in sites[node_type]:
+                process(site, local_var_types, module_qn)
 
     def collect_scoped_declarations(
         self, scope_node: ASTNode, module_qn: str, local_var_types: Mapping[str, str]
@@ -642,23 +673,6 @@ class JavaVariableAnalyzerMixin:
                 name=param_name,
                 type=resolved_type,
             )
-
-    def _traverse_for(
-        self,
-        node: ASTNode,
-        node_type: str,
-        process: Callable[[ASTNode, dict[str, str], str], None],
-        local_var_types: dict[str, str],
-        module_qn: str,
-    ) -> None:
-        # One walker for every "find nodes of type T under this scope and feed
-        # them to a processor" pass; the passes differ only in (T, processor).
-        pending = [node]
-        while pending:
-            current = pending.pop()
-            if current.type == node_type:
-                process(current, local_var_types, module_qn)
-            pending.extend(reversed(current.children))
 
     def _process_java_variable_declaration(
         self, decl_node: ASTNode, local_var_types: dict[str, str], module_qn: str
