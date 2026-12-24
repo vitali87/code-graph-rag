@@ -159,16 +159,25 @@ def annotate_type_ref(text: str) -> str:
     return type_ref(_normalize_type_name(text), generic_arity_of_type_text(text))
 
 
-def array_element_text(type_text: str) -> str | None:
-    """The element type of an array type: `T[]` and `T[,]` give `T`, a
-    jagged `T[][]` gives `T[]`; a type that is no array gives None."""
+def split_array_type_text(type_text: str) -> tuple[str, str] | None:
+    """Split an array type into `(element, rank)`: `T[]` -> `('T', '[]')`,
+    `T[,]` -> `('T', '[,]')`, jagged `T[][]` -> `('T[]', '[]')`; non-arrays
+    give None."""
     text = type_text.strip().removesuffix(cs.CHAR_QUESTION_MARK)
     if not text.endswith(cs.CSHARP_ARRAY_RANK_CLOSE):
         return None
-    element, rank, _ = text.rpartition(cs.CSHARP_ARRAY_RANK_OPEN)
-    if not rank:
+    element, open_bracket, tail = text.rpartition(cs.CSHARP_ARRAY_RANK_OPEN)
+    element = element.strip()
+    if not open_bracket or not element:
         return None
-    return element.strip() or None
+    return element, f"{open_bracket}{''.join(tail.split())}"
+
+
+def array_element_text(type_text: str) -> str | None:
+    """The element type of an array type: `T[]` and `T[,]` give `T`, a
+    jagged `T[][]` gives `T[]`; a type that is no array gives None."""
+    split = split_array_type_text(type_text)
+    return split[0] if split is not None else None
 
 
 def collection_element_text(type_text: str) -> str | None:
@@ -1028,17 +1037,26 @@ def extension_method_facts(method_node: Node) -> tuple[str, str, int] | None:
     return receiver_type, ext_namespace, receiver_arity
 
 
+def _stored_member_type(text: str) -> str:
+    # The rehydrated field map must still know what a foreach enumerates
+    # (#3581). Preserve the arguments of collections and generic arrays,
+    # canonicalising whitespace so a tab cannot split a stored field entry.
+    if cs.CHAR_ANGLE_OPEN in text and collection_element_text(text) is not None:
+        return signature_type_name(text)
+    return annotate_type_ref(text)
+
+
 def _property_field(member: Node) -> tuple[str, str] | None:
-    """(name, annotated type) for a property declaration, or None if either is absent."""
+    """(name, stored type) for a property declaration, or None if either is absent."""
     name = safe_decode_text(member.child_by_field_name(cs.FIELD_NAME))
     type_text = safe_decode_text(member.child_by_field_name(cs.FIELD_TYPE))
     if not name or not type_text:
         return None
-    return name, annotate_type_ref(type_text)
+    return name, _stored_member_type(type_text)
 
 
 def _declared_fields(member: Node) -> list[tuple[str, str]]:
-    """(name, annotated type) for every declarator of one field declaration.
+    """(name, stored type) for every declarator of one field declaration.
 
     `private Widget _a, _b;` declares two names sharing one type.
     """
@@ -1051,14 +1069,14 @@ def _declared_fields(member: Node) -> list[tuple[str, str]]:
     type_text = safe_decode_text(var_decl.child_by_field_name(cs.FIELD_TYPE))
     if not type_text:
         return []
-    annotated = annotate_type_ref(type_text)
+    stored = _stored_member_type(type_text)
     declared: list[tuple[str, str]] = []
     for declarator in var_decl.children:
         if declarator.type != cs.TS_CSHARP_VARIABLE_DECLARATOR:
             continue
         name = safe_decode_text(declarator.child_by_field_name(cs.FIELD_NAME))
         if name:
-            declared.append((name, annotated))
+            declared.append((name, stored))
     return declared
 
 
@@ -1086,7 +1104,7 @@ def _record_parameter_types(member_node: Node, field_types: dict[str, str]) -> N
             pname = safe_decode_text(prm.child_by_field_name(cs.FIELD_NAME))
             ptype = safe_decode_text(prm.child_by_field_name(cs.FIELD_TYPE))
             if pname and ptype:
-                field_types.setdefault(pname, annotate_type_ref(ptype))
+                field_types.setdefault(pname, _stored_member_type(ptype))
 
 
 def build_field_type_map(class_node: Node) -> dict[str, str]:
