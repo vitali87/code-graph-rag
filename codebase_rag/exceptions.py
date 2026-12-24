@@ -48,6 +48,13 @@ GO_ENGINE_MISSING = (
     "A preview puts Go on the Rust engine, but this cgr-graph-rs holds no Go "
     "engine; rebuild the extension from this checkout."
 )
+# The preview runs JS/TS on an engine the extension must hold
+# (js_ts_engine.py).
+JS_TS_ENGINE_MISSING = (
+    "A preview puts JavaScript, TypeScript and TSX on the Rust engine, but this "
+    "cgr-graph-rs holds no JS/TS engine; rebuild the extension from this "
+    "checkout."
+)
 
 
 SQLITE_VEC_EXTENSIONS_UNSUPPORTED = (
@@ -76,6 +83,10 @@ LLM_UNBOUNDED_PATH = (
     "LLM generated an unbounded variable-length path pattern "
     "(e.g. [:TYPE*] or [:TYPE*N..]) which causes memory exhaustion on cyclic graphs. "
     "Add an upper bound such as [:TYPE*1..6]. Query rejected: {query}"
+)
+READ_ONLY_UNKNOWN_OPERATOR = (
+    "Refused to run a generated query: the database plans the operation "
+    "'{operator}', which is not known to be read-only. Query rejected: {query}"
 )
 READ_ONLY_UNREADABLE_PLAN = (
     "Refused to run a generated query: the database returned no plan that "

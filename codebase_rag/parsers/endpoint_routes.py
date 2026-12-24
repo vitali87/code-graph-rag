@@ -58,12 +58,19 @@ METHOD_ANY = "ANY"
 
 # Modules whose route registrations this pass can read.
 ROUTE_CALL_LANGUAGES = frozenset(
-    {cs.SupportedLanguage.JS, cs.SupportedLanguage.TS, cs.SupportedLanguage.GO}
+    {
+        cs.SupportedLanguage.JS,
+        cs.SupportedLanguage.TS,
+        cs.SupportedLanguage.GO,
+        cs.SupportedLanguage.PHP,
+    }
 )
 
 # Only route-capable modules are fetched back from the graph; everything else
 # is filtered out at the query so a large polyglot project stays cheap.
-ROUTE_MODULE_EXTENSIONS = tuple(cs.JS_TS_ALL_EXTENSIONS) + tuple(cs.GO_EXTENSIONS)
+ROUTE_MODULE_EXTENSIONS = (
+    tuple(cs.JS_TS_ALL_EXTENSIONS) + tuple(cs.GO_EXTENSIONS) + tuple(cs.PHP_EXTENSIONS)
+)
 
 CYPHER_PROJECT_MODULES = (
     "MATCH (m:Module) WHERE m.qualified_name STARTS WITH $project_prefix "
@@ -172,6 +179,8 @@ class RouteRegistration:
     # tree-sitter reports it: the key its own function node is recorded
     # under.
     handler_start: tuple[int, int] | None = None
+    # A cross-module handler resolved by the language-specific walker.
+    handler_qn: str | None = None
 
 
 @dataclass(frozen=True)
