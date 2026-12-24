@@ -293,6 +293,47 @@ urlpatterns = [
     assert not any(ep.startswith("GET /diamond/") for _, _, ep in edges)
 
 
+def test_a_router_mounts_only_the_methods_a_viewset_allows(tmp_path: Path) -> None:
+    # Codex P2, PR #4295: `http_method_names` limited `as_view` routes alone, so
+    # a router still gave a read-only viewset a POST route for its `create`.
+    edges = _run(
+        tmp_path,
+        {
+            "views.py": """from rest_framework.decorators import action
+class Base:
+    http_method_names = ["get"]
+class Limited(Base):
+    def list(self, request): pass
+    def create(self, request): pass
+    def retrieve(self, request, pk=None): pass
+    @action(detail=True, methods=["get", "post"])
+    def notes(self, request, pk=None): pass
+class Open(Base):
+    http_method_names = ["get", "post"]
+    def list(self, request): pass
+    def create(self, request): pass
+    def destroy(self, request, pk=None): pass
+""",
+            "urls.py": """from rest_framework.routers import DefaultRouter
+from views import Limited, Open
+router = DefaultRouter()
+router.register("limited", Limited)
+router.register("open", Open)
+urlpatterns = router.urls
+""",
+        },
+        "python",
+    )
+    routes = {(src.rsplit(".", 2)[-2], ep) for _, src, ep in edges}
+    assert routes == {
+        ("Limited", "GET /limited/"),
+        ("Limited", "GET /limited/{pk}/"),
+        ("Limited", "GET /limited/{pk}/notes/"),
+        ("Open", "GET /open/"),
+        ("Open", "POST /open/"),
+    }
+
+
 def test_scoped_view_only_reingest_preserves_all_django_routes(tmp_path: Path) -> None:
     # Codex P1 & Greptile P1, PR #4123: when a scoped reingest edits the sole
     # module owning Django endpoints (neither views.py nor router.py has

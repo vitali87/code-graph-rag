@@ -235,9 +235,9 @@ def _class_http_method_names(cls: ast.ClassDef) -> ast.expr | None:
 
 
 def _allowed_http_methods(
-    mro: list[tuple[_Module, ast.ClassDef]], as_view_call: ast.Call
+    mro: list[tuple[_Module, ast.ClassDef]], as_view_call: ast.Call | None = None
 ) -> frozenset[str]:
-    override = _arg(as_view_call, _HTTP_METHOD_NAMES)
+    override = _arg(as_view_call, _HTTP_METHOD_NAMES) if as_view_call else None
     if isinstance(override, (ast.List, ast.Tuple, ast.Set)):
         return frozenset(_verbs(override))
     for _mod, cls in mro:
@@ -285,7 +285,7 @@ def _function_verbs(module: _Module, function: _Function) -> tuple[str, ...]:
 
 def _decorator_action_routes(
     method: _Method, deco: ast.Call, prefix: str, trailing_slash: bool
-) -> Iterator[Endpoint]:
+) -> Iterator[tuple[str, str]]:
     detail = _arg(deco, _DETAIL, 1)
     if not isinstance(detail, ast.Constant) or not isinstance(detail.value, bool):
         return
@@ -300,17 +300,17 @@ def _decorator_action_routes(
     verbs = _arg(deco, _METHODS, 0)
     allowed = _verbs(verbs) if verbs else ("GET",)
     for verb in allowed:
-        yield Endpoint(cs.NodeLabel.METHOD, method.qn, f"{verb} {identity_path}")
+        yield verb, identity_path
 
 
 def _action_routes(
     method: _Method, prefix: str, trailing_slash: bool
-) -> Iterator[Endpoint]:
+) -> Iterator[tuple[str, str]]:
+    # The HTTP method and path of each route a router gives `method`.
     fn = method.function
     if fn.name in _ACTIONS:
         verb, suffix = _ACTIONS[fn.name]
-        path = _join_slash(prefix, suffix, trailing_slash)
-        yield Endpoint(cs.NodeLabel.METHOD, method.qn, f"{verb} {path}")
+        yield verb, _join_slash(prefix, suffix, trailing_slash)
         return
     for deco in fn.decorator_list:
         if isinstance(deco, ast.Call) and method.owner.short(deco.func) == _ACTION:
@@ -426,9 +426,6 @@ class _Registry:
                     )
         return methods
 
-    def methods(self, owner: _Module, view: ast.ClassDef) -> dict[str, _Method]:
-        return self._methods_from_mro(self._c3_mro(owner, view))
-
     @staticmethod
     def _action_map_routes(
         action_map: list[tuple[str, str]],
@@ -500,8 +497,14 @@ class _Registry:
             path = _route(prefix, _arg(registration, "prefix", 0)).rstrip("/") + "/"
             source, view = self.symbol(module, _arg(registration, "viewset", 1))
             if source and isinstance(cls := source.definitions.get(view), ast.ClassDef):
-                for method in self.methods(source, cls).values():
-                    yield from _action_routes(method, path, trailing_slash)
+                mro = self._c3_mro(source, cls)
+                allowed = _allowed_http_methods(mro)
+                for method in self._methods_from_mro(mro).values():
+                    for verb, route in _action_routes(method, path, trailing_slash):
+                        if verb in allowed:
+                            yield Endpoint(
+                                cs.NodeLabel.METHOD, method.qn, f"{verb} {route}"
+                            )
 
     def included(self, owner: _Module, expr: ast.expr) -> _Module | None:
         target = _unwrap_include(expr)
