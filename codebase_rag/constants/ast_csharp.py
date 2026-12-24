@@ -207,6 +207,9 @@ TS_CSHARP_PRIMARY_CONSTRUCTOR_BASE_TYPE = "primary_constructor_base_type"
 TS_CSHARP_MODIFIER = "modifier"
 TS_CSHARP_MODIFIER_OVERRIDE = "override"
 TS_CSHARP_MODIFIER_STATIC = "static"
+TS_CSHARP_MODIFIER_PUBLIC = "public"
+TS_CSHARP_MODIFIER_PROTECTED = "protected"
+TS_CSHARP_MODIFIER_INTERNAL = "internal"
 # How an argument is passed: a parameter's `ref`, `out`, `in` or `ref
 # readonly` modifiers, and the `ref`, `out` or `in` written before an
 # argument. A `ref` or `out` parameter takes only an argument passed the same
