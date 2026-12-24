@@ -146,11 +146,13 @@ class _Module:
         default_factory=lambda: defaultdict(list)
     )
 
-    def read(self, root: Node, package: bool) -> None:
+    def read(self, root: Node, package: bool) -> bool:
+        """Whether Python's own parser took the source: nothing is known of a
+        module it refuses."""
         try:
             tree = ast.parse(root.text or b"")
         except (SyntaxError, ValueError, RecursionError):
-            return
+            return False
         for item in root.named_children:
             self.imports.update(_import_targets(self.name, item, package))
         for statement in tree.body:
@@ -170,6 +172,7 @@ class _Module:
                     ) as call
                 ) if method == _REGISTER:
                     self.registrations[receiver].append(call)
+        return True
 
     def dotted(self, expr: ast.expr | None) -> str:
         parts = []
@@ -235,9 +238,9 @@ def _class_http_method_names(cls: ast.ClassDef) -> ast.expr | None:
 
 
 def _allowed_http_methods(
-    mro: list[tuple[_Module, ast.ClassDef]], as_view_call: ast.Call
+    mro: list[tuple[_Module, ast.ClassDef]], as_view_call: ast.Call | None = None
 ) -> frozenset[str]:
-    override = _arg(as_view_call, _HTTP_METHOD_NAMES)
+    override = _arg(as_view_call, _HTTP_METHOD_NAMES) if as_view_call else None
     if isinstance(override, (ast.List, ast.Tuple, ast.Set)):
         return frozenset(_verbs(override))
     for _mod, cls in mro:
@@ -285,7 +288,7 @@ def _function_verbs(module: _Module, function: _Function) -> tuple[str, ...]:
 
 def _decorator_action_routes(
     method: _Method, deco: ast.Call, prefix: str, trailing_slash: bool
-) -> Iterator[Endpoint]:
+) -> Iterator[tuple[str, str]]:
     detail = _arg(deco, _DETAIL, 1)
     if not isinstance(detail, ast.Constant) or not isinstance(detail.value, bool):
         return
@@ -300,17 +303,17 @@ def _decorator_action_routes(
     verbs = _arg(deco, _METHODS, 0)
     allowed = _verbs(verbs) if verbs else ("GET",)
     for verb in allowed:
-        yield Endpoint(cs.NodeLabel.METHOD, method.qn, f"{verb} {identity_path}")
+        yield verb, identity_path
 
 
 def _action_routes(
     method: _Method, prefix: str, trailing_slash: bool
-) -> Iterator[Endpoint]:
+) -> Iterator[tuple[str, str]]:
+    # The HTTP method and path of each route a router gives `method`.
     fn = method.function
     if fn.name in _ACTIONS:
         verb, suffix = _ACTIONS[fn.name]
-        path = _join_slash(prefix, suffix, trailing_slash)
-        yield Endpoint(cs.NodeLabel.METHOD, method.qn, f"{verb} {path}")
+        yield verb, _join_slash(prefix, suffix, trailing_slash)
         return
     for deco in fn.decorator_list:
         if isinstance(deco, ast.Call) and method.owner.short(deco.func) == _ACTION:
@@ -326,6 +329,7 @@ class _Registry:
         self._mro_cache: dict[str, list[tuple[_Module, ast.ClassDef]]] = {}
         self._visits = 0
         self._budget_exceeded = False
+        self.all_parsed = True
         for qn in roots:
             parts = qn.split(".")
             for i in range(len(parts)):
@@ -341,7 +345,8 @@ class _Registry:
             qn = next(iter(choices))
         if qn not in self.cache:
             module = _Module(qn)
-            module.read(self.roots[qn], qn in self.packages)
+            if not module.read(self.roots[qn], qn in self.packages):
+                self.all_parsed = False
             self.cache[qn] = module
         return self.cache[qn]
 
@@ -426,9 +431,6 @@ class _Registry:
                     )
         return methods
 
-    def methods(self, owner: _Module, view: ast.ClassDef) -> dict[str, _Method]:
-        return self._methods_from_mro(self._c3_mro(owner, view))
-
     @staticmethod
     def _action_map_routes(
         action_map: list[tuple[str, str]],
@@ -500,8 +502,14 @@ class _Registry:
             path = _route(prefix, _arg(registration, "prefix", 0)).rstrip("/") + "/"
             source, view = self.symbol(module, _arg(registration, "viewset", 1))
             if source and isinstance(cls := source.definitions.get(view), ast.ClassDef):
-                for method in self.methods(source, cls).values():
-                    yield from _action_routes(method, path, trailing_slash)
+                mro = self._c3_mro(source, cls)
+                allowed = _allowed_http_methods(mro)
+                for method in self._methods_from_mro(mro).values():
+                    for verb, route in _action_routes(method, path, trailing_slash):
+                        if verb in allowed:
+                            yield Endpoint(
+                                cs.NodeLabel.METHOD, method.qn, f"{verb} {route}"
+                            )
 
     def included(self, owner: _Module, expr: ast.expr) -> _Module | None:
         target = _unwrap_include(expr)
@@ -686,11 +694,18 @@ class _Registry:
         ]
 
 
-def collect_checked(
-    roots: Mapping[str, Node], packages: frozenset[str]
-) -> tuple[list[Endpoint], bool]:
+class Collected(NamedTuple):
+    endpoints: list[Endpoint]
+    # False when the walk stopped at its budget.
+    complete: bool
+    # False when a module it asked for does not parse, as one does in the
+    # middle of an edit: its routes are unknown, not gone.
+    parsed: bool = True
+
+
+def collect_checked(roots: Mapping[str, Node], packages: frozenset[str]) -> Collected:
     if not any(candidate(root) for root in roots.values()):
-        return [], True
+        return Collected([], True)
     registry = _Registry(roots, packages)
     endpoints = sorted(
         {
@@ -699,8 +714,8 @@ def collect_checked(
             for endpoint in registry.patterns(module, _PATTERNS, "/", frozenset(), 0)
         }
     )
-    return endpoints, not registry._budget_exceeded
+    return Collected(endpoints, not registry._budget_exceeded, registry.all_parsed)
 
 
 def collect(roots: Mapping[str, Node], packages: frozenset[str]) -> list[Endpoint]:
-    return collect_checked(roots, packages)[0]
+    return collect_checked(roots, packages).endpoints

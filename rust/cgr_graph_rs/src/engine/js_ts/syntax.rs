@@ -41,6 +41,7 @@ names! {
         GENERIC_TYPE = "generic_type",
         IMPLEMENTS_CLAUSE = "implements_clause",
         IMPORT_ALIAS = "import_alias",
+        IMPORT_REQUIRE_CLAUSE = "import_require_clause",
         INDEX_SIGNATURE = "index_signature",
         INFER_TYPE = "infer_type",
         INSTANTIATION_EXPRESSION = "instantiation_expression",

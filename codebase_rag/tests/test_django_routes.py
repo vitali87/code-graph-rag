@@ -293,6 +293,47 @@ urlpatterns = [
     assert not any(ep.startswith("GET /diamond/") for _, _, ep in edges)
 
 
+def test_a_router_mounts_only_the_methods_a_viewset_allows(tmp_path: Path) -> None:
+    # Codex P2, PR #4295: `http_method_names` limited `as_view` routes alone, so
+    # a router still gave a read-only viewset a POST route for its `create`.
+    edges = _run(
+        tmp_path,
+        {
+            "views.py": """from rest_framework.decorators import action
+class Base:
+    http_method_names = ["get"]
+class Limited(Base):
+    def list(self, request): pass
+    def create(self, request): pass
+    def retrieve(self, request, pk=None): pass
+    @action(detail=True, methods=["get", "post"])
+    def notes(self, request, pk=None): pass
+class Open(Base):
+    http_method_names = ["get", "post"]
+    def list(self, request): pass
+    def create(self, request): pass
+    def destroy(self, request, pk=None): pass
+""",
+            "urls.py": """from rest_framework.routers import DefaultRouter
+from views import Limited, Open
+router = DefaultRouter()
+router.register("limited", Limited)
+router.register("open", Open)
+urlpatterns = router.urls
+""",
+        },
+        "python",
+    )
+    routes = {(src.rsplit(".", 2)[-2], ep) for _, src, ep in edges}
+    assert routes == {
+        ("Limited", "GET /limited/"),
+        ("Limited", "GET /limited/{pk}/"),
+        ("Limited", "GET /limited/{pk}/notes/"),
+        ("Open", "GET /open/"),
+        ("Open", "POST /open/"),
+    }
+
+
 def test_scoped_view_only_reingest_preserves_all_django_routes(tmp_path: Path) -> None:
     # Codex P1 & Greptile P1, PR #4123: when a scoped reingest edits the sole
     # module owning Django endpoints (neither views.py nor router.py has
@@ -423,8 +464,8 @@ urlpatterns = api_patterns
     fanout_lines.append("urlpatterns = p19")
     fanout_lines.append("def leaf(r): pass")
     root = py_parser.parse("\n".join(fanout_lines).encode("utf-8")).root_node
-    _eps, complete = django_routes.collect_checked({"demo.urls": root}, frozenset())
-    assert complete is False
+    found = django_routes.collect_checked({"demo.urls": root}, frozenset())
+    assert found.complete is False
 
 
 def test_has_django_candidate_skips_disk_parse_and_preserves_unreadable_and_flask(
@@ -641,9 +682,8 @@ def test_edited_django_view_keeps_route_when_unrelated_file_unreadable_or_incomp
 
         def incomplete_collect(
             asts: dict[str, object], packages: frozenset[str]
-        ) -> tuple[list[django_routes.Endpoint], bool]:
-            eps, _ = real_collect(asts, packages)
-            return eps, False
+        ) -> django_routes.Collected:
+            return real_collect(asts, packages)._replace(complete=False)
 
         gu_incomplete = mk()
         monkeypatch.setattr(django_routes, "collect_checked", incomplete_collect)
@@ -652,6 +692,21 @@ def test_edited_django_view_keeps_route_when_unrelated_file_unreadable_or_incomp
         monkeypatch.undo()
         assert gu_incomplete._exposes_cleanup_skipped is True
         assert exposed() == expected
+
+        # Case 3: edit helper.py while urls.py is half written (CodeRabbit
+        # Major, PR #4295). Its routes stay; the edit that finishes it scans
+        # them again, so no other run owes a cleanup.
+        whole = (repo / "urls.py").read_text()
+        _write(repo, {"urls.py": f"{whole}urlpatterns +=\n"})
+        mk().reingest(["helper.py"])
+        assert exposed() == expected
+        unfinished = mk()
+        unfinished.reingest(["urls.py"])
+        assert unfinished._exposes_cleanup_skipped is False
+        assert exposed() == expected
+        _write(repo, {"urls.py": whole.replace('path("beta/", beta)', "")})
+        mk().reingest(["urls.py"])
+        assert exposed() == {("app.views_a.alpha", "ANY /alpha/")}
 
 
 def test_single_file_run_with_incomplete_inventory_preserves_django_routes(

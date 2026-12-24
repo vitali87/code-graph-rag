@@ -213,6 +213,33 @@ class TestADeferredFileIsReingestedAgain:
         assert not retrying_handler.pending_events
         assert not retrying_handler.timers
 
+    def test_a_retry_no_thread_can_run_leaves_the_others_and_the_watcher_going(
+        self,
+        retrying_handler: CodeChangeEventHandler,
+        mock_updater: MagicMock,
+        temp_repo: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # CodeRabbit, PR #4295: Watchdog does not catch what a handler raises,
+        # so one failed thread start ended the watching of the repository.
+        edited = temp_repo / "svc" / "service.go"
+        mock_updater.reingest.return_value = _report(deferred=("a.go", "b.go"))
+        start = ManualTimer.start
+        failures = iter([RuntimeError("can't start new thread")])
+
+        def start_or_fail(timer: ManualTimer) -> None:
+            if (failure := next(failures, None)) is not None:
+                raise failure
+            start(timer)
+
+        monkeypatch.setattr(ManualTimer, "start", start_or_fail)
+
+        retrying_handler.dispatch(FileModifiedEvent(str(edited)))
+
+        assert [timer.args for timer in ManualTimer.pending] == [["b.go"]]
+        assert list(retrying_handler.pending_events) == ["b.go"]
+        assert list(retrying_handler.timers) == ["b.go"]
+
     def test_a_read_alike_queues_nothing(
         self,
         retrying_handler: CodeChangeEventHandler,

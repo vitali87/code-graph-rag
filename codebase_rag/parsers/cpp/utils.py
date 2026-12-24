@@ -13,6 +13,21 @@ def convert_operator_symbol_to_name(symbol: str) -> str:
     )
 
 
+def cpp_include_spec(include_node: Node) -> tuple[str, bool] | None:
+    """(include path, is a system include) from a `preproc_include`, or None.
+
+    The LAST string child wins, as it always did; a quoted path is stripped
+    of its quotes and an angle-bracket path of its brackets.
+    """
+    spec: tuple[str, bool] | None = None
+    for child in include_node.children:
+        if child.type == cs.TS_STRING_LITERAL:
+            spec = (safe_decode_with_fallback(child).strip('"'), False)
+        elif child.type == cs.TS_SYSTEM_LIB_STRING:
+            spec = (safe_decode_with_fallback(child).strip("<>"), True)
+    return spec if spec is not None and spec[0] else None
+
+
 def cpp_include_local_name(include_path: str) -> str:
     """The name an include binds locally: the header's stem for `.h`/`.hpp`,
     the bare last path segment otherwise (`<vector>`).

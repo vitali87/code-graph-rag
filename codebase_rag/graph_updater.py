@@ -5908,7 +5908,7 @@ class GraphUpdater:
         ):
             return []
         asts, unreadable_sources = self._load_django_asts(known, loaded, only)
-        endpoints, complete = django_routes.collect_checked(
+        found = django_routes.collect_checked(
             {
                 qn: root
                 for qn, root in asts.items()
@@ -5916,12 +5916,14 @@ class GraphUpdater:
             },
             _package_modules(known),
         )
-        can_cleanup = complete and inventory_complete and not unreadable_sources
+        can_cleanup = found.complete and inventory_complete and not unreadable_sources
         if not can_cleanup:
             self._exposes_cleanup_skipped = True
-        if previous and can_cleanup:
+        # A module that does not parse keeps its routes too, but owes no run a
+        # cleanup: the edit that mends it scans them all again.
+        if previous and can_cleanup and found.parsed:
             self._drop_stale_exposes(django_routes.CYPHER_DROP, {"qns": previous})
-        return endpoints
+        return found.endpoints
 
     def _rel_key_for_path(self, path: Path) -> str | None:
         try:
@@ -8261,9 +8263,59 @@ class GraphUpdater:
         return sorted(required | reparsed)
 
     def _affected_with_reexports(self, target_keys: list[str]) -> set[str]:
-        return set(self._affected_caller_keys(target_keys)) | (
-            self._python_reexport_dependents(target_keys)
+        return (
+            set(self._affected_caller_keys(target_keys))
+            | self._python_reexport_dependents(target_keys)
+            | self._cpp_out_of_line_dependents(target_keys)
         )
+
+    def _cpp_out_of_line_dependents(self, seed_keys: Collection[str]) -> set[str]:
+        """C++ files whose out-of-line definitions see `seed_keys` through
+        other headers.
+
+        `void Alias::run() {}` takes its class from every header its file
+        reaches, so an edit to `leaf.h` can move it although the file includes
+        only `facade.h` (issue #3648). The other files behind `facade.h` bind
+        nothing by such a qualifier and keep their edges.
+        """
+        frontier = {key for key in seed_keys if key.endswith(cs.CPP_EXTENSIONS)}
+        if not frontier or not isinstance(self.ingestor, QueryProtocol):
+            return set()
+        prefix = self.project_name + cs.SEPARATOR_DOT
+        seen = set(frontier)
+        try:
+            while frontier:
+                rows = self.ingestor.fetch_all(
+                    cs.CYPHER_PYTHON_MODULE_IMPORTERS,
+                    {
+                        cs.CYPHER_PARAM_PATHS: sorted(frontier),
+                        cs.KEY_PROJECT_NAME: self.project_name,
+                        cs.KEY_PROJECT_PREFIX: prefix,
+                    },
+                )
+                frontier = {
+                    path
+                    for row in rows
+                    if isinstance(path := row.get(cs.KEY_CALLER_PATH), str)
+                    and path.endswith(cs.CPP_EXTENSIONS)
+                } - seen
+                seen |= frontier
+            includers = seen.difference(seed_keys)
+            # A graph without the edges from a class to its methods cannot say
+            # which of the includers define one outside it.
+            if not includers or self._use_path_subtree_queries():
+                return includers
+            rows = self.ingestor.fetch_all(
+                cs.CYPHER_OUT_OF_LINE_METHOD_PATHS,
+                {
+                    cs.CYPHER_PARAM_PATHS: sorted(includers),
+                    cs.KEY_PROJECT_PREFIX: prefix,
+                },
+            )
+        except Exception:
+            logger.warning(ls.PRUNE_QUERY_FAILED, label="C++ header includers")
+            return set()
+        return {path for row in rows if isinstance(path := row.get(cs.KEY_PATH), str)}
 
     def _python_reexport_dependents(self, seed_keys: Collection[str]) -> set[str]:
         """Python files depending on `seed_keys` through chained module re-exports.
@@ -9326,7 +9378,7 @@ class GraphUpdater:
             return self._go_member_owner_keys(keys)
         pairs = [
             (member, owner)
-            for row in self._go_member_owner_rows(keys)
+            for row in self._member_owner_rows(keys, (cs.EXT_GO,))
             if isinstance(member := row.get(cs.KEY_MEMBER_PATH), str)
             and isinstance(owner := row.get(cs.KEY_PATH), str)
         ]
@@ -9336,19 +9388,31 @@ class GraphUpdater:
         """The files declaring the types the Go files at `keys` attach
         methods to, read from the graph as `_foreign_member_keys` reads the
         other direction."""
+        return self._member_owner_keys(keys, (cs.EXT_GO,))
+
+    def _cpp_member_owner_keys(self, keys: Collection[str]) -> list[str]:
+        # A changed alias can move a definition from one class to another.
+        # Its old body (and nested lambdas) hangs off the class header, so
+        # replacing the source file alone leaves both bindings (#3648).
+        return self._member_owner_keys(keys, cs.CPP_EXTENSIONS)
+
+    def _member_owner_keys(
+        self, keys: Collection[str], extensions: tuple[str, ...]
+    ) -> list[str]:
         return sorted(
             {
                 path
-                for row in self._go_member_owner_rows(keys)
+                for row in self._member_owner_rows(keys, extensions)
                 if isinstance(path := row.get(cs.KEY_PATH), str) and path
             }
         )
 
-    def _go_member_owner_rows(self, keys: Collection[str]) -> list[ResultRow]:
-        """The graph's rows pairing each Go file at `keys` with a file
-        declaring a type it attaches methods to (`cs.CYPHER_MEMBER_OWNER_PATHS`)."""
-        go_keys = sorted(key for key in keys if key.endswith(cs.EXT_GO))
-        if not go_keys or not isinstance(self.ingestor, QueryProtocol):
+    def _member_owner_rows(
+        self, keys: Collection[str], extensions: tuple[str, ...]
+    ) -> list[ResultRow]:
+        """Pair each member file with the file declaring its owner."""
+        member_keys = sorted(key for key in keys if key.endswith(extensions))
+        if not member_keys or not isinstance(self.ingestor, QueryProtocol):
             return []
         try:
             query = (
@@ -9359,7 +9423,7 @@ class GraphUpdater:
             return self.ingestor.fetch_all(
                 query,
                 {
-                    cs.CYPHER_PARAM_PATHS: go_keys,
+                    cs.CYPHER_PARAM_PATHS: member_keys,
                     cs.KEY_PROJECT_NAME: self.project_name,
                     cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
                 },
@@ -12519,6 +12583,7 @@ class GraphUpdater:
             # methods' old nodes; their own other members join below, as
             # every type's do (issues #2483, #3781).
             owners = self._go_member_owners(present, eligible_by_key)
+            owners.extend(self._cpp_member_owner_keys({*present, *deleted_keys}))
             reindexed_keys = self._queue_affected_callers(
                 owners,
                 present,
@@ -15354,7 +15419,10 @@ class GraphUpdater:
         frontier = sorted(scope)
         while frontier:
             joined: list[str] = []
-            for key in self._foreign_member_keys(frontier):
+            for key in (
+                *self._foreign_member_keys(frontier),
+                *self._cpp_member_owner_keys(frontier),
+            ):
                 if key in scope:
                     continue
                 scope.add(key)

@@ -37,7 +37,7 @@ _PAYLOAD_NODE_TYPES = frozenset(
         "string_content",
         "char_literal",
         "concatenated_string",
-        "system_lib_string",
+        cs.TS_SYSTEM_LIB_STRING,
     )
 )
 _CHAR_OPEN_BRACE = b"{"

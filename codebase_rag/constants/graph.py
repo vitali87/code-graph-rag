@@ -277,6 +277,8 @@ KEY_FROM_VAL = "from_val"
 KEY_TO_VAL = "to_val"
 # A relationship row's ordinal in its batch: the flush counts the rows it
 # wrote by it, so two identical rows stay two (issue #2879).
+MG_DENSE_SITE_THRESHOLD = 32
+KEY_EDGE_ID = "edge_id"
 KEY_ROW_INDEX = "row_index"
 # Columns of the endpoint lookup a relationship flush runs when rows were lost:
 # whether each failed row's source/target node was absent (issue #2438).
@@ -1583,6 +1585,17 @@ CYPHER_MEMBER_OWNER_PATHS = (
     "OR m.qualified_name STARTS WITH $project_prefix) "
     "RETURN DISTINCT c.path AS member_path, m.path AS path"
 )
+# The files of $paths with a method defined outside its class: what holds it is
+# a class of another file, one whose lines it is not among, or its own module
+# when no class was found for it (issue #3648). A method on the last line of
+# its class counts too, as one written after the class on that line would.
+CYPHER_OUT_OF_LINE_METHOD_PATHS = (
+    "MATCH (holder)-[:DEFINES|DEFINES_METHOD]->(m:Method) "
+    "WHERE m.path IN $paths AND m.qualified_name STARTS WITH $project_prefix "
+    "AND (holder:Module OR holder.path <> m.path "
+    "OR m.start_line < holder.start_line OR m.start_line >= holder.end_line) "
+    "RETURN DISTINCT m.path AS path"
+)
 # Every definition's qualified name and file: the names a sync's re-parsed
 # files must meet as a fresh index meets them, and the files whose names
 # move with them (issue #3946, name_partners.py).
@@ -1611,6 +1624,8 @@ CYPHER_AFFECTED_CALLER_PATHS = (
 # Module-level IMPORTS edges into $paths with alias, imported name and scope,
 # for walking chained Python re-exports (`net/deep/__init__.py` ->
 # `net/__init__.py` -> `use.py`) during incremental sync and scoped re-ingest.
+# The walk over C++ headers that include one another reads its importers here
+# too.
 CYPHER_PYTHON_MODULE_IMPORTERS = (
     "MATCH (importer:Module)-[r:IMPORTS]->(target:Module) "
     "WHERE target.path IN $paths AND importer.path IS NOT NULL "

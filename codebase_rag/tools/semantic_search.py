@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from loguru import logger
 from pydantic_ai import Tool
@@ -30,69 +30,98 @@ if TYPE_CHECKING:
     from ..services import QueryProtocol
 
 
+class _EmbeddingSearch(Protocol):
+    def __call__(
+        self,
+        query_embedding: list[float],
+        top_k: int | None = None,
+        project: str | None = None,
+    ) -> list[tuple[int, float]]: ...
+
+
 def semantic_code_search(
     ingestor: QueryProtocol,
     query: str,
     top_k: int = 5,
     project: str | None = None,
 ) -> list[SemanticSearchResult]:
+    """`semantic_matches`, with no matches where the search fails."""
     if not has_semantic_dependencies():
         logger.warning(ex.SEMANTIC_EXTRA)
         return []
 
     try:
-        from ..embedder import embed_code
         from ..vector_store import search_embeddings
 
-        query_embedding = embed_code(query)
-
-        search_results = search_embeddings(
-            query_embedding, top_k=top_k, project=project
-        )
-
-        if not search_results:
-            logger.info(f"No semantic matches found for query: {query}")
-            return []
-
-        node_ids = [node_id for node_id, _ in search_results]
-
-        cypher_query = build_nodes_by_ids_query(node_ids)
-        params = {str(i): node_id for i, node_id in enumerate(node_ids)}
-        results = ingestor.fetch_all(cypher_query, params)
-
-        results_map = {
-            node_id: res
-            for res in results
-            if isinstance((node_id := res.get("node_id")), int)
-        }
-
-        formatted_results: list[SemanticSearchResult] = []
-        for node_id, score in search_results:
-            if node_id in results_map:
-                result = results_map[node_id]
-                result_type = result.get("type")
-                first_label = (
-                    result_type[0]
-                    if isinstance(result_type, list) and result_type
-                    else None
-                )
-                type_str = first_label if isinstance(first_label, str) else "Unknown"
-                formatted_results.append(
-                    SemanticSearchResult(
-                        node_id=node_id,
-                        qualified_name=str(result.get("qualified_name", "")),
-                        name=str(result.get("name", "")),
-                        type=type_str,
-                        score=round(score, 3),
-                    )
-                )
-
-        logger.info(f"Found {len(formatted_results)} semantic matches for: {query}")
-        return formatted_results
-
+        return _named_matches(ingestor, query, top_k, project, search_embeddings)
     except Exception as e:
         logger.error(f"Semantic search failed for query '{query}': {e}")
         return []
+
+
+def semantic_matches(
+    ingestor: QueryProtocol,
+    query: str,
+    top_k: int = 5,
+    project: str | None = None,
+) -> list[SemanticSearchResult]:
+    """The definitions nearest `query`, best first; raises where the embedder
+    or the vector store fails, so that a failure is not read as no matches."""
+    from ..vector_store import find_embeddings
+
+    return _named_matches(ingestor, query, top_k, project, find_embeddings)
+
+
+def _named_matches(
+    ingestor: QueryProtocol,
+    query: str,
+    top_k: int,
+    project: str | None,
+    search: _EmbeddingSearch,
+) -> list[SemanticSearchResult]:
+    from ..embedder import embed_code
+
+    search_results = search(embed_code(query), top_k=top_k, project=project)
+
+    if not search_results:
+        logger.info(f"No semantic matches found for query: {query}")
+        return []
+
+    node_ids = [node_id for node_id, _ in search_results]
+
+    cypher_query = build_nodes_by_ids_query(node_ids)
+    params = {str(i): node_id for i, node_id in enumerate(node_ids)}
+    results = ingestor.fetch_all(cypher_query, params)
+
+    results_map = {
+        node_id: res
+        for res in results
+        if isinstance((node_id := res.get("node_id")), int)
+    }
+
+    formatted_results: list[SemanticSearchResult] = []
+    for node_id, score in search_results:
+        if node_id in results_map:
+            result = results_map[node_id]
+            result_type = result.get("type")
+            first_label = (
+                result_type[0]
+                if isinstance(result_type, list) and result_type
+                else None
+            )
+            type_str = first_label if isinstance(first_label, str) else "Unknown"
+            formatted_results.append(
+                SemanticSearchResult(
+                    node_id=node_id,
+                    qualified_name=str(result.get("qualified_name", "")),
+                    name=str(result.get("name", "")),
+                    type=type_str,
+                    score=round(score, 3),
+                )
+            )
+
+    logger.info(f"Found {len(formatted_results)} semantic matches for: {query}")
+    return formatted_results
 
 
 def _resolve_project_roots(

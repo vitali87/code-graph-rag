@@ -134,6 +134,7 @@ class RelBatchRow(TypedDict):
     props: PropertyDict
     # Set by the flush, which counts written rows by it (issue #2879).
     row_index: NotRequired[int]
+    edge_id: NotRequired[int]
 
 
 BatchParams = NodeBatchRow | RelBatchRow | PropertyDict
@@ -2093,9 +2094,8 @@ class CppClassLookup(NamedTuple):
     the definition's own, or the alias's when the name came through one.
     Each enclosing namespace is tried out to the global one (issue #3137).
 
-    `declared_in` is the namespace where the definition's own file declares
-    the name's first part as a class, namespace or the like, which hides any
-    alias of it in that namespace or further out; None when it declares none.
+    `declared_in` restricts the search to a namespace when a declaration
+    visible through the includes or a qualified lookup fixes that scope.
     """
 
     name: str

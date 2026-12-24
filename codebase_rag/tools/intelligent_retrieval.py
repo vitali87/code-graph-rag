@@ -12,7 +12,7 @@ from ..services import QueryProtocol
 from ..types_defs import JsonValue, RetrievalHopInput
 from ..utils.dependencies import has_semantic_dependencies
 from .retrieval_plan import Hop, RetrievalPlan, SearchRequest
-from .semantic_search import semantic_code_search
+from .semantic_search import semantic_matches
 
 
 class Hit(BaseModel):
@@ -209,14 +209,14 @@ class _Search:
         if names:
             query += " " + " ".join(names)[: cs.RETRIEVAL_QUERY_LIMIT]
         constrained = [p for p in parents if p.extract != "symbols"]
-        # `semantic_code_search` filters by `project.` prefix only, so dotted
+        # `semantic_matches` filters by `project.` prefix only, so dotted
         # child projects (`shop.private.*`) or stale vector ids can occupy the
         # leading ranks; scan a wider window and expand when filtering rejects
         # the whole batch before `self.limit` owned hits survive.
         window = max(self.limit, cs.RETRIEVAL_SEMANTIC_WINDOW)
         max_window = cs.RETRIEVAL_SEMANTIC_WINDOW * 8
         while True:
-            raw = semantic_code_search(
+            raw = semantic_matches(
                 self.store, query, top_k=window, project=self.project
             )
             hits = _merge(

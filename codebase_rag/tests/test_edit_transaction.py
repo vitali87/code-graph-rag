@@ -254,6 +254,9 @@ def _kill_at_write(monkeypatch: pytest.MonkeyPatch, number: int) -> None:
     monkeypatch.setattr(module, "_write_file", killed)
 
 
+_THREE_FILES = ("pkg/a.py", "pkg/b.py", "pkg/new.py")
+
+
 def _three_file_edit(repo: Path) -> EditTransaction:
     tx = EditTransaction(repo)
     tx.stage("pkg/a.py", "v2\n")
@@ -280,6 +283,7 @@ def test_undo_restores_an_edit_killed_between_two_files(
 
     undone = undo_last(repo)
     assert [u.transaction_id for u in undone] == [tx.transaction_id]
+    assert [(u.applied, u.files) for u in undone] == [(True, _THREE_FILES)]
     assert _tree_digest(repo) == original
     assert load_history(repo) == []
 
@@ -296,7 +300,9 @@ def test_an_undo_killed_between_two_files_is_finished_by_the_next(
             undo_last(repo)
     assert _tree_digest(repo) not in (original, edited)
 
-    assert [u.applied for u in undo_last(repo)] == [True]
+    # Every file it covers, the one the killed undo had restored included: the
+    # graph was never told of that one (CodeRabbit, PR #4295).
+    assert [(u.applied, u.files) for u in undo_last(repo)] == [(True, _THREE_FILES)]
     assert _tree_digest(repo) == original
     assert load_history(repo) == []
 
@@ -349,7 +355,9 @@ def test_a_one_file_undo_killed_before_its_record_is_finished_by_the_next(
             undo_last(repo)
     assert _tree_digest(repo) == original
 
-    assert [u.transaction_id for u in undo_last(repo)] == [tx.transaction_id]
+    assert [(u.transaction_id, u.applied, u.files) for u in undo_last(repo)] == [
+        (tx.transaction_id, True, ("pkg/a.py",))
+    ]
     assert _tree_digest(repo) == original
     assert load_history(repo) == []
 

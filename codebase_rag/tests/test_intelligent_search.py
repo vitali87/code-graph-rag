@@ -123,7 +123,7 @@ def vectors(store: MemgraphIngestor, monkeypatch: pytest.MonkeyPatch) -> MagicMo
     monkeypatch.setattr(
         intelligent_retrieval, "has_semantic_dependencies", lambda: True
     )
-    monkeypatch.setattr(intelligent_retrieval, "semantic_code_search", results)
+    monkeypatch.setattr(intelligent_retrieval, "semantic_matches", results)
     return results
 
 
@@ -459,7 +459,7 @@ async def test_first_semantic_step_skips_child_project_hits_with_small_top_k(
     monkeypatch.setattr(
         intelligent_retrieval, "has_semantic_dependencies", lambda: True
     )
-    monkeypatch.setattr(intelligent_retrieval, "semantic_code_search", limited_search)
+    monkeypatch.setattr(intelligent_retrieval, "semantic_matches", limited_search)
 
     result = SearchResult.model_validate(
         await registry.intelligent_code_search(
@@ -477,13 +477,51 @@ async def test_first_semantic_step_skips_child_project_hits_with_small_top_k(
     ]
 
 
+@pytest.mark.parametrize("broken", ["embed_code", "search_embeddings"])
+async def test_a_failing_semantic_backend_is_asked_once_and_reported(
+    registry: MCPToolsRegistry, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    # CodeRabbit, PR #4295: a backend that timed out read as too few matches,
+    # so each wider window waited for it again, and the step said "empty".
+    from codebase_rag import embedder, vector_store
+    from codebase_rag.tools import intelligent_retrieval
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise TimeoutError("no answer")
+
+    store = MagicMock(search_embeddings=MagicMock(side_effect=fail))
+    embed = MagicMock(return_value=[0.1, 0.2])
+    if broken == "embed_code":
+        embed.side_effect = fail
+    monkeypatch.setattr(embedder, "embed_code", embed)
+    monkeypatch.setattr(vector_store, "_get_vector_store", lambda: store)
+    monkeypatch.setattr(vector_store, "_check_vector_dims", lambda *_args: None)
+    monkeypatch.setattr(
+        intelligent_retrieval, "has_semantic_dependencies", lambda: True
+    )
+
+    result = SearchResult.model_validate(
+        await registry.intelligent_code_search(
+            "payment",
+            project="shop",
+            plan=[{"step": 1, "type": "semantic", "query": "charge"}],
+        )
+    )
+    # The planned step, and the fallback's semantic step.
+    failed = [hop.type for hop in result.hops if hop.status == "failed"]
+    assert failed == ["semantic", "semantic"]
+    assert embed.call_count == len(failed)
+    searched = len(failed) if broken == "search_embeddings" else 0
+    assert store.search_embeddings.call_count == searched
+
+
 async def test_semantic_expands_past_deleted_ids_when_raw_count_is_short(
     registry: MCPToolsRegistry,
     store: MemgraphIngestor,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Codex P2, PR #4229: when deleted graph IDs drop entries inside
-    # `semantic_code_search`, `len(raw) < window` does not imply vector
+    # `semantic_matches`, `len(raw) < window` does not imply vector
     # exhaustion; bounded expansion must still reach an owned match past rank 100.
     from codebase_rag.tools import intelligent_retrieval
 
@@ -517,7 +555,7 @@ async def test_semantic_expands_past_deleted_ids_when_raw_count_is_short(
         intelligent_retrieval, "has_semantic_dependencies", lambda: True
     )
     monkeypatch.setattr(
-        intelligent_retrieval, "semantic_code_search", search_dropping_deleted
+        intelligent_retrieval, "semantic_matches", search_dropping_deleted
     )
 
     result = SearchResult.model_validate(
