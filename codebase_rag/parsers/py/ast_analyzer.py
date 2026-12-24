@@ -835,6 +835,18 @@ def rebound_receivers(caller: Node) -> frozenset[str]:
     return frozenset(names)
 
 
+def pattern_rebinds(scope: Node, name: str) -> bool:
+    """A match alias binds its name even when the matched type is unknown."""
+    body = scope.child_by_field_name(cs.FIELD_BODY)
+    if body is None or not body.text or cs.PY_MATCH_KEYWORD not in body.text:
+        return False
+    return any(
+        safe_decode_text(alias) == name
+        for pattern in _case_patterns_in(scope)
+        for alias in _pattern_aliases(pattern)
+    )
+
+
 def _pattern_bound_receivers(scope: Node) -> set[str]:
     # The receivers a `case` pattern of the scope's own body binds: an
     # alias (`case _ as self:`), a capture (`case self:`) or a star

@@ -14,7 +14,7 @@ from ...types_defs import (
     SimpleNameLookup,
 )
 from ..import_processor import ImportProcessor
-from .ast_analyzer import PythonAstAnalyzerMixin, scope_facts
+from .ast_analyzer import PythonAstAnalyzerMixin, pattern_rebinds, scope_facts
 from .definition_index import PythonDefinitionIndexes
 from .expression_analyzer import PythonExpressionAnalyzerMixin
 from .utils import factory_result
@@ -488,7 +488,11 @@ class PythonTypeInferenceEngine(
         if scope is None or scope.type != cs.TS_PY_FUNCTION_DEFINITION:
             return None
         facts = scope_facts(scope)
-        if callee not in facts.params or callee in facts.bound:
+        if (
+            callee not in facts.params
+            or callee in facts.bound
+            or pattern_rebinds(scope, callee)
+        ):
             return None
         # The declared annotation distinguishes a factory from an instance.
         annotation = self.annotated_parameter_types(scope).get(callee)

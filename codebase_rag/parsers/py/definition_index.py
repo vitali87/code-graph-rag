@@ -72,7 +72,7 @@ class PythonDefinitionIndex:
 
     def __init__(self, root: Node) -> None:
         self._root = root
-        self._aliases: dict[str, str | None] | None = None
+        self._aliases: dict[str, Node | None] | None = None
         self._classes: dict[str, list[Node]] | None = None
         self._functions: dict[str, list[Node]] | None = None
         self._top_level: dict[str, Node | None] = {}
@@ -82,29 +82,57 @@ class PythonDefinitionIndex:
 
     def annotation_alias(self, name: str) -> str | None:
         """A single module-level assignment such as `Build = Callable[..., T]`."""
-        if self._aliases is None:
-            self._aliases = {}
-            for statement in self._root.named_children:
-                if statement.type != cs.TS_PY_EXPRESSION_STATEMENT:
-                    continue
+        value = self.assigned_value(name)
+        return (
+            safe_decode_text(value)
+            if value is not None and value.type == cs.TS_PY_SUBSCRIPT
+            else None
+        )
+
+    def assigned_value(self, name: str) -> Node | None:
+        """The right side of a unique assignment in this module."""
+        return self._module_bindings().get(name)
+
+    def redefines_import(self, name: str) -> bool:
+        return name in self._module_bindings()
+
+    def _module_bindings(self) -> dict[str, Node | None]:
+        if self._aliases is not None:
+            return self._aliases
+        # Only unconditional, single assignments give an alias. Walk
+        # module-level control flow, stopping at nested scopes.
+        aliases: dict[str, Node | None] = {}
+        pending = list(self._root.named_children)
+        while pending:
+            statement = pending.pop()
+            if statement.type in (
+                cs.TS_PY_FUNCTION_DEFINITION,
+                cs.TS_PY_CLASS_DEFINITION,
+            ):
+                if declared := definition_name(statement):
+                    aliases[declared] = None
+            elif statement.type in cs.PY_STATEMENT_CONTAINERS:
+                pending.extend(statement.named_children)
+            elif statement.type == cs.TS_PY_EXPRESSION_STATEMENT:
                 assignment = statement.named_child(0)
-                if assignment is None or assignment.type != cs.TS_PY_ASSIGNMENT:
+                if assignment is None or assignment.type not in (
+                    cs.TS_PY_ASSIGNMENT,
+                    cs.TS_PY_AUGMENTED_ASSIGNMENT,
+                ):
                     continue
                 left = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
                 if left is None or left.type != cs.TS_PY_IDENTIFIER:
                     continue
-                target = safe_decode_text(left)
-                if not target:
-                    continue
-                right = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
-                self._aliases[target] = (
-                    safe_decode_text(right)
-                    if target not in self._aliases
-                    and right is not None
-                    and right.type == cs.TS_PY_SUBSCRIPT
-                    else None
-                )
-        return self._aliases.get(name)
+                if target := safe_decode_text(left):
+                    aliases[target] = (
+                        assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
+                        if target not in aliases
+                        and statement.parent == self._root
+                        and assignment.type == cs.TS_PY_ASSIGNMENT
+                        else None
+                    )
+        self._aliases = aliases
+        return aliases
 
     def _classes_named(self, name: str, class_query: Query) -> list[Node]:
         if self._classes is None:
