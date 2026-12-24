@@ -381,7 +381,7 @@ impl Engine {
         };
         let mut gone = None;
         if let Some(path) = &single_path {
-            if !eligible.is_empty() && fs::metadata(path).is_err() {
+            if !eligible.is_empty() && target_vanished(path, Some(path)) {
                 gone = Some(eligible[0].1.clone());
                 eligible.clear();
             }
@@ -449,8 +449,8 @@ fn settle(path: &Path, key: &str, baseline: &Baseline, single: Option<&Path>) ->
     if !baseline.force {
         if let Some(old) = baseline.old.get(key) {
             match fs::metadata(path) {
-                Err(error) => {
-                    if error.kind() == io::ErrorKind::NotFound && target_vanished(path, single) {
+                Err(_) => {
+                    if target_vanished(path, single) {
                         return Settled::Gone;
                     }
                     return Settled::Unreadable {
@@ -474,10 +474,12 @@ fn settle(path: &Path, key: &str, baseline: &Baseline, single: Option<&Path>) ->
     }
 }
 
-/// `_single_target_vanished`: the run's single target, its entry gone.
+/// `_single_target_vanished`: the run's single target, gone as `vanished`
+/// judges a path: absent, a link with nothing behind it, or under a path
+/// part that is no longer a folder. A target out of reach (a folder it may
+/// not enter) is unreadable, not gone (#3943 review).
 fn target_vanished(path: &Path, single: Option<&Path>) -> bool {
-    single == Some(path)
-        && fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    single == Some(path) && vanished(path)
 }
 
 /// `_vanished`: the path is gone, or is a link whose target is, rather

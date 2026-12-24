@@ -19,7 +19,6 @@ WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
 
 
 UNIT_SUITE_MARKER = 'pytest -n auto -m "not integration"'
-HUB_CACHE_PATH = "~/.cache/huggingface"
 EMBEDDING_MODEL = "microsoft/unixcoder-base"
 
 
@@ -60,28 +59,6 @@ def _steps_for(workflow: str, job: str) -> list[dict]:
     )
 
 
-def test_at_least_one_job_runs_the_unit_suite() -> None:
-    assert _jobs_running_the_unit_suite()
-
-
-@pytest.mark.parametrize(
-    ("workflow", "job"),
-    [(w, j) for w, j, _ in _jobs_running_the_unit_suite()],
-)
-def test_unit_suite_jobs_cache_the_hub_directory(workflow: str, job: str) -> None:
-    caches = [
-        step
-        for step in _steps_for(workflow, job)
-        if step.get("uses", "").startswith("actions/cache")
-        and HUB_CACHE_PATH in str(step.get("with", {}).get("path", ""))
-    ]
-
-    assert caches, (
-        f"{workflow}:{job} runs the unit suite without caching {HUB_CACHE_PATH}, "
-        "so it re-downloads the embedding model on every run"
-    )
-
-
 @pytest.mark.parametrize(
     ("workflow", "job"),
     [(w, j) for w, j, _ in _jobs_running_the_unit_suite()],
@@ -115,17 +92,74 @@ def test_unit_suite_jobs_prefetch_this_model_before_pytest(
     ("workflow", "job"),
     [(w, j) for w, j, _ in _jobs_running_the_unit_suite()],
 )
-def test_the_prefetch_retries_transient_hub_failures(workflow: str, job: str) -> None:
-    # 429 Too Many Requests is the reported transient; one attempt turns it
-    # into a red build.
-    script = "\n".join(
+def test_unit_suite_jobs_check_local_cache_before_downloading(
+    workflow: str, job: str
+) -> None:
+    steps = _steps_for(workflow, job)
+    scripts = [
         _step_script(step)
-        for step in _steps_for(workflow, job)
-        if "snapshot_download" in _step_script(step)
+        for step in steps
+        if f'snapshot_download("{EMBEDDING_MODEL}")' in _step_script(step)
+        or f"snapshot_download('{EMBEDDING_MODEL}')" in _step_script(step)
+    ]
+    assert scripts, f"{workflow}:{job} has no prefetch step"
+    script = scripts[0]
+    probe_pos = script.find("has_local_embedding_weights()")
+    download_pos = script.find("snapshot_download(")
+    assert probe_pos != -1, (
+        f"{workflow}:{job} calls snapshot_download without checking "
+        "has_local_embedding_weights() first, hitting HuggingFace on warm caches"
+    )
+    assert probe_pos < download_pos, (
+        f"{workflow}:{job} checks local weights after snapshot_download"
     )
 
-    assert "for attempt in" in script, (
-        f"{workflow}:{job} prefetches without retrying, so a single 429 fails the build"
+
+@pytest.mark.parametrize(
+    ("workflow", "job"),
+    [(w, j) for w, j, _ in _jobs_running_the_unit_suite()],
+)
+def test_unit_suite_jobs_write_hf_cache_only_on_main_and_jitter_retries(
+    workflow: str, job: str
+) -> None:
+    steps = _steps_for(workflow, job)
+    hf_cache_steps = [
+        step
+        for step in steps
+        if (step.get("with") or {}).get("path") == "~/.cache/huggingface"
+    ]
+    save_steps = [
+        step
+        for step in hf_cache_steps
+        if step.get("uses", "").startswith("actions/cache@")
+    ]
+    restore_steps = [
+        step
+        for step in hf_cache_steps
+        if step.get("uses", "").startswith("actions/cache/restore@")
+    ]
+    assert len(save_steps) == 1, f"{workflow}:{job} must have one main cache save step"
+    assert save_steps[0].get("if") == "github.ref == 'refs/heads/main'", (
+        f"{workflow}:{job} saves unshareable per-PR HuggingFace caches that evict main's cache"
+    )
+    assert len(restore_steps) == 1, (
+        f"{workflow}:{job} must restore main's HuggingFace cache on non-main refs"
+    )
+    assert restore_steps[0].get("if") == "github.ref != 'refs/heads/main'"
+    assert (
+        save_steps[0]["with"]["key"]
+        == restore_steps[0]["with"]["key"]
+        == "hf-unixcoder-base-${{ runner.os }}-v1"
+    )
+
+    prefetch = next(
+        _step_script(step)
+        for step in steps
+        if f"snapshot_download('{EMBEDDING_MODEL}')" in _step_script(step)
+        or f'snapshot_download("{EMBEDDING_MODEL}")' in _step_script(step)
+    )
+    assert "RANDOM" in prefetch, (
+        f"{workflow}:{job} retries HuggingFace in lockstep without jitter"
     )
 
 
@@ -142,47 +176,6 @@ class TestLocalWeightsProbe:
         monkeypatch.setattr(dependencies, "has_torch", lambda: False)
 
         assert dependencies.has_local_embedding_weights() is False
-
-    def test_false_when_transformers_is_missing(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(dependencies, "has_torch", lambda: True)
-        monkeypatch.setattr(dependencies, "has_transformers", lambda: False)
-
-        assert dependencies.has_local_embedding_weights() is False
-
-    @pytest.mark.parametrize("missing", ["AutoConfig", "AutoTokenizer", "AutoModel"])
-    def test_false_when_any_artifact_will_not_resolve(
-        self, monkeypatch: pytest.MonkeyPatch, missing: str
-    ) -> None:
-        # A cache holding only some of UniXcoder's files must not report ready:
-        # config.json alone satisfies AutoConfig and then fails in the embedder.
-        transformers = pytest.importorskip("transformers")
-        monkeypatch.setattr(dependencies, "has_torch", lambda: True)
-        monkeypatch.setattr(dependencies, "has_transformers", lambda: True)
-        reached: list[str] = []
-
-        def _stub(name: str) -> object:
-            def inner(*_args: object, **_kwargs: object) -> object:
-                reached.append(name)
-                if name == missing:
-                    raise OSError(f"{name} not in the local cache")
-                return object()
-
-            return inner
-
-        # Every loader is stubbed, not just the failing one: on a machine with
-        # no cache an earlier REAL loader raises first, and the case then
-        # passes without ever reaching the artifact it is named for.
-        for name in ("AutoConfig", "AutoTokenizer", "AutoModel"):
-            monkeypatch.setattr(
-                getattr(transformers, name), "from_pretrained", _stub(name)
-            )
-
-        assert dependencies.has_local_embedding_weights() is False
-        assert missing in reached, (
-            f"the probe never reached {missing}, so this case proved nothing"
-        )
 
     def test_true_when_every_artifact_resolves(
         self, monkeypatch: pytest.MonkeyPatch

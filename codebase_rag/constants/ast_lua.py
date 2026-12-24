@@ -15,20 +15,14 @@ TS_LUA_METHOD_INDEX_EXPRESSION = "method_index_expression"
 TS_LUA_IDENTIFIER = "identifier"
 TS_LUA_STRING_CONTENT = "string_content"
 TS_LUA_BLOCK = "block"
-# The `else` arm of an `if_statement`, holding its block.
-TS_LUA_ELSE_STATEMENT = "else_statement"
 # `dot_index_expression` / `bracket_index_expression` field names: the accessed
 # table is `table`, the member/key is `field`.
 TS_LUA_FIELD_TABLE = "table"
-TS_LUA_LOCAL_STATEMENT = "local_statement"
-LUA_STATEMENT_SUFFIX = "statement"
+TS_LUA_FIELD_METHOD = "method"
 LUA_DEFAULT_VAR_TYPES = (TS_LUA_IDENTIFIER,)
 
 LUA_METHOD_SEPARATOR = ":"
 LUA_FIELD_SEPARATOR = "."
-# `setmetatable(obj, T)` returns `obj` with `T` as its metatable: the idiom
-# that makes `obj` an instance of `T`.
-LUA_SETMETATABLE = "setmetatable"
 
 # Tree-sitter Lua node types for language_spec
 TS_LUA_CHUNK = "chunk"
@@ -38,8 +32,6 @@ TS_LUA_FUNCTION_DEFINITION = "function_definition"
 # key is the `name` field (an identifier, or a string for `["key"] =`), the
 # value the `value` field.
 TS_LUA_FIELD = "field"
-# The token that opens a computed or string key: `["k"] = v`, `[k] = v`.
-LUA_OPEN_BRACKET = "["
 TS_LUA_TABLE_CONSTRUCTOR = "table_constructor"
 # What can redeclare a name inside a chunk (Greptile, PR #2617): the `local`
 # keyword that opens a `local function`, a `for` loop's variables (the
@@ -47,15 +39,12 @@ TS_LUA_TABLE_CONSTRUCTOR = "table_constructor"
 # `name`), and a function's parameters.
 TS_LUA_LOCAL_KEYWORD = "local"
 TS_LUA_FOR_STATEMENT = "for_statement"
-TS_LUA_FIELD_CLAUSE = "clause"
 TS_LUA_PARAMETERS = "parameters"
 TS_LUA_FOR_NUMERIC_CLAUSE = "for_numeric_clause"
 TS_LUA_FOR_GENERIC_CLAUSE = "for_generic_clause"
 
 # Import processor function names
 IMPORT_REQUIRE = "require"
-IMPORT_PCALL = "pcall"
-IMPORT_IMPORT = "import"
 
 # Lua `...` in a parameter list: occupies the trailing variadic slot and
 # binds no simple name (issue #1365).

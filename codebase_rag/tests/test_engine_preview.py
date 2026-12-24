@@ -3,8 +3,8 @@
 docs/reports/PHASE3_GO.md, section 10 (step 2). The plugin's option sets
 `index_engine.PREVIEW` for the session, so `--engine-mode both` compares
 every repository holding a previewed language without a test patching the
-build's list. While the engine holds none of Go's analysis, that compares
-Python with itself and finds no difference. These tests run a session of
+build's list. Go's Rust side is the engine's index of its definitions
+(go_engine.py), which finds no difference from Python's. These tests run a session of
 their own in a child process, as test_engine_modes.py's do.
 """
 
@@ -113,7 +113,7 @@ def test_both_compares_a_previewed_language_and_finds_python_equal_to_itself(
 
 @pytest.mark.parametrize(
     ("mode", "rust", "replicas"),
-    [("python", "[]", "[]"), ("rust", "['go']", "[]")],
+    [("python", "['go']", "[]"), ("rust", "['go']", "[]")],
 )
 def test_only_both_compares_and_only_a_selection_asking_for_rust_moves(
     pytester: pytest.Pytester,
@@ -123,7 +123,8 @@ def test_only_both_compares_and_only_a_selection_asking_for_rust_moves(
     rust: str,
     replicas: str,
 ) -> None:
-    # `python` leaves Go on its default, Python, preview or not.
+    # `python` leaves Go on its default, Rust since phase 3's step 12,
+    # preview or not; neither mode compares.
     pytester.makepyfile(PREVIEWED)
 
     result = _run(pytester, "-s", "--engine-mode", mode, "--engine-preview", "go")
@@ -145,7 +146,9 @@ def test_without_the_option_nothing_is_previewed(
 
     result.assert_outcomes(passed=1)
     assert not any(line.startswith("engine preview") for line in result.outlines)
-    assert _printed(result) == ["preview=[]", "rust=[]", "replicas=[]"]
+    # Nothing previewed; the build lists Go itself since phase 3's step 10, so
+    # `both` still runs it on Rust and compares it with Python.
+    assert _printed(result) == ["preview=[]", "rust=['go']", "replicas=[False, True]"]
 
 
 @pytest.mark.parametrize(

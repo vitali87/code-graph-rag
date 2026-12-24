@@ -555,7 +555,19 @@ pub fn file_constraint(root: &Path, rel_path: &str) -> Expr {
         return Expr::always();
     }
     let head = read_head(&joined(root, rel_path), HEADER_SCAN_BYTES).unwrap_or_default();
-    all_of([name_constraint(rel_path), head_constraint(&head)])
+    constraint_of(rel_path, &head)
+}
+
+/// `file_constraint` of a file at `rel_path` whose bytes `source` holds, so
+/// a reader that has the file's bytes judges the build those bytes declare:
+/// its name's constraint and its head's, the first `HEADER_SCAN_BYTES` of
+/// `source`.
+pub fn constraint_of(rel_path: &str, source: &[u8]) -> Expr {
+    if rel_path.is_empty() {
+        return Expr::always();
+    }
+    let head = &source[..source.len().min(HEADER_SCAN_BYTES)];
+    all_of([name_constraint(rel_path), head_constraint(head)])
 }
 
 /// `go/build`'s parseFileHeader (#3360 review): a `//go:build` line counts
@@ -935,6 +947,32 @@ pub fn holds_wherever(scope: Expr, claim: Expr) -> bool {
     impossible([scope, negate(claim)])
 }
 
+/// `GoBuilds.variants(candidates, rel_path)`: of same-named package-level
+/// declarations, as (name, declaring file), the ones a build compiling
+/// `rel_path` may hold, sorted: each in a file not certainly apart from it.
+/// None when two of them may build with it together, a redeclaration that
+/// build rejects. `apart` tells whether no build certainly compiles all of
+/// the files it is given.
+pub fn build_variants<'q>(
+    candidates: Vec<(&'q String, &str)>,
+    rel_path: &str,
+    mut apart: impl FnMut(&[&str]) -> bool,
+) -> Option<Vec<&'q String>> {
+    let mut usable: Vec<(&String, &str)> = candidates
+        .into_iter()
+        .filter(|(_, path)| !apart(&[rel_path, path]))
+        .collect();
+    usable.sort();
+    for (at, (_, first)) in usable.iter().enumerate() {
+        for (_, second) in &usable[at + 1..] {
+            if !apart(&[rel_path, first, second]) {
+                return None;
+            }
+        }
+    }
+    Some(usable.into_iter().map(|(qn, _)| qn).collect())
+}
+
 /// When a file was last changed and its size, or None when it cannot be
 /// asked: a file whose stamp changes is read again.
 type Stamp = Option<(Option<SystemTime>, u64)>;
@@ -1002,5 +1040,21 @@ impl<'a> GoBuilds<'a> {
     /// Whether no build certainly compiles them all.
     pub fn apart<'p, I: IntoIterator<Item = &'p str>>(&mut self, rel_paths: I) -> bool {
         self.decide(rel_paths) == Some(false)
+    }
+
+    /// Whether every build compiling `rel_path` compiles one of `others`.
+    pub fn covered(&mut self, rel_path: &str, others: &[&str]) -> bool {
+        let scope = self.constraint(rel_path);
+        let claim = any_of(others.iter().map(|path| self.constraint(path)).collect::<Vec<_>>());
+        holds_wherever(scope, claim)
+    }
+
+    /// `build_variants` over this repository's files.
+    pub fn variants<'q>(
+        &mut self,
+        candidates: Vec<(&'q String, &str)>,
+        rel_path: &str,
+    ) -> Option<Vec<&'q String>> {
+        build_variants(candidates, rel_path, |paths| self.apart(paths.iter().copied()))
     }
 }

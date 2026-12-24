@@ -5,8 +5,7 @@ that those statements are ACCEPTED and mean the same thing. Each test
 takes the ingestor fixture by name and runs identical assertions, so a
 divergence shows up as one engine failing a test the other passes.
 
-The Neo4j tests skip without Docker or the optional `neo4j` package;
-`neo4j_container` handles both.
+The Neo4j and ArcadeDB fixtures need the optional `neo4j` driver and Docker.
 """
 
 from __future__ import annotations
@@ -14,12 +13,13 @@ from __future__ import annotations
 import pytest
 
 from codebase_rag.constants import NODE_UNIQUE_CONSTRAINTS
-from codebase_rag.graph_dialects import DIALECT_NEO4J
+from codebase_rag.exceptions import ReadOnlyQueryError
+from codebase_rag.graph_dialects import DIALECT_ARCADEDB, DIALECT_NEO4J
 from codebase_rag.services.graph_service import MemgraphIngestor
 
 pytestmark = pytest.mark.integration
 
-BACKENDS = ("memgraph_ingestor", "neo4j_ingestor")
+BACKENDS = ("memgraph_ingestor", "neo4j_ingestor", "arcadedb_ingestor")
 
 
 @pytest.fixture
@@ -86,7 +86,7 @@ class TestSchemaSetup:
         created under a name this code would never derive.
         """
         legacy = ingestor._dialect.create_constraint("Folder", "path")
-        if ingestor._dialect.name == DIALECT_NEO4J:
+        if ingestor._dialect.name in (DIALECT_NEO4J, DIALECT_ARCADEDB):
             # Punctuation on purpose: an unquoted DROP of this name is a
             # CypherSyntaxError, and `ensure_constraints` would swallow it.
             legacy = (
@@ -107,13 +107,14 @@ class TestSchemaSetup:
 
 @pytest.mark.parametrize("ingestor", BACKENDS, indirect=True)
 class TestNodesAndRelationships:
-    def test_a_node_round_trips_with_its_properties(
+    def test_a_node_round_trips_and_merge_does_not_duplicate(
         self, ingestor: MemgraphIngestor
     ) -> None:
         ingestor.ensure_constraints()
-        ingestor.ensure_node_batch(
-            "Module", {"qualified_name": "a.b", "name": "b", "path": "a/b.py"}
-        )
+        for _ in range(3):
+            ingestor.ensure_node_batch(
+                "Module", {"qualified_name": "a.b", "name": "b", "path": "a/b.py"}
+            )
         ingestor.flush_all()
         rows = ingestor.fetch_all(
             "MATCH (m:Module {qualified_name: 'a.b'}) "
@@ -121,34 +122,9 @@ class TestNodesAndRelationships:
         )
         assert rows == [{"name": "b", "path": "a/b.py"}]
 
-    def test_merge_does_not_duplicate_on_re_ingest(
+    def test_a_relationship_links_two_nodes_with_properties(
         self, ingestor: MemgraphIngestor
     ) -> None:
-        ingestor.ensure_constraints()
-        for _ in range(3):
-            ingestor.ensure_node_batch("Module", {"qualified_name": "a.b", "name": "b"})
-        ingestor.flush_all()
-        rows = ingestor.fetch_all("MATCH (m:Module) RETURN count(m) AS c")
-        assert rows[0]["c"] == 1
-
-    def test_a_relationship_links_two_nodes(self, ingestor: MemgraphIngestor) -> None:
-        ingestor.ensure_constraints()
-        ingestor.ensure_node_batch("Module", {"qualified_name": "a", "name": "a"})
-        ingestor.ensure_node_batch("Module", {"qualified_name": "b", "name": "b"})
-        ingestor.flush_all()
-        ingestor.ensure_relationship_batch(
-            ("Module", "qualified_name", "a"),
-            "IMPORTS",
-            ("Module", "qualified_name", "b"),
-        )
-        ingestor.flush_all()
-        rows = ingestor.fetch_all(
-            "MATCH (:Module {qualified_name: 'a'})-[r:IMPORTS]->"
-            "(:Module {qualified_name: 'b'}) RETURN count(r) AS c"
-        )
-        assert rows[0]["c"] == 1
-
-    def test_relationship_properties_survive(self, ingestor: MemgraphIngestor) -> None:
         ingestor.ensure_constraints()
         ingestor.ensure_node_batch("Module", {"qualified_name": "a", "name": "a"})
         ingestor.ensure_node_batch("Module", {"qualified_name": "b", "name": "b"})
@@ -160,7 +136,10 @@ class TestNodesAndRelationships:
             {"line": 12},
         )
         ingestor.flush_all()
-        rows = ingestor.fetch_all("MATCH ()-[r:IMPORTS]->() RETURN r.line AS line")
+        rows = ingestor.fetch_all(
+            "MATCH (:Module {qualified_name: 'a'})-[r:IMPORTS]->"
+            "(:Module {qualified_name: 'b'}) RETURN r.line AS line"
+        )
         assert rows == [{"line": 12}]
 
     def test_a_batch_larger_than_batch_size_is_written_whole(
@@ -179,49 +158,42 @@ class TestNodesAndRelationships:
 
 @pytest.mark.parametrize("ingestor", BACKENDS, indirect=True)
 class TestReadPath:
-    def test_fetch_all_returns_named_columns(self, ingestor: MemgraphIngestor) -> None:
-        # Column names come from `cursor.description`, which the Neo4j
-        # adapter has to synthesise; a regression there yields positional
-        # tuples or empty dicts rather than an error.
-        rows = ingestor.fetch_all("RETURN 1 AS one, 2 AS two")
-        assert rows == [{"one": 1, "two": 2}]
-
-    def test_a_query_with_no_rows_returns_an_empty_list(
+    def test_fetch_all_columns_empty_params_and_write(
         self, ingestor: MemgraphIngestor
     ) -> None:
+        assert ingestor.fetch_all("RETURN 1 AS one, 2 AS two") == [{"one": 1, "two": 2}]
         assert ingestor.fetch_all("MATCH (n:NothingHere) RETURN n") == []
-
-    def test_parameters_are_bound(self, ingestor: MemgraphIngestor) -> None:
-        rows = ingestor.fetch_all("RETURN $value AS v", {"value": 7})
-        assert rows == [{"v": 7}]
-
-    def test_execute_write_persists(self, ingestor: MemgraphIngestor) -> None:
+        assert ingestor.fetch_all("RETURN $value AS v", {"value": 7}) == [{"v": 7}]
         ingestor.execute_write("CREATE (n:Marker {id: $id})", {"id": "x"})
-        rows = ingestor.fetch_all("MATCH (n:Marker) RETURN n.id AS id")
-        assert rows == [{"id": "x"}]
+        assert ingestor.fetch_all("MATCH (n:Marker) RETURN n.id AS id") == [{"id": "x"}]
 
 
 @pytest.mark.parametrize("ingestor", BACKENDS, indirect=True)
 class TestProjectLifecycle:
-    def test_a_project_is_listed_then_deleted(self, ingestor: MemgraphIngestor) -> None:
+    def test_project_list_export_delete_and_clean(
+        self, ingestor: MemgraphIngestor
+    ) -> None:
         ingestor.ensure_constraints()
         ingestor.ensure_node_batch("Project", {"name": "proj", "path": "/p"})
-        ingestor.flush_all()
-        assert "proj" in ingestor.list_projects()
-        ingestor.delete_project("proj")
-        assert "proj" not in ingestor.list_projects()
-
-    def test_clean_database_empties_the_graph(self, ingestor: MemgraphIngestor) -> None:
-        ingestor.ensure_constraints()
         ingestor.ensure_node_batch("Module", {"qualified_name": "a", "name": "a"})
         ingestor.flush_all()
+        assert "proj" in ingestor.list_projects()
+        exported = ingestor.export_graph_to_dict()
+        assert exported["metadata"]["total_nodes"] == 2
+        ingestor.delete_project("proj")
+        assert "proj" not in ingestor.list_projects()
         ingestor.clean_database()
         assert ingestor.fetch_all("MATCH (n) RETURN count(n) AS c")[0]["c"] == 0
 
-    def test_export_reports_what_was_written(self, ingestor: MemgraphIngestor) -> None:
-        ingestor.ensure_constraints()
-        ingestor.ensure_node_batch("Module", {"qualified_name": "a", "name": "a"})
-        ingestor.ensure_node_batch("Module", {"qualified_name": "b", "name": "b"})
-        ingestor.flush_all()
-        exported = ingestor.export_graph_to_dict()
-        assert exported["metadata"]["total_nodes"] == 2
+
+def test_arcadedb_read_plan_tracks_the_real_server(
+    arcadedb_ingestor: MemgraphIngestor,
+) -> None:
+    graph = arcadedb_ingestor
+    graph.execute_write("CREATE (:Function {qualified_name: 'app.start'})")
+    assert graph.fetch_read_only(
+        "MATCH (f:Function) RETURN f.qualified_name AS name LIMIT 5"
+    ) == [{"name": "app.start"}]
+    with pytest.raises(ReadOnlyQueryError):
+        graph.fetch_read_only("MATCH (f:Function) DELETE f")
+    assert graph.fetch_all("MATCH (f:Function) RETURN count(f) AS n") == [{"n": 1}]

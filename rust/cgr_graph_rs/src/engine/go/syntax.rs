@@ -18,11 +18,14 @@ macro_rules! names {
 names! {
     /// Named node kinds.
     NODE_KINDS {
+        ARGUMENT_LIST = "argument_list",
         ARRAY_TYPE = "array_type",
         ASSIGNMENT_STATEMENT = "assignment_statement",
+        BINARY_EXPRESSION = "binary_expression",
         BLOCK = "block",
         CALL_EXPRESSION = "call_expression",
         CHANNEL_TYPE = "channel_type",
+        COMMENT = "comment",
         COMMUNICATION_CASE = "communication_case",
         COMPOSITE_LITERAL = "composite_literal",
         CONST_DECLARATION = "const_declaration",
@@ -45,6 +48,8 @@ names! {
         IDENTIFIER = "identifier",
         IF_STATEMENT = "if_statement",
         IMPORT_DECLARATION = "import_declaration",
+        IMPORT_SPEC = "import_spec",
+        IMPORT_SPEC_LIST = "import_spec_list",
         INDEX_EXPRESSION = "index_expression",
         INTERFACE_TYPE = "interface_type",
         INTERPRETED_STRING_LITERAL = "interpreted_string_literal",
@@ -66,6 +71,7 @@ names! {
         RAW_STRING_LITERAL = "raw_string_literal",
         RAW_STRING_LITERAL_CONTENT = "raw_string_literal_content",
         RECEIVE_STATEMENT = "receive_statement",
+        RETURN_STATEMENT = "return_statement",
         SELECT_STATEMENT = "select_statement",
         SELECTOR_EXPRESSION = "selector_expression",
         SHORT_VAR_DECLARATION = "short_var_declaration",
@@ -82,6 +88,7 @@ names! {
         TYPE_ELEM = "type_elem",
         TYPE_IDENTIFIER = "type_identifier",
         TYPE_PARAMETER_DECLARATION = "type_parameter_declaration",
+        TYPE_PARAMETER_LIST = "type_parameter_list",
         TYPE_SPEC = "type_spec",
         TYPE_SWITCH_STATEMENT = "type_switch_statement",
         UNARY_EXPRESSION = "unary_expression",
@@ -96,6 +103,9 @@ names! {
 names! {
     /// Anonymous node kinds: the tokens read by their text.
     TOKENS {
+        /// A return of two values or more (`return f, nil`) hands back no
+        /// one callable.
+        COMMA = ",",
         /// `for k, v := range xs` declares its variables; `=` assigns ones
         /// declared before.
         DECLARE_ASSIGN = ":=",
@@ -106,6 +116,7 @@ names! {
     /// Field names.
     FIELDS {
         FIELD_ALIAS = "alias",
+        FIELD_ARGUMENTS = "arguments",
         FIELD_BODY = "body",
         FIELD_ELEMENT = "element",
         FIELD_FIELD = "field",

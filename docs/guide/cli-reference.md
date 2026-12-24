@@ -48,10 +48,13 @@ Every top-level command, from the CLI's own help registry:
 | `cgr graph` | Deterministic graph queries (resolve, definition, callers, callees, implementors, overrides, importers, tests-reaching) as JSON, no LLM. |
 | `cgr check` | Report the structural delta of the working tree against a git ref: dangling callers and importers, arity findings, new duplicates, new import cycles, tests reaching the edited symbols. |
 | `cgr rename` | Rename a definition everywhere the graph references it (definition, call and reference sites, imports, overrides, __all__); refuses on guessed sites, on occurrences the graph has no site for, and on a graph a stopped sync left partial. |
-| `cgr change-signature` | Change a Python or JavaScript definition's parameter list and rewrite every call site the graph knows; sites the mapping cannot complete are listed, not touched; refuses on a graph a stopped sync left partial. |
+| `cgr change-signature` | Change a definition's parameter list (Python, JS/TS, Go, Rust, Java, C#, C, C++) and rewrite every call site the graph knows; sites the mapping cannot complete are listed, not touched; refuses on a graph a stopped sync left partial. |
 | `cgr move` | Move a module-level definition to another module: importers rewritten, needed imports carried, refused when it would create an import cycle. |
 | `cgr extract` | Extract whole statements of a function (a line span) into a new function placed after it; inputs become parameters, outputs are returned. |
 | `cgr inline` | Inline a single-return function at every call site the graph knows and delete the definition once no caller remains. |
+| `cgr add-symbol` | Create a new function, method, or class in a module, class, or new file atomically with collision checks, parse gate, and postcondition verification. |
+| `cgr replace-symbol` | Replace an existing symbol definition by qualified name in one transaction with automatic indentation, parse gate, and structural delta verdict. |
+| `cgr delete-symbol` | Safely delete a symbol definition after verifying no live callers, references, type annotations, overrides, or implementors remain. |
 | `cgr context` | Print a graph-ranked context slice for a symbol, location or task within a token budget: source, caller lines, callee signatures, types, tests, docs. |
 | `cgr port` | Judge a port between languages: pair the functions of two implementations and compare their calls and arity, as JSON, no LLM. |
 | `cgr workspace` | Manage named groups of repositories |
@@ -195,6 +198,8 @@ AI-powered codebase optimisation.
 cgr optimize <language> --repo-path /path/to/repo [OPTIONS]
 ```
 
+![cgr optimize starts a Python review with guidelines.md and edit confirmation enabled](../assets/demos/code-optimization.gif)
+
 <!-- SECTION:cli_options_optimize -->
 | Option | Description |
 |------|-----------|
@@ -253,7 +258,7 @@ cgr dead-code [OPTIONS]
 | `--include-tests` / `--no-include-tests` | Treat test code as reachable so exercised production code is not reported. [default: include-tests] |
 | `--classes` / `--no-classes` | Also report unreachable classes. This can include false positives for types used only by annotations or dynamic lookups. [default: no-classes] |
 | `--format` | Report format: table or json. [default: table] |
-| `--output`, `-o` | Write the report to this file instead of stdout. |
+| `--output`, `-o` | Write the report to this file instead of stdout, creating its directory if missing. |
 | `--fail-on-found` | Exit with status 1 when any candidate is found. Useful in CI. |
 | `--min-resolution` | Ignore call edges below this confidence when deciding liveness: heuristic &lt; overload &lt; exact &lt; trace_confirmed (dynamic counts as confirmed). |
 | `--endpoint-roots` / `--no-endpoint-roots` | Treat a decorator-routed handler (FastAPI, Flask) as reachable by its route decorator alone (default). With --no-endpoint-roots, such a handler is live only if some indexed call site resolves to its endpoint (RESOLVES_TO into it, or a direct READS_FROM/WRITES_TO for RPC and dispatch resources), so an endpoint nobody calls is reported. A handler registered by a call (Go HandleFunc, Express app.get) stays live through that call. Endpoints are recorded only by the io capture group: index the project with --capture io first, or the command refuses. [default: endpoint-roots] |
@@ -282,7 +287,7 @@ cgr duplicates [OPTIONS]
 | `--exact-only` | Report only identical-fingerprint clone groups; skip similarity scoring. |
 | `--exclude` | Exclude symbols whose file path matches GLOB. The glob must cover the whole repo-relative path ('\*' spans directories) and be quoted ('tests/\*' for a root-level tests directory, '\*/tests/\*' for nested ones) so the shell cannot expand it first. Repeatable. |
 | `--format` | Report format: table or json. [default: table] |
-| `--output`, `-o` | Write the report to this file instead of stdout. |
+| `--output`, `-o` | Write the report to this file instead of stdout, creating its directory if missing. |
 | `--fail-on-found` | Exit with status 1 when any duplicate is found. Useful in CI. |
 | `--open` | Open group N's first two members side by side in your editor (CGR_EDITOR picks the editor; CGR_DIFF_COMMAND overrides the command). [x>=1] |
 <!-- /SECTION:cli_options_duplicates -->
@@ -371,6 +376,8 @@ cgr graph tests-reaching pkg/util.py:12 --project myrepo__1a2b3c4d
 cgr graph callers myrepo__1a2b3c4d.pkg.util.helper
 ```
 
+![cgr graph resolves helper, follows its callers through greet and welcome, then finds test_welcome three calls away](../assets/demos/graph-callers.gif)
+
 `callers`, `callees`, `implementors`, `overrides`, `importers` and
 `tests-reaching` take a qualified name, or anything `resolve` takes that names
 exactly one definition: a bare name, a dotted suffix of a qualified name, or
@@ -413,6 +420,8 @@ cgr port check src/legacy src/rewrite
 cgr port check codebase_rag/embedded_graph rust/cgr_graph_rs/src --fail-on-found
 cgr port check py rs --pair py.jobs.nightly.run=rs.jobs.run
 ```
+
+![cgr port check py rs pairs five Python and Rust definitions and flags two differences](../assets/demos/port-check.gif)
 
 `--new-project` names the project holding `NEW_SCOPE` when the new
 implementation was indexed on its own, `--pair OLD=NEW` (repeatable) pairs two

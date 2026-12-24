@@ -94,6 +94,12 @@ class GlossesResult(TypedDict):
     orphaned: NotRequired[list[GlossRow]]
 
 
+class DeleteGlossResult(TypedDict):
+    deleted: bool
+    qualified_name: str
+    target_qn: str
+
+
 def _prefix(project_name: str) -> str:
     return f"{project_name}{cs.SEPARATOR_DOT}"
 
@@ -126,10 +132,7 @@ def resolve_one(
     if descriptor is not None:
         if descriptor not in cs.GLOSS_DESCRIPTORS:
             return GlossRefusal(
-                error=cs.MCP_GLOSS_DESCRIPTOR_UNKNOWN.format(
-                    descriptor=descriptor,
-                    known=cs.SEPARATOR_COMMA_SPACE.join(sorted(cs.GLOSS_DESCRIPTORS)),
-                )
+                error=f"{descriptor!r} is not a descriptor; use one of {cs.SEPARATOR_COMMA_SPACE.join(sorted(cs.GLOSS_DESCRIPTORS))} after '#'."
             )
         # The base is resolved once, here; its refusal (not found, ambiguous)
         # is the descriptor target's refusal too.
@@ -149,9 +152,7 @@ def resolve_one(
     rows = found
     if not rows:
         return GlossRefusal(
-            error=cs.MCP_GLOSS_TARGET_NOT_FOUND.format(
-                target=target, project=project_name
-            )
+            error=f"No definition matches {target!r} in project {project_name!r}."
         )
     if graph_query.parse_location(target) is not None:
         return rows[0]
@@ -168,7 +169,7 @@ def resolve_one(
     if not exact and not suffix and len(rows) == 1:
         return rows[0]
     return GlossRefusal(
-        error=cs.MCP_GLOSS_TARGET_AMBIGUOUS.format(target=target, count=len(rows)),
+        error=f"{target!r} names {len(rows)} definitions; pass one of the qualified names listed under 'candidates'.",
         candidates=rows,
     )
 
@@ -223,9 +224,7 @@ def _resolve_descriptor(
         ):
             return graph_query._symbol_row(row)
     return GlossRefusal(
-        error=cs.MCP_GLOSS_DESCRIPTOR_NOT_FOUND.format(
-            target=target, qn=qn, descriptor=marker
-        )
+        error=f"{target!r} resolved to {qn!r}, but no definition of that name carries the {marker} decorator."
     )
 
 
@@ -411,13 +410,11 @@ def write_gloss(
     """
     text = body.strip()
     if not text:
-        return GlossRefusal(error=cs.MCP_GLOSS_BODY_EMPTY)
+        return GlossRefusal(error="A gloss needs a non-empty body.")
     kinds = [k.value for k in cs.GlossKind]
     if kind not in kinds:
         return GlossRefusal(
-            error=cs.MCP_GLOSS_KIND_UNKNOWN.format(
-                kind=kind, kinds=cs.SEPARATOR_COMMA_SPACE.join(kinds)
-            )
+            error=f"Unknown gloss kind {kind!r}. Kinds: {cs.SEPARATOR_COMMA_SPACE.join(kinds)}"
         )
     subject = resolve_one(fetch_all, project_name, target)
     if _is_refusal(subject):
@@ -428,8 +425,8 @@ def write_gloss(
         found = resolve_one(fetch_all, project_name, name)
         if _is_refusal(found):
             refusal: GlossRefusal = found
-            refusal[cs.DICT_KEY_ERROR] = cs.MCP_GLOSS_MENTION_REFUSED.format(
-                name=name, error=refusal[cs.DICT_KEY_ERROR]
+            refusal[cs.DICT_KEY_ERROR] = (
+                f"mention {name!r}: {refusal[cs.DICT_KEY_ERROR]}"
             )
             return refusal
         mentioned.append(found)
@@ -476,7 +473,9 @@ def write_gloss(
     execute_write(cq.CYPHER_GLOSS_WRITE, params)
     stored = fetch_all(cq.CYPHER_GLOSS_READ, {cs.KEY_QN: key})
     if not stored or stored[0].get(cs.KEY_WRITE_ID) != params[cs.KEY_WRITE_ID]:
-        return GlossRefusal(error=cs.MCP_GLOSS_NOT_WRITTEN.format(target=target))
+        return GlossRefusal(
+            error=f"The gloss on {target!r} was not written: its subject or a mentioned definition left the graph between resolving and writing. Re-index and retry."
+        )
     return _gloss_row(stored[0])
 
 
@@ -521,3 +520,39 @@ def glosses_for(
         if orphaned:
             result[cs.KEY_ORPHANED] = orphaned
     return result
+
+
+def delete_gloss(
+    fetch_all: QueryFn,
+    execute_write: WriteFn,
+    project_name: str,
+    qualified_name: str,
+    nested_projects: tuple[str, ...] = (),
+) -> DeleteGlossResult | GlossRefusal:
+    """Delete one Gloss node by `qualified_name`, scoped to `project_name` (#3869)."""
+    stored = fetch_all(cq.CYPHER_GLOSS_READ, {cs.KEY_QN: qualified_name})
+    if not stored:
+        return GlossRefusal(
+            error=f"No Gloss found with qualified_name {qualified_name!r}"
+        )
+    target_qn = str(stored[0].get(cs.KEY_TARGET_QN) or "")
+    prefix = _prefix(project_name)
+    in_nested = any(
+        target_qn == nested or target_qn.startswith(_prefix(nested))
+        for nested in nested_projects
+    )
+    if (target_qn != project_name and not target_qn.startswith(prefix)) or in_nested:
+        return GlossRefusal(
+            error=f"Gloss {qualified_name!r} does not belong to project {project_name!r}"
+        )
+    execute_write(
+        cq.CYPHER_GLOSS_DELETE,
+        {cs.KEY_QN: qualified_name, cs.KEY_TARGET_QN: target_qn},
+    )
+    if fetch_all(cq.CYPHER_GLOSS_READ, {cs.KEY_QN: qualified_name}):
+        return GlossRefusal(error=f"Failed to delete Gloss {qualified_name!r}")
+    return DeleteGlossResult(
+        deleted=True,
+        qualified_name=qualified_name,
+        target_qn=target_qn,
+    )

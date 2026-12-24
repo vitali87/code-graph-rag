@@ -4,6 +4,8 @@ status: 0
 {
   "target": "body-parser.lib.read.read",
   "resolved": "body-parser.lib.read.read",
+  "resolved_by": "name",
+  "reason": null,
   "budget_tokens": 1500,
   "used_tokens": 1484,
   "pieces": [
@@ -138,6 +140,8 @@ status: 0
     "body-parser.test.utils.verify (direct callee: its signature)"
   ],
   "omitted_count": 6,
-  "truncated": false
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
 }
 --- stderr

@@ -37,6 +37,29 @@ def go_setting(name: str, folder: str, env: Mapping[str, str] = os.environ) -> s
     return "" if path is None else _file_settings(path).get(name, "")
 
 
+def go_settings(
+    folder: str,
+    env: Mapping[str, str] = os.environ,
+    *,
+    prefix: str = "",
+) -> dict[str, str]:
+    """Every effective non-empty setting a `go` command run in `folder` with
+    `env` takes (optionally narrowed to names starting with `prefix`): the
+    environment's value when set and not empty, else the settings file's.
+    Matches `go_setting(name, folder, env)` for every name."""
+    path = _settings_file(folder, env)
+    file_settings = {} if path is None else _file_settings(path)
+    effective: dict[str, str] = {
+        name: value
+        for name, value in file_settings.items()
+        if value and name.startswith(prefix)
+    }
+    for name, value in env.items():
+        if value and name.startswith(prefix):
+            effective[name] = value
+    return effective
+
+
 def _settings_file(folder: str, env: Mapping[str, str]) -> str | None:
     """The settings file of a `go` command run in `folder` with `env`, or
     None when it has none. Go opens a relative GOENV from the folder it
@@ -56,13 +79,13 @@ def _user_config_dir(env: Mapping[str, str]) -> str | None:
     """The user's config folder as Go's os.UserConfigDir reads it from
     `env`, or None where Go finds none."""
     if sys.platform == cs.PLATFORM_WINDOWS:
-        return env.get(cs.GO_ENV_WINDOWS_CONFIG) or None
-    home = env.get(cs.GO_ENV_HOME, "")
+        return env.get("APPDATA") or None
+    home = env.get("HOME", "")
     if sys.platform in cs.GO_ENV_APPLE_PLATFORMS:
         return os.path.join(home, *cs.GO_ENV_APPLE_CONFIG_PARTS) if home else None
-    if config := env.get(cs.GO_ENV_XDG_CONFIG_HOME, ""):
+    if config := env.get("XDG_CONFIG_HOME", ""):
         return config if os.path.isabs(config) else None
-    return os.path.join(home, cs.GO_ENV_UNIX_CONFIG) if home else None
+    return os.path.join(home, ".config") if home else None
 
 
 def _file_settings(path: str) -> dict[str, str]:

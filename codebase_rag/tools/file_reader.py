@@ -10,21 +10,23 @@ from .. import logs as ls
 from .. import tool_errors as te
 from ..decorators import validate_project_path
 from ..schemas import FileReadResult
+from ..secure_files import ProjectFiles
 from ..sensitive_paths import is_sensitive_path
 from ..taint import ReadContentRecord
-from ..utils.source_encoding import source_codec
+from ..utils.source_encoding import SourceEncodingError, decode_for_read
 from . import tool_descriptions as td
 
 
 class FileReader:
-    __slots__ = ("project_root",)
+    __slots__ = ("project_root", "files")
 
-    def __init__(self, project_root: str = "."):
-        self.project_root = Path(project_root).resolve()
-        logger.info(ls.FILE_READER_INIT.format(root=self.project_root))
+    def __init__(self, project_root: str = ".", *, files: ProjectFiles | None = None):
+        self.files = files if files is not None else ProjectFiles(Path(project_root))
+        self.project_root = self.files.root
+        logger.info(f"FileReader initialized with root: {self.project_root}")
 
     async def read_file(self, file_path: str) -> FileReadResult:
-        logger.info(ls.TOOL_FILE_READ.format(path=file_path))
+        logger.info(f"[FileReader] Attempting to read file: {file_path}")
         return await self._read_validated(file_path)
 
     def is_sensitive(self, file_path: str) -> bool:
@@ -34,31 +36,40 @@ class FileReader:
 
     @validate_project_path(FileReadResult, path_arg_name="file_path")
     async def _read_validated(self, file_path: Path) -> FileReadResult:
-        """Read a path already checked to be inside the project root."""
         try:
-            if not file_path.is_file():
-                return FileReadResult(
-                    file_path=str(file_path), error_message=te.FILE_NOT_FOUND
-                )
-
             if file_path.suffix.lower() in cs.BINARY_EXTENSIONS:
                 error_msg = te.BINARY_FILE.format(path=file_path)
                 logger.warning(ls.TOOL_FILE_BINARY.format(message=error_msg))
                 return FileReadResult(file_path=str(file_path), error_message=error_msg)
 
             try:
-                # In the encoding a Python file declares, as the indexer
-                # read it (issue #2901).
-                content = file_path.read_text(encoding=source_codec(file_path))
-                logger.info(ls.TOOL_FILE_READ_SUCCESS.format(path=file_path))
+                # In the encoding a Python file declares (#2901), a wide BOM
+                # (#3153), or U+FFFD replacement for non-UTF-8 non-Python text
+                # while keeping real binary files rejected (#3152).
+                raw_content = decode_for_read(
+                    self.files.read_bytes(file_path, resolve=False), file_path
+                )
+                content = raw_content.replace(cs.CRLF, cs.LINE_FEED).replace(
+                    cs.CARRIAGE_RETURN, cs.LINE_FEED
+                )
+                logger.info(f"[FileReader] Successfully read text from {file_path}")
                 return FileReadResult(file_path=str(file_path), content=content)
-            except UnicodeDecodeError:
-                error_msg = te.UNICODE_DECODE.format(path=file_path)
+            except SourceEncodingError as exc:
+                error_msg = (
+                    te.UNICODE_DECODE.format(path=file_path)
+                    if exc.is_binary
+                    else str(exc)
+                )
                 logger.warning(ls.TOOL_FILE_BINARY.format(message=error_msg))
                 return FileReadResult(file_path=str(file_path), error_message=error_msg)
 
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError) as e:
+            logger.error(f"Error reading file {file_path}: {e}")
+            return FileReadResult(
+                file_path=str(file_path), error_message=te.FILE_NOT_FOUND
+            )
         except Exception as e:
-            logger.error(ls.FILE_READER_ERR.format(path=file_path, error=e))
+            logger.error(f"Error reading file {file_path}: {e}")
             return FileReadResult(
                 file_path=str(file_path),
                 error_message=ls.UNEXPECTED.format(error=e),

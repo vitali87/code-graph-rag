@@ -32,6 +32,7 @@ from .constants import (
     CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS,
     DEFINITION_NODE_LABELS,
     GLOSS_UNATTACHED_STATES,
+    INLINE_MODULE_PATH_PREFIX,
     KEY_FROM_MISSING,
     KEY_FROM_VAL,
     KEY_ROW_INDEX,
@@ -560,25 +561,30 @@ def _sweep_detached() -> str:
     )
 
 
-# The orphan prune's delete for a Folder whose directory is still on disk but
-# outside this project's walk (`.cgrignore`, `--exclude`; issue #2884). Folder
-# identity is the absolute path, so one checkout indexed under two names, or a
-# project nested in another, shares the node, and DETACH DELETE took it out of
-# the other project's tree too. This project's own containment edges go first
-# (from its Project or one of its Packages), then the Folder, only when no
-# other project still claims it. A Package under a longer registered name
-# (`demo.copy.pkg` beside `demo`) is that project's, so its edge stays: taken,
-# the claim check would find no other holder and delete the Folder from it.
-CYPHER_RELEASE_FOLDER = f"""
+# Files and folders are shared by absolute path. Release the current
+# project's own containment edges first. A Package under a longer name
+# (`demo.copy.pkg` beside `demo`) belongs to that project, so its edge
+# must stay for the subsequent claim check (#2884, #3650).
+def _release_entry(label: NodeLabel, relationship: RelationshipType) -> str:
+    return f"""
 OPTIONAL MATCH (longer:Project) WHERE longer.name STARTS WITH $project_prefix
 WITH collect(longer.name) AS nested
-MATCH (holder)-[r:CONTAINS_FOLDER]->(:Folder {{absolute_path: $path}})
+MATCH (holder)-[r:{relationship}]->(:{label} {{absolute_path: $path}})
 WHERE (holder:Project AND holder.name = $project_name)
 OR (holder:Package AND ({_belongs_to_named("holder")}))
 DELETE r
 """
+
+
+CYPHER_RELEASE_FOLDER = _release_entry(
+    NodeLabel.FOLDER, RelationshipType.CONTAINS_FOLDER
+)
+CYPHER_RELEASE_FILE = _release_entry(NodeLabel.FILE, RelationshipType.CONTAINS_FILE)
 CYPHER_DELETE_UNCLAIMED_FOLDER = (
     "MATCH (c:Folder {absolute_path: $path})\n" + _DELETE_UNLESS_CLAIMED_ELSEWHERE
+)
+CYPHER_DELETE_UNCLAIMED_FILE = (
+    "MATCH (c:File {absolute_path: $path})\n" + _DELETE_UNLESS_CLAIMED_ELSEWHERE
 )
 
 
@@ -965,6 +971,13 @@ ORDER BY coalesce(n.path, m.path)
 LIMIT 1
 """
 
+CYPHER_GET_DEFINITION_NODE_ID = f"""
+MATCH (n) WHERE n.qualified_name = $qn AND {_any_label("n", _GRAPH_DEFINITION_LABELS)}
+RETURN id(n) AS node_id
+ORDER BY id(n)
+LIMIT 1
+"""
+
 
 # Trace-ingestion fetches: every callable (plus Module, for module-level
 # callers) of one project, and the statically discovered CALLS pairs so
@@ -1136,6 +1149,15 @@ _DEAD_CODE_REL_TYPES = "|".join(
         RelationshipType.IMPLEMENTS.value,
     )
 )
+
+CYPHER_MODULE_QN_BY_PATH = """
+MATCH (m:Module)
+WHERE m.path = $path
+  AND (m.qualified_name = $project_name OR m.qualified_name STARTS WITH $project_prefix)
+RETURN m.qualified_name AS qualified_name
+ORDER BY m.qualified_name
+LIMIT 1
+"""
 
 CYPHER_DEAD_CODE_NODES = f"""MATCH (n)
 WHERE {_any_label("n", _DEAD_CODE_NODE_LABELS)} AND n.qualified_name STARTS WITH $project_prefix
@@ -1661,6 +1683,11 @@ _GLOSS_ROW = (
 CYPHER_GLOSS_READ = f"""MATCH (g:{_GLOSS} {{qualified_name: $qn}})
 OPTIONAL MATCH (g)-[:{_MENTIONS}]->(m)
 RETURN {_GLOSS_ROW}"""
+CYPHER_GLOSS_DELETE = (
+    f"MATCH (g:{_GLOSS} {{qualified_name: $qn}}) "
+    "WHERE coalesce(g.target_qn, '') = $target_qn "
+    "DETACH DELETE g"
+)
 CYPHER_GLOSSES_ANNOTATING = f"""MATCH (g:{_GLOSS})-[:{_ANNOTATES}]->(t)
 WHERE t.qualified_name = $qn
 OPTIONAL MATCH (g)-[:{_MENTIONS}]->(m)
@@ -1864,6 +1891,14 @@ CYPHER_GRAPH_IMPLEMENTORS_OF = """MATCH (impl)-[r:INHERITS|IMPLEMENTS]->(base)
 WHERE base.qualified_name IN $qns AND impl.qualified_name STARTS WITH $project_prefix
 RETURN base.qualified_name AS through, labels(impl)[0] AS label,
        impl.qualified_name AS qualified_name, impl.path AS path, type(r) AS rel_type"""
+# One BFS hop for deterministic shortest-path traversal (`find_path`, #3869).
+CYPHER_GRAPH_OUTGOING_EDGES = f"""UNWIND $qns AS qn
+MATCH (a)-[r:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS|FLOWS_TO]->(b)
+WHERE {_any_label("a", _GRAPH_DEFINITION_LABELS)}
+  AND a.qualified_name = qn
+  AND b.qualified_name STARTS WITH $project_prefix
+RETURN a.qualified_name AS src, b.qualified_name AS dst, type(r) AS rel_type,
+       a.path AS path, r.line AS line, r.col AS col"""
 CYPHER_GRAPH_OVERRIDERS_OF = """MATCH (a)-[r:OVERRIDES]->(b)
 WHERE b.qualified_name IN $qns AND a.qualified_name STARTS WITH $project_prefix
 RETURN b.qualified_name AS through, labels(a)[0] AS label,
@@ -1915,7 +1950,8 @@ _DELTA_DEFINITION_FIELDS = """RETURN labels(n)[0] AS label, n.qualified_name AS 
        n.ast_fingerprint AS ast_fingerprint,
        n.ast_fingerprint_nodes AS ast_fingerprint_nodes,
        n.ast_branch_fingerprints AS ast_branch_fingerprints,
-       n.decorators AS decorators, n.modifiers AS modifiers"""
+       n.decorators AS decorators, n.modifiers AS modifiers,
+       n.namespace AS namespace"""
 CYPHER_DELTA_DEFINITIONS = f"""MATCH (n)
 WHERE {_any_label("n", _DELTA_DEFINITION_LABELS)} AND n.qualified_name STARTS WITH $project_prefix
   AND ALL(longer_project IN $longer_project_prefixes
@@ -1985,15 +2021,17 @@ WHERE a.qualified_name STARTS WITH $project_prefix
             AND NOT a.qualified_name STARTS WITH (longer_project + '.'))
 RETURN DISTINCT labels(a)[0] AS label, a.qualified_name AS qualified_name,
        a.name AS name, a.path AS path, a.start_line AS start_line,
-       a.end_line AS end_line, a.decorators AS decorators,
+       a.end_line AS end_line, a.decorated_start_line AS decorated_start_line,
+       a.decorators AS decorators,
        a.is_exported AS is_exported, b.qualified_name AS to_qn"""
 # Rust test classification inputs, fetched only when the walk reaches Rust.
-CYPHER_DELTA_RUST_MODULES = """MATCH (m:Module)
+# An inline `mod checks { ... }` has a synthesised path, not its file's.
+CYPHER_DELTA_RUST_MODULES = f"""MATCH (m:Module)
 WHERE m.qualified_name STARTS WITH $project_prefix
   AND ALL(longer_project IN $longer_project_prefixes
           WHERE m.qualified_name <> longer_project
             AND NOT m.qualified_name STARTS WITH (longer_project + '.'))
-  AND m.path ENDS WITH '.rs'
+  AND (m.path ENDS WITH '.rs' OR m.path STARTS WITH '{INLINE_MODULE_PATH_PREFIX}')
 RETURN labels(m)[0] AS label, m.qualified_name AS qualified_name, m.name AS name,
        m.path AS path, m.decorators AS decorators,
        m.rust_cfg_test_mods AS rust_cfg_test_mods,
@@ -2017,8 +2055,8 @@ WHERE m.qualified_name STARTS WITH $project_prefix
           WHERE t.qualified_name <> longer_project
             AND NOT t.qualified_name STARTS WITH (longer_project + '.'))
 RETURN DISTINCT m.qualified_name AS from_qn, m.path AS from_path,
-       t.qualified_name AS to_qn, r.imported_name AS imported_name,
-       r.import_scope AS import_scope"""
+       t.qualified_name AS to_qn, t.path AS to_path,
+       r.imported_name AS imported_name, r.import_scope AS import_scope"""
 # The import statements that bind a symbol BY NAME into or out of the
 # touched files (issue #2516), one row per bound name: an importer of a
 # touched module still naming a symbol the edit removed, and a touched
@@ -2090,6 +2128,11 @@ WITH DISTINCT doc
 MATCH (doc)-[:CONTAINS_SECTION]->(s:Section)
 RETURN doc.qualified_name AS from_qn, s.qualified_name AS qualified_name, s.name AS name,
        s.path AS path, s.start_line AS start_line, s.end_line AS end_line"""
+# Graph-only lexical fallback and hybrid RRF for free-text context targets (#3159).
+CYPHER_CONTEXT_LEXICAL_CANDIDATES = f"""MATCH (n)
+WHERE {_any_label("n", _GRAPH_DEFINITION_LABELS)} AND n.qualified_name STARTS WITH $project_prefix
+RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name, n.name AS name,
+       n.path AS path, n.docstring AS docstring"""
 # What one module imports, with each statement's site (issue #1534).
 CYPHER_GRAPH_IMPORTS_OF = """MATCH (m:Module)-[r:IMPORTS]->(target)
 WHERE m.qualified_name = $qn AND m.qualified_name STARTS WITH $project_prefix
@@ -2264,12 +2307,13 @@ def build_trace_confirm_calls_query(from_label: str, to_label: str) -> str:
 # Both are scoped to the renamed node's label: a TS `type input` and `function
 # input` are two nodes under one qualified name (issue #2520), and the return
 # annotation naming the type is not a site of the function.
-CYPHER_GRAPH_TYPE_EDGES = """MATCH (src)-[r:INHERITS|ACCEPTS|RETURNS]->(target)
+CYPHER_GRAPH_TYPE_EDGES = """MATCH (src)-[r:INHERITS|IMPLEMENTS|ACCEPTS|RETURNS]->(target)
 WHERE target.qualified_name = $qn AND $label IN labels(target)
   AND src.qualified_name STARTS WITH $project_prefix
 RETURN labels(src)[0] AS label, src.qualified_name AS qualified_name,
-       src.path AS path, type(r) AS rel_type, r.line AS line, r.col AS col,
-       r.end_line AS end_line, r.end_col AS end_col, r.resolution AS resolution"""
+       coalesce(r.path, src.path) AS path, type(r) AS rel_type, r.line AS line,
+       r.col AS col, r.end_line AS end_line, r.end_col AS end_col,
+       r.resolution AS resolution"""
 
 CYPHER_GRAPH_REFERENCES = """MATCH (src)-[r:REFERENCES|INSTANTIATES]->(target)
 WHERE target.qualified_name = $qn AND $label IN labels(target)

@@ -23,10 +23,14 @@ def instructions_digest(body: str) -> str:
 
 def approved_digest(store: Path, instructions: Path) -> str | None:
     """The digest the user approved for `instructions`, if any."""
+    if instructions.is_symlink():
+        return None
     return _read_store(store).get(str(instructions.resolve()))
 
 
 def approve(store: Path, instructions: Path, digest: str) -> None:
+    if instructions.is_symlink():
+        raise ValueError(logs.CGR_FILE_SKIPPED_SYMLINK.format(path=instructions))
     approvals = _read_store(store)
     approvals[str(instructions.resolve())] = digest
     store.parent.mkdir(mode=cs.TRUST_STORE_DIR_MODE, parents=True, exist_ok=True)
@@ -52,9 +56,7 @@ def _read_store(store: Path) -> dict[str, str]:
     except (OSError, ValueError) as e:
         # Unreadable is treated as empty: nothing is approved, so the worst
         # case is being asked again, never loading an unapproved file.
-        logger.warning(
-            logs.CGR_INSTRUCTIONS_STORE_UNREADABLE.format(path=store, error=e)
-        )
+        logger.warning(f"Ignoring unreadable instruction approvals {store}: {e}")
         return {}
     if not isinstance(data, dict):
         return {}

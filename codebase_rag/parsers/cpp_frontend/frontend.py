@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from ... import constants as cs
-from ... import logs as ls
 from ...config import settings
+from ...language_spec import get_language_for_extension
 from ...services import IngestorProtocol
 from ...types_defs import (
     FunctionRegistryTrieProtocol,
@@ -789,9 +789,15 @@ class _Collector:
         if not isinstance(qn, str):
             return
         self.function_registry[qn] = NodeType(label)
-        if self.owned_qns is not None and isinstance(
-            path := props.get(cs.KEY_PATH), str
-        ):
+        path = props.get(cs.KEY_PATH)
+        # The pass runs outside any file's own, so the language is recorded
+        # here: a call fans out only over its own family's variants (#3954).
+        self.function_registry.mark_language(
+            qn,
+            (isinstance(path, str) and get_language_for_extension(Path(path).suffix))
+            or cs.SupportedLanguage.CPP,
+        )
+        if self.owned_qns is not None and isinstance(path, str):
             self.owned_qns.setdefault(path, set()).add(qn)
         name = props[cs.KEY_NAME]
         if self.simple_name_lookup is not None and isinstance(name, str):
@@ -1045,9 +1051,7 @@ def _parse_and_collect(collector: _Collector, compdb_dir: Path) -> None:
             )
         except ci.TranslationUnitLoadError:
             logger.warning(
-                ls.CPP_FRONTEND_TU_LOAD_FAILED.format(
-                    file=command.filename, directory=directory
-                )
+                f"C/C++ libclang frontend could not parse {command.filename} (compile directory {directory}); its macros, includes and aliases are skipped"
             )
             continue
         _walk(tu.cursor, collector)

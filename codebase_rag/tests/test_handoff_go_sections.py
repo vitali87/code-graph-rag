@@ -1,4 +1,4 @@
-"""Go's own sections of the project index hand-off, format version 2.
+"""Go's own sections of the project index hand-off, from format version 2.
 
 docs/reports/PHASE3_GO.md, sections 6 and 10 (step 2). The index Python
 writes holds, beside the five sections every language fills, the tables Go's
@@ -13,7 +13,6 @@ to the `//go:build` grammar it reads back through.
 
 from __future__ import annotations
 
-import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -33,8 +32,8 @@ from codebase_rag.parsers.go.builds import (
     header_constraint,
     name_constraint,
 )
-from codebase_rag.parsers.go_frontend.frontend import _build_tool
 from codebase_rag.services.graph_service import MemgraphIngestor
+from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 from codebase_rag.tests.test_graph_updater_index_engine import LANGUAGE_FIXTURES, _write
 
 _PROJECT = "demo"
@@ -154,7 +153,7 @@ class TestTheGoSections:
         # methods sit under their type, declared in the other file, with
         # their own file and the package both files share; a parameter list
         # gives one type per parameter, the results one per result.
-        assert lines[0] == "# cgr handoff index.txt 2"
+        assert lines[0] == "# cgr handoff index.txt 3"
         assert _go_lines(lines) == [
             'go_method\tdemo.store.item.Item.Name\t{"file":"store/methods.go",'
             '"package":"store:store","params":[],"results":["string"]}',
@@ -235,11 +234,7 @@ class TestTheGoSections:
     def test_a_pair_the_type_checker_proved_says_so(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        go = shutil.which("go")
-        if go is None:
-            pytest.skip("go toolchain not available")
-        if _build_tool(go) is None:
-            pytest.skip("gotypes tool could not build in this environment")
+        needs_go_type_checker()
         monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
 
         lines = _index(INTERFACE_WITH_EMBEDS, tmp_path)
@@ -266,7 +261,7 @@ class TestTheGoSections:
     ) -> None:
         lines = _index(LANGUAGE_FIXTURES[language], tmp_path)
 
-        assert lines[0] == "# cgr handoff index.txt 2"
+        assert lines[0] == "# cgr handoff index.txt 3"
         assert _go_lines(lines) == []
 
 

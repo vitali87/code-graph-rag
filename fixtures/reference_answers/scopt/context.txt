@@ -4,6 +4,8 @@ status: 0
 {
   "target": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.handleArgument",
   "resolved": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.handleArgument",
+  "resolved_by": "name",
+  "reason": null,
   "budget_tokens": 1500,
   "used_tokens": 919,
   "pieces": [
@@ -98,6 +100,8 @@ status: 0
   ],
   "omitted": [],
   "omitted_count": 0,
-  "truncated": false
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
 }
 --- stderr

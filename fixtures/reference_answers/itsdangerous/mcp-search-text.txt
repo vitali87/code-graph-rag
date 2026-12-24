@@ -1,0 +1,16 @@
+> tools/call search_text {"directory": "src/itsdangerous", "pattern": "def want_bytes"}
+isError: false
+--- text
+{
+  "matches": [
+    {
+      "path": "src/itsdangerous/encoding.py",
+      "line": 11,
+      "col": 0,
+      "text": "def want_bytes("
+    }
+  ],
+  "total_matches": 1,
+  "files_searched": 9,
+  "truncated": false
+}

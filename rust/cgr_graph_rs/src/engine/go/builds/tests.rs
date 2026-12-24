@@ -1,5 +1,5 @@
-//! The build constraints, case for case with
-//! `codebase_rag/tests/test_go_build_constraints.py` and the canonical text's
+//! The build constraints: the cases `test_go_build_constraints.py` held,
+//! moved here case for case (phase 3, step 11), and the canonical text's
 //! cases in `test_handoff_go_sections.py`; `test_engine_go.py` holds the
 //! port to `builds.py` itself over a generated corpus.
 
@@ -501,6 +501,19 @@ fn variants_are_the_files_no_build_compiles_together() {
     // asks nothing at all.
     assert_eq!(builds.constraint("gone_linux.go"), tag("linux"));
     assert_eq!(builds.constraint(""), Expr::always());
+    // Of same-named declarations, the ones a build compiling c.go may hold,
+    // sorted; none where every one is apart from it; None where two may
+    // build with it together.
+    let (a, b, c) = ("p.a.I".to_owned(), "p.b.I".to_owned(), "p.c.I".to_owned());
+    assert_eq!(
+        builds.variants(vec![(&b, "b.go"), (&a, "a.go")], "c.go"),
+        Some(vec![&a, &b])
+    );
+    assert_eq!(builds.variants(vec![(&a, "a.go")], "x_windows.go"), Some(vec![]));
+    assert_eq!(builds.variants(vec![(&a, "a.go"), (&c, "c.go")], "c.go"), None);
+    // Every build compiling c.go compiles a.go or b.go, not a.go alone.
+    assert!(builds.covered("c.go", &["a.go", "b.go"]));
+    assert!(!builds.covered("c.go", &["a.go"]));
 }
 
 #[test]
@@ -517,4 +530,32 @@ fn a_path_is_joined_as_pathlib_joins_it() {
     for rel_path in ["d/x_linux.go", "d/./x_linux.go/", "d//x_linux.go"] {
         assert_eq!(file_constraint(&scratch.0, rel_path), read, "{rel_path}");
     }
+}
+
+#[test]
+fn a_files_bytes_give_the_constraint_a_read_from_disk_gives() {
+    // A reader that holds a file's bytes judges the build those bytes
+    // declare, as one that reads its head from disk does: its name's
+    // constraint and the first `HEADER_SCAN_BYTES` of it.
+    let scratch = Scratch::new("go-constraint-of-bytes");
+    let past_the_head = format!(
+        "package p\n\n// {}\n//go:build windows\n",
+        "x".repeat(HEADER_SCAN_BYTES)
+    );
+    let files: [(&str, &str); 5] = [
+        ("a_linux.go", "//go:build cgo\n\npackage p\n"),
+        ("b.go", "// +build linux,386 darwin\n\npackage p\n"),
+        ("c_windows_amd64.go", "package p\n"),
+        ("d.go", "/* //go:build ignore */\npackage p\n"),
+        ("e.go", &past_the_head),
+    ];
+    for (rel_path, text) in files {
+        fs::write(scratch.0.join(rel_path), text).unwrap();
+        assert_eq!(
+            constraint_of(rel_path, text.as_bytes()),
+            file_constraint(&scratch.0, rel_path),
+            "{rel_path}"
+        );
+    }
+    assert_eq!(constraint_of("", b"//go:build linux\n"), Expr::always());
 }

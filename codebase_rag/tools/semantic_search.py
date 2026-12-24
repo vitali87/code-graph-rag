@@ -50,7 +50,7 @@ def semantic_code_search(
         )
 
         if not search_results:
-            logger.info(ls.SEMANTIC_NO_MATCH.format(query=query))
+            logger.info(f"No semantic matches found for query: {query}")
             return []
 
         node_ids = [node_id for node_id, _ in search_results]
@@ -75,11 +75,7 @@ def semantic_code_search(
                     if isinstance(result_type, list) and result_type
                     else None
                 )
-                type_str = (
-                    first_label
-                    if isinstance(first_label, str)
-                    else cs.SEMANTIC_TYPE_UNKNOWN
-                )
+                type_str = first_label if isinstance(first_label, str) else "Unknown"
                 formatted_results.append(
                     SemanticSearchResult(
                         node_id=node_id,
@@ -90,11 +86,11 @@ def semantic_code_search(
                     )
                 )
 
-        logger.info(ls.SEMANTIC_FOUND.format(count=len(formatted_results), query=query))
+        logger.info(f"Found {len(formatted_results)} semantic matches for: {query}")
         return formatted_results
 
     except Exception as e:
-        logger.error(ls.SEMANTIC_FAILED.format(query=query, error=e))
+        logger.error(f"Semantic search failed for query '{query}': {e}")
         return []
 
 
@@ -126,7 +122,7 @@ def get_function_source_code(
         )
 
         if not results:
-            logger.warning(ls.SEMANTIC_NODE_NOT_FOUND.format(id=node_id))
+            logger.warning(f"No node found with ID: {node_id}")
             return None
 
         result = results[0]
@@ -165,9 +161,7 @@ def get_function_source_code(
         if located.path is None:
             if located.miss == SourceMiss.STALE_ROOT:
                 logger.warning(
-                    ls.SEMANTIC_STALE_PROJECT_ROOT.format(
-                        id=node_id, project=located.project, root=located.root
-                    )
+                    f"No source for node {node_id}: project '{located.project}' was indexed at '{located.root}', which no longer exists; re-index the project"
                 )
             else:
                 logger.warning(ls.SEMANTIC_INVALID_LOCATION.format(id=node_id))
@@ -186,7 +180,7 @@ def get_function_source_code(
         )
 
     except Exception as e:
-        logger.error(ls.SEMANTIC_SOURCE_FAILED.format(id=node_id, error=e))
+        logger.error(f"Failed to get source code for node {node_id}: {e}")
         return None
 
 
@@ -201,24 +195,25 @@ def create_semantic_search_tool(ingestor: QueryProtocol) -> Tool:
         query: str, top_k: int = 5, project: str | None = None
     ) -> str:
         """Find functions by intent, returning qualified names and scores."""
-        logger.info(ls.SEMANTIC_TOOL_SEARCH.format(query=query))
+        logger.info(f"[Tool:SemanticSearch] Searching for: '{query}'")
 
         results = await asyncio.to_thread(
             semantic_code_search, ingestor, query, top_k, project
         )
 
         if not results:
-            return cs.MSG_SEMANTIC_NO_RESULTS.format(query=query)
+            return f"No semantic matches found for query: '{query}'. This could mean:\n1. No functions match this description\n2. Semantic search dependencies are not installed\n3. No embeddings have been generated yet"
 
         formatted_results = []
         for i, result in enumerate(results, 1):
             formatted_results.append(
-                f"{i}. {result['qualified_name']} (type: {result['type']}, score: {result['score']})"
+                f"{i}. {result['qualified_name']} (type: {result['type']}, "
+                f"score: {result['score']}, node_id: {result['node_id']})"
             )
 
-        response = cs.MSG_SEMANTIC_RESULT_HEADER.format(count=len(results), query=query)
+        response = f"Found {len(results)} semantic matches for '{query}':\n\n"
         response += "\n".join(formatted_results)
-        response += cs.MSG_SEMANTIC_RESULT_FOOTER
+        response += "\n\nUse the qualified names or node IDs above with get_function_source or other tools to get more details or source code."
 
         return response
 
@@ -240,7 +235,9 @@ def create_get_function_source_tool(
 
     async def get_function_source_by_id(node_id: int) -> str:
         """Fetch a function's source by node id, recording what it returns."""
-        logger.info(ls.SEMANTIC_TOOL_SOURCE.format(id=node_id))
+        logger.info(
+            f"[Tool:GetFunctionSource] Retrieving source for node ID: {node_id}"
+        )
 
         source_code = await asyncio.to_thread(
             get_function_source_code, ingestor, node_id, roots_cache

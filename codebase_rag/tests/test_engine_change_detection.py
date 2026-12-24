@@ -1,16 +1,13 @@
-"""The frame's change detection against Python's.
+"""The frame's change detection, state files, and single-file runs.
 
-Phase 2's step 6 (docs/reports/PHASE2_FRAME.md, sections 6 and 13) moves
-the file half of change detection to Rust: the state folder, the hash cache
-and the folder times, the in-sync check, and each run's new, changed and
-deleted files. The frame must read and write the same files byte for byte,
-so an upgrade keeps users' state, and decide what Python's sync decides.
-Each piece is held here to Python's own: the readers and writers on the
-same files, the folder's name, the in-sync check's cases, the hash reuse,
-the single-file run's exceptions, and the run's fallback to Python's answer
-on a difference. The existing incremental-sync tests run once more with
-every run's change detection and every reading and writing of the state
-files compared (`change_shadow.py`).
+Phase 2's step 6 (docs/reports/PHASE2_FRAME.md, sections 6 and 13) moved
+the file half of change detection to Rust, and #3766 cut every index run over
+to the frame directly: the state folder, the hash cache and folder times, the
+in-sync check, and each run's new, changed and deleted files. The state file
+readers and writers still stay byte-for-byte compatible with Python's helpers
+(kept for `reingest` and commit until Phase 5), and every corner of in-sync,
+hash reuse, unreadable files and single-file runs is verified directly against
+the frame.
 """
 
 from __future__ import annotations
@@ -20,17 +17,14 @@ import json
 import math
 import os
 import random
-import re
 import shutil
 import struct
-import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 
 import pytest
-from loguru import logger
 
 from codebase_rag import constants as cs
 from codebase_rag import engine_frame
@@ -50,24 +44,12 @@ from codebase_rag.tests.conftest import (
     create_and_run_updater,
     force_mtime_after_cache,
 )
-from codebase_rag.tests.engine_modes import CHANGE_SHADOW_DIR_ENV
-from codebase_rag.tests.shadows import child_env
 from codebase_rag.tests.test_symlink_policy import (
     _junction,
     _loops_repo,
     needs_junctions,
 )
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-TESTS = Path(__file__).resolve().parent
-SHADOW_PLUGIN = "codebase_rag.tests.change_shadow"
-# The tests that rerun under the shadow: every test file that syncs a
-# repository more than once or reads its state files, found as the files
-# naming the state files, the in-sync check or a re-hash after the cache.
-SHADOW_MARKERS = re.compile(
-    r"skipped_because_in_sync|HASH_CACHE_FILENAME|DIR_MTIMES_FILENAME"
-    r"|_is_already_in_sync|force_mtime_after_cache"
-)
 needs_permissions = pytest.mark.skipif(
     sys.platform == "win32" or os.geteuid() == 0,
     reason="POSIX permissions, which root reads past",
@@ -472,82 +454,24 @@ def _frame_changes(updater: GraphUpdater) -> engine_frame.FileChanges:
     return changes
 
 
-class _Recorded:
-    """A `PlanCheck` that keeps what it is told, and counts what it compares."""
-
-    def __init__(self, compares: bool = True) -> None:
-        self._compares = compares
-        self.compared = 0
-        self.plans: list[list[str]] = []
-        self.changes: list[list[str]] = []
-        self.structures: list[list[str]] = []
-
-    def compares(self) -> bool:
-        return self._compares
-
-    def differs(self, repo_path: Path, difference: Sequence[str]) -> None:
-        self.plans.append(list(difference))
-
-    def compares_changes(self) -> bool:
-        self.compared += self._compares
-        return self._compares
-
-    def changes_differ(self, repo_path: Path, difference: Sequence[str]) -> None:
-        self.changes.append(list(difference))
-
-    def compares_structure(self) -> bool:
-        return self._compares
-
-    def structure_differs(self, repo_path: Path, difference: Sequence[str]) -> None:
-        self.structures.append(list(difference))
-
-    def compares_modules(self) -> bool:
-        return False
-
-    def modules_differ(self, repo_path: Path, difference: Sequence[str]) -> None:
-        raise AssertionError(list(difference))
-
-
 @pytest.fixture
-def checked(monkeypatch: pytest.MonkeyPatch) -> _Recorded:
-    """Every run compared, the frame off, any difference kept."""
-    check = _Recorded()
-    monkeypatch.setattr(engine_frame, "ENABLED", False)
-    monkeypatch.setattr(engine_frame, "CHECK", check)
-    return check
-
-
-@pytest.fixture
-def answers(
-    checked: _Recorded, monkeypatch: pytest.MonkeyPatch
-) -> list[engine_frame.FileChanges]:
-    """Each run's answers in pairs, Python's then the frame's, every run
-    compared."""
+def answers(monkeypatch: pytest.MonkeyPatch) -> list[engine_frame.FileChanges]:
+    """Each run's frame change-detection answer, recorded as it runs."""
     found: list[engine_frame.FileChanges] = []
-    original = engine_frame.changes_for_run
+    original = engine_frame.require_changes
 
     def recording(
-        baseline: engine_frame.ChangeBaseline | None,
+        baseline: engine_frame.ChangeBaseline,
         inputs: engine_frame.StateInputs,
         single: tuple[Path, str | None] | None,
         graph_paths: frozenset[str] | None,
-        python: engine_frame.FileChanges,
     ) -> engine_frame.FileChanges:
-        assert baseline is not None
-        frame = engine_frame.frame_changes(baseline, inputs, single, graph_paths)
-        assert frame is not None
-        found.extend((python, frame))
-        return original(baseline, inputs, single, graph_paths, python)
+        frame = original(baseline, inputs, single, graph_paths)
+        found.append(frame)
+        return frame
 
-    monkeypatch.setattr(engine_frame, "changes_for_run", recording)
+    monkeypatch.setattr(engine_frame, "require_changes", recording)
     return found
-
-
-def _in_sync_both(updater: GraphUpdater) -> tuple[bool, bool | None]:
-    """Python's in-sync verdict and the frame's, for the state on disk."""
-    return updater._files_in_sync(), engine_frame.frame_in_sync(
-        updater._frame_state_inputs(), discard_cache=False
-    )
 
 
 def _sync(repo: Path) -> GraphUpdater:
@@ -600,11 +524,17 @@ def _push_back(path: Path, before: Path) -> None:
 
 
 class TestInSync:
-    """Each case, the frame's verdict next to Python's, and the expected one."""
+    """Each case verified through both `frame_in_sync` and `_is_already_in_sync`."""
 
     def _case(self, repo: Path, expected: bool) -> None:
         updater = _updater(repo)
-        assert _in_sync_both(updater) == (expected, expected)
+        assert (
+            engine_frame.frame_in_sync(
+                updater._frame_state_inputs(), discard_cache=False
+            )
+            is expected
+        )
+        assert updater._is_already_in_sync() is expected
 
     def test_an_unchanged_repository_is_in_sync(self, tmp_path: Path) -> None:
         repo = _repo(tmp_path)
@@ -764,30 +694,27 @@ class TestInSync:
 
 
 class TestRuns:
-    def test_each_run_is_compared_and_agrees(
+    def test_each_run_tracks_changed_deleted_and_cached_files(
         self,
         tmp_path: Path,
-        checked: _Recorded,
         answers: list[engine_frame.FileChanges],
     ) -> None:
         repo = _repo(tmp_path)
         _sync(repo)
-        _sync(repo)
+        assert _sync(repo).skipped_because_in_sync is True
         _write(repo, "pkg/b.py", "def b():\n    return 20\n")
         force_mtime_after_cache(repo, repo / "pkg" / "b.py")
         _write(repo, "new.py", "N = 1\n")
         (repo / "pkg" / "sub" / "c.py").unlink()
         _sync(repo)
 
-        assert (checked.plans, checked.changes) == ([], [])
-        # Two runs' change detection, and one in-sync check per later run.
-        assert checked.compared == 4
-        python, frame = answers[-2:]
-        assert engine_frame.changes_difference(python, frame) == []
+        # Two runs reached change detection (the middle run skipped in sync).
+        assert len(answers) == 2
+        frame = answers[-1]
         assert frame.changed == (("new.py", True), ("pkg/b.py", False))
         assert frame.deleted == ("pkg/sub/c.py",)
         assert frame.deleted_first == ("pkg/sub/c.py",)
-        assert frame.cache_text == json.dumps(dict(python.hashes), indent=2)
+        assert frame.cache_text == json.dumps(dict(frame.hashes), indent=2)
         assert frame.mtimes is not None
         assert [key for key, _mtime in frame.mtimes] == [".", "pkg", "pkg/sub"]
 
@@ -805,9 +732,9 @@ class TestRuns:
 
         _sync(repo)
 
-        python, frame = answers[-2:]
-        assert engine_frame.changes_difference(python, frame) == []
-        assert dict(frame.hashes)["pkg/b.py"] == dict(python.hashes)["pkg/b.py"]
+        frame = answers[-1]
+        expected_b = hashlib.md5(rehashed.read_bytes()).hexdigest()
+        assert dict(frame.hashes)["pkg/b.py"] == expected_b
         changed = dict(frame.changed)
         if sys.platform == "win32":
             # No time there says a file's bytes are unchanged, so a cached
@@ -815,17 +742,15 @@ class TestRuns:
             # digest replaces the forged one, and the file is re-parsed as a
             # known one.
             real = hashlib.md5((repo / "a.py").read_bytes()).hexdigest()
-            assert dict(frame.hashes)["a.py"] == dict(python.hashes)["a.py"] == real
+            assert dict(frame.hashes)["a.py"] == real
             assert changed["a.py"] is False
         else:
             assert dict(frame.hashes)["a.py"] == "f" * 32
-            assert dict(python.hashes)["a.py"] == "f" * 32
             assert "a.py" not in changed
 
     def test_files_whose_cached_hashes_are_unusable_are_re_parsed_as_known(
         self,
         tmp_path: Path,
-        checked: _Recorded,
         answers: list[engine_frame.FileChanges],
     ) -> None:
         repo = _flat_repo(tmp_path)
@@ -834,14 +759,12 @@ class TestRuns:
 
         _sync(repo)
 
-        assert checked.changes == []
-        python, frame = answers[-2:]
-        assert engine_frame.changes_difference(python, frame) == []
+        frame = answers[-1]
         # Hashed whatever their times, and known, so their old definitions
         # go first; nothing is deleted.
         assert frame.changed == (("b.py", False), ("c.py", False))
         rehashed = hashlib.md5(edited.read_bytes()).hexdigest()
-        assert dict(frame.hashes)["b.py"] == dict(python.hashes)["b.py"] == rehashed
+        assert dict(frame.hashes)["b.py"] == rehashed
         assert frame.deleted == ()
 
     @needs_permissions
@@ -855,7 +778,7 @@ class TestRuns:
         above = repo / "pkg" / "b.py"
         locked.chmod(0)
         # The chmod moved the file's inode change time past the cache's
-        # stamp, and a file changed after the stamp is read: `_last_changed`
+        # stamp, and a file changed after the stamp is read: `last_changed`
         # takes the later of mtime and ctime. Stamped at that change, the
         # cache vouches for `a.py` again, so only its kept hash answers for it.
         changed_at = locked.stat().st_ctime_ns
@@ -869,13 +792,12 @@ class TestRuns:
             locked.chmod(0o644)
             above.chmod(0o644)
 
-        python, frame = answers[-2:]
-        assert engine_frame.changes_difference(python, frame) == []
+        frame = answers[-1]
         assert dict(frame.hashes)["a.py"] == recorded["a.py"]
         assert dict(frame.hashes)["pkg/b.py"] == cs.HASH_CACHE_UNREADABLE
         assert frame.unreadable == ("pkg/b.py",)
 
-    def test_corrupt_empty_and_missing_caches_are_full_builds_on_both(
+    def test_corrupt_empty_and_missing_caches_are_full_builds(
         self, tmp_path: Path, answers: list[engine_frame.FileChanges]
     ) -> None:
         repo = _repo(tmp_path)
@@ -887,33 +809,18 @@ class TestRuns:
             else:
                 cache.write_bytes(state)
             _sync(repo)
-            python, frame = answers[-2:]
-            assert engine_frame.changes_difference(python, frame) == []
+            frame = answers[-1]
             assert frame.full_build is True
 
     @pytest.mark.parametrize("offset", [-5.0, 5.0])
     def test_the_watermark_stamps_the_cache_a_project_run_publishes(
         self,
         tmp_path: Path,
-        checked: _Recorded,
         monkeypatch: pytest.MonkeyPatch,
         offset: float,
     ) -> None:
-        monkeypatch.setattr(engine_frame, "ENABLED", True)
-        # The frame's watermark set `offset` seconds from Python's.
         watermarks: list[float] = []
-        original = engine_frame.changes_for_run
-        frame_changes = engine_frame.frame_changes
-
-        def recording(
-            baseline: engine_frame.ChangeBaseline | None,
-            inputs: engine_frame.StateInputs,
-            single: tuple[Path, str | None] | None,
-            graph_paths: frozenset[str] | None,
-            python: engine_frame.FileChanges,
-        ) -> engine_frame.FileChanges:
-            watermarks.append(python.stamp)
-            return original(baseline, inputs, single, graph_paths, python)
+        original = engine_frame.frame_changes
 
         def shifted(
             baseline: engine_frame.ChangeBaseline,
@@ -921,11 +828,11 @@ class TestRuns:
             single: tuple[Path, str | None] | None,
             graph_paths: frozenset[str] | None,
         ) -> engine_frame.FileChanges:
-            frame = frame_changes(baseline, inputs, single, graph_paths)
+            frame = original(baseline, inputs, single, graph_paths)
             assert frame is not None
-            return frame._replace(stamp=watermarks[-1] + offset)
+            watermarks.append(frame.stamp)
+            return frame._replace(stamp=frame.stamp + offset)
 
-        monkeypatch.setattr(engine_frame, "changes_for_run", recording)
         monkeypatch.setattr(engine_frame, "frame_changes", shifted)
         repo = _repo(tmp_path)
         before = time.time()
@@ -933,13 +840,10 @@ class TestRuns:
 
         (watermark,) = watermarks
         assert before <= watermark <= time.time()
-        # The earlier of the two watermarks, each taken before its hashing,
-        # on the cache the run published.
         assert _cache(repo).stat().st_mtime == pytest.approx(
-            watermark + min(offset, 0.0), abs=1e-6
+            watermark + offset, abs=1e-6
         )
         assert updater.committed
-        assert checked.changes == []
 
 
 def _single(target: Path) -> GraphUpdater:
@@ -952,7 +856,6 @@ class TestSingleFile:
     def test_it_merges_into_a_usable_cache_keeping_its_mtime(
         self,
         tmp_path: Path,
-        checked: _Recorded,
         answers: list[engine_frame.FileChanges],
     ) -> None:
         repo = _repo(tmp_path)
@@ -963,16 +866,13 @@ class TestSingleFile:
 
         _single(target)
 
-        python, frame = answers[-2:]
-        assert engine_frame.changes_difference(python, frame) == []
-        assert checked.changes == []
+        frame = answers[-1]
         assert frame.merge_base is not None
         assert dict(frame.merge_base).keys() == {"a.py", "pkg/b.py", "pkg/sub/c.py"}
         assert frame.stamp == before.st_mtime
         assert (frame.mtimes, frame.mtimes_text, frame.deleted) == (None, None, ())
         assert frame.changed == (("pkg/b.py", False),)
-        # Published as Python publishes it: its previous mtime kept, the
-        # folder times untouched.
+        # Published with its previous mtime kept and folder times untouched.
         assert _cache(repo).stat().st_mtime == before.st_mtime
         assert state_file(repo, cs.DIR_MTIMES_FILENAME).read_bytes() == mtimes
 
@@ -992,8 +892,7 @@ class TestSingleFile:
 
         _single(repo / "pkg" / "b.py")
 
-        python, frame = answers[-2:]
-        assert engine_frame.changes_difference(python, frame) == []
+        frame = answers[-1]
         assert frame.cache_text is None
 
     def test_a_target_gone_is_its_only_deletion(
@@ -1022,8 +921,7 @@ class TestSingleFile:
         monkeypatch.setattr(GraphUpdater, "_prepare_flux_stems", then_delete)
         updater.run()
 
-        python, frame = answers[-2:]
-        assert engine_frame.changes_difference(python, frame) == []
+        frame = answers[-1]
         assert (frame.gone, frame.deleted, frame.deleted_first) == (
             "pkg/b.py",
             ("pkg/b.py",),
@@ -1032,19 +930,11 @@ class TestSingleFile:
         assert "pkg/b.py" not in json.loads(frame.cache_text or "{}")
 
 
-# --- choosing the answer --------------------------------------------------------
-
-
-@pytest.fixture
-def production(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The frame on, as it will be in production, with no check in place."""
-    monkeypatch.setattr(engine_frame, "ENABLED", True)
-    monkeypatch.setattr(engine_frame, "CHECK", None)
+# --- using the frame directly --------------------------------------------------
 
 
 def _planted(monkeypatch: pytest.MonkeyPatch, rel_path: str) -> None:
-    """The frame's change detection, planted with a difference: `rel_path`
-    not among the files to re-parse, and absent from its cache."""
+    """The frame's change detection, planted to omit `rel_path`."""
     original = engine_frame.frame_changes
 
     def planted(
@@ -1065,193 +955,33 @@ def _planted(monkeypatch: pytest.MonkeyPatch, rel_path: str) -> None:
     monkeypatch.setattr(engine_frame, "frame_changes", planted)
 
 
-def _warnings(run: Callable[[], object]) -> list[str]:
-    warned: list[str] = []
-    sink = logger.add(lambda message: warned.append(str(message)), level="WARNING")
-    try:
-        run()
-    finally:
-        logger.remove(sink)
-    return warned
-
-
 class TestChoosing:
-    def test_off_and_unchecked_the_frame_is_never_asked(
+    def test_a_run_uses_the_frame_s_change_detection(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(engine_frame, "ENABLED", False)
-        monkeypatch.setattr(engine_frame, "CHECK", None)
-
-        def refusing(*_args: object) -> None:
-            raise AssertionError("the frame was asked")
-
-        monkeypatch.setattr(engine_frame, "frame_changes", refusing)
-        monkeypatch.setattr(engine_frame, "frame_in_sync", refusing)
-        repo = _repo(tmp_path)
-        _sync(repo)
-
-        assert _sync(repo).skipped_because_in_sync is True
-
-    def test_on_and_equal_the_run_goes_on_with_the_frame_s_answer(
-        self, tmp_path: Path, production: None, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        used: list[tuple[engine_frame.FileChanges, engine_frame.FileChanges]] = []
-        original = engine_frame.changes_for_run
-
-        def recording(
-            baseline: engine_frame.ChangeBaseline | None,
-            inputs: engine_frame.StateInputs,
-            single: tuple[Path, str | None] | None,
-            graph_paths: frozenset[str] | None,
-            python: engine_frame.FileChanges,
-        ) -> engine_frame.FileChanges:
-            chosen = original(baseline, inputs, single, graph_paths, python)
-            used.append((python, chosen))
-            return chosen
-
-        monkeypatch.setattr(engine_frame, "changes_for_run", recording)
-        repo = _repo(tmp_path)
-
-        warned = _warnings(lambda: _sync(repo))
-
-        assert [line for line in warned if "differs from Python's" in line] == []
-        ((python, chosen),) = used
-        assert chosen is not python
-        assert engine_frame.changes_difference(python, chosen) == []
-
-    def test_on_a_difference_one_warning_names_it_and_python_s_is_used(
-        self, tmp_path: Path, production: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         repo = _repo(tmp_path)
         _planted(monkeypatch, "pkg/b.py")
 
-        warned = _warnings(lambda: _sync(repo))
-
-        differs = [line for line in warned if "change detection" in line]
-        assert len(differs) == 1
-        assert str(repo) in differs[0]
-        assert "pkg/b.py" in differs[0]
-        recorded = json.loads(_cache(repo).read_text(encoding=cs.ENCODING_UTF8))
-        assert sorted(recorded) == ["a.py", "pkg/b.py", "pkg/sub/c.py"]
-
-    def test_an_in_sync_verdict_that_differs_falls_back_too(
-        self, tmp_path: Path, production: None, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        repo = _repo(tmp_path)
         _sync(repo)
-        monkeypatch.setattr(engine_frame, "frame_in_sync", lambda *_args: False)
 
-        warned: list[GraphUpdater] = []
-        messages = _warnings(lambda: warned.append(_sync(repo)))
+        recorded = json.loads(_cache(repo).read_text(encoding=cs.ENCODING_UTF8))
+        assert sorted(recorded) == ["a.py", "pkg/sub/c.py"]
 
-        assert warned[0].skipped_because_in_sync is True
-        assert sum("change detection" in line for line in messages) == 1
-
-    def test_a_frame_that_raises_falls_back(
-        self, tmp_path: Path, production: None, monkeypatch: pytest.MonkeyPatch
+    def test_a_frame_failure_is_the_run_s_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         def raising(*_args: object) -> None:
             raise ValueError("refused")
 
+        repo = _repo(tmp_path)
         monkeypatch.setattr(engine_frame, "frame_changes", raising)
-        repo = _repo(tmp_path)
 
-        warned = _warnings(lambda: _sync(repo))
+        with pytest.raises(ValueError, match="refused"):
+            _sync(repo)
 
-        assert sum("raised\trefused" in line for line in warned) == 1
-        assert len(json.loads(_cache(repo).read_text(encoding=cs.ENCODING_UTF8))) == 3
-
-    @pytest.mark.parametrize("enabled", [False, True])
-    def test_a_check_is_told_of_the_difference_instead(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        checked: _Recorded,
-        enabled: bool,
-    ) -> None:
-        monkeypatch.setattr(engine_frame, "ENABLED", enabled)
-        _planted(monkeypatch, "pkg/b.py")
-        repo = _repo(tmp_path)
-
+        monkeypatch.undo()
         _sync(repo)
+        monkeypatch.setattr(engine_frame, "frame_in_sync", raising)
 
-        (difference,) = checked.changes
-        assert any(line.startswith("- changed\tpkg/b.py\t") for line in difference)
-        # Strict: with the frame on, the run goes on with the frame's answer.
-        recorded = json.loads(_cache(repo).read_text(encoding=cs.ENCODING_UTF8))
-        assert ("pkg/b.py" in recorded) is not enabled
-
-    def test_a_check_that_cannot_compare_leaves_the_frame_out(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        check = _Recorded(compares=False)
-        monkeypatch.setattr(engine_frame, "ENABLED", True)
-        monkeypatch.setattr(engine_frame, "CHECK", check)
-        _planted(monkeypatch, "pkg/b.py")
-        repo = _repo(tmp_path)
-
-        _sync(repo)
-
-        assert check.changes == []
-        assert len(json.loads(_cache(repo).read_text(encoding=cs.ENCODING_UTF8))) == 3
-
-
-def _shadowed_test_files() -> list[str]:
-    return sorted(
-        path.name
-        for path in TESTS.glob("test_*.py")
-        if path.name != Path(__file__).name
-        and SHADOW_MARKERS.search(path.read_text(encoding=cs.ENCODING_UTF8))
-    )
-
-
-def test_every_existing_incremental_sync_test_agrees_with_the_frame(
-    tmp_path: Path,
-) -> None:
-    # The existing tests that sync a repository more than once or read its
-    # state files, with every run's change detection and every reading and
-    # writing of the state files compared with the frame's; any difference
-    # fails the test that made it. On two workers of their own: each writes
-    # what it compared, added up here.
-    env = child_env()
-    env[CHANGE_SHADOW_DIR_ENV] = str(tmp_path)
-    files = _shadowed_test_files()
-    assert len(files) > 50, files
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            "-q",
-            "-p",
-            "no:cacheprovider",
-            "-n",
-            "2",
-            "-p",
-            SHADOW_PLUGIN,
-            *(str(TESTS / name) for name in files),
-        ],
-        cwd=REPO_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding=cs.ENCODING_UTF8,
-        check=False,
-        timeout=3600,
-    )
-    output = result.stdout + result.stderr
-    assert result.returncode == 0, output[-8000:]
-    reports = [
-        json.loads(path.read_text(encoding=cs.ENCODING_UTF8))
-        for path in tmp_path.glob("*.json")
-    ]
-    assert len(reports) == 3, output[-4000:]
-    differences = [line for report in reports for line in report["differences"]]
-    assert differences == [], differences[:20]
-    total = {
-        key: sum(report[key] for report in reports)
-        for key in ("changes", "readings", "writings")
-    }
-    assert total["changes"] > 500, total
-    assert total["readings"] > 500, total
-    assert total["writings"] > 200, total
+        with pytest.raises(ValueError, match="refused"):
+            _sync(repo)

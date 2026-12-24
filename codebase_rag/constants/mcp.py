@@ -32,12 +32,20 @@ class MCPToolName(StrEnum):
     MOVE = "move"
     EXTRACT = "extract"
     INLINE = "inline"
+    # Graph-native symbol CRUD operations (issue #3867).
+    ADD_SYMBOL = "add_symbol"
+    REPLACE_SYMBOL = "replace_symbol"
+    DELETE_SYMBOL = "delete_symbol"
     CONTEXT = "context"
     QUERY_CODE_GRAPH = "query_code_graph"
     GET_CODE_SNIPPET = "get_code_snippet"
     SURGICAL_REPLACE_CODE = "surgical_replace_code"
     READ_FILE = "read_file"
     WRITE_FILE = "write_file"
+    DELETE_FILE = "delete_file"
+    MOVE_FILE = "move_file"
+    EDITS_SHOW = "edits_show"
+    EDITS_UNDO = "edits_undo"
     LIST_DIRECTORY = "list_directory"
     SEMANTIC_SEARCH = "semantic_search"
     STRUCTURAL_SEARCH = "structural_search"
@@ -52,6 +60,15 @@ class MCPToolName(StrEnum):
     # never into source files, and read back per symbol.
     ANNOTATE = "annotate"
     GLOSSES = "glosses"
+    DELETE_GLOSS = "delete_gloss"
+    # Complete MCP read, traversal, and diagnostics surface (issue #3869).
+    DEAD_CODE = "dead_code"
+    CHECK = "check"
+    GRAPH_STATS = "graph_stats"
+    FIND_PATH = "find_path"
+    RUN_CYPHER = "run_cypher"
+    FIND_FILES = "find_files"
+    SEARCH_TEXT = "search_text"
 
 
 # The tools that only read: the graph, the project's files, or an agent
@@ -77,6 +94,7 @@ MCP_READ_ONLY_TOOLS = frozenset(
         MCPToolName.GET_CODE_SNIPPET,
         MCPToolName.READ_FILE,
         MCPToolName.LIST_DIRECTORY,
+        MCPToolName.EDITS_SHOW,
         MCPToolName.SEMANTIC_SEARCH,
         MCPToolName.STRUCTURAL_SEARCH,
         MCPToolName.FIND_DUPLICATE_CODE,
@@ -86,6 +104,12 @@ MCP_READ_ONLY_TOOLS = frozenset(
         MCPToolName.EXPLAIN_TRACEBACK,
         MCPToolName.RANK_ROOT_CAUSES,
         MCPToolName.GLOSSES,
+        MCPToolName.DEAD_CODE,
+        MCPToolName.GRAPH_STATS,
+        MCPToolName.FIND_PATH,
+        MCPToolName.RUN_CYPHER,
+        MCPToolName.FIND_FILES,
+        MCPToolName.SEARCH_TEXT,
     }
 )
 # Writers that overwrite or remove what was there: source files, a project's
@@ -95,14 +119,21 @@ MCP_DESTRUCTIVE_TOOLS = frozenset(
     {
         MCPToolName.DELETE_PROJECT,
         MCPToolName.WIPE_DATABASE,
+        MCPToolName.DELETE_GLOSS,
         MCPToolName.INDEX_REPOSITORY,
         MCPToolName.RENAME,
         MCPToolName.CHANGE_SIGNATURE,
         MCPToolName.MOVE,
         MCPToolName.EXTRACT,
         MCPToolName.INLINE,
+        MCPToolName.ADD_SYMBOL,
+        MCPToolName.REPLACE_SYMBOL,
+        MCPToolName.DELETE_SYMBOL,
         MCPToolName.SURGICAL_REPLACE_CODE,
         MCPToolName.WRITE_FILE,
+        MCPToolName.DELETE_FILE,
+        MCPToolName.MOVE_FILE,
+        MCPToolName.EDITS_UNDO,
         MCPToolName.STRUCTURAL_REPLACE,
     }
 )
@@ -111,6 +142,7 @@ MCP_IDEMPOTENT_TOOLS = frozenset(
     {
         MCPToolName.DELETE_PROJECT,
         MCPToolName.WIPE_DATABASE,
+        MCPToolName.DELETE_GLOSS,
         MCPToolName.INDEX_REPOSITORY,
         MCPToolName.UPDATE_REPOSITORY,
         MCPToolName.REINGEST,
@@ -206,11 +238,39 @@ class MCPParamName(StrEnum):
     ALLOW_EXTERNAL_OVERRIDE = "allow_external_override"
     NEW_PARAMS = "new_params"
     MAPPING = "mapping"
+    BODY_REPLACEMENTS = "body_replacements"
+    INCLUDE_DETAILS = "include_details"
     TARGET_MODULE = "target_module"
     KEEP_ALIAS = "keep_alias"
     START_LINE = "start_line"
     END_LINE = "end_line"
     BUDGET_TOKENS = "budget_tokens"
+    IMPORTS = "imports"
+    ALLOW_DUPLICATES = "allow_duplicates"
+    STRICT = "strict"
+    FORCE = "force"
+    SOURCE_PATH = "source_path"
+    DEST_PATH = "dest_path"
+    OVERWRITE = "overwrite"
+    REWRITE_IMPORTS = "rewrite_imports"
+    COUNT = "count"
+    INCLUDE_DIFF = "include_diff"
+    INCLUDE_TESTS = "include_tests"
+    INCLUDE_CLASSES = "include_classes"
+    PUBLIC_ROOTS = "public_roots"
+    EXCLUDE = "exclude"
+    BASE = "base"
+    ISOLATED = "isolated"
+    SOURCE = "source"
+    SINK = "sink"
+    REL_TYPES = "rel_types"
+    CYPHER = "cypher"
+    DIRECTORY = "directory"
+    MAX_RESULTS = "max_results"
+    INCLUDE_IGNORED = "include_ignored"
+    FILE_GLOB = "file_glob"
+    REGEX = "regex"
+    CASE_SENSITIVE = "case_sensitive"
 
 
 # MCP server constants
@@ -242,9 +302,16 @@ MCP_WRITE_SENSITIVE_REFUSED = (
 # A `path:line` target whose line no source file can reach; sent on, it
 # overflows the 64-bit Bolt integer in the driver.
 MCP_RESOLVE_LINE_OUT_OF_RANGE = "Line {line} of {path} is out of range."
+MCP_FUNCTION_SOURCE_TARGET_REQUIRED = (
+    "Provide either node_id or qualified_name to get_function_source."
+)
+MCP_FUNCTION_SOURCE_TARGET_EXCLUSIVE = (
+    "Provide either node_id or qualified_name to get_function_source, not both."
+)
+MCP_FUNCTION_SOURCE_QN_NOT_FOUND = (
+    "Could not find definition '{qualified_name}' in the graph."
+)
 
-# MCP response messages
-MCP_INDEX_SUCCESS = "Successfully indexed repository at {path}. Knowledge graph has been updated (previous data cleared)."
 MCP_INDEX_SUCCESS_PROJECT = "Successfully indexed repository at {path}. Project '{project_name}' has been updated."
 MCP_INDEX_ERROR = "Error indexing repository: {error}"
 MCP_WRITE_SUCCESS = "Successfully wrote file: {path}"
@@ -272,6 +339,11 @@ MCP_INCOMPLETE_MARKER_STUCK = (
     "{project} was processed, but its incomplete-run marker could not be "
     "cleared. Later scoped re-ingests will refuse until it goes. The next "
     "index or update retries the removal; check the graph store is writable."
+)
+MCP_HYDRATION_PURGED_INCOMPLETE = (
+    "Edit applied on disk, but cold hydration purged legacy structure for "
+    "project {project}; the graph remains marked incomplete until a full "
+    "update_repository or index_repository rebuilds it."
 )
 MCP_INCOMPLETE_MARKER_REQUIRED = (
     "Refusing to change the graph of {project}: the incomplete-run marker could "
@@ -301,7 +373,6 @@ MCP_CAPTURE_GROUP_MISSING = (
     "update_repository on a server started with CGR_CAPTURE={groups}."
 )
 REINGEST_OUTSIDE_REPO = "Path is outside the repository: {path}"
-REINGEST_IS_DIRECTORY = "Path is a directory, not a file: {path}"
 MCP_GRAPH_QUERY_ERROR = "Error running {tool}: {error}"
 GRAPH_QUERY_MAX_DEPTH = 5
 # Rows a graph tool returns before it truncates (issue #2815). django's
@@ -316,27 +387,6 @@ KEY_MCP_HINT = "hint"
 MCP_GRAPH_TRUNCATED_HINT = (
     "Showing the {shown} nearest of {total} rows. Pass a larger `limit` for "
     "more, or a smaller `depth` / `max_depth` to narrow the walk."
-)
-# A `path:line` target whose file the project does not hold (issue #2611).
-# Answered with `[]`, it read as "no definition spans that line", and an
-# agent holding an absolute path concluded nothing was defined there. A file
-# is held when the project has a Module at its path (source or document);
-# File nodes are shared by projects indexed from one root, so they cannot
-# say whose a file is.
-GRAPH_LOCATION_UNKNOWN_FILE = (
-    "No source file {path!r} in project {project!r}. A path:line target takes "
-    "the file's path relative to the root the project was indexed from, or an "
-    "absolute path inside that root."
-)
-# `x:a:b` when the project holds both `x` and `x:a`: either reading may be
-# the one meant, so neither is answered.
-GRAPH_LOCATION_AMBIGUOUS = (
-    "{target!r} is line {line} of {path!r} or line {other_line} of "
-    "{other_path!r}, and project {project!r} holds both files. Write "
-    "'{path}:{line}' for the first or '{other_path}:{other_line}:1' for the second."
-)
-MCP_SEMANTIC_NOT_AVAILABLE_RESPONSE = (
-    "Semantic search is not available. Install with: uv sync --extra semantic"
 )
 MCP_ASK_AGENT_ERROR = "Error running ask_agent: {error}"
 MCP_ASK_AGENT_APPROVAL_DENIED = (
@@ -385,7 +435,6 @@ MCP_FLOW_SOURCE_ELSEWHERE = (
     "The source {qualified_name!r} belongs to project {owner!r}; flow_verdict "
     "walks the flow edges of {project!r}, this server's project."
 )
-GRAPH_DID_YOU_MEAN = " Did you mean: {names}?"
 # How many close matches a refusal names, and how close a spelling must be
 # (difflib's ratio) to be offered at all.
 GRAPH_SUGGESTION_LIMIT = 5
@@ -440,7 +489,6 @@ MCP_WORKSPACE_DEFAULT_AMBIGUOUS = (
     "Workspace {workspace!r} holds {count} projects and none is rooted at this "
     "server's directory; pass `project` (one of: {known})"
 )
-MCP_GLOSS_TARGET_NOT_FOUND = "No definition matches {target!r} in project {project!r}."
 # A property's getter, setter and deleter share one qualified name; the
 # registry names the later ones `x@<line>`, which shifts with the file. The
 # descriptor names the member stably (issue #1808).
@@ -450,35 +498,37 @@ GLOSS_DESCRIPTORS: dict[str, str] = {
     "setter": ".setter",
     "deleter": ".deleter",
 }
-MCP_GLOSS_DESCRIPTOR_UNKNOWN = (
-    "{descriptor!r} is not a descriptor; use one of {known} after '#'."
+FIND_PATH_UNKNOWN = "No definition matches {target!r} in project {project!r}."
+REPO_SEARCH_OUTSIDE_ROOT = "Directory {path!r} is outside the repository root"
+REPO_SEARCH_LIMIT_INVALID = "Result limit must be at least 1, got {limit}"
+REPO_SEARCH_BAD_REGEX = "Invalid regular expression {pattern!r}: {error}"
+MCP_RUN_CYPHER_EMPTY = "Cypher query must not be empty"
+MCP_RUN_CYPHER_LIMIT_INVALID = "limit must be between 1 and 1000, got {limit}"
+MCP_RUN_CYPHER_NESTED_AGGREGATE_REFUSED = (
+    "Project {project!r} has nested indexed projects ({nested}); project "
+    "qualified_name columns instead of ungrouped aggregates so nested projects "
+    "can be excluded"
 )
-MCP_GLOSS_DESCRIPTOR_NOT_FOUND = (
-    "{target!r} resolved to {qn!r}, but no definition of that name carries the "
-    "{descriptor} decorator."
+MCP_RUN_CYPHER_WORKSPACE_DISABLED = (
+    "run_cypher is disabled under --workspace to preserve workspace isolation; "
+    "use the workspace-scoped tools or query_code_graph"
 )
-MCP_GLOSS_TARGET_AMBIGUOUS = (
-    "{target!r} names {count} definitions; pass one of the qualified names "
-    "listed under 'candidates'."
+MCP_RUN_CYPHER_PAGINATION_UNSCOPED = (
+    "Cypher SKIP/LIMIT runs before project scoping in a multi-project graph and "
+    "can hide rows for {project!r}; omit SKIP/LIMIT and use the `limit` parameter, "
+    "or restrict every matched entity with `<alias>.qualified_name STARTS WITH "
+    "'{project}.'`"
 )
-MCP_GLOSS_MENTION_REFUSED = "mention {name!r}: {error}"
-MCP_GLOSS_KIND_UNKNOWN = "Unknown gloss kind {kind!r}. Kinds: {kinds}"
-MCP_GLOSS_BODY_EMPTY = "A gloss needs a non-empty body."
-MCP_GLOSS_NOT_WRITTEN = (
-    "The gloss on {target!r} was not written: its subject or a mentioned "
-    "definition left the graph between resolving and writing. Re-index and retry."
+MCP_RUN_CYPHER_DUPLICATE_COLUMN = (
+    "Cypher RETURN contains duplicate output column names; give each returned "
+    "column a distinct alias so every entity can be attributed to a project"
 )
 MCP_PROJECT_DELETED = "Successfully deleted project '{project_name}'."
 MCP_WIPE_CANCELLED = "Database wipe cancelled. Set confirm=true to proceed."
 MCP_WIPE_SUCCESS = "Database completely wiped. All projects have been removed."
 MCP_WIPE_ERROR = "Error wiping database: {error}"
 
-# MCP dict keys and values
-MCP_KEY_RESULTS = "results"
 MCP_KEY_ERROR = "error"
 MCP_KEY_FOUND = "found"
 MCP_KEY_ERROR_MESSAGE = "error_message"
-MCP_KEY_QUERY_USED = "query_used"
-MCP_KEY_SUMMARY = "summary"
-MCP_NOT_AVAILABLE = "N/A"
-MCP_TOOL_NAME_QUERY = "query"
+MCP_REINGEST_UNAVAILABLE = "Scoped re-ingest is unavailable for this project."

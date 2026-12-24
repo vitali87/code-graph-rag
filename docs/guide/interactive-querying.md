@@ -12,6 +12,12 @@ Code-Graph-RAG lets you ask questions about your codebase in plain English. The 
 cgr start --repo-path /path/to/your/repo
 ```
 
+Press **Ctrl+J** or **Ctrl+E** to submit a question. **Enter** adds a line.
+This example asks the assistant to read a specific file so you can check its
+answer against the source.
+
+![A local model reads user.py and identifies User.rename as the method that changes a name](../assets/demos/interactive-querying.gif)
+
 ## Example Queries
 
 ### Finding Code Elements
@@ -85,7 +91,7 @@ The interactive agent has access to these tools:
 | `list_directory` | Lists the names of the entries directly inside one directory of the project, sorted, one per line. It does not recurse and does not mark which entries are directories. `directory_path` is relative to the project root; a path outside the project, a missing directory, or a file is refused with an error. |
 | `execute_shell` | Runs `command` as an allowlisted shell command in the project root and returns its exit code, stdout and stderr; pipes and `&&` / `\|\|` chains are supported. `grep` is not available, use `rg`. Reads confined to the project (ls, rg, cat, find, wc, head, tail, sort, uniq, cut, with no redirects or paths outside it) run without approval; anything else needs the user's approval, which the application asks for before running it. A declined command, or one needing approval when no one can be asked, returns the reason instead of running. Commands are stopped after a time limit. A fallback: callers, callees, inheritance, counts, package layout and dependencies come from `query_graph`, so ask it before reconstructing them with rg, ls or wc. |
 | `semantic_search` | Performs a semantic search for functions based on a natural language query describing their purpose, returning a list of potential matches with similarity scores. Pass a project name to restrict matches to a single indexed project. |
-| `get_function_source` | Retrieves the source code for a specific function or method using its internal node ID, typically obtained from a semantic search result. |
+| `get_function_source` | Retrieves the source code for a specific function, method, or class using either its qualified_name (returned by resolve, definition, callers, find_duplicate_code, or semantic_search) or its internal graph node_id (returned by run_cypher or semantic_search). |
 | `get_code_snippet` | Retrieves the source code for a specific function, class, or method using its full qualified name. |
 | `structural_search` | Search code by AST pattern using ast-grep syntax (not text/regex). Patterns use metavariables: $NAME matches one node, $$$NAME matches many (e.g. 'print($A)', 'def $F($$$ARGS): $$$BODY'). Returns file:line:column and the matched code. Optional 'language' (e.g. 'python', 'typescript', 'csharp') restricts the search. |
 | `structural_replace` | Rewrite code by AST pattern using ast-grep syntax. Give a 'pattern' to match and a 'rewrite' template; metavariables captured by the pattern ($A, $$$ARGS) are substituted into the rewrite. Defaults to dry_run=True, which returns a diff without touching files; call again with dry_run=false to apply. Optional 'language' restricts the rewrite to one language. |
@@ -100,5 +106,9 @@ The agent uses AST-based function targeting with Tree-sitter for precise code mo
 - **Visual diff preview** before changes
 - **Surgical patching** that only modifies target code blocks
 - **Multi-language support** across all supported languages
-- **Security sandbox** preventing edits outside project directory
+- **Project-scoped file access** using handle-relative, no-follow I/O (POSIX
+  `dir_fd` / `O_NOFOLLOW` and Windows NT `NtCreateFile` / `FILE_OPEN_REPARSE_POINT`)
+  that blocks symlink and junction replacement races; platforms lacking these
+  primitives fail closed. See the [security model](../architecture/security.md#trust-boundaries-and-threat-model)
+  for containment guarantees and limitations.
 - **Smart function matching** with qualified names and line numbers

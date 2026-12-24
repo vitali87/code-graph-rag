@@ -11,8 +11,6 @@ CYPHER_BACKTICK = "`"
 # table does not depend on the CLI's constants.
 CYPHER_FENCE = "```"
 CYPHER_BOLD = "**"
-CYPHER_COLON = ":"
-CYPHER_MATCH_KEYWORD = "MATCH"
 # A scoped query must return something a project filter can judge. Matched
 # against the UPPERCASED query, so these are upper case.
 CYPHER_QUALIFIED_NAME_TOKEN = "QUALIFIED_NAME"
@@ -23,9 +21,6 @@ CYPHER_RETURN_KEYWORD = "RETURN "
 # project. `IS NOT NULL` / `<> ''` / `exists(...)` match every indexed node
 # in every project, so a count over them spans them all.
 CYPHER_PREFIX_PREDICATES = ("STARTS WITH", "=~", " = ")
-# Named so the alias-binding check can exclude it: a regex operand cannot be
-# shown limited to one project by inspection, whereas a literal can.
-CYPHER_REGEX_PREDICATE = "=~"
 # Stripped from a captured aggregate operand in code rather than matched in
 # the pattern: matching it there placed two whitespace-consuming quantifiers
 # side by side, which backtracks super-linearly.
@@ -35,47 +30,22 @@ CYPHER_DISTINCT_KEYWORD = "DISTINCT"
 # here because the LANGUAGE defines exactly these three -- unlike a list of
 # "constant spellings", which is open-ended and missed a quoted string.
 CYPHER_LITERAL_OPERANDS = frozenset({"TRUE", "FALSE", "NULL"})
-# The WHERE clause a scoped aggregate is allowed to have: a conjunction of
-# plain `<entity>.<property> <op> <value>` comparisons, joined by AND.
-#
-# A WHITELIST, after a blacklist of `OR|NOT|XOR` proved to be the wrong
-# shape. Those three widen or invert a predicate, but Cypher's boolean
-# surface is larger -- `CASE WHEN <pred> THEN true ELSE true END` and
-# `coalesce(<pred>, true)` contain none of them, evaluate true for every
-# row, and were accepted. A blacklist tests for known-bad SPELLINGS; the
-# contract is that the restriction BINDS, which is a property.
-#
-# Sound only because the input language is small: the Cypher is generated
-# against a system prompt mandating plain MATCH/WHERE/RETURN/LIMIT, and
-# anything outside that shape is refused rather than analysed -- the same
-# default-deny `CYPHER_UNANALYSABLE_PATTERN` applies to query structure.
-# If this ever accepts user-authored Cypher, this rule is what must be
-# revisited first (issue #1494).
-CYPHER_CONJUNCT_PATTERN = (
-    r"^\s*[A-Z_][A-Z0-9_]*\.[A-Z_][A-Z0-9_]*\s*"
-    r"(?:STARTS WITH|ENDS WITH|CONTAINS|=~|<>|=|<|>|<=|>=)\s*"
-    r"(?:'[^']*'|\"[^\"]*\"|[A-Z0-9_.$]+)\s*$"
+# A pure label predicate (`n:Function`, `n:Function:Method`) or a parenthesized
+# disjunction of pure label predicates (`(n:Function OR n:Method)`). Requiring
+# outer parentheses around any `OR` keeps top-level `OR` impossible, so an
+# accompanying project-prefix conjunct joined by `AND` still binds
+# unconditionally (issue #3890).
+_CYPHER_LABEL_PRED = r"[A-Z_][A-Z0-9_]*(?::[A-Z_][A-Z0-9_]*)+"
+CYPHER_LABEL_CONJUNCT_PATTERN = (
+    rf"^\s*(?:{_CYPHER_LABEL_PRED}"
+    rf"|\(\s*{_CYPHER_LABEL_PRED}(?:\s+OR\s+{_CYPHER_LABEL_PRED})*\s*\))\s*$"
 )
-CYPHER_CONJUNCTION_SEPARATOR = r"\bAND\b"
 CYPHER_WHERE_KEYWORD = "WHERE"
-# Constructs a SCOPED query may not use. Each defeats clause-level
-# analysis: UNION means several RETURNs, CALL and WITH mean the projection
-# is assembled elsewhere. The system prompt mandates plain
-# MATCH/WHERE/RETURN/LIMIT, so refusing these costs nothing the model
-# should be emitting, and it closes the bypass class instead of
-# enumerating members of it.
-#
-# WITH is matched only as a standalone clause. A bare "WITH" also occurs
-# inside "STARTS WITH" -- the predicate scoping requires -- and inside
-# "ENDS WITH", which prompts.py line 64 recommends for matching a symbol
-# by its short name. Both must survive.
-CYPHER_UNANALYSABLE_PATTERN = r"\bUNION\b|\bCALL\b|(?<!STARTS )(?<!ENDS )\bWITH\b"
-# Separates a projection term from its alias.
-CYPHER_ALIAS_KEYWORD = " AS "
+# Characters that cannot appear outside string literals/comments in a plain
+# scoped RETURN projection: map projections (`b { .name }`), subscripts
+# (`b['name']`), comprehensions (`[...]`), and backtick-escaped identifiers.
+CYPHER_DISALLOWED_PROJECTION_CHARS = frozenset({"{", "}", "[", "]", "`"})
 CYPHER_POST_RETURN_KEYWORDS = (" ORDER BY", " SKIP ", " LIMIT ", " UNION")
-# An aggregate exposes no names, so a scoped request needs no evidence from
-# it -- and refusing one would make scoping useless for counting queries.
-CYPHER_AGGREGATE_TOKENS = ("COUNT(", "SUM(", "AVG(", "MIN(", "MAX(", "COLLECT(")
 CYPHER_DANGEROUS_KEYWORDS: frozenset[str] = frozenset(
     {
         "DELETE",
@@ -91,6 +61,14 @@ CYPHER_DANGEROUS_KEYWORDS: frozenset[str] = frozenset(
         "FOREACH",
     }
 )
+# Upper bound for variable-length and quantified Cypher path hops.
+CYPHER_MAX_PATH_HOPS = 20
+CYPHER_MEMORY_LIMIT_UNIT_MB: dict[str, float] = {
+    "B": 1.0 / (1024 * 1024),
+    "KB": 1.0 / 1024.0,
+    "MB": 1.0,
+    "GB": 1024.0,
+}
 
 CYPHER_ALLOWED_PROCEDURE_PREFIXES: frozenset[str] = frozenset(
     {
@@ -136,24 +114,57 @@ CYPHER_BLOCK_COMMENT_OPEN = "/*"
 CYPHER_BLOCK_COMMENT_CLOSE = "*/"
 CYPHER_MASKED_LITERAL = "''"
 CYPHER_MASKED_COMMENT = " "
-# A backtick name, for a check that reads structure rather than names.
-CYPHER_MASKED_IDENTIFIER = "_"
 CYPHER_LINE_END = "\n"
-CYPHER_PLAN_OPERATOR_PATTERN = r"[A-Za-z]+"
-CYPHER_PLAN_PROCEDURE_PATTERN = r"CallProcedure<([^>]*)>"
 # The operator each engine plans for a procedure CALL: Memgraph's plan text
 # names it CallProcedure<name>, Neo4j's plan tree ProcedureCall with the
 # signature in its Details.
 CYPHER_PLAN_PROCEDURE_OPERATORS: frozenset[str] = frozenset(
     {"CallProcedure", "ProcedureCall"}
 )
-# Neo4j tags each operator with its runtime (`Create@neo4j`).
-CYPHER_PLAN_OPERATOR_RUNTIME_SEPARATOR = "@"
 CYPHER_PLAN_PROCEDURE_ARGS_OPEN = "("
-NEO4J_PLAN_OPERATOR_TYPE = "operatorType"
-NEO4J_PLAN_ARGS = "args"
-NEO4J_PLAN_DETAILS = "Details"
-NEO4J_PLAN_CHILDREN = "children"
+ARCADEDB_BOLT_SCHEMES = ("bolt", "bolt+s", "bolt+ssc")
+ARCADEDB_PLAN_TYPE = "ArcadeDB.OpenCypher.Plan"
+ARCADEDB_PLAN_LABELS = frozenset(
+    {
+        "",
+        "=================================",
+        "Using Traditional Execution (Non-Optimized)",
+        "Reason: Query pattern not yet supported by optimizer",
+        "Execution Plan:",
+        "Using Cost-Based Query Optimizer",
+        "Using Cost-Based Query Optimizer (superseded by the count push-down above)",
+        "Using Count Push-Down",
+        "Physical Plan:",
+        "Steps After the Optimized Match:",
+    }
+)
+ARCADEDB_PLAN_ESTIMATE = r"Total Estimated (?:Cost|Rows): [0-9]+(?:\.[0-9]+)?"
+# Keep the separator. A future operator sharing only the first word of a
+# known step is not evidence of a read.
+ARCADEDB_READ_STEPS = (
+    "+ NodeByLabelScan(",
+    "+ NodeIndexSeek(",
+    "+ NodeIndexRangeScan(",
+    "+ ExpandAll(",
+    "+ Filter [",
+    "+ DUMMY ROW (",
+    "+ MATCH NODE (",
+    "+ MATCH RELATIONSHIP (",
+    "+ EXPAND PATH (",
+    "+ OPTIONAL MATCH (",
+    "+ PROJECT RETURN ",
+    "+ FINAL PROJECTION [",
+    "+ ORDER BY ",
+    "+ SKIP ",
+    "+ LIMIT ",
+    "+ WITH ",
+    "+ GROUP BY AGGREGATION ",
+    "+ AGGREGATION ",
+    "+ TYPE COUNT OPTIMIZATION (",
+    "+ COUNT EDGES (",
+)
+
+
 # The optional `neo4j` package, imported by name (issue #2191): its typed
 # surface declares every statement `LiteralString`, which a runtime-built
 # statement can never be, so `services.neo4j_driver` types what it uses
@@ -247,13 +258,10 @@ CYPHER_PLAN_READ_OPERATORS: frozenset[str] = frozenset(
 CYPHER_PLAN_READ_OPERATOR_PREFIXES: tuple[str, ...] = ("ScanAll", "Assert")
 CYPHER_PLAN_READ_OPERATOR_SUFFIXES: tuple[str, ...] = ("Scan", "Seek", "SeekByRange")
 
-# Shell command constants
-SHELL_CMD_GREP = "grep"
 SHELL_CMD_GIT = "git"
 SHELL_CMD_RM = "rm"
-SHELL_RM_RF_FLAG = "-rf"
+SHELL_CMD_UV = "uv"
 SHELL_RETURN_CODE_ERROR = -1
-SHELL_PIPE_OPERATORS = ("|", "&&", "||", ";")
 SHELL_SUBSHELL_PATTERNS = ("$(", "`")
 SHELL_REDIRECT_OPERATORS = frozenset({">", ">>", "<", "<<"})
 # git flags that set a config key inline for a single command. `--config-env`
@@ -334,7 +342,6 @@ SHELL_WINDOWS_SYSTEM_ROOT_ENV = "SystemRoot"
 # input from a runtime RecursionError into a validator refusal.
 SHELL_MAX_LAUNCHER_NESTING = 16
 
-SHELL_CMD_RG = "rg"
 
 # ripgrep flags naming a program it runs. `--pre=COMMAND` searches the output
 # of COMMAND for each file -- verified executing a planted script. Found by
@@ -374,8 +381,12 @@ SHELL_PROGRAM_NAMING_FLAG_SUFFIXES = (
 
 
 SHELL_RG_EXEC_FLAGS = frozenset({"--pre", "--hostname-bin"})
+# GNU sort `--compress-program=PROG` spawns PROG to compress temp files;
+# `--co` is its shortest unambiguous GNU long-option prefix (only `--check`
+# shares `--c`).
+SHELL_SORT_EXEC_FLAGS = frozenset({"--compress-program"})
+SHELL_SORT_EXEC_FLAG_MIN_ABBREV = 4
 
-SHELL_CMD_AWK = "awk"
 
 # Constructs through which an awk PROGRAM runs a command or writes a file:
 # system(), a pipe redirection (`print x | cmd`, gawk's `|&`), getline from a
@@ -424,7 +435,6 @@ SHELL_AWK_VALUE_FLAGS = frozenset(
     }
 )
 
-SHELL_CMD_SED = "sed"
 
 # sed constructs that run a command or write a file. GNU sed executes via the
 # `s///e` flag AND a standalone `e` command; both `w FILE` and `s///w FILE`
@@ -432,19 +442,6 @@ SHELL_CMD_SED = "sed"
 # GNU -- the policy must deny regardless of which binary is present, or the
 # gate passes locally and fails open in CI.
 
-# The reason string for the file-command anchor, and the narrower form used
-# in the -i operand slots where the token may be an input filename instead.
-# A write that leaves the working directory names a PATH; an input filename
-# argument is one unbroken token with no slash in it.
-#
-# The slash is matched ANYWHERE in the target, not near the front. Enumerating
-# leading forms failed twice: first `..` and `~` were absent, then
-# `wdir/../../victim.txt` and `wlink/victim.txt` slipped past because their
-# first component is an ordinary name. Both were verified overwriting a file
-# outside the working directory. Any slash at all means a path, which is the
-# property that matters rather than where the separator happens to sit.
-SHELL_SED_FILE_REASON = "reads or writes a named file"
-SHELL_SED_FILE_ESCAPING = r"(?:^|[;{\n]|[\d/%+!~,IM$])\s*[wWrR](?:\s+\S|[^\s;]*/|~)"
 
 # A lone `w<name>`/`W<name>` token in an `-i`/`-l` operand slot. BSD sed
 # parses it as a script and truncates <name> -- the token minus its leading
@@ -459,7 +456,6 @@ SHELL_SED_FILE_ESCAPING = r"(?:^|[;{\n]|[\d/%+!~,IM$])\s*[wWrR](?:\s+\S|[^\s;]*/
 # /tmp/x'` was verified writing outside the CWD with rc=0 on BSD.
 SHELL_SED_FILENAME_AMBIGUOUS_REASONS = frozenset({"e command"})
 
-SHELL_SED_BARE_WRITE_TOKEN = r"[wW][^\s;]"
 
 SHELL_SED_EXEC_TOKENS = (
     # sed commands that reach a subprocess or a file. Anchored on the command
@@ -576,7 +572,53 @@ SHELL_AWK_EXEC_TOKENS = (
     # (`NR>1`), so match the construct rather than the target's spelling.
 )
 
-SHELL_LAUNCHER_COMMANDS = frozenset({"xargs", "uv", "pytest", "pre-commit", "find"})
+SHELL_LAUNCHER_COMMANDS = frozenset(
+    {"xargs", "uv", "uvx", "pytest", "pre-commit", "find"}
+)
+
+SHELL_FIND_EXEC_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+SHELL_FIND_EXEC_SEMICOLON = ";"
+SHELL_FIND_EXEC_PLUS = "+"
+SHELL_FIND_EXEC_PLACEHOLDER = "{}"
+SHELL_FIND_PLUS_ACTIONS = frozenset({"-exec", "-execdir"})
+SHELL_FIND_CWD_ACTIONS = frozenset({"-execdir", "-okdir"})
+
+SHELL_UV_SAFE_READ_SUBCOMMANDS = frozenset({"version", "tree"})
+SHELL_UV_SAFE_PIP_SUBCOMMANDS = frozenset({"list", "show", "freeze"})
+SHELL_UV_SAFE_GLOBAL_FLAGS = frozenset(
+    {
+        "-q",
+        "--quiet",
+        "-v",
+        "--verbose",
+        "--no-color",
+        "--offline",
+        "--no-cache",
+        "-V",
+        "--version",
+    }
+)
+SHELL_UV_SAFE_RUN_BOOLEAN_FLAGS = frozenset(
+    {
+        "-q",
+        "--quiet",
+        "-v",
+        "--verbose",
+        "--frozen",
+        "--locked",
+        "--offline",
+        "--no-sync",
+        "--no-dev",
+        "--all-extras",
+        "--no-project",
+        "--isolated",
+        "--no-cache",
+        "--no-color",
+    }
+)
+SHELL_UV_SAFE_RUN_VALUE_FLAGS = frozenset(
+    {"--extra", "--group", "--only-group", "--package"}
+)
 
 
 # `xargs` flags that take a separate value argument; the value is not the
@@ -644,9 +686,6 @@ SHELL_XARGS_BOOLEAN_FLAGS = frozenset(
     }
 )
 
-# Sentinel: the scan could not determine what `xargs` would launch, so the
-# caller must block rather than fall through to a possibly-wrong answer.
-SHELL_XARGS_UNKNOWN_LAUNCH = "<unknown>"
 
 # `find` actions that run a command, delete files, or write output files
 # (GNU -fprint/-fprint0/-fprintf/-fls create or truncate their file argument),
@@ -677,7 +716,7 @@ SHELL_FIND_MUTATING_ACTIONS = frozenset(
 SHELL_NONINTERACTIVE_DENIED_OPTIONS: dict[str, tuple[str, ...]] = {
     "sort": (
         "--files0-from",
-        "--compress-program",
+        *sorted(SHELL_SORT_EXEC_FLAGS),
         "--random-source",
         "-T",
         "--temporary-directory",
@@ -846,9 +885,6 @@ SHELL_CONFINED_READ_OPTIONS: dict[str, dict[ReadOptionKind, str]] = {
         ),
     },
 }
-# `-newermt DATE` compares to a date, the other -newerXY forms to a file;
-# all are confined as paths, which a date string never escapes.
-SHELL_FIND_NEWER_XY = r"-newer[aBcm][aBcmt]"
 # ripgrep pairs each switch with a `--no-` form that only turns it off.
 SHELL_NEGATABLE_READS = frozenset({"rg"})
 SHELL_NEGATION_PREFIX = "--no-"
@@ -861,17 +897,12 @@ SHELL_CONTENT_READS = frozenset({"cat", "head", "tail", "sort", "uniq", "cut", "
 # ripgrep skips hidden and ignored files, which is where .env and keys live,
 # unless one of these switches tells it not to.
 SHELL_RG_HIDDEN_SWITCHES = frozenset({"-.", "-u", "--hidden", "--unrestricted"})
-# `--no-ignore`, `--no-ignore-vcs`, `--no-ignore-dot` and the rest: each makes
-# ripgrep search files its ignore rules would skip.
-SHELL_RG_NO_IGNORE_PREFIX = "--no-ignore"
 # With none of these, ripgrep's first operand is the pattern, not a file.
 SHELL_RG_PATTERN_OPTIONS = frozenset({"-e", "--regexp", "-f", "--file"})
 SHELL_CMD_RG = "rg"
-SHELL_STDIN_OPERAND = "-"
 # A recursive ripgrep is checked against the files it would search, listed by
 # `rg --files` with the options that narrow that list (#3457).
 SHELL_RG_LIST_FILES = "--files"
-SHELL_RG_DEFAULT_ROOT = "."
 SHELL_RG_FILE_FILTERS = frozenset(
     {
         "-g",
@@ -893,7 +924,6 @@ SHELL_RG_FILE_FILTERS = frozenset(
     }
 )
 SHELL_RG_LIST_TIMEOUT_SECONDS = 10
-SHELL_RG_LIST_DECODE_ERRORS = "surrogateescape"
 SHELL_RG_LIST_OK_CODES = frozenset({0, 1})
 
 
@@ -1032,7 +1062,6 @@ SHELL_GIT_EXEC_SUBCOMMAND_ARGS = frozenset(
     }
 )
 
-SHELL_GIT_SUBCMD_CONFIG = "config"
 
 # `git config` writes to these keys plant a value that git later hands to a
 # shell, so a single write is remote code execution on the next git operation
@@ -1184,9 +1213,6 @@ SHELL_DANGEROUS_COMMANDS = frozenset(
     }
 )
 
-# Dangerous rm flags
-SHELL_RM_DANGEROUS_FLAGS = frozenset({"-rf", "-fr"})
-SHELL_RM_FORCE_FLAG = "-f"
 
 # System directories to protect from rm -rf
 SHELL_SYSTEM_DIRECTORIES = frozenset(
@@ -1332,14 +1358,9 @@ SENSITIVE_FILE_SUFFIXES = frozenset(
         ".env",
     }
 )
-# `.env.production` and friends are secrets; these are the conventional
-# names for a checked-in template that holds none.
-SENSITIVE_ENV_PREFIX = ".env."
 ENV_TEMPLATE_NAMES = frozenset(
     {".env.example", ".env.sample", ".env.template", ".env.dist", ".env.defaults"}
 )
-# A state backup (`terraform.tfstate.backup`) carries the same secrets.
-SENSITIVE_NAME_INFIX = ".tfstate."
 # (parent directory, file name): config files that are only secret where
 # their tool keeps them. A remote URL in .git/config can carry a token.
 SENSITIVE_PARENT_FILES = frozenset(
@@ -1380,11 +1401,7 @@ GIT_LOCATE_DIR_ARGS = (
     "--git-common-dir",
 )
 GIT_LOCATE_DIR_TIMEOUT_S = 5
-GIT_CEILING_DIRECTORIES_ENV = "GIT_CEILING_DIRECTORIES"
 # Every variable git reads starts with this; none is passed on, so a
 # `GIT_DIR` or `GIT_CONFIG_PARAMETERS` the project set cannot steer or break
 # the answer. Only the repository's own config is read.
 GIT_ENV_PREFIX = "GIT_"
-GIT_CONFIG_NOSYSTEM_ENV = "GIT_CONFIG_NOSYSTEM"
-GIT_CONFIG_GLOBAL_ENV = "GIT_CONFIG_GLOBAL"
-GIT_ENV_ON = "1"

@@ -59,7 +59,7 @@ def changed_since(repo_root: Path, base: str) -> tuple[list[str], list[str]]:
         # Placed before git's own `--`, a dash-prefixed value would be read
         # as a diff option (`--cached` compares the index) rather than a
         # revision, and the check would measure the wrong files.
-        raise CheckError(cs.CHECK_BAD_BASE.format(base=base))
+        raise CheckError(f"--base must be a git revision, not an option: {base!r}")
     # A range (`HEAD~1..HEAD`, `main...HEAD`) makes `git diff` compare its
     # endpoints instead of a commit with the working tree, silently leaving
     # the current edits out; only a value naming one commit is a base.
@@ -71,7 +71,9 @@ def changed_since(repo_root: Path, base: str) -> tuple[list[str], list[str]]:
         check=False,
     )
     if verified.returncode != 0:
-        raise CheckError(cs.CHECK_BASE_NOT_A_COMMIT.format(base=base))
+        raise CheckError(
+            f"--base must name one commit to compare the working tree against, not a range or an unknown revision: {base!r}"
+        )
     try:
         status = subprocess.run(
             # `--relative`: paths relative to `repo_root`, which may sit below
@@ -105,7 +107,7 @@ def changed_since(repo_root: Path, base: str) -> tuple[list[str], list[str]]:
     except (OSError, subprocess.CalledProcessError) as error:
         detail = getattr(error, "stderr", "") or str(error)
         raise CheckError(
-            cs.CHECK_GIT_FAILED.format(base=base, error=detail.strip())
+            f"Cannot diff the working tree against {base}: {detail.strip()}"
         ) from error
     changed: set[str] = set()
     deleted: set[str] = set()
@@ -246,11 +248,9 @@ def indexed_scope(
             # The same string on both sides is an unnamed run's stamp asked
             # for by name: "belongs to X, not X" told the user nothing.
             message = (
-                cs.CHECK_SCOPE_OF_UNNAMED_RUN.format(project=project_name)
+                f"The exclusion scope stamped in this repository was written by a run that named no project, so it cannot stand for project {project_name}; re-index with --project-name {project_name}, or run the check without --project"
                 if owner == project_name
-                else cs.CHECK_SCOPE_OF_OTHER_PROJECT.format(
-                    project=project_name, other=owner
-                )
+                else f"The exclusion scope stamped in this repository belongs to project {owner}, not {project_name}; re-index {project_name} (or check {owner}) before running the check"
             )
             raise CheckError(message)
         exclude = stored.get("exclude") or []
@@ -330,7 +330,7 @@ def _refuse_unrestorable_capture(capture: CaptureSelection) -> None:
     enabled = [rel for rel in _UNRESTORABLE_RELS if capture.rel_enabled(rel)]
     if enabled:
         raise CheckError(
-            cs.CHECK_ISOLATED_WITH_IO.format(
+            "--isolated cannot restore IO resource links, which the current capture ({groups}) enables: the endpoint pass rewrites them across the whole graph, not only the changed files. Re-run with '--capture -io', or without --isolated on a graph you can rebuild.".format(
                 groups=", ".join(rel.value for rel in enabled)
             )
         )
@@ -356,9 +356,7 @@ def _refuse_project_holding_io_links(ingestor: object, project_name: str) -> Non
     )
     if rows:
         raise CheckError(
-            cs.CHECK_ISOLATED_GRAPH_HAS_IO.format(
-                project=project_name, groups=rows[0].get(cs.KEY_REL)
-            )
+            f"--isolated cannot restore the IO resource links project {project_name}'s code anchors ({rows[0].get(cs.KEY_REL)}): cutting a changed file's subtree can leave a resource chain unanchored, and the re-ingest's repo-wide resource prune would delete it. Re-run without --isolated on a graph you can rebuild."
         )
 
 
@@ -384,7 +382,9 @@ def _measure_then_restore(
     cache_path = state_file(repo_root, cs.HASH_CACHE_FILENAME)
     cache = _FileSnapshot(cache_path)
     if cache.unrestorable:
-        raise CheckError(cs.CHECK_ISOLATED_CACHE_UNREADABLE.format(path=cache_path))
+        raise CheckError(
+            f"--isolated cannot run: the hash cache {cache_path} exists but cannot be read, so it could not be put back after the re-ingest rewrites it."
+        )
     # The restore deletes before it re-creates, and the store offers no
     # transaction around the two, so a failure between them leaves the graph
     # partial. The persistent incomplete-run marker every mutating path sets
@@ -427,7 +427,7 @@ def base_content(repo_root: Path, base: str, path: str) -> bytes | None:
     return shown.stdout if shown.returncode == 0 else None
 
 
-def run_check(
+def run_check(  # NOSONAR
     repo_root: Path,
     base: str,
     project_name: str,
@@ -439,6 +439,7 @@ def run_check(
     project_named: bool | None = None,
     isolated: bool = False,
     capture: CaptureSelection | None = None,
+    before_write: Callable[[], None] | None = None,
 ) -> StructuralDelta:
     """Re-ingest what changed since `base` and return the structural delta.
 
@@ -495,7 +496,11 @@ def run_check(
         )
 
     if not isolated:
-        return measure(lambda: updater.reingest(changed, deleted=deleted))
+        return measure(
+            lambda: updater.reingest(
+                changed, deleted=deleted, before_write=before_write
+            )
+        )
     _refuse_unrestorable_capture(capture or default_capture())
     _refuse_project_holding_io_links(ingestor, project_name)
     return _measure_then_restore(

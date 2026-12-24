@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from ...constants.languages import SupportedLanguage
+from ...go_type_checker import engine_go_facts
 from ...utils.path_utils import frontend_ignored_dirs
 from ..go_frontend import (
     GoSemanticFacts,
@@ -44,6 +45,7 @@ def _adapt_go_semantic_facts(facts: GoSemanticFacts) -> SemanticFacts:
             for pair in facts.implements
         ],
         analysed_roots=facts.analysed_modules,
+        degraded_roots=facts.degraded_modules,
         checked_files=facts.checked_files,
         compared_types=facts.compared_types,
     )
@@ -73,6 +75,16 @@ class GoFrontend:
             run_go_frontend(
                 repo_path, ignored_dirs=frontend_ignored_dirs(rescued_files)
             )
+        )
+
+    def run_on_engine(
+        self, repo_path: Path, rescued_files: frozenset[str] = frozenset()
+    ) -> SemanticFacts:
+        """`run` with the Rust engine's driver of the type checker
+        (`go_type_checker.py`), which a run that puts Go on Rust reads its
+        facts from (docs/reports/PHASE3_GO.md, section 2)."""
+        return _adapt_go_semantic_facts(
+            engine_go_facts(repo_path, frontend_ignored_dirs(rescued_files))
         )
 
 

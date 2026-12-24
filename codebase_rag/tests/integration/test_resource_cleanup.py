@@ -42,81 +42,39 @@ def _remaining(ingestor: MemgraphIngestor) -> list[str]:
 
 @pytest.mark.parametrize("ingestor", BACKENDS, indirect=True)
 class TestPruneUnanchoredResources:
-    def test_anchored_resource_survives(self, ingestor: MemgraphIngestor) -> None:
+    def test_anchored_edgeless_and_empty_resources(
+        self, ingestor: MemgraphIngestor
+    ) -> None:
+        prune_unanchored_resources(ingestor)
+        assert _remaining(ingestor) == []
+
         _seed(
             ingestor,
             "CREATE (f:Function {qualified_name: 'p.main'}), "
-            "(r:Resource {qualified_name: 'env', kind: 'ENV'}) "
+            "(r:Resource {qualified_name: 'env', kind: 'ENV'}), "
+            "(:Resource {qualified_name: 'stale', kind: 'ENDPOINT'}) "
             "CREATE (f)-[:READS_FROM]->(r)",
         )
-
         prune_unanchored_resources(ingestor)
-
         assert _remaining(ingestor) == ["env"]
 
-    def test_edgeless_resource_deleted(self, ingestor: MemgraphIngestor) -> None:
-        _seed(
-            ingestor,
-            "CREATE (:Resource {qualified_name: 'stale', kind: 'ENDPOINT'})",
-        )
-
-        prune_unanchored_resources(ingestor)
-
-        assert _remaining(ingestor) == []
-
-    def test_flow_source_anchored_through_sink_survives(
+    def test_flow_liveness_and_resolves_to_non_propagation(
         self, ingestor: MemgraphIngestor
     ) -> None:
-        # Regression: `fmt.Println(os.Getenv(...))` emits only the derived
-        # ENV -FLOWS_TO-> STDOUT edge for the source, so the ENV resource
-        # is live purely through its anchored sink.
         _seed(
             ingestor,
             "CREATE (f:Function {qualified_name: 'p.main'}), "
             "(e:Resource {qualified_name: 'env', kind: 'ENV'}), "
-            "(s:Resource {qualified_name: 'stdout', kind: 'STDOUT'}) "
-            "CREATE (f)-[:WRITES_TO]->(s), (e)-[:FLOWS_TO]->(s)",
-        )
-
-        prune_unanchored_resources(ingestor)
-
-        assert _remaining(ingestor) == ["env", "stdout"]
-
-    def test_floating_flow_pair_deleted(self, ingestor: MemgraphIngestor) -> None:
-        # A flow edge between two resources must not keep the pair alive
-        # once the code that anchored either side is gone.
-        _seed(
-            ingestor,
-            "CREATE (e:Resource {qualified_name: 'env', kind: 'ENV'}), "
-            "(s:Resource {qualified_name: 'stdout', kind: 'STDOUT'}) "
-            "CREATE (e)-[:FLOWS_TO]->(s)",
-        )
-
-        prune_unanchored_resources(ingestor)
-
-        assert _remaining(ingestor) == []
-
-    def test_resolves_to_does_not_propagate_liveness(
-        self, ingestor: MemgraphIngestor
-    ) -> None:
-        # RESOLVES_TO is derived on every sync: it must neither anchor a
-        # resource nor carry liveness from a live URL to a dead endpoint.
-        _seed(
-            ingestor,
-            "CREATE (f:Function {qualified_name: 'p.caller'}), "
+            "(s:Resource {qualified_name: 'stdout', kind: 'STDOUT'}), "
+            "(fe:Resource {qualified_name: 'float_env', kind: 'ENV'}), "
+            "(fs:Resource {qualified_name: 'float_out', kind: 'STDOUT'}), "
             "(u:Resource {qualified_name: 'url', kind: 'NETWORK'}), "
             "(d:Resource {qualified_name: 'dead_ep', kind: 'ENDPOINT'}) "
-            "CREATE (f)-[:READS_FROM]->(u), (u)-[:RESOLVES_TO]->(d)",
+            "CREATE (f)-[:WRITES_TO]->(s), (e)-[:FLOWS_TO]->(s), "
+            "(fe)-[:FLOWS_TO]->(fs), (f)-[:READS_FROM]->(u), (u)-[:RESOLVES_TO]->(d)",
         )
-
         prune_unanchored_resources(ingestor)
-
-        assert _remaining(ingestor) == ["url"]
-
-    def test_empty_graph_is_noop(self, ingestor: MemgraphIngestor) -> None:
-        prune_unanchored_resources(ingestor)
-
-        assert _remaining(ingestor) == []
+        assert _remaining(ingestor) == ["env", "stdout", "url"]
 
     def test_liveness_travels_eight_flows_either_way(
         self, ingestor: MemgraphIngestor

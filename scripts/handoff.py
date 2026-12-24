@@ -188,10 +188,6 @@ def _child_env(
     the import path: the run starts `scripts.handoff` from a scratch
     directory, so that no `.env` of the caller's applies."""
     env = _index_env(home, seed, index_engine)
-    if seed is None:
-        # The interpreter's own seed, not one left in the shell: that could
-        # be a later run's, and the two runs would hash alike.
-        env.pop(cs.REFERENCE_SEED_ENV, None)
     if go_types:
         env[cs.SETTING_GO_FRONTEND] = cs.GoFrontend.GOTYPES
     paths = [str(PROJECT_ROOT), *filter(None, [env.get(PYTHONPATH_ENV)])]
@@ -373,34 +369,13 @@ def _write_export(ingestor: MemgraphIngestor, repo_path: Path, path: Path) -> No
 
 
 class _FrameCheck:
-    """`engine_frame.CHECK` for one run: it compares the run's plan, its
-    change detection, its structure and its module names, and keeps the
-    differences."""
+    """`engine_frame.CHECK` for one run: it compares the run's module names
+    and keeps the differences (#3766: the other frame parts run directly in
+    Rust with no Python copy to compare)."""
 
     def __init__(self) -> None:
         self.compared = 0
         self.lines: list[str] = []
-
-    def compares(self) -> bool:
-        self.compared += 1
-        return True
-
-    def differs(self, repo_path: Path, difference: Sequence[str]) -> None:
-        self.lines.extend(difference)
-
-    def compares_changes(self) -> bool:
-        self.compared += 1
-        return True
-
-    def changes_differ(self, repo_path: Path, difference: Sequence[str]) -> None:
-        self.lines.extend(difference)
-
-    def compares_structure(self) -> bool:
-        self.compared += 1
-        return True
-
-    def structure_differs(self, repo_path: Path, difference: Sequence[str]) -> None:
-        self.lines.extend(difference)
 
     def compares_modules(self) -> bool:
         self.compared += 1
