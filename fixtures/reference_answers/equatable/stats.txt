@@ -31,6 +31,7 @@ Scoped to: equatable
 │ OVERRIDES           │    37 │
 │ CONTAINS_FILE       │    34 │
 │ INHERITS            │    33 │
+│ RETURNS             │    31 │
 │ IMPORTS             │    31 │
 │ CONTAINS_MODULE     │    21 │
 │ REFERENCES          │    14 │
@@ -38,7 +39,7 @@ Scoped to: equatable
 │ DEPENDS_ON_EXTERNAL │     5 │
 │ IMPLEMENTS          │     1 │
 ├─────────────────────┼───────┤
-│ Total Relationships │ 1,265 │
+│ Total Relationships │ 1,296 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

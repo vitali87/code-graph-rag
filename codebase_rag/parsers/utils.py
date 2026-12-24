@@ -2199,6 +2199,12 @@ def ingest_method(
             method_node, lang_queries
         )
 
+    if (
+        language == cs.SupportedLanguage.DART
+        and method_node.type in cs.DART_CONSTRUCTOR_SIGNATURE_TYPES
+    ):
+        modifiers.append(cs.KEYWORD_CONSTRUCTOR)
+
     # Local import breaks the export_detection -> cpp.utils -> utils cycle.
     from . import export_detection
 

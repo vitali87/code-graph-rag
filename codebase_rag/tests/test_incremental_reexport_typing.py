@@ -660,3 +660,118 @@ def test_rust_inline_module_reexport_and_file_module_holder(tmp_path: Path) -> N
             assert "proj.src.unrelated.hidden" in cl_map
             assert "proj.src.unrelated.hidden" not in inc_map
             assert "proj.src.unrelated" not in inc_map
+
+
+DART_FIXTURE = {
+    "pubspec.yaml": "name: app\n",
+    "lib/box.dart": """class Box {
+  Box();
+  Box.empty();
+  factory Box.of(int n) => Box();
+  static Box make() => Box();
+  static String describe() => 'demo';
+  int size() => 1;
+}
+class Crate {
+  int size() => 2;
+}
+abstract class Shape {
+  factory Shape.circle() => Circle();
+  int area() => 3;
+}
+class Circle implements Shape {
+  int area() => 4;
+}
+Box makeBox() => Box();
+""",
+    "lib/main.dart": """import 'box.dart';
+
+int run() {
+  final a = Box.empty();
+  final b = Box.of(1);
+  final c = Box.make();
+  final d = Box.describe();
+  final e = Box();
+  final f = Shape.circle();
+  final g = makeBox();
+  return a.size() + b.size() + c.size() + e.size() + f.area() + g.size() + d.length;
+}
+""",
+}
+
+
+def test_dart_constructors_and_returns_survive_caller_edit(tmp_path: Path) -> None:
+    root = tmp_path / "dart"
+    store, updater, clean, clean_updater = _sync_after_edit(
+        root, DART_FIXTURE, "lib/main.dart", "\n// comment only\n", "dart"
+    )
+    caller = "proj.lib.main.run"
+    inc = updater.factory.definition_processor
+    fresh = clean_updater.factory.definition_processor
+    assert inc.method_return_types == fresh.method_return_types
+    assert inc.dart_constructor_qns == fresh.dart_constructor_qns
+    assert inc.method_return_types["proj.lib.box.Box.describe"] == "String"
+    assert inc.method_return_types["proj.lib.box.Box.make"] == "Box"
+    assert inc.method_return_types["proj.lib.box.makeBox"] == "Box"
+    assert inc.method_return_types["proj.lib.box.Shape.circle"] == "Shape"
+    assert {
+        "proj.lib.box.Box.empty",
+        "proj.lib.box.Box.of",
+        "proj.lib.box.Shape.circle",
+    } <= inc.dart_constructor_qns
+    assert "proj.lib.box.Box.make" not in inc.dart_constructor_qns
+    calls = _calls_from(store, caller)
+    assert calls["proj.lib.box.Box.size"] == _EXACT
+    assert "proj.lib.box.Crate.size" not in calls
+    assert "proj.lib.box.Shape.area" in calls
+    assert {
+        edge[4]
+        for edge in store.edges
+        if edge[1] == caller and edge[2] == cs.RelationshipType.INSTANTIATES
+    } == {"proj.lib.box.Box", "proj.lib.box.Shape"}
+
+    def size_sites(
+        graph: _StatefulIngestor,
+    ) -> set[tuple[PropertyValue | None, PropertyValue | None]]:
+        return {
+            (
+                graph.props_for(edge).get(cs.KEY_LINE),
+                graph.props_for(edge).get(cs.KEY_COL),
+            )
+            for edge in graph.edge_props
+            if edge[1] == caller
+            and edge[2] == _CALLS
+            and edge[4] == "proj.lib.box.Box.size"
+        }
+
+    # a, b, c and e are constructed through Box. The top-level factory
+    # can also type g (#3136). Every site must survive the edit.
+    assert {(11, 11), (11, 22), (11, 33), (11, 44)} <= size_sites(clean)
+    assert size_sites(store) == size_sites(clean)
+    for graph in (store, clean):
+        assert (
+            sum(
+                edge[1] == caller
+                and edge[2] == cs.RelationshipType.INSTANTIATES
+                and edge[4] == "proj.lib.box.Box"
+                for edge in graph.edge_props
+            )
+            == 3
+        )
+    assert _snapshot(store, root) == _snapshot(clean, root)
+
+
+def test_dart_legacy_method_without_return_fact_keeps_receiver(tmp_path: Path) -> None:
+    root = tmp_path / "legacy"
+    files = {
+        **DART_FIXTURE,
+        "lib/main.dart": (
+            "import 'box.dart';\nint run() {\n  final b = Box.make();\n  return b.size();\n}\n"
+        ),
+    }
+    store = _StatefulIngestor()
+    _index_then_edit(store, root, files, "lib/main.dart", "\n// edit\n", "dart")
+    # Older graphs have the method but no persisted Dart return type.
+    store.nodes[(cs.NodeLabel.METHOD, "proj.lib.box.Box.make")].pop(cs.KEY_RETURN_TYPE)
+    _updater(store, root, "dart").run()
+    assert _calls_from(store, "proj.lib.main.run")["proj.lib.box.Box.size"] == _EXACT
