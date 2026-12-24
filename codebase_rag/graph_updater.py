@@ -24,7 +24,7 @@ from collections.abc import (
 )
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Concatenate, NamedTuple, Self, cast
@@ -79,6 +79,7 @@ from .parser_fingerprint import compute_parser_fingerprint
 from .parser_loader import COMBINED_FUNC_CLASS_IMPORT_QUERIES
 from .parsers import utils as parser_utils
 from .parsers.ast_grep_tier import AstGrepTier
+from .parsers.c_header import c_header_root
 from .parsers.callable_flow_scope import (
     FileFlowFunctions,
     FlowCallees,
@@ -451,13 +452,38 @@ def _under_any_project(qualified_name: object, projects: Sequence[str]) -> bool:
     )
 
 
-def _log_embedding_progress(embedded_count: int, total: int) -> None:
-    if (
-        embedded_count > 0
-        and embedded_count % settings.EMBEDDING_PROGRESS_INTERVAL == 0
-    ):
-        logger.debug(
-            "Generated {done}/{total} embeddings", done=embedded_count, total=total
+@dataclass(slots=True)
+class _EmbeddingProgress:
+    total: int
+    started: float
+    reported: int = 0
+    last_info: float | None = None
+
+    def report(self, processed: int, saved: int) -> None:
+        # The pass can skip source rows and the store can reject a batch.
+        # Estimate the remaining work from rows scanned, not vectors saved.
+        if (
+            processed >= self.total
+            or processed - self.reported < settings.EMBEDDING_PROGRESS_INTERVAL
+        ):
+            return
+        now = time.monotonic()
+        self.reported = processed
+        remaining = (now - self.started) * (self.total - processed) / processed
+        if (
+            self.last_info is None
+            or now - self.last_info >= cs.EMBEDDING_PROGRESS_MIN_SECONDS
+        ):
+            self.last_info = now
+            log = logger.info
+        else:
+            log = logger.debug
+        log(
+            "Embedding progress {done}/{total} processed, {saved} saved, ETA {eta}",
+            done=processed,
+            total=self.total,
+            saved=saved,
+            eta=timedelta(seconds=round(remaining)),
         )
 
 
@@ -4469,14 +4495,14 @@ class GraphUpdater:
 
     def _restore_module_imports(self, module_qn: str, path: Path) -> bool:
         """Parse one unchanged module's imports; False when Pass 2 would not."""
-        language = self._imports_language(path)
-        if language is None:
+        if self._imports_language(path) is None:
             return False
         entry = self.ast_cache.load(path)
         if entry is None:
             return False
+        root_node, language = entry
         self.factory.import_processor.restore_unparsed_imports(
-            entry[0],
+            root_node,
             module_qn,
             language,
             self.queries,
@@ -4484,9 +4510,9 @@ class GraphUpdater:
         )
         if language in cs.JS_TS_LANGUAGES:
             dp = self.factory.definition_processor
-            dp.record_esm_default_export(entry[0], module_qn)
+            dp.record_esm_default_export(root_node, module_qn)
             dp.record_commonjs_direct_export(
-                entry[0], module_qn, language, self.queries
+                root_node, module_qn, language, self.queries
             )
         return True
 
@@ -8342,12 +8368,18 @@ class GraphUpdater:
             # The same recovery the definition pass parses with, or an added
             # SQL file offers only the routines a mis-lexed `$1,$2` left in
             # its plain parse (issue #3180).
-            tree = parse_with_preproc_recovery(
-                parser,
-                grammar_bytes(file_bytes, language, self.repo_path / key),
-                language,
-            )
-            captures = sorted_captures(QueryCursor(query), tree.root_node)
+            path = self.repo_path / key
+            root = self._c_header_root(path, language, file_bytes)
+            if root is not None:
+                language = cs.SupportedLanguage.C
+                query = COMBINED_FUNC_CLASS_IMPORT_QUERIES.get(language)
+                if query is None:
+                    return set()
+            else:
+                root = parse_with_preproc_recovery(
+                    parser, grammar_bytes(file_bytes, language, path), language
+                ).root_node
+            captures = sorted_captures(QueryCursor(query), root)
         except Exception:
             return set()
         names: set[str] = set()
@@ -10490,9 +10522,27 @@ class GraphUpdater:
             deleted_keys.add(scan.single_gone_key)
         return deleted_keys
 
+    def _reset_full_build_caches(self, *, is_full_build: bool) -> None:
+        if not is_full_build:
+            return
+        self.factory.definition_processor.reset_interface_implementers()
+        # A rebuild reads the JS/TS resolution rules as a fresh index
+        # does: a held updater's were read on an earlier run, and a
+        # tsconfig or package.json may have changed since.
+        self.factory.import_processor.reset_js_resolution_rules()
+
+    def _reset_java_path_caches(
+        self, scan: _FileScan, old_hashes: Mapping[str, str]
+    ) -> None:
+        java_paths = scan.current_file_keys
+        if self._single_file is not None:
+            java_paths = old_hashes.keys() | java_paths
+            if scan.single_gone_key:
+                java_paths.discard(scan.single_gone_key)
+        self.factory.import_processor.reset_java_path_caches(java_paths)
+
     def _process_files(self, force: bool = False) -> None:
         self.factory.import_processor.reset_rust_path_caches()
-        self.factory.import_processor.reset_java_path_caches()
         self.factory.import_processor.reset_julia_path_caches()
         self.factory.import_processor.reset_lean_caches()
         self.factory.import_processor.reset_dart_path_caches()
@@ -10505,12 +10555,7 @@ class GraphUpdater:
         is_full_build = frame_baseline.full_build
         self._is_full_build = is_full_build
         # Before the parse, which re-records every pair a full build holds.
-        if is_full_build:
-            self.factory.definition_processor.reset_interface_implementers()
-            # A rebuild reads the JS/TS resolution rules as a fresh index
-            # does: a held updater's were read on an earlier run, and a
-            # tsconfig or package.json may have changed since.
-            self.factory.import_processor.reset_js_resolution_rules()
+        self._reset_full_build_caches(is_full_build=is_full_build)
 
         eligible_files = self._filter_eligible_to_known_dirs(
             self._collect_eligible_files()
@@ -10531,6 +10576,7 @@ class GraphUpdater:
         eligible_files = self._apply_file_changes(
             scan, chosen, eligible_files, old_hashes, preexisting_paths
         )
+        self._reset_java_path_caches(scan, old_hashes)
         self._restore_unreadable_flux_claims(scan.unreadable_keys)
 
         changed_count = 0
@@ -11813,6 +11859,9 @@ class GraphUpdater:
         language = self._tree_sitter_language(filepath)
         if language not in cs.CALLABLE_FLOW_LANGUAGES:
             return None
+        root = self._c_header_root(filepath, language, file_bytes)
+        if root is not None:
+            language = cs.SupportedLanguage.C
         language_queries = self.queries.get(language)
         if language_queries is None:
             return None
@@ -11820,9 +11869,10 @@ class GraphUpdater:
         functions_query = language_queries.get(cs.QUERY_FUNCTIONS)
         if parser is None or functions_query is None:
             return None
-        root = parse_with_preproc_recovery(
-            parser, grammar_bytes(file_bytes, language, filepath), language
-        ).root_node
+        if root is None:
+            root = parse_with_preproc_recovery(
+                parser, grammar_bytes(file_bytes, language, filepath), language
+            ).root_node
         captures = sorted_captures(QueryCursor(functions_query), root)
         classes_query = language_queries.get(cs.QUERY_CLASSES)
         class_nodes = (
@@ -11971,16 +12021,19 @@ class GraphUpdater:
                 if deleted_key not in deleted_set:
                     self.remove_file_from_state(deleted_path)
                     self._delete_module_entities(deleted_key)
-                if isinstance(self.ingestor, QueryProtocol):
-                    # Keyed on the absolute path: a sibling project's File
-                    # node can share the relative path (issue #897). The
-                    # entry's own identity, as the File was indexed: a file
-                    # replaced by a link resolves to the link's target, whose
-                    # File this deleted instead (#2451 review).
-                    self.ingestor.execute_write(
-                        cs.CYPHER_DELETE_FILE,
-                        {cs.KEY_PATH: cached_file_identity_posix(deleted_path)},
-                    )
+                self._drop_file_node(deleted_path)
+
+    def _drop_file_node(self, path: Path) -> None:
+        if not isinstance(self.ingestor, QueryProtocol):
+            return
+        # Use the entry's own identity, even when a link replaced it
+        # (#2451). A regular file still on disk has only left this project's
+        # walk. Another project can still keep it in the same Folder (#3650).
+        identity = cached_file_identity_posix(path)
+        if not path_utils.is_symlink_entry(path) and path_utils.is_regular_file(path):
+            self._release_entry(self.ingestor, identity, cs.NodeLabel.FILE)
+        else:
+            self.ingestor.execute_write(cs.CYPHER_DELETE_FILE, {cs.KEY_PATH: identity})
 
     def _write_file_plan(
         self,
@@ -12069,11 +12122,14 @@ class GraphUpdater:
         siblings = detached.stem_sibling_modules(module_paths)
         for module_qn in unheld:
             path = module_paths[module_qn]
-            language = self._imports_language(path)
-            if language is None or (entry := self.ast_cache.peek(path)) is None:
+            if (
+                self._imports_language(path) is None
+                or (entry := self.ast_cache.peek(path)) is None
+            ):
                 continue
+            root_node, language = entry
             detached.restore_unparsed_imports(
-                entry[0],
+                root_node,
                 module_qn,
                 language,
                 self.queries,
@@ -12270,6 +12326,21 @@ class GraphUpdater:
             result[filepath] = (root_node, combined_captures)
         return result
 
+    def _c_header_root(
+        self, path: Path, language: cs.SupportedLanguage, data: bytes | None
+    ) -> Node | None:
+        if language != cs.SupportedLanguage.CPP or path.suffix != cs.EXT_H:
+            return None
+        queries = self.queries.get(cs.SupportedLanguage.C)
+        parser = queries.get(cs.KEY_PARSER) if queries else None
+        if parser is None:
+            return None
+        if data is None:
+            data = _read_bytes_or_none(path)
+            if data is None:
+                return None
+        return c_header_root(parser, grammar_bytes(data, cs.SupportedLanguage.C, path))
+
     def _process_single_file(
         self,
         filepath: Path,
@@ -12293,6 +12364,11 @@ class GraphUpdater:
             case FileRoute(tier=cs.FileTier.TREE_SITTER, language=language) if (
                 language is not None
             ):
+                header = self._c_header_root(filepath, language, file_bytes)
+                if header is not None:
+                    # Discard any captures made with the C++ query in preflight.
+                    language = cs.SupportedLanguage.C
+                    pre_parsed = (header, None)
                 self._process_tree_sitter_file(
                     filepath, language, file_bytes, pre_parsed
                 )
@@ -12771,6 +12847,9 @@ class GraphUpdater:
             return None
         # Transcoded exactly as the first parse was, or a declared-encoding
         # file's call pass would see names its definitions do not carry.
+        self.factory._func_class_captures_cache.pop(file_path, None)
+        if (header := self._c_header_root(file_path, language, file_bytes)) is not None:
+            return header, cs.SupportedLanguage.C
         parsed = grammar_bytes(file_bytes, language, file_path)
         root_node = parse_with_preproc_recovery(parser, parsed, language).root_node
         if language == cs.SupportedLanguage.SQL:
@@ -12779,7 +12858,6 @@ class GraphUpdater:
             self.factory.definition_processor.keep_sql_source(
                 file_path, root_node, parsed
             )
-        self.factory._func_class_captures_cache.pop(file_path, None)
         return (root_node, language)
 
     def _load_notebook_ast(
@@ -14078,15 +14156,7 @@ class GraphUpdater:
             self._delete_module_entities(key)
             # A deleted file invalidates the same layout caches reparse does.
             _reset_layout_caches(import_processor, path)
-            if isinstance(self.ingestor, QueryProtocol):
-                # Keyed on the absolute path: a sibling project's File node
-                # can share the relative path (issue #897). The entry's own
-                # identity, as the File was indexed: a file replaced by a
-                # link resolves to the link's target (#2451 review).
-                self.ingestor.execute_write(
-                    cs.CYPHER_DELETE_FILE,
-                    {cs.KEY_PATH: cached_file_identity_posix(path)},
-                )
+            self._drop_file_node(path)
 
     def _reingest_reparse(
         self, reparse: dict[str, Path], gone: dict[str, Path]
@@ -14553,6 +14623,9 @@ class GraphUpdater:
         self.factory.structure_processor.settle_file_rows(list(reparse.values()))
         self._reingest_delete(reparse, gone, hashes)
         self._resync_dependencies((*reparse, *gone), reparse)
+        self.factory.import_processor.reset_java_path_caches(
+            (known_paths - gone.keys()) | present.keys()
+        )
         try:
             parsed = self._reingest_reparse(reparse, gone)
             self.factory.structure_processor.file_rows.clear()
@@ -15100,26 +15173,26 @@ class GraphUpdater:
                 elif delete_query == cs.CYPHER_DELETE_PACKAGE_BY_QN:
                     self._delete_package(ingestor, orphan.key, orphan.absolute_path)
                 elif orphan.unadmitted:
-                    self._release_folder(ingestor, orphan.key)
+                    self._release_entry(ingestor, orphan.key, cs.NodeLabel.FOLDER)
                 else:
                     ingestor.execute_write(delete_query, {cs.KEY_PATH: orphan.key})
         return len(orphans)
 
-    def _release_folder(self, ingestor: QueryProtocol, absolute_path: str) -> None:
-        """Drop this project's hold on a Folder its walk no longer admits.
-
-        The Folder goes only when no other project still claims it: one keyed
-        on its absolute path is shared by every project over these files, and
-        a DETACH DELETE took it, with every Module it holds, out of a project
-        that still admits the directory (#2884 review).
-        """
+    def _release_entry(
+        self, ingestor: QueryProtocol, absolute_path: str, label: cs.NodeLabel
+    ) -> None:
+        """Release this project's claim, deleting only an unshared entry."""
         params: PropertyParams = {
             cs.KEY_PATH: absolute_path,
             cs.KEY_PROJECT_NAME: self.project_name,
             cs.KEY_PROJECT_PREFIX: f"{self.project_name}{cs.SEPARATOR_DOT}",
         }
-        ingestor.execute_write(cq.CYPHER_RELEASE_FOLDER, params)
-        ingestor.execute_write(cq.CYPHER_DELETE_UNCLAIMED_FOLDER, params)
+        if label == cs.NodeLabel.FOLDER:
+            ingestor.execute_write(cq.CYPHER_RELEASE_FOLDER, params)
+            ingestor.execute_write(cq.CYPHER_DELETE_UNCLAIMED_FOLDER, params)
+        else:
+            ingestor.execute_write(cq.CYPHER_RELEASE_FILE, params)
+            ingestor.execute_write(cq.CYPHER_DELETE_UNCLAIMED_FILE, params)
 
     def _delete_package(
         self, ingestor: QueryProtocol, qualified_name: str, absolute_path: str
@@ -15375,7 +15448,6 @@ class GraphUpdater:
             return
 
         try:
-            from .embedder import embed_code_batch, get_embedding_cache
             from .vector_store import (
                 close_qdrant_client,
                 delete_stale_embeddings,
@@ -15409,6 +15481,12 @@ class GraphUpdater:
                 close_qdrant_client()
                 return
 
+            from .embedder import (
+                _embeddings_on_cpu,
+                embed_code_batch,
+                get_embedding_cache,
+            )
+
             logger.info(
                 "Generating embeddings for {count} functions/methods",
                 count=len(results),
@@ -15418,6 +15496,12 @@ class GraphUpdater:
             expected: dict[int, EmbeddingSymbol] = {}
             pending: list[tuple[int, EmbeddingSymbol, str]] = []
             flush_at = settings.QDRANT_BATCH_SIZE
+            if len(results) > flush_at and _embeddings_on_cpu():
+                logger.info(
+                    "Embedding on CPU can take a long time for large repositories."
+                    " Use --no-embeddings to skip this pass."
+                )
+            progress = _EmbeddingProgress(len(results), time.monotonic())
             project_name = self.project_name
 
             def store(points: list[EmbeddingPoint]) -> int:
@@ -15428,14 +15512,14 @@ class GraphUpdater:
                     pending, expected, stored_ids, embed_code_batch, store
                 )
 
-            for row in results:
+            for processed, row in enumerate(results, start=1):
                 candidate = self._embedding_candidate(row)
                 if candidate is None:
                     continue
                 pending.append(candidate)
                 if len(pending) >= flush_at:
                     embedded_count += flush()
-                    _log_embedding_progress(embedded_count, len(results))
+                    progress.report(processed, embedded_count)
 
             embedded_count += flush()
 
