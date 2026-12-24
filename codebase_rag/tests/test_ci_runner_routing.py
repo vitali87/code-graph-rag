@@ -380,8 +380,28 @@ def test_windows_cache_parity_stays_in_the_required_unit_matrix() -> None:
         "codebase_rag/tests/test_cli_startup_imports.py::"
         "test_embedder_and_vector_store_defer_heavy_ml_and_backend_imports"
     )
-    assert other["run"].count("--deselect") == 3
-    for key in ("WINDOWS_CACHE_CASE", "WINDOWS_PROBE_CASE", "WINDOWS_IMPORT_CASE"):
+    assert unit["env"]["WINDOWS_SEARCH_CASE"] == (
+        "codebase_rag/tests/test_mcp_read_traversal_diagnostics.py::TestFindFilesAndSearchText::"
+        "test_find_files_and_search_text_respect_ignores_and_secrets"
+    )
+    assert unit["env"]["WINDOWS_REGEX_CASE"] == (
+        "codebase_rag/tests/test_mcp_read_traversal_diagnostics.py::TestDiagnosticsReviewEdgeCases::"
+        "test_regex_worker_isolates_checkout_imports_and_supports_frozen_entry_point"
+    )
+    assert unit["env"]["WINDOWS_FRAME_CASE"] == (
+        "codebase_rag/tests/test_engine_merge.py::"
+        "test_every_existing_hand_off_and_naming_test_agrees_with_the_frame"
+    )
+    cases = (
+        "WINDOWS_CACHE_CASE",
+        "WINDOWS_PROBE_CASE",
+        "WINDOWS_IMPORT_CASE",
+        "WINDOWS_SEARCH_CASE",
+        "WINDOWS_REGEX_CASE",
+        "WINDOWS_FRAME_CASE",
+    )
+    assert other["run"].count("--deselect") == len(cases)
+    for key in cases:
         assert (
             "matrix.os == 'windows-latest' && format('--deselect={0}', env." + key + ")"
             in other["run"]
