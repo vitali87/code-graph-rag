@@ -165,15 +165,15 @@ def test_the_trim_keeps_the_most_whole_lines_that_fit(temp_repo: Path) -> None:
     )
 
 
-_COLUMN = re.compile(r"\bn\.(\w+) AS (\w+)")
+_COLUMN = re.compile(r"\ba\.(\w+) AS (\w+)")
 
 
 def _as_memgraph_answers(store: _StatefulIngestor) -> QueryFn:
-    # The stand-in answers the dead-code node query with a fixed key set;
+    # The stand-in answers the reach walk's query with a fixed key set;
     # Memgraph answers with every column its RETURN names.
     def fetch(query: str, params: PropertyParams | None) -> list[ResultRow]:
         rows = store.fetch_all(query, dict(params) if params is not None else None)
-        if query != cq.CYPHER_DEAD_CODE_NODES:
+        if query != cq.CYPHER_DELTA_CALLERS_OF:
             return rows
         columns = _COLUMN.findall(query)
         out: list[ResultRow] = []
@@ -181,7 +181,7 @@ def _as_memgraph_answers(store: _StatefulIngestor) -> QueryFn:
             node = (str(row[cs.KEY_LABEL]), str(row[cs.KEY_QUALIFIED_NAME]))
             props = store.nodes[node]
             out.append(
-                {cs.KEY_LABEL: row[cs.KEY_LABEL]}
+                {key: row[key] for key in (cs.KEY_LABEL, cs.KEY_TO_QN)}
                 | {alias: props.get(prop) for prop, alias in columns}
             )
         return out
