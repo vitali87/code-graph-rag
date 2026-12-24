@@ -198,6 +198,11 @@ Haskell equations in the same binding group form a single function
 spanning all its clauses. Helpers in a `where` or `let` belong to their
 enclosing function, so `total.go` and `count.go` remain separate.
 
+Elixir functions use the enclosing module and declared arity. For example,
+`Shapes.scale/1` and `Shapes.scale/2` share a lookup name, `scale`, and each
+has its own span covering all clauses. Guarded and keyword-form definitions,
+delegates and guard macros follow the same rule.
+
 The other languages here keep flat `<module>.<name>` names. The structural tier requires the `ast-grep`
 extra (`pip install 'code-graph-rag[ast-grep]'`).
 
@@ -235,7 +240,7 @@ without `--clean`.
 | Ruby | .rb | methods, singleton methods | classes, modules | require, require_relative |
 | Kotlin | .kt, .kts | functions incl. suspend/private/override, companion members, extension functions | classes, interfaces, data classes, objects, enums | import |
 | Swift | .swift | functions, initializers, protocol requirements, extension members | classes, structs, enums, protocols | import |
-| Elixir | .ex, .exs | def, defp, defmacro incl. zero-arg and guarded | defmodule, defprotocol, defimpl | import, alias, require, use |
+| Elixir | .ex, .exs | def, defp, defmacro, defmacrop, defdelegate, defguard, defguardp incl. zero-arg and guarded | defmodule, defprotocol, defimpl | import, alias, require, use |
 | Haskell | .hs | equations and nullary binds, including operators and backtick names | data, newtype, type, class | import |
 | Solidity | .sol | functions, constructors, modifiers, `receive`/`fallback`, events, custom errors | contracts, interfaces, libraries, structs, enums, user-defined value types | import |
 | Bash | .sh, .bash | all three `function`/`()` spellings | - | source, . |
