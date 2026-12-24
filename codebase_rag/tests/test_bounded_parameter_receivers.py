@@ -3,6 +3,8 @@
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from codebase_rag import constants as cs
 from codebase_rag.tests.conftest import create_and_run_updater, get_relationships
 
@@ -222,3 +224,73 @@ class Box<T extends Sq> {
         root.mkdir()
         mock_ingestor.reset_mock()
         assert not _area_calls(root, mock_ingestor, language, {name: source})
+
+
+def test_java_bound_uses_declaring_scope(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    _area_calls(
+        tmp_path,
+        mock_ingestor,
+        cs.SupportedLanguage.JAVA,
+        {
+            "Outer.java": """class Sq { int area() { return 1; } }
+class Outer<T extends Sq> {
+    class Inner {
+        class Sq { int area() { return 2; } }
+        int use(T t) { return t.area(); }
+    }
+}
+"""
+        },
+    )
+    targets = [
+        call.args[2][2]
+        for call in get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+        if ".use(" in call.args[0][2] and call.args[2][2].endswith(".area()")
+    ]
+    assert len(targets) == 1
+    assert targets[0].endswith(".Sq.area()")
+    assert ".Inner." not in targets[0]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        """T = TypeVar("T", bound=Sq)
+class Box:
+    T = Circle
+    def use(self, t: T): return t.area()
+""",
+        """T = TypeVar("T", bound=Sq[int] | Circle)
+def use(t: T): return t.area()
+""",
+        """def TypeVar(name, *, bound): return Circle
+T = TypeVar("T", bound=Sq)
+def use(t: T): return t.area()
+""",
+        """T = TypeVar("T", bound=Sq)
+if enabled:
+    T = Circle
+def use(t: T): return t.area()
+""",
+    ],
+)
+def test_ambiguous_or_replaced_typevars(
+    tmp_path: Path, mock_ingestor: MagicMock, source: str
+) -> None:
+    calls = _area_calls(
+        tmp_path,
+        mock_ingestor,
+        cs.SupportedLanguage.PYTHON,
+        {
+            "shapes.py": """from typing import TypeVar
+class Sq:
+    def area(self): return 1
+class Circle:
+    def area(self): return 2
+"""
+            + source
+        },
+    )
+    assert ("use", "Sq", "exact") not in calls

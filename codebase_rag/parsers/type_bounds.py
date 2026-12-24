@@ -8,6 +8,11 @@ from .utils import safe_decode_text
 
 def extends_bound(node: Node, type_name: str) -> str | None:
     """Keep a concrete type, substitute the nearest bound, or stop at an unbounded T."""
+    return scoped_extends_bound(node, type_name)[0]
+
+
+def scoped_extends_bound(node: Node, type_name: str) -> tuple[str | None, Node]:
+    """The class name and the scope in which it was written."""
     scope: Node | None = node
     while scope is not None:
         params = scope.child_by_field_name(cs.TS_FIELD_TYPE_PARAMETERS)
@@ -34,9 +39,9 @@ def extends_bound(node: Node, type_name: str) -> str | None:
                     None,
                 )
                 if safe_decode_text(name) == type_name:
-                    return _first_bound(parameter)
+                    return _first_bound(parameter), parameter
         scope = scope.parent
-    return type_name
+    return type_name, node
 
 
 def _first_bound(parameter: Node) -> str | None:

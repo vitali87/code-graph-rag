@@ -627,11 +627,9 @@ class JavaVariableAnalyzerMixin:
         self, param_node: ASTNode, local_var_types: dict[str, str], module_qn: str
     ) -> None:
         param_name = safe_decode_text(param_node.child_by_field_name(cs.FIELD_NAME))
-        param_type = formal_parameter_type(param_node)
+        param_type, scope = formal_parameter_type(param_node)
         if param_name and param_type:
-            resolved_type = self._resolve_java_type_name(
-                param_type, module_qn, param_node
-            )
+            resolved_type = self._resolve_java_type_name(param_type, module_qn, scope)
             local_var_types[param_name] = resolved_type
             logger.debug(
                 "Parameter: {name} -> {type}", name=param_name, type=resolved_type

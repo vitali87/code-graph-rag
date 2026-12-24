@@ -6,6 +6,7 @@ from tree_sitter import Node
 
 from ... import constants as cs
 from ..utils import safe_decode_text
+from .definition_index import PythonDefinitionIndex
 
 
 def inline_bounds(caller: Node) -> tuple[Node, dict[str, str | None]]:
@@ -28,13 +29,17 @@ def inline_bounds(caller: Node) -> tuple[Node, dict[str, str | None]]:
     return node, bounds
 
 
-def typevar_bound(call: Node, imports: Mapping[str, str]) -> str | None:
+def typevar_bound(
+    call: Node, imports: Mapping[str, str], definitions: PythonDefinitionIndex
+) -> str | None:
     """Only a typing TypeVar's bound keyword supplies an upper bound."""
     func = safe_decode_text(call.child_by_field_name(cs.TS_FIELD_FUNCTION))
     args = call.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
     if not func or args is None:
         return None
     head, dot, tail = func.partition(cs.SEPARATOR_DOT)
+    if definitions.redefines_import(head):
+        return None
     if imports.get(head, head) + dot + tail not in cs.PY_TYPEVAR_QNS:
         return None
     for arg in args.named_children:
