@@ -3,6 +3,7 @@ from __future__ import annotations
 from tree_sitter import Node
 
 from ... import constants as cs
+from ..utils import safe_decode_text
 from .utils import _selector_member_name, dart_body_node
 
 
@@ -82,6 +83,41 @@ class DartTypeInferenceEngine:
                     continue
                 self._record_field(member, fields)
         return fields
+
+    def module_variable_types(self, root: Node) -> dict[str, str]:
+        # Unlike a local declaration, the annotation and declarator list
+        # are siblings in the program, separated from the next declaration
+        # by an unnamed semicolon.
+        types: dict[str, str] = {}
+        conflicts: set[str] = set()
+        returns = {
+            name: type_name
+            for node in root.named_children
+            if node.type == cs.TS_DART_FUNCTION_SIGNATURE
+            and (name := safe_decode_text(node.child_by_field_name(cs.FIELD_NAME)))
+            and (type_name := _declared_type_name(node))
+        }
+        annotation: str | None = None
+        for node in root.children:
+            if node.type == cs.CHAR_SEMICOLON:
+                annotation = None
+            elif node.type == cs.TS_DART_TYPE_IDENTIFIER:
+                annotation = safe_decode_text(node)
+            elif node.type in (
+                cs.TS_DART_INITIALIZED_IDENTIFIER_LIST,
+                cs.TS_DART_STATIC_FINAL_DECLARATION_LIST,
+            ):
+                for binding in node.named_children:
+                    parts = binding.named_children
+                    name = safe_decode_text(parts[0])
+                    held = annotation or _module_initializer(parts[1:], returns)
+                    if name and held:
+                        _record(name, held, types, conflicts)
+            elif node.type == cs.TS_DART_GETTER_SIGNATURE:
+                name = safe_decode_text(node.child_by_field_name(cs.FIELD_NAME))
+                if name and (type_name := _declared_type_name(node)):
+                    _record(name, type_name, types, conflicts)
+        return types
 
     @staticmethod
     def _record_field(member: Node, fields: dict[str, str]) -> None:
@@ -216,6 +252,38 @@ def _record_binding(
         return
     if init_base is not None and has_argument_selector and init_base[:1].isupper():
         _record(var_name, init_base, types, conflicts)
+
+
+def _module_initializer(parts: list[Node], returns: dict[str, str]) -> str | None:
+    """What a top-level variable starts as: the type `Logic()` or a function of
+    the file (`make()`) gives, or `Factory.create` for a call of a member,
+    which only the member's own declaration can type. None for anything else,
+    a longer chain (`Logic().next()`) included."""
+    parts = [part for part in parts if part.type != cs.TS_DART_CASCADE_SECTION]
+    if len(parts) == 1 and parts[0].type in (
+        cs.TS_DART_NEW_EXPRESSION,
+        cs.TS_DART_CONST_OBJECT_EXPRESSION,
+    ):
+        return next(
+            (
+                safe_decode_text(child)
+                for child in parts[0].named_children
+                if child.type == cs.TS_DART_TYPE_IDENTIFIER
+            ),
+            None,
+        )
+    if (
+        len(parts) not in (2, 3)
+        or parts[0].type != cs.TS_DART_IDENTIFIER
+        or parts[-1].type != cs.TS_DART_SELECTOR
+        or not any(c.type == cs.TS_DART_ARGUMENT_PART for c in parts[-1].named_children)
+    ):
+        return None
+    base = safe_decode_text(parts[0]) or ""
+    if len(parts) == 2:
+        return returns.get(base) or (base if base[:1].isupper() else None)
+    member = _selector_member_name(parts[1])
+    return f"{base}{cs.SEPARATOR_DOT}{member}" if member else None
 
 
 def _record_static_call(
