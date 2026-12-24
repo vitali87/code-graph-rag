@@ -119,9 +119,9 @@ class TestEmbeddingDeviceOverride:
     def test_unavailable_override_falls_back_to_auto(
         self, monkeypatch: pytest.MonkeyPatch, override: cs.EmbeddingDevice
     ) -> None:
-        import torch
-
-        from codebase_rag.embedder import _select_device
+        # Resolve the embedder's lazy imports before mocking MPS. Torch
+        # Dynamo inspects the original availability function during import.
+        from codebase_rag.embedder import _select_device, torch
 
         monkeypatch.setattr(settings, "EMBEDDING_DEVICE", override)
         with (
