@@ -385,6 +385,7 @@ class ClassIngestMixin:
     java_anon_overrides: list[tuple[str, str, str, str]]
     csharp_methods: set[str]
     csharp_override_methods: set[str]
+    csharp_override_targets: dict[str, set[str]]
     csharp_partial_groups: dict[str, list[str]]
     csharp_generic_methods: set[str]
     csharp_call_shapes: dict[str, CSharpCallShape]
@@ -399,6 +400,7 @@ class ClassIngestMixin:
     csharp_extension_methods: dict[str, list[tuple[str, str, str, int]]]
     csharp_base_kinds: dict[tuple[str, int], dict[str, str]]
     csharp_type_locations: dict[tuple[str, int], str]
+    csharp_type_positions: dict[tuple[str, int, int], str]
     go_type_locations: dict[tuple[str, int, int], tuple[str, str]]
     class_field_guard_inner: dict[str, dict[str, str]]
     class_field_element_types: dict[str, dict[str, str]]
@@ -2002,6 +2004,9 @@ class ClassIngestMixin:
             # partial declaration groups join back to these Class qns after
             # Pass 2.
             self.csharp_type_locations[(rel_path, class_start_line)] = class_qn
+            self.csharp_type_positions[
+                (rel_path, class_start_line, class_start_col)
+            ] = class_qn
             if self.csharp_base_kinds:
                 csharp_base_kinds = self.csharp_base_kinds.get(
                     (rel_path, class_start_line)
@@ -3136,6 +3141,7 @@ class ClassIngestMixin:
             mo.CSharpOverrideFacts(
                 methods=self.csharp_methods,
                 override_methods=self.csharp_override_methods,
+                targets=self.csharp_override_targets,
                 class_generic_arity=self.csharp_class_generic_arity,
                 generic_shapes=self.csharp_generic_shapes,
                 class_namespaced=self.csharp_class_namespaced,

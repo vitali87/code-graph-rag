@@ -74,6 +74,7 @@ class CSharpOverrideFacts:
     class_namespaced: Mapping[str, str] | None = None
     call_shapes: Mapping[str, CSharpCallShape] | None = None
     type_scopes: ScopeOf | None = None
+    targets: Mapping[str, set[str]] | None = None
 
 
 def methods_named(function_registry: FunctionRegistryTrieProtocol) -> MethodsNamed:
@@ -115,6 +116,10 @@ def process_all_method_overrides(
     type_scopes = TypeScopes(function_registry, module_qns)
     for method_qn in function_registry.keys():
         if function_registry[method_qn] != NodeType.METHOD:
+            continue
+        if facts.targets and (targets := facts.targets.get(method_qn)):
+            for target in sorted(targets):
+                _emit_shadow_override(ingestor, (method_qn, target))
             continue
         if _emit_csharp_explicit_override(
             method_qn,

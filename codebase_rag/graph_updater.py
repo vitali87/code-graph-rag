@@ -108,6 +108,8 @@ from .parsers.csharp import graph_facts as csharp_graph_facts
 from .parsers.csharp import utils as csharp_utils
 from .parsers.csharp.overloads import Scope
 from .parsers.csharp_frontend import find_csharp_project
+from .parsers.csharp_frontend.join import join_members
+from .parsers.csharp_frontend.schemas import MemberFacts
 from .parsers.definition_processor import DefinitionProcessor
 from .parsers.document_tier import DocumentTier, broken_link_keys
 from .parsers.endpoint_prefixes import (
@@ -2358,6 +2360,7 @@ class GraphUpdater:
         # query-operator calls join to function locations after Pass 3.
         self._csharp_partial_decls: list[list[tuple[str, int]]] = []
         self._csharp_query_calls: list[QueryCall] = []
+        self._csharp_members: MemberFacts | None = None
         # Files (re)parsed by Pass 2 this run: the only files whose
         # definition spans exist for hybrid macro-call attribution.
         self._reparsed_file_keys: set[str] = set()
@@ -2789,6 +2792,8 @@ class GraphUpdater:
         dp.csharp_external_sites.clear()
         self._csharp_partial_decls = []
         self._csharp_query_calls = []
+        self._csharp_members = None
+        dp.csharp_override_targets.clear()
 
     def _apply_semantic_facts(self, facts: SemanticFacts) -> None:
         # Copy each fact family into the processor state the existing consumers
@@ -2802,6 +2807,7 @@ class GraphUpdater:
         dp.csharp_external_sites.update(facts.external_sites)
         self._csharp_partial_decls = facts.partial_groups
         self._csharp_query_calls = facts.query_calls
+        self._csharp_members = facts.members
 
     def _run_go_frontend(self) -> None:
         # Optional go/types semantic pre-pass (issue #1179). GOTYPES/AUTO: load
@@ -3035,6 +3041,14 @@ class GraphUpdater:
             ),
             self._sink,
         )
+
+    def _join_csharp_members(self) -> None:
+        if self._csharp_members:
+            result = join_members(
+                self._csharp_members, self.factory.definition_processor
+            )
+            result.publish(self._sink, self.function_registry)
+            self._csharp_members = None
 
     def _join_csharp_partials(self) -> None:
         # Replace the directory-keyed syntactic partial grouping with the
@@ -3443,6 +3457,10 @@ class GraphUpdater:
         # Every Go type and method is registered by now, rehydrated ones
         # included, so method sets are complete (issue #2483).
         self._link_go_interfaces()
+
+        # Wait for written C# bases to resolve first: their IMPLEMENTS
+        # edges already carry source sites, and must not be duplicated.
+        self._join_csharp_members()
 
         module_impls = (
             self.factory.definition_processor.resolve_deferred_cpp_module_impls()
@@ -6993,6 +7011,7 @@ class GraphUpdater:
         )
         if rows is None:
             return
+        positions = self.factory.definition_processor.csharp_type_positions
         locations = self.factory.definition_processor.csharp_type_locations
         restored = 0
         for row in rows:
@@ -7003,6 +7022,9 @@ class GraphUpdater:
                 isinstance(path, str) and start_line is not None and isinstance(qn, str)
             ):
                 continue
+            column = _persisted_int(row.get(cs.KEY_START_COL))
+            if column is not None:
+                positions.setdefault((path, start_line, column), qn)
             key = (path, start_line)
             if key not in locations:
                 locations[key] = qn

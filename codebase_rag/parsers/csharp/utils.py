@@ -1350,7 +1350,7 @@ def _child_scope(node: Node, child: Node, inner: Node) -> Node:
         child.type == cs.TS_CSHARP_BLOCK or child.type.endswith("_statement")
     ):
         return child
-    if node.type == "switch_section" and (
+    if node.type == cs.TS_CSHARP_SWITCH_SECTION and (
         child.type == "when_clause" or child.type.endswith("_pattern")
     ):
         return node

@@ -218,6 +218,7 @@ class DefinitionProcessor(
         # interface implementations need no modifier and are unaffected.
         self.csharp_methods: set[str] = set()
         self.csharp_override_methods: set[str] = set()
+        self.csharp_override_targets: dict[str, set[str]] = {}
         # C# partial-class unification. A `partial` type split across files
         # becomes N path-distinct Class nodes; parts sharing a
         # namespace-qualified name are one logical type. Each part qn maps to
@@ -376,6 +377,7 @@ class DefinitionProcessor(
         # the reverse of the Roslyn fact keys, so partial declaration groups
         # join back to the Pass-2 Class nodes.
         self.csharp_type_locations: dict[tuple[str, int], str] = {}
+        self.csharp_type_positions: dict[tuple[str, int, int], str] = {}
         # {class_qn: {field_name: inner_type}} for Rust guard-container fields
         # (`state: Mutex<State>` -> {"state": "State"}). The field map above keeps
         # the WRAPPER; this inner is applied only when a receiver chain reaches a

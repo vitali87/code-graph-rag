@@ -145,6 +145,13 @@ _VIA_KW_KIND = VIA_KW_FORMAT.split(_VIA_SEPARATOR, 1)[0]
 _PASSTHROUGH_TOKEN_PREFIX = "\x00passthrough\x00"
 
 
+_OUTPUT_PREFIX = "\x00out\x00"
+
+
+def _output_token(callee_qn: str, ordinal: int) -> str:
+    return f"{_OUTPUT_PREFIX}{ordinal}\x00{callee_qn}"
+
+
 def _passthrough_result_token(caller_qn: str, call_node: Node) -> str:
     return f"{_PASSTHROUGH_TOKEN_PREFIX}{caller_qn}\x00{call_node.start_byte}"
 
@@ -911,6 +918,7 @@ _SWITCH_ARM_TYPES = frozenset(
         cs.TS_GO_COMMUNICATION_CASE,
         cs.TS_GO_DEFAULT_CASE,
         cs.TS_JAVA_SWITCH_RULE,
+        cs.TS_CSHARP_SWITCH_SECTION,
         cs.TS_JAVA_SWITCH_BLOCK_STATEMENT_GROUP,
         cs.TS_CPP_CASE_STATEMENT,
         cs.TS_JS_SWITCH_CASE,
@@ -1371,6 +1379,25 @@ class FlowProcessor:
         if self._acc_returns_taint:
             self._summaries[ctx.caller_qn] = self._acc_return_taint
 
+        if (
+            ctx.language == cs.SupportedLanguage.CSHARP
+            and self._resolver.type_inference.csharp_out_writes
+            and (
+                shape := self._resolver.type_inference.csharp_call_shapes.get(
+                    ctx.caller_qn
+                )
+            )
+        ):
+            # A helper can acquire a resource itself. Store each output
+            # independently of its ordinary return and the other outputs.
+            for ordinal, mode in enumerate(shape.modes):
+                if mode in (cs.CSHARP_MODE_OUT, cs.CSHARP_MODE_REF) and ordinal < len(
+                    shape.names
+                ):
+                    value = state.taint.get(shape.names[ordinal])
+                    if value and (value.origins or value.pending):
+                        self._summaries[_output_token(ctx.caller_qn, ordinal)] = value
+
     def _lean_body_statements(
         self, caller_node: Node, ctx: _FlowCtx, descriptor: LanguageDescriptor
     ) -> list[Node]:
@@ -1529,9 +1556,47 @@ class FlowProcessor:
     def _walk_flat_loop(self, node: Node, state: _LeanState, jc: _JsCtx) -> _LeanState:
         self._shield_breaks()
         try:
+            if (
+                jc.flow.language == cs.SupportedLanguage.CSHARP
+                and node.type == cs.TS_CSHARP_FOREACH_STATEMENT
+            ):
+                return self._walk_csharp_iteration(node, state, jc)
             return self._walk_flat_loop_inner(node, state, jc)
         finally:
             self._unshield_breaks()
+
+    def _walk_csharp_iteration(
+        self, node: Node, state: _LeanState, jc: _JsCtx
+    ) -> _LeanState:
+        left = node.child_by_field_name(cs.TS_FIELD_LEFT)
+        if left is None or left.type != cs.TS_CSHARP_IDENTIFIER or not left.text:
+            return self._walk_flat_loop_inner(node, state, jc)
+        name = left.text.decode(cs.ENCODING_UTF8)
+        # Only the body sees the iteration variable. Successive loops may
+        # bind the same spelling to elements from unrelated projections.
+        body = state.copy()
+        if not self._bind_csharp_value(node, name, body.taint, jc):
+            return self._walk_flat_loop_inner(node, state, jc)
+        result = self._walk_flat_loop_inner(node, body, jc)
+        result.taint.pop(name, None)
+        if name in state.taint:
+            result.taint[name] = state.taint[name]
+        return result
+
+    def _bind_csharp_value(
+        self, node: Node, name: str, tainted: _TaintMap, jc: _JsCtx
+    ) -> bool:
+        symbols = self._csharp_bind_symbols(node, name, jc)
+        if not symbols:
+            return False
+        sources: Taint | None = None
+        for symbol in symbols:
+            sources = _merge_optional_taints(sources, tainted.get(symbol))
+        if sources:
+            tainted[name] = sources
+        else:
+            tainted.pop(name, None)
+        return True
 
     def _walk_flat_loop_inner(
         self, node: Node, state: _LeanState, jc: _JsCtx
@@ -1683,12 +1748,28 @@ class FlowProcessor:
             entry = state.copy()
             if fall_in is not None:
                 entry = self._merge_lean([entry, fall_in])
+            bound: list[str] = []
+            if arm.type == cs.TS_CSHARP_SWITCH_SECTION:
+                for pattern in arm.named_children:
+                    name_node = pattern.child_by_field_name(cs.TS_FIELD_NAME)
+                    if name_node is not None and name_node.text:
+                        name = name_node.text.decode(cs.ENCODING_UTF8)
+                        if self._bind_csharp_value(pattern, name, entry.taint, jc):
+                            bound.append(name)
+            # Each break inside the arm exits the switch with the state it
+            # saw THEN (a conditional break before a later kill carries the
+            # live taint out), captured by the arm's own collector.
             self._break_exit_stack.append([])
             try:
                 arm_exit = self._walk_flat_stmt(arm, entry, jc)
             finally:
                 break_exits = self._break_exit_stack.pop() or []
             self._restore_shadows(pre_arm_shadows, jc)
+            for name in bound:
+                for path in (arm_exit, *break_exits):
+                    path.taint.pop(name, None)
+                    if name in state.taint:
+                        path.taint[name] = state.taint[name]
             exits.extend(break_exits)
             falls = index < len(arms) - 1 and _arm_falls_into_next(arm)
             if not falls:
@@ -2078,6 +2159,8 @@ class FlowProcessor:
             if jc.handles.arg_sinks:
                 self._emit_arg_handle_write(raw, node, args, handles, jc)
             return
+        if jc.flow.language == cs.SupportedLanguage.CSHARP:
+            self._apply_csharp_output_summaries(node, callee[1], tainted, jc)
         self._js_emit_arg_edges(node, callee, args, jc)
 
     def _js_emit_sink_flows(
@@ -2806,8 +2889,7 @@ class FlowProcessor:
         # written variable looks untouched and a sink fed from it has no edge.
         # Additive only, and the written argument's own prior taint is excluded
         # so a variable cannot reinforce itself.
-        writes = self._csharp_out_write_symbols(node, jc)
-        if not writes:
+        if not (writes := self._csharp_out_write_symbols(node, jc)):
             return
         inputs: Taint | None = None
         for index, (_via, taint) in enumerate(args):
@@ -2821,13 +2903,31 @@ class FlowProcessor:
         inputs = _merge_optional_taints(
             inputs, self._js_receiver_taint(node, tainted, jc)
         )
-        if inputs is None:
+        if inputs is not None:
+            for symbol in writes.values():
+                tainted[symbol] = _merge_taint(
+                    tainted.get(symbol, _EMPTY_TAINT), inputs
+                )
+
+    def _apply_csharp_output_summaries(
+        self, node: Node, callee_qn: str, tainted: _TaintMap, jc: _JsCtx
+    ) -> None:
+        inference = self._resolver.type_inference
+        if (
+            not inference.csharp_out_writes
+            or (key := self._csharp_call_site_key(node, jc)) is None
+            or not (writes := inference.csharp_out_writes.get(key))
+            or not (site := inference.csharp_call_sites.get(key))
+        ):
             return
-        for symbol in writes.values():
-            if (
-                merged := _merge_optional_taints(tainted.get(symbol), inputs)
-            ) is not None:
-                tainted[symbol] = merged
+        for index, ordinal in enumerate(site.output_ordinals):
+            if ordinal < 0 or not (symbol := writes.get(index)):
+                continue
+            token = _output_token(callee_qn, ordinal)
+            tainted[symbol] = _merge_taint(
+                tainted.get(symbol, _EMPTY_TAINT),
+                Taint(frozenset(), frozenset({token})),
+            )
 
     def _js_receiver_taint(
         self, node: Node, tainted: _TaintMap, jc: _JsCtx
@@ -4317,7 +4417,10 @@ class FlowProcessor:
             if item.startswith(_PASSTHROUGH_TOKEN_PREFIX):
                 stack.extend(self._token_pending.get(item, ()))
                 continue
-            chain.add(item)
+            if item.startswith(_OUTPUT_PREFIX):
+                chain.add(item.rsplit("\x00", 1)[-1])
+            else:
+                chain.add(item)
             summary = self._summaries.get(item)
             stack.extend(summary.pending if summary is not None else ())
         return chain
