@@ -6172,6 +6172,12 @@ class GraphUpdater:
         # @property defined elsewhere would otherwise drop.
         if row.get(cs.KEY_IS_PROPERTY):
             self.function_registry.mark_property(qn)
+        elif (
+            isinstance(path := row.get(cs.KEY_PATH), str)
+            and path.endswith(cs.EXT_DART)
+            and cs.TS_SET_ACCESSOR_KEYWORD in _stored_strings(row.get(cs.KEY_MODIFIERS))
+        ):
+            self.function_registry.mark_setter(qn)
         self._rehydrate_js_ts_modifiers(qn, row)
         # Restore the abstract mark of a member that never runs (a TS
         # `abstract` member, an @abstractmethod stub): without it, an untyped

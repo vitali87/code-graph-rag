@@ -551,6 +551,7 @@ _DART_NON_READ_PARENT_TYPES = (
     frozenset(
         {
             cs.TS_DART_LABEL,
+            cs.TS_DART_FORMAL_PARAMETER,
             cs.TS_DART_UNCONDITIONAL_ASSIGNABLE_SELECTOR,
             cs.TS_DART_CONDITIONAL_ASSIGNABLE_SELECTOR,
             cs.TS_DART_CASCADE_SELECTOR,
@@ -956,6 +957,11 @@ def _dart_is_bare_read(node: Node) -> bool:
         return False
     parent = node.parent
     if parent is None or parent.type in _DART_NON_READ_PARENT_TYPES:
+        return False
+    if (
+        parent.type == cs.TS_DART_ASSIGNABLE_EXPRESSION
+        and parent.named_child_count == 1
+    ):
         return False
     if parent.type == cs.TS_DART_FOR_LOOP_PARTS:
         # The FIRST identifier of a for-in is the loop BINDER, not a read;
@@ -4284,7 +4290,8 @@ class CallProcessor:
                 root_node,
                 module_qn,
                 queries[language][cs.QUERY_CONFIG],
-                self._resolver.function_registry.property_names(),
+                self._resolver.function_registry.property_names()
+                | self._resolver.function_registry.setter_names(),
             )
         if language == cs.SupportedLanguage.PYTHON or language in _JS_TS_LANGUAGES:
             self._ingest_py_js_module_references(
@@ -7281,8 +7288,9 @@ class CallProcessor:
         # (wonderous' _enableVideo/startYr family).
         if language == cs.SupportedLanguage.DART and (
             dart_prop_names := self._resolver.function_registry.property_names()
+            | self._resolver.function_registry.setter_names()
         ):
-            self._ingest_dart_getter_reads(
+            self._ingest_dart_accesses(
                 caller_node,
                 caller_spec,
                 caller_qn,
@@ -7538,7 +7546,7 @@ class CallProcessor:
             if (
                 kind not in (cs.NodeLabel.FUNCTION, cs.NodeLabel.METHOD)
                 or target not in registry
-                or registry.is_property(target)
+                or self._is_accessor_variant(target)
             ):
                 continue
             self._site_node = site
@@ -14523,7 +14531,7 @@ class CallProcessor:
         local_var_types: dict[str, str] | None,
     ) -> tuple[bool, list[str]]:
         registry = self._resolver.function_registry
-        if language == cs.SupportedLanguage.DART and registry.is_property(res_qn):
+        if language == cs.SupportedLanguage.DART and self._is_accessor_variant(res_qn):
             return True, []
         if language not in _JS_TS_LANGUAGES:
             return False, []
@@ -15596,7 +15604,7 @@ class CallProcessor:
         return False
 
     @_site_scoped
-    def _ingest_dart_getter_reads(
+    def _ingest_dart_accesses(
         self,
         caller_node: Node,
         caller_spec: tuple[str, str, str],
@@ -15607,17 +15615,10 @@ class CallProcessor:
         lang_config: LanguageSpec,
         prop_names: set[str],
     ) -> None:
-        # Emit a REFERENCES edge (a read is not an invocation; the call graph
-        # stays invocation-only) from the caller to each getter it reads:
-        # bare identifiers resolve against the enclosing class (implicit
-        # this), member selectors reassemble their receiver chain and resolve
-        # through receiver typing. Registry-guarded: only resolutions landing
-        # on a MARKED property emit, so unrelated same-name locals or
-        # functions never fabricate an edge. Nested closures are walked (a
-        # Dart lambda's reads attribute to the enclosing method, matching the
-        # flat-attribute call pass), so their parameters join the shadow set.
+        # Each access has its own source span, including both sides
+        # of `x.value = x.value + 1`. A compound assignment has one
+        # span but two targets. Nested closures share their caller.
         class_types = lang_config.class_node_types
-        seen: set[str] = set()
 
         # The grammar splits a definition into a signature node and a SIBLING
         # function_body: the signature holds no reads, so walk the body.
@@ -15646,16 +15647,14 @@ class CallProcessor:
                 continue
             if is_module_scope and _dart_is_owned_function_body(node):
                 continue
-            read_name = self._dart_read_name(node, prop_names, shadow_spans)
-            if read_name:
-                self._emit_dart_property_read(
-                    read_name,
+            if access := self._dart_access(node, prop_names, shadow_spans):
+                self._emit_dart_access(
+                    access,
                     caller_spec,
                     caller_qn,
                     module_qn,
                     local_var_types,
                     class_context,
-                    seen,
                     node.start_byte,
                 )
             stack.extend(node.children)
@@ -15696,7 +15695,6 @@ class CallProcessor:
         )
         if not prop_names:
             return
-        seen: set[str] = set()
         shadow_cell: list[dict[str, list[tuple[int, int]]]] = []
 
         def shadow_spans() -> dict[str, list[tuple[int, int]]]:
@@ -15729,42 +15727,46 @@ class CallProcessor:
                 continue
             if _dart_is_owned_function_body(node):
                 continue
-            read_name = self._dart_read_name(node, prop_names, shadow_spans)
-            if read_name:
-                self._emit_dart_property_read(
-                    read_name,
+            if access := self._dart_access(node, prop_names, shadow_spans):
+                self._emit_dart_access(
+                    access,
                     caller_spec,
                     caller_qn,
                     module_qn,
                     local_var_types,
                     class_ctx,
-                    seen,
                     node.start_byte,
                 )
             stack.extend(node.children)
 
-    def _dart_read_name(
+    def _dart_access(
         self,
         node: Node,
         prop_names: set[str],
         shadow_spans: Callable[[], dict[str, list[tuple[int, int]]]],
-    ) -> str | None:
-        # The dotted name this node READS, or None: member selectors and
-        # cascades reassemble their receiver chain; a bare identifier counts
-        # only when no in-scope local/parameter shadows it.
-        node_type = node.type
-        if node_type == cs.TS_DART_SELECTOR:
+    ) -> dart_utils.DartAccess | None:
+        if node.type == cs.TS_DART_ASSIGNABLE_EXPRESSION:
+            access = dart_utils.dart_write(node)
+            if (
+                access
+                and node.named_child_count == 1
+                and not self._dart_unshadowed_name(node, prop_names, shadow_spans)
+            ):
+                return None
+        elif node.type == cs.TS_DART_CASCADE_SECTION:
+            access = dart_utils.dart_cascade_access(node)
+        elif node.type == cs.TS_DART_SELECTOR:
             if self._dart_is_shadowed_construction(node, shadow_spans):
                 return None
-            read_name = dart_utils.dart_member_read_name(node)
-        elif node_type == cs.TS_DART_CASCADE_SECTION:
-            read_name = dart_utils.dart_cascade_read_name(node)
-        elif node_type == cs.TS_DART_IDENTIFIER and _dart_is_bare_read(node):
-            read_name = self._dart_unshadowed_name(node, prop_names, shadow_spans)
+            name = dart_utils.dart_member_read_name(node)
+            access = dart_utils.DartAccess(name) if name else None
+        elif node.type == cs.TS_DART_IDENTIFIER and _dart_is_bare_read(node):
+            name = self._dart_unshadowed_name(node, prop_names, shadow_spans)
+            return dart_utils.DartAccess(name) if name else None
         else:
             return None
-        if read_name and read_name.rsplit(cs.SEPARATOR_DOT, 1)[-1] in prop_names:
-            return read_name
+        if access and access.name.rsplit(cs.SEPARATOR_DOT, 1)[-1] in prop_names:
+            return access
         return None
 
     def _dart_is_shadowed_construction(
@@ -15804,22 +15806,20 @@ class CallProcessor:
             return None
         return name
 
-    def _emit_dart_property_read(
+    def _emit_dart_access(
         self,
-        read_name: str,
+        access: dart_utils.DartAccess,
         caller_spec: tuple[str, str, str],
         caller_qn: str,
         module_qn: str,
         local_var_types: dict[str, str] | None,
         class_context: str | None,
-        seen: set[str],
-        call_point: int | None = None,
+        call_point: int,
     ) -> None:
-        if read_name in seen:
-            return
+        read_name = access.name
         registry = self._resolver.function_registry
         res_qn: str | None = None
-        # A bare read inside a class binds the OWNING class's member first:
+        # A bare access inside a class binds the owning member first:
         # the trie fallback is name-global and would pick a same-named getter
         # from whichever class sorts first (a module-caller's caller_qn
         # carries no class to guide it).
@@ -15836,18 +15836,23 @@ class CallProcessor:
                 caller_qn,
                 language=cs.SupportedLanguage.DART,
                 call_point=call_point,
+                require_bound_receiver=access.writes,
             )
             if not resolved:
                 return
             res_qn = resolved[1]
-        if not registry.is_property(res_qn) or res_qn == caller_qn:
-            return
-        seen.add(read_name)
-        self._emit_rel(
-            caller_spec,
-            cs.RelationshipType.REFERENCES,
-            (cs.NodeLabel.METHOD, cs.KEY_QUALIFIED_NAME, res_qn),
-        )
+        # A getter/setter pair shares a natural name and one @line
+        # suffix. Its declaration order cannot decide which accessor ran.
+        for target in registry.variants(res_qn):
+            if target != caller_qn and (
+                (access.reads and registry.is_property(target))
+                or (access.writes and registry.is_setter(target))
+            ):
+                self._emit_rel(
+                    caller_spec,
+                    cs.RelationshipType.REFERENCES,
+                    (cs.NodeLabel.METHOD, cs.KEY_QUALIFIED_NAME, target),
+                )
 
     def _dart_shadow_spans(
         self,

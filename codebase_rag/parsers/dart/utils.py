@@ -839,35 +839,78 @@ def dart_tearoff_values(scope: Node, body: Node | None) -> Iterator[tuple[Node, 
                 yield value, name
 
 
-def dart_cascade_read_name(section: Node) -> str | None:
-    """The dotted name a cascade member READ targets (`m..startYr`), or None.
+class DartAccess(NamedTuple):
+    name: str
+    reads: bool = True
+    writes: bool = False
 
-    A pure read section holds ONLY cascade_selector children: an
-    argument_part marks an invocation the call pass owns, and any other
-    child (an assignment's RHS) marks a WRITE targeting the setter. The
-    shared base receiver is reassembled exactly like a cascade call's.
-    """
-    if any(
-        child.type != cs.TS_DART_CASCADE_SELECTOR for child in section.named_children
-    ):
+
+def dart_write(node: Node) -> DartAccess | None:
+    """The assignment target, excluding indices and members inside the RHS."""
+    parent = node.parent
+    if not parent or not node.named_children:
         return None
-    parts = [
-        name
-        for child in section.named_children
-        if (name := _first_identifier_text(child)) is not None
-    ]
+    if parent.type == cs.TS_DART_ASSIGNMENT_EXPRESSION:
+        if parent.child_by_field_name(cs.FIELD_LEFT) != node:
+            return None
+        operator = parent.child_by_field_name(cs.FIELD_OPERATOR)
+        reads = operator is not None and operator.type != cs.CHAR_EQUALS
+    elif parent.type in (cs.TS_DART_POSTFIX_EXPRESSION, cs.TS_DART_UNARY_EXPRESSION):
+        reads = True
+    else:
+        return None
+    last = node.named_children[-1]
+    if last.type == cs.TS_DART_IDENTIFIER:
+        name = decode_node_text(last.text) if last.text else None
+    elif last.type in (
+        cs.TS_DART_UNCONDITIONAL_ASSIGNABLE_SELECTOR,
+        cs.TS_DART_CONDITIONAL_ASSIGNABLE_SELECTOR,
+    ):
+        member = _first_identifier_text(last)
+        base = last.prev_named_sibling
+        receiver = (
+            [cs.KEYWORD_SUPER]
+            if base is not None and base.type == cs.TS_DART_SUPER
+            else _walk_chain(base, allow_calls=True, allow_ambiguous=True)
+        )
+        if receiver is None or not member:
+            return None
+        name = _assemble_chain([*receiver, member])
+    else:
+        return None
+    return DartAccess(name, reads, True) if name else None
+
+
+def dart_cascade_access(section: Node) -> DartAccess | None:
+    """A direct cascade read or write, using the base shared by its sections."""
+    parts: list[str] = []
+    operator = None
+    for child in section.children:
+        if not child.is_named:
+            if child.type.endswith(cs.CHAR_EQUALS):
+                operator = child.type
+                break
+            continue
+        if child.type not in (
+            cs.TS_DART_CASCADE_SELECTOR,
+            cs.TS_DART_UNCONDITIONAL_ASSIGNABLE_SELECTOR,
+            cs.TS_DART_CONDITIONAL_ASSIGNABLE_SELECTOR,
+        ) or not (name := _first_identifier_text(child)):
+            return None
+        parts.append(name)
     if not parts:
         return None
     base = section.prev_named_sibling
     while base is not None and base.type == cs.TS_DART_CASCADE_SECTION:
         base = base.prev_named_sibling
-    # allow_calls: a call-result cascade (`getMarker()..startYr`) keeps its
-    # `()` hop so the resolver types the receiver from the callee's declared
-    # return type, exactly like a plain chained read.
-    receiver = _walk_chain(base, allow_calls=True)
+    receiver = _walk_chain(base, allow_calls=True, allow_ambiguous=True)
     if receiver is None:
         return None
-    return _assemble_chain([*receiver, *parts])
+    return DartAccess(
+        _assemble_chain([*receiver, *parts]),
+        reads=operator != cs.CHAR_EQUALS,
+        writes=operator is not None,
+    )
 
 
 def dart_return_type_name(node: Node) -> str | None:
@@ -1148,7 +1191,7 @@ def dart_binding_name_and_rhs(node: Node) -> tuple[str | None, list[Node]]:
     name: str | None = None
     for child in node.children[:eq_index]:
         target = child
-        if target.type == "assignable_expression":
+        if target.type == cs.TS_DART_ASSIGNABLE_EXPRESSION:
             target = next(
                 (c for c in target.named_children if c.type == cs.TS_DART_IDENTIFIER),
                 target,
