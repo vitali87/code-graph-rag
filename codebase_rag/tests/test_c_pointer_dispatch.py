@@ -298,3 +298,33 @@ def test_user_file_named_like_the_pointer_cache_is_preserved(
         {cs.C_POINTER_FILES_FILENAME: content, "foo.c": "int foo(void) {return 1;}"},
     )
     assert (temp_repo / cs.C_POINTER_FILES_FILENAME).read_text() == content
+
+
+def test_lambda_init_capture_only_rebinds_the_pointer_inside_the_body(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _index(
+        temp_repo,
+        mock_ingestor,
+        {
+            "capture.cpp": """using Hook = void (*)();
+void outer() {}
+void inner() {}
+void visit() {
+    Hook cb = outer;
+    auto call = [cb = inner] { cb(); };
+    auto param = [](Hook cb) { cb(); };
+    auto copy = [cb = cb] { cb(); };
+    cb();
+}
+""",
+        },
+    )
+    assert _targets(mock_ingestor, "capture.visit", 6) == {
+        ("capture.inner", "heuristic")
+    }
+    assert not _targets(mock_ingestor, "capture.visit", 7)
+    for line in (8, 9):
+        assert _targets(mock_ingestor, "capture.visit", line) == {
+            ("capture.outer", "heuristic")
+        }
