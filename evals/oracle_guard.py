@@ -16,7 +16,7 @@ import typer
 from loguru import logger
 
 from . import logs as ls
-from .oracles import NodeOracleUnavailable
+from .oracles import OracleUnavailable
 
 
 def require_oracle(
@@ -52,7 +52,7 @@ def require_oracle(
 def oracle_unavailable_exits() -> Generator[None]:
     try:
         yield
-    except NodeOracleUnavailable as unavailable:
+    except OracleUnavailable as unavailable:
         # `require_oracle` cannot catch this one. On a clean checkout the
         # dependencies are not installed when the guard runs, so it honestly
         # answers "cannot tell yet"; the toolchain's real verdict only exists

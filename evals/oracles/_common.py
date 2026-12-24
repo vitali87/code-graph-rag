@@ -24,9 +24,13 @@ from ..types_defs import (
 )
 
 
+class OracleUnavailable(RuntimeError):
+    """A toolchain probe passed but the tool could not produce usable results."""
+
+
 # The node-backed oracles (Lua, PHP, Ruby, TypeScript/JavaScript) all shell
 # out to the same toolchain, so they share one availability probe.
-class NodeOracleUnavailable(RuntimeError):
+class NodeOracleUnavailable(OracleUnavailable):
     """This node toolchain cannot run the oracle, learned after installing.
 
     A real exception rather than `pytest.skip`, which the oracle runner used

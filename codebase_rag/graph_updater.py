@@ -2859,6 +2859,24 @@ class GraphUpdater:
             )
         )
 
+    def _run_dart_frontend(self, files: Sequence[tuple[Path, str]]) -> None:
+        bindings = self.factory.import_processor.dart_analyzer
+        bindings.prepare(None)
+        if settings.DART_FRONTEND == cs.DartFrontend.TREESITTER:
+            return
+        frontend = FRONTENDS.get(cs.SupportedLanguage.DART)
+        selected = [path for path, _ in files if path.suffix == cs.EXT_DART]
+        if not frontend or not selected:
+            return
+        facts = frontend.run(self.repo_path, selected)
+        if facts.checked_files:
+            bindings.prepare(facts)
+            logger.info(
+                "Dart analyzer checked {files} files and resolved {calls} calls",
+                files=len(facts.checked_files),
+                calls=len(facts.resolved_call_sites),
+            )
+
     def _run_rust_frontend(self, files: Sequence[tuple[Path, str]]) -> None:
         bindings = self.factory.import_processor.rust_scip
         bindings.prepare(None)
@@ -3398,6 +3416,9 @@ class GraphUpdater:
         """
         # First: every module of the run is named now, and everything below
         # (inheritance, Pass 3) resolves through the import map.
+        self.factory.import_processor.dart_analyzer.join(
+            self.factory.definition_processor.function_locations
+        )
         self.factory.import_processor.ts_bindings.join(
             self.factory.definition_processor.function_locations
         )
@@ -6259,6 +6280,17 @@ class GraphUpdater:
                 ts_col,
                 label,
                 qn,
+            )
+        if (
+            settings.DART_FRONTEND != cs.DartFrontend.TREESITTER
+            and node_type in (NodeType.CLASS, NodeType.INTERFACE, NodeType.ENUM)
+            and isinstance(dart_path := row.get(cs.KEY_PATH), str)
+            and dart_path.endswith(cs.EXT_DART)
+            and isinstance(dart_line := row.get(cs.KEY_START_LINE), int)
+            and isinstance(dart_col := row.get(cs.KEY_START_COL), int)
+        ):
+            self.factory.import_processor.dart_analyzer.register_type(
+                self._recorded_module_qn(dart_path), dart_line, dart_col, label, qn
             )
         if (
             settings.RUST_FRONTEND != cs.RustFrontend.TREESITTER
@@ -10739,6 +10771,8 @@ class GraphUpdater:
         plan = self._plan_module_names(
             eligible_files, scan.changed_entries, modules_fresh=modules_fresh
         )
+        if any(path.suffix == cs.EXT_DART for path, *_ in scan.changed_entries):
+            self._run_dart_frontend(eligible_files)
         if settings.RUST_FRONTEND != cs.RustFrontend.TREESITTER and any(
             path.suffix == cs.EXT_RS for path, *_ in scan.changed_entries
         ):
@@ -14078,6 +14112,11 @@ class GraphUpdater:
             spec = get_language_spec(path.suffix)
             if spec is not None and isinstance(spec.language, cs.SupportedLanguage):
                 touched_languages.add(spec.language)
+        if (
+            cs.SupportedLanguage.DART in touched_languages
+            and settings.DART_FRONTEND != cs.DartFrontend.TREESITTER
+        ):
+            self._run_dart_frontend(self._walked_files())
         if (
             cs.SupportedLanguage.RUST in touched_languages
             and settings.RUST_FRONTEND != cs.RustFrontend.TREESITTER

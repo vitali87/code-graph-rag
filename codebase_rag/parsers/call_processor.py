@@ -7977,6 +7977,18 @@ class CallProcessor:
                 # out the unresolved this.method() fallback.
                 self._ingest_unresolved_call(ctx, call_node, "")
             return
+        if ctx.language == cs.SupportedLanguage.DART and (
+            dart := self._resolver.import_processor.dart_analyzer.call(
+                ctx.module_qn, call_node
+            )
+        ):
+            if dart.target:
+                self._ingest_resolved_call(
+                    ctx, call_node, call_name or dart.target[1], dart.target
+                )
+            else:
+                self._ingest_unresolved_call(ctx, call_node, "")
+            return
         if ctx.language == cs.SupportedLanguage.RUST and (
             rust := self._resolver.import_processor.rust_scip.call(
                 ctx.module_qn, call_node

@@ -2186,6 +2186,7 @@ def ingest_method(
     pending_endpoints: list | None = None,
     type_fact_sink: list | None = None,
     parameter_type_sink: list | None = None,
+    generator: str | None = None,
     member_aliases: tuple[str, ...] = (),
 ) -> str | None:
     # Returns the registered method qn (post register_unique_qn, so with any
@@ -2290,6 +2291,9 @@ def ingest_method(
     )
 
     logger.debug(logs.METHOD_FOUND.format(name=method_name, qn=method_qn))
+    if generator:
+        method_props[cs.KEY_GENERATED] = True
+        method_props[cs.KEY_GENERATOR] = generator
     ingestor.ensure_node_batch(cs.NodeLabel.METHOD, method_props)
     # AFTER the Method node is queued: a batch flush writes nodes before
     # relationships, and a HAS_PARAMETER whose owner is still pending would

@@ -28,6 +28,7 @@ from ..parser_loader import grammar_installed
 from ..parsers import (
     cpp_frontend,
     csharp_frontend,
+    dart_frontend,
     go_frontend,
     java_frontend,
     php_frontend,
@@ -233,6 +234,15 @@ def frontend_catalog() -> list[FrontendEntry]:
             cs.TsFrontend.TREESITTER,
             ts_frontend.resolve_ts_frontend,
             ts_frontend.ts_frontend_available,
+        ),
+        _frontend_entry(
+            cs.FrontendName.DART,
+            (cs.SupportedLanguage.DART,),
+            cs.SETTING_DART_FRONTEND,
+            settings.DART_FRONTEND,
+            cs.DartFrontend.TREESITTER,
+            dart_frontend.resolve_dart_frontend,
+            dart_frontend.dart_frontend_available,
         ),
         _frontend_entry(
             cs.FrontendName.SCIP,

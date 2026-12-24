@@ -1019,6 +1019,25 @@ The remaining tail is documented, not scoped away:
   frontend for parse fidelity but needs its own call-edge recall work before it is a
   drop-in improvement.
 
+## Multi-language retrieval (Dart) — Dart CALLS vs `package:analyzer`
+
+Install Dart SDK 3.11 or later. From the repository root, run
+
+```bash
+uv run python -m evals.dart_retrieval --target /path/to/app --out-dir /tmp/dart-eval
+```
+
+The [Dart analyzer](../docs/architecture/language-frontends.md#dart) provides
+declarations, owners, bases and resolved calls for the oracle. The measured
+graph always uses `DART_FRONTEND=treesitter` to keep this comparison
+independent. Only analyzer-covered files and first-party declarations enter
+the score. It counts distinct pairs of caller file and simple callee name.
+Overloads and repeated calls in the same file can therefore collapse.
+
+On the pinned Equatable reference with Dart 3.14.4, 12 covered files yielded
+55 true positives, two false positives and one missed call (F1 0.9735).
+See `dart_retrieval_scores.csv` in the output directory for the local result.
+
 ## Multi-language retrieval (Scala) — Scala CALLS vs `scalameta`
 
 The same harness applied to Scala: for each first-party Scala `def`, which files

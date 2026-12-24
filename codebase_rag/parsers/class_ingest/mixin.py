@@ -1171,6 +1171,15 @@ class ClassIngestMixin:
         the indexed tree, and dropping it would lose a syntactic inheritance
         fact the source declares.
         """
+        if (
+            entry.language == cs.SupportedLanguage.DART
+            and (parents := self.import_processor.dart_analyzer.bases(entry))
+            is not None
+        ):
+            if parents:
+                return parents[0]
+            raw = entry.parent_qn.removeprefix(f"{entry.module_qn}{cs.SEPARATOR_DOT}")
+            return self._externalize_written_base(raw, entry.language)
         if entry.language == cs.SupportedLanguage.RUST and (
             rust_trait := self.import_processor.rust_scip.trait(entry)
         ):
@@ -1708,6 +1717,14 @@ class ClassIngestMixin:
             # Go's base type of an embedded field is T for both T and
             # *T. Preserve the spelling that identifies its package.
             class_props[cs.KEY_BASE_TYPES] = list(embedded)
+        if language == cs.SupportedLanguage.DART:
+            bindings = self.import_processor.dart_analyzer
+            bindings.register_type(
+                module_qn, class_start_line, class_start_col, str(node_type), class_qn
+            )
+            if generator := bindings.generator(module_qn, class_node):
+                class_props[cs.KEY_GENERATED] = True
+                class_props[cs.KEY_GENERATOR] = generator
         self.ingestor.ensure_node_batch(node_type, class_props)
         self.function_registry[class_qn] = node_type
         if language == cs.SupportedLanguage.LEAN:
@@ -2710,6 +2727,11 @@ class ClassIngestMixin:
                 pending_endpoints=self.pending_endpoints,
                 type_fact_sink=self.pending_type_facts,
                 parameter_type_sink=self.pending_parameter_types,
+                generator=self.import_processor.dart_analyzer.generator(
+                    module_qn, method_node
+                )
+                if module_qn and language == cs.SupportedLanguage.DART
+                else None,
                 member_aliases=member_aliases.get(method_node.id, ()),
             )
             if ingested_qn is not None:
