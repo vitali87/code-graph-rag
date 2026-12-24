@@ -18,7 +18,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::reexports::{Tables, Walk};
+use super::reexports::{Members, Tables, Walk};
 use crate::engine::merge::registry::last_part;
 use crate::engine::merge::Registry;
 
@@ -220,30 +220,46 @@ pub struct Deferred {
     pub child: String,
     pub module_qn: String,
     pub parent: String,
+    /// The base as the class writes it (`written_ref`).
+    pub written: String,
     pub base_index: usize,
 }
 
 /// What stage 6 reads besides the registry: the search over it, the
-/// re-export walk's tables, the modules a missing file's import named
-/// (`_js_missing_file_modules`), and the project's name.
+/// re-export walk's tables, the locals each module binds a whole module to
+/// (`binds_js_whole_module`), and the project's name.
 pub struct Stage<'a> {
     pub search: Search<'a>,
     pub tables: &'a Tables<'a>,
-    pub missing: &'a HashSet<String>,
+    pub whole: &'a Members<'a>,
     pub project_name: &'a str,
 }
 
 impl Stage<'_> {
-    /// `ImportProcessor.follow_js_reexports`: an import of a missing
-    /// file's module goes nowhere.
-    fn follow(&self, qualified_name: &str) -> Result<String, super::reexports::WalkBudgetExceeded> {
-        let module_qn = qualified_name
-            .rfind(DOT)
-            .map_or("", |at| &qualified_name[..at]);
-        if self.missing.contains(module_qn) && !self.tables.modules.contains_key(module_qn) {
-            return Ok(qualified_name.to_owned());
-        }
-        Walk::new(self.tables).try_follow(qualified_name)
+    /// `ImportProcessor.follow_js_reexports`.
+    fn follow(
+        &self,
+        qualified_name: &str,
+        member: bool,
+    ) -> Result<String, super::reexports::WalkBudgetExceeded> {
+        Walk::new(self.tables).try_follow(qualified_name, member)
+    }
+
+    fn binds_whole_module(&self, module_qn: &str, name: &str) -> bool {
+        self.whole
+            .get(module_qn)
+            .is_some_and(|names| names.contains(name))
+    }
+
+    /// Whether a base written `Base` or `ns.Base` reads a property of a
+    /// module's object (`_js_reexport_target`).
+    fn reads_member(&self, entry: &Deferred) -> bool {
+        let (head, dotted) = match entry.written.split_once(DOT) {
+            Some((head, _)) => (head, true),
+            None => (entry.written.as_str(), false),
+        };
+        self.tables.is_member_import(&entry.module_qn, head)
+            || (dotted && self.binds_whole_module(&entry.module_qn, head))
     }
 
     fn mapped(&self, module_qn: &str, name: &str) -> Option<&String> {
@@ -262,7 +278,7 @@ impl Stage<'_> {
         if self.search.is_base(&entry.parent) {
             return Ok(Some(entry.parent.clone()));
         }
-        let followed = self.follow(&entry.parent)?;
+        let followed = self.follow(&entry.parent, self.reads_member(entry))?;
         if followed != entry.child && self.search.is_base(&followed) {
             return Ok(Some(followed));
         }
@@ -320,7 +336,9 @@ impl Stage<'_> {
             return Ok(None);
         };
         let candidate = format!("{bound}{DOT}{tail}");
-        let member = self.follow(&candidate)?;
+        let reads_member = self.tables.is_member_import(&entry.module_qn, head)
+            || self.binds_whole_module(&entry.module_qn, head);
+        let member = self.follow(&candidate, reads_member)?;
         let private = member == candidate && self.tables.private.contains(&member);
         Ok((member != entry.child && self.search.is_base(&member) && !private).then_some(member))
     }

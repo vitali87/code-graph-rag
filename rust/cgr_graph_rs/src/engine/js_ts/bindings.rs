@@ -308,13 +308,16 @@ fn import_local(part: Node<'_>) -> Option<Node<'_>> {
     }
     let parent = part.parent()?;
     (part.kind() == sx::IDENTIFIER
-        && (parent.kind() == sx::IMPORT_CLAUSE || parent.kind() == sx::NAMESPACE_IMPORT))
-        .then_some(part)
+        && matches!(
+            parent.kind(),
+            sx::IMPORT_CLAUSE | sx::IMPORT_REQUIRE_CLAUSE | sx::NAMESPACE_IMPORT
+        ))
+    .then_some(part)
 }
 
 fn import_statement_names(statement: Node<'_>, source: &[u8], out: &mut Vec<String>) {
     for clause in named_children(statement) {
-        if clause.kind() != sx::IMPORT_CLAUSE {
+        if !matches!(clause.kind(), sx::IMPORT_CLAUSE | sx::IMPORT_REQUIRE_CLAUSE) {
             continue;
         }
         for part in subtree(clause) {

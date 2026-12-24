@@ -257,9 +257,11 @@ class TestTheRunsExportTablesAreTheEngines:
 
     def test_the_tables_hold_every_kind_of_export(self, tmp_path: Path) -> None:
         # The repositories hold a local, a re-exported and a namespace
-        # export, an ESM default and a direct CommonJS export.
+        # export, a property destructured from another module's object, an ESM
+        # default and a direct CommonJS export.
         files = {
             **ISSUE_FILES,
+            **FOLD_CORNERS["bases_through_export_assignments"],
             **{f"cjs/{path}": text for path, text in CASES["direct_named"][0].items()},
         }
         _python, rust, _made = _indexed_both_ways(files, tmp_path, _emptied)
@@ -274,6 +276,7 @@ class TestTheRunsExportTablesAreTheEngines:
             ("JsExport", True),
             ("JsExport", False),
             ("JsNamespaceExport", False),
+            ("JsMemberExport", False),
         }
         assert (
             defaults[f"{_PROJECT}.src.lib.math.mul"]

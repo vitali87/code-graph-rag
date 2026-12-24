@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use super::{split_last, Id, Step, Tables, Walk, CUT_WALK_BUDGET, DEFAULT, DOT, WILDCARD};
-use crate::engine::js_ts::tables::{Export, ExportKind, Exports};
+use super::{split_last, Id, Members, Step, Tables, Walk, CUT_WALK_BUDGET, DEFAULT, DOT, WILDCARD};
+use crate::engine::js_ts::tables::{Export, ExportKind, Exports, ASSIGNED};
 use crate::engine::merge::{Label, Module, Registry};
 
 /// How many barrels a generated chain holds: far deeper than a test
@@ -27,16 +27,37 @@ const BUDGET: Duration = Duration::from_secs(10);
 const ALIASES: usize = 50_000;
 
 /// A barrel graph: each module's `export *` sources, the definitions
-/// registered with each module's exports of its own, by module name.
+/// registered with each module's exports of its own, by module name, the
+/// locals destructured from a module's object, each `(module, local)`, and
+/// the modules a missing file's import named.
 #[derive(Default)]
 struct Graph {
     imports: BTreeMap<String, Vec<(String, String)>>,
     exports: HashMap<String, Exports>,
     modules: BTreeMap<String, Module>,
     registry: Registry,
+    members: Vec<(String, String)>,
+    missing: HashSet<String>,
 }
 
 impl Graph {
+    /// `f` over the walk's tables.
+    fn read<T>(&self, private: &HashSet<String>, f: impl FnOnce(&Tables<'_>) -> T) -> T {
+        let mut members = Members::new();
+        for (module_qn, local) in &self.members {
+            members.entry(module_qn).or_default().insert(local);
+        }
+        f(&Tables::new(
+            &self.imports,
+            &self.exports,
+            &self.modules,
+            &self.registry,
+            private,
+            &members,
+            &self.missing,
+        ))
+    }
+
     fn module(&mut self, module_qn: &str) {
         let module = Module {
             path: format!("{}.ts", module_qn.replace('.', "/")),
@@ -78,10 +99,15 @@ impl Graph {
     /// `export { <original> as <name> } from ...` in `barrel`, leading to
     /// `target`.
     fn reexport(&mut self, barrel: &str, name: &str, target: &str) {
+        self.export(barrel, name, target, ExportKind::Reexport);
+    }
+
+    /// `export` of `name` for `target` in `barrel`, as `kind`.
+    fn export(&mut self, barrel: &str, name: &str, target: &str, kind: ExportKind) {
         self.module(barrel);
         let export = Export {
             target: target.to_owned(),
-            kind: ExportKind::Reexport,
+            kind,
         };
         self.exports
             .entry(barrel.to_owned())
@@ -91,15 +117,8 @@ impl Graph {
 
     /// `export { <name> }` in `module_qn`, of its own binding `binding`.
     fn local(&mut self, module_qn: &str, name: &str, binding: &str) {
-        self.module(module_qn);
-        let export = Export {
-            target: format!("{module_qn}.{binding}"),
-            kind: ExportKind::Local,
-        };
-        self.exports
-            .entry(module_qn.to_owned())
-            .or_default()
-            .push((name.to_owned(), export));
+        let target = format!("{module_qn}.{binding}");
+        self.export(module_qn, name, &target, ExportKind::Local);
     }
 
     /// `import { <name> } from ...` in `module_qn`, bound to `target`.
@@ -132,20 +151,21 @@ impl Graph {
     /// Where the import of `qualified_name` leads, within `BUDGET`, and how
     /// many steps its walk entered.
     fn walked(&self, qualified_name: &str) -> (String, usize) {
-        let private = HashSet::new();
-        let tables = Tables::new(
-            &self.imports,
-            &self.exports,
-            &self.modules,
-            &self.registry,
-            &private,
-        );
-        let started = Instant::now();
-        let mut walk = Walk::new(&tables);
-        let reached = walk.follow(qualified_name);
-        let elapsed = started.elapsed();
-        assert!(elapsed < BUDGET, "{elapsed:?}");
-        (reached, walk.entered)
+        self.read(&HashSet::new(), |tables| {
+            let started = Instant::now();
+            let mut walk = Walk::new(tables);
+            let reached = walk.follow(qualified_name);
+            let elapsed = started.elapsed();
+            assert!(elapsed < BUDGET, "{elapsed:?}");
+            (reached, walk.entered)
+        })
+    }
+
+    /// Where `qualified_name` leads read as a property of a module's object.
+    fn property(&self, qualified_name: &str) -> String {
+        self.read(&HashSet::new(), |tables| {
+            Walk::new(tables).try_follow(qualified_name, true).unwrap()
+        })
     }
 
     /// Where the import of `qualified_name` leads, within `BUDGET`; where
@@ -153,35 +173,29 @@ impl Graph {
     /// the walk held: its trail at its longest, and what its cut walks
     /// keep, each shared trail once.
     fn held(&self, qualified_name: &str) -> (String, String, usize) {
-        let private = HashSet::new();
-        let tables = Tables::new(
-            &self.imports,
-            &self.exports,
-            &self.modules,
-            &self.registry,
-            &private,
-        );
-        let started = Instant::now();
-        let mut walk = Walk::new(&tables);
-        let reached = walk.follow(qualified_name);
-        let elapsed = started.elapsed();
-        assert!(elapsed < BUDGET, "{elapsed:?}");
-        let mut trails = HashSet::new();
-        let kept: usize = walk
-            .cut
-            .values()
-            .map(|cut| {
-                let first = trails.insert(Rc::as_ptr(&cut.trail).cast::<Id>());
-                cut.met.len() + if first { cut.trail.len() } else { 0 }
-            })
-            .sum();
-        let mut python = Recursive {
-            tables: &tables,
-            path: HashSet::new(),
-            settled: HashMap::new(),
-        };
-        let expected = python.follow(qualified_name).0;
-        (reached, expected, walk.longest + kept)
+        self.read(&HashSet::new(), |tables| {
+            let started = Instant::now();
+            let mut walk = Walk::new(tables);
+            let reached = walk.follow(qualified_name);
+            let elapsed = started.elapsed();
+            assert!(elapsed < BUDGET, "{elapsed:?}");
+            let mut trails = HashSet::new();
+            let kept: usize = walk
+                .cut
+                .values()
+                .map(|cut| {
+                    let first = trails.insert(Rc::as_ptr(&cut.trail).cast::<Id>());
+                    cut.met.len() + if first { cut.trail.len() } else { 0 }
+                })
+                .sum();
+            let mut python = Recursive {
+                tables,
+                path: HashSet::new(),
+                settled: HashMap::new(),
+            };
+            let expected = python.follow(qualified_name, false).0;
+            (reached, expected, walk.longest + kept)
+        })
     }
 }
 
@@ -208,21 +222,14 @@ fn each_of_many_names_a_barrel_re_exports_is_found_without_reading_its_exports_w
         graph.class("proj.lib", &format!("C{k}"));
         graph.reexport("proj.barrel", &format!("A{k}"), &format!("proj.lib.C{k}"));
     }
-    let private = HashSet::new();
-    let tables = Tables::new(
-        &graph.imports,
-        &graph.exports,
-        &graph.modules,
-        &graph.registry,
-        &private,
-    );
-
-    let started = Instant::now();
-    for k in 0..ALIASES {
-        let reached = Walk::new(&tables).follow(&format!("proj.barrel.A{k}"));
-        assert_eq!(reached, format!("proj.lib.C{k}"));
-    }
-    let elapsed = started.elapsed();
+    let elapsed = graph.read(&HashSet::new(), |tables| {
+        let started = Instant::now();
+        for k in 0..ALIASES {
+            let reached = Walk::new(tables).follow(&format!("proj.barrel.A{k}"));
+            assert_eq!(reached, format!("proj.lib.C{k}"));
+        }
+        started.elapsed()
+    });
 
     assert!(elapsed < BUDGET, "{elapsed:?}");
 }
@@ -532,6 +539,94 @@ fn a_step_a_cycle_leads_back_to_is_walked_again_on_each_path() {
     assert_eq!(graph.follow("proj.e.X"), "proj.e.X");
 }
 
+// `export = ...` and the property named `default` (review on #4093).
+
+/// `obj` with `export = { default: named, add }` and a default import of it
+/// passed on by `barrel`.
+fn assigned_object() -> Graph {
+    let mut graph = Graph::default();
+    graph.define("p.obj.named");
+    graph.define("p.obj.add");
+    graph.export("p.obj", ASSIGNED, "p.obj", ExportKind::Namespace);
+    graph.local("p.obj", DEFAULT, "named");
+    graph.local("p.obj", "add", "add");
+    graph
+}
+
+#[test]
+fn a_default_import_reads_the_whole_export_assignment() {
+    let graph = assigned_object();
+
+    assert_eq!(graph.follow("p.obj.default"), "p.obj");
+    assert_eq!(graph.follow("p.obj.="), "p.obj");
+    // Read as a property, `default` is the object's own.
+    assert_eq!(graph.property("p.obj.default"), "p.obj.named");
+    // Neither reading changes any other name.
+    assert_eq!(graph.follow("p.obj.add"), "p.obj.add");
+    assert_eq!(graph.property("p.obj.add"), "p.obj.add");
+}
+
+#[test]
+fn a_barrel_passes_on_whether_it_destructured_the_default() {
+    // `import whole from "./obj"; export { whole }` beside
+    // `const { default: picked } = require("./obj"); export { picked }`, and
+    // `module.exports = { passed }` of a destructured one.
+    let mut graph = assigned_object();
+    graph.import("p.barrel", "whole", "p.obj.default");
+    graph.local("p.barrel", "whole", "whole");
+    graph.import("p.barrel", "picked", "p.obj.default");
+    graph
+        .members
+        .push(("p.barrel".to_owned(), "picked".to_owned()));
+    graph.local("p.barrel", "picked", "picked");
+    graph.export("p.barrel", "passed", "p.obj.default", ExportKind::Member);
+    graph.reexport("p.barrel", "again", "p.obj.default");
+
+    assert_eq!(graph.follow("p.barrel.whole"), "p.obj");
+    assert_eq!(graph.follow("p.barrel.again"), "p.obj");
+    assert_eq!(graph.follow("p.barrel.picked"), "p.obj.named");
+    assert_eq!(graph.follow("p.barrel.passed"), "p.obj.named");
+}
+
+#[test]
+fn a_star_passes_on_neither_the_default_nor_the_whole_module() {
+    let mut graph = assigned_object();
+    graph.star("p.barrel", "p.obj");
+
+    for name in ["p.barrel.default", "p.barrel.="] {
+        assert_eq!(graph.follow(name), name);
+    }
+    assert_eq!(graph.follow("p.barrel.add"), "p.obj.add");
+}
+
+#[test]
+fn a_definition_a_star_reached_is_not_looked_up_as_an_export_again() {
+    // `src` exports its `Impl` as `Pub`, and another module's `Other` as
+    // `Impl`: `Pub` through a barrel is `Impl`, not what `src.Impl` exports.
+    let mut graph = Graph::default();
+    graph.star("p.barrel", "p.src");
+    graph.define("p.src.Impl");
+    graph.local("p.src", "Pub", "Impl");
+    graph.reexport("p.src", "Impl", "p.other.Other");
+    graph.class("p.other", "Other");
+
+    assert_eq!(graph.follow("p.barrel.Pub"), "p.src.Impl");
+}
+
+#[test]
+fn a_barrel_that_names_a_missing_file_does_not_reach_a_folders_index() {
+    // `export { X } from "./lib.js"` with no such file, beside
+    // `lib/index.ts`: the specifier names a file, not the folder (#3661).
+    let mut graph = Graph::default();
+    graph.reexport("p.barrel", "X", "p.lib.X");
+    graph.class("p.lib.index", "X");
+    assert_eq!(graph.follow("p.barrel.X"), "p.lib.index.X");
+
+    graph.missing.insert("p.lib".to_owned());
+
+    assert_eq!(graph.follow("p.barrel.X"), "p.lib.X");
+}
+
 // ------------------------------------------------------------ Python's walk
 
 /// Python's `_ReexportWalk` before #4017: a call per star source and
@@ -543,8 +638,25 @@ struct Recursive<'a> {
 }
 
 impl Recursive<'_> {
-    fn follow(&mut self, qualified_name: &str) -> (String, bool) {
-        let mut step = Step::export(qualified_name.to_owned());
+    fn reached(&self, qualified_name: String, member: bool) -> Step {
+        Step {
+            member: self.effective_member(&qualified_name, member),
+            ..Step::export(qualified_name)
+        }
+    }
+
+    fn effective_member(&self, qualified_name: &str, member: bool) -> bool {
+        let Some((module_qn, name)) = split_last(qualified_name).filter(|_| member) else {
+            return false;
+        };
+        match self.tables.js_ts_module(module_qn) {
+            Some(barrel) => name == DEFAULT && self.tables.export(&barrel, ASSIGNED).is_some(),
+            None => self.effective_member(module_qn, member),
+        }
+    }
+
+    fn follow(&mut self, qualified_name: &str, member: bool) -> (String, bool) {
+        let mut step = self.reached(qualified_name.to_owned(), member);
         let mut entered = Vec::new();
         let mut cut = false;
         while !self.tables.registry.contains(&step.qn)
@@ -593,28 +705,38 @@ impl Recursive<'_> {
     fn next(&mut self, step: &Step) -> (Option<Step>, bool) {
         if step.local {
             let (module_qn, name) = split_last(&step.qn).unwrap_or(("", &step.qn));
+            let member = self.tables.is_member_import(module_qn, name);
             let imported = self.tables.imported(module_qn, name);
-            return (imported.map(|target| Step::export(target.clone())), false);
+            let following = imported.map(|target| self.reached(target.clone(), member));
+            return (following, false);
         }
         let Some((module_qn, name)) = split_last(&step.qn) else {
             return (None, false);
         };
+        if self.tables.missing.contains(module_qn) && !self.tables.modules.contains_key(module_qn) {
+            return (None, false);
+        }
         let Some(barrel) = self.tables.js_ts_module(module_qn) else {
-            let (namespace, cut) = self.follow(module_qn);
+            let (namespace, cut) = self.follow(module_qn, step.member);
             if namespace == module_qn || self.tables.js_ts_module(&namespace).is_none() {
                 return (None, cut);
             }
-            return (Some(Step::export(format!("{namespace}{DOT}{name}"))), cut);
+            let following = self.reached(format!("{namespace}{DOT}{name}"), true);
+            return (Some(following), cut);
         };
-        if let Some(export) = self.tables.export(&barrel, name) {
+        let whole =
+            !step.member && name == DEFAULT && self.tables.export(&barrel, ASSIGNED).is_some();
+        let lookup = if whole { ASSIGNED } else { name };
+        if let Some(export) = self.tables.export(&barrel, lookup) {
+            let reached = self.reached(export.target.clone(), export.kind == ExportKind::Member);
             let step = Step {
-                qn: export.target.clone(),
                 local: export.kind == ExportKind::Local,
                 module: export.kind == ExportKind::Namespace,
+                ..reached
             };
             return (Some(step), false);
         }
-        if name == DEFAULT {
+        if name == DEFAULT || name == ASSIGNED {
             return (None, false);
         }
         let sources: Vec<String> = self
@@ -630,7 +752,7 @@ impl Recursive<'_> {
         let mut cut = false;
         for source in sources {
             let exported = format!("{source}{DOT}{name}");
-            let (target, branch_cut) = self.follow(&exported);
+            let (target, branch_cut) = self.follow(&exported, false);
             cut = cut || branch_cut;
             let registered =
                 self.tables.registry.contains(&target) && !self.tables.private.contains(&target);
@@ -643,10 +765,13 @@ impl Recursive<'_> {
         let star = (reached.len() == 1)
             .then(|| reached.into_iter().next())
             .flatten();
-        let following = star.map(|star| Step {
-            module: self.tables.modules.contains_key(&star),
-            qn: star,
-            local: false,
+        let following = star.map(|star| {
+            let module = self.tables.modules.contains_key(&star);
+            Step {
+                local: !module,
+                module,
+                ..Step::export(star)
+            }
         });
         (following, cut)
     }
@@ -670,7 +795,8 @@ impl Random {
 
 /// How many random graphs the walk is held to Python's on.
 const GRAPHS: usize = 4_000;
-/// The names a random graph's modules define, export and import.
+/// The names a random graph's modules define, export and import; each also
+/// exports `=` at times, as `export = ...` does.
 const NAMES: [&str; 4] = ["x", "y", "default", "ns"];
 
 /// A random graph of up to ten modules: some names defined, some of those
@@ -700,7 +826,7 @@ fn random_graph(random: &mut Random) -> (Graph, HashSet<String>, Vec<String>) {
         }
     }
     for module in &modules {
-        for name in NAMES {
+        for name in NAMES.into_iter().chain([ASSIGNED]) {
             let other = &modules[random.below(modules.len())];
             let export = match random.below(10) {
                 0 => (
@@ -712,6 +838,10 @@ fn random_graph(random: &mut Random) -> (Graph, HashSet<String>, Vec<String>) {
                     ExportKind::Reexport,
                 ),
                 3 => (other.clone(), ExportKind::Namespace),
+                4 => (
+                    format!("{other}.{}", NAMES[random.below(4)]),
+                    ExportKind::Member,
+                ),
                 _ => continue,
             };
             let (target, kind) = export;
@@ -728,7 +858,13 @@ fn random_graph(random: &mut Random) -> (Graph, HashSet<String>, Vec<String>) {
         for name in NAMES {
             if random.one_in(4) {
                 let other = &modules[random.below(modules.len())];
-                let target = format!("{other}.{}", NAMES[random.below(4)]);
+                let target = match random.below(6) {
+                    0 => format!("{other}.{ASSIGNED}"),
+                    _ => format!("{other}.{}", NAMES[random.below(4)]),
+                };
+                if random.one_in(3) {
+                    graph.members.push((module.clone(), name.to_owned()));
+                }
                 graph
                     .imports
                     .entry(module.clone())
@@ -740,7 +876,8 @@ fn random_graph(random: &mut Random) -> (Graph, HashSet<String>, Vec<String>) {
     let asked = modules
         .iter()
         .flat_map(|module| {
-            ["x", "y", "default", "z", "ns.x", "ns.y"].map(|name| format!("{module}.{name}"))
+            ["x", "y", "default", "=", "z", "ns.x", "ns.y", "ns.default"]
+                .map(|name| format!("{module}.{name}"))
         })
         .collect();
     (graph, private, asked)
@@ -752,25 +889,23 @@ fn the_walk_answers_as_pythons_on_random_barrel_graphs() {
     let mut differences = Vec::new();
     for _ in 0..GRAPHS {
         let (graph, private, asked) = random_graph(&mut random);
-        let tables = Tables::new(
-            &graph.imports,
-            &graph.exports,
-            &graph.modules,
-            &graph.registry,
-            &private,
-        );
-        for qualified_name in asked {
-            let mut python = Recursive {
-                tables: &tables,
-                path: HashSet::new(),
-                settled: HashMap::new(),
-            };
-            let expected = python.follow(&qualified_name).0;
-            let found = Walk::new(&tables).follow(&qualified_name);
-            if found != expected {
-                differences.push((qualified_name, expected, found));
+        graph.read(&private, |tables| {
+            let asked = asked.iter().flat_map(|name| [(name, false), (name, true)]);
+            for (qualified_name, member) in asked {
+                let mut python = Recursive {
+                    tables,
+                    path: HashSet::new(),
+                    settled: HashMap::new(),
+                };
+                let expected = python.follow(qualified_name, member).0;
+                let found = Walk::new(tables)
+                    .try_follow(qualified_name, member)
+                    .unwrap();
+                if found != expected {
+                    differences.push((qualified_name.clone(), member, expected, found));
+                }
             }
-        }
+        });
     }
     assert!(
         differences.is_empty(),
@@ -809,16 +944,10 @@ fn a_diamond_chain_past_the_cut_walk_budget_stops_at_the_work_limit() {
     graph.star(&last, "proj.def");
     graph.class("proj.def", "Base");
 
-    let private = HashSet::new();
-    let tables = Tables::new(
-        &graph.imports,
-        &graph.exports,
-        &graph.modules,
-        &graph.registry,
-        &private,
-    );
     let started = Instant::now();
-    let outcome = Walk::new(&tables).try_follow("proj.l0.Base");
+    let outcome = graph.read(&HashSet::new(), |tables| {
+        Walk::new(tables).try_follow("proj.l0.Base", false)
+    });
     let elapsed = started.elapsed();
 
     assert_eq!(outcome, Err(super::WalkBudgetExceeded));

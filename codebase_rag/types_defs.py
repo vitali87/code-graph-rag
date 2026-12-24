@@ -1196,8 +1196,8 @@ class JsTsClassParents(NamedTuple):
 class JsTsImports(NamedTuple):
     """One JS/TS module's import tables as the import processor fills them:
     its import map, each binding's site, the names it imports from a
-    non-standard scheme and from a workspace package, the imports that bind
-    no local name (a side-effect import, an `export * as ns`) with their
+    non-standard scheme and from a workspace package, the locals it
+    destructured from a module's object, the imports that bind no local name (a side-effect import, an `export * as ns`) with their
     sites, the relative specifiers naming no file, and the IMPORTS edges the
     CommonJS destructuring fallback defers."""
 
@@ -1205,6 +1205,7 @@ class JsTsImports(NamedTuple):
     sites: dict[str, PropertyDict]
     bare: frozenset[str]
     package: frozenset[str]
+    members: frozenset[str]
     unbound: Sequence[tuple[str, PropertyDict]]
     unresolved: Sequence[str]
     missing: Sequence[str]
@@ -1228,7 +1229,8 @@ class JsTsDefinitionFile(NamedTuple):
 class JsTsExport(NamedTuple):
     """What a name a JS/TS module exports stands for: the binding, and
     whether that is one of the module's own (`local`), another module's
-    export (`reexport`) or a whole module (`namespace`)."""
+    export (`reexport`), a whole module (`namespace`) or a property
+    destructured from another module's object (`member`)."""
 
     target: str
     kind: str

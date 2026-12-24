@@ -1036,7 +1036,8 @@ fn many_re_exports_of_nothing_publish_none_of_the_module_s_imports() {
     let mapping = imports::build(MODULE_QN, &steps, resolve).mapping;
     assert_eq!(mapping.len(), MANY / 1000);
 
-    let table = timed(|| tables::export_table(MODULE_QN, &statements, None, &mapping, resolve));
+    let table =
+        timed(|| tables::export_table(MODULE_QN, &statements, None, &mapping, &[], resolve));
 
     assert_eq!(table, Vec::new());
 }
@@ -1296,13 +1297,14 @@ fn export_table_of(grammar: Grammar, source: &str) -> tables::Exports {
             (request.clone(), target)
         })
         .collect();
-    let mapping = super::imports::build(MODULE_QN, &read, |request| &targets[request]).mapping;
+    let imports = super::imports::build(MODULE_QN, &read, |request| &targets[request]);
     timed(|| {
         tables::export_table(
             MODULE_QN,
             &statements,
             commonjs.as_deref(),
-            &mapping,
+            &imports.mapping,
+            &imports.members,
             |request| &targets[request],
         )
     })
@@ -1350,6 +1352,40 @@ fn a_re_export_whose_source_names_no_module_publishes_nothing() {
             ("z", "proj.b.y", Reexport),
             ("w", "proj.a.x", Reexport),
             ("v", "proj.m.v", Local),
+        ]
+    );
+}
+
+#[test]
+fn an_export_assignment_publishes_the_whole_module_or_the_name_it_assigns() {
+    use tables::ExportKind::{Local, Member, Namespace, Reexport};
+    let object = concat!(
+        "import Lib = require('./lib');\nclass Named {}\n",
+        "export = { /* why */ default: Named, Lib } as const;\n",
+    );
+    assert_eq!(
+        exports(&export_table(object)),
+        [
+            ("=", "proj.m", Namespace),
+            ("default", "proj.m.Named", Local),
+            ("Lib", "proj.lib.=", Reexport),
+        ]
+    );
+    let name = "class Box {}\nexport = /* why */ (Box);\n";
+    assert_eq!(exports(&export_table(name)), [("=", "proj.m.Box", Local)]);
+    // A name a `require` was destructured into is passed on as a property.
+    let passed = concat!(
+        "const { default: picked } = require('./obj');\nconst obj = require('./obj');\n",
+        "const { add } = obj;\nmodule.exports = { picked, obj, add };\n",
+    );
+    assert_eq!(
+        exports(&export_table_of(Grammar::JavaScript, passed)),
+        [
+            ("picked", "proj.obj.default", Member),
+            ("obj", "proj.obj", Reexport),
+            // Its declaration is no `require`, so the walk reads the module's
+            // own binding, which the import map holds.
+            ("add", "proj.m.add", Local),
         ]
     );
 }
@@ -1615,6 +1651,25 @@ fn an_import_assignment_binds_what_the_module_assigns() {
         .map(|(_, site)| site.imported.as_deref())
         .collect();
     assert_eq!(imported, [Some("="), Some("default")]);
+}
+
+#[test]
+fn a_local_destructured_from_a_modules_object_is_a_member_until_it_is_bound_again() {
+    let members = |source: &str| import_tables(Grammar::JavaScript, source).members;
+    let source = concat!(
+        "const { a, b: c } = require('./m');\n",
+        "const whole = require('./m');\n",
+        "import * as ns from './m';\n",
+        "import def, { named } from './m';\n",
+        "const { d } = whole;\nconst { e } = ns;\nconst { f } = a;\n",
+        "const { g } = named;\nconst { h } = def;\n",
+    );
+    // Out of a whole module or of such a property; out of an ES import,
+    // which names an export, no.
+    assert_eq!(members(source), ["a", "c", "d", "e", "f"]);
+    let rebound = "var { a, b } = require('./m');\nvar a = require('./n');\n\
+                   import { b } from './n';\n";
+    assert_eq!(members(rebound), [""; 0]);
 }
 
 #[test]

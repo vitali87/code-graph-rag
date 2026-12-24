@@ -33,9 +33,10 @@ so a difference names the stage at which the two part.
 
 From format version 3 it also holds JS/TS's own tables
 (docs/reports/PHASE4_JSTS.md, section 7): what each module exports under each
-name, and whether that is one of its own bindings, another module's export or
-a whole module; the sources of each module's `export *` statements, in the
-order its import map holds them; each module's ESM default export and its
+name, and whether that is one of its own bindings, another module's export, a
+whole module, or a property destructured from another module's object; the
+sources of each module's `export *` statements, in the order its import map
+holds them; each module's ESM default export and its
 CommonJS whole-module export (`module.exports = function`); each workspace
 package's name and folder; each tsconfig or jsconfig file found, in the
 order found, with its own `paths` aliases and, where it is the file its
@@ -60,7 +61,7 @@ from . import constants as cs
 from .canonical_graph import canonical_json
 from .language_spec import get_language_for_extension
 from .parsers.go.builds import ALWAYS, canonical_text
-from .parsers.js_ts.reexports import JsExport, JsNamespaceExport
+from .parsers.js_ts.reexports import JsExport, JsMemberExport, JsNamespaceExport
 from .parsers.notebook import is_notebook_path
 from .types_defs import (
     GoProjectIndex,
@@ -243,6 +244,8 @@ def _go_lines(
 def _js_export_kind(export: JsExport) -> cs.JsExportKind:
     if isinstance(export, JsNamespaceExport):
         return cs.JsExportKind.NAMESPACE
+    if isinstance(export, JsMemberExport):
+        return cs.JsExportKind.MEMBER
     return cs.JsExportKind.LOCAL if export.local else cs.JsExportKind.REEXPORT
 
 

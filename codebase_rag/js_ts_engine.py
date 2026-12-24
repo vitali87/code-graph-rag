@@ -112,7 +112,7 @@ from .engine_frame import (
 from .go_engine import GoPendingFacts, GoRowsGate, pending_facts
 from .language_spec import get_language_for_extension
 from .parsers.class_ingest.base_targets import base_target_kinds
-from .parsers.js_ts.reexports import JsExport, JsNamespaceExport
+from .parsers.js_ts.reexports import JsExport, JsMemberExport, JsNamespaceExport
 from .parsers.native_trees import rules as tree_rules
 from .services import IngestorProtocol
 from .types_defs import (
@@ -499,7 +499,7 @@ def _definition_file(file: engine_frame.RawJsTsFile) -> JsTsDefinitionFile:
 
 
 def _imports(raw: engine_frame.RawJsTsImports) -> JsTsImports:
-    mapping, sites, bare, package, unbound, unresolved, missing = raw
+    mapping, sites, bare, package, members, unbound, unresolved, missing = raw
     return JsTsImports(
         dict(mapping),
         {
@@ -508,6 +508,7 @@ def _imports(raw: engine_frame.RawJsTsImports) -> JsTsImports:
         },
         frozenset(bare),
         frozenset(package),
+        frozenset(members),
         [
             (target, _site_props(site, alias, imported))
             for target, site, alias, imported in unbound
@@ -729,6 +730,8 @@ def _js_export(export: JsTsExport) -> JsExport:
     match export.kind:
         case cs.JsExportKind.NAMESPACE:
             return JsNamespaceExport(export.target, local=False)
+        case cs.JsExportKind.MEMBER:
+            return JsMemberExport(export.target, local=False)
         case cs.JsExportKind.LOCAL:
             return JsExport(export.target, local=True)
         case _:

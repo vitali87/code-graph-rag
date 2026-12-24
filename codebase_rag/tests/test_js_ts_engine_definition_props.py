@@ -108,7 +108,11 @@ from codebase_rag.parsers.class_ingest.base_targets import base_target_kinds
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
 from codebase_rag.parsers.import_processor import ImportProcessor
 from codebase_rag.parsers.js_ts import ingest, module_system
-from codebase_rag.parsers.js_ts.reexports import JsExport, JsNamespaceExport
+from codebase_rag.parsers.js_ts.reexports import (
+    JsExport,
+    JsMemberExport,
+    JsNamespaceExport,
+)
 from codebase_rag.services import IngestorProtocol
 from codebase_rag.tests.js_ts_engine_corpus import (
     generated_definition_sources,
@@ -417,6 +421,40 @@ FOLD_CORNERS: dict[str, dict[str, str | bytes]] = {
             "import * as lib from './lib';\nclass A extends Thing {}\n"
             "class B extends AnimalBase {}\nclass C extends ns.Animal {}\n"
             "class D extends lib.Thing {}\nclass E extends lib.Private {}\n"
+        ),
+    },
+    # What `export = ...` assigns, read whole by an import assignment and a
+    # default import, and the property of it named `default`, read by a
+    # destructured `require` and through a CommonJS barrel passing it on.
+    "bases_through_export_assignments": {
+        "box.ts": "class Box {}\nexport = Box;\n",
+        "obj.ts": (
+            "class Named {}\nclass Add {}\n"
+            "export = { /* the default */ default: Named, Add };\n"
+        ),
+        "passing.js": (
+            "const { default: Picked, Add } = require('./obj');\n"
+            "module.exports = { Picked, Add };\n"
+        ),
+        "app.ts": (
+            "import Whole = require('./box');\nimport Box from './box';\n"
+            "import ops = require('./obj');\nimport Obj from './obj';\n"
+            "import { Picked } from './passing';\n"
+            "class A extends Whole {}\nclass B extends Box {}\n"
+            "class C extends ops.Add {}\nclass D extends Obj {}\n"
+            "class E extends Picked {}\n"
+        ),
+        "main.js": (
+            "const { default: Named } = require('./obj');\n"
+            "const obj = require('./obj');\nconst { Add } = obj;\n"
+            "class F extends Named {}\nclass G extends obj.default {}\n"
+            "class H extends Add {}\nclass I extends obj.Add {}\n"
+        ),
+        "mixins.ts": (
+            "const { default: Named } = require('./obj');\n"
+            "import Other from './obj';\n"
+            "function mix(...bases: unknown[]) { return class {}; }\n"
+            "class J extends mix(Named, mix(Other)) {}\n"
         ),
     },
     # The function a direct `module.exports = function f` exports is no ES
@@ -865,6 +903,7 @@ def _tables_of(processor: ImportProcessor, module_qn: str) -> JsTsImports:
         },
         frozenset(processor.js_ts_bare_imports.get(module_qn, ())),
         frozenset(processor.js_ts_package_imports.get(module_qn, ())),
+        frozenset(processor.js_member_imports.get(module_qn, ())),
         [
             (target, dict(site))
             for target, site in processor._js_unbound_imports.get(module_qn, [])
@@ -1437,6 +1476,8 @@ def _registry_differences(read: Read) -> list[str]:
 def _js_export_kind(export: JsExport) -> str:
     if isinstance(export, JsNamespaceExport):
         return str(cs.JsExportKind.NAMESPACE)
+    if isinstance(export, JsMemberExport):
+        return str(cs.JsExportKind.MEMBER)
     return str(cs.JsExportKind.LOCAL if export.local else cs.JsExportKind.REEXPORT)
 
 

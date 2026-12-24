@@ -2608,12 +2608,13 @@ fn js_ts_index_tuple<'py>(
 
 /// A module's import tables as they cross to Python (see
 /// `js_ts::imports::Imports`): the map, each binding's site `(local,
-/// site, alias, imported)`, the bare and package imports, the imports that
-/// bind no local name `(target, site, alias, imported)`, the unresolved
+/// site, alias, imported)`, the bare and package imports, the locals
+/// destructured from a module's object, the imports that bind no local name `(target, site, alias, imported)`, the unresolved
 /// specifiers and the edges the missing patterns defer.
 type JsTsImportsTuple = (
     Vec<(String, String)>,
     Vec<(String, SiteTuple, Option<String>, Option<String>)>,
+    Vec<String>,
     Vec<String>,
     Vec<String>,
     Vec<(String, SiteTuple, Option<String>, Option<String>)>,
@@ -2633,6 +2634,7 @@ fn js_ts_imports_tuple(imports: js_ts_imports::Imports) -> JsTsImportsTuple {
         named(imports.sites),
         imports.bare,
         imports.package,
+        imports.members,
         named(imports.unbound),
         imports.unresolved,
         imports.missing,

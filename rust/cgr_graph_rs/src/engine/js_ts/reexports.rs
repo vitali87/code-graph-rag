@@ -28,7 +28,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
-use super::tables::{Export, ExportKind, Exports};
+use super::tables::{Export, ExportKind, Exports, ASSIGNED};
 use super::Grammar;
 use crate::engine::merge::{Module, Registry};
 
@@ -43,9 +43,15 @@ const WILDCARD: char = '*';
 /// A default export's name (`cs.TS_EXPORT_DEFAULT`).
 const DEFAULT: &str = "default";
 
+/// The locals each module destructured from a module's object
+/// (`js_member_imports`), by module.
+pub type Members<'a> = HashMap<&'a str, HashSet<&'a str>>;
+
 /// What the walk reads: the import maps and export tables by module, the
-/// modules by name, the registry, and the definitions their modules do not
-/// export (`is_module_private`); and each module's exports, bindings and
+/// locals bound to a property of a module's object, the modules by name, the
+/// registry, the definitions their modules do not export
+/// (`is_module_private`), and the modules a missing file's import named
+/// (`_js_missing_file_modules`); and each module's exports, bindings and
 /// `export *` sources by name, made once for every walk over the tables, as
 /// Python's dicts answer them: a barrel of many names read whole for each
 /// of many bases costs the square of their number.
@@ -55,6 +61,8 @@ pub struct Tables<'a> {
     pub modules: &'a BTreeMap<String, Module>,
     pub registry: &'a Registry,
     pub private: &'a HashSet<String>,
+    pub members: &'a Members<'a>,
+    pub missing: &'a HashSet<String>,
     lookup: Lookup<'a>,
 }
 
@@ -104,6 +112,8 @@ impl<'a> Tables<'a> {
         modules: &'a BTreeMap<String, Module>,
         registry: &'a Registry,
         private: &'a HashSet<String>,
+        members: &'a Members<'a>,
+        missing: &'a HashSet<String>,
     ) -> Tables<'a> {
         Tables {
             imports,
@@ -111,6 +121,8 @@ impl<'a> Tables<'a> {
             modules,
             registry,
             private,
+            members,
+            missing,
             lookup: Lookup::new(imports, exports),
         }
     }
@@ -129,6 +141,39 @@ impl<'a> Tables<'a> {
 
     fn export(&self, barrel: &str, name: &str) -> Option<&'a Export> {
         self.lookup.exports.get(barrel)?.get(name).copied()
+    }
+
+    /// `is_js_member_import`: whether `name` in `module_qn` was destructured
+    /// from a module's object.
+    pub fn is_member_import(&self, module_qn: &str, name: &str) -> bool {
+        self.members
+            .get(module_qn)
+            .is_some_and(|names| names.contains(name))
+    }
+
+    /// Whether an import named `module_qn` by a file that is not there, and
+    /// no module took the name: a specifier with an extension names no
+    /// directory's index (#3661).
+    fn names_missing_file(&self, module_qn: &str) -> bool {
+        self.missing.contains(module_qn) && !self.modules.contains_key(module_qn)
+    }
+
+    /// `_effective_member`: whether reading the name as a property rather
+    /// than an import changes where it leads, which only a `.default` of a
+    /// module with an `export =` does. Every other step keeps `member`
+    /// unset, so that a walk meets it as the one step it is.
+    fn effective_member(&self, qualified_name: &str, member: bool) -> bool {
+        if !member {
+            return false;
+        }
+        let mut current = qualified_name;
+        while let Some((module_qn, name)) = split_last(current) {
+            if let Some(barrel) = self.js_ts_module(module_qn) {
+                return name == DEFAULT && self.export(&barrel, ASSIGNED).is_some();
+            }
+            current = module_qn;
+        }
+        false
     }
 
     /// What `module_qn`'s import map binds `name` to.
@@ -154,11 +199,14 @@ fn split_last(qualified_name: &str) -> Option<(&str, &str)> {
 
 /// A name the walk reached: a module's export, one of its own bindings
 /// (`local`), or a whole module a namespace export names (`module`).
+/// `member` reads a module's `default` as the property of that name, where an
+/// import of it reads what `export = ...` assigns.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Step {
     qn: String,
     local: bool,
     module: bool,
+    member: bool,
 }
 
 impl Step {
@@ -167,6 +215,7 @@ impl Step {
             qn,
             local: false,
             module: false,
+            member: false,
         }
     }
 }
@@ -330,9 +379,9 @@ struct Frame {
 }
 
 impl Frame {
-    fn new(qualified_name: String) -> Frame {
+    fn new(step: Step) -> Frame {
         Frame {
-            step: Step::export(qualified_name),
+            step,
             places: Vec::new(),
             walks: Vec::new(),
             waited: Walked::default(),
@@ -365,7 +414,7 @@ impl Frame {
 /// or another walk to wait for first.
 enum Next {
     Step(Option<Step>),
-    Walk(Wait, String),
+    Walk(Wait, Step),
 }
 
 /// One lookup's walk.
@@ -415,9 +464,14 @@ impl<'a> Walk<'a> {
     }
 
     /// Where the import of `qualified_name` leads, or `Err(WalkBudgetExceeded)`
-    /// if the lookup reaches `WALK_STEP_BUDGET`.
-    pub fn try_follow(&mut self, qualified_name: &str) -> Result<String, WalkBudgetExceeded> {
-        let mut frames = vec![Frame::new(qualified_name.to_owned())];
+    /// if the lookup reaches `WALK_STEP_BUDGET`. `member` says that the name
+    /// was read as a property of a module's object.
+    pub fn try_follow(
+        &mut self,
+        qualified_name: &str,
+        member: bool,
+    ) -> Result<String, WalkBudgetExceeded> {
+        let mut frames = vec![Frame::new(self.reached(qualified_name.to_owned(), member))];
         while let Some(frame) = frames.last_mut() {
             match self.run(frame) {
                 Ok(Some(nested)) => {
@@ -452,13 +506,23 @@ impl<'a> Walk<'a> {
     /// lookup to finish within `WALK_STEP_BUDGET`).
     #[cfg(test)]
     pub fn follow(&mut self, qualified_name: &str) -> String {
-        self.try_follow(qualified_name)
+        self.try_follow(qualified_name, false)
             .expect("re-export walk exceeded WALK_STEP_BUDGET")
+    }
+
+    /// The step at a module's export of `qualified_name`, read as `member`
+    /// where that makes a difference.
+    fn reached(&self, qualified_name: String, member: bool) -> Step {
+        let member = self.tables.effective_member(&qualified_name, member);
+        Step {
+            member,
+            ..Step::export(qualified_name)
+        }
     }
 
     /// The frame's walk carried on until it ends (None) or must wait for
     /// the walk of the name given.
-    fn run(&mut self, frame: &mut Frame) -> Result<Option<String>, WalkBudgetExceeded> {
+    fn run(&mut self, frame: &mut Frame) -> Result<Option<Step>, WalkBudgetExceeded> {
         if !matches!(frame.wait, Wait::Running) {
             return Ok(None);
         }
@@ -631,13 +695,13 @@ impl<'a> Walk<'a> {
 
     /// What a walk the frame waited for reached, `target`: the frame takes
     /// it in and goes on, or waits for the next star source's walk, named.
-    fn deliver(&mut self, frame: &mut Frame, target: String, walked: Walked) -> Option<String> {
+    fn deliver(&mut self, frame: &mut Frame, target: String, walked: Walked) -> Option<Step> {
         frame.waited.join(walked);
         match std::mem::replace(&mut frame.wait, Wait::Running) {
             Wait::Namespace { module_qn, name } => {
                 let following = (target != module_qn
                     && self.tables.js_ts_module(&target).is_some())
-                .then(|| Step::export(format!("{target}{DOT}{name}")));
+                .then(|| self.reached(format!("{target}{DOT}{name}"), true));
                 frame.waited();
                 frame.take(following);
                 None
@@ -661,7 +725,7 @@ impl<'a> Walk<'a> {
                         next,
                         reached,
                     };
-                    return Some(nested);
+                    return Some(Step::export(nested));
                 }
                 frame.waited();
                 frame.take(self.star_step(reached));
@@ -693,13 +757,16 @@ impl<'a> Walk<'a> {
         if step.local {
             return Next::Step(self.binding(&step.qn));
         }
-        self.export(&step.qn)
+        self.export(&step.qn, step.member)
     }
 
-    fn export(&self, qualified_name: &str) -> Next {
+    fn export(&self, qualified_name: &str, member: bool) -> Next {
         let Some((module_qn, name)) = split_last(qualified_name) else {
             return Next::Step(None);
         };
+        if self.tables.names_missing_file(module_qn) {
+            return Next::Step(None);
+        }
         let Some(barrel) = self.tables.js_ts_module(module_qn) else {
             // A member of a namespace a barrel re-exports, looked up in the
             // module the namespace names.
@@ -707,16 +774,33 @@ impl<'a> Walk<'a> {
                 module_qn: module_qn.to_owned(),
                 name: name.to_owned(),
             };
-            return Next::Walk(wait, module_qn.to_owned());
+            return Next::Walk(wait, self.reached(module_qn.to_owned(), member));
         };
-        if let Some(export) = self.tables.export(&barrel, name) {
+        // Under `esModuleInterop` an import of a module's default reads the
+        // whole value of its `export =`, where a property lookup
+        // (`ops.default()`, `const { default: fn } = require("./obj")`)
+        // reads the property named `default`.
+        let assigned = (name == DEFAULT && !member)
+            .then(|| self.tables.export(&barrel, ASSIGNED))
+            .flatten();
+        if let Some(export) = assigned.or_else(|| self.tables.export(&barrel, name)) {
+            let (local, module) = (
+                export.kind == ExportKind::Local,
+                export.kind == ExportKind::Namespace,
+            );
+            let member = self
+                .tables
+                .effective_member(&export.target, export.kind == ExportKind::Member);
             return Next::Step(Some(Step {
                 qn: export.target.clone(),
-                local: export.kind == ExportKind::Local,
-                module: export.kind == ExportKind::Namespace,
+                local,
+                module,
+                member,
             }));
         }
-        if name == DEFAULT {
+        // `export *` passes on neither the default nor the whole module an
+        // `export =` publishes.
+        if name == DEFAULT || name == ASSIGNED {
             return Next::Step(None);
         }
         // `_star_source`: each `export *` source's `name`, walked in turn.
@@ -736,16 +820,17 @@ impl<'a> Walk<'a> {
             next: 0,
             reached: HashSet::new(),
         };
-        Next::Walk(wait, nested)
+        Next::Walk(wait, Step::export(nested))
     }
 
     /// `_binding`: a binding the module exports but does not define is its
     /// import of it.
     fn binding(&self, qualified_name: &str) -> Option<Step> {
         let (module_qn, name) = split_last(qualified_name).unwrap_or(("", qualified_name));
-        self.tables
-            .imported(module_qn, name)
-            .map(|imported| Step::export(imported.clone()))
+        self.tables.imported(module_qn, name).map(|imported| {
+            let member = self.tables.is_member_import(module_qn, name);
+            self.reached(imported.clone(), member)
+        })
     }
 
     /// Whether `export * from source` passes on what the walk of its `name`
@@ -761,7 +846,9 @@ impl<'a> Walk<'a> {
 
     /// The one definition the module's `export *` sources export the name
     /// as, when exactly one does: two reaching different ones make it
-    /// ambiguous, and nothing is guessed.
+    /// ambiguous, and nothing is guessed. The walk that reached a definition
+    /// is done, so the definition is a binding of its own module, not looked
+    /// up again as an export of its declared name.
     fn star_step(&self, reached: HashSet<String>) -> Option<Step> {
         if reached.len() != 1 {
             return None;
@@ -770,8 +857,9 @@ impl<'a> Walk<'a> {
         let module = self.tables.modules.contains_key(&star);
         Some(Step {
             qn: star,
-            local: false,
+            local: !module,
             module,
+            member: false,
         })
     }
 }

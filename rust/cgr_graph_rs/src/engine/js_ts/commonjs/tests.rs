@@ -44,6 +44,20 @@ fn an_object_of_its_own_bindings_and_an_import_is_published() {
 }
 
 #[test]
+fn an_import_assignment_names_an_import_and_a_comment_hides_nothing() {
+    let source = "import legacy = require('./legacy');\nfunction twice() {}\n\
+                  export = { /* both */ twice, legacy };\n";
+
+    assert_eq!(
+        read(Grammar::TypeScript, source),
+        Some(vec![
+            entry("legacy", "legacy", true),
+            entry("twice", "twice", false),
+        ])
+    );
+}
+
+#[test]
 fn property_writes_object_assign_and_an_iife_publish_too() {
     let source = "function a() {}\nfunction b() {}\nfunction c() {}\n\
                   exports.a = a;\n(function () { Object.assign(module.exports, { b }); })();\n\

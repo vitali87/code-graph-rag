@@ -40,7 +40,7 @@ use super::bases::{Deferred, Others, Search, Stage};
 use super::extract::{self, Extracted, Kind, Names, Registration};
 use super::imports::{self, Imports, Request, Step, Target};
 use super::parents::{ClassParents, ParentRef};
-use super::reexports::Tables;
+use super::reexports::{Members, Tables};
 use super::tables::{self, ExportStatement, Exports, Published};
 use super::{commonjs, read_source, Grammar, Parsers, WalkRules};
 use crate::engine::go::props::{Value, IS_EXPORTED, NAME};
@@ -200,17 +200,17 @@ fn fold_file(
             held.clear();
             0
         };
-        pending.deferred.extend(
-            extends
-                .iter()
-                .enumerate()
-                .map(|(position, parent)| Deferred {
+        pending
+            .deferred
+            .extend(extends.iter().zip(&class.extends).enumerate().map(
+                |(position, (parent, reference))| Deferred {
                     child: class.qualified_name.clone(),
                     module_qn: module_qn.clone(),
                     parent: parent.clone(),
+                    written: reference.written.clone(),
                     base_index: offset + position,
-                }),
-        );
+                },
+            ));
         held.extend(extends.iter().cloned());
     }
     for link in &extracted.extras.prototype_links {
@@ -227,6 +227,7 @@ fn fold_file(
         &exports,
         commonjs.as_deref(),
         &imports.mapping,
+        &imports.members,
         resolve,
     );
     Folded {
@@ -413,6 +414,23 @@ fn deferred_bases(
         .iter()
         .map(|file| (file.module_qn.clone(), file.exports.clone()))
         .collect();
+    let members: Members<'_> = folded
+        .iter()
+        .map(|file| {
+            let names = file.imports.members.iter().map(String::as_str);
+            (file.module_qn.as_str(), names.collect())
+        })
+        .collect();
+    let whole: Members<'_> = folded
+        .iter()
+        .map(|file| {
+            let sites = file.imports.sites.iter();
+            let names = sites
+                .filter(|(_, site)| site.binds_whole_module())
+                .map(|(local, _)| local.as_str());
+            (file.module_qn.as_str(), names.collect())
+        })
+        .collect();
     let named: Vec<(String, usize, String)> = {
         let tables = Tables::new(
             &index.imports,
@@ -420,6 +438,8 @@ fn deferred_bases(
             &index.modules,
             &index.registry,
             &pending.private,
+            &members,
+            inputs.missing,
         );
         let stage = Stage {
             search: Search {
@@ -428,7 +448,7 @@ fn deferred_bases(
                 walk_index: usize::MAX,
             },
             tables: &tables,
-            missing: inputs.missing,
+            whole: &whole,
             project_name: inputs.project_name,
         };
         let mut resolved = Vec::new();

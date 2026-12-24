@@ -612,6 +612,12 @@ impl ImportSite {
         }
     }
 
+    /// `_js_binds_whole_module`: a namespace import and `export *` import
+    /// the wildcard, a bare `require` no name.
+    pub fn binds_whole_module(&self) -> bool {
+        self.imported.as_deref().is_none_or(|name| name == WILDCARD)
+    }
+
     /// Where a side-effect import is written, which names nothing.
     fn unnamed(site: Site) -> Self {
         ImportSite {
@@ -634,6 +640,9 @@ pub struct Imports {
     pub bare: Vec<String>,
     /// `js_ts_package_imports[module]`.
     pub package: Vec<String>,
+    /// `js_member_imports[module]`: the locals destructured from a module's
+    /// object, sorted.
+    pub members: Vec<String>,
     /// `_js_unbound_imports[module]`: each import that binds no local name (a
     /// side-effect import, an `export * as ns`), its target and site.
     pub unbound: Vec<(String, ImportSite)>,
@@ -664,6 +673,7 @@ struct Tables {
     site_at: HashMap<String, usize>,
     bare: BTreeSet<String>,
     package: BTreeSet<String>,
+    members: BTreeSet<String>,
     unbound: Vec<(String, ImportSite)>,
     unresolved: BTreeSet<String>,
     missing: Vec<String>,
@@ -705,18 +715,39 @@ impl Tables {
         }
     }
 
-    /// One binding with its site and package note.
+    /// `_note_js_member_import`.
+    fn member(&mut self, local: &str, is_member: bool) {
+        if is_member {
+            self.members.insert(local.to_owned());
+        } else {
+            self.members.remove(local);
+        }
+    }
+
+    /// `binds_js_whole_module` or `is_js_member_import`: whether a name
+    /// destructured from the local is a property of a module's object.
+    fn holds_members(&self, local: &str) -> bool {
+        self.members.contains(local)
+            || self
+                .site_at
+                .get(local)
+                .is_some_and(|at| self.sites[*at].1.binds_whole_module())
+    }
+
+    /// One binding with its site and package note, and whether it is a
+    /// module object's property.
     fn record(
         &mut self,
         local: &str,
         target: String,
         site: Site,
         imported: Option<&str>,
-        is_package: bool,
+        (is_package, is_member): (bool, bool),
     ) {
         self.bind(local, target);
         self.site(local, site, imported);
         self.package(local, is_package);
+        self.member(local, is_member);
     }
 }
 
@@ -752,6 +783,7 @@ impl<'m> Builder<'m> {
                 site_at: HashMap::new(),
                 bare: BTreeSet::new(),
                 package: BTreeSet::new(),
+                members: BTreeSet::new(),
                 unbound: Vec::new(),
                 unresolved: BTreeSet::new(),
                 missing: Vec::new(),
@@ -786,13 +818,14 @@ impl<'m> Builder<'m> {
                         target.module_qn.clone(),
                         *site,
                         None,
-                        target.is_package,
+                        (target.is_package, false),
                     );
                 }
                 Required::Names(names) => {
                     for (local, imported) in names {
                         let full = format!("{}{DOT}{imported}", target.module_qn);
-                        tables.record(local, full, *site, Some(imported), target.is_package);
+                        let notes = (target.is_package, true);
+                        tables.record(local, full, *site, Some(imported), notes);
                     }
                 }
                 Required::Nothing => {}
@@ -811,10 +844,13 @@ impl<'m> Builder<'m> {
                 let Some(module) = tables.get(namespace).cloned() else {
                     return;
                 };
-                let is_package = tables.package.contains(namespace);
+                let notes = (
+                    tables.package.contains(namespace),
+                    tables.holds_members(namespace),
+                );
                 for (local, imported) in names {
                     let full = format!("{module}{DOT}{imported}");
-                    tables.record(local, full, *site, Some(imported), is_package);
+                    tables.record(local, full, *site, Some(imported), notes);
                 }
             }
             (Step::SideEffect { site, .. }, Some(target)) if !target.module_qn.is_empty() => {
@@ -846,6 +882,7 @@ impl<'m> Builder<'m> {
             sites: tables.sites,
             bare: tables.bare.into_iter().collect(),
             package: tables.package.into_iter().collect(),
+            members: tables.members.into_iter().collect(),
             unbound: tables.unbound,
             unresolved: tables.unresolved.into_iter().collect(),
             missing: tables.missing,
@@ -893,7 +930,7 @@ fn import(
                     target.module_qn.clone(),
                     site,
                     Some(WILDCARD),
-                    target.is_package,
+                    (target.is_package, false),
                 );
                 continue;
             }
@@ -904,6 +941,7 @@ fn import(
             tables.bare.insert(local.clone());
         }
         tables.package(local, target.is_package);
+        tables.member(local, false);
     }
 }
 
@@ -919,6 +957,7 @@ fn reexports(tables: &mut Tables, site: Site, parts: &[Reexport], source_module:
             Reexport::Named { exported, original } => {
                 tables.bind(exported, format!("{source_module}{DOT}{original}"));
                 tables.site(exported, site, Some(original));
+                tables.member(exported, false);
             }
             Reexport::Namespace(name) => {
                 let site = ImportSite::new(name, site, Some(WILDCARD));

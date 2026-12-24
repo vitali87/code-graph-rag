@@ -23,11 +23,11 @@ use tree_sitter::Node;
 
 use super::extract::kind_in;
 use super::loader::{
-    declarator_names, declared_names, import_local, key, pattern_names, string_content, subtree,
-    Key,
+    cast_free, declarator_names, declared_names, import_local, key, pattern_names, string_content,
+    subtree, Key,
 };
 use super::syntax as sx;
-use super::tables::Published;
+use super::tables::{Published, ASSIGNED};
 use crate::engine::go::extract::{children, named_children, text};
 
 const EXPORTS: &[u8] = b"exports";
@@ -246,10 +246,22 @@ fn alias_of<'t>(target: Node<'t>, source: &[u8]) -> Node<'t> {
     unwrapped(target.child_by_field_name(sx::FIELD_OBJECT)).unwrap_or(target)
 }
 
+/// `is_object_export_assignment`: a TypeScript `export = value` whose value
+/// is an object literal.
+pub fn is_object_export_assignment(statement: Node<'_>) -> bool {
+    statement.kind() == sx::EXPORT_STATEMENT
+        && is_export_assignment(statement)
+        && final_value(statement).is_some_and(|value| value.kind() == sx::OBJECT)
+}
+
 /// `_final_value`: the value an `export =` or an assignment chain ends in.
 fn final_value(publication: Node<'_>) -> Option<Node<'_>> {
     if publication.kind() == sx::EXPORT_STATEMENT {
-        return unwrapped(publication.named_child(0));
+        return cast_free(
+            named_children(publication)
+                .into_iter()
+                .find(|child| child.kind() != sx::COMMENT),
+        );
     }
     let mut node = Some(publication);
     while let Some(here) = node.filter(|here| here.kind() == sx::ASSIGNMENT_EXPRESSION) {
@@ -297,6 +309,9 @@ fn object_names<'t>(value: Option<Node<'t>>, source: &[u8]) -> Option<Names<'t>>
     let value = value.filter(|value| value.kind() == sx::OBJECT)?;
     let mut names = Names::default();
     for child in named_children(value) {
+        if child.kind() == sx::COMMENT {
+            continue;
+        }
         let (name, held) = match child.kind() {
             sx::SHORTHAND_PROPERTY_IDENTIFIER => (Some(text(child, source)), Some(child)),
             sx::PAIR => {
@@ -517,7 +532,7 @@ fn load_time_nodes<'t>(statement: Node<'t>, source: &[u8]) -> Vec<Node<'t>> {
 fn imported_names(statement: Node<'_>, source: &[u8], out: &mut Vec<String>) {
     for clause in named_children(statement)
         .into_iter()
-        .filter(|clause| clause.kind() == sx::IMPORT_CLAUSE)
+        .filter(|clause| matches!(clause.kind(), sx::IMPORT_CLAUSE | sx::IMPORT_REQUIRE_CLAUSE))
     {
         for part in subtree(clause) {
             if let Some(local) = import_local(part) {
@@ -1047,7 +1062,13 @@ impl<'m, 't> Exports<'m, 't> {
 
     fn apply(&mut self, publication: Node<'t>) {
         if publication.kind() == sx::EXPORT_STATEMENT {
-            self.module_ref = self.object_of(final_value(publication));
+            // TypeScript's `export = value` is `module.exports = value`, and
+            // a name it assigns is what `import X = require()` reads whole.
+            let value = final_value(publication);
+            self.module_ref = self.object_of(value);
+            if let Some(binding) = named_value(value) {
+                self.set(self.module_ref, Some(ASSIGNED.to_owned()), Some(binding));
+            }
         } else if publication.kind() == sx::CALL_EXPRESSION {
             self.call(publication);
         } else {

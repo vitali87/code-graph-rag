@@ -402,6 +402,39 @@ fn a_base_a_barrel_renames_is_followed_to_its_class() {
 }
 
 #[test]
+fn a_base_read_through_an_export_assignment_is_what_the_import_reads() {
+    // An import of `obj`'s default reads the whole object, which is no
+    // class; a property lookup of `default` reads the class of that name.
+    let (index, _) = folded(
+        "fold-export-assignment",
+        &[
+            ("box.ts", "class Box {}\nexport = Box;\n"),
+            ("obj.ts", "class Named {}\nexport = { default: Named };\n"),
+            (
+                "app.ts",
+                "import Whole = require('./box');\nimport Box from './box';\n\
+                 import Obj from './obj';\nclass A extends Whole {}\n\
+                 class B extends Box {}\nclass C extends Obj {}\n",
+            ),
+            (
+                "main.js",
+                "const { default: Named } = require('./obj');\nconst obj = require('./obj');\n\
+                 class D extends Named {}\nclass E extends obj.default {}\n",
+            ),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    let parents = |class: &str| index.parents[class].clone();
+    assert_eq!(parents("proj.app.A"), ["proj.box.Box"]);
+    assert_eq!(parents("proj.app.B"), ["proj.box.Box"]);
+    assert_ne!(parents("proj.app.C"), ["proj.obj.Named"]);
+    assert_eq!(parents("proj.main.D"), ["proj.obj.Named"]);
+    assert_eq!(parents("proj.main.E"), ["proj.obj.Named"]);
+}
+
+#[test]
 fn the_functions_two_direct_exports_export_stay_their_modules_own() {
     // `export *` passes on the names a module exports; a function
     // `module.exports = function f` assigns is none of them, the first of

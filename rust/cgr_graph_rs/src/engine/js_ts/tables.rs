@@ -20,10 +20,11 @@
 //! `Symbol(...)` or `Symbol.for(...)` (`_collect_symbol_declarator`,
 //! `_collect_symbol_pair` in `call_processor.py`), outside every function.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use tree_sitter::Node;
 
+use super::commonjs::is_object_export_assignment;
 use super::extract::kind_in;
 use super::imports::{Request, Target};
 use super::syntax as sx;
@@ -33,6 +34,9 @@ use crate::engine::go::extract::{children, named_children, text};
 const DOT: &str = ".";
 /// The name a default export publishes under (`cs.TS_EXPORT_DEFAULT`).
 const DEFAULT: &str = "default";
+/// The name TypeScript's `export = ...` publishes the whole module under
+/// (`cs.TS_EXPORT_ASSIGNMENT_TOKEN`).
+pub const ASSIGNED: &str = "=";
 /// What mints a Symbol (`cs.JS_SYMBOL_GLOBAL`).
 const SYMBOL: &str = "Symbol";
 /// The functions a Symbol constant must be outside of
@@ -64,13 +68,17 @@ pub struct ExportStatement {
     pub namespaces: Vec<String>,
     /// The local name an `export default` publishes, when it has one.
     pub default_local: Option<String>,
+    /// Whether it is `export = { ... }`, whose object is the module's own
+    /// names (`is_object_export_assignment`).
+    pub object_assignment: bool,
     /// Each `local as exported` specifier.
     pub specifiers: Vec<(String, String)>,
     /// The names it declares and exports.
     pub declared: Vec<String>,
 }
 
-/// What an exported name stands for (`JsExport`, `JsNamespaceExport`).
+/// What an exported name stands for (`JsExport`, `JsNamespaceExport`,
+/// `JsMemberExport`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportKind {
     /// One of the module's own bindings.
@@ -79,15 +87,20 @@ pub enum ExportKind {
     Reexport,
     /// A whole module.
     Namespace,
+    /// A property a CommonJS module destructured from another module's
+    /// object and publishes: its `.default` is the property of that name,
+    /// not what an ES default import reads.
+    Member,
 }
 
 impl ExportKind {
     /// Each, by its `cs.JsExportKind` member, as a test holds them to
     /// Python's.
-    pub const ALL: [(&'static str, ExportKind); 3] = [
+    pub const ALL: [(&'static str, ExportKind); 4] = [
         ("LOCAL", ExportKind::Local),
         ("REEXPORT", ExportKind::Reexport),
         ("NAMESPACE", ExportKind::Namespace),
+        ("MEMBER", ExportKind::Member),
     ];
 
     /// Its name in the hand-off (`cs.JsExportKind`).
@@ -96,6 +109,7 @@ impl ExportKind {
             ExportKind::Local => "local",
             ExportKind::Reexport => "reexport",
             ExportKind::Namespace => "namespace",
+            ExportKind::Member => "member",
         }
     }
 }
@@ -230,6 +244,7 @@ fn export_statement(statement: Node<'_>, source: &[u8]) -> ExportStatement {
         default_local: (is_default && !reexport)
             .then(|| default_local(statement, source))
             .flatten(),
+        object_assignment: is_object_export_assignment(statement),
         specifiers: specifiers(statement, source),
         declared: declared(statement, is_default, source),
     }
@@ -323,12 +338,14 @@ pub struct Published {
 
 /// The module's export table from its export statements, each source's
 /// target given by `resolve`, what it publishes as a CommonJS module, and
-/// its final import map, which a published import is read through.
+/// its final import map, which a published import is read through, with the
+/// locals of it that hold a module object's property (`members`).
 pub fn export_table<'r>(
     module_qn: &str,
     statements: &[ExportStatement],
     commonjs: Option<&[Published]>,
     mapping: &[(String, String)],
+    members: &[String],
     resolve: impl Fn(&Request) -> &'r Target,
 ) -> Exports {
     let own = |name: &str| format!("{module_qn}{DOT}{name}");
@@ -355,7 +372,9 @@ pub fn export_table<'r>(
     // What the map binds each local name to first, read once: a scan per
     // published import costs a module of many the square of their number.
     let mut bound: HashMap<&str, &str> = HashMap::new();
+    let mut held: HashSet<&str> = HashSet::new();
     if commonjs.iter().any(|published| published.imported) {
+        held.extend(members.iter().map(String::as_str));
         for (local, target) in mapping {
             bound.entry(local.as_str()).or_insert(target.as_str());
         }
@@ -367,7 +386,11 @@ pub fn export_table<'r>(
             };
             Export {
                 target: (*target).to_owned(),
-                kind: ExportKind::Reexport,
+                kind: if held.contains(published.binding.as_str()) {
+                    ExportKind::Member
+                } else {
+                    ExportKind::Reexport
+                },
             }
         } else {
             Export {
@@ -381,7 +404,8 @@ pub fn export_table<'r>(
 }
 
 /// What one statement publishes (`_record_js_export_bindings`), in order:
-/// a default export's local name, each specifier and each name it declares.
+/// a default export's local name, the module itself for `export = { ... }`,
+/// each specifier and each name it declares.
 /// A re-exported specifier passes on its source's export of the name it
 /// lists, the last specifier exporting a name standing; a re-export whose
 /// source names no module publishes none of them. It binds no local name,
@@ -401,6 +425,13 @@ fn statement_exports(
             kind: ExportKind::Local,
         };
         exported.set(DEFAULT, export);
+    }
+    if statement.object_assignment {
+        let export = Export {
+            target: module_qn.to_owned(),
+            kind: ExportKind::Namespace,
+        };
+        exported.set(ASSIGNED, export);
     }
     let reexported = statement
         .reexport

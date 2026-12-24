@@ -143,7 +143,7 @@ pub(super) fn subtree(root: Node<'_>) -> Vec<Node<'_>> {
 }
 
 /// `_cast_free`: the value under parentheses and TypeScript's casts.
-fn cast_free(node: Option<Node<'_>>) -> Option<Node<'_>> {
+pub(super) fn cast_free(node: Option<Node<'_>>) -> Option<Node<'_>> {
     let mut node = node?;
     loop {
         let values: Vec<Node<'_>> = named_children(node)
@@ -351,13 +351,16 @@ pub(super) fn import_local(part: Node<'_>) -> Option<Node<'_>> {
     }
     let parent = part.parent()?;
     (part.kind() == sx::IDENTIFIER
-        && (parent.kind() == sx::IMPORT_CLAUSE || parent.kind() == sx::NAMESPACE_IMPORT))
-        .then_some(part)
+        && matches!(
+            parent.kind(),
+            sx::IMPORT_CLAUSE | sx::IMPORT_REQUIRE_CLAUSE | sx::NAMESPACE_IMPORT
+        ))
+    .then_some(part)
 }
 
 fn import_statement_names(statement: Node<'_>, source: &[u8], out: &mut Vec<String>) {
     for clause in named_children(statement) {
-        if clause.kind() != sx::IMPORT_CLAUSE {
+        if !matches!(clause.kind(), sx::IMPORT_CLAUSE | sx::IMPORT_REQUIRE_CLAUSE) {
             continue;
         }
         for part in subtree(clause) {
