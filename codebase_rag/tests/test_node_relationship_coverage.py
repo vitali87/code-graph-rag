@@ -124,7 +124,9 @@ def test_ensure_constraints_creates_all_constraints_and_indexes() -> None:
     with patch.object(
         MemgraphIngestor,
         "_execute_query",
-        side_effect=lambda query, params=None: executed_queries.append(query) or [],
+        side_effect=lambda query, params=None, *, schema=False: (
+            executed_queries.append(query) or []
+        ),
     ):
         ingestor.ensure_constraints()
 

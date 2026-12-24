@@ -20,6 +20,7 @@ from codebase_rag.cypher_queries import (
     build_merge_relationship_query,
     wrap_with_unwind,
 )
+from codebase_rag.mgclient_compat import mgclient
 from codebase_rag.services.graph_service import MemgraphIngestor
 
 
@@ -135,20 +136,21 @@ def test_ensure_constraints_resilience_and_path_indexes() -> None:
     ing = MemgraphIngestor(host="localhost", port=7687)
     executed: list[str] = []
 
-    def fail_some(query: str) -> list[dict]:
+    def fail_some(query: str, *, schema: bool = False) -> list[dict]:
         executed.append(query)
         if query in {
             f"CREATE INDEX ON :{NODE_NAME_INDEXES[0]}(name);",
             f"CREATE INDEX ON :{NODE_PATH_INDEXES[0]}(path);",
-        } or (query.startswith("CREATE CONSTRAINT") and len(executed) == 4):
-            raise RuntimeError("already exists")
+        } or (query.startswith("CREATE CONSTRAINT") and len(executed) == 5):
+            assert schema
+            raise mgclient.DatabaseError("already exists")
         return []
 
     with patch.object(MemgraphIngestor, "_execute_query", side_effect=fail_some):
         ing.ensure_constraints()
 
     expected_count = (
-        3
+        4
         + len(NODE_UNIQUE_CONSTRAINTS) * 2
         + len(NODE_NAME_INDEXES)
         + len(NODE_PATH_INDEXES)
@@ -180,7 +182,10 @@ def test_legacy_path_key_migration_and_purge_counts() -> None:
         ing = MemgraphIngestor(host="localhost", port=7687)
         executed: list[str] = []
 
-        def capture(query: str, params: dict | None = None) -> list[dict]:
+        def capture(
+            query: str, params: dict | None = None, *, schema: bool = False
+        ) -> list[dict]:
+            assert schema == query.startswith("CREATE")
             executed.append(query)
             if query.startswith("SHOW CONSTRAINT"):
                 return show_rows
