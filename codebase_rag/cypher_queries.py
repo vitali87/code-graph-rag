@@ -1296,6 +1296,30 @@ def build_merge_relationship_query(
     return query
 
 
+def build_read_sites_query(
+    from_label: str, from_key: str, rel_type: str, to_label: str, to_key: str
+) -> str:
+    return (
+        f"MATCH (a:{from_label} {{{from_key}: row.from_val}})"
+        f"-[r:{rel_type}]->(b:{to_label} {{{to_key}: row.to_val}})\n"
+        "WHERE r.line IS NOT NULL AND r.col IS NOT NULL\n"
+        "RETURN r.line AS line, r.col AS col, id(r) AS id"
+    )
+
+
+def build_update_sites_query(
+    from_label: str, from_key: str, rel_type: str, to_label: str, to_key: str
+) -> str:
+    # Memgraph can seek by id. Recheck the pair and site before changing it.
+    return (
+        f"MATCH (a:{from_label})-[r:{rel_type}]->(b:{to_label})\n"
+        "WHERE id(r) = row.edge_id "
+        f"AND a.{from_key} = row.from_val AND b.{to_key} = row.to_val "
+        "AND r.line = row.props.line AND r.col = row.props.col\n"
+        f"{CYPHER_SET_PROPS_RETURN_COUNT}"
+    )
+
+
 def build_update_site_less_relationship_query(
     from_label: str,
     from_key: str,
@@ -1317,12 +1341,14 @@ def build_update_site_less_relationship_query(
     )
 
 
-def build_create_site_less_relationship_query(
+def build_create_relationships_returning_rows_query(
     from_label: str,
     from_key: str,
     rel_type: str,
     to_label: str,
     to_key: str,
+    *,
+    return_id: bool = False,
 ) -> str:
     # Returns each written row's ordinal, so a caller that folded several
     # rows into one edge can count every row it stands for.
@@ -1332,6 +1358,7 @@ def build_create_site_less_relationship_query(
         f"CREATE (a)-[r:{rel_type}]->(b)\n"
         "SET r += row.props\n"
         f"RETURN row.{KEY_ROW_INDEX} AS {KEY_ROW_INDEX}"
+        + (", id(r) AS id" if return_id else "")
     )
 
 

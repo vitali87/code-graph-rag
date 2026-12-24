@@ -264,6 +264,7 @@ class _CallScanContext:
     py_flow: FlowBindings | None = None
     py_param_types: dict[str, str] | None = None
     span_bindings_by_name: dict[str, list[tuple[int, int, str]]] | None = None
+    dart_bindings: dict[str, list[tuple[int, int]]] | None = None
 
     @property
     def py_caller(self) -> Node | None:
@@ -8682,8 +8683,11 @@ class CallProcessor:
         ):
             return False
         point = call_node.start_byte
-        spans = dart_utils.dart_binding_spans(ctx.caller_node, frozenset({call_name}))
-        return any(start <= point < end for start, end in spans.get(call_name, ()))
+        if ctx.dart_bindings is None:
+            ctx.dart_bindings = dart_utils.dart_binding_spans(ctx.caller_node)
+        return any(
+            start <= point < end for start, end in ctx.dart_bindings.get(call_name, ())
+        )
 
     def _judge_resolved_callee(
         self,

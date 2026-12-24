@@ -11,11 +11,12 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from codebase_rag import constants as cs
+from codebase_rag.parsers.dart import utils as dart_utils
 from codebase_rag.tests.conftest import run_updater
 
 SKIP = "dart"
@@ -144,3 +145,24 @@ def test_body_calls_not_attributed_to_module(
     ), sorted(calls)
     module_sources = {src for src, _ in calls if src.endswith("dcalls.app")}
     assert not module_sources, sorted(calls)
+
+
+def test_generated_calls_scan_bindings_once_per_caller(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = "int helper(int x) => x;\n" + "".join(
+        f"final value{i} = helper({i});\n" for i in range(100)
+    )
+    (temp_repo / "generated.dart").write_text(source, encoding="utf-8")
+    with patch.object(
+        dart_utils, "dart_binding_spans", wraps=dart_utils.dart_binding_spans
+    ) as scans:
+        run_updater(temp_repo, mock_ingestor, skip_if_missing=SKIP)
+    assert scans.call_count <= 1
+    calls = [
+        c
+        for c in mock_ingestor.ensure_relationship_batch.call_args_list
+        if str(c.args[1]) == cs.RelationshipType.CALLS.value
+        and str(c.args[2][2]).endswith(".helper")
+    ]
+    assert len(calls) == 100
