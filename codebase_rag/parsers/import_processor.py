@@ -2297,6 +2297,7 @@ class ImportProcessor:
         "esm_default_exports",
         "conditional_imports",
         "python_import_rebinds",
+        "python_dotted_package_roots",
         "python_module_all",
         "python_binding_order",
         "python_runtime_exports",
@@ -2432,6 +2433,7 @@ class ImportProcessor:
         self.conditional_imports: dict[str, set[str]] = {}
         # All targets for rebound Python names across try/if branches (#2360).
         self.python_import_rebinds: dict[str, dict[str, set[str]]] = {}
+        self.python_dotted_package_roots: dict[str, dict[str, str]] = {}
         # Literal Python `__all__` per module; absent when omitted or dynamic (#2928).
         self.python_module_all: dict[str, frozenset[str]] = {}
         # Python import-map keys in last-bound order when different from `import_mapping` insertion order.
@@ -2891,6 +2893,7 @@ class ImportProcessor:
         # A re-parse that drops a fallback import must not leave the binding
         # it removed standing beside the one that remains.
         self.python_import_rebinds.pop(module_qn, None)
+        self.python_dotted_package_roots.pop(module_qn, None)
         self.python_module_all.pop(module_qn, None)
         self.python_binding_order.pop(module_qn, None)
         self.python_runtime_exports.pop(module_qn, None)
@@ -4959,6 +4962,15 @@ class ImportProcessor:
         local_name = module_name.split(cs.SEPARATOR_DOT)[0]
         full_name = self._resolve_import_full_name(module_name, local_name)
         self.import_mapping[module_qn][local_name] = full_name
+        suffix = module_name[len(local_name) :]
+        pkg_root = (
+            full_name[: -len(suffix)]
+            if suffix and full_name.endswith(suffix)
+            else full_name
+        )
+        self.python_dotted_package_roots.setdefault(module_qn, {})[local_name] = (
+            pkg_root
+        )
         if self._active_py_stmt_imports is not None:
             self._active_py_stmt_imports.append((local_name, full_name))
         self._record_import_site(module_qn, local_name, child.parent)
@@ -4978,6 +4990,8 @@ class ImportProcessor:
         top_level = module_name.split(cs.SEPARATOR_DOT)[0]
         full_name = self._resolve_import_full_name(module_name, top_level)
         self.import_mapping[module_qn][alias] = full_name
+        if roots := self.python_dotted_package_roots.get(module_qn):
+            roots.pop(alias, None)
         if self._active_py_stmt_imports is not None:
             self._active_py_stmt_imports.append((alias, full_name))
         self._record_import_site(module_qn, alias, child.parent)
@@ -6699,9 +6713,12 @@ class ImportProcessor:
             logger.debug("  Wildcard import: * -> {module}", module=base_module)
             return
 
+        roots = self.python_dotted_package_roots.get(module_qn)
         for local_name, original_name in imported_items:
             full_name = f"{base_module}{cs.SEPARATOR_DOT}{original_name}"
             self.import_mapping[module_qn][local_name] = full_name
+            if roots is not None:
+                roots.pop(local_name, None)
             if self._active_py_stmt_imports is not None:
                 self._active_py_stmt_imports.append((local_name, full_name))
             self._record_import_site(module_qn, local_name, import_node, original_name)
