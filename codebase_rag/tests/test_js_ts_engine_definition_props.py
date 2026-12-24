@@ -529,7 +529,7 @@ def _tables_of(processor: ImportProcessor, module_qn: str) -> JsTsImports:
         frozenset(processor.js_ts_package_imports.get(module_qn, ())),
         [
             (target, dict(site))
-            for target, site in processor._js_side_effect_imports.get(module_qn, [])
+            for target, site in processor._js_unbound_imports.get(module_qn, [])
         ],
         sorted(processor.unresolved_specifiers.get(module_qn, ())),
         [],

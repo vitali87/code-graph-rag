@@ -927,14 +927,25 @@ fn every_import_form_binds_what_the_import_processor_binds() {
             ("z", "proj.r.y"),
             ("*proj.all", "proj.all"),
             ("q", "proj.p.p"),
-            ("math", "proj.math"),
             ("gone", "proj.missing.default"),
             ("pad", "proj.pkg.pad"),
         ]
     );
+    let named = |name: &str| Some(name.to_owned());
+    let unbound = |site, alias, imported| super::imports::ImportSite {
+        site,
+        alias,
+        imported,
+    };
     assert_eq!(
-        found.side_effects,
-        [("proj.side".to_owned(), (3, 0, 3, 16))]
+        found.unbound,
+        [
+            ("proj.side".to_owned(), unbound((3, 0, 3, 16), None, None)),
+            (
+                "proj.math".to_owned(),
+                unbound((8, 0, 8, 31), named("math"), named("*"))
+            ),
+        ]
     );
     assert_eq!(found.package, ["fs", "ns", "pad"]);
     assert_eq!(found.unresolved, ["./missing"]);
