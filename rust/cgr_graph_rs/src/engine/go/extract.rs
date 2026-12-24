@@ -148,6 +148,7 @@ pub struct GoFile {
     pub chain_returns: Vec<(usize, String)>,
     /// Each struct's named fields and their types (`build_field_type_map`).
     pub fields: Vec<(usize, Vec<(String, String)>)>,
+    pub struct_embeds: Vec<(usize, Vec<String>)>,
     /// Each free function's parameters its body calls, with their places
     /// (`callable_parameter_indices`).
     pub callable_params: Vec<(usize, Vec<(String, usize)>)>,
@@ -215,6 +216,7 @@ pub fn extract_members(
             interface_method_names: Vec::new(),
             chain_returns: Vec::new(),
             fields: Vec::new(),
+            struct_embeds: Vec::new(),
             callable_params: Vec::new(),
             props: rules.map(|_| FileProps {
                 docstring: super::docs::module_docstring(root, source),
@@ -402,7 +404,10 @@ impl Extracted {
             parents: Vec::new(),
         });
         if label == Label::Class {
-            let fields = field_types(node, source);
+            let StructFields { fields, embeds } = field_types(node, source);
+            if !embeds.is_empty() {
+                self.go.struct_embeds.push((index, embeds));
+            }
             if !fields.is_empty() {
                 self.go.fields.push((index, fields));
             }
@@ -821,22 +826,50 @@ fn qualified_type_text(node: Node<'_>, source: &[u8]) -> Option<String> {
 /// A struct's named fields and their types (`build_field_type_map`): the
 /// type spec's struct child's field list, each named field typed by the
 /// first type identifier in its type; a later field of the same name wins.
-pub(crate) fn field_types(node: Node<'_>, source: &[u8]) -> Vec<(String, String)> {
-    let mut fields: Vec<(String, String)> = Vec::new();
+#[derive(Default)]
+pub(crate) struct StructFields {
+    pub fields: Vec<(String, String)>,
+    pub embeds: Vec<String>,
+}
+
+impl StructFields {
+    fn insert(&mut self, name: String, ty: &str) {
+        match self.fields.iter_mut().find(|(held, _)| *held == name) {
+            Some(held) => held.1 = ty.to_owned(),
+            None => self.fields.push((name, ty.to_owned())),
+        }
+    }
+}
+
+pub(crate) fn field_types(node: Node<'_>, source: &[u8]) -> StructFields {
+    let mut result = StructFields::default();
     let Some(structure) = children(node)
         .into_iter()
         .find(|child| child.kind() == STRUCT_TYPE)
     else {
-        return fields;
+        return result;
     };
     let Some(list) = children(structure)
         .into_iter()
         .find(|child| child.kind() == FIELD_DECLARATION_LIST)
     else {
-        return fields;
+        return result;
     };
     for declaration in children(list) {
         if declaration.kind() != FIELD_DECLARATION {
+            continue;
+        }
+        // An anonymous field supplies both an explicit selector and a
+        // promotion path. Keep the qualifier in the declaring file.
+        if declaration.child_by_field_name(FIELD_NAME).is_none() {
+            if let Some(written) = declaration
+                .child_by_field_name(FIELD_TYPE)
+                .and_then(|ty| return_type_identifier(ty, source))
+            {
+                let name = written.rsplit(DOT_KEY).next().unwrap_or(&written);
+                result.insert(name.to_owned(), &written);
+                result.embeds.push(written);
+            }
             continue;
         }
         let Some(type_name) = declaration.child_by_field_name(FIELD_TYPE).and_then(|ty| {
@@ -852,14 +885,10 @@ pub(crate) fn field_types(node: Node<'_>, source: &[u8]) -> Vec<(String, String)
             if child.kind() != FIELD_IDENTIFIER || child.byte_range().is_empty() {
                 continue;
             }
-            let name = text(child, source);
-            match fields.iter_mut().find(|(held, _)| *held == name) {
-                Some(held) => held.1 = type_name.clone(),
-                None => fields.push((name, type_name.clone())),
-            }
+            result.insert(text(child, source), &type_name);
         }
     }
-    fields
+    result
 }
 
 /// `go_parameter_names`: the names of a function's parameter

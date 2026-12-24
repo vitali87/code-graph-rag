@@ -68,14 +68,6 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "TempDir",
-    "qualified_name": "afero.afero.Afero.TempDir",
-    "path": "ioutil.go",
-    "start_line": 216,
-    "end_line": 218
-  },
-  {
-    "label": "Method",
     "name": "Walk",
     "qualified_name": "afero.afero.Afero.Walk",
     "path": "path.go",
@@ -513,6 +505,14 @@ status: 0
     "path": "gcsfs/internal/stiface/adapters.go",
     "start_line": 117,
     "end_line": 123
+  },
+  {
+    "label": "Method",
+    "name": "NewReader",
+    "qualified_name": "afero.gcsfs.internal.stiface.adapters.objectHandle.NewReader",
+    "path": "gcsfs/internal/stiface/adapters.go",
+    "start_line": 109,
+    "end_line": 115
   },
   {
     "label": "Method",
@@ -1076,11 +1076,11 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "Info",
-    "qualified_name": "afero.internal.common.adapters.FileInfoDirEntry.Info",
+    "name": "Type",
+    "qualified_name": "afero.internal.common.adapters.FileInfoDirEntry.Type",
     "path": "internal/common/adapters.go",
-    "start_line": 27,
-    "end_line": 27
+    "start_line": 25,
+    "end_line": 25
   },
   {
     "label": "Method",
@@ -1257,6 +1257,14 @@ status: 0
     "path": "mem/dirmap.go",
     "start_line": 35,
     "end_line": 35
+  },
+  {
+    "label": "Method",
+    "name": "Info",
+    "qualified_name": "afero.mem.file.File.Info",
+    "path": "mem/file.go",
+    "start_line": 323,
+    "end_line": 325
   },
   {
     "label": "Method",
@@ -1777,14 +1785,6 @@ status: 0
     "path": "zipfs/file.go",
     "start_line": 114,
     "end_line": 124
-  },
-  {
-    "label": "Method",
-    "name": "IsDir",
-    "qualified_name": "afero.zipfs.fs.pseudoRoot.IsDir",
-    "path": "zipfs/fs.go",
-    "start_line": 89,
-    "end_line": 89
   },
   {
     "label": "Method",

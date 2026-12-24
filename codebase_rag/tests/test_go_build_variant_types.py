@@ -282,11 +282,9 @@ def test_a_copy_without_the_method_reaches_the_copy_that_has_it(
 def test_a_copy_counts_only_where_a_build_certainly_reaches_it(tmp_path: Path) -> None:
     # Only Linux declares the methods, and `use_odd.go`'s constraint cannot
     # be read, so whether a build compiles it with Linux's copy is unknown.
-    # A call edge needs a build that certainly compiles the caller, the copy
-    # and the method; unknown is no, so the copies give the call nothing and
-    # it is left to the name-only lookup, which takes the first `SetLen` by
-    # name, Cmsghdr's, never the copy's Iovec one. `readv.go` builds
-    # everywhere and still reaches Linux's copy.
+    # The uncertain call must neither reach the Linux method nor fall
+    # through to Cmsghdr.SetLen by name. The portable caller still has a
+    # build in common with Linux's Iovec and its method.
     root = _per_build_layout(tmp_path / "bt", ("linux",))
     (root / "sys" / "use_odd.go").write_text(
         "//go:build linux &&\n\npackage sys\n\n"
@@ -302,9 +300,7 @@ def test_a_copy_counts_only_where_a_build_certainly_reaches_it(tmp_path: Path) -
     assert callees(f"{_PROJECT}.sys.readv.appendBytes") == {f"{linux}.Iovec.SetLen"}, (
         calls
     )
-    assert callees(f"{_PROJECT}.sys.use_odd.useOdd") == {f"{linux}.Cmsghdr.SetLen"}, (
-        calls
-    )
+    assert not callees(f"{_PROJECT}.sys.use_odd.useOdd"), calls
 
 
 class _DumpedGraph(TypedDict):

@@ -147,6 +147,7 @@ pub struct Walk<'r, 'v, 'a, 's> {
     out: FileCalls,
     /// The type declarations of the file by name (`_go_type_declarations_by_name`).
     type_declarations: Option<HashMap<String, DeclarationSpans>>,
+    file_vars: Locals,
     /// Whether the I/O group's walks run, and so read each caller.
     io: bool,
 }
@@ -386,6 +387,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             resolution: Resolution::Exact,
             out: FileCalls::default(),
             type_declarations: None,
+            file_vars: Vec::new(),
             io: false,
         }
     }
@@ -443,6 +445,14 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
 
     /// `process_calls_in_file` for a Go file.
     pub fn file(mut self, root: Node<'_>) -> FileCalls {
+        for (name, segments) in infer::package_call_bindings(root, self.source) {
+            if let Some(ty) =
+                self.resolver
+                    .go_call_return_type(&segments, &self.module_qn, &Vec::new())
+            {
+                infer::set(&mut self.file_vars, name, ty);
+            }
+        }
         let (functions, classes, calls) = captures(root);
         let call_starts: Vec<usize> = calls.iter().map(Node::start_byte).collect();
         let filtering = !functions.is_empty() || !classes.is_empty();
@@ -1573,10 +1583,23 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 if decided {
                     return callee;
                 }
+                let overlaid = call_name.split_once(DOT).and_then(|(head, _)| {
+                    let ty = infer::get(&self.file_vars, head)?;
+                    if self.resolver.local_in_scope(
+                        head,
+                        caller.resolve_as.as_deref(),
+                        Some(call.start_byte()),
+                    ) {
+                        return None;
+                    }
+                    let mut types = locals.cloned().unwrap_or_default();
+                    infer::set(&mut types, head.to_owned(), ty.to_owned());
+                    Some(types)
+                });
                 self.resolver.resolve(
                     call_name,
                     &self.module_qn.clone(),
-                    locals,
+                    overlaid.as_ref().or(locals),
                     caller.class_context.as_deref(),
                     caller.resolve_as.as_deref(),
                     Some(call.start_byte()),

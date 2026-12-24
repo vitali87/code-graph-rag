@@ -247,6 +247,7 @@ class TypeInferenceEngine:
         "method_return_types",
         "go_function_return_types",
         "go_methods",
+        "go_struct_embeds",
         "go_package_names",
         "go_declaration_variants",
         "go_call_sites",
@@ -313,6 +314,7 @@ class TypeInferenceEngine:
         method_return_types: dict[str, str] | None = None,
         go_function_return_types: dict[str, str] | None = None,
         go_package_names: dict[str, str] | None = None,
+        go_struct_embeds: dict[str, tuple[str, ...]] | None = None,
         go_declaration_variants: dict[str, tuple[str, ...]] | None = None,
         go_call_sites: dict[CallSiteKey, ResolvedCallSite] | None = None,
         go_external_sites: set[CallSiteKey] | None = None,
@@ -385,6 +387,7 @@ class TypeInferenceEngine:
         # hold two packages, `p` and the external test package `p_test`, so
         # the free-function index keys by both (#2616 review).
         self.go_package_names = _shared(go_package_names, dict)
+        self.go_struct_embeds = _shared(go_struct_embeds, dict)
         # Go interface -> the declarations of its name each build makes
         # (shared, filled by the interface link before any call is typed).
         self.go_declaration_variants = _shared(go_declaration_variants, dict)
@@ -1265,6 +1268,46 @@ class TypeInferenceEngine:
             ):
                 var_types[name] = return_type
 
+    def go_embedded_type(self, owner: str, written: str) -> str | None:
+        module = owner.rpartition(cs.SEPARATOR_DOT)[0]
+        if cs.SEPARATOR_DOT in written:
+            return self._go_written_type(written, module)
+        return self._go_type_in_package(self._go_file_package(module), written)
+
+    def go_promoted_method(self, owner: str, name: str) -> str | None:
+        # Go selects the unique shallowest path to a field or method.
+        # Count paths even when a diamond reaches the same declaration.
+        # Collapse each layer to distinct owners so a repeated diamond
+        # cannot make the walk exponential. A pointer cycle ends at seen.
+        fields = self.class_field_types
+        embeds = self.go_struct_embeds
+        if name in fields.get(owner, {}):
+            return None
+        layer = {owner: 1}
+        seen = {owner}
+        while layer:
+            following: dict[str, int] = {}
+            for current, paths in layer.items():
+                for written in embeds.get(current, ()):
+                    target = self.go_embedded_type(current, written)
+                    if target and target not in seen:
+                        following[target] = min(2, following.get(target, 0) + paths)
+            found = None
+            for target, paths in following.items():
+                if name in fields.get(target, {}):
+                    return None
+                method = f"{target}{cs.SEPARATOR_DOT}{name}"
+                if self.function_registry.get(method) != NodeType.METHOD:
+                    continue
+                if found is not None or paths > 1:
+                    return None
+                found = method
+            if found is not None:
+                return found
+            seen.update(following)
+            layer = following
+        return None
+
     def _infer_go_call_return_type(
         self, segments: list[str], module_qn: str, var_types: dict[str, str]
     ) -> str | None:
@@ -1284,13 +1327,33 @@ class TypeInferenceEngine:
                     segments[0], segments[1], module_qn
                 )
             return None
-        class_qn = self._resolve_class_name(base_type, module_qn) or base_type
+        # A package type outranks an arbitrary namesake, even a method
+        # with the same name in a subpackage (Gin's StructValidator.Engine).
+        local = (
+            None
+            if cs.SEPARATOR_DOT in base_type
+            else self._go_type_in_package(self._go_file_package(module_qn), base_type)
+        )
+        class_qn = local or self._resolve_class_name(base_type, module_qn) or base_type
         for field in segments[1:-1]:
             field_type = self.class_field_types.get(class_qn, {}).get(field)
             if not field_type:
                 return None
-            class_qn = self._resolve_class_name(field_type, module_qn) or field_type
+            if field_type in self.go_struct_embeds.get(class_qn, ()):
+                if not (embedded := self.go_embedded_type(class_qn, field_type)):
+                    return None
+                class_qn = embedded
+            else:
+                class_qn = self._resolve_class_name(field_type, module_qn) or field_type
         method_qn = f"{class_qn}{cs.SEPARATOR_DOT}{segments[-1]}"
+        if (
+            class_qn in self.go_struct_embeds
+            and method_qn not in self.function_registry
+        ):
+            if not (promoted := self.go_promoted_method(class_qn, segments[-1])):
+                return None
+            method_qn = promoted
+            class_qn = method_qn.rpartition(cs.SEPARATOR_DOT)[0]
         return_type = self.method_return_types.get(method_qn)
         if return_type and cs.SEPARATOR_DOT in return_type:
             # Methods are filed under the receiver, which can live in a

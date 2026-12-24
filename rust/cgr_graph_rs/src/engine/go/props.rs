@@ -77,6 +77,7 @@ pub const AST_FINGERPRINT: &str = "ast_fingerprint";
 pub const AST_FINGERPRINT_NODES: &str = "ast_fingerprint_nodes";
 pub const AST_BRANCH_FINGERPRINTS: &str = "ast_branch_fingerprints";
 pub const ANCHOR_HASH: &str = "anchor_hash";
+pub const BASE_TYPES: &str = "base_types";
 pub const EMBEDS: &str = "embeds";
 pub const FIELD_TYPES: &str = "field_types";
 pub const GO_PACKAGE: &str = "go_package";
@@ -148,6 +149,7 @@ pub const NAMES: &[(&str, &str)] = &[
     ("KEY_AST_BRANCH_FINGERPRINTS", AST_BRANCH_FINGERPRINTS),
     ("KEY_ANCHOR_HASH", ANCHOR_HASH),
     ("KEY_EMBEDS", EMBEDS),
+    ("KEY_BASE_TYPES", BASE_TYPES),
     ("KEY_FIELD_TYPES", FIELD_TYPES),
     ("KEY_GO_PACKAGE", GO_PACKAGE),
     ("POSITIONAL_REST_PREFIX", REST_PREFIX),
@@ -602,7 +604,11 @@ pub fn type_declaration<'t>(
     // A type's hash covers its whole subtree; only callables are
     // fingerprinted.
     properties.push(anchor(node, &decorators, source, rules));
-    let mut fields = field_types(node, source);
+    let structure = field_types(node, source);
+    if !structure.embeds.is_empty() {
+        properties.push((BASE_TYPES, Value::List(structure.embeds)));
+    }
+    let mut fields = structure.fields;
     if !fields.is_empty() {
         fields.sort_by(|a, b| a.0.cmp(&b.0));
         let entries = fields

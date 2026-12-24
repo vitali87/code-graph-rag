@@ -1643,7 +1643,7 @@ impl PyGoIndex {
     /// location by `(module, line, column)` as `(label, qualified name,
     /// container or None)` (`function_locations`), each single result's
     /// type name under the name it asked for (`method_return_types`), each
-    /// struct's fields and their types (`class_field_types`), and each
+    /// struct's fields, types and embeddings, and each
     /// callable's parameters its body calls, with their places
     /// (`mark_callable_params`); each sorted.
     #[allow(clippy::type_complexity)]
@@ -1654,6 +1654,7 @@ impl PyGoIndex {
         Vec<(&str, &str)>,
         Vec<(&str, Vec<(&str, &str)>)>,
         Vec<(&str, Vec<(&str, usize)>)>,
+        Vec<(&str, Vec<&str>)>,
     ) {
         let go = &self.index.go;
         let mut locations: Vec<_> = go
@@ -1702,7 +1703,12 @@ impl PyGoIndex {
                 )
             })
             .collect();
-        (locations, returns, fields, params)
+        let struct_embeds = go
+            .struct_embeds
+            .iter()
+            .map(|(qn, types)| (qn.as_str(), types.iter().map(String::as_str).collect()))
+            .collect();
+        (locations, returns, fields, params, struct_embeds)
     }
 }
 

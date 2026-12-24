@@ -347,6 +347,7 @@ class DefinitionProcessor(
         # written, and the interfaces this run parsed, from which implicit
         # satisfaction is computed once every type is registered.
         self.go_methods: dict[str, GoMethodSpec] = {}
+        self.go_struct_embeds: dict[str, tuple[str, ...]] = {}
         self.go_interfaces: dict[str, GoInterfaceDecl] = {}
         self.go_interfaces_parsed: dict[str, str] = {}
         # The Go pairs in interface_implementers by source, replaced each

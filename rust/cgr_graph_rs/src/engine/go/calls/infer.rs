@@ -11,14 +11,14 @@ use std::rc::Rc;
 use tree_sitter::Node;
 
 use crate::engine::go::syntax::{
-    ARRAY_TYPE, BLOCK, CALL_EXPRESSION, CHANNEL_TYPE, COMMUNICATION_CASE, COMPOSITE_LITERAL,
-    CONST_DECLARATION, CONST_SPEC, DECLARE_ASSIGN, DEFAULT_CASE, EXPRESSION_CASE,
-    EXPRESSION_SWITCH_STATEMENT, FIELD_ALIAS, FIELD_BODY, FIELD_ELEMENT, FIELD_FIELD,
-    FIELD_FUNCTION, FIELD_IDENTIFIER, FIELD_INITIALIZER, FIELD_KEY, FIELD_LEFT, FIELD_NAME,
-    FIELD_OPERAND, FIELD_PACKAGE, FIELD_PARAMETERS, FIELD_RECEIVER, FIELD_RESULT, FIELD_RIGHT,
-    FIELD_TYPE, FIELD_TYPE_ARGUMENTS, FIELD_VALUE, FOR_CLAUSE, FOR_STATEMENT, FUNCTION_DECLARATION,
-    FUNCTION_TYPE, FUNC_LITERAL, GENERIC_TYPE, IDENTIFIER, IF_STATEMENT, MAP_TYPE,
-    METHOD_DECLARATION, PARAMETER_DECLARATION, PARAMETER_LIST, PARENTHESIZED_EXPRESSION,
+    ARRAY_TYPE, BLOCK, CALL_EXPRESSION, CHANNEL_TYPE, COMMENT, COMMUNICATION_CASE,
+    COMPOSITE_LITERAL, CONST_DECLARATION, CONST_SPEC, DECLARE_ASSIGN, DEFAULT_CASE,
+    EXPRESSION_CASE, EXPRESSION_SWITCH_STATEMENT, FIELD_ALIAS, FIELD_BODY, FIELD_ELEMENT,
+    FIELD_FIELD, FIELD_FUNCTION, FIELD_IDENTIFIER, FIELD_INITIALIZER, FIELD_KEY, FIELD_LEFT,
+    FIELD_NAME, FIELD_OPERAND, FIELD_PACKAGE, FIELD_PARAMETERS, FIELD_RECEIVER, FIELD_RESULT,
+    FIELD_RIGHT, FIELD_TYPE, FIELD_TYPE_ARGUMENTS, FIELD_VALUE, FOR_CLAUSE, FOR_STATEMENT,
+    FUNCTION_DECLARATION, FUNCTION_TYPE, FUNC_LITERAL, GENERIC_TYPE, IDENTIFIER, IF_STATEMENT,
+    MAP_TYPE, METHOD_DECLARATION, PARAMETER_DECLARATION, PARAMETER_LIST, PARENTHESIZED_EXPRESSION,
     POINTER_TYPE, QUALIFIED_TYPE, RANGE_CLAUSE, RECEIVE_STATEMENT, SELECTOR_EXPRESSION,
     SELECT_STATEMENT, SHORT_VAR_DECLARATION, SLICE_TYPE, SOURCE_FILE, TYPE_ASSERTION_EXPRESSION,
     TYPE_CASE, TYPE_ELEM, TYPE_IDENTIFIER, TYPE_SWITCH_STATEMENT, UNARY_EXPRESSION,
@@ -422,6 +422,47 @@ pub fn local_variable_types(caller: Node<'_>, source: &[u8]) -> Vec<(String, Str
     var_types
 }
 
+/// File-level factories such as `var engine = web.New()`.
+pub fn package_call_bindings(root: Node<'_>, source: &[u8]) -> Vec<(String, Vec<String>)> {
+    let mut bindings = Vec::new();
+    for declaration in named_children(root)
+        .into_iter()
+        .filter(|node| node.kind() == VAR_DECLARATION)
+    {
+        let specs = named_children(declaration)
+            .into_iter()
+            .find(|child| child.kind() == VAR_SPEC_LIST)
+            .unwrap_or(declaration);
+        for spec in named_children(specs) {
+            if spec.kind() != VAR_SPEC || field(spec, FIELD_TYPE).is_some() {
+                continue;
+            }
+            let Some(values) = field(spec, FIELD_VALUE) else {
+                continue;
+            };
+            let names = fields(spec, FIELD_NAME);
+            let calls: Vec<_> = named_children(values)
+                .into_iter()
+                .filter(|node| node.kind() != COMMENT)
+                .collect();
+            if names.len() != calls.len() {
+                continue;
+            }
+            for (ident, call) in names.into_iter().zip(calls) {
+                if call.kind() != CALL_EXPRESSION {
+                    continue;
+                }
+                if let (Some(name), Some(segments)) =
+                    (name_text(ident, source), callee_segments(call, source))
+                {
+                    bindings.push((name, segments));
+                }
+            }
+        }
+    }
+    bindings
+}
+
 /// `collect_call_var_bindings`: each `x := callee(...)` with its callee's
 /// segments and the call's start byte.
 pub fn call_var_bindings(caller: Node<'_>, source: &[u8]) -> Vec<(String, Vec<String>, usize)> {
@@ -760,6 +801,18 @@ pub fn span_bindings(
     for (name, _) in iter_in_walk_order(bindings) {
         let declared = bindings.declarations(name);
         if declared.len() < 2 {
+            for &(span, declaration) in declared.iter() {
+                if declaration.kind() == PARAMETER_DECLARATION
+                    && declaration
+                        .parent()
+                        .and_then(|list| list.parent())
+                        .is_some_and(|owner| owner.kind() == FUNC_LITERAL)
+                {
+                    if let Some(ty) = declared_type(declaration, name, typer, source) {
+                        spans.push((span.0, span.1, name.clone(), typer.span_type(&ty)));
+                    }
+                }
+            }
             continue;
         }
         let typed: Vec<(usize, usize, String)> = declared
