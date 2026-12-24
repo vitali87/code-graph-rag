@@ -1658,6 +1658,19 @@ CYPHER_FLOW_NODES = (
     "AND n.qualified_name STARTS WITH $project_prefix "
     "RETURN id(n) AS node_id, n.path AS path, n.name AS name"
 )
+CYPHER_FLOW_FILE_PAIRS = (
+    "MATCH (a)-[:FLOWS_TO]->(b) "
+    "WHERE a.path IS NOT NULL AND b.path IS NOT NULL AND a.path <> b.path "
+    "AND a.qualified_name STARTS WITH $project_prefix "
+    "AND b.qualified_name STARTS WITH $project_prefix "
+    "AND ALL(longer_project IN $longer_project_prefixes "
+    "WHERE a.qualified_name <> longer_project "
+    "AND NOT a.qualified_name STARTS WITH (longer_project + '.')) "
+    "AND ALL(longer_project IN $longer_project_prefixes "
+    "WHERE b.qualified_name <> longer_project "
+    "AND NOT b.qualified_name STARTS WITH (longer_project + '.')) "
+    "RETURN DISTINCT a.path AS path, b.path AS target_path"
+)
 CYPHER_FLOW_REFERENCES = (
     "MATCH (caller)-[:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS]->(target) "
     "WHERE caller.qualified_name STARTS WITH $project_prefix "

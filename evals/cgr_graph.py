@@ -1836,6 +1836,17 @@ class _StatefulIngestor:
                 return self._flow_node_rows(
                     _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
                 )
+            case cs.CYPHER_FLOW_FILE_PAIRS:
+                raw_longer = (params or {}).get(cs.KEY_LONGER_PROJECT_PREFIXES)
+                longer_project_prefixes = (
+                    {str(value) for value in raw_longer if isinstance(value, str)}
+                    if isinstance(raw_longer, list)
+                    else set()
+                )
+                return self._flow_file_pairs(
+                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX)),
+                    longer_project_prefixes,
+                )
             case cs.CYPHER_FLOW_REFERENCES:
                 return self._flow_reference_rows(
                     _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
@@ -3353,6 +3364,27 @@ class _StatefulIngestor:
             }
             for (label, uid), props in self.nodes.items()
             if props.get(cs.KEY_PATH) is not None and str(_text(uid)).startswith(prefix)
+        ]
+
+    def _flow_file_pairs(
+        self, prefix: str, longer_project_prefixes: set[str] | None = None
+    ) -> list[ResultRow]:
+        longer = longer_project_prefixes or set()
+        pairs = {
+            (source, target)
+            for fl, fv, rel, tl, tv, _site in self.keyed_edges
+            if rel == cs.RelationshipType.FLOWS_TO
+            and str(fv).startswith(prefix)
+            and str(tv).startswith(prefix)
+            and not _shadowed_by_longer_owner(str(fv), longer)
+            and not _shadowed_by_longer_owner(str(tv), longer)
+            and (source := _text(self.nodes.get((fl, fv), {}).get(cs.KEY_PATH)))
+            and (target := _text(self.nodes.get((tl, tv), {}).get(cs.KEY_PATH)))
+            and source != target
+        }
+        return [
+            {cs.KEY_PATH: source, cs.KEY_TARGET_PATH: target}
+            for source, target in sorted(pairs)
         ]
 
     def _flow_reference_rows(self, prefix: str) -> list[ResultRow]:
