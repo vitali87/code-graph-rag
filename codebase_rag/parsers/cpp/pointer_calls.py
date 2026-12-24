@@ -116,6 +116,16 @@ class _Unit:
                 case cs.TS_CPP_FUNCTION_DEFINITION:
                     scope = scope.copy()
                     self._parameters(node, scope)
+                case cs.TS_CPP_LAMBDA_EXPRESSION:
+                    # Initializers see the enclosing scope, while the body
+                    # sees the newly captured values and lambda parameters.
+                    body = node.child_by_field_name(cs.KEY_BODY)
+                    inner = self._lambda_scope(node, scope)
+                    stack.extend(
+                        (child, inner if child == body else scope)
+                        for child in reversed(node.named_children)
+                    )
+                    continue
                 case cs.TS_CPP_FOR_RANGE_LOOP:
                     # A C++20 init-statement binds names in the range and
                     # body, but must leave the enclosing scope untouched.
@@ -190,16 +200,33 @@ class _Unit:
         elif name and spec.type in cs.CPP_CLASS_TYPES:
             self._record(name, spec, scope)
 
+    def _lambda_scope(self, node: Node, scope: _Scope) -> _Scope:
+        inner = scope.copy()
+        captures = node.child_by_field_name("captures")
+        if captures is not None:
+            for capture in _elements(captures):
+                if capture.type != "lambda_capture_initializer":
+                    continue
+                name = _field(capture, cs.FIELD_LEFT)
+                value = capture.child_by_field_name(cs.FIELD_RIGHT)
+                if name and value is not None:
+                    inner[name] = capture.start_byte
+                    self.types[capture.start_byte] = _FUNCTION
+                    self._store(capture.start_byte, value, scope)
+        self._parameters(node, inner)
+        return inner
+
     def _parameters(self, function: Node, scope: _Scope) -> None:
-        name = extract_function_name(function)
+        is_lambda = function.type == cs.TS_CPP_LAMBDA_EXPRESSION
+        name = None if is_lambda else extract_function_name(function)
         decl = function.child_by_field_name(cs.FIELD_DECLARATOR)
-        if not name or decl is None:
+        if decl is None or (not name and not is_lambda):
             return
         args = next(
             (
                 n.child_by_field_name(cs.FIELD_PARAMETERS)
                 for n in _declarator_chain(decl)
-                if n.type == _FUNCTION
+                if n.type in (_FUNCTION, cs.TS_CPP_ABSTRACT_FUNCTION_DECLARATOR)
             ),
             None,
         )
@@ -211,7 +238,8 @@ class _Unit:
             ):
                 scope[entry[0]] = part.start_byte
                 self.types[part.start_byte] = entry[1]
-                self.params[name, index] = part.start_byte
+                if name:
+                    self.params[name, index] = part.start_byte
 
     def _declaration(self, node: Node, scope: _Scope) -> None:
         declared = _declared_type(node)
