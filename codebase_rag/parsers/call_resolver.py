@@ -1925,6 +1925,13 @@ class CallResolver:
         ):
             targets.add(base)
         for subclass_qn in self._concrete_subclasses(class_context):
+            # A mixin earlier in the subclass MRO can supply the initializer.
+            if method_name == cs.PY_METHOD_INIT:
+                if (
+                    init := self._method_by_mro(subclass_qn, method_name)
+                ) and not self.function_registry.is_abstract(init[1]):
+                    targets.add(init)
+                continue
             override_qn = f"{subclass_qn}{cs.SEPARATOR_DOT}{method_name}"
             if override_qn in self.function_registry and not (
                 self.function_registry.is_abstract(override_qn)
