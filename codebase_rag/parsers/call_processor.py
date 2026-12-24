@@ -12587,28 +12587,47 @@ class CallProcessor:
             if not name:
                 continue
             if cpp:
+                if ident.type == cs.TS_CPP_IDENTIFIER and (
+                    name in cpp_utils.cpp_enclosing_function_value_names(ident)
+                    or name in local_enumerator_names(ident)
+                ):
+                    continue
                 targets, resolution = self._cpp_stored_targets(
                     ident, name, module_qn, class_context
                 )
-            else:
-                targets, resolution = self._c_function_value_targets(name, module_qn)
-            if not targets:
+                if targets:
+                    self._emit_stored_function_targets(
+                        ident, caller_spec, targets, resolution
+                    )
                 continue
-            if ident.type == cs.TS_CPP_IDENTIFIER and (
-                name in cpp_utils.cpp_enclosing_function_value_names(ident)
+            targets, resolution = self._c_function_value_targets(name, module_qn)
+            # A parameter, local or local enumeration constant of that name
+            # hides the function.
+            if (
+                not targets
+                or name in cpp_utils.cpp_enclosing_function_value_names(ident)
                 or name in local_enumerator_names(ident)
             ):
                 continue
-            self._site_node = ident
-            self._resolution = resolution
-            for target_qn in targets:
-                kind = self._resolver.function_registry.get(target_qn)
-                if kind in (NodeType.FUNCTION, NodeType.METHOD):
-                    self._emit_rel(
-                        caller_spec,
-                        cs.RelationshipType.REFERENCES,
-                        (cs.NodeLabel(kind.value), cs.KEY_QUALIFIED_NAME, target_qn),
-                    )
+            self._emit_stored_function_targets(ident, caller_spec, targets, resolution)
+
+    def _emit_stored_function_targets(
+        self,
+        ident: Node,
+        caller_spec: tuple[str, str, str],
+        targets: list[str],
+        resolution: str,
+    ) -> None:
+        self._site_node = ident
+        self._resolution = resolution
+        for target_qn in targets:
+            kind = self._resolver.function_registry.get(target_qn)
+            if kind in (NodeType.FUNCTION, NodeType.METHOD):
+                self._emit_rel(
+                    caller_spec,
+                    cs.RelationshipType.REFERENCES,
+                    (cs.NodeLabel(kind.value), cs.KEY_QUALIFIED_NAME, target_qn),
+                )
 
     def _cpp_stored_targets(
         self, site: Node, name: str, module_qn: str, class_context: str | None
