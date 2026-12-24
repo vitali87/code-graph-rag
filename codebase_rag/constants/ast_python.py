@@ -323,6 +323,10 @@ PY_STR_RESULT_METHODS = frozenset(
 )
 
 PY_OP_AND = "and"
+PY_OP_IN = "in"
+PY_OP_ADD = "+"
+PY_OP_MUL = "*"
+PY_EQUALITY_OPERATORS = frozenset({"==", "!="})
 # `left <op> right` dispatches to `left.__dunder__`, so the expression's type is
 # whatever that method returns -- which an overloaded operator can make a
 # different class from either operand (`Factory / Config -> Product`).
@@ -523,6 +527,20 @@ PY_TYPE_FLOAT = "float"
 TS_PY_INTEGER = "integer"
 TS_PY_FLOAT = "float"
 TS_PY_NONE = "none"
+PY_HARMLESS_SCALAR_TYPES = frozenset(
+    {
+        TS_PY_INTEGER,
+        TS_PY_FLOAT,
+        TS_PY_TRUE,
+        TS_PY_FALSE,
+        TS_PY_NONE,
+        TS_PY_STRING,
+        TS_PY_CONCATENATED_STRING,
+    }
+)
+PY_HARMLESS_CONTAINER_TYPES = frozenset(
+    {TS_PY_LIST, TS_PY_TUPLE, TS_PY_SET, TS_PY_DICTIONARY}
+)
 PY_LITERAL_BUILTIN_TYPES: dict[str, str] = {
     TS_PY_STRING: PY_TYPE_STR,
     TS_PY_CONCATENATED_STRING: PY_TYPE_STR,
@@ -569,6 +587,28 @@ PY_DUNDER_ALL_ENTRY_PATTERN = r"""(['"])(?P<name>[A-Za-z_]\w*)\1"""
 PY_DUNDER_ALL = "__all__"
 PY_LIST_EXTEND = "extend"
 PY_LIST_APPEND = "append"
+PY_BUILTIN_LIST = "list"
+PY_AUG_ASSIGN_ADD = "+="
+# Builtins that inspect or copy a sequence without mutating it or returning
+# the same mutable list, so calling one on `__all__` keeps it readable (#3580).
+PY_READONLY_SEQUENCE_BUILTINS: frozenset[str] = frozenset(
+    {
+        PY_BUILTIN_LIST,
+        PY_TYPE_TUPLE,
+        PY_TYPE_SET,
+        "frozenset",
+        "len",
+        "sorted",
+        "reversed",
+        "iter",
+        "enumerate",
+        "bool",
+        "repr",
+        PY_TYPE_STR,
+        "any",
+        "all",
+    }
+)
 # The list methods that add to a module's declared API, `__all__`, so a name
 # they list is exported (issue #2855).
 PY_DUNDER_ALL_MUTATORS = frozenset({PY_LIST_APPEND, PY_LIST_EXTEND})
