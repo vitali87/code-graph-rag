@@ -1766,6 +1766,10 @@ def _read_bytes_or_none(path: Path) -> bytes | None:
         return None
 
 
+def _held_or_read(held: bytes | None, path: Path) -> bytes | None:
+    return _read_bytes_or_none(path) if held is None else held
+
+
 def _open_without_blocking(path: str, flags: int) -> int:
     return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
 
@@ -13983,8 +13987,7 @@ class GraphUpdater:
             key = cached_relative_path(filepath, self.repo_path).as_posix()
             # The bytes the run read, whose md5 tells whether the engine read
             # the same (`_write_go_definition_rows`, `_write_js_ts_definition_rows`).
-            if file_bytes is None:
-                file_bytes = _read_bytes_or_none(filepath)
+            file_bytes = _held_or_read(file_bytes, filepath)
             digest = _md5_hex(file_bytes)
         # The facts gate keeps the file's place in each list even where pass
         # 2 queues nothing: the engine's go there.

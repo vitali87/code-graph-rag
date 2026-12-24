@@ -182,50 +182,45 @@ class _ImportMapWalk:
         current = qn
         entered: list[str] = []
         cut = False
-        runtime_exports = (
-            self._python_stars.runtime_exports
-            if self._python_stars is not None
-            else None
-        )
         while current and cs.SEPARATOR_DOT in current:
             if current in self._settled:
                 current = self._settled[current]
                 break
-            if current in self._registry and runtime_exports is None:
+            registered = current in self._registry
+            if registered and not self._python_may_rebind(current):
                 break
             if current in self._path:
                 cut = True
                 break
-            if current in self._registry:
-                module_qn, _, name = current.rpartition(cs.SEPARATOR_DOT)
-                runtime = runtime_exports.get(module_qn) if runtime_exports else None
-                if runtime is None:
-                    break
-                self._path.add(current)
-                entered.append(current)
-                assert self._python_stars is not None
-                following, star_cut = self._python_runtime_binding(
-                    module_qn, runtime, name, self._python_stars
-                )
-                cut = cut or star_cut
-                if not following or following == current:
-                    self._shadowed.discard(current)
-                    break
-                current = following
-                continue
             self._path.add(current)
             entered.append(current)
-            following, star_cut = self._step(current)
-            cut = cut or star_cut
+            following, step_cut = self._step(current)
+            cut |= step_cut
             if not following or following == current:
+                if registered:
+                    self._shadowed.discard(current)
                 break
             current = following
+        self._leave(entered, current, cut)
+        return current, cut
+
+    def _python_may_rebind(self, definition_qn: str) -> bool:
+        """Whether the definition's module is one whose last bindings are
+        known: a later import may have taken the name from it."""
+        stars = self._python_stars
+        if stars is None or stars.runtime_exports is None:
+            return False
+        module_qn = definition_qn.rpartition(cs.SEPARATOR_DOT)[0]
+        return stars.runtime_exports.get(module_qn) is not None
+
+    def _leave(self, entered: list[str], current: str, cut: bool) -> None:
+        """Take the names one walk entered off the path, settled unless a
+        cycle cut it."""
         self._path.difference_update(entered)
         if current in self._shadowed:
             self._shadowed.update(entered)
         if not cut:
             self._settled.update(dict.fromkeys(entered, current))
-        return current, cut
 
     def _step(self, current: str) -> tuple[str | None, bool]:
         module_qn, _, name = current.rpartition(cs.SEPARATOR_DOT)
