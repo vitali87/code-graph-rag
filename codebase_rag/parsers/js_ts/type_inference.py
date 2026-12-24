@@ -1498,6 +1498,10 @@ class JsTypeInferenceEngine:
         module_qn: str,
         language: cs.SupportedLanguage | None = None,
     ) -> str | None:
+        if inferred := self.import_processor.ts_bindings.expression_type(
+            module_qn, value_node
+        ):
+            return inferred
         logger.debug(
             "Inferring type from value node type: {node_type}",
             node_type=value_node.type,

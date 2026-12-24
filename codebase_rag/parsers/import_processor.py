@@ -123,6 +123,7 @@ from .stdlib_extractor import (
     load_persistent_cache,
     save_persistent_cache,
 )
+from .ts_frontend.bindings import TsBindings
 from .utils import (
     PythonStarRules,
     follow_reexports,
@@ -2259,6 +2260,7 @@ class ImportProcessor:
         "php_class_module",
         "js_ts_bare_imports",
         "js_ts_package_imports",
+        "ts_bindings",
         "_tsconfig_rules",
         "_js_workspace_packages",
         "stdlib_extractor",
@@ -2559,6 +2561,9 @@ class ImportProcessor:
         # after `reset_js_resolution_rules`: the watcher and the MCP server
         # hold one processor across runs, which an edit to those files must
         # reach. A project with no JS/TS reads none of them.
+        self.ts_bindings = TsBindings(
+            repo_path, project_name, self.module_qn_to_file_path
+        )
         self._tsconfig_rules: tc.TsconfigIndex | None = None
         self._js_workspace_packages: list[tuple[str, Path]] | None = None
         self.stdlib_extractor = StdlibExtractor(
@@ -7281,6 +7286,10 @@ class ImportProcessor:
     def _resolve_js_import_target(
         self, import_path: str, current_module: str, require: bool = False
     ) -> JsImportTarget:
+        if target := self.ts_bindings.imported_module(
+            current_module, import_path, require
+        ):
+            return JsImportTarget(*target)
         if not import_path.startswith(cs.PATH_CURRENT_DIR):
             return self._resolve_js_bare_import_target(
                 import_path, current_module, require

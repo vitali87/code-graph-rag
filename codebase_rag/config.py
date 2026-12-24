@@ -362,6 +362,7 @@ class AppConfig(BaseSettings):
     PYTHON_FRONTEND: cs.PythonFrontend = cs.PythonFrontend.HEURISTIC
     JAVA_FRONTEND: cs.JavaFrontend = cs.JavaFrontend.HEURISTIC
     PHP_FRONTEND: cs.PhpFrontend = cs.PhpFrontend.TREESITTER
+    TS_FRONTEND: cs.TsFrontend = cs.TsFrontend.AUTO
     LOMBOK_JAR: str | None = None
     CAPTURE_FUNCTION_LOCAL_DEFINITIONS: bool = Field(
         True, validation_alias="CGR_CAPTURE_LOCAL_DEFINITIONS"

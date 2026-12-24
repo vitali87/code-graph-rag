@@ -32,6 +32,7 @@ from ..parsers import (
     java_frontend,
     php_frontend,
     py_frontend,
+    ts_frontend,
 )
 from ..parsers.ast_grep_tier import (
     structural_tier_config_names,
@@ -224,6 +225,15 @@ def frontend_catalog() -> list[FrontendEntry]:
             php_frontend.php_frontend_available,
         ),
         _frontend_entry(
+            cs.FrontendName.TYPESCRIPT,
+            sorted(cs.JS_TS_LANGUAGES),
+            cs.SETTING_TS_FRONTEND,
+            settings.TS_FRONTEND,
+            cs.TsFrontend.TREESITTER,
+            ts_frontend.resolve_ts_frontend,
+            ts_frontend.ts_frontend_available,
+        ),
+        _frontend_entry(
             cs.FrontendName.JEDI,
             (cs.SupportedLanguage.PYTHON,),
             cs.SETTING_PYTHON_FRONTEND,
@@ -372,7 +382,7 @@ def node_types_table() -> Table:
 def frontends_table(entries: list[FrontendEntry]) -> Table:
     table = _new_table(
         "Optional Semantic Frontends",
-        "An active frontend adds compiler facts on top of tree-sitter. libclang needs a compile_commands.json, go/types a go.mod, Roslyn a .csproj or .sln.",
+        "An active frontend adds compiler facts on top of tree-sitter. libclang needs a compile_commands.json, go/types a go.mod, Roslyn a .csproj or .sln. TypeScript auto checks TS sources and projects with tsconfig.json or jsconfig.json.",
     )
     for header, style in (
         ("Frontend", cs.Color.CYAN),
@@ -390,7 +400,9 @@ def frontends_table(entries: list[FrontendEntry]) -> Table:
         )
         table.add_row(
             entry.name.value,
-            cs.LANG_TABLE_SEPARATOR.join(entry.languages),
+            "JS, TS, TSX"
+            if entry.name == cs.FrontendName.TYPESCRIPT
+            else cs.LANG_TABLE_SEPARATOR.join(entry.languages),
             toolchain,
             entry.setting,
             _yes_no(entry.active),

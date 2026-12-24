@@ -140,6 +140,17 @@ class CSharpFrontend(StrEnum):
     HYBRID = "hybrid"
 
 
+class TsFrontend(StrEnum):
+    AUTO = "auto"
+    TREESITTER = "treesitter"
+    TYPESCRIPT = "typescript"
+
+
+TS_COMPILER_SOURCES = (*JS_EXTENSIONS, *TS_EXTENSIONS, EXT_TSX)
+TS_NODE_BINARY = "node"
+TS_NPM_BINARY = "npm"
+
+
 class PhpFrontend(StrEnum):
     TREESITTER = "treesitter"
     PHP_PARSER = "php-parser"

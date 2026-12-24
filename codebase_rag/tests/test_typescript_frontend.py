@@ -1,0 +1,457 @@
+"""Checker evidence and fallbacks for JS, TS and TSX (#1180)."""
+
+import json
+import os
+import subprocess
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from codebase_rag import constants as cs
+from codebase_rag.config import settings
+from codebase_rag.parsers.frontends import FRONTENDS, LanguageFrontend
+from codebase_rag.parsers.ts_frontend import frontend as ts
+from codebase_rag.tests.conftest import get_relationships, run_updater
+
+_TOOL = FRONTENDS[cs.SupportedLanguage.TS]
+
+
+def _repo(root: Path, files: dict[str, str]) -> list[Path]:
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(text.encode())
+    return [root / name for name in files]
+
+
+def _pairs(sink: MagicMock, rel: str) -> set[tuple[str, str]]:
+    return {(c.args[0][2], c.args[2][2]) for c in get_relationships(sink, rel)}
+
+
+def _graph(root: Path) -> MagicMock:
+    sink = MagicMock()
+    run_updater(root, sink, skip_if_missing="typescript")
+    return sink
+
+
+def test_selection_installation_and_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "proj"
+    files = _repo(root, {"app.js": "function work() {} work();"})
+    for language in cs.JS_TS_LANGUAGES:
+        assert isinstance(FRONTENDS[language], LanguageFrontend)
+    monkeypatch.setattr(settings, "CGR_HOME", tmp_path / "cache")
+    monkeypatch.setattr(settings, "TS_FRONTEND", cs.TsFrontend.AUTO)
+    install = MagicMock(return_value=False)
+    monkeypatch.setattr(ts, "_install", install)
+    monkeypatch.setattr(ts, "ts_frontend_available", lambda: True)
+    monkeypatch.setattr(ts.shutil, "which", lambda name: name)
+    assert _TOOL.run(root, files).is_empty()
+    install.assert_not_called()
+    assert ts.ts_fingerprint(root) == ["TS_FRONTEND=treesitter"]
+    (root / "jsconfig.json").write_text("{}")
+    assert _TOOL.run(root, files).is_empty()
+    install.assert_called_once()
+    monkeypatch.setattr(ts, "ts_frontend_available", lambda: False)
+    assert ts.resolve_ts_frontend() == cs.TsFrontend.TREESITTER
+    assert _TOOL.run(root, files).is_empty()
+    assert ts.ts_fingerprint(root) == ["TS_FRONTEND=treesitter"]
+
+
+def test_timeout_and_invalid_output_keep_syntax_graph(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "proj"
+    files = _repo(root, {"app.ts": "function work() {} work();"})
+    monkeypatch.setattr(settings, "CGR_HOME", tmp_path / "cache")
+    monkeypatch.setattr(settings, "TS_FRONTEND", cs.TsFrontend.TYPESCRIPT)
+    monkeypatch.setattr(ts, "ts_frontend_available", lambda: True)
+    monkeypatch.setattr(ts, "_compiler", lambda: Path(__file__))
+    with monkeypatch.context() as patch:
+        patch.setattr(ts.shutil, "which", lambda name: name)
+        run = MagicMock(
+            side_effect=[
+                subprocess.TimeoutExpired("node", 1),
+                subprocess.CompletedProcess(["node"], 0, b"{}"),
+            ]
+        )
+        patch.setattr(ts.subprocess, "run", run)
+        for _ in range(2):
+            assert _TOOL.run(root, files).is_empty()
+        assert run.call_count == 2
+    monkeypatch.setattr(ts, "ts_frontend_available", lambda: False)
+    assert ("proj.app", "proj.app.work") in _pairs(_graph(root), "CALLS")
+
+
+def test_inputs_and_compiler_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "proj"
+    files = _repo(
+        root,
+        {
+            "app.ts": "export function run() {}",
+            "other.vue": "<template/>",
+            "tsconfig.json": '{"references":[{"path":"./pkg/project.json"}], "files":[]}',
+            "pkg/project.json": '{"extends":"../common","include":["../app.ts"]}',
+            "common.json": '{"compilerOptions":{"strict":true}}',
+            "package.json": '{"name":"@scope/app"}',
+            "node_modules/foreign/tsconfig.json": "{}",
+        },
+    )
+    outside = tmp_path / "untracked.ts"
+    outside.write_text("export function untracked(){}")
+    assert ts._selected(root, [outside, *files]) == ["app.ts"]
+    monkeypatch.setattr(settings, "TS_FRONTEND", cs.TsFrontend.AUTO)
+    monkeypatch.setattr(ts, "ts_frontend_available", lambda: True)
+    uncached = ts.ts_fingerprint(root)
+    monkeypatch.setattr(ts, "_compiler", lambda: Path(__file__))
+    first = ts.ts_fingerprint(root)
+    assert first != uncached
+    lock = json.loads((ts._TOOL_SRC / "package-lock.json").read_text())
+    assert (
+        first[0]
+        == "TS_FRONTEND=" + lock["packages"]["node_modules/typescript"]["version"]
+    )
+    assert {line.split("=")[0] for line in first[1:]} == {
+        "tsconfig.json",
+        "pkg/project.json",
+        "common.json",
+        "package.json",
+    }
+    (root / "common.json").write_text("{}")
+    assert first != ts.ts_fingerprint(root)
+    monkeypatch.setattr(settings, "CGR_HOME", root / ".cache")
+    assert _TOOL.run(root, files).is_empty()
+
+
+def test_workspace_base_edit_invalidates_compiler_fingerprint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "proj"
+    _repo(
+        root,
+        {
+            "tsconfig.json": '{"extends": "@scope/config"}',
+            "config/package.json": '{"name": "@scope/config", "exports": "./options.json"}',
+            "config/options.json": '{"compilerOptions":{"strict":true}}',
+        },
+    )
+    monkeypatch.setattr(settings, "TS_FRONTEND", cs.TsFrontend.AUTO)
+    monkeypatch.setattr(ts, "ts_frontend_available", lambda: True)
+    monkeypatch.setattr(ts, "_compiler", lambda: Path(__file__))
+    first = ts.ts_fingerprint(root)
+    assert any(line.startswith("config/options.json=") for line in first)
+    (root / "config/options.json").write_text("{}")
+    assert ts.ts_fingerprint(root) != first
+
+
+def test_graph_joins_by_position_and_keeps_callbacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "proj"
+    app = 'import { run } from "./device";\nfunction done() {}\nfunction schedule(fn:()=>void) {}\nrun(); schedule(done);'
+    _repo(
+        root,
+        {
+            "app.ts": app,
+            "device.ts": "export function run() {}",
+            "device.web.ts": "export function run() {}",
+        },
+    )
+    payload = {
+        "rows": [
+            {
+                "file": "app.ts",
+                "conflicts": [],
+                "imports": [["./device", False, "device.web.ts"]],
+                "calls": [
+                    [4, 0, "run", ["run", "device.web.ts", 1, 7]],
+                    [4, 7, "schedule", None],
+                ],
+                "types": [],
+                "bases": [],
+            }
+        ],
+        "failed": [],
+    }
+    facts = ts._facts(json.dumps(payload).encode())
+    assert not facts.is_empty()
+    monkeypatch.setattr(settings, "TS_FRONTEND", cs.TsFrontend.AUTO)
+    monkeypatch.setattr(_TOOL, "run", MagicMock(return_value=facts))
+    monkeypatch.setattr(ts, "ts_frontend_available", lambda: False)
+    sink = _graph(root)
+    assert _pairs(sink, "CALLS") == {("proj.app", "proj.device.web.run")}
+    assert ("proj.app", "proj.app.done") in _pairs(sink, "REFERENCES")
+    assert ("proj.app", "proj.device.web") in _pairs(sink, "IMPORTS")
+
+
+@pytest.fixture
+def compiler(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    if not (path := os.environ.get("CGR_TEST_TYPESCRIPT")):
+        pytest.skip("Set CGR_TEST_TYPESCRIPT to the pinned lib/typescript.js")
+    monkeypatch.setattr(ts, "_compiler", lambda: Path(path))
+    monkeypatch.setattr(settings, "TS_FRONTEND", cs.TsFrontend.AUTO)
+    monkeypatch.setattr(settings, "CGR_HOME", tmp_path / "cache")
+    assert ts.resolve_ts_frontend() == cs.TsFrontend.TYPESCRIPT
+
+
+def test_real_compiler_binds_narrowed_overloads_jsdoc_jsx_and_merged_interfaces(
+    tmp_path: Path, compiler: None
+) -> None:
+    root = tmp_path / "proj"
+    files = _repo(root, _PROJECT)
+    facts = _TOOL.run(root, files)
+    assert not facts.degraded_roots
+    assert facts.checked_files == _PROJECT.keys() - {"tsconfig.json"}
+    row = _PROJECT["view.tsx"].splitlines()[8].encode()
+    assert facts.expression_types["view.tsx", 9, row.index(b"pick")].name == "Primary"
+    assert (
+        facts.resolved_call_sites["view.tsx", 9, row.index(b"act"), "act"].target_line
+        == 3
+    )
+    assert (
+        facts.resolved_call_sites["view.tsx", 9, row.rindex(b"act"), "act"].target_line
+        == 8
+    )
+    assert facts.resolved_call_sites["view.tsx", 10, 34, "act"].target_line == 8
+    assert facts.resolved_call_sites["view.tsx", 12, 16, "html"].name == "tag"
+    assert facts.external_sites == {
+        ("view.tsx", 11, 18, "outside"),
+        ("view.tsx", 11, 34, "trim"),
+    }
+    assert facts.base_kinds["view.tsx", 4] == {"Base": "INHERITS", "Port": "IMPLEMENTS"}
+    sink = _graph(root)
+    calls = _pairs(sink, "CALLS")
+    assert {target for caller, target in calls if caller == "proj.view.render"} == {
+        "proj.lib.core.choose",
+        "proj.lib.core.Primary.act",
+        "proj.lib.core.Other.act",
+        "proj.lib.core.Port@11.write",
+        "proj.view.Adapter.write",
+        "proj.lib.core.tag",
+        "proj.lib.device.web.platform",
+    }
+    assert ("proj.legacy.old", "proj.lib.core.Primary.act") in calls
+    assert ("proj.lib.core.Primary.viaThis", "proj.lib.core.Primary.act") in calls
+    assert ("proj.view.Adapter.read", "proj.lib.core.Primary.act") in calls
+    assert ("proj.view.render", "proj.lib.core.Icon") in _pairs(sink, "REFERENCES")
+    assert ("proj.view.render", "proj.lib.core.Primary") in _pairs(sink, "INSTANTIATES")
+    assert ("proj.view.Adapter", "proj.lib.core.Primary") in _pairs(sink, "INHERITS")
+    assert _pairs(sink, "IMPLEMENTS") == {
+        ("proj.view.Adapter", "proj.lib.core.Port"),
+        ("proj.view.Adapter", "proj.lib.core.Port@11"),
+    }
+
+
+def test_real_project_references_and_uninstalled_workspace(
+    tmp_path: Path, compiler: None
+) -> None:
+    root = tmp_path / "proj"
+    files = _repo(root, _WORKSPACE)
+    facts = _TOOL.run(root, files)
+    assert not facts.degraded_roots
+    assert (
+        facts.module_resolutions["apps/ui/entry.tsx", "@components/hello", False]
+        == "widgets/hello.jsx"
+    )
+    assert (
+        facts.module_resolutions["apps/ui/entry.tsx", "@acme/core", False]
+        == "packages/core/src/index.ts"
+    )
+    assert (
+        facts.module_resolutions["apps/ui/call.js", "@acme/core/nested", True]
+        == "packages/core/src/sub.ts"
+    )
+    assert facts.module_resolutions["ambient.ts", "virtual:x", False] == "amb.d.ts"
+    assert not (root / "node_modules").exists()
+    sink = _graph(root)
+    assert ("proj.apps.ui.entry.main", "proj.packages.core.src.index.run") in _pairs(
+        sink, "CALLS"
+    )
+    assert ("proj.apps.ui.call", "proj.packages.core.src.sub.sub") in _pairs(
+        sink, "CALLS"
+    )
+    assert ("proj.apps.ui.entry.main", "proj.widgets.hello.Hello") in _pairs(
+        sink, "REFERENCES"
+    )
+
+
+def test_real_external_types_and_missing_modules_do_not_run_code(
+    tmp_path: Path, compiler: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "proj"
+    files = _repo(
+        root,
+        {
+            "app.js": 'import {save} from "store"; import * as missing from "absent";\nsave(); missing.run();'
+        },
+    )
+    _repo(
+        root,
+        {
+            "node_modules/store/package.json": '{"name":"store","types":"./types.d.ts","main":"./index.js"}',
+            "node_modules/store/types.d.ts": "export function save():void;",
+            "node_modules/store/index.js": 'throw new Error("must not run");',
+        },
+    )
+    monkeypatch.setattr(settings, "TS_FRONTEND", cs.TsFrontend.TYPESCRIPT)
+    facts = _TOOL.run(root, files)
+    assert facts.checked_files == {"app.js"}
+    assert facts.external_sites == {("app.js", 2, 0, "save"), ("app.js", 2, 16, "run")}
+    assert facts.module_resolutions == {
+        ("app.js", "store", False): None,
+        ("app.js", "absent", False): None,
+    }
+
+
+_PROJECT = {
+    "tsconfig.json": """{
+  "compilerOptions": {
+    "target":"ES2022","module":"ESNext","moduleResolution":"Bundler",
+    "strict":true,"paths":{"@lib/*":["./lib/*"]},"allowJs":true,
+    "moduleSuffixes":[".web",""],"checkJs":true,"noEmit":true,"jsx":"preserve"
+  }
+}""",
+    "lib/core.ts": """export class Primary {
+  readonly kind = 'a';
+  act(): number { return 1; }
+  viaThis(): number {return this.act();}
+}
+export class Other {
+  readonly kind = 'b';
+  act(): number {return 2;}
+}
+export interface Port { read(): number; }
+export interface Port { write(): number; }
+export function choose(x: number): Primary;
+export function choose(x: string): Other;
+export function choose(x: number | string): Primary | Other {return typeof x === 'string' ? new Other() : new Primary();}
+export function tag(p: TemplateStringsArray): string {return p[0];}
+export function Icon() {return null;}
+""",
+    "lib/bridge.ts": 'export {Primary as Base, Other, Port, choose as pick, tag as html, Icon as Glyph} from "./core.js";',
+    "lib/index.ts": 'export * from "./bridge.js";',
+    "lib/device.ts": "export function platform(){return 0;}",
+    "lib/device.web.ts": "export function platform(){return 1;}",
+    "other.ts": """export class Unrelated {act(){return 4;} write(){return true;}}
+export function trim(){return 2;}
+export function outside(){return 1;}
+export function Icon(){return 2;}
+export function tag(){return 4;}
+export function choose(){return 0;}
+""",
+    "view.tsx": """import {Base, Other, Port, pick, html, Glyph} from "@lib/index";
+import {platform} from "@lib/device";
+import {outside} from "unknown-pkg";
+export class Adapter extends Base implements Port {
+ read() {return this.act();}
+ write() {return 1;}
+}
+export function render(value: Base | Other, port: Port) {
+    const text = "❄"; const v = pick(7); v.act(); pick("s").act(); platform();
+    if (value.kind === 'b') value.act();
+    port.write(); outside(); text.trim();
+    const msg = html`a`;
+    const item = new Base();
+    return <Glyph/>;
+}
+""",
+    "legacy.js": """/** @param {import("./lib/core").Primary} item */
+export function old(item) { return item.act(); }
+""",
+}
+
+
+_WORKSPACE = {
+    "tsconfig.json": '{"files":[],"references":[{"path":"./apps/ui/tsconfig.app.json"},{"path":"./packages/core"}]}',
+    "apps/ui/tsconfig.app.json": '{"extends":"../../shared.json","include":["*.tsx"],"compilerOptions":{"paths":{"@components/*":["../../widgets/*"]}}}',
+    "shared.json": '{"compilerOptions":{"moduleResolution":"bundler","module":"esnext","jsx":"preserve","target":"es2022"}}',
+    "packages/core/tsconfig.json": '{"extends":"../../shared.json","compilerOptions":{"composite":true}}',
+    "packages/core/package.json": '{"name":"@acme/core","exports":{".":{"types":"./src/index.ts","default":"./dist/index.js"},"./nested":"./src/sub.ts"}}',
+    "packages/core/src/index.ts": "export const run = () => 3; export function help(){ return run(); }",
+    "packages/core/src/sub.ts": "export function sub() {return 4;}",
+    "widgets/hello.jsx": "export const Hello = () => <p/>;",
+    "apps/ui/entry.tsx": """import { run, help } from "@acme/core"; import {sub} from "@acme/core/nested"; import {Hello} from "@components/hello";
+export function main(){ run(); help(); sub(); return <Hello/>; }""",
+    "apps/ui/call.js": 'const { sub } = require("@acme/core/nested"); sub();',
+    "amb.d.ts": 'declare module "virtual:x" { export function ping(): void; }',
+    "ambient.ts": 'import {ping} from "virtual:x";ping();',
+    "dup.ts": "export const run = () => 4; export function help() {} export function sub() {}",
+}
+
+
+def test_real_ambiguous_exports_and_runtime_types(
+    tmp_path: Path, compiler: None
+) -> None:
+    root = tmp_path / "proj"
+    files = _repo(
+        root,
+        {
+            "a.ts": "export class A { count() { return 1; } } export function dup() {}",
+            "b.ts": "export class B { count() { return 2; } } export function dup() {}",
+            "index.ts": 'export * from "./a"; export * from "./b";',
+            "use.ts": """import {A, B, dup} from "./index";
+interface Countable { count(): number }
+function mixed(f: boolean): Countable { if(f) return new B(); return new A(); }
+function same(f: boolean): Countable { if(f) return new A(); return new A(); }
+export function uncertain(f: boolean) { const x=mixed(f); dup(); return x.count(); }
+export function certain(f: boolean) { const x=same(f); return x.count(); }""",
+            "view.js": """function View(name) { this.lookup(name); }
+View.prototype.lookup = function lookup(name) { return name; }
+module.exports = View;""",
+        },
+    )
+    facts = _TOOL.run(root, files)
+    assert {site[-1] for site in facts.ambiguous_sites} == {"dup"}
+    assert not [site for site in facts.resolved_call_sites if site[-1] == "dup"]
+    calls = _pairs(_graph(root), "CALLS")
+    assert {target for caller, target in calls if caller == "proj.use.certain"} == {
+        "proj.use.same",
+        "proj.use.Countable.count",
+        "proj.a.A.count",
+    }
+    assert {target for caller, target in calls if caller == "proj.use.uncertain"} == {
+        "proj.use.mixed",
+        "proj.use.Countable.count",
+    }
+    assert {target for caller, target in calls if caller == "proj.view.View"} == {
+        "proj.view.View.lookup",
+        "proj.view.lookup",
+    }
+
+
+def test_real_checker_distinguishes_static_proofs_from_name_matches(
+    tmp_path: Path,
+    compiler: None,
+) -> None:
+    root = tmp_path / "proj"
+    _repo(
+        root,
+        {
+            "a.ts": """export class A { run() { return 1; } }
+declare const tools: { A: new () => A };
+export function generic<T extends A>(x: T) { return x.run(); }
+export function made(x: InstanceType<typeof A>) { return x.run(); }
+export function constructed() { return new tools.A().run(); }
+export function branch(flag: boolean) {
+  if(flag) { const obj={ run(){return 1;} }; return obj.run(); }
+  { const obj={ run(){return 2;} }; return obj.run(); }
+}
+"""
+        },
+    )
+    calls = get_relationships(_graph(root), "CALLS")
+    assert {(edge.args[0][2], edge.args[2][2]) for edge in calls} == {
+        ("proj.a.generic", "proj.a.A.run"),
+        ("proj.a.made", "proj.a.A.run"),
+        ("proj.a.constructed", "proj.a.A.run"),
+        ("proj.a.branch", "proj.a.branch.run"),
+        ("proj.a.branch", "proj.a.branch.run@8"),
+    }
+    assert all(
+        edge.kwargs["properties"][cs.KEY_RESOLUTION] == cs.EdgeResolution.EXACT
+        for edge in calls
+    )

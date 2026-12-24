@@ -7946,6 +7946,30 @@ class CallProcessor:
         # Registry-guarded and idempotent with the callable-params path.
         if ctx.is_js_ts and call_node.type == cs.TS_CALL_EXPRESSION:
             call_name = self._ingest_js_call_site(ctx, call_node, call_name)
+        if (
+            ctx.is_js_ts
+            and (
+                binding := self._resolver.import_processor.ts_bindings.call(
+                    ctx.module_qn, call_node
+                )
+            )
+            is not None
+        ):
+            if binding.target:
+                self._resolver.last_bound_member = binding.target[1]
+                self._ingest_resolved_call(
+                    ctx, call_node, call_name or binding.target[1], binding.target
+                )
+                # A prototype assignment may register both a method and a
+                # named function at exactly this declaration.
+                if call_name and cs.SEPARATOR_DOT in call_name:
+                    self._emit_js_member_twins(ctx, binding.target[1])
+                    self._emit_ts_runtime_member(ctx, call_node, binding.target[1])
+            else:
+                # Keep callback references, but an external proof rules
+                # out the unresolved this.method() fallback.
+                self._ingest_unresolved_call(ctx, call_node, "")
+            return
         if ctx.is_js_ts and self._ingest_dynamic_import_call(ctx, call_node, call_name):
             return
         if not call_name:
@@ -12517,6 +12541,30 @@ class CallProcessor:
             return None
         return not any(reachable[implementer][2] for implementer in proven)
 
+    def _emit_ts_runtime_member(
+        self, ctx: _CallScanContext, call_node: Node, qn: str
+    ) -> None:
+        # The checker names a factory's declared interface. Where every
+        # return constructs the same class, keep its concrete method too.
+        owner = qn.rpartition(cs.SEPARATOR_DOT)[0]
+        if self._resolver.function_registry.get(owner) != NodeType.INTERFACE:
+            return
+        member = call_node.child_by_field_name(cs.FIELD_FUNCTION)
+        if member is None or member.type != cs.TS_MEMBER_EXPRESSION:
+            return
+        receiver = member.child_by_field_name(cs.FIELD_OBJECT)
+        if (
+            receiver is not None
+            and receiver.type == cs.TS_IDENTIFIER
+            and (cls := self._js_identifier_class_qn(receiver, ctx.module_qn, 0))
+            and (target := self._js_declared_instance_member(cls, member))
+        ):
+            ctx.ensure_rel(
+                ctx.caller_spec,
+                cs.RelationshipType.CALLS,
+                (target[0], cs.KEY_QUALIFIED_NAME, target[1]),
+            )
+
     def _emit_js_member_twins(self, ctx: _CallScanContext, callee_qn: str) -> None:
         # A JS member call that bound one twin of a double-registered
         # prototype method (`this.lookup()` -> module-flat `view.lookup`,
@@ -13214,6 +13262,24 @@ class CallProcessor:
         projected = node.type == cs.TS_IDENTIFIER
         name_node = node if projected else node.child_by_field_name(cs.FIELD_NAME)
         if name_node is None or not (name_text := safe_decode_text(name_node)):
+            return
+        if (
+            not projected
+            and (
+                jsx_binding := self._resolver.import_processor.ts_bindings.call(
+                    scope.module_qn, name_node
+                )
+            )
+            is not None
+        ):
+            if jsx_binding.target:
+                label, qn = jsx_binding.target
+                self._resolution = cs.EdgeResolution.EXACT
+                scope.ensure_rel(
+                    scope.caller_spec,
+                    cs.RelationshipType.REFERENCES,
+                    (label, cs.KEY_QUALIFIED_NAME, qn),
+                )
             return
         if not projected and not name_text[0].isupper():
             return
@@ -19308,6 +19374,12 @@ class CallProcessor:
             )
             return self._js_value_type_class_qn(inner, module_qn, depth)
         if node_type == cs.TS_NEW_EXPRESSION:
+            binding = self._resolver.import_processor.ts_bindings.call(module_qn, value)
+            if binding is not None:
+                if binding.target and binding.target[0] == cs.NodeLabel.CLASS:
+                    return binding.target[1]
+                if binding.target is None:
+                    return None
             ctor = js_ts_utils.extract_constructor_name(value)
             js = self._resolver.type_inference.js_type_inference
             if not ctor or js._js_bound_by_enclosing_callable(value, ctor, None):

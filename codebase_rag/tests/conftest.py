@@ -506,6 +506,9 @@ def pytest_configure(config: pytest.Config) -> None:
     _isolate_vector_stores(patch, factory)
     _isolate_home(patch, factory)
     _isolate_jedi_cache(patch, factory)
+    # Even a shared module fixture may index TypeScript. Compiler tests
+    # select their own pinned installation without running npm in the suite.
+    _isolate_setting(patch, rag_cs.SETTING_TS_FRONTEND, rag_cs.TsFrontend.TREESITTER)
 
 
 @pytest.fixture(autouse=True)

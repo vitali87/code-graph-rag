@@ -745,6 +745,7 @@ class DefinitionProcessor(
             # first-claim guard would block the live registration, filing body
             # `use` imports under the dead qn (issue #1019).
             self.function_locations.drop_module(module_qn)
+            self.import_processor.ts_bindings.drop_module(module_qn)
             # Before the function pass below, which would otherwise take a
             # class's plain name first (issue #2621).
             if language == cs.SupportedLanguage.PYTHON:

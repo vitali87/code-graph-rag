@@ -13,6 +13,7 @@ frontend	GO_FRONTEND=treesitter
 frontend	JAVA_FRONTEND=heuristic
 frontend	PHP_FRONTEND=treesitter
 frontend	PYTHON_FRONTEND=heuristic
+frontend	TS_FRONTEND=treesitter
 tree-sitter	c
 tree-sitter	c_sharp
 tree-sitter	cpp

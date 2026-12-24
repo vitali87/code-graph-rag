@@ -8094,6 +8094,16 @@
       "default": false
     },
     {
+      "name": "TS_FRONTEND",
+      "env": [
+        "TS_FRONTEND"
+      ],
+      "env_only": false,
+      "type": "TsFrontend",
+      "constraints": {},
+      "default": "auto"
+    },
+    {
       "name": "VECTOR_STORE_BACKEND",
       "env": [
         "CGR_VECTOR_STORE_BACKEND"
