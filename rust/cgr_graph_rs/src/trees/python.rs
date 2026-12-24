@@ -342,6 +342,16 @@ pub(crate) fn rules_from(rules: &Bound<'_, PyDict>) -> PyResult<Rules> {
     })
 }
 
+/// The interface walk's rules and the scope rules it reads, from the rules
+/// `native_trees.rules()` gives, as the bridge reads them: for the engine,
+/// which computes a module's interface fingerprint where it reads the file.
+pub(crate) fn interface_rules_of(rules: &Bound<'_, PyDict>) -> PyResult<(InterfaceRules, ScopeRules)> {
+    Ok((
+        interface_rules_from(&item(rules, "interface")?.cast_into::<PyDict>()?)?,
+        scope_rules_from(&item(rules, "scopes")?.cast_into::<PyDict>()?)?,
+    ))
+}
+
 fn str_rule(rules: &Bound<'_, PyDict>, key: &str) -> PyResult<String> {
     item(rules, key)?.extract()
 }

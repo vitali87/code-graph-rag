@@ -453,16 +453,16 @@ class JavaTypeResolverMixin:
         # A nested class referenced by its simple name from within the same file
         # (`RECORD_HELPER` typed by the nested `RecordHelper`): the qn is
         # `module.Outer.Nested`, not `module.Nested`, so the direct check above
-        # misses it. Search only this module's trie subtree (bounded, not a
-        # whole-registry scan) for a type declaration whose last segment is the simple
-        # name, used only when unambiguous so a same-named nested type elsewhere
-        # cannot mis-resolve. The trie indexes by dot segment, so find_with_prefix
-        # already excludes character-level prefix collisions.
-        suffix = f"{cs.SEPARATOR_DOT}{type_name}"
+        # misses it. Ask for this module's definitions of the simple name (by name,
+        # as listing the module for each type name cost a large file O(N^2)), used
+        # only when unambiguous so a same-named nested type elsewhere cannot
+        # mis-resolve.
         nested = [
             qn
-            for qn, entity_type in self.function_registry.find_with_prefix(module_qn)
-            if qn.endswith(suffix) and entity_type in JAVA_TYPE_DECL_NODE_TYPES
+            for qn in self.function_registry.find_with_prefix_and_suffix(
+                module_qn, type_name
+            )
+            if self.function_registry[qn] in JAVA_TYPE_DECL_NODE_TYPES
         ]
         if len(nested) == 1:
             return nested[0]

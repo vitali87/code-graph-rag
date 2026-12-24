@@ -11,7 +11,7 @@ followed: a barrel may import `foo` for its own use and export another `foo`.
 from __future__ import annotations
 
 from bisect import bisect_left
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from pathlib import Path
 from typing import NamedTuple
@@ -50,9 +50,11 @@ def follow_js_reexports(
     exports: Mapping[str, Mapping[str, JsExport]],
     module_paths: Mapping[str, Path],
     function_registry: FunctionRegistryTrieProtocol,
+    missing_files: Collection[str] = (),
     *,
     member: bool = False,
     member_imports: Mapping[str, AbstractSet[str]] | None = None,
+    require_exported: bool = False,
 ) -> str:
     """Where the import of `qn` (`<module>.<name>`) leads through barrels.
 
@@ -61,13 +63,18 @@ def follow_js_reexports(
     sources exporting it, a cycle, or `<module>.default` for a default export
     known by no name.
     """
-    return _ReexportWalk(
+    target, exported, _walked = _ReexportWalk(
         import_mapping,
         exports,
         module_paths,
         function_registry,
+        missing_files,
         member_imports=member_imports,
-    ).follow(qn, member=member)[0]
+        require_exported=require_exported,
+    ).follow(qn, member=member)
+    if require_exported and not exported:
+        return ""
+    return target
 
 
 def js_ts_module_qn(module_qn: str, module_paths: Mapping[str, Path]) -> str | None:
@@ -131,6 +138,7 @@ class _CutWalk(NamedTuple):
     copy of its steps, not one per step it entered (review on #4017)."""
 
     qn: str
+    exported: bool
     met: frozenset[_Step]
     trail: tuple[_Step, ...]
     start: int
@@ -205,8 +213,10 @@ class _ReexportWalk:
         "_imports",
         "_exports",
         "_modules",
+        "_missing_files",
         "_registry",
         "_member_imports",
+        "_require_exported",
         "_path",
         "_trail",
         "_settled",
@@ -220,24 +230,28 @@ class _ReexportWalk:
         exports: Mapping[str, Mapping[str, JsExport]],
         module_paths: Mapping[str, Path],
         function_registry: FunctionRegistryTrieProtocol,
+        missing_files: Collection[str],
         *,
         member_imports: Mapping[str, AbstractSet[str]] | None = None,
+        require_exported: bool = False,
     ) -> None:
         self._imports = import_mapping
         self._exports = exports
         self._modules = module_paths
+        self._missing_files = missing_files
         self._registry = function_registry
         self._member_imports: Mapping[str, AbstractSet[str]] = member_imports or {}
+        self._require_exported = require_exported
         self._path: set[_Step] = set()
         # The steps entered, in order, and in place of a cut walk taken again
         # the steps it entered: what a walk entered is the trail from its
         # first step on.
         self._trail: list[_Step] = []
-        self._settled: dict[_Step, str] = {}
+        self._settled: dict[_Step, tuple[str, bool]] = {}
         self._cut: dict[_Step, _CutWalk] = {}
         self._kept = 0
 
-    def follow(self, qn: str, *, member: bool = False) -> tuple[str, _Walked]:
+    def follow(self, qn: str, *, member: bool = False) -> tuple[str, bool, _Walked]:
         # `qn` names a module's export, then possibly one of its own bindings
         # (`local`). Also says what the walk read of the path. A registered
         # export the module publishes for another binding does not end it.
@@ -245,11 +259,12 @@ class _ReexportWalk:
         places: list[int] = []
         walks: list[_Walked] = []
         end = _UNCUT
+        exported = True
         while step.qn not in self._registry or (
-            not step.local and self._exported_as_another(step.qn)
+            not step.local and self._not_own_export(step.qn)
         ):
             if (recalled := self._recall(step)) is not None:
-                step, end = recalled
+                step, exported, end = recalled
                 break
             self._path.add(step)
             places.append(len(self._trail))
@@ -257,6 +272,7 @@ class _ReexportWalk:
             following, walked = self._next(step)
             walks.append(walked)
             if following is None:
+                exported = False
                 break
             step = following
             if step.module:
@@ -267,7 +283,11 @@ class _ReexportWalk:
                 # the walk: a named re-export landing on a qn that also
                 # spells a file goes on.
                 break
-        return step.qn, self._leave(places, walks, end, step.qn)
+        return (
+            step.qn,
+            exported,
+            self._leave(places, walks, end, step.qn, exported),
+        )
 
     def _effective_member(self, qn: str, member: bool) -> bool:
         """Whether `member=True` changes the lookup for `qn`.
@@ -291,19 +311,24 @@ class _ReexportWalk:
                 )
             current = module_qn
 
-    def _recall(self, step: _Step) -> tuple[_Step, _Walked] | None:
+    def _recall(self, step: _Step) -> tuple[_Step, bool, _Walked] | None:
         """Where the walk from `step` ends without walking it, if known: a
         settled walk, a cut walk whose every answer from the path would be
         the same, or `step` itself when the path holds it."""
         if (settled := self._settled.get(step)) is not None:
-            return _Step(settled, local=False), _UNCUT
+            settled_qn, settled_exported = settled
+            return _Step(settled_qn, local=False), settled_exported, _UNCUT
         cut = self._cut.get(step)
         if cut is not None and self._reusable(cut):
             self._kept += cut.size()
             self._trail.extend(cut.entered())
-            return _Step(cut.qn, local=False), _Walked(cut=True, met=cut.met)
+            return (
+                _Step(cut.qn, local=False),
+                cut.exported,
+                _Walked(cut=True, met=cut.met),
+            )
         if step in self._path:
-            return step, _Walked(cut=True, met=frozenset((step,)))
+            return step, False, _Walked(cut=True, met=frozenset((step,)))
         return None
 
     def _reusable(self, cut: _CutWalk) -> bool:
@@ -315,7 +340,12 @@ class _ReexportWalk:
         )
 
     def _leave(
-        self, places: list[int], walks: list[_Walked], end: _Walked, qn: str
+        self,
+        places: list[int],
+        walks: list[_Walked],
+        end: _Walked,
+        qn: str,
+        exported: bool,
     ) -> _Walked:
         # Each step entered ends where the walk does. It read what its own
         # `_next` read and what the steps after it read, and the steps it met
@@ -327,7 +357,7 @@ class _ReexportWalk:
             walked = own.joined(walked)
             step = self._trail[place]
             if not walked.cut:
-                self._settled[step] = qn
+                self._settled[step] = (qn, exported)
                 continue
             if self._kept >= _CUT_WALK_BUDGET:
                 # No cut walk is kept or taken again past the budget, so
@@ -342,7 +372,7 @@ class _ReexportWalk:
             walked = _Walked(cut=True, met=shared.not_entered(walked.met, place))
             self._kept += len(walked.met)
             self._cut[step] = _CutWalk(
-                qn, walked.met, shared.steps, shared.first(place)
+                qn, exported, walked.met, shared.steps, shared.first(place)
             )
         if places and (not walked.cut or self._kept >= _CUT_WALK_BUDGET):
             # A walk that met no step on the path ends the same wherever it
@@ -352,20 +382,29 @@ class _ReexportWalk:
             del self._trail[places[0] :]
         return walked
 
-    def _exported_as_another(self, qn: str) -> bool:
-        """Whether the module publishes `qn`'s name for another binding.
+    def _not_own_export(self, qn: str) -> bool:
+        """Whether `qn` is not what its module exports under that name.
 
-        `export { beta as renamed }` or `module.exports = { renamed: beta }`
-        beside a local `renamed`: an importer of `renamed` gets `beta`, so
-        the registered local of that name must not end the walk (bot review
-        on PR #2994).
+        Always skips `export { beta as renamed }` or `module.exports =
+        { renamed: beta }` beside a local `renamed` (PR #2994). When
+        `require_exported` is set, also looks past private declarations
+        (`is_module_private`) and declarations omitted from the barrel's
+        recorded export table so a local decoy cannot hide `export *`
+        (Greptile P1, #4154).
         """
+        if self._require_exported and self._registry.is_module_private(qn):
+            return True
         module_qn, separator, name = qn.rpartition(cs.SEPARATOR_DOT)
         barrel = js_ts_module_qn(module_qn, self._modules) if separator else None
         if barrel is None:
-            return False
-        export = self._exports.get(barrel, {}).get(name)
-        return export is not None and export.target != qn
+            return self._require_exported
+        exports = self._exports.get(barrel)
+        if not exports:
+            return self._require_exported
+        export = exports.get(name)
+        if export is None:
+            return self._require_exported
+        return export.target != qn
 
     def _next(self, step: _Step) -> tuple[_Step | None, _Walked]:
         if step.local:
@@ -374,16 +413,21 @@ class _ReexportWalk:
 
     def _export(self, qn: str, *, member: bool = False) -> tuple[_Step | None, _Walked]:
         module_qn, separator, name = qn.rpartition(cs.SEPARATOR_DOT)
-        if not separator:
+        # An explicit file specifier cannot name a directory index, even
+        # when a namespace, named export or star led us to it (#3661).
+        if not separator or (
+            module_qn in self._missing_files and module_qn not in self._modules
+        ):
             return None, _UNCUT
         barrel = js_ts_module_qn(module_qn, self._modules)
         if barrel is None:
             # `math.add` where `math` is a namespace a barrel re-exports
             # (`export * as math from "./math"`): the member is looked up in
             # the module the namespace names (issue #3249).
-            namespace, walked = self.follow(module_qn, member=member)
+            namespace, resolved, walked = self.follow(module_qn, member=member)
             if (
-                namespace == module_qn
+                (self._require_exported and not resolved)
+                or namespace == module_qn
                 or js_ts_module_qn(namespace, self._modules) is None
             ):
                 return None, walked
@@ -435,7 +479,11 @@ class _ReexportWalk:
         if star is None:
             return None, walked
         # A namespace another module exports, passed on by `export *`.
-        return _Step(star, local=False, module=star in self._modules), walked
+        # Any other resolved star target already completed `follow()`, so it is
+        # a terminal local definition (possibly reached through an alias) and
+        # must not be re-checked under its own declaration name.
+        is_module = star in self._modules
+        return _Step(star, local=not is_module, module=is_module), walked
 
     def _binding(self, qn: str) -> _Step | None:
         # A binding the module exports but does not define is an import of
@@ -470,9 +518,11 @@ class _ReexportWalk:
             if not key.startswith(cs.IMPORTED_NAME_WILDCARD):
                 continue
             exported = f"{source}{cs.SEPARATOR_DOT}{name}"
-            target, branch = self.follow(exported)
+            target, resolved, branch = self.follow(exported)
             cut = cut or branch.cut
             met.update(branch.met)
+            if self._require_exported and not resolved:
+                continue
             if (
                 target in self._registry
                 and not self._registry.is_module_private(target)

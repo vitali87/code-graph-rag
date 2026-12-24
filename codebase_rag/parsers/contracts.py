@@ -50,6 +50,8 @@ def discover_contract_operations(
     repo_path: Path,
     exclude_paths: frozenset[str] | None = None,
     unignore_paths: frozenset[str] | None = None,
+    *,
+    proto_only: bool = False,
 ) -> list[ContractOperation]:
     # The same path filters the file walk applies, so a user exclusion is
     # never read from disk and an un-ignored tree (a checked-in generated
@@ -84,7 +86,7 @@ def discover_contract_operations(
             suffix = path.suffix.lower()
             if suffix == ".proto":
                 operations.extend(_proto_operations(path))
-            elif suffix in cs.CONTRACT_SPEC_EXTENSIONS:
+            elif not proto_only and suffix in cs.CONTRACT_SPEC_EXTENSIONS:
                 operations.extend(_openapi_operations(path, repo_path))
     # Sorted by an explicit key: the tuple's own order would compare a
     # method string against an rpc's None the moment two identities collide.
@@ -206,7 +208,10 @@ def _base_path(document: dict[str, JsonValue]) -> str:
         url = server.get("url")
         if not isinstance(url, str):
             return ""
-        prefixes.add(urlparse(url).path.rstrip(cs.SEPARATOR_SLASH))
+        try:
+            prefixes.add(urlparse(url).path.rstrip(cs.SEPARATOR_SLASH))
+        except ValueError:
+            return ""
     if len(prefixes) != 1:
         return ""
     only = prefixes.pop()
@@ -217,7 +222,7 @@ def _parse_document(path: Path, text: str) -> JsonValue:
     if path.suffix.lower() == cs.CONTRACT_JSON_EXTENSION:
         try:
             return loads_json(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
     try:
         import yaml
@@ -229,7 +234,7 @@ def _parse_document(path: Path, text: str) -> JsonValue:
         return None
     try:
         return yaml.safe_load(text)
-    except yaml.YAMLError:
+    except (yaml.YAMLError, RecursionError):
         return None
 
 

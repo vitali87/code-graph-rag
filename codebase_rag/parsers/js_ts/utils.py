@@ -445,7 +445,7 @@ def construction_at(root: Node, start: int, text: str) -> Node | None:
     # under any parentheses, is returned: `(new Box() || other)` can
     # evaluate to something else.
     text = text.rstrip()
-    if not text.lstrip("( \t\r\n").startswith("new"):
+    if not text.lstrip("( \t\r\n").startswith(cs.JS_NEW_KEYWORD):
         return None
     end = start + len(text.encode(cs.ENCODING_UTF8))
     node = root.named_descendant_for_byte_range(start, end)
@@ -841,9 +841,7 @@ def mark_js_ts_object_binding(
 def analyze_return_expression(expr_node: Node, method_qn: str) -> str | None:
     match expr_node.type:
         case cs.TS_NEW_EXPRESSION:
-            if class_name := extract_constructor_name(expr_node):
-                return _extract_class_qn(method_qn) or class_name
-            return None
+            return extract_constructor_name(expr_node)
 
         case cs.TS_THIS:
             return _extract_class_qn(method_qn)

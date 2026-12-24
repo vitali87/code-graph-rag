@@ -422,6 +422,7 @@ class ClassIngestMixin:
     _deferred_cpp_module_impls: list[tuple[str, str]]
     declared_module_qns: set[str]
     rust_function_modules: dict[str, str]
+    pending_python_properties: list[tuple[str, str, list[str], PropertyDict]]
     pending_endpoints: list[tuple[cs.NodeLabel, str, list[str], str | None]]
     pending_type_facts: list[PendingTypeFact]
     pending_parameter_types: list[PendingParameterType]
@@ -2587,6 +2588,7 @@ class ClassIngestMixin:
                 type_fact_sink=self.pending_type_facts,
                 parameter_type_sink=self.pending_parameter_types,
                 member_aliases=member_aliases.get(method_node.id, ()),
+                property_sink=self.pending_python_properties,
             )
             if ingested_qn is not None:
                 self._record_ingested_method(scope, method_node, ingested_qn)
