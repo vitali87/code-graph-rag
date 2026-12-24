@@ -11501,7 +11501,7 @@ class GraphUpdater:
             return set()
 
     def _flow_definition_rows(self, names: list[str]) -> list[tuple[str, str]]:
-        """(path, name) of each function or method named one of `names`."""
+        """(path, name) of each function, method or class named one of `names`."""
         if not names or not isinstance(self.ingestor, QueryProtocol):
             return []
         try:
@@ -12573,8 +12573,6 @@ class GraphUpdater:
                     file_path,
                     root_node,
                     language,
-                    self.queries,
-                    func_class_captures_cache=captures_cache,
                     table_reader=(
                         TableReader(
                             self.repo_path,
@@ -12590,11 +12588,8 @@ class GraphUpdater:
                 self.factory.call_processor.collect_js_symbol_bindings(
                     file_path, root_node, language
                 )
-        # Bindings are pending until every file's ctor metadata (param order,
-        # param->attribute renames) is in: a construction site may be scanned
-        # before the file defining its class. Symbol-keyed installations wait
-        # the same way: a `[kX]: value` site may be swept before the file
-        # defining kX.
+        # A field use may precede its class, and a symbol installation
+        # may precede its symbol's definition.
         self.factory.call_processor.finalize_callable_field_bindings()
         self.factory.call_processor.finalize_js_symbol_bindings()
         for file_path, language in files:
