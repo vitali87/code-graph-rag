@@ -6,9 +6,8 @@
 # node with the extension's location. These languages now name members the way
 # the tree-sitter tier does: `<module>.<Type>.<member>` with DEFINES_METHOD
 # from the type, nested functions under their enclosing function, and the
-# function registry's `@line` variant for a true duplicate. The other tier
-# languages except Nix keep their flat names: an Elixir multi-clause def and a Haskell
-# multi-equation function are ONE function spread over several matches.
+# function registry's `@line` variant for a true duplicate. Haskell equations
+# in one local group are combined before naming its nested functions.
 
 
 from __future__ import annotations
@@ -304,13 +303,70 @@ def test_nix_anonymous_let_bindings_keep_distinct_locations(tmp_path: Path) -> N
     assert _nodes(graph, module) == [(FUNCTION, "check", 2), (FUNCTION, "check@3", 3)]
 
 
+def test_haskell_workers_own_all_their_equations(tmp_path: Path) -> None:
+    source = """module Lib where
+size = length
+total = go 0
+  where
+    go acc [] = acc
+    go acc (x:xs) = go (acc + x) xs
+count = go 0
+  where
+    go n [] = n
+    go n (_:xs) = go (n + 1) xs
+render xs = let size ys = length ys in size xs
+"""
+    graph, module = _index(tmp_path, "Lib.hs", source)
+    assert [
+        (
+            _short(d[cs.KEY_QUALIFIED_NAME], module),
+            d[cs.KEY_START_LINE],
+            d[cs.KEY_END_LINE],
+        )
+        for c in graph.ensure_node_batch.call_args_list
+        if c.args[0] == FUNCTION
+        for d in (c.args[1],)
+    ] == [
+        ("size", 2, 2),
+        ("total", 3, 6),
+        ("total.go", 5, 6),
+        ("count", 7, 10),
+        ("count.go", 9, 10),
+        ("render", 11, 11),
+        ("render.size", 11, 11),
+    ]
+    assert (FUNCTION, "count", DEFINES, FUNCTION, "count.go") in _edges(graph, module)
+
+
+def test_haskell_equations_do_not_join_separate_local_binding_groups(
+    tmp_path: Path,
+) -> None:
+    graph, module = _index(
+        tmp_path,
+        "Lib.hs",
+        """module Lib where
+outer [] = go 1 where go x = x
+outer xs = let go y = length y in go xs
+nested xs = let go a = let go b = b in go a in go xs
+""",
+    )
+    assert _nodes(graph, module) == [
+        (FUNCTION, "outer", 2),
+        (FUNCTION, "outer.go", 2),
+        (FUNCTION, "outer.go@3", 3),
+        (FUNCTION, "nested", 4),
+        (FUNCTION, "nested.go", 4),
+        (FUNCTION, "nested.go.go", 4),
+    ]
+
+
 def test_only_the_three_named_languages_opt_in() -> None:
     scoped = {
         config.ast_grep_id
         for config in load_pattern_configs().values()
         if config.scoped_names
     }
-    assert scoped == {"swift", "kotlin", "solidity", "nix"}
+    assert scoped == {"swift", "kotlin", "solidity", "nix", "haskell"}
 
 
 def test_every_definition_is_reachable_from_its_module(tmp_path: Path) -> None:
