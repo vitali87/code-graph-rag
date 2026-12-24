@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import secrets
 import socket
 import time
 from collections.abc import Generator
@@ -161,6 +162,53 @@ def neo4j_ingestor(
         finally:
             ingestor.__exit__(None, None, None)
             settings.NEO4J_URI = previous_uri
+
+
+@pytest.fixture(scope="session")
+def arcadedb_container() -> Generator[tuple[str, int, str], None, None]:
+    """A disposable database, exposed only through its Bolt plugin."""
+    pytest.importorskip("testcontainers")
+    pytest.importorskip("neo4j")
+    from testcontainers.core.container import DockerContainer
+    from testcontainers.core.docker_client import DockerClient
+    from testcontainers.core.wait_strategies import LogMessageWaitStrategy
+
+    reap_orphaned_containers(DockerClient().client)
+    password = secrets.token_hex(24)
+    container = DockerContainer("arcadedata/arcadedb:26.12.1")
+    container.with_exposed_ports(7687)
+    container.with_kwargs(labels=cgr_container_labels())
+    container.with_env(
+        "ARCADEDB_SETTINGS",
+        f"-Darcadedb.server.rootPassword={secrets.token_hex(24)} "
+        "-Darcadedb.server.plugins=Bolt:com.arcadedb.bolt.BoltProtocolPlugin "
+        f"-Darcadedb.server.defaultDatabases=cgr[cgruser:{password}:admin]",
+    )
+    container.waiting_for(LogMessageWaitStrategy("ArcadeDB Server started"))
+    with container:
+        yield (
+            container.get_container_host_ip(),
+            int(container.get_exposed_port(7687)),
+            password,
+        )
+
+
+@pytest.fixture
+def arcadedb_ingestor(
+    arcadedb_container: tuple[str, int, str], monkeypatch: pytest.MonkeyPatch
+) -> Generator[MemgraphIngestor, None, None]:
+    from codebase_rag.config import settings
+    from codebase_rag.graph_dialects import DIALECT_ARCADEDB
+
+    host, port, password = arcadedb_container
+    monkeypatch.setattr(settings, "GRAPH_BACKEND", DIALECT_ARCADEDB)
+    monkeypatch.setattr(settings, "ARCADEDB_URI", f"bolt://{host}:{port}")
+    monkeypatch.setattr(settings, "ARCADEDB_USERNAME", "cgruser")
+    monkeypatch.setattr(settings, "ARCADEDB_PASSWORD", password)
+    monkeypatch.setattr(settings, "ARCADEDB_DATABASE", "cgr")
+    with MemgraphIngestor(host=host, port=port) as ingestor:
+        ingestor.clean_database()
+        yield ingestor
 
 
 @pytest.fixture
