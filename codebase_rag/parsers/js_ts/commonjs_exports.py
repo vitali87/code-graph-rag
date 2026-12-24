@@ -186,10 +186,17 @@ def commonjs_export_bindings(root: Node) -> dict[str, CommonjsBinding]:
     Empty when the module writes its exports outside the modelled subset;
     see the module docstring.
     """
+    return commonjs_export_table(root)[0]
+
+
+def commonjs_export_table(
+    root: Node,
+) -> tuple[dict[str, CommonjsBinding], CommonjsBinding | None]:
+    """Named properties and the whole value, from the same final object."""
     module = _Module(root)
     publications = module.publications()
     if publications is None:
-        return {}
+        return {}, None
     exports = _Exports(module)
     for publication in publications:
         exports.apply(publication)
@@ -197,7 +204,8 @@ def commonjs_export_bindings(root: Node) -> dict[str, CommonjsBinding]:
     for name, value in exports.published().items():
         if value is not None and (binding := module.resolve(value)) is not None:
             published[name] = binding
-    return published
+    direct = exports.direct_value()
+    return published, module.resolve(direct) if direct is not None else None
 
 
 # A name and the scope (by `_key`) whose binding of it is an import.
@@ -891,13 +899,17 @@ class _Exports:
     holds the value node it was given, or None when that value is opaque.
     """
 
-    __slots__ = ("_module", "_objects", "_module_ref", "_exports_ref")
+    __slots__ = ("_module", "_objects", "_values", "_module_ref", "_exports_ref")
 
     def __init__(self, module: _Module) -> None:
         self._module = module
         self._objects: list[dict[str, Node | None]] = [{}]
+        self._values: list[Node | None] = [None]
         self._module_ref = 0
         self._exports_ref = 0
+
+    def direct_value(self) -> Node | None:
+        return self._values[self._module_ref]
 
     def published(self) -> dict[str, Node | None]:
         return self._objects[self._module_ref]
@@ -954,6 +966,7 @@ class _Exports:
             if (owner := self._owner_of(value)) is not None:
                 return owner
         self._objects.append(_object_names(value) or {})
+        self._values.append(value)
         return len(self._objects) - 1
 
     def _owner(self, target: Node) -> int | None:

@@ -127,3 +127,105 @@ def test_only_a_class_behind_the_alias_is_a_base(tmp_path: Path) -> None:
     }
     assert not {p for c, p in inherits if c == "neg.use.Ghost" and p.startswith("neg.")}
     assert ("neg.use.Car", "neg.lib.Engine") in inherits
+
+
+def test_require_bases_and_esm_defaults_use_the_exported_declaration(
+    tmp_path: Path,
+) -> None:
+    store = _index(
+        tmp_path / "shapes",
+        {
+            "base.ts": 'class Base { describe() { return "base" } } export default Base;',
+            "kid.ts": 'import Parent from "./base"; export class Kid extends Parent {}',
+            "shape.js": (
+                "class Shape { area() { return 1; } }\n"
+                "module.exports = exports = Shape;\n"
+            ),
+            "other.js": "class Other { area() { return 2; } } module.exports = { Other };",
+            "sq.js": (
+                'const Shape = require("./shape");\n'
+                'const Other = require("./other").Other;\n'
+                "class Square extends Shape {}\n"
+                "class Circle extends Other {}\n"
+                "function useSquare() { const s = new Square(); return s.area(); }\n"
+                "function useCircle() { return new Circle().area(); }\n"
+            ),
+        },
+    )
+    assert {
+        ("shapes.kid.Kid", "shapes.base.Base"),
+        ("shapes.sq.Square", "shapes.shape.Shape"),
+        ("shapes.sq.Circle", "shapes.other.Other"),
+    } <= _edges(store, INHERITS)
+    assert {
+        (src, dst)
+        for src, dst in _edges(store, CALLS)
+        if src.startswith("shapes.sq.use") and dst.endswith(".area")
+    } == {
+        ("shapes.sq.useSquare", "shapes.shape.Shape.area"),
+        ("shapes.sq.useCircle", "shapes.other.Other.area"),
+    }
+
+
+def test_whole_require_uses_only_the_last_export(tmp_path: Path) -> None:
+    store = _index(
+        tmp_path / "replace",
+        {
+            "a.js": "class Old {} class Last {} module.exports = Old; module.exports = Last;",
+            "b.js": "class Private {} module.exports = Private; module.exports = { Private };",
+            "c.js": "class Original {} module.exports = Original; exports = {};",
+            "use.js": (
+                'const A = require("./a"), B = require("./b"), C = require("./c");\n'
+                "class One extends A {} class Two extends B {} class Three extends C {}"
+            ),
+        },
+    )
+    assert {
+        (child, base)
+        for child, base in _edges(store, INHERITS)
+        if child.startswith("replace.use.") and base.startswith("replace.")
+    } == {
+        ("replace.use.One", "replace.a.Last"),
+        ("replace.use.Three", "replace.c.Original"),
+    }
+
+
+def test_require_directory_follows_a_base_and_stops_at_a_cycle(tmp_path: Path) -> None:
+    store = _index(
+        tmp_path / "barrel",
+        {
+            "error/index.js": "const E = require('./error'); module.exports = exports = E;",
+            "error/error.js": "class BaseError {} module.exports = BaseError;",
+            "error/kid.js": "const Parent = require('./'); class Specific extends Parent {}",
+            "a.js": "const B = require('./b'); module.exports = B;",
+            "b.js": "const A = require('./a'); module.exports = A;",
+            "loop.js": "const A = require('./a'); class Loop extends A {}",
+        },
+    )
+    assert {
+        (child, base)
+        for child, base in _edges(store, INHERITS)
+        if base.startswith("barrel.")
+    } == {("barrel.error.kid.Specific", "barrel.error.error.BaseError")}
+
+
+def test_a_private_class_and_a_local_loader_are_not_require_bases(
+    tmp_path: Path,
+) -> None:
+    store = _index(
+        tmp_path / "private",
+        {
+            "base.js": "class Hidden {} class Real {} module.exports = { Public: Real };",
+            "a.js": "const H = require('./base').Hidden; class A extends H {}",
+            "b.js": "const P = require('./base').Public; class B extends P {}",
+            "c.js": (
+                "const require = custom; const P = require('./base').Public;"
+                "class C extends P {}"
+            ),
+        },
+    )
+    assert {
+        (child, base)
+        for child, base in _edges(store, INHERITS)
+        if base.startswith("private.")
+    } == {("private.b.B", "private.base.Real")}
