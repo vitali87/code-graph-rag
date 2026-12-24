@@ -779,7 +779,7 @@ _DART_NAME_LISTS = frozenset(
     {cs.TS_DART_INITIALIZED_IDENTIFIER_LIST, "static_final_declaration_list"}
 )
 _DART_NAME_ENTRIES = frozenset(
-    {cs.TS_DART_INITIALIZED_IDENTIFIER, "static_final_declaration"}
+    {cs.TS_DART_INITIALIZED_IDENTIFIER, cs.TS_DART_STATIC_FINAL_DECLARATION}
 )
 
 

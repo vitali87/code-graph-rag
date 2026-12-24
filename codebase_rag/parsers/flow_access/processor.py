@@ -2402,7 +2402,11 @@ class FlowProcessor:
     @staticmethod
     def _dart_lambda_body_statements(fn: Node) -> list[Node]:
         body = next(
-            (c for c in fn.named_children if c.type == "function_expression_body"),
+            (
+                c
+                for c in fn.named_children
+                if c.type == cs.TS_DART_FUNCTION_EXPRESSION_BODY
+            ),
             None,
         )
         if body is None:
