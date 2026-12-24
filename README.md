@@ -58,9 +58,9 @@ Code-Graph-RAG parses a multi-language codebase with Tree-sitter, sharpened by c
 ## Latest News 🔥
 
 <!-- SECTION:latest_news -->
-- **Symbol Management**: **Graph-Native Symbol CRUD:**  Users can now add, replace, and delete symbols within the code graph.
-- **Container Handling**: **Workspace Project Scoping:**  Improved handling of container traceback repositories and workspace project scoping in read-only file tools.
-- **Rust Engine Integration**: **Go Language Support:**  Significant progress in integrating the Go language into the Rust engine, including type checking, definition extraction, and interface linking.
+- **Rust Engine Enhancements**: Index Go on the Rust engine by default and read JS/TS definitions on the engine.
+- **Code Quality & Stability**: Eliminate main build flakes, resolve import issues, and address various test and CI race conditions.
+- **Feature Development**: Index structs, enums, and value types in Solidity, and support self-hosted ArcadeDB over Bolt.
 <!-- /SECTION:latest_news -->
 
 See [NEWS.md](NEWS.md) for the full history.

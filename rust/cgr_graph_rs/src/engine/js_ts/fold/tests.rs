@@ -560,7 +560,7 @@ fn the_tables_hold_exports_stars_symbols_and_overloads() {
         "js_star_export\tproj.m\t[\"proj.n\"]",
         "js_export\tproj.n\t{\"binding\":\"proj.n.a\",\"kind\":\"local\",\"name\":\"a\"}",
         "js_default_export\tproj.m\t{\"binding\":\"proj.m.g\"}",
-        "imports\tproj.m\t{\"*proj.n\":\"proj.n\",\"ns\":\"proj.n\"}",
+        "imports\tproj.m\t{\"*proj.n\":\"proj.n\"}",
     ] {
         assert!(text.contains(&format!("{line}\n")), "{line}\n{text}");
     }

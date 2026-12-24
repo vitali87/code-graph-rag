@@ -20,9 +20,9 @@
 //! with the tsconfig and workspace rules it already read, and takes back
 //! each one's `Target`. The tables are then built from the two (`build`),
 //! as the import processor fills them: the import map, each binding's site,
-//! the bare and package imports, the side-effect imports, the relative
-//! specifiers that name no file, and the IMPORTS edges the missing patterns
-//! defer.
+//! the bare and package imports, the imports that bind no local name (a
+//! side-effect import, an `export * as ns`), the relative specifiers that
+//! name no file, and the IMPORTS edges the missing patterns defer.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -559,6 +559,27 @@ pub struct ImportSite {
     pub imported: Option<String>,
 }
 
+impl ImportSite {
+    fn new(local: &str, site: Site, imported: Option<&str>) -> Self {
+        let alias =
+            (!local.starts_with(WILDCARD) && !local.starts_with(DOT)).then(|| local.to_owned());
+        ImportSite {
+            site,
+            alias,
+            imported: imported.filter(|name| !name.is_empty()).map(str::to_owned),
+        }
+    }
+
+    /// Where a side-effect import is written, which names nothing.
+    fn unnamed(site: Site) -> Self {
+        ImportSite {
+            site,
+            alias: None,
+            imported: None,
+        }
+    }
+}
+
 /// A module's import tables, as the import processor fills them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Imports {
@@ -571,8 +592,9 @@ pub struct Imports {
     pub bare: Vec<String>,
     /// `js_ts_package_imports[module]`.
     pub package: Vec<String>,
-    /// `_js_side_effect_imports[module]`: each target and site.
-    pub side_effects: Vec<(String, Site)>,
+    /// `_js_unbound_imports[module]`: each import that binds no local name (a
+    /// side-effect import, an `export * as ns`), its target and site.
+    pub unbound: Vec<(String, ImportSite)>,
     /// `unresolved_specifiers[module]`, sorted.
     pub unresolved: Vec<String>,
     /// The IMPORTS edges the missing patterns defer, in order.
@@ -600,7 +622,7 @@ struct Tables {
     site_at: HashMap<String, usize>,
     bare: BTreeSet<String>,
     package: BTreeSet<String>,
-    side_effects: Vec<(String, Site)>,
+    unbound: Vec<(String, ImportSite)>,
     unresolved: BTreeSet<String>,
     missing: Vec<String>,
 }
@@ -622,13 +644,7 @@ impl Tables {
 
     /// `_record_import_site`.
     fn site(&mut self, local: &str, site: Site, imported: Option<&str>) {
-        let alias =
-            (!local.starts_with(WILDCARD) && !local.starts_with(DOT)).then(|| local.to_owned());
-        let found = ImportSite {
-            site,
-            alias,
-            imported: imported.filter(|name| !name.is_empty()).map(str::to_owned),
-        };
+        let found = ImportSite::new(local, site, imported);
         match self.site_at.get(local) {
             Some(at) => self.sites[*at].1 = found,
             None => {
@@ -695,7 +711,7 @@ impl<'m> Builder<'m> {
                 site_at: HashMap::new(),
                 bare: BTreeSet::new(),
                 package: BTreeSet::new(),
-                side_effects: Vec::new(),
+                unbound: Vec::new(),
                 unresolved: BTreeSet::new(),
                 missing: Vec::new(),
             },
@@ -766,7 +782,8 @@ impl<'m> Builder<'m> {
                 }
             }
             (Step::SideEffect { site, .. }, Some(target)) if !target.module_qn.is_empty() => {
-                tables.side_effects.push((target.module_qn.clone(), *site));
+                let site = ImportSite::unnamed(*site);
+                tables.unbound.push((target.module_qn.clone(), site));
             }
             (Step::Missing { name, .. }, Some(target)) => {
                 let resolved = &target.module_qn;
@@ -793,7 +810,7 @@ impl<'m> Builder<'m> {
             sites: tables.sites,
             bare: tables.bare.into_iter().collect(),
             package: tables.package.into_iter().collect(),
-            side_effects: tables.side_effects,
+            unbound: tables.unbound,
             unresolved: tables.unresolved.into_iter().collect(),
             missing: tables.missing,
         }
@@ -812,7 +829,8 @@ fn import(
         return;
     }
     let Some(clauses) = clauses else {
-        tables.side_effects.push((target.module_qn.clone(), site));
+        let site = ImportSite::unnamed(site);
+        tables.unbound.push((target.module_qn.clone(), site));
         return;
     };
     let aliased = has_aliased_scheme(&request.specifier);
@@ -862,10 +880,8 @@ fn reexports(tables: &mut Tables, site: Site, parts: &[Reexport], source_module:
                 tables.site(exported, site, Some(original));
             }
             Reexport::Namespace(name) => {
-                if tables.get(name).is_none() {
-                    tables.bind(name, source_module.to_owned());
-                    tables.site(name, site, Some(WILDCARD));
-                }
+                let site = ImportSite::new(name, site, Some(WILDCARD));
+                tables.unbound.push((source_module.to_owned(), site));
             }
         }
     }

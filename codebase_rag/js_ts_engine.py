@@ -427,7 +427,7 @@ def _definition_file(file: engine_frame.RawJsTsFile) -> JsTsDefinitionFile:
 
 
 def _imports(raw: engine_frame.RawJsTsImports) -> JsTsImports:
-    mapping, sites, bare, package, side_effects, unresolved, missing = raw
+    mapping, sites, bare, package, unbound, unresolved, missing = raw
     return JsTsImports(
         dict(mapping),
         {
@@ -436,7 +436,10 @@ def _imports(raw: engine_frame.RawJsTsImports) -> JsTsImports:
         },
         frozenset(bare),
         frozenset(package),
-        [(target, _site_props(site, None, None)) for target, site in side_effects],
+        [
+            (target, _site_props(site, alias, imported))
+            for target, site, alias, imported in unbound
+        ],
         unresolved,
         missing,
     )
