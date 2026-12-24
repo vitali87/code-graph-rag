@@ -1,14 +1,17 @@
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from codebase_rag import constants as cs
+from codebase_rag.editing.import_paths import ScriptConfigs
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.import_processor import (
     _find_tsconfig_files,
     _tsconfig_extends,
 )
 from codebase_rag.tests.conftest import entry_denied, needs_binding_permissions
+from codebase_rag.utils import tsconfig
 from evals.cgr_graph import _capture
 
 
@@ -121,9 +124,8 @@ def test_tsconfig_paths_alias_calls_resolve_to_first_party_files(
 def test_the_tsconfig_search_passes_a_folder_cgr_may_not_enter(
     tmp_path: Path,
 ) -> None:
-    # Issue #3748: the search asks for a config in every folder one and two
-    # levels down, before the walk. In one cgr may not enter `Path.is_file`
-    # raised PermissionError on Python 3.12 and 3.13 and ended the run.
+    # Issue #3748: the search must skip folders the walk may not enter.
+    # Path.is_file raised PermissionError on Python 3.12 and 3.13.
     (tmp_path / "tsconfig.json").write_text("{}\n", encoding="utf-8")
     (tmp_path / "locked").mkdir()
     (tmp_path / "locked" / "tsconfig.json").write_text("{}\n", encoding="utf-8")
@@ -206,3 +208,82 @@ def test_paths_follow_extends_and_replace_inherited_mappings(tmp_path: Path) -> 
         ("proj.app.main.run", "proj.shared.lib.util.format"),
         ("proj.app.local.main.run", "proj.app.local.lib.util.format"),
     }
+
+
+@needs_ts_grammar
+def test_a_deep_jsconfig_governs_paths_and_base_url(tmp_path: Path) -> None:
+    root = tmp_path / "libs/group/web/client"
+    (root / "src").mkdir(parents=True)
+    (root / "jsconfig.json").write_text(
+        '{"compilerOptions":{"baseUrl":"src","paths":{"@/*":["lib/*"]}}}',
+        encoding="utf-8",
+    )
+    (root / "src/lib").mkdir()
+    (root / "src/lib/util.ts").write_text(
+        "export function format() {}", encoding="utf-8"
+    )
+    (root / "src/tools.ts").write_text("export function setup() {}", encoding="utf-8")
+    (root / "app.ts").write_text(
+        'import { format } from "@/util"; import { setup } from "tools";'
+        "export function run() { setup(); format(); }",
+        encoding="utf-8",
+    )
+    calls = {
+        target
+        for _, source, rel, _, target in _capture(tmp_path, "proj").rels
+        if rel == "CALLS" and source == "proj.libs.group.web.client.app.run"
+    }
+    assert calls == {
+        "proj.libs.group.web.client.src.lib.util.format",
+        "proj.libs.group.web.client.src.tools.setup",
+    }
+
+
+def test_deep_discovery_keeps_config_priority_and_prunes_skipped_directories(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "app/pkg/src"
+    root.mkdir(parents=True)
+    expected = [
+        tmp_path / "tsconfig.json",
+        *(root / name for name in cs.TSCONFIG_FILENAMES),
+    ]
+    for cfg in reversed(expected):
+        cfg.write_text("{}", encoding="utf-8")
+    for name in (*cs.TS_ALIAS_SKIP_DIRS, ".fixtures"):
+        ignored = root / name / "example"
+        ignored.mkdir(parents=True)
+        (ignored / "tsconfig.json").write_text("{}", encoding="utf-8")
+    assert _find_tsconfig_files(tmp_path) == expected
+
+
+def test_config_discovery_skips_links_to_files_and_folders(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    cfg = other / "tsconfig.json"
+    cfg.write_text("{}", encoding="utf-8")
+    try:
+        (repo / "tsconfig.json").symlink_to(cfg)
+        (repo / "external").symlink_to(other, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(str(exc))
+    assert _find_tsconfig_files(repo) == []
+
+
+def test_rename_discovers_configs_once_for_all_specifiers(tmp_path: Path) -> None:
+    app = tmp_path / "libs/group/src"
+    app.mkdir(parents=True)
+    (app / "tsconfig.json").write_text(
+        '{"compilerOptions":{"paths":{"@/*":["lib/*"]}}}', encoding="utf-8"
+    )
+    with patch.object(
+        tsconfig, "find_tsconfig_files", wraps=_find_tsconfig_files
+    ) as discover:
+        scripts = ScriptConfigs(tmp_path)
+        rule = scripts.nearest(("libs", "group", "src", "deep"))
+        assert rule is not None
+        assert rule.aliases == scripts.paths == (("@/", "libs/group/src/lib/", True),)
+        assert scripts.nearest(("other",)) is None
+        discover.assert_called_once_with(tmp_path)

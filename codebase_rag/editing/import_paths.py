@@ -37,6 +37,7 @@ from typing import NamedTuple
 
 from .. import constants as cs
 from ..language_spec import get_language_for_extension
+from ..types_defs import TsconfigRules
 from ..utils import tsconfig as tc
 from ..utils.path_utils import module_stem
 
@@ -257,17 +258,8 @@ def _table(manifest: dict[str, object], key: str) -> dict[str, object]:
     return table if isinstance(table, dict) else {}
 
 
-class ScriptConfig(NamedTuple):
-    """What one directory's tsconfig/jsconfig files say about specifiers."""
-
-    # `paths` as (pattern prefix, repo-relative target prefix, wildcard).
-    paths: tuple[tuple[str, str, bool], ...]
-    # `baseUrl`, repo-relative; None when unset.
-    base: tuple[str, ...] | None
-
-
 class ScriptConfigs:
-    """The project's TypeScript and JavaScript configs, read on first use."""
+    """Read the same configs as the indexer, once per rename."""
 
     def __init__(self, repo_root: Path) -> None:
         self.repo_root = repo_root
@@ -276,13 +268,8 @@ class ScriptConfigs:
     def _index(self) -> tc.TsconfigIndex:
         return tc.TsconfigIndex(self.repo_root, tc.find_tsconfig_files(self.repo_root))
 
-    def nearest(self, directory: tuple[str, ...]) -> ScriptConfig | None:
-        if not (rule := self._index.nearest(directory)):
-            return None
-        base = None
-        if rule.base_url is not None:
-            base = PurePosixPath(posixpath.normpath(rule.base_url)).parts
-        return ScriptConfig(rule.aliases, base)
+    def nearest(self, directory: tuple[str, ...]) -> TsconfigRules | None:
+        return self._index.nearest(directory)
 
     @cached_property
     def paths(self) -> tuple[tuple[str, str, bool], ...]:
@@ -462,14 +449,16 @@ class ImportReader:
         if self.scripts is None or self.language not in cs.JS_TS_LANGUAGES:
             return [package]
         config = self.scripts.nearest(self.directory)
-        if config is not None and (found := tc.ts_alias_candidates(spec, config.paths)):
+        if config is not None and (
+            found := tc.ts_alias_candidates(spec, config.aliases)
+        ):
             # The longest pattern wins, as TypeScript picks it.
             target = tc.ts_alias_target(max(found, key=lambda pair: pair[0])[1])
             if target is not None:
                 return [self._module_at(target)]
             return [ModulePath(segments, PathKind.UNKNOWN)]
-        if config is not None and config.base is not None:
-            based = posixpath.normpath(posixpath.join(*config.base, spec))
+        if config is not None and config.base_url is not None:
+            based = posixpath.normpath(posixpath.join(config.base_url, spec))
             if not based.startswith(cs.PATH_PARENT_DIR):
                 return [self._module_at(based), package]
         if tc.ts_alias_candidates(spec, self.scripts.paths):

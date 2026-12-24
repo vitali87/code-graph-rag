@@ -116,6 +116,12 @@ _CHANGES = {
     "jsconfig-paths-edited": _ConfigChange(
         _ALIASED, "jsconfig.json", _alias_to("one"), _alias_to("two")
     ),
+    "deep-tsconfig-edited": _ConfigChange(
+        {f"examples/deep/app/{name}": text for name, text in _ALIASED.items()},
+        "examples/deep/app/tsconfig.json",
+        _alias_to("one"),
+        _alias_to("two"),
+    ),
     "extended-base-url-edited": _ConfigChange(
         _EXTENDED, "configs/base.json", _base_url("one"), _base_url("two")
     ),
@@ -292,11 +298,11 @@ def counted_reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
 
 
 # Edits no resolution rule is read from: a source file nothing imports, a
-# JSON file no config names, and a tsconfig deeper than the search goes.
+# JSON file no config names, and a deeply nested config outside the search.
 _UNRELATED_EDITS = {
     "source": ("src/two/shared.ts", _helper(3)),
     "data-json": ("fixtures/data.json", _json({"value": 2})),
-    "deep-tsconfig": ("examples/deep/app/tsconfig.json", _alias_to("two")),
+    "deep-tsconfig": ("examples/deep/app/tsconfig.unused.json", _alias_to("two")),
 }
 
 
@@ -310,7 +316,7 @@ def _indexed_project(temp_repo: Path) -> tuple[Path, GraphUpdater]:
             "tsconfig.json": _alias_to("one"),
             "packages/a/package.json": _json({"name": "@acme/a"}),
             "fixtures/data.json": _json({"value": 1}),
-            "examples/deep/app/tsconfig.json": _alias_to("one"),
+            "examples/deep/app/tsconfig.unused.json": _alias_to("one"),
         },
     )
     updater = _updater(_StatefulIngestor(), root)
