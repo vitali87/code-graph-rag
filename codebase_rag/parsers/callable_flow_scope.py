@@ -53,6 +53,7 @@ from .utils import (
 _PARAMETER_NAMES: dict[cs.SupportedLanguage, Callable[[Node], list[str]]] = {
     cs.SupportedLanguage.PYTHON: python_parameter_names,
     cs.SupportedLanguage.GO: go_parameter_names,
+    cs.SupportedLanguage.C: cpp_parameter_names,
     cs.SupportedLanguage.CPP: cpp_parameter_names,
     **dict.fromkeys(cs.JS_TS_LANGUAGES, js_ts_parameter_names),
 }
@@ -64,6 +65,7 @@ _ALIAS_LANGUAGES = frozenset(
     {
         cs.SupportedLanguage.PYTHON,
         cs.SupportedLanguage.GO,
+        cs.SupportedLanguage.C,
         cs.SupportedLanguage.CPP,
         *cs.JS_TS_LANGUAGES,
     }

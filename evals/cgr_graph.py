@@ -1496,7 +1496,12 @@ class _StatefulIngestor:
                 self._delta_node_row(label, props)
                 for (label, _uid), props in self.nodes.items()
                 if label == module
-                and _str(props.get(cs.KEY_PATH)).endswith(cs.EXT_RS)
+                and (
+                    _str(props.get(cs.KEY_PATH)).endswith(cs.EXT_RS)
+                    or _str(props.get(cs.KEY_PATH)).startswith(
+                        cs.INLINE_MODULE_PATH_PREFIX
+                    )
+                )
                 and _str(props.get(cs.KEY_QUALIFIED_NAME)).startswith(prefix)
                 and not _shadowed_by_longer_owner(
                     _str(props.get(cs.KEY_QUALIFIED_NAME)), longer_project_prefixes
