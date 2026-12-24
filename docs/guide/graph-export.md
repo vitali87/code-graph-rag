@@ -110,6 +110,12 @@ configuration, a sha256 per artifact, and a per-language coverage summary
 so the claims can never drift from the content. The `created_at` timestamp is
 metadata only and participates in no hash.
 
+Use a node's repository-relative `path` to locate a file in a checkout.
+For example, `Path(checkout) / section.path` locates the Markdown file.
+The protobuf messages for sections, interfaces, enums and parameters
+no longer include `absolute_path`. Re-export older snapshots before
+comparing them to new ones because `diff-index` checks the codec schema.
+
 Verify an index against its manifest:
 
 ```bash

@@ -149,6 +149,8 @@ _NOT_EXPORTED: dict[str, frozenset[str]] = {
             "value_type",
         }
     ),
+    "Parameter": frozenset({"absolute_path"}),
+    "Section": frozenset({"absolute_path"}),
     "Field": frozenset({"absolute_path"}),
     "EnumVariant": frozenset({"absolute_path"}),
     "Constant": frozenset({"absolute_path"}),
@@ -197,6 +199,7 @@ _NOT_EXPORTED: dict[str, frozenset[str]] = {
     # until its file is parsed again.
     "Interface": frozenset(
         {
+            "absolute_path",
             "base_types",
             "decorated_start_line",
             "embeds",
@@ -207,7 +210,7 @@ _NOT_EXPORTED: dict[str, frozenset[str]] = {
             "type_parameters",
         }
     ),
-    "Enum": frozenset({"decorated_start_line"}),
+    "Enum": frozenset({"absolute_path", "decorated_start_line"}),
     "Type": frozenset({"absolute_path", "decorated_start_line"}),
     "Union": frozenset({"absolute_path", "callable_fields", "decorated_start_line"}),
     "ModuleInterface": frozenset({"absolute_path"}),

@@ -389,7 +389,9 @@ message GraphCodeIndex {
     string name = 2;
     int32 index = 3;
     string path = 4;
-    string absolute_path = 5;
+    // The checkout root is local to the writer (#2671).
+    reserved 5;
+    reserved "absolute_path";
     int32 start_line = 6;
     int32 start_col = 7;
     // The annotation as written, "" when there is none.
@@ -481,7 +483,9 @@ message GraphCodeIndex {
     int32 start_line = 4;
     int32 end_line = 5;
     string path = 6;
-    string absolute_path = 7;
+    // The checkout root is local to the writer (#2671).
+    reserved 7;
+    reserved "absolute_path";
   }
 
   message Function {
@@ -600,7 +604,9 @@ message GraphCodeIndex {
 
     string name = 2;
     string path = 3;
-    string absolute_path = 4;
+    // The checkout root is local to the writer (#2671).
+    reserved 4;
+    reserved "absolute_path";
     string namespace = 5;
     // How many type parameters a generic C# interface declares; 0 when it
     // is not generic (issue #2579).
@@ -629,7 +635,9 @@ message GraphCodeIndex {
 
     string name = 2;
     string path = 3;
-    string absolute_path = 4;
+    // The checkout root is local to the writer (#2671).
+    reserved 4;
+    reserved "absolute_path";
     string namespace = 5;
     // Graph properties the index used to drop (#3206). Numbered from 20 so
     // fields other changes add below do not collide.
