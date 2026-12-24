@@ -1025,13 +1025,12 @@ TS_ALIAS_CONFIG = (
 def test_an_alias_the_nearest_config_cannot_resolve_is_held_as_uncertain(
     tmp_path: Path,
 ) -> None:
-    # `web/tsconfig.json` extends the root's, which `paths` are not read
-    # through: `@/utils/helper` may be the function, so it is held to the
-    # plan, never rewritten.
+    # With its base missing, web cannot resolve the alias. The root
+    # declares it, so hold a possible use to the plan without rewriting it.
     files = {
         "src/utils/helper.ts": TS_HELPER,
         "tsconfig.json": TS_ALIAS_CONFIG,
-        "web/tsconfig.json": '{"extends": "../tsconfig.json"}\n',
+        "web/tsconfig.json": '{"extends": "../missing.json"}\n',
         "web/app.ts": TS_USER % "@/utils/helper",
     }
 
@@ -1304,3 +1303,38 @@ def test_the_generic_twins_rename_never_rewrites_the_plain_twins_call(
 
     assert "unplanned" not in {s.resolution for s in unplanned}
     assert (root / "src/Acme/Use.cs").read_text() == CS_PLAIN_USE
+
+
+def test_rename_stays_inside_the_package_that_owns_the_alias(tmp_path: Path) -> None:
+    files = {}
+    for package in ("api", "web"):
+        files[f"{package}/tsconfig.json"] = TS_ALIAS_CONFIG
+        files[f"{package}/src/utils/helper.ts"] = TS_HELPER
+        files[f"{package}/src/main.ts"] = TS_USER % "@/utils/helper"
+    store, _ = _indexed(tmp_path, files)
+    report = rename(
+        tmp_path,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.api.src.utils.helper.helper",
+        "assist",
+        dry_run=True,
+    )
+    assert sorted((site.path, site.line) for site in report.sites) == [
+        ("api/src/main.ts", 1),
+        ("api/src/main.ts", 4),
+        ("api/src/utils/helper.ts", 1),
+    ]
+
+
+def test_an_alias_inherited_from_a_shared_config_is_certain(tmp_path: Path) -> None:
+    files = {
+        "src/utils/helper.ts": TS_HELPER,
+        "tsconfig.json": TS_ALIAS_CONFIG,
+        "web/tsconfig.json": '{"extends": "../tsconfig.json"}',
+        "web/app.ts": TS_USER % "@/utils/helper",
+    }
+    found = _user_occurrences(
+        tmp_path, files, "web/app.ts", "helper", cs.SupportedLanguage.TS
+    )
+    assert found == [("web/app.ts", 1, True), ("web/app.ts", 4, True)]

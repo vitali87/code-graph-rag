@@ -301,6 +301,7 @@ JS_REQUIRE_CONDITIONS: frozenset[str] = frozenset({"require", "default"})
 JS_BUILD_OUTPUT_DIRS: frozenset[str] = frozenset({"dist", "build", "out", "lib"})
 JS_SOURCE_DIR = "src"
 TS_COMPILER_OPTIONS_KEY = "compilerOptions"
+TS_EXTENDS_KEY = "extends"
 TS_PATHS_KEY = "paths"
 TS_BASE_URL_KEY = "baseUrl"
 TSCONFIG_EXTENSION = EXT_JSON
