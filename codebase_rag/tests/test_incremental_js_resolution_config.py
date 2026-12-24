@@ -122,6 +122,18 @@ _CHANGES = {
         _alias_to("one"),
         _alias_to("two"),
     ),
+    "package-base-added": _ConfigChange(
+        {
+            **_ALIASED,
+            "tsconfig.json": _json({"extends": "@org/settings"}),
+            "config/package.json": _json(
+                {"name": "@org/settings", "tsconfig": "paths.json"}
+            ),
+        },
+        "config/paths.json",
+        None,
+        _json({"compilerOptions": {"paths": {"@lib/*": ["../src/two/*"]}}}),
+    ),
     "extended-base-url-edited": _ConfigChange(
         _EXTENDED, "configs/base.json", _base_url("one"), _base_url("two")
     ),

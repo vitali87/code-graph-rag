@@ -37,6 +37,10 @@ from typing import NamedTuple
 
 from .. import constants as cs
 from ..language_spec import get_language_for_extension
+from ..parsers.js_ts.module_paths import (
+    discover_js_workspace_packages,
+    workspace_tsconfig_index,
+)
 from ..types_defs import TsconfigRules
 from ..utils import tsconfig as tc
 from ..utils.path_utils import module_stem
@@ -266,7 +270,11 @@ class ScriptConfigs:
 
     @cached_property
     def _index(self) -> tc.TsconfigIndex:
-        return tc.TsconfigIndex(self.repo_root, tc.find_tsconfig_files(self.repo_root))
+        return workspace_tsconfig_index(
+            self.repo_root,
+            tc.find_tsconfig_files(self.repo_root),
+            discover_js_workspace_packages(self.repo_root),
+        )
 
     def nearest(self, directory: tuple[str, ...]) -> TsconfigRules | None:
         return self._index.nearest(directory)
