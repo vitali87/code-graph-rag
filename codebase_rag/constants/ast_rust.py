@@ -58,6 +58,40 @@ TS_RS_FIELD_MACRO = "macro"
 # call inside `println!(..)` has no call_expression node.
 TS_RS_TOKEN_TREE = "token_tree"
 TS_RS_TOKEN_SCOPE = "::"
+TS_RS_INDEX_EXPRESSION = "index_expression"
+TS_RS_COMPOUND_ASSIGNMENT = "compound_assignment_expr"
+TS_RS_UNARY_EXPRESSION = "unary_expression"
+RS_DEREFERENCE = "*"
+RS_OPERATOR_TRAITS = {
+    "+": ("Add", "add"),
+    "-": ("Sub", "sub"),
+    "*": ("Mul", "mul"),
+    "/": ("Div", "div"),
+    "%": ("Rem", "rem"),
+    "&": ("BitAnd", "bitand"),
+    "|": ("BitOr", "bitor"),
+    "^": ("BitXor", "bitxor"),
+    "<<": ("Shl", "shl"),
+    ">>": ("Shr", "shr"),
+}
+RS_ASSIGN_OPERATOR_TRAITS = {
+    f"{op}=": (f"{trait}Assign", f"{method}_assign")
+    for op, (trait, method) in RS_OPERATOR_TRAITS.items()
+}
+RS_UNARY_OPERATOR_TRAITS = {"-": ("Neg", "neg"), "!": ("Not", "not")}
+RS_INDEX_TRAIT = ("Index", "index")
+RS_INDEX_MUT_TRAIT = ("IndexMut", "index_mut")
+RS_OPERATOR_METHODS = frozenset(
+    method
+    for _, method in (
+        *RS_OPERATOR_TRAITS.values(),
+        *RS_ASSIGN_OPERATOR_TRAITS.values(),
+        *RS_UNARY_OPERATOR_TRAITS.values(),
+        RS_INDEX_TRAIT,
+        RS_INDEX_MUT_TRAIT,
+    )
+)
+RS_OPS_MODULES = frozenset({"std::ops", "core::ops"})
 RS_FIELD_FIELD = "field"
 
 # Rust node types for local-variable type inference (receiver-dispatch)

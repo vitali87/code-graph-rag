@@ -367,7 +367,7 @@ _RUST_DESCRIPTOR = LanguageDescriptor(
     # Filled with Rust's own field_expression / index_expression shape (not Java's
     # field_access), so a future value-level sink is right.
     member_expression_type=cs.TS_RS_FIELD_EXPRESSION,
-    subscript_type="index_expression",
+    subscript_type=cs.TS_RS_INDEX_EXPRESSION,
     object_field=cs.FIELD_VALUE,
     property_field=cs.RS_FIELD_FIELD,
     taint_transparent_methods=cs.RS_TAINT_TRANSPARENT_METHODS,

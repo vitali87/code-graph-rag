@@ -419,6 +419,52 @@ def associated_call(node: Node, call_name: str) -> tuple[str, str | None, str] |
     return (name, None, item) if name and name != cs.RS_SELF_TYPE else None
 
 
+def operator_receiver(node: Node) -> tuple[str, str, str] | None:
+    """A simple value operand and the std::ops trait and method it selects."""
+    if node.type in (cs.TS_RS_INDEX_EXPRESSION, cs.TS_RS_UNARY_EXPRESSION):
+        operand = next(
+            (c for c in node.named_children if c.type != cs.TS_COMMENT), None
+        )
+    else:
+        operand = node.child_by_field_name(cs.FIELD_LEFT)
+    while operand and (
+        operand.type == cs.TS_PARENTHESIZED_EXPRESSION
+        or (
+            operand.type == cs.TS_RS_UNARY_EXPRESSION
+            and safe_decode_text(operand.child(0)) == cs.RS_DEREFERENCE
+        )
+    ):
+        operand = next(iter(operand.named_children), None)
+    if (
+        not operand
+        or operand.type not in (cs.TS_IDENTIFIER, cs.TS_RS_SELF)
+        or not (name := safe_decode_text(operand))
+    ):
+        return None
+    if node.type == cs.TS_RS_INDEX_EXPRESSION:
+        parent = node.parent
+        mutable = (
+            parent is not None
+            and parent.type
+            in (cs.TS_ASSIGNMENT_EXPRESSION, cs.TS_RS_COMPOUND_ASSIGNMENT)
+            and parent.child_by_field_name(cs.FIELD_LEFT) == node
+        )
+        trait = cs.RS_INDEX_MUT_TRAIT if mutable else cs.RS_INDEX_TRAIT
+    else:
+        token = node.child_by_field_name(cs.FIELD_OPERATOR) or next(
+            (c for c in node.children if not c.is_named), None
+        )
+        if not (symbol := safe_decode_text(token)):
+            return None
+        if node.type == cs.TS_RS_UNARY_EXPRESSION:
+            trait = cs.RS_UNARY_OPERATOR_TRAITS.get(symbol)
+        elif node.type == cs.TS_RS_COMPOUND_ASSIGNMENT:
+            trait = cs.RS_ASSIGN_OPERATOR_TRAITS.get(symbol)
+        else:
+            trait = cs.RS_OPERATOR_TRAITS.get(symbol)
+    return (name, *trait) if trait else None
+
+
 def extract_impl_trait(impl_node: Node) -> str | None:
     # The `trait` field of `impl Trait for Type` -> the implemented trait's
     # simple name (a trait impl means Type IMPLEMENTS Trait).
@@ -433,6 +479,16 @@ def extract_impl_trait(impl_node: Node) -> str | None:
     # simple name (issue #1080).
     path = extract_impl_trait_path(impl_node)
     return path.rsplit(cs.SEPARATOR_DOUBLE_COLON, 1)[-1] if path else None
+
+
+def borrowed_trait_argument(impl_node: Node) -> bool:
+    # An impl of Add<&T> can coexist with Add (the default is Self).
+    trait = impl_node.child_by_field_name(cs.FIELD_TRAIT)
+    args = trait.child_by_field_name(cs.TS_RS_TYPE_ARGUMENTS) if trait else None
+    if args is None:
+        return False
+    first = next((n for n in args.named_children if n.type != cs.TS_COMMENT), None)
+    return first is not None and first.type == cs.TS_RS_REFERENCE_TYPE
 
 
 def extract_impl_trait_path(impl_node: Node) -> str | None:

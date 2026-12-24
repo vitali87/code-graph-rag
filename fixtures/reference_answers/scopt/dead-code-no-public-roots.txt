@@ -140,6 +140,14 @@ status: 0
   },
   {
     "label": "Method",
+    "name": "foreach",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser.foreach",
+    "path": "shared/src/main/scala/scopt/OParser.scala",
+    "start_line": 246,
+    "end_line": 246
+  },
+  {
+    "label": "Method",
     "name": "hidden",
     "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser.hidden",
     "path": "shared/src/main/scala/scopt/OParser.scala",
@@ -161,6 +169,14 @@ status: 0
     "path": "shared/src/main/scala/scopt/OParser.scala",
     "start_line": 223,
     "end_line": 227
+  },
+  {
+    "label": "Method",
+    "name": "map",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser.map",
+    "path": "shared/src/main/scala/scopt/OParser.scala",
+    "start_line": 248,
+    "end_line": 248
   },
   {
     "label": "Method",

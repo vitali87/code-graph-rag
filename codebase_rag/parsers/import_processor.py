@@ -136,7 +136,12 @@ from .utils import (
 _JS_SCHEME_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9.+-]*):")
 # A module known to declare no Scala package: not a Scala file, or unreadable.
 _EMPTY_SCALA_SCAN = ScalaPackageScan(
-    packages={}, enclosing=(), mentions=frozenset(), blocks=(), class_bases={}
+    packages={},
+    enclosing=(),
+    mentions=frozenset(),
+    blocks=(),
+    class_bases={},
+    method_results={},
 )
 # Bodyless `mod NAME;` declarations in a Rust crate entry file: the mod graph
 # is what assigns a file to the lib or the bin crate (issue #1007). Attribute
@@ -2368,6 +2373,7 @@ class ImportProcessor:
         "_rust_inline_scope_keys",
         "rust_impl_self_paths",
         "rust_impl_trait_paths",
+        "rust_borrowed_trait_args",
         "_rust_impl_self_path_keys",
         "_rust_pending_fn_scope_uses",
         "rust_fn_scope_imports",
@@ -2519,6 +2525,7 @@ class ImportProcessor:
         self._rust_inline_scope_keys: dict[str, set[str]] = {}
         self.rust_impl_self_paths: dict[str, set[str]] = {}
         self.rust_impl_trait_paths: dict[str, str] = {}
+        self.rust_borrowed_trait_args: set[str] = set()
         self._rust_impl_self_path_keys: dict[str, set[str]] = {}
         # Queued Rust fn-body uses (bool=weak mod-level fan-out) until fn qns register.
         self._rust_pending_fn_scope_uses: dict[
@@ -4533,6 +4540,16 @@ class ImportProcessor:
             if key.startswith(cs.SCALA_WILDCARD_PREFIX) and candidate in registry:
                 return candidate
         return None
+
+    def scala_method_result(self, module_qn: str, method_qn: str) -> str | None:
+        # Read the return annotation through the declaring package block's
+        # imports, even when only the caller is being re-indexed.
+        scan = self._scala_scans.get(module_qn)
+        path = method_qn.removeprefix(f"{module_qn}{cs.SEPARATOR_DOT}")
+        if scan is None or not (record := scan.method_results.get(path)):
+            return None
+        position, written = record
+        return self.scala_type_qn(module_qn, written, position)
 
     def scala_type_qn(
         self, module_qn: str, written: str, position: int | None = None
@@ -8200,10 +8217,19 @@ class ImportProcessor:
         for key in self._rust_impl_self_path_keys.pop(module_qn, ()):
             self.rust_impl_self_paths.pop(key, None)
             self.rust_impl_trait_paths.pop(key, None)
+            self.rust_borrowed_trait_args.discard(key)
 
     def record_rust_impl_self_path(
-        self, module_qn: str, impl_qn: str, written_path: str, trait: str | None = None
+        self,
+        module_qn: str,
+        impl_qn: str,
+        written_path: str,
+        trait: str | None = None,
+        *,
+        borrowed: bool = False,
     ) -> None:
+        if borrowed:
+            self.rust_borrowed_trait_args.add(impl_qn)
         if trait:
             self.rust_impl_trait_paths[impl_qn] = trait
         self.rust_impl_self_paths.setdefault(impl_qn, set()).add(written_path)
