@@ -144,7 +144,6 @@ E	CALLS	Function	"zustand.src.middleware.devtools.parseDropdownArgs.parse"	Funct
 E	CALLS	Function	"zustand.src.middleware.devtools.parseJsonThen"	Function	"zustand.src.middleware.devtools.devtoolsImpl.anonymous_510_62"	{"col":28,"end_col":43,"end_line":578,"line":578,"resolution":"exact","via_param":"fn"}
 E	CALLS	Function	"zustand.src.middleware.devtools.parseJsonThen"	Function	"zustand.src.middleware.devtools.devtoolsImpl.anonymous_522_62"	{"col":28,"end_col":43,"end_line":578,"line":578,"resolution":"exact","via_param":"fn"}
 E	CALLS	Function	"zustand.src.middleware.devtools.parseJsonThen"	Function	"zustand.src.middleware.devtools.parseDropdownArgs.parse"	{"arg_count":2,"col":18,"end_col":45,"end_line":571,"kwarg_names":[],"line":571,"resolution":"heuristic"}
-E	CALLS	Function	"zustand.src.middleware.immer.immerImpl"	Function	"zustand.src.middleware.immer.immerImpl.setState"	{"col":21,"end_col":35,"end_line":84,"line":84,"resolution":"heuristic"}
 E	CALLS	Function	"zustand.src.middleware.persist.createJSONStorage"	Function	"zustand.src.middleware.persist.createJSONStorage.getItem"	{"arg_count":1,"col":26,"end_col":39,"end_line":50,"kwarg_names":[],"line":50,"resolution":"heuristic"}
 E	CALLS	Function	"zustand.src.middleware.persist.createJSONStorage"	Function	"zustand.src.middleware.persist.createJSONStorage.parse"	{"arg_count":1,"col":13,"end_col":23,"end_line":54,"kwarg_names":[],"line":54,"resolution":"exact"}
 E	CALLS	Function	"zustand.src.middleware.persist.createJSONStorage"	Function	"zustand.src.middleware.persist.createJSONStorage.parse"	{"arg_count":2,"col":20,"end_col":48,"end_line":48,"kwarg_names":[],"line":48,"resolution":"heuristic"}
@@ -241,7 +240,6 @@ E	CALLS	Function	"zustand.src.middleware.persist.persistImpl.setItem"	Method	"zu
 E	CALLS	Function	"zustand.src.middleware.persist.persistImpl.setState"	Function	"zustand.src.middleware.persist.persistImpl.setItem"	{"arg_count":0,"col":11,"end_col":20,"end_line":222,"kwarg_names":[],"line":222,"resolution":"exact"}
 E	CALLS	Function	"zustand.src.middleware.persist.toSyncThenable"	Function	"zustand.src.middleware.persist.toThenable"	{"arg_count":1,"col":8,"end_col":31,"end_line":154,"kwarg_names":[],"line":154,"resolution":"exact"}
 E	CALLS	Function	"zustand.src.middleware.persist.toSyncThenable.then"	Function	"zustand.src.middleware.persist.toThenable"	{"arg_count":1,"col":8,"end_col":31,"end_line":154,"kwarg_names":[],"line":154,"resolution":"exact"}
-E	CALLS	Function	"zustand.src.middleware.persist.toThenable"	Function	"zustand.src.middleware.persist.createJSONStorage.getItem"	{"col":21,"end_col":30,"end_line":163,"line":163,"resolution":"heuristic","via_param":"fn"}
 E	CALLS	Function	"zustand.src.middleware.persist.toThenable"	Function	"zustand.src.middleware.persist.isPromiseLike"	{"arg_count":1,"col":13,"end_col":34,"end_line":164,"kwarg_names":[],"line":164,"resolution":"exact"}
 E	CALLS	Function	"zustand.src.middleware.persist.toThenable"	Function	"zustand.src.middleware.persist.toSyncThenable"	{"arg_count":1,"col":46,"end_col":78,"end_line":164,"kwarg_names":[],"line":164,"resolution":"exact"}
 E	CALLS	Function	"zustand.src.middleware.persist.toThenable"	Function	"zustand.src.middleware.persist.toThenable"	{"arg_count":1,"col":14,"end_col":36,"end_line":169,"kwarg_names":[],"line":169,"resolution":"exact"}
@@ -4978,7 +4976,6 @@ E	REFERENCES	Function	"zustand.src.middleware.devtools.devtoolsImpl"	Function	"z
 E	REFERENCES	Function	"zustand.src.middleware.devtools.devtoolsImpl"	Function	"zustand.src.middleware.devtools.devtoolsImpl.anonymous_522_62"	{"col":62,"end_col":15,"end_line":534,"line":523,"resolution":"exact"}
 E	REFERENCES	Function	"zustand.src.middleware.devtools.devtoolsImpl"	Function	"zustand.src.middleware.devtools.devtoolsImpl.cleanup"	{"col":15,"end_col":7,"end_line":310,"line":299,"resolution":"exact"}
 E	REFERENCES	Function	"zustand.src.middleware.devtools.devtoolsImpl"	Function	"zustand.src.middleware.devtools.devtoolsImpl.dispatch"	{"col":21,"end_col":7,"end_line":376,"line":363,"resolution":"exact"}
-E	REFERENCES	Function	"zustand.src.middleware.devtools.devtoolsImpl"	Function	"zustand.src.middleware.devtools.devtoolsImpl.dispatch"	{"col":31,"end_col":43,"end_line":362,"line":362,"resolution":"heuristic"}
 E	REFERENCES	Function	"zustand.src.middleware.devtools.devtoolsImpl"	Function	"zustand.src.middleware.devtools.devtoolsImpl.dispatch"	{"col":6,"end_col":7,"end_line":376,"line":363,"resolution":"exact"}
 E	REFERENCES	Function	"zustand.src.middleware.devtools.devtoolsImpl"	Function	"zustand.src.middleware.devtools.devtoolsImpl.findActionCreator.anonymous_332_8"	{"col":8,"end_col":46,"end_line":333,"line":333,"resolution":"exact"}
 E	REFERENCES	Function	"zustand.src.middleware.devtools.devtoolsImpl.findActionCreator"	Function	"zustand.src.middleware.devtools.devtoolsImpl.findActionCreator.anonymous_332_8"	{"col":8,"end_col":46,"end_line":333,"line":333,"resolution":"exact"}
@@ -4996,7 +4993,6 @@ E	REFERENCES	Function	"zustand.src.middleware.immer.immerImpl"	Function	"zustand
 E	REFERENCES	Function	"zustand.src.middleware.persist.createJSONStorage"	Function	"zustand.src.middleware.persist.createJSONStorage.getItem"	{"col":13,"end_col":5,"end_line":55,"line":43,"resolution":"exact"}
 E	REFERENCES	Function	"zustand.src.middleware.persist.createJSONStorage"	Function	"zustand.src.middleware.persist.createJSONStorage.removeItem"	{"col":16,"end_col":50,"end_line":58,"line":58,"resolution":"exact"}
 E	REFERENCES	Function	"zustand.src.middleware.persist.createJSONStorage"	Function	"zustand.src.middleware.persist.createJSONStorage.setItem"	{"col":13,"end_col":72,"end_line":57,"line":56,"resolution":"exact"}
-E	REFERENCES	Function	"zustand.src.middleware.persist.persistImpl"	Function	"zustand.src.middleware.persist.createJSONStorage.getItem"	{"arg_count":1,"col":38,"end_col":51,"end_line":259,"kwarg_names":[],"line":259,"resolution":"heuristic"}
 E	REFERENCES	Function	"zustand.src.middleware.persist.persistImpl"	Function	"zustand.src.middleware.persist.persistImpl.anonymous_175_58"	{"col":58,"end_col":1,"end_line":374,"line":176,"resolution":"exact"}
 E	REFERENCES	Function	"zustand.src.middleware.persist.persistImpl"	Function	"zustand.src.middleware.persist.persistImpl.anonymous_178_40"	{"col":40,"end_col":65,"end_line":179,"line":179,"resolution":"exact"}
 E	REFERENCES	Function	"zustand.src.middleware.persist.persistImpl"	Function	"zustand.src.middleware.persist.persistImpl.anonymous_198_6"	{"col":6,"end_col":7,"end_line":204,"line":199,"resolution":"exact"}
@@ -5024,8 +5020,6 @@ E	REFERENCES	Function	"zustand.src.middleware.persist.persistImpl"	Function	"zus
 E	REFERENCES	Function	"zustand.src.middleware.persist.persistImpl"	Function	"zustand.src.middleware.persist.persistImpl.setOptions"	{"col":16,"end_col":5,"end_line":339,"line":330,"resolution":"exact"}
 E	REFERENCES	Function	"zustand.src.middleware.persist.persistImpl"	Function	"zustand.src.middleware.persist.persistImpl.setState"	{"col":17,"end_col":3,"end_line":223,"line":220,"resolution":"exact"}
 E	REFERENCES	Function	"zustand.src.middleware.persist.persistImpl"	Function	"zustand.src.middleware.persist.persistImpl.setState"	{"col":2,"end_col":3,"end_line":223,"line":220,"resolution":"exact"}
-E	REFERENCES	Function	"zustand.src.middleware.persist.persistImpl"	Function	"zustand.src.middleware.persist.persistImpl.setState"	{"col":24,"end_col":36,"end_line":218,"line":218,"resolution":"heuristic"}
-E	REFERENCES	Function	"zustand.src.middleware.persist.persistImpl.hydrate"	Function	"zustand.src.middleware.persist.createJSONStorage.getItem"	{"arg_count":1,"col":38,"end_col":51,"end_line":259,"kwarg_names":[],"line":259,"resolution":"heuristic"}
 E	REFERENCES	Function	"zustand.src.middleware.persist.persistImpl.hydrate"	Function	"zustand.src.middleware.persist.persistImpl.hydrate.anonymous_252_31"	{"col":31,"end_col":64,"end_line":253,"line":253,"resolution":"exact"}
 E	REFERENCES	Function	"zustand.src.middleware.persist.persistImpl.hydrate"	Function	"zustand.src.middleware.persist.persistImpl.hydrate.anonymous_259_12"	{"col":12,"end_col":7,"end_line":284,"line":260,"resolution":"exact"}
 E	REFERENCES	Function	"zustand.src.middleware.persist.persistImpl.hydrate"	Function	"zustand.src.middleware.persist.persistImpl.hydrate.anonymous_271_38"	{"col":38,"end_col":73,"end_line":272,"line":272,"resolution":"exact"}
@@ -10223,7 +10217,6 @@ E	REFERENCES	Module	"zustand.tests.subscribe.test"	Function	"zustand.tests.subsc
 E	REFERENCES	Module	"zustand.tests.subscribe.test"	Function	"zustand.tests.subscribe.test.equalityFn"	{"col":63,"end_col":74,"end_line":67,"line":67,"resolution":"exact"}
 E	REFERENCES	Module	"zustand.tests.subscribe.test"	Function	"zustand.tests.subscribe.test.equalityFn@67"	{"col":57,"end_col":67,"end_line":57,"line":57,"resolution":"exact"}
 E	REFERENCES	Module	"zustand.tests.subscribe.test"	Function	"zustand.tests.subscribe.test.equalityFn@67"	{"col":63,"end_col":74,"end_line":67,"line":67,"resolution":"exact"}
-E	REFERENCES	Module	"zustand.tests.types.test"	Function	"zustand.src.middleware.persist.persistImpl.setState"	{"col":4,"end_col":21,"end_line":91,"line":91,"resolution":"heuristic"}
 E	REFERENCES	Module	"zustand.tests.types.test"	Function	"zustand.tests.types.test.a"	{"col":7,"end_col":46,"end_line":115,"line":115,"resolution":"exact"}
 E	REFERENCES	Module	"zustand.tests.types.test"	Function	"zustand.tests.types.test.anonymous_108_55"	{"col":55,"end_col":1,"end_line":136,"line":109,"resolution":"exact"}
 E	REFERENCES	Module	"zustand.tests.types.test"	Function	"zustand.tests.types.test.anonymous_10_28"	{"col":28,"end_col":1,"end_line":101,"line":11,"resolution":"exact"}

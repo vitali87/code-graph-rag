@@ -24,7 +24,7 @@ Scoped to: ky
 ┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
 ┃ Relationship Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
-│ CALLS               │   724 │
+│ CALLS               │   720 │
 │ REFERENCES          │   458 │
 │ DEFINES             │   455 │
 │ IMPORTS             │   153 │
@@ -40,7 +40,7 @@ Scoped to: ky
 │ INHERITS            │     6 │
 │ LINKS_TO            │     5 │
 ├─────────────────────┼───────┤
-│ Total Relationships │ 2,050 │
+│ Total Relationships │ 2,046 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...
