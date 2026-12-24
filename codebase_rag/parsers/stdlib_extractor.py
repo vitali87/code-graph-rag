@@ -1,4 +1,5 @@
 import ast
+import contextlib
 import importlib.machinery
 import importlib.util
 import json
@@ -601,28 +602,36 @@ def load_persistent_cache() -> None:
         logger.debug("Could not load stdlib cache: {error}", error=e)
 
 
-def save_persistent_cache() -> None:
-    try:
-        cache_dir = Path.home() / cs.IMPORT_CACHE_DIR
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        cache_file = cache_dir / cs.IMPORT_CACHE_FILE
+def _write_persistent_cache() -> Path:
+    cache_dir = Path.home() / cs.IMPORT_CACHE_DIR
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_file = cache_dir / cs.IMPORT_CACHE_FILE
 
-        with cache_file.open("w", encoding="utf-8") as f:
-            json.dump(
-                {
-                    cs.IMPORT_CACHE_KEY: _STDLIB_CACHE,
-                    cs.IMPORT_TIMESTAMPS_KEY: _CACHE_TIMESTAMPS,
-                },
-                f,
-                indent=2,
-            )
-        logger.debug("Saved stdlib cache to {path}", path=cache_file)
-    except OSError as e:
-        logger.debug("Could not save stdlib cache: {error}", error=e)
+    with cache_file.open("w", encoding="utf-8") as f:
+        json.dump(
+            {
+                cs.IMPORT_CACHE_KEY: _STDLIB_CACHE,
+                cs.IMPORT_TIMESTAMPS_KEY: _CACHE_TIMESTAMPS,
+            },
+            f,
+            indent=2,
+        )
+    return cache_file
+
+
+def save_persistent_cache() -> None:
+    # Called from ImportProcessor.__del__, which GC can run while a loguru
+    # handler already holds its non-reentrant lock on the same thread.
+    with contextlib.suppress(OSError):
+        _write_persistent_cache()
 
 
 def flush_stdlib_cache() -> None:
-    save_persistent_cache()
+    try:
+        cache_file = _write_persistent_cache()
+        logger.debug("Saved stdlib cache to {path}", path=cache_file)
+    except OSError as e:
+        logger.debug("Could not save stdlib cache: {error}", error=e)
 
 
 def clear_stdlib_cache() -> None:
