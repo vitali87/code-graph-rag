@@ -113,7 +113,7 @@ def _build_tool(javac: str) -> Path | None:
         _BUILD_LOCK,
         _LOCK_TRIES,
         _LOCK_POLL_SECONDS,
-    )
+    ).path
 
 
 def _compile_tool(javac: str, cache: Path, out_dir: Path) -> bool:

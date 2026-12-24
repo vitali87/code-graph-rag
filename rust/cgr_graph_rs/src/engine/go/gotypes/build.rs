@@ -8,7 +8,10 @@
 //! `PATH` is held to the directive before reuse and before a build, a
 //! failed build is remembered in `.build-failed` and not retried with the
 //! same Go and the same Go settings for an hour or until the sources
-//! change, and every build runs under the lock Python's takes (`lock`).
+//! change, and every build runs under the lock Python's takes (`lock`). A
+//! build, or a wait for its lock, that ran out of time is told apart from
+//! every other way there is no helper (`NoHelper`), since only it says
+//! nothing of the next run's.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -24,7 +27,7 @@ use sha2::{Digest, Sha256};
 use super::events::{self, text, Events, Field};
 use super::go_env::{go_setting, kept_settings, HOST};
 use super::goflags::{self, GOFLAGS};
-use super::lock::{build_cached_artifact, Raised};
+use super::lock::{build_cached_artifact, Built, Raised};
 use super::overlay::{absolute_or_as_is, GOWORK, GOWORK_OFF};
 use super::process::{self, Env, Finished};
 use super::pypath::mkdir_parents;
@@ -336,13 +339,17 @@ fn skip_for_recent_failure(
     true
 }
 
-/// How one `go build` ended: built, failed (remembered), or neither (it
-/// timed out), which says nothing of whether the helper builds.
-#[derive(Debug, PartialEq, Eq)]
-enum Built {
-    Yes,
-    Failed,
-    Unknown,
+/// Why a run has no helper, said in one warning (`CachedArtifact`'s
+/// `timed_out`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoHelper {
+    /// The build, or the wait for its lock, ran out of time, which says
+    /// nothing of whether the helper builds: the next run builds it again.
+    TimedOut,
+    /// Anything else, which the next run meets again until something
+    /// changes: no Go new enough, a failed build, remembered for an hour, a
+    /// cache or lock that cannot be written, a `go` that cannot start.
+    Refused,
 }
 
 /// `shutil.copy2(from, to)`: the bytes, the permissions and the times; an
@@ -376,8 +383,9 @@ fn mkdir(path: &Path) -> Result<(), Raised> {
     mkdir_parents(path).map_err(|(error, failed)| path_error_text(&error, &failed))
 }
 
-/// `_compile_tool(go, src, out)`. An error writing the cache or starting
-/// `go` is raised to `build_tool`, which warns of it (#3792).
+/// `_compile_tool(go, src, out)`: built, failed (to be remembered), or
+/// neither, as it timed out. An error writing the cache or starting `go` is
+/// raised to `build_tool`, which warns of it (#3792).
 fn compile_tool(
     go: &Path,
     helper: &Path,
@@ -402,7 +410,7 @@ fn compile_tool(
         Finished::TimedOut => {
             let stderr = format!("timed out after {}s", seconds_text(limits.build));
             events.warn(events::BUILD_FAILED, vec![("stderr", text(stderr))]);
-            Ok(Built::Unknown)
+            Ok(Built::TimedOut)
         }
         Finished::NotStarted(error) => Err(spawn_error_text(&error, &os_text(go.as_os_str()))),
         // The output is only shown, never parsed, and the exit status
@@ -425,10 +433,10 @@ fn compile_and_remember(
     inputs: &BuildInputs<'_>,
     limits: &Limits,
     events: &mut Events,
-) -> Result<bool, Raised> {
+) -> Result<Built, Raised> {
     let marker = cache.join(BUILD_FAILED_MARKER);
     if skip_for_recent_failure(&marker, inputs, helper, limits, events) {
-        return Ok(false);
+        return Ok(Built::Failed);
     }
     let built = compile_tool(go, helper, cache, limits, events)?;
     match built {
@@ -438,23 +446,24 @@ fn compile_and_remember(
         Built::Failed => {
             let _ = remember_failure(&marker, inputs);
         }
-        Built::Unknown => {}
+        Built::TimedOut => {}
     }
-    Ok(built == Built::Yes)
+    Ok(built)
 }
 
-/// `_build_tool(go)`: the helper binary, or `None` after exactly one
-/// warning. An error the cache or `go` raises on the way is a failed build
-/// that is not remembered, as a timed-out one is not: such a cache cannot
-/// hold the marker, and a `go` that cannot start says nothing of whether
-/// the helper builds (#3792).
+/// `_build_tool(go)`: the helper binary, or, after exactly one warning, why
+/// there is none. An error the cache or `go` raises on the way is a failed
+/// build that is not remembered, as a timed-out one is not: such a cache
+/// cannot hold the marker, and a `go` that cannot start says nothing of
+/// whether the helper builds (#3792). Neither is a timeout, though: the
+/// next run meets the same cache and the same `go`.
 pub fn build_tool(
     go: &Path,
     helper: &Path,
     cgr_home: &Path,
     limits: &Limits,
     events: &mut Events,
-) -> Option<PathBuf> {
+) -> Result<PathBuf, NoHelper> {
     let version = toolchain_version(go, limits);
     if let Some(required) = too_old(version.as_deref(), helper) {
         let found = version.as_deref().unwrap_or_default();
@@ -468,47 +477,48 @@ pub fn build_tool(
                 ),
             ],
         );
-        return None;
+        return Err(NoHelper::Refused);
     }
     let cache = cache_dir(cgr_home, helper);
     let inputs = BuildInputs {
         go_version: version.as_deref(),
         go_settings: go_settings(&host_build_env(&cache), &cache.join(SOURCE_DIR)),
     };
-    match cached_tool(go, helper, cgr_home, &inputs, limits, events) {
-        Ok(found) => found,
+    match cached_tool(go, helper, &cache, &inputs, limits, events) {
+        Ok(Built::Yes) => Ok(cache.join(OUT_DIR).join(BINARY_NAME)),
+        Ok(Built::TimedOut) => Err(NoHelper::TimedOut),
+        Ok(Built::Failed) => Err(NoHelper::Refused),
         Err(raised) => {
             events.warn(events::BUILD_FAILED, vec![("stderr", text(raised))]);
-            None
+            Err(NoHelper::Refused)
         }
     }
 }
 
-/// `_cached_tool(go, inputs)`: the helper from the cache, built there first
-/// when it is stale, or `None` after one warning.
+/// `_cached_tool(go, inputs)`: whether the helper is in `cache`, built there
+/// first when it is stale, and, after one warning, why it is not.
 fn cached_tool(
     go: &Path,
     helper: &Path,
-    cgr_home: &Path,
+    cache: &Path,
     inputs: &BuildInputs<'_>,
     limits: &Limits,
     events: &mut Events,
-) -> Result<Option<PathBuf>, Raised> {
-    let cache = cache_dir(cgr_home, helper);
+) -> Result<Built, Raised> {
     let binary = cache.join(OUT_DIR).join(BINARY_NAME);
     if artifact_fresh(&binary, helper)? {
-        return Ok(Some(binary));
+        return Ok(Built::Yes);
     }
     let marker = cache.join(BUILD_FAILED_MARKER);
     // The fast path: a remembered failure skips the lock and any wait on it.
     if skip_for_recent_failure(&marker, inputs, helper, limits, events) {
-        return Ok(None);
+        return Ok(Built::Failed);
     }
     let fresh = || artifact_fresh(&binary, helper);
     let mut compile =
-        |events: &mut Events| compile_and_remember(go, helper, &cache, inputs, limits, events);
-    let built = build_cached_artifact(
-        &cache,
+        |events: &mut Events| compile_and_remember(go, helper, cache, inputs, limits, events);
+    build_cached_artifact(
+        cache,
         &binary,
         BUILD_LOCK,
         &fresh,
@@ -516,6 +526,5 @@ fn cached_tool(
         limits.lock_tries,
         limits.lock_poll,
         events,
-    )?;
-    Ok(built.then_some(binary))
+    )
 }

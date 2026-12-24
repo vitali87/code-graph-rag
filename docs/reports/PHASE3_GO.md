@@ -169,7 +169,13 @@ changes, except that the helper's time now overlaps the extraction.
 - **Timeouts.** 30 s for `go env GOVERSION`, 300 s for the build, 900 s for
   each helper run, and #3744's limit for `go mod edit -json`. A timeout is a
   failure of that step: a build degrades the whole frontend to tree-sitter,
-  a run degrades its anchor only.
+  a run degrades its anchor only. A build, or a wait for the build lock,
+  that runs out of time records every anchor degraded, as a timed-out run
+  records its own, since the next run builds again; every other way the
+  helper is missing (no Go, one below the floor, a failed build, a cache
+  or lock that cannot be written) records none, as each holds for the
+  next run too, and a Go installed or upgraded changes the parser
+  fingerprint, which has everything read again.
 - **The anchors.** One run per module root (each `go.mod` the module-path
   discovery keeps, by its own `rglob` walk, not the indexer's), in sorted
   order, each prefixed with its path from the repository root. A failed
@@ -179,7 +185,21 @@ changes, except that the helper's time now overlaps the extraction.
   module in the sync summary, so the next run reads them again with the
   type checker: a later run that leaves them alone cannot take back the
   guesses, as a pair it proves only adds to the edge the guess labelled
-  heuristic. An external call site whose
+  heuristic. Those marks serve the next run alone, so the module also goes
+  into a record beside the hash cache (`.cgr-go-types-owed.json`,
+  `go_types_owed.py`) that a run which cannot check it (its build lock
+  refused, its build failed) carries, as does one whose cache fails to
+  publish: no sync is in sync while a module is owed a retry, and the first
+  run whose type check covers it reads its Go files again and clears it.
+  A module whose `go.mod` is removed (deleted, moved away, folded into
+  the module around it), which no run would check again, passes its debt
+  to the modules that now hold Go files under its folder, or is cleared
+  when none do; one whose `go.mod` is there but cannot be read stays owed. A run with no type check at all for a cause the next run meets
+  too (a failed build, a lock that cannot be made) records every module as
+  unchecked, which the first run that checks it reads again, while a sync
+  with nothing to read stays in sync; with the type checker off by its
+  setting or for want of Go, the record is cleared, as turning it back on
+  changes the parser fingerprint. An external call site whose
   callee's module is one of the repository's own, loaded from that module's
   directory here, is dropped, so it resolves as first-party (#2809).
 - **The overlay.** Every pipe, socket and device under the repository, in
@@ -420,8 +440,10 @@ the next run with every file the run re-parsed. Into a graph that holds them,
 a re-parsed file that read cannot read, or reads other bytes of than the
 run's change scan hashed, has its whole package (the re-parsed Go files of
 its folder, whose methods and fold span its files) left alone before
-anything is captured or deleted, as the hash pass leaves a file it cannot
-read: each keeps its subtree, the edges into it and the runtime observations
+anything is captured or deleted, and so has each package of a re-parsed Go
+file that imports one left alone, whose edges into it an index without it
+could not write again (#3988 review), as the hash pass leaves a file it
+cannot read: each keeps its subtree, the edges into it and the runtime observations
 on it, through the run's orphan prune too, none is folded, and the next run
 reads them again with every file the run re-parsed. The route scan, which
 reads Go's files from disk after stage 7, takes only the bytes the index

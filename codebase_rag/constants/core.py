@@ -146,6 +146,11 @@ LOGURU_DEFAULT_HANDLER_ID = 0
 # Debounce settings for the real-time watcher (`cgr watch`)
 DEFAULT_DEBOUNCE_SECONDS = 5
 DEFAULT_MAX_WAIT_SECONDS = 30
+# A file a re-ingest deferred is queued again after the debounce, at least
+# this long, doubled on each attempt up to the max wait; after this many
+# attempts the next sync takes it, as the hash cache marks it for one.
+WATCHER_DEFERRED_RETRY_SECONDS = 1.0
+WATCHER_DEFERRED_RETRIES = 5
 
 CHAR_HYPHEN = "-"
 CHAR_UNDERSCORE = "_"
@@ -266,6 +271,25 @@ FLOW_STATE_PROJECT_TEMPLATE = ".cgr-flow-state-{digest}.json"
 # still retries once, then split into the per-project files above.
 EMBEDDINGS_PENDING_FILENAME = ".cgr-embeddings-pending"
 PARSER_FINGERPRINT_FILENAME = ".cgr-parser-fingerprint"
+# The Go modules a run left owed a type check, kept beside the hash cache until
+# a run checks each one and reads its files again (go_types_owed.py). Named
+# apart from the `_FILENAME` state files, as the embeddings files above are,
+# for the same reason: it is only ever written in the state directory, so no
+# checkout holds one to move out.
+GO_TYPES_OWED_STATE = ".cgr-go-types-owed.json"
+# The record's layout; a record of another version reads as owing nothing.
+GO_TYPES_OWED_VERSION = 1
+
+
+class GoTypesOwedKey(StrEnum):
+    VERSION = "version"
+    # Modules whose check did not finish: no sync is in sync until one checks them.
+    RETRY = "retry"
+    # Modules a run had no check for at all: the first run that checks them
+    # reads them again.
+    UNCHECKED = "unchecked"
+
+
 # The parser fingerprint asks each active toolchain for its version (`go
 # version`, `javac -version`, `dotnet --version`) on every sync. A probe that
 # misses the first timeout, or whose process the OS could not start for want
