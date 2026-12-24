@@ -42,14 +42,19 @@ point make_point(void) { point p = {0}; return p; }
 
 
 def _index(
-    root: Path, mode: cs.CppFrontend, monkeypatch: pytest.MonkeyPatch
+    root: Path,
+    mode: cs.CppFrontend,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    header: str = _HEADER,
+    source: str = _SOURCE,
 ) -> MagicMock:
     if mode != cs.CppFrontend.TREESITTER and not cpp_frontend_available():
         pytest.skip("libclang not available")
     monkeypatch.setattr(settings, "CPP_FRONTEND", mode)
     root.mkdir()
-    (root / "list.h").write_text(_HEADER, encoding="utf-8")
-    (root / "list.c").write_text(_SOURCE, encoding="utf-8")
+    (root / "list.h").write_text(header, encoding="utf-8")
+    (root / "list.c").write_text(source, encoding="utf-8")
     entry = {
         "directory": str(root),
         "file": str(root / "list.c"),
@@ -110,3 +115,29 @@ def test_libclang_emits_only_distinct_aliases(
         # The standalone frontend does not emit Enum and Union nodes.
         expected.update({"proj.list.h.mode", "proj.list.h.value"})
     assert aliases == expected
+
+
+def test_same_spelling_pointer_alias_owns_returns(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ingestor = _index(
+        temp_repo / "proj",
+        cs.CppFrontend.HYBRID,
+        monkeypatch,
+        header=_HEADER + "static inline handle local_handle(void) { return 0; }\n",
+        source=_SOURCE + "handle make_handle(void) { return 0; }\n",
+    )
+    targets = {
+        (call.args[0][2], str(call.args[2][0]), call.args[2][2])
+        for call in get_relationships(ingestor, "RETURNS")
+        if call.args[0][2].endswith((".local_handle", ".make_handle"))
+    }
+    alias = next(
+        qn
+        for qn in get_qualified_names(get_nodes(ingestor, "Type"))
+        if ".handle@" in qn
+    )
+    assert targets == {
+        ("proj.list.make_handle", "Type", alias),
+        ("proj.list.h.local_handle", "Type", alias),
+    }
