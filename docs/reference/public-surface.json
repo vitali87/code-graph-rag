@@ -461,7 +461,8 @@
           "name": "include_generated",
           "kind": "option",
           "flags": [
-            "--include-generated"
+            "--include-generated",
+            "--skip-generated"
           ],
           "type": "boolean",
           "nargs": 1,
@@ -472,7 +473,7 @@
           "multiple": false,
           "is_flag": true,
           "hidden": false,
-          "default": false,
+          "default": null,
           "envvar": []
         }
       ]
@@ -799,7 +800,8 @@
           "name": "include_generated",
           "kind": "option",
           "flags": [
-            "--include-generated"
+            "--include-generated",
+            "--skip-generated"
           ],
           "type": "boolean",
           "nargs": 1,
@@ -810,7 +812,7 @@
           "multiple": false,
           "is_flag": true,
           "hidden": false,
-          "default": false,
+          "default": null,
           "envvar": []
         },
         {
@@ -1438,7 +1440,8 @@
           "name": "include_generated",
           "kind": "option",
           "flags": [
-            "--include-generated"
+            "--include-generated",
+            "--skip-generated"
           ],
           "type": "boolean",
           "nargs": 1,
@@ -1449,7 +1452,7 @@
           "multiple": false,
           "is_flag": true,
           "hidden": false,
-          "default": false,
+          "default": null,
           "envvar": []
         }
       ]

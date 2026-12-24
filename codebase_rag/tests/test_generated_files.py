@@ -1,10 +1,13 @@
 """Generated source stays in the graph but can be omitted from reports (#3213)."""
 
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from typer.testing import CliRunner
 
+from codebase_rag import cli
 from codebase_rag import constants as cs
 from codebase_rag.dead_code import collect_dead_code, default_dead_code_config
 from codebase_rag.duplicates import (
@@ -328,3 +331,90 @@ def test_tied_duplicate_groups_keep_label_and_name_order(tmp_path: Path) -> None
         "proj.z.first",
         "proj.a.first",
     ]
+
+
+@pytest.fixture
+def generated_only_graph(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """A graph whose only duplicate and only dead code sit in a marked file."""
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    (repo / "wire.py").write_text(
+        "# @generated\n" + _BODY.format(name="_copy") + _BODY.format(name="_other"),
+        encoding="utf-8",
+    )
+    parsers, queries = load_parsers()
+    with MemgraphIngestor(
+        host="unused",
+        port=0,
+        dialect=get_dialect(DIALECT_SQLITE),
+        sqlite_path=str(tmp_path / "db.sqlite"),
+    ) as graph:
+        graph.ensure_constraints()
+        GraphUpdater(
+            ingestor=graph, repo_path=repo, parsers=parsers, queries=queries
+        ).run()
+        graph.flush_all()
+        connection = MagicMock()
+        connection.__enter__.return_value = graph
+        monkeypatch.setattr(cli, "connect_memgraph", lambda **_kwargs: connection)
+        yield
+
+
+@pytest.mark.parametrize("command", ["duplicates", "dead-code"])
+@pytest.mark.parametrize(
+    ("flags", "exit_code"),
+    [
+        pytest.param([], 0, id="a-report"),
+        # The gate failed on these symbols before files were marked, and the
+        # mark is a comment whoever writes the change can add.
+        pytest.param(["--fail-on-found"], cs.CLI_EXIT_FOUND, id="a-gate"),
+        pytest.param(
+            ["--fail-on-found", "--skip-generated"], 0, id="a-gate-told-to-skip"
+        ),
+        pytest.param(["--include-generated"], 0, id="a-report-told-to-include"),
+    ],
+)
+def test_a_banner_does_not_decide_whether_a_gate_passes(
+    generated_only_graph: None, command: str, flags: list[str], exit_code: int
+) -> None:
+    result = CliRunner().invoke(
+        cli.app, [command, "--project", "proj", "--format", "json", *flags]
+    )
+
+    assert result.exit_code == exit_code, result.output
+    counted = "--include-generated" in flags or exit_code == cs.CLI_EXIT_FOUND
+    assert ("_copy" in result.stdout) is counted
+
+
+@pytest.mark.parametrize(
+    ("flags", "counted"),
+    [
+        ([], False),
+        (["--fail-on-found"], True),
+        (["--fail-on-found", "--skip-generated"], False),
+        (["--include-generated"], True),
+    ],
+)
+def test_the_check_command_counts_generated_code_for_a_gate(
+    generated_only_graph: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    flags: list[str],
+    counted: bool,
+) -> None:
+    run_check = MagicMock(return_value={})
+    monkeypatch.setattr("codebase_rag.structural_check.run_check", run_check)
+    monkeypatch.setattr(
+        "codebase_rag.structural_check.indexed_scope", lambda *_a, **_k: (None, None)
+    )
+    monkeypatch.setattr("codebase_rag.structural_delta.has_findings", lambda _d: False)
+
+    result = CliRunner().invoke(
+        cli.app,
+        ["check", "--repo-path", str(tmp_path / "proj"), "--project", "proj", *flags],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert run_check.call_args.kwargs["include_generated"] is counted

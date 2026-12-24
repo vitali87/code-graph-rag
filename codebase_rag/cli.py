@@ -1882,6 +1882,18 @@ def port_command(ctx: typer.Context) -> None:
     _run_delegated_group(port_cli, ctx)
 
 
+def _counts_generated(include_generated: bool | None, fail_on_found: bool) -> bool:
+    """Whether a report counts symbols in generated files.
+
+    A reader's report leaves them out unless asked. A gate counts them unless
+    told not to: a banner is source, so with a plain default whoever writes a
+    change could take its findings out of the gate by adding one, and a gate
+    set up before the marker existed would pass on what used to fail it. Only
+    the gate's own command line may narrow it.
+    """
+    return fail_on_found if include_generated is None else include_generated
+
+
 @app.command(
     name=ch.CLICommandName.CHECK.value,
     help=ch.CMD_CHECK,
@@ -1905,8 +1917,10 @@ def check_command(
         False, "--fail-on-found", help=ch.HELP_CHECK_FAIL_ON_FOUND
     ),
     isolated: bool = typer.Option(False, "--isolated", help=ch.HELP_CHECK_ISOLATED),
-    include_generated: bool = typer.Option(
-        False, "--include-generated", help=ch.HELP_CHECK_INCLUDE_GENERATED
+    include_generated: bool | None = typer.Option(
+        None,
+        "--include-generated/--skip-generated",
+        help=ch.HELP_CHECK_INCLUDE_GENERATED,
     ),
 ) -> None:
     from .structural_check import CheckError, indexed_scope, run_check
@@ -1935,7 +1949,7 @@ def check_command(
                 unignore_paths=unignore_paths,
                 project_named=project is not None,
                 isolated=isolated,
-                include_generated=include_generated,
+                include_generated=_counts_generated(include_generated, fail_on_found),
             )
         except CheckError as error:
             typer.echo(str(error), err=True)
@@ -3429,8 +3443,8 @@ def dead_code(
         "--classes/--no-classes",
         help=ch.HELP_DEADCODE_CLASSES,
     ),
-    include_generated: bool = typer.Option(
-        False, "--include-generated", help=ch.HELP_INCLUDE_GENERATED
+    include_generated: bool | None = typer.Option(
+        None, "--include-generated/--skip-generated", help=ch.HELP_INCLUDE_GENERATED
     ),
     output_format: cs.DeadCodeFormat = typer.Option(
         cs.DeadCodeFormat.TABLE, "--format", help=ch.HELP_DEADCODE_FORMAT
@@ -3498,7 +3512,7 @@ def dead_code(
                             min_resolution,
                             endpoint_roots,
                             public_roots,
-                            include_generated,
+                            _counts_generated(include_generated, fail_on_found),
                         ),
                         nested_projects=nested_projects,
                         generated_skips=generated_skips,
@@ -3901,8 +3915,8 @@ def duplicates(
     open_group: int | None = typer.Option(
         None, "--open", min=1, help=ch.HELP_DUPLICATES_OPEN
     ),
-    include_generated: bool = typer.Option(
-        False, "--include-generated", help=ch.HELP_INCLUDE_GENERATED
+    include_generated: bool | None = typer.Option(
+        None, "--include-generated/--skip-generated", help=ch.HELP_INCLUDE_GENERATED
     ),
 ) -> None:
     from .duplicates import collect_duplicates_with_coverage
@@ -3939,7 +3953,9 @@ def duplicates(
                         min_nodes=min_size,
                         exact_only=exact_only,
                         exclude_patterns=tuple(exclude),
-                        include_generated=include_generated,
+                        include_generated=_counts_generated(
+                            include_generated, fail_on_found
+                        ),
                     ),
                 )
     except GraphUnavailableError:

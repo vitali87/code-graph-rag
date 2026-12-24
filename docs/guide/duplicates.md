@@ -502,6 +502,10 @@ when at least two handwritten members still match. Use
 `--include-generated` on either command to compare all files. The MCP
 tools `find_duplicate_code` and `check` accept `include_generated=true`.
 
+With `--fail-on-found`, both commands count generated symbols, because
+anyone who can change a file can also add a banner to it. Pass
+`--skip-generated` in the CI job to leave them out of its verdict.
+
 ## Excluding Paths
 
 Use file-path globs to skip test scaffolding and unmarked generated files.
