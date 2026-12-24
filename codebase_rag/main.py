@@ -16,14 +16,14 @@ import tempfile
 import threading
 import uuid
 from collections import deque
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Iterable, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from decimal import Decimal
 from functools import lru_cache
 from html import escape as html_escape
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import IO, TYPE_CHECKING
 
 from loguru import logger
 from prompt_toolkit import PromptSession
@@ -109,7 +109,7 @@ from .types_defs import (
     CancelledResult,
     ConfirmationToolNames,
     CreateFileArgs,
-    GraphData,
+    GraphMetadata,
     QueryJsonOutput,
     RawToolArgs,
     ReadFileArgs,
@@ -1792,16 +1792,64 @@ def update_model_settings(
         _update_single_model_setting(cs.ModelRole.CYPHER, cypher)
 
 
+def _stream_rows(f: IO[str], rows: Iterable[dict]) -> int:
+    """Write *rows* as compact JSON array elements; return how many there were."""
+    count = 0
+    for row in rows:
+        if count:
+            f.write(", ")
+        f.write(json.dumps(row, ensure_ascii=False))
+        count += 1
+    return count
+
+
 def _write_graph_json(
     ingestor: MemgraphIngestor, output_path: Path, project_names: Sequence[str]
-) -> GraphData:
-    graph_data: GraphData = ingestor.export_graph_to_dict(project_names)
+) -> GraphMetadata:
+    """Write the export one id-range page at a time (issue #3149).
+
+    The file keeps the same shape ``graph_loader`` and the SDK snippet read
+    ({"nodes": [...], "relationships": [...], "metadata": {...}}); the rows
+    stream from the ingestor in bounded pages instead of being collected in
+    memory first, and the metadata — whose totals are only known once every
+    row is written — closes the object.
+    """
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        target_mode: int | None = stat.S_IMODE(output_path.stat().st_mode)
+    except FileNotFoundError:
+        umask = os.umask(0)
+        os.umask(umask)
+        target_mode = 0o666 & ~umask
+    fd, tmp_name = tempfile.mkstemp(
+        dir=output_path.parent,
+        prefix=".cgr-export-",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding=cs.ENCODING_UTF8) as f:
+            f.write('{"nodes": [')
+            total_nodes = _stream_rows(f, ingestor.iter_export_nodes(project_names))
+            f.write('], "relationships": [')
+            total_relationships = _stream_rows(
+                f, ingestor.iter_export_relationships(project_names)
+            )
+            metadata = ingestor.export_graph_metadata(
+                project_names, total_nodes, total_relationships
+            )
+            f.write('], "metadata": ')
+            f.write(json.dumps(metadata, ensure_ascii=False))
+            f.write("}")
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp_path, target_mode)
+        os.replace(tmp_path, output_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
-    with open(output_path, "w", encoding=cs.ENCODING_UTF8) as f:
-        json.dump(graph_data, f, indent=cs.JSON_INDENT, ensure_ascii=False)
-
-    return graph_data
+    return metadata
 
 
 def export_graph_to_file(
@@ -1810,8 +1858,7 @@ def export_graph_to_file(
     output_path = Path(output)
 
     try:
-        graph_data = _write_graph_json(ingestor, output_path, project_names)
-        metadata = graph_data[cs.KEY_METADATA]
+        metadata = _write_graph_json(ingestor, output_path, project_names)
         app_context.console.print(
             f"[bold green]Graph exported successfully to: {output_path.absolute()}[/bold green]"
         )

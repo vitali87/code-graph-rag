@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from functools import cache, partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import click
 import typer
@@ -70,10 +70,18 @@ from ..cypher_queries import (
     CYPHER_DELETE_PROJECT_CUT_OFF_UNITS_IF_GONE,
     CYPHER_DELETE_PROJECT_IF_ROOT,
     CYPHER_EXPORT_NODES,
+    CYPHER_EXPORT_NODES_BY_IDS,
+    CYPHER_EXPORT_NODES_PAGE,
+    CYPHER_EXPORT_PROJECT_NODE_IDS,
     CYPHER_EXPORT_PROJECT_NODES,
+    CYPHER_EXPORT_PROJECT_RELATIONSHIP_IDS,
     CYPHER_EXPORT_PROJECT_RELATIONSHIPS,
     CYPHER_EXPORT_RELATIONSHIPS,
+    CYPHER_EXPORT_RELATIONSHIPS_BY_IDS,
+    CYPHER_EXPORT_RELATIONSHIPS_PAGE,
     CYPHER_LIST_PROJECTS,
+    CYPHER_MAX_NODE_ID,
+    CYPHER_MAX_RELATIONSHIP_ID,
     CYPHER_PROJECT_ROOT_PATH,
     CYPHER_PURGE_CROSS_PROJECT_STRUCTURE,
     CYPHER_PURGE_CROSS_ROOT_STRUCTURE,
@@ -114,6 +122,8 @@ from ..types_defs import (
     PropertyDict,
     PropertyParams,
     PropertyValue,
+    QueryDict,
+    QueryParams,
     RelBatchRow,
     ResultRow,
 )
@@ -339,6 +349,62 @@ type _Site = tuple[int, int]
 type _SiteIndex = dict[_Site, int]
 
 
+#: Rows fetched at once while streaming an export (issue #3149).
+EXPORT_PAGE_SIZE = 200_000
+
+
+def _iter_id_paged(
+    fetch: Callable[[str, PropertyParams | None], list[ResultRow]],
+    page_query: str,
+    params: PropertyParams,
+    max_id: int,
+    page_size: int = EXPORT_PAGE_SIZE,
+) -> Generator[ResultRow, None, None]:
+    """Yield *page_query* rows in id-range windows of ``$lo <= id < $hi``.
+
+    Internal ids are not dense, so a window can be empty; each window is a
+    cheap range scan, and every id from 0 to *max_id* is covered exactly once.
+    """
+    lo = 0
+    while lo <= max_id:
+        page_params: PropertyParams = dict(params or {})
+        page_params.update({"lo": lo, "hi": lo + page_size})
+        yield from fetch(page_query, page_params)
+        lo += page_size
+
+
+# IDs are much smaller than property rows. Reuse a batch across multiple
+# payload pages without retaining all IDs for a large project.
+EXPORT_ID_BATCH_SIZE = 200_000
+SCOPED_ROW_PAGE_SIZE = 20_000
+
+
+def _iter_rows_by_ids(
+    fetch: Callable[[str, QueryParams | None], list[ResultRow]],
+    scope_query: str,
+    page_query: str,
+    id_key: str,
+    projects: Sequence[str],
+) -> Generator[ResultRow, None, None]:
+    """Read a batch of distinct IDs, then its rows, before seeking again."""
+    after: int | None = None
+    page_size = min(EXPORT_PAGE_SIZE, SCOPED_ROW_PAGE_SIZE)
+    while True:
+        params: PropertyParams = {
+            KEY_PROJECT_NAMES: list(projects),
+            "after_id": after,
+            "id_limit": EXPORT_ID_BATCH_SIZE,
+        }
+        ids = [cast(int, row[id_key]) for row in fetch(scope_query, params)]
+        if not ids:
+            return
+        for start in range(0, len(ids), page_size):
+            yield from fetch(page_query, {"ids": ids[start : start + page_size]})
+        if len(ids) < EXPORT_ID_BATCH_SIZE:
+            return
+        after = ids[-1]
+
+
 class MemgraphIngestor:
     __slots__ = (
         "_conn_lock",
@@ -558,7 +624,7 @@ class MemgraphIngestor:
     def _execute_query(
         self,
         query: str,
-        params: dict[str, PropertyValue] | None = None,
+        params: QueryDict | None = None,
         *,
         schema: bool = False,
     ) -> list[ResultRow]:
@@ -1630,7 +1696,7 @@ class MemgraphIngestor:
         logger.debug("--- Flushing complete. ---")
 
     def fetch_all(
-        self, query: str, params: PropertyParams | None = None
+        self, query: str, params: QueryParams | None = None
     ) -> list[ResultRow]:
         bounded_query = _apply_memory_limit(
             query, settings.QUERY_MEMORY_LIMIT_MB, self._dialect
@@ -1708,6 +1774,76 @@ class MemgraphIngestor:
             params=params,
         )
         self._execute_query(query, dict(params) if params is not None else None)
+
+    def iter_export_nodes(
+        self, project_names: Sequence[str] = ()
+    ) -> Generator[ResultRow, None, None]:
+        """Stream the export's node rows one page at a time (#3149).
+
+        The rows are exactly what :meth:`export_graph_to_dict` collects in
+        memory; both selected IDs and property rows are fetched in bounded pages.
+        """
+        if project_names:
+            yield from _iter_rows_by_ids(
+                self.fetch_all,
+                CYPHER_EXPORT_PROJECT_NODE_IDS,
+                CYPHER_EXPORT_NODES_BY_IDS,
+                "node_id",
+                project_names,
+            )
+            return
+        max_rows = self.fetch_all(CYPHER_MAX_NODE_ID)
+        max_id = max_rows[0]["max_id"] if max_rows else None
+        if not isinstance(max_id, int):
+            return
+        yield from _iter_id_paged(
+            self.fetch_all,
+            CYPHER_EXPORT_NODES_PAGE,
+            {},
+            max_id,
+            page_size=EXPORT_PAGE_SIZE,
+        )
+
+    def iter_export_relationships(
+        self, project_names: Sequence[str] = ()
+    ) -> Generator[ResultRow, None, None]:
+        """Stream the export's relationship rows one page at a time."""
+        if project_names:
+            yield from _iter_rows_by_ids(
+                self.fetch_all,
+                CYPHER_EXPORT_PROJECT_RELATIONSHIP_IDS,
+                CYPHER_EXPORT_RELATIONSHIPS_BY_IDS,
+                "rel_id",
+                project_names,
+            )
+            return
+        max_rows = self.fetch_all(CYPHER_MAX_RELATIONSHIP_ID)
+        max_id = max_rows[0]["max_id"] if max_rows else None
+        if not isinstance(max_id, int):
+            return
+        yield from _iter_id_paged(
+            self.fetch_all,
+            CYPHER_EXPORT_RELATIONSHIPS_PAGE,
+            {},
+            max_id,
+            page_size=EXPORT_PAGE_SIZE,
+        )
+
+    def export_graph_metadata(
+        self,
+        project_names: Sequence[str],
+        total_nodes: int,
+        total_relationships: int,
+    ) -> GraphMetadata:
+        """The metadata a streamed export writes after counting its rows."""
+        metadata = GraphMetadata(
+            total_nodes=total_nodes,
+            total_relationships=total_relationships,
+            exported_at=self._get_current_timestamp(),
+        )
+        if project_names:
+            metadata["projects"] = list(project_names)
+        return metadata
 
     def export_graph_to_dict(self, project_names: Sequence[str] = ()) -> GraphData:
         """The whole shared graph, or what `project_names` own when given.

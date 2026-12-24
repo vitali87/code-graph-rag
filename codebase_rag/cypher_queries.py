@@ -832,6 +832,30 @@ MATCH (a)-[r]->(b)
 RETURN id(a) as from_id, id(b) as to_id, type(r) as type, properties(r) as properties
 """
 
+# Whole-graph and project exports stream in id-range pages instead of
+# materialising every row in memory (issue #3149): $lo inclusive, $hi
+# exclusive, the page size bounds the rows fetched at once. The queries
+# return exactly the rows the un-paged ones do, in the same shape.
+CYPHER_EXPORT_NODES_PAGE = """
+MATCH (n) WHERE id(n) >= $lo AND id(n) < $hi
+RETURN id(n) as node_id, labels(n) as labels, properties(n) as properties
+"""
+
+CYPHER_EXPORT_RELATIONSHIPS_PAGE = """
+MATCH (a)-[r]->(b) WHERE id(r) >= $lo AND id(r) < $hi
+RETURN id(a) as from_id, id(b) as to_id, type(r) as type, properties(r) as properties
+"""
+
+CYPHER_MAX_NODE_ID = """
+MATCH (n)
+RETURN max(id(n)) as max_id
+"""
+
+CYPHER_MAX_RELATIONSHIP_ID = """
+MATCH ()-[r]->()
+RETURN max(id(r)) as max_id
+"""
+
 # What a project owns is what deleting it removes: its containment tree and
 # everything the containers define (the walk of CYPHER_DELETE_PROJECT). Walking
 # from the Project node rather than matching a qualified-name prefix keeps
@@ -876,6 +900,46 @@ WHERE NOT a:Resource OR b IN exported
 RETURN id(a) as from_id, id(b) as to_id, type(r) as type, properties(r) as properties
 """
 )
+
+# Each scope query returns a bounded batch of distinct IDs in order.
+# A shared database can have large gaps between the selected project's IDs.
+# Seek past the previous batch so gaps cost no extra ownership walks.
+CYPHER_EXPORT_PROJECT_NODE_IDS = (
+    _CYPHER_PROJECT_OWNED_NODES
+    + """OPTIONAL MATCH (n)-->(reached)
+WITH collect(DISTINCT id(n)) + collect(DISTINCT id(reached)) AS exported_ids
+UNWIND exported_ids AS node_id
+WITH DISTINCT node_id
+WHERE $after_id IS NULL OR node_id > $after_id
+RETURN node_id AS node_id ORDER BY node_id LIMIT $id_limit
+"""
+)
+
+CYPHER_EXPORT_PROJECT_RELATIONSHIP_IDS = (
+    _CYPHER_PROJECT_OWNED_NODES
+    + """WITH collect(n) AS owned
+UNWIND owned AS n
+OPTIONAL MATCH (n)-->(reached)
+WITH owned, collect(DISTINCT reached) AS reached
+WITH owned, owned + reached AS exported, [x IN reached WHERE x:Resource] AS resources
+UNWIND owned + resources AS a
+MATCH (a)-[r]->(b)
+WHERE NOT a:Resource OR b IN exported
+WITH DISTINCT id(r) AS rel_id
+WHERE $after_id IS NULL OR rel_id > $after_id
+RETURN rel_id AS rel_id ORDER BY rel_id LIMIT $id_limit
+"""
+)
+
+CYPHER_EXPORT_NODES_BY_IDS = """
+MATCH (n) WHERE id(n) IN $ids
+RETURN id(n) as node_id, labels(n) as labels, properties(n) as properties
+"""
+
+CYPHER_EXPORT_RELATIONSHIPS_BY_IDS = """
+MATCH (a)-[r]->(b) WHERE id(r) IN $ids
+RETURN id(a) as from_id, id(b) as to_id, type(r) as type, properties(r) as properties
+"""
 
 # Rows written, not edges matched: a MERGE without the per-site keys matches
 # every parallel edge between its endpoints, so `count(r)` let one row count

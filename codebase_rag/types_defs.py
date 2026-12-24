@@ -56,6 +56,9 @@ PropertyDict = dict[str, PropertyValue]
 # Query parameters are only read, so callers may pass any mapping; a plain
 # dict parameter would reject a narrower dict such as dict[str, str].
 PropertyParams = Mapping[str, PropertyValue]
+# Read queries may also pass batches of internal node or relationship IDs.
+QueryParams = Mapping[str, PropertyValue | list[int]]
+QueryDict = PropertyDict | dict[str, PropertyValue | list[int]]
 
 # Any value a parsed JSON document can hold (a package.json manifest, a
 # tsconfig, an OpenAPI spec): recursive, so nested mappings stay typed.
@@ -635,10 +638,7 @@ class CursorProtocol(Protocol):
     def execute(
         self,
         query: str,
-        params: dict[str, PropertyValue]
-        | Sequence[BatchParams]
-        | BatchWrapper
-        | None = None,
+        params: QueryDict | Sequence[BatchParams] | BatchWrapper | None = None,
     ) -> None: ...
     def close(self) -> None: ...
     @property

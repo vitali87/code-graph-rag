@@ -21,7 +21,7 @@ from ..types_defs import (
     BatchWrapper,
     ColumnDescriptor,
     CypherParams,
-    PropertyValue,
+    QueryDict,
     ResultValue,
 )
 from . import native
@@ -34,12 +34,12 @@ if TYPE_CHECKING:
 
 
 def _is_batch(
-    params: dict[str, PropertyValue] | BatchWrapper,
+    params: QueryDict | BatchWrapper,
 ) -> TypeIs[BatchWrapper]:
     return len(params) == 1 and EG_BATCH_PARAM in params
 
 
-def _as_params(params: dict[str, PropertyValue] | BatchWrapper) -> CypherParams:
+def _as_params(params: QueryDict | BatchWrapper) -> CypherParams:
     """The cursor's parameters as the plain mapping the engine binds from.
 
     A TypedDict is no `Mapping[str, ...]` to the type checker, though it
@@ -68,10 +68,7 @@ class EmbeddedCursor:
     def execute(
         self,
         query: str,
-        params: dict[str, PropertyValue]
-        | Sequence[BatchParams]
-        | BatchWrapper
-        | None = None,
+        params: QueryDict | Sequence[BatchParams] | BatchWrapper | None = None,
     ) -> None:
         # The ingestor binds a mapping (`BatchWrapper` is one at runtime); a
         # bare sequence has no names to bind, as with the other engines.
