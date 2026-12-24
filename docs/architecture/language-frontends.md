@@ -314,7 +314,9 @@ PHP_FRONTEND=phpstan cgr start --repo-path /path/to/app --update-graph
 PHPStan can use installed dependency declarations from the app's `vendor`
 directory. Install those separately for a trusted app. The indexer never
 runs Composer. The collector accepts a single known receiver type and leaves
-conflicting answers undecided. If analysis fails, the name resolver still
+conflicting answers undecided. A call on an anonymous class takes the named
+class that declares the method. When the anonymous class declares it itself,
+the existing resolver decides. If analysis fails, the name resolver still
 runs. See [toolchain trust](security.md) before enabling either mode.
 
 ## Availability and enablement
