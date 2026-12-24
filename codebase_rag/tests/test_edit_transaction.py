@@ -301,6 +301,59 @@ def test_an_undo_killed_between_two_files_is_finished_by_the_next(
     assert load_history(repo) == []
 
 
+def _kill_at_history_save(monkeypatch: pytest.MonkeyPatch, number: int) -> None:
+    """Stop the process as it is about to save the history the `number`th time."""
+    module = importlib.import_module("codebase_rag.editing.transaction")
+    original = module._save_history
+    saves = itertools.count(1)
+
+    def killed(repo_root: Path, entries: list[dict]) -> None:
+        if next(saves) == number:
+            raise _Killed
+        original(repo_root, entries)
+
+    monkeypatch.setattr(module, "_save_history", killed)
+
+
+def test_undo_after_a_killed_one_file_edit_reverses_that_edit(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    earlier = EditTransaction(repo)
+    earlier.stage("pkg/b.py", "earlier\n")
+    assert earlier.commit().applied
+    before = _tree_digest(repo)
+    killed = EditTransaction(repo)
+    killed.stage("pkg/a.py", "v2\n")
+    with monkeypatch.context() as patched:
+        # The file is replaced; the finished history is not saved.
+        _kill_at_history_save(patched, 2)
+        with pytest.raises(_Killed):
+            killed.commit()
+    assert (repo / "pkg" / "a.py").read_text() == "v2\n"
+
+    assert [u.transaction_id for u in undo_last(repo)] == [killed.transaction_id]
+    assert _tree_digest(repo) == before
+    assert [e[cs.EDIT_KEY_ID] for e in load_history(repo)] == [earlier.transaction_id]
+
+
+def test_a_one_file_undo_killed_before_its_record_is_finished_by_the_next(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = _tree_digest(repo)
+    tx = EditTransaction(repo)
+    tx.stage("pkg/a.py", "v2\n")
+    assert tx.commit().applied
+    with monkeypatch.context() as patched:
+        _kill_at_history_save(patched, 2)
+        with pytest.raises(_Killed):
+            undo_last(repo)
+    assert _tree_digest(repo) == original
+
+    assert [u.transaction_id for u in undo_last(repo)] == [tx.transaction_id]
+    assert _tree_digest(repo) == original
+    assert load_history(repo) == []
+
+
 def test_a_finished_edit_keeps_no_interrupted_mark(repo: Path) -> None:
     assert _three_file_edit(repo).commit().applied
     assert [cs.EDIT_KEY_APPLYING in entry for entry in load_history(repo)] == [False]

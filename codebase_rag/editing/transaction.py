@@ -497,13 +497,13 @@ class EditTransaction:
         # One recovery path for the writes AND the history record: a failure
         # anywhere after the first write restores every file already landed,
         # so a caller never sees changed files without their history entry
-        # (a later undo could not know about them). A process killed between
-        # two files restores nothing, so a set of files is on record, marked
-        # as being applied, before the first is replaced: undo then puts back
-        # those that landed (#4230 review).
+        # (a later undo could not know about them). A process killed on the
+        # way restores nothing, so the edit is on record, marked as being
+        # applied, before its first file is replaced: undo then puts back
+        # those that landed, and an edit of one file that landed unrecorded
+        # would have undo reverse the edit before it (#4230 review).
         history = self._history or self._recorded_history(verification)
-        marked = history is not None and len(self.staged) > 1
-        if history is not None and marked:
+        if history is not None:
             _save_history(self.repo_root, history.applying)
         done: list[StagedFile] = []
         try:
@@ -520,7 +520,7 @@ class EditTransaction:
         except Exception:
             # The mark goes only with the last changed file: one that could
             # not be put back stays undoable.
-            if _restore(self.repo_root, done) and history is not None and marked:
+            if _restore(self.repo_root, done) and history is not None:
                 self._unmark(history)
             raise
 
@@ -890,8 +890,8 @@ def _undo_newest(
         reverse._overlay[key] = StagedFile(
             key, staged.after, staged.before, mode=forward_mode, after_mode=safe_mode
         )
-    # An undo stopped between two files leaves the same half-changed tree as
-    # an edit does, and the same mark lets the next undo finish it.
+    # An undo stopped on the way leaves the same half-changed tree as an edit
+    # does, and the same mark lets the next undo finish it.
     reverse._history = _History(
         original=entries,
         applying=[*entries[:-1], _applying(entry)],
