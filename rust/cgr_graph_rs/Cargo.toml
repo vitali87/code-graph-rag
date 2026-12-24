@@ -1,6 +1,6 @@
 [package]
 name = "cgr_graph_rs"
-version = "0.1.65"
+version = "0.1.67"
 edition = "2021"
 description = "Native acceleration for code-graph-rag: its embedded graph, and its indexer's tree walks"
 license = "MIT"
@@ -74,7 +74,7 @@ libc = "0.2"
 # std does not expose: Python counts only a symbolic link's tag as a link, so
 # its walk enters a junction (#3740). Only what that one call needs.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_SystemServices",
 ] }
