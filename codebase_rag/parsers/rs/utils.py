@@ -496,6 +496,33 @@ def _pattern_binds(pattern: Node | None, name: str) -> bool:
     return False
 
 
+def _control_pattern_binds(parent: Node, child: Node, name: str) -> bool:
+    if parent.type == cs.TS_RS_FOR_EXPRESSION:
+        return child == parent.child_by_field_name(cs.FIELD_BODY) and _pattern_binds(
+            parent.child_by_field_name(cs.TS_FIELD_PATTERN), name
+        )
+    if parent.type not in (cs.TS_RS_IF_EXPRESSION, cs.TS_RS_WHILE_EXPRESSION):
+        return False
+    # Pattern variables are bound only in the successful branch, never
+    # in the expression being matched or in the else block.
+    body = (
+        cs.FIELD_CONSEQUENCE if parent.type == cs.TS_RS_IF_EXPRESSION else cs.FIELD_BODY
+    )
+    condition = parent.child_by_field_name(cs.TS_FIELD_CONDITION)
+    if child != parent.child_by_field_name(body) or condition is None:
+        return False
+    parts = (
+        condition.named_children
+        if condition.type == cs.TS_RS_LET_CHAIN
+        else [condition]
+    )
+    return any(
+        part.type == cs.TS_RS_LET_CONDITION
+        and _pattern_binds(part.child_by_field_name(cs.TS_FIELD_PATTERN), name)
+        for part in parts
+    )
+
+
 def path_is_local(site: Node, name: str) -> bool:
     """A local can hide a bare fn item, but only after its initializer."""
     if site.type != cs.TS_IDENTIFIER:
@@ -510,6 +537,8 @@ def path_is_local(site: Node, name: str) -> bool:
                 ):
                     return True
                 sibling = sibling.prev_named_sibling
+        if _control_pattern_binds(parent, child, name):
+            return True
         if parent.type == cs.TS_RS_MATCH_ARM and _pattern_binds(
             parent.child_by_field_name(cs.TS_FIELD_PATTERN), name
         ):
