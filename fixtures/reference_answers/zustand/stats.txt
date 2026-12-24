@@ -20,26 +20,26 @@ Scoped to: zustand
 │ Total Nodes │ 2,443 │
 └─────────────┴───────┘
 
-    Relationship Statistics     
-┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━┓
-┃ Relationship Type   ┃  Count ┃
-┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━┩
-│ REFERENCES          │  5,415 │
-│ CALLS               │  1,879 │
-│ DEFINES             │  1,715 │
-│ CONTAINS_SECTION    │    400 │
-│ IMPORTS             │    279 │
-│ LINKS_TO            │    208 │
-│ CONTAINS_FILE       │    144 │
-│ CONTAINS_MODULE     │     99 │
-│ ACCEPTS             │     58 │
-│ DEPENDS_ON_EXTERNAL │     53 │
-│ DEFINES_METHOD      │     52 │
-│ CONTAINS_FOLDER     │     32 │
-│ RETURNS             │     12 │
-│ INHERITS            │      3 │
-├─────────────────────┼────────┤
-│ Total Relationships │ 10,349 │
-└─────────────────────┴────────┘
+    Relationship Statistics    
+┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
+┃ Relationship Type   ┃ Count ┃
+┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
+│ REFERENCES          │ 5,487 │
+│ DEFINES             │ 1,715 │
+│ CALLS               │   928 │
+│ CONTAINS_SECTION    │   400 │
+│ IMPORTS             │   279 │
+│ LINKS_TO            │   208 │
+│ CONTAINS_FILE       │   144 │
+│ CONTAINS_MODULE     │    99 │
+│ ACCEPTS             │    58 │
+│ DEPENDS_ON_EXTERNAL │    53 │
+│ DEFINES_METHOD      │    52 │
+│ CONTAINS_FOLDER     │    32 │
+│ RETURNS             │    12 │
+│ INHERITS            │     3 │
+├─────────────────────┼───────┤
+│ Total Relationships │ 9,470 │
+└─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

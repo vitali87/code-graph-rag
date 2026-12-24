@@ -34,9 +34,11 @@ def _write(root: Path, files: dict[str, str]) -> None:
         path.write_text(source, encoding="utf-8")
 
 
-def _calls(mock_ingestor: MagicMock) -> dict[tuple[str, str], str | None]:
+def _edges(
+    mock_ingestor: MagicMock, kind: cs.RelationshipType
+) -> dict[tuple[str, str], str | None]:
     edges: dict[tuple[str, str], str | None] = {}
-    for c in get_relationships(mock_ingestor, cs.RelationshipType.CALLS):
+    for c in get_relationships(mock_ingestor, kind):
         props = c.kwargs.get("properties") or (c.args[3] if len(c.args) > 3 else {})
         edges[(c.args[0][2], c.args[2][2])] = props.get(cs.KEY_RESOLUTION)
     return edges
@@ -48,7 +50,7 @@ def _index(
     _write(root, files)
     ingestor = MagicMock()
     create_and_run_updater(root, ingestor, skip_if_missing="javascript")
-    return root.name, _calls(ingestor)
+    return root.name, _edges(ingestor, cs.RelationshipType.CALLS)
 
 
 def _targets_of(edges: dict[tuple[str, str], str | None], caller: str) -> set[str]:
@@ -316,8 +318,9 @@ def test_recursive_named_function_expressions_and_shadowing(temp_repo: Path) -> 
 def test_callback_edges_getter_access_and_mixed_fanout_preserved(
     temp_repo: Path,
 ) -> None:
-    project, edges = _index(
-        temp_repo / "preserved",
+    root = temp_repo / "preserved"
+    _write(
+        root,
         {
             "test/app.test.js": _TEST_CALLBACKS,
             "lib/request.js": (
@@ -347,27 +350,44 @@ def test_callback_edges_getter_access_and_mixed_fanout_preserved(
             ),
         },
     )
-    assert {
-        f"{project}.test.app.test.createError",
-        f"{project}.test.app.test.createError@7",
-    } <= _targets_of(edges, f"{project}.test.app.test")
-    assert _targets_of(edges, f"{project}.lib.app.handle") == {
+    ingestor = MagicMock()
+    create_and_run_updater(root, ingestor, skip_if_missing="javascript")
+    project = root.name
+    refs = _edges(ingestor, cs.RelationshipType.REFERENCES)
+    calls = _edges(ingestor, cs.RelationshipType.CALLS)
+    module = f"{project}.test.app.test"
+    callbacks = {f"{module}.createError", f"{module}.createError@7"}
+    assert callbacks <= _targets_of(refs, module)
+    assert callbacks.isdisjoint(_targets_of(calls, module))
+    assert _targets_of(refs, f"{project}.lib.app.handle") == {
         f"{project}.lib.request.host"
     }
     mixed_mod = f"{project}.test.use.test"
-    assert {f"{mixed_mod}.fn3@4", f"{mixed_mod}.fn3@8"} <= _targets_of(edges, mixed_mod)
+    mixed = {f"{mixed_mod}.fn3@4", f"{mixed_mod}.fn3@8"}
+    assert mixed <= _targets_of(refs, mixed_mod)
+    assert mixed.isdisjoint(_targets_of(calls, mixed_mod))
 
 
-def _call_sites(
+_Sites = set[tuple[str, int, str, str]]
+
+
+def _index_sites(
     root: Path, files: dict[str, str], suffix: str
-) -> set[tuple[str, int, str, str]]:
+) -> tuple[_Sites, _Sites]:
     _write(root, files)
     ingestor = MagicMock()
     create_and_run_updater(
         root, ingestor, skip_if_missing="typescript" if suffix == "ts" else "javascript"
     )
-    sites: set[tuple[str, int, str, str]] = set()
-    for edge in get_relationships(ingestor, cs.RelationshipType.CALLS):
+    return (
+        _sites(root, ingestor, cs.RelationshipType.CALLS),
+        _sites(root, ingestor, cs.RelationshipType.REFERENCES),
+    )
+
+
+def _sites(root: Path, ingestor: MagicMock, kind: cs.RelationshipType) -> _Sites:
+    sites: _Sites = set()
+    for edge in get_relationships(ingestor, kind):
         props = edge.kwargs.get("properties") or (
             edge.args[3] if len(edge.args) > 3 else {}
         )
@@ -384,7 +404,7 @@ def _call_sites(
 
 @pytest.mark.parametrize("suffix", ["js", "ts"])
 def test_bare_calls_and_arguments_need_a_binding(temp_repo: Path, suffix: str) -> None:
-    sites = _call_sites(
+    sites, _ = _index_sites(
         temp_repo,
         {
             f"keys.test.{suffix}": """suite('keys', () => {
@@ -426,7 +446,7 @@ export function published() { return fetch('a') }
 def test_callback_helpers_shadow_only_inside_their_callback(
     temp_repo: Path, suffix: str
 ) -> None:
-    sites = _call_sites(
+    sites, refs = _index_sites(
         temp_repo,
         {
             f"cases.{suffix}": """function helper() {}
@@ -457,14 +477,18 @@ helper()
         (4, "cases.helper@5", "exact"),
         (6, "cases.helper@5", "exact"),
         (10, "cases.helper@9", "exact"),
-        (11, "cases.helper@9", "exact"),
         (14, "cases.helper", "exact"),
         (16, "cases.helper", "exact"),
     }
+    assert {
+        (line, target, resolution)
+        for _, line, target, resolution in refs
+        if target.startswith("cases.helper")
+    } == {(11, "cases.helper@9", "exact")}
 
 
 def test_sibling_callback_receivers_keep_their_own_type(temp_repo: Path) -> None:
-    sites = _call_sites(
+    sites, _ = _index_sites(
         temp_repo,
         {
             "storage.ts": "export class Storage { close() {} }\nexport class Database { close() {} }",
@@ -488,7 +512,7 @@ suite('storage', () => {
 
 
 def test_bare_import_alias_and_shadowed_callback(temp_repo: Path) -> None:
-    sites = _call_sites(
+    sites, _ = _index_sites(
         temp_repo,
         {
             "dom.ts": "export function $(name: string) { return name }",

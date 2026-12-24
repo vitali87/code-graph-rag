@@ -7,7 +7,7 @@ isError: false
   "resolved_by": "name",
   "reason": null,
   "budget_tokens": 1500,
-  "used_tokens": 1353,
+  "used_tokens": 1264,
   "pieces": [
     {
       "qualified_name": "zustand.src.react.createImpl",
@@ -30,17 +30,6 @@ isError: false
       "why_included": "direct caller: the call line",
       "source": "createState ? createImpl(createState) : createImpl) as Create",
       "tokens": 82
-    },
-    {
-      "qualified_name": "zustand.src.react.createImpl.useBoundStore",
-      "file": "src/react.ts",
-      "span": [
-        56,
-        56
-      ],
-      "why_included": "direct callee: its signature",
-      "source": "const useBoundStore: any = (selector?: any) => useStore(api, selector)",
-      "tokens": 89
     },
     {
       "qualified_name": "zustand.src.react.useStore",

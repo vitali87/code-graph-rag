@@ -179,7 +179,9 @@ def test_static_call_resolution_exact_heuristic_rebound_callbacks_and_overload(
     assert _resolutions(m1, ".pkg.app.with_arg")["helper"] == {cs.EdgeResolution.EXACT}
     cb = _resolutions(m1, ".pkg.app.with_cb")
     assert cb["sorted"] == {cs.EdgeResolution.EXACT}
-    assert cb["lonely"] == {cs.EdgeResolution.HEURISTIC}
+    assert "lonely" not in cb
+    refs = _resolutions(m1, ".pkg.app.with_cb", "REFERENCES")
+    assert refs["basic.pkg.more.lonely"] == {cs.EdgeResolution.HEURISTIC}
 
     # Ambiguous direct call and callback fan-out both carry overload.
     m2 = _run_py(
@@ -204,7 +206,9 @@ def test_static_call_resolution_exact_heuristic_rebound_callbacks_and_overload(
     )
     app_cb = _resolutions(m2, ".pkg.app.run")
     assert app_cb["sorted"] == {cs.EdgeResolution.EXACT}
-    lonely = {k: v for k, v in app_cb.items() if k.startswith("lonely")}
+    assert not any(k.startswith("lonely") for k in app_cb)
+    refs = _resolutions(m2, ".pkg.app.run", "REFERENCES")
+    lonely = {k: v for k, v in refs.items() if k.startswith("overload.pkg.util.lonely")}
     assert len(lonely) == 2
     assert all(v == {cs.EdgeResolution.OVERLOAD} for v in lonely.values())
     twin_edges = [

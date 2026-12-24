@@ -204,11 +204,17 @@ def test_type_alias_and_function_share_qn_with_exact_calls_and_returns(
         assert not any(q.startswith(f"{qn}{cs.DUP_QN_MARKER}") for _l, q in nodes)
 
         target = (cs.NodeLabel.FUNCTION.value, qn)
-        for caller in (f"{project}.src.use.run", f"{project}.src.use.viaCallback"):
-            assert _calls_from(ingestor, caller) == {target}, (case_id, caller)
-            assert _resolutions_from(ingestor, caller) == {
-                cs.EdgeResolution.EXACT.value
-            }
+        direct, callback = f"{project}.src.use.run", f"{project}.src.use.viaCallback"
+        assert _calls_from(ingestor, direct) == {target}, case_id
+        assert _resolutions_from(ingestor, direct) == {cs.EdgeResolution.EXACT.value}
+        assert not _calls_from(ingestor, callback)
+        assert {
+            (label, name, resolution)
+            for _, caller, label, name, resolution in _edges(
+                ingestor, cs.RelationshipType.REFERENCES
+            )
+            if caller == callback
+        } == {(*target, cs.EdgeResolution.EXACT.value)}
 
         returns = {
             (fl, fq, tl, tq)

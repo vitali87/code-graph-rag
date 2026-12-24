@@ -9,9 +9,9 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 
 
-def _run_calls(tmp_path: Path, files: dict[str, str]) -> set[tuple[str, str]]:
-    # Build the graph for `files` and return CALLS edges as (caller_qn, callee_qn),
-    # running the callable-flow finalize pass the real pipeline runs.
+def _run_edges(
+    tmp_path: Path, files: dict[str, str]
+) -> dict[str, set[tuple[str, str]]]:
     parsers, queries = load_parsers()
     if "python" not in parsers:
         pytest.skip("python parser not available")
@@ -22,11 +22,15 @@ def _run_calls(tmp_path: Path, files: dict[str, str]) -> set[tuple[str, str]]:
         ingestor=mock, repo_path=tmp_path, parsers=parsers, queries=queries
     )
     updater.run()
-    out: set[tuple[str, str]] = set()
+    out: dict[str, set[tuple[str, str]]] = {"CALLS": set(), "REFERENCES": set()}
     for c in mock.ensure_relationship_batch.call_args_list:
-        if c.args[1] == "CALLS":
-            out.add((c.args[0][2], c.args[2][2]))
+        if c.args[1] in out:
+            out[c.args[1]].add((c.args[0][2], c.args[2][2]))
     return out
+
+
+def _run_calls(tmp_path: Path, files: dict[str, str]) -> set[tuple[str, str]]:
+    return _run_edges(tmp_path, files)["CALLS"]
 
 
 def _has(calls: set[tuple[str, str]], caller_suffix: str, callee_suffix: str) -> bool:
@@ -97,9 +101,11 @@ def test_dict_dispatch_table_references_are_traced(tmp_path: Path) -> None:
         "    return 2\n\n\n"
         "HANDLERS = {'a': _handle_a, 'b': _handle_b}\n"
     )
-    calls = _run_calls(tmp_path, {"m.py": src})
-    assert _has(calls, "m", "m._handle_a")
-    assert _has(calls, "m", "m._handle_b")
+    edges = _run_edges(tmp_path, {"m.py": src})
+    assert _has(edges["REFERENCES"], "m", "m._handle_a")
+    assert not _has(edges["CALLS"], "m", "m._handle_a")
+    assert _has(edges["REFERENCES"], "m", "m._handle_b")
+    assert not _has(edges["CALLS"], "m", "m._handle_b")
 
 
 def test_list_dispatch_table_references_are_traced(tmp_path: Path) -> None:
@@ -111,9 +117,11 @@ def test_list_dispatch_table_references_are_traced(tmp_path: Path) -> None:
         "    return 2\n\n\n"
         "STEPS = [_step_one, _step_two]\n"
     )
-    calls = _run_calls(tmp_path, {"m.py": src})
-    assert _has(calls, "m", "m._step_one")
-    assert _has(calls, "m", "m._step_two")
+    edges = _run_edges(tmp_path, {"m.py": src})
+    assert _has(edges["REFERENCES"], "m", "m._step_one")
+    assert not _has(edges["CALLS"], "m", "m._step_one")
+    assert _has(edges["REFERENCES"], "m", "m._step_two")
+    assert not _has(edges["CALLS"], "m", "m._step_two")
 
 
 def test_factory_returned_closure_flows_callback(tmp_path: Path) -> None:
@@ -153,8 +161,9 @@ def test_method_passed_to_external_callee_is_referenced(tmp_path: Path) -> None:
         "    async def __rpc_get(self, stream):\n"
         "        return 1\n"
     )
-    calls = _run_calls(tmp_path, {"m.py": src})
-    assert _has(calls, "Service.__mapping__", "Service.__rpc_get")
+    edges = _run_edges(tmp_path, {"m.py": src})
+    assert _has(edges["REFERENCES"], "Service.__mapping__", "Service.__rpc_get")
+    assert not _has(edges["CALLS"], "Service.__mapping__", "Service.__rpc_get")
 
 
 def test_first_party_callee_keeps_precise_attribution(tmp_path: Path) -> None:

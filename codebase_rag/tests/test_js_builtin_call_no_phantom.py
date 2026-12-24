@@ -62,4 +62,12 @@ def test_callback_passed_to_builtin_stays_reachable(
         (call.args[0][2], call.args[2][2])
         for call in get_relationships(mock_ingestor, cs.RelationshipType.CALLS.value)
     }
-    assert (f"{project}.app.scheduleTick", f"{project}.app.onTick") in called, called
+    referenced = {
+        (call.args[0][2], call.args[2][2])
+        for call in get_relationships(
+            mock_ingestor, cs.RelationshipType.REFERENCES.value
+        )
+    }
+    edge = (f"{project}.app.scheduleTick", f"{project}.app.onTick")
+    assert edge in referenced, referenced
+    assert edge not in called, called

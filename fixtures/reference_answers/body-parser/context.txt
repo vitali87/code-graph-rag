@@ -7,7 +7,7 @@ status: 0
   "resolved_by": "name",
   "reason": null,
   "budget_tokens": 1500,
-  "used_tokens": 1484,
+  "used_tokens": 1475,
   "pieces": [
     {
       "qualified_name": "body-parser.lib.read.read",
@@ -41,17 +41,6 @@ status: 0
       "why_included": "direct callee: its signature",
       "source": "function dump (req, callback) {",
       "tokens": 74
-    },
-    {
-      "qualified_name": "body-parser.lib.read.read.anonymous_73_24",
-      "file": "lib/read.js",
-      "span": [
-        74,
-        74
-      ],
-      "why_included": "direct callee: its signature",
-      "source": "getBody(stream, opts, function (error, body) {",
-      "tokens": 84
     },
     {
       "qualified_name": "body-parser.lib.types.json.json",
@@ -129,16 +118,26 @@ status: 0
       "why_included": "direct caller: the call line",
       "source": "read(req, res, next, parse, debug, {",
       "tokens": 81
+    },
+    {
+      "qualified_name": "body-parser.lib.types.text.text.parse",
+      "file": "lib/types/text.js",
+      "span": [
+        38,
+        38
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "function parse (buf) {",
+      "tokens": 75
     }
   ],
   "omitted": [
-    "body-parser.lib.types.text.text.parse (direct callee: its signature)",
     "body-parser.lib.types.text.text.textParser (direct caller: the call line)",
     "body-parser.lib.types.urlencoded.urlencoded (direct caller: the call line)",
     "body-parser.lib.types.urlencoded.urlencoded.parse (direct callee: its signature)",
     "body-parser.lib.types.urlencoded.urlencoded.urlencodedParser (direct caller: the call line)"
   ],
-  "omitted_count": 5,
+  "omitted_count": 4,
   "truncated": false,
   "source_unavailable": false,
   "warning": null
