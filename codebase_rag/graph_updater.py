@@ -1728,6 +1728,8 @@ def _semantic_frontend_languages() -> frozenset[cs.SupportedLanguage]:
     languages: set[cs.SupportedLanguage] = set()
     if settings.PYTHON_FRONTEND != cs.PythonFrontend.HEURISTIC:
         languages.add(cs.SupportedLanguage.PYTHON)
+    if settings.RUST_FRONTEND != cs.RustFrontend.TREESITTER:
+        languages.add(cs.SupportedLanguage.RUST)
     if settings.TS_FRONTEND != cs.TsFrontend.TREESITTER:
         languages.update(cs.JS_TS_LANGUAGES)
     if settings.PHP_FRONTEND != cs.PhpFrontend.TREESITTER:
@@ -2857,6 +2859,25 @@ class GraphUpdater:
             )
         )
 
+    def _run_rust_frontend(self, files: Sequence[tuple[Path, str]]) -> None:
+        bindings = self.factory.import_processor.rust_scip
+        bindings.prepare(None)
+        if settings.RUST_FRONTEND == cs.RustFrontend.TREESITTER:
+            return
+        frontend = FRONTENDS.get(cs.SupportedLanguage.RUST)
+        selected = [path for path, _ in files if path.suffix == cs.EXT_RS]
+        if not selected or not frontend or not frontend.applies(self.repo_path):
+            return
+        facts = frontend.run(self.repo_path, selected)
+        if facts.checked_files:
+            bindings.prepare(facts)
+            logger.info(
+                "Rust SCIP checked {files} files, resolved {calls} calls and found {generated} generated items",
+                files=len(facts.checked_files),
+                calls=len(facts.resolved_call_sites),
+                generated=len(facts.invisible_constructs),
+            )
+
     def _run_ts_frontend(self, files: Sequence[tuple[Path, str]]) -> None:
         bindings = self.factory.import_processor.ts_bindings
         bindings.prepare(None)
@@ -3535,6 +3556,11 @@ class GraphUpdater:
         # Wait for written C# bases to resolve first: their IMPLEMENTS
         # edges already carry source sites, and must not be duplicated.
         self._join_csharp_members()
+        scip = self.factory.import_processor.rust_scip
+        if scip.facts:
+            scip.join(self.factory.definition_processor).publish(
+                self._sink, self.function_registry
+            )
 
         module_impls = (
             self.factory.definition_processor.resolve_deferred_cpp_module_impls()
@@ -6233,6 +6259,18 @@ class GraphUpdater:
                 ts_col,
                 label,
                 qn,
+            )
+        if (
+            settings.RUST_FRONTEND != cs.RustFrontend.TREESITTER
+            and node_type
+            in (NodeType.CLASS, NodeType.INTERFACE, NodeType.ENUM, NodeType.TYPE)
+            and isinstance(rs_path := row.get(cs.KEY_PATH), str)
+            and rs_path.endswith(cs.EXT_RS)
+            and isinstance(rs_line := row.get(cs.KEY_START_LINE), int)
+            and isinstance(rs_col := row.get(cs.KEY_START_COL), int)
+        ):
+            self.factory.import_processor.rust_scip.register_type(
+                rs_path, rs_line, rs_col, label, qn
             )
         self._rehydrate_php_class(node_type, qn, row)
         self.function_registry[qn] = node_type
@@ -10701,6 +10739,10 @@ class GraphUpdater:
         plan = self._plan_module_names(
             eligible_files, scan.changed_entries, modules_fresh=modules_fresh
         )
+        if settings.RUST_FRONTEND != cs.RustFrontend.TREESITTER and any(
+            path.suffix == cs.EXT_RS for path, *_ in scan.changed_entries
+        ):
+            self._run_rust_frontend(eligible_files)
         # Before the first file: a run stopped inside the loop writes the rows
         # of the Go files it registered on its way out, from this plan.
         if any(
@@ -14036,6 +14078,11 @@ class GraphUpdater:
             spec = get_language_spec(path.suffix)
             if spec is not None and isinstance(spec.language, cs.SupportedLanguage):
                 touched_languages.add(spec.language)
+        if (
+            cs.SupportedLanguage.RUST in touched_languages
+            and settings.RUST_FRONTEND != cs.RustFrontend.TREESITTER
+        ):
+            self._run_rust_frontend(self._walked_files())
         if (
             touched_languages & cs.JS_TS_LANGUAGES
             and settings.TS_FRONTEND != cs.TsFrontend.TREESITTER

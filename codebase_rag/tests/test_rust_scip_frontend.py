@@ -1,0 +1,423 @@
+"""Rust compiler facts and per-workspace fallback (#1182)."""
+
+import json
+import os
+import subprocess
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from codebase_rag import constants as cs
+from codebase_rag.config import settings
+from codebase_rag.parsers.frontends import FRONTENDS, LanguageFrontend
+from codebase_rag.parsers.rust_frontend import frontend as rust
+from codebase_rag.parsers.rust_frontend.syntax import rust_facts
+from codebase_rag.tests.conftest import get_nodes, get_relationships, run_updater
+from codec import scip_pb2 as pb
+
+_TOOL = FRONTENDS[cs.SupportedLanguage.RUST]
+_MANIFEST = '[package]\nname="engine"\nversion="0.1.0"\nedition="2021"\n'
+_LIB = "src/lib.rs"
+_GENERATOR = """macro_rules! make { ($name:ident) => { pub fn $name() {} } }
+make!(generated);
+pub mod decoy { pub fn generated() {} pub fn len() {} }
+fn run() { generated(); let _ = String::new().len(); let _ = generated; }
+"""
+
+
+def _repo(path: Path, lib: str = _GENERATOR) -> Path:
+    (path / "src").mkdir(parents=True)
+    (path / "Cargo.toml").write_text(_MANIFEST)
+    (path / _LIB).write_bytes(lib.encode())
+    return path
+
+
+def _pairs(graph: MagicMock, rel: str) -> set[tuple[str, str]]:
+    return {(c.args[0][2], c.args[2][2]) for c in get_relationships(graph, rel)}
+
+
+def _graph(root: Path) -> MagicMock:
+    graph = MagicMock()
+    run_updater(root, graph, skip_if_missing="rust")
+    return graph
+
+
+def _output() -> bytes:
+    index = pb.Index()
+    doc = index.documents.add(relative_path=_LIB, position_encoding=pb.UTF8)
+    sym = "rust-analyzer cargo engine 0.1.0 generated()."
+    info = doc.symbols.add(
+        symbol=sym, display_name="generated", kind=pb.SymbolInformation.Function
+    )
+    info.signature_documentation.text = "pub fn generated()"
+    doc.occurrences.add(
+        symbol=sym,
+        symbol_roles=pb.Definition,
+        range=[1, 6, 15],
+        enclosing_range=[1, 0, 16],
+    )
+    line = _GENERATOR.splitlines()[-1]
+    for col in (line.index("generated"), line.rindex("generated")):
+        doc.occurrences.add(symbol=sym, range=[3, col, col + 9])
+    col = line.index("len")
+    doc.occurrences.add(
+        symbol="rust-analyzer cargo alloc 1.0.0 len().", range=[3, col, col + 3]
+    )
+    return index.SerializeToString()
+
+
+def test_default_disabled_and_broken_rustup_shim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _repo(tmp_path / "proj")
+    assert isinstance(_TOOL, LanguageFrontend)
+    assert _TOOL.applies(root)
+    monkeypatch.setattr(settings, "RUST_FRONTEND", cs.RustFrontend.TREESITTER)
+    monkeypatch.setattr(rust.shutil, "which", lambda name: name)
+    run = MagicMock(side_effect=subprocess.CalledProcessError(1, "rust-analyzer"))
+    monkeypatch.setattr(rust.subprocess, "run", run)
+    assert _TOOL.run(root, []).is_empty()
+    assert rust.rust_fingerprint(root) == ["RUST_FRONTEND=treesitter"]
+    run.assert_not_called()
+    monkeypatch.setattr(settings, "RUST_FRONTEND", cs.RustFrontend.AUTO)
+    assert not _TOOL.available()
+    assert rust.resolve_rust_frontend() == cs.RustFrontend.TREESITTER
+    assert _TOOL.run(root, []).is_empty()
+    assert run.call_args.args[0] == ["rust-analyzer", "--version"]
+    monkeypatch.setattr(settings, "RUST_FRONTEND", cs.RustFrontend.SCIP)
+    run.side_effect = subprocess.TimeoutExpired("cargo", 8)
+    assert _TOOL.run(root, []).is_empty()
+    assert rust.rust_fingerprint(root) == ["RUST_FRONTEND=treesitter"]
+
+
+def test_cache_key_and_corrupt_index_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _repo(tmp_path / "proj")
+    cache = tmp_path / "storage"
+    monkeypatch.setattr(settings, "CGR_HOME", cache)
+    monkeypatch.setattr(settings, "RUST_FRONTEND", cs.RustFrontend.AUTO)
+    monkeypatch.setattr(
+        rust, "_versions", lambda root=None: ("rust-analyzer 1", "cargo 1")
+    )
+    assert rust.resolve_rust_frontend() == cs.RustFrontend.SCIP
+    start = rust.rust_fingerprint(root)
+    selected = {_LIB: _GENERATOR.encode()}
+
+    def scip(
+        args: list[str],
+        *,
+        cwd: Path,
+        timeout: int,
+        check: bool,
+        env: dict[str, str],
+        capture_output: bool,
+    ) -> None:
+        assert cwd == root and args[:3] == ["rust-analyzer", "scip", "."]
+        assert Path(env["CARGO_TARGET_DIR"]).is_relative_to(cache)
+        assert args[-2] == "--output"
+        Path(args[-1]).write_bytes(_output())
+
+    run = MagicMock(side_effect=scip)
+    monkeypatch.setattr(rust.subprocess, "run", run)
+
+    def read() -> None:
+        facts = rust._workspace_facts(root, root, selected)
+        assert facts.checked_files == {_LIB}
+        assert (
+            len(facts.invisible_constructs)
+            == len(facts.resolved_call_sites)
+            == len(facts.external_sites)
+            == 1
+        )
+
+    read()
+    read()
+    assert run.call_count == 1
+    next(cache.rglob("*.scip")).write_bytes(b"\xff")
+    read()
+    assert run.call_count == 2
+    selected[_LIB] += b"\n"
+    read()
+    assert run.call_count == 3
+    (root / "Cargo.lock").write_text("version = 4")
+    assert rust.rust_fingerprint(root) != start
+    read()
+    assert run.call_count == 4
+    assert len(list(cache.rglob("*.scip"))) == 1
+    monkeypatch.setattr(
+        rust, "_versions", lambda root=None: ("rust-analyzer 2", "cargo 1")
+    )
+    read()
+    assert run.call_count == 5
+    assert not list(root.rglob("*.scip"))
+
+
+def test_workspaces_isolate_timeouts_and_parse_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "proj"
+    a, b, c, d = (_repo(root / name) for name in ("a", "b", "c", "d"))
+    monkeypatch.setattr(settings, "RUST_FRONTEND", cs.RustFrontend.SCIP)
+    monkeypatch.setattr(settings, "CGR_HOME", tmp_path / "storage")
+    monkeypatch.setattr(
+        rust, "_versions", lambda root=None: ("rust-analyzer 1", "cargo 1")
+    )
+
+    def metadata(path: Path) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(
+            ["cargo"],
+            0,
+            json.dumps(
+                {
+                    "workspace_root": str(path),
+                    "packages": [{"manifest_path": str(path / "Cargo.toml")}],
+                }
+            ).encode(),
+        )
+
+    def good(
+        args: list[str],
+        *,
+        cwd: Path,
+        timeout: int,
+        check: bool,
+        env: dict[str, str],
+        capture_output: bool,
+    ) -> None:
+        if cwd == a:
+            raise subprocess.TimeoutExpired(args, 1)
+        Path(args[-1]).write_bytes(_output() if cwd == b else b"\xff")
+
+    with monkeypatch.context() as patch:
+        # Metadata for the excluded crate d must never run.
+        patch.setattr(
+            rust,
+            "_metadata",
+            lambda path: rust._Metadata.model_validate_json(
+                metadata(path.parent).stdout
+            ),
+        )
+        patch.setattr(rust.subprocess, "run", good)
+        facts = _TOOL.run(
+            root,
+            [a / _LIB, b / _LIB, c / _LIB, d / "Cargo.toml", tmp_path / "ignored.rs"],
+        )
+    assert facts.checked_files == {"b/src/lib.rs"}
+    assert facts.analysed_roots == ("b",)
+    assert facts.degraded_roots == ("a", "c")
+    assert {site[0] for site in facts.resolved_call_sites} == {"b/src/lib.rs"}
+
+
+def test_cargo_metadata_coalesces_members(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "proj"
+    a, b = (_repo(root / name) for name in ("a", "b"))
+    data = json.dumps(
+        {
+            "workspace_root": str(root),
+            "packages": [
+                {"manifest_path": str(path / "Cargo.toml")} for path in (a, b)
+            ],
+        }
+    ).encode()
+    run = MagicMock(return_value=subprocess.CompletedProcess(["cargo"], 0, data))
+    monkeypatch.setattr(rust.subprocess, "run", run)
+    assert rust._workspaces(
+        root, {"a/src/lib.rs": b"", "b/src/lib.rs": b""}, set()
+    ) == {root}
+    run.assert_called_once()
+    assert "--no-deps" in run.call_args.args[0]
+    assert "--offline" in run.call_args.args[0]
+
+
+def test_generated_node_exact_call_and_external_veto(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _repo(tmp_path / "proj")
+    facts = rust_facts(_output(), {_LIB: _GENERATOR.encode()})
+    assert len(facts.resolved_call_sites) == 1
+    assert len(facts.external_sites) == 1
+    assert facts.invisible_constructs[0].exported
+    monkeypatch.setattr(settings, "RUST_FRONTEND", cs.RustFrontend.SCIP)
+    monkeypatch.setattr(_TOOL, "run", MagicMock(return_value=facts))
+    graph = _graph(root)
+    calls = _pairs(graph, "CALLS")
+    assert ("proj.src.lib.run", "proj.src.lib.generated") in calls
+    assert not any(".decoy." in target for _, target in calls)
+    assert ("proj.src.lib", "proj.src.lib.generated") in _pairs(graph, "DEFINES")
+    generated = [
+        c.args[1] for c in get_nodes(graph, "Function") if c.args[1].get("generated")
+    ]
+    assert len(generated) == 1
+    assert (
+        generated[0]["generator"],
+        generated[0]["start_line"],
+        generated[0]["start_col"],
+    ) == ("make!", 2, 0)
+
+
+def test_macro_declaration_is_not_a_call(tmp_path: Path) -> None:
+    root = _repo(
+        tmp_path / "proj",
+        """pub fn f() {}
+macro_rules! fixed { () => { fn /* name */ f() {} } }
+""",
+    )
+    assert not any(target.endswith(".f") for _, target in _pairs(_graph(root), "CALLS"))
+
+
+@pytest.fixture
+def analyzer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    binary = os.getenv("CGR_TEST_RUST_ANALYZER")
+    if not binary:
+        pytest.skip(
+            "Set CGR_TEST_RUST_ANALYZER to the rust-analyzer binary for the Cargo fixture"
+        )
+    monkeypatch.setenv(
+        "PATH", str(Path(binary).parent) + os.pathsep + os.environ["PATH"]
+    )
+    monkeypatch.setattr(settings, "CGR_HOME", tmp_path / "storage")
+    monkeypatch.setattr(settings, "RUST_FRONTEND", cs.RustFrontend.SCIP)
+    assert _TOOL.available()
+    return tmp_path / "proj"
+
+
+def test_real_cargo_graph_and_call_oracle(analyzer: Path) -> None:
+    from evals.oracles.rust_oracle import run_rust_call_oracle
+
+    root = _repo(
+        analyzer,
+        """mod api;
+pub mod exports { pub use super::api::*; }
+pub use exports::*;
+
+pub mod decoy {
+    pub fn generated() {}
+    pub fn work() {}
+    pub fn clone() {}
+    pub fn len() {}
+}
+
+macro_rules! make {
+    ($name:ident) => {
+        pub fn $name() -> usize { helper() }
+    }
+}
+make!(generated);
+
+macro_rules! fixed {
+    () => { pub fn hidden() -> usize { 5 } }
+}
+fixed!();
+
+#[derive(Debug, Clone, Default)]
+pub struct User { pub number: usize }
+
+impl Service for User {
+    fn work(&self) -> usize { self.number }
+}
+
+pub struct Other;
+impl Service for Other {
+    fn work(&self) -> usize { 1 }
+}
+
+pub fn via_generic<T: Service>(x: &T) -> usize { x.work() + x.fallback() }
+pub fn via_dyn(x: &dyn Service) -> usize { x.work() + x.fallback() }
+pub fn via_real(x: &User) -> usize { let _s = "💡"; x.work() + x.fallback() }
+pub fn via_derive(x: &User) -> User { x.clone() }
+pub fn entry() -> usize {
+    let x = User::default();
+    generated() + hidden() + helper() + via_dyn(&x) + via_generic(&x) + String::new().len()
+}
+
+#[test]
+fn test_entry() { assert_eq!(entry(), 13); }
+""",
+    )
+    (root / "src/api.rs").write_text("""pub trait Service {
+    fn work(&self) -> usize;
+    fn fallback(&self) -> usize { helper() }
+}
+pub fn helper() -> usize { 2 }
+""")
+    graph = _graph(root)
+    calls = _pairs(graph, "CALLS")
+    lib = "proj.src.lib"
+    api = "proj.src.api"
+    assert {
+        (f"{lib}.entry", f"{lib}.{name}")
+        for name in ("generated", "hidden", "User.default")
+    } <= calls
+    assert (f"{lib}.via_derive", f"{lib}.User.clone") in calls
+    assert (f"{lib}.via_real", f"{lib}.User.work") in calls
+    assert not any(".decoy." in target for _, target in calls)
+    for via in ("via_generic", "via_dyn"):
+        for method in ("work", "fallback"):
+            assert (f"{lib}.{via}", f"{api}.Service.{method}") in calls
+    for owner in ("User", "Other"):
+        assert (f"{lib}.{owner}", f"{api}.Service") in _pairs(graph, "IMPLEMENTS")
+        assert (f"{lib}.{owner}.work", f"{api}.Service.work") in _pairs(
+            graph, "OVERRIDES"
+        )
+    generated = {
+        n.args[1]["qualified_name"]: n.args[1]["generator"]
+        for label in ("Method", "Function")
+        for n in get_nodes(graph, label)
+        if n.args[1].get("generated")
+    }
+    assert generated == {
+        f"{lib}.generated": "make!",
+        f"{lib}.hidden": "fixed!",
+        f"{lib}.User.clone": "Clone",
+        f"{lib}.User.default": "Default",
+    }
+    oracle = run_rust_call_oracle(root)
+    actual = {
+        ("src/" + source.split(".")[2] + ".rs", target.split(".")[-1])
+        for source, target in calls
+    }
+    # syn matches names against declarations. The unrelated decoy::len
+    # would otherwise match String::len, which the compiler puts in alloc.
+    assert oracle.edges - actual == {("src/lib.rs", "len")}
+
+
+def test_real_impl_and_generated_type_owners(analyzer: Path) -> None:
+    root = _repo(
+        analyzer,
+        """macro_rules! method { ($name:ident) => { pub fn $name(&self) -> u8 { 1 } } }
+pub struct C;
+impl C { method!(go); }
+macro_rules! typ { ($name:ident) => { pub struct $name; } }
+typ!(Token);
+impl Token { method!(ask); }
+macro_rules! make { ($name:ident) => { pub struct $name; impl $name { pub fn wow(&self) -> u8 { 1 } } } }
+make!(Created);
+macro_rules! classes { ($($ty:ident),*) => { $(pub struct $ty; impl $ty { pub fn val(&self) -> u8 { 1 } })* } }
+classes!(First, Second);
+pub fn first() -> u8 { First.val() }
+pub fn second() -> u8 { Second.val() }
+pub fn entry()-> u8 { C.go() + Token.ask() + Created.wow() }
+#[test] fn result() { assert_eq!(entry(),3); }
+""",
+    )
+    graph = _graph(root)
+    lib = "proj.src.lib"
+    for name in ("C.go", "Token.ask", "Created.wow"):
+        assert (f"{lib}.entry", f"{lib}.{name}") in _pairs(graph, "CALLS")
+        assert (f"{lib}.{name.split('.')[0]}", f"{lib}.{name}") in _pairs(
+            graph, "DEFINES_METHOD"
+        )
+    for name in ("First", "Second"):
+        caller = f"{lib}.{name.lower()}"
+        assert {
+            target for source, target in _pairs(graph, "CALLS") if source == caller
+        } == {f"{lib}.{name}.val"}
+    assert {
+        n.args[1]["name"]
+        for n in get_nodes(graph, "Class")
+        if n.args[1].get("generated")
+    } == {"Token", "Created", "First", "Second"}

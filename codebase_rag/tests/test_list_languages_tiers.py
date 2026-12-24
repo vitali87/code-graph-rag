@@ -280,6 +280,7 @@ def test_optional_frontends_listing_toolchain_status_and_single_probe(
         "javac",
         "php-parser",
         "TypeScript",
+        "Rust SCIP",
         "Jedi",
     }
     assert rows["libclang"]["Languages"] == "C, C++"

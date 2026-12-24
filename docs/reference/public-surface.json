@@ -7920,6 +7920,16 @@
       "default": false
     },
     {
+      "name": "RUST_FRONTEND",
+      "env": [
+        "RUST_FRONTEND"
+      ],
+      "env_only": false,
+      "type": "RustFrontend",
+      "constraints": {},
+      "default": "treesitter"
+    },
+    {
       "name": "SHELL_COMMAND_ALLOWLIST",
       "env": [
         "SHELL_COMMAND_ALLOWLIST"
@@ -8137,11 +8147,11 @@
     },
     {
       "label": "Class",
-      "properties": "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, non_method_members: list[string]?, callable_fields: list[string]?, type_checking_only: boolean?, kind: string?, type_parameters: list[string]?, type_constraints: list[string]?, generic_bases: list[string]?, value_type: boolean?, base_types: list[string]?, indexer_types: list[string]?, field_types: list[string]?}"
+      "properties": "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, generated: boolean?, generator: string?, anchor_hash: string?, namespace: string?, generic_arity: int?, non_method_members: list[string]?, callable_fields: list[string]?, type_checking_only: boolean?, kind: string?, type_parameters: list[string]?, type_constraints: list[string]?, generic_bases: list[string]?, value_type: boolean?, base_types: list[string]?, indexer_types: list[string]?, field_types: list[string]?}"
     },
     {
       "label": "Function",
-      "properties": "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, name_start_line: int?, name_start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, rust_visibility: string?, is_macro: boolean?, namespace: string?, is_object_member: boolean?, object_binding: string?, is_body_scoped_name: boolean?, is_program_main: boolean?, positional_params: list[string]?, return_type: string?, param_types: list[string]?, first_return_type: string?, chain_return_type: string?, ast_fingerprint: string?, ast_fingerprint_nodes: int?, ast_branch_fingerprints: list[string]?, anchor_hash: string?}"
+      "properties": "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, name_start_line: int?, name_start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, generated: boolean?, generator: string?, rust_visibility: string?, is_macro: boolean?, namespace: string?, is_object_member: boolean?, object_binding: string?, is_body_scoped_name: boolean?, is_program_main: boolean?, positional_params: list[string]?, return_type: string?, param_types: list[string]?, first_return_type: string?, chain_return_type: string?, ast_fingerprint: string?, ast_fingerprint_nodes: int?, ast_branch_fingerprints: list[string]?, anchor_hash: string?}"
     },
     {
       "label": "Method",
@@ -8149,11 +8159,11 @@
     },
     {
       "label": "Interface",
-      "properties": "{qualified_name: string, name: string, path: string, absolute_path: string, modifiers: list[string]?, decorators: list[string]?, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, type_parameters: list[string]?, type_constraints: list[string]?, type_parameter_variances: list[string]?, generic_bases: list[string]?, base_types: list[string]?, indexer_types: list[string]?, field_types: list[string]?, embeds: list[string]?, implementers_unknown: string?}"
+      "properties": "{qualified_name: string, name: string, path: string, absolute_path: string, modifiers: list[string]?, decorators: list[string]?, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, generated: boolean?, generator: string?, anchor_hash: string?, namespace: string?, generic_arity: int?, type_parameters: list[string]?, type_constraints: list[string]?, type_parameter_variances: list[string]?, generic_bases: list[string]?, base_types: list[string]?, indexer_types: list[string]?, field_types: list[string]?, embeds: list[string]?, implementers_unknown: string?}"
     },
     {
       "label": "Enum",
-      "properties": "{qualified_name: string, name: string, path: string, absolute_path: string, modifiers: list[string]?, decorators: list[string]?, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?}"
+      "properties": "{qualified_name: string, name: string, path: string, absolute_path: string, modifiers: list[string]?, decorators: list[string]?, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, generated: boolean?, generator: string?, anchor_hash: string?, namespace: string?}"
     },
     {
       "label": "Type",
@@ -9960,6 +9970,24 @@
           "number": 28,
           "type": "BOOL",
           "repeated": false
+        },
+        {
+          "name": "namespace",
+          "number": 29,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "generated",
+          "number": 30,
+          "type": "BOOL",
+          "repeated": false
+        },
+        {
+          "name": "generator",
+          "number": 31,
+          "type": "STRING",
+          "repeated": false
         }
       ]
     },
@@ -10216,6 +10244,18 @@
           "number": 23,
           "type": "STRING",
           "repeated": false
+        },
+        {
+          "name": "generated",
+          "number": 30,
+          "type": "BOOL",
+          "repeated": false
+        },
+        {
+          "name": "generator",
+          "number": 31,
+          "type": "STRING",
+          "repeated": false
         }
       ]
     },
@@ -10311,6 +10351,18 @@
           "number": 27,
           "type": "STRING",
           "repeated": false
+        },
+        {
+          "name": "generated",
+          "number": 30,
+          "type": "BOOL",
+          "repeated": false
+        },
+        {
+          "name": "generator",
+          "number": 31,
+          "type": "STRING",
+          "repeated": false
         }
       ]
     },
@@ -10386,6 +10438,18 @@
         {
           "name": "anchor_hash",
           "number": 27,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "generated",
+          "number": 30,
+          "type": "BOOL",
+          "repeated": false
+        },
+        {
+          "name": "generator",
+          "number": 31,
           "type": "STRING",
           "repeated": false
         }

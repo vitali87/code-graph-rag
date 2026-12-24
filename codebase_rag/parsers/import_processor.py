@@ -104,6 +104,7 @@ from .python_runtime_exports import (
 from .python_source_roots import discover_python_source_roots, resolve_via_source_roots
 from .rs import cargo_semver
 from .rs import utils as rs_utils
+from .rust_frontend.join import RustBindings
 from .scala import (
     bind_scala_import,
     resolve_scala_import,
@@ -2260,6 +2261,7 @@ class ImportProcessor:
         "php_class_module",
         "js_ts_bare_imports",
         "js_ts_package_imports",
+        "rust_scip",
         "ts_bindings",
         "_tsconfig_rules",
         "_js_workspace_packages",
@@ -2556,6 +2558,7 @@ class ImportProcessor:
         # JS/TS non-standard-scheme names (trie-eligible) vs external package names (never bind locally).
         self.js_ts_bare_imports: dict[str, set[str]] = {}
         self.js_ts_package_imports: dict[str, set[str]] = {}
+        self.rust_scip = RustBindings()
         # The rules a JS/TS import resolves by, read from the tsconfig and
         # jsconfig files and from every package.json on first use, and again
         # after `reset_js_resolution_rules`: the watcher and the MCP server

@@ -175,6 +175,12 @@ class PythonFrontend(StrEnum):
     JEDI = "jedi"
 
 
+class RustFrontend(StrEnum):
+    AUTO = "auto"
+    TREESITTER = "treesitter"
+    SCIP = "scip"
+
+
 class GoFrontend(StrEnum):
     # AUTO resolves at run time: GOTYPES where a go toolchain is on PATH,
     # TREESITTER otherwise (resolve_go_frontend). The parser fingerprint records
