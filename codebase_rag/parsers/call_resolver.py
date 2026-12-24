@@ -24,6 +24,7 @@ from ..types_defs import (
 from ..utils import qn_markers
 from ..utils.source_encoding import grammar_bytes
 from .class_ingest.utils import bfs_mro, c3_linearize
+from .cpp import local_types as cpp_local_types
 from .cpp import utils as cpp_utils
 from .csharp import utils as csharp_utils
 from .csharp.overloads import (
@@ -3186,8 +3187,8 @@ class CallResolver:
         # such a call reaches a method, so the simple-name fallback offers
         # none (issue #2575). The scope walk already answered the class's own
         # members; this answers the inherited ones. Caller-specific, so it
-        # runs ahead of the module-keyed cache. Handled only when a method is
-        # found; anything else falls through to the later stages. A call on
+        # runs ahead of the module-keyed cache. Multiple competing bases
+        # cannot fall through to an unrelated free function. A call on
         # the caller's own object (`this->label()`, `(*this).label()`) finds
         # the same members (PR #3240). A chain's name (`make().label`) is the
         # chain stage's: it resolves `make` here with the chain's flag.
@@ -3215,8 +3216,10 @@ class CallResolver:
         owner = self._enclosing_class(call.caller_qn)
         while owner is not None:
             if definers := self._cpp_member_definers(owner, call.call_name):
-                method = self._cpp_unique_member_method(definers, call.call_name)
-                return method is not None, method
+                method = self._cpp_unique_member_method(
+                    definers, call.call_name, owner=owner
+                )
+                return method is not None or len(definers) > 1, method
             owner = None if through_this else self._enclosing_class(owner)
         return False, None
 
@@ -3242,8 +3245,64 @@ class CallResolver:
             )
         ]
 
+    def _cpp_class_using_base(self, class_qn: str, call_name: str) -> str | None:
+        module = module_qn_for_entity(
+            class_qn, self.type_inference.module_qn_to_file_path
+        )
+        if not module or (root := self._cached_module_root(module)) is None:
+            return None
+        return cpp_local_types.using_base(
+            root, class_qn.removeprefix(module), call_name
+        )
+
+    def _cpp_using_target_base(
+        self, cls: str, base: str, definers: set[str]
+    ) -> str | None:
+        suffix = f"{cs.SEPARATOR_DOT}{base}"
+        bases = [
+            qn
+            for qn in self._mro(cls)
+            if qn != cls
+            and (qn == base or qn.endswith(suffix))
+            and any(definer in self._mro(qn) for definer in definers)
+        ]
+        return bases[0] if len(bases) == 1 else None
+
+    def _cpp_lookup_definers(
+        self,
+        cls: str,
+        definers: set[str],
+        call_name: str,
+        seen: frozenset[str],
+    ) -> set[str] | None:
+        # C++ per-branch member lookup ([class.member.lookup]): a class's own
+        # declaration or using-declaration hides other bases only within its
+        # own inheritance subtree, never across competing sibling branches
+        # (Codex P2, #4038).
+        if cls in seen:
+            return set()
+        if cls in definers:
+            return {cls}
+        next_seen = seen | {cls}
+        if base := self._cpp_class_using_base(cls, call_name):
+            target = self._cpp_using_target_base(cls, base, definers)
+            if target is None:
+                return None
+            return self._cpp_lookup_definers(target, definers, call_name, next_seen)
+        found: set[str] = set()
+        for parent in self.class_inheritance.get(cls, ()):
+            branch = self._cpp_lookup_definers(parent, definers, call_name, next_seen)
+            if branch is None:
+                return None
+            found.update(branch)
+        return found
+
     def _cpp_unique_member_method(
-        self, definers: list[str], call_name: str
+        self,
+        definers: list[str],
+        call_name: str,
+        *,
+        owner: str | None = None,
     ) -> tuple[str, str] | None:
         """The method lookup of `call_name` finds among `definers`, or None
         when the name it finds is no single method (a data member, or an
@@ -3251,21 +3310,37 @@ class CallResolver:
         # A member hides the name in every base its class derives from, so
         # lookup finds the definers no other definer derives from: in a
         # virtual diamond, DB::probe over DA::probe, though a breadth-first
-        # walk meets DA first (Greptile, PR #2948). Two left is a lookup C++
-        # rejects as ambiguous, and nothing is guessed.
-        found = [
-            class_qn
-            for class_qn in definers
-            if not any(
-                other != class_qn and class_qn in self._mro(other) for other in definers
+        # walk meets DA first (Greptile, PR #2948). A class using-declaration
+        # can select one of two otherwise ambiguous bases (#3684).
+        found = self._cpp_most_derived_definers(definers)
+        if len(found) > 1 and owner is not None:
+            # Only an otherwise ambiguous lookup needs the class body.
+            # An out-of-line definition can live in a different file.
+            branch_definers = self._cpp_lookup_definers(
+                owner, set(definers), call_name, frozenset()
             )
-        ]
+            found = (
+                self._cpp_most_derived_definers(branch_definers)
+                if branch_definers is not None
+                else []
+            )
         if len(found) != 1 or not self._declares_cpp_method(found[0], call_name):
             return None
         return (
             cs.NodeLabel.METHOD.value,
             f"{found[0]}{cs.SEPARATOR_DOT}{call_name}",
         )
+
+    def _cpp_most_derived_definers(self, definers: Iterable[str]) -> list[str]:
+        candidates = list(definers)
+        return [
+            class_qn
+            for class_qn in candidates
+            if not any(
+                other != class_qn and class_qn in self._mro(other)
+                for other in candidates
+            )
+        ]
 
     def _declares_cpp_method(self, class_qn: str, name: str) -> bool:
         return (
