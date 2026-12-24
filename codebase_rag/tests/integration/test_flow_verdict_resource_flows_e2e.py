@@ -262,6 +262,7 @@ def create_item(item: Annotated[str, Input()], verbose: bool = False):
     ("server", "client", "sender"),
     [
         (_BODY_SERVER, CLIENT, "push_plain"),
+        (_BODY_SERVER.replace("Input()", "Input(embed=False)"), CLIENT, "push_plain"),
         (
             _BODY_SERVER.replace("print(value)", "relay(data=value)")
             + "\ndef relay(data): show(data)\ndef show(value): print(value)\n",
@@ -297,6 +298,21 @@ def test_http_body_reaches_only_its_handler_parameter_sink(
     [
         (_BODY_SERVER.replace("print(value)", 'print("ok")'), CLIENT),
         (_BODY_SERVER.replace("print(value)", "print(verbose)"), CLIENT),
+        (
+            _BODY_SERVER.replace("Input()", "Input(embed=True)"),
+            CLIENT.replace(
+                'os.getenv("CLIENT_TOKEN")',
+                '{"item": "safe", "secret": os.getenv("CLIENT_TOKEN")}',
+            ),
+        ),
+        (_BODY_SERVER.replace("Input()", "Input(embed=flag)"), CLIENT),
+        (_BODY_SERVER.replace("Input()", "Input(**options)"), CLIENT),
+        (
+            _BODY_SERVER.replace(
+                "verbose: bool = False", "second: str = Input(embed=True)"
+            ),
+            CLIENT,
+        ),
         (
             _BODY_SERVER.replace("verbose: bool = False", "second: str = Input(...)"),
             CLIENT,

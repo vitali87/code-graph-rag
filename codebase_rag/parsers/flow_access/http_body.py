@@ -21,15 +21,37 @@ def body_channel(verb: str | None, via: str) -> str:
     return ""
 
 
-def _is_body(value: Node | None, imports: dict[str, str]) -> bool:
+def _body_call(value: Node | None, imports: dict[str, str]) -> Node | None:
     if value is None:
-        return False
+        return None
     if value.type == cs.TS_PY_TYPE and value.named_child_count == 1:
         value = value.named_children[0]
+    if value.type != cs.TS_PY_CALL:
+        return None
     return (
-        value.type == cs.TS_PY_CALL
-        and normalise(call_name(value), imports) in FASTAPI_BODY_FACTORIES
+        value
+        if normalise(call_name(value), imports) in FASTAPI_BODY_FACTORIES
+        else None
     )
+
+
+def _may_embed(call: Node) -> bool:
+    # A keyed field cannot be treated as the whole payload. A dynamic
+    # embed flag or keyword expansion can select that layout at runtime.
+    arguments = call.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
+    if arguments is None:
+        return False
+    for arg in arguments.named_children:
+        if arg.type == cs.TS_PY_DICTIONARY_SPLAT:
+            return True
+        if (
+            arg.type == cs.TS_PY_KEYWORD_ARGUMENT
+            and safe_decode_text(arg.child_by_field_name(cs.FIELD_NAME)) == "embed"
+        ):
+            value = arg.child_by_field_name(cs.FIELD_VALUE)
+            if value is None or value.type not in (cs.TS_PY_FALSE, cs.TS_PY_NONE):
+                return True
+    return False
 
 
 def request_body_parameter(caller: Node, imports: dict[str, str]) -> str | None:
@@ -54,11 +76,14 @@ def request_body_parameter(caller: Node, imports: dict[str, str]) -> str | None:
     for param in parameters.named_children:
         annotation = param.child_by_field_name(cs.FIELD_TYPE)
         metadata = annotated_arguments(annotation)[1:] if annotation is not None else ()
-        if not _is_body(param.child_by_field_name(cs.FIELD_VALUE), imports) and not any(
-            _is_body(value, imports) for value in metadata
-        ):
+        calls = [
+            call
+            for value in (param.child_by_field_name(cs.FIELD_VALUE), *metadata)
+            if (call := _body_call(value, imports)) is not None
+        ]
+        if not calls:
             continue
-        if body is not None:
+        if body is not None or len(calls) != 1 or _may_embed(calls[0]):
             return None
         name = param.child_by_field_name(cs.FIELD_NAME) or param.named_children[0]
         if name.type != cs.TS_PY_IDENTIFIER:
