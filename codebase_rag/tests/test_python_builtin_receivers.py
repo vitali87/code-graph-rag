@@ -130,6 +130,54 @@ APP = (
     '    template = "%s"\n    rendered = template % Plain("x")\n'
     "    return rendered.run()\n"
 )
+OPERATORS = """\
+class Product:
+    def strip(self):
+        return 1
+
+class Template(str):
+    def __rmod__(self, other):
+        return Product()
+
+class Plain(str):
+    pass
+
+def formatted(item: Template | str):
+    template = "%s"
+    rendered = template % item
+    return rendered.strip()
+
+def subclasses(item: Plain | Template):
+    template = "%s"
+    rendered = template % item
+    return rendered.strip()
+
+class First:
+    def strip(self):
+        return 2
+
+class Left:
+    def __add__(self, other):
+        return First()
+
+class Right(Left):
+    def __radd__(self, other):
+        return Product()
+
+class Other(Left):
+    def __radd__(self, other):
+        return First()
+
+def mixed(left: Left, item: Right | Left):
+    result = left + item
+    return result.strip()
+
+def overrides(left: Left, item: Other | Right):
+    result = left + item
+    return result.strip()
+"""
+
+
 # A first-party class imported under a builtin's name is that class.
 ALIASED = (
     "from lib import Bag as dict\n\n\n"
@@ -148,6 +196,7 @@ def graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
     _write(root, "lib.py", LIB)
     _write(root, "app.py", APP)
     _write(root, "aliased.py", ALIASED)
+    _write(root, "ops.py", OPERATORS)
     return _index(root, MagicMock())
 
 
@@ -248,3 +297,19 @@ def test_builtin_and_subclass_reflected_operators(
     for caller in ("subclass_formatted", "inherited_formatted"):
         assert _callees(graph, caller).get("app.Product.run") == "exact", caller
     assert "app.Product.run" not in _callees(graph, "plain_formatted")
+
+
+@pytest.mark.parametrize("caller", ["formatted", "subclasses"])
+def test_formatting_union_keeps_the_builtin_result(
+    graph: RecordedGraph, caller: str
+) -> None:
+    assert _callees(graph, caller, "ops")["ops.Product.strip"] == "overload"
+
+
+@pytest.mark.parametrize("caller", ["mixed", "overrides"])
+def test_operator_dispatches_per_right_member(
+    graph: RecordedGraph, caller: str
+) -> None:
+    targets = _callees(graph, caller, "ops")
+    assert targets["ops.First.strip"] == "overload"
+    assert targets["ops.Product.strip"] == "overload"

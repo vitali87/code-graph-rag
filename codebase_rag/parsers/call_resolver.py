@@ -1931,6 +1931,13 @@ class CallResolver:
         ):
             targets.add(base)
         for subclass_qn in self._concrete_subclasses(class_context):
+            # A mixin earlier in the subclass MRO can supply the initializer.
+            if method_name == cs.PY_METHOD_INIT:
+                if (
+                    init := self._method_by_mro(subclass_qn, method_name)
+                ) and not self.function_registry.is_abstract(init[1]):
+                    targets.add(init)
+                continue
             override_qn = f"{subclass_qn}{cs.SEPARATOR_DOT}{method_name}"
             if override_qn in self.function_registry and not (
                 self.function_registry.is_abstract(override_qn)
@@ -2354,7 +2361,9 @@ class CallResolver:
             if module and files[module].name.endswith(
                 cs.C_EXTENSIONS + cs.CPP_EXTENSIONS
             ):
-                matches[module].add(qn_markers.natural_qn(qn))
+                natural = qn_markers.natural_qn(qn)
+                if natural == f"{module}{cs.SEPARATOR_DOT}{suffix}":
+                    matches[module].add(natural)
         # Different executables often declare identically named classes.
         # Prefer the current file, then included headers, to other programs.
         if local := matches.get(module_qn):
@@ -7782,20 +7791,29 @@ class CallResolver:
             ):
                 return result
 
-        if len(parts) >= 3 and (
-            parts[0] == cs.KEYWORD_SELF
-            or (
-                language == cs.SupportedLanguage.PYTHON
-                and local_var_types
-                and cs.SEPARATOR_DOT.join(parts[:-1]) in local_var_types
-            )
-        ):
+        if self._is_self_or_local_attr_call(parts, language, local_var_types):
             return self._resolve_self_attribute_call(
                 parts, call_name, import_map, module_qn, local_var_types
             )
 
         return self._resolve_multi_part_call(
             parts, call_name, import_map, module_qn, local_var_types, language
+        )
+
+    @staticmethod
+    def _is_self_or_local_attr_call(
+        parts: list[str],
+        language: cs.SupportedLanguage | None,
+        local_var_types: dict[str, str] | None,
+    ) -> bool:
+        if len(parts) < 3:
+            return False
+        if parts[0] == cs.KEYWORD_SELF:
+            return True
+        return (
+            language == cs.SupportedLanguage.PYTHON
+            and bool(local_var_types)
+            and cs.SEPARATOR_DOT.join(parts[:-1]) in (local_var_types or {})
         )
 
     def _try_resolve_csharp_qualified_call(
@@ -9761,28 +9779,12 @@ class CallResolver:
             f"{project_name}{cs.SEPARATOR_DOT}"
         ):
             return None
-        member_depth = package_qn.count(cs.SEPARATOR_DOT) + 2
         if language == cs.SupportedLanguage.LUA:
-            members = self.function_registry.find_with_prefix(package_qn)
-            candidates = [
-                qn
-                for qn, _ in members
-                if qn.count(cs.SEPARATOR_DOT) == member_depth
-                and qn.rsplit(cs.SEPARATOR_DOT, 1)[-1] == member_name
-            ]
-            # A Lua module's returned table holds `M.add` one segment below
-            # the file, like a Go file's function, but its colon-method
-            # `M:method` is that one segment itself (issue #2481).
-            candidates += [
-                qn
-                for qn, _ in members
-                if qn.count(cs.SEPARATOR_DOT) == member_depth - 1
-                and qn.rsplit(cs.SEPARATOR_DOT, 1)[-1].partition(
-                    cs.LUA_METHOD_SEPARATOR
-                )[2]
-                == member_name
-            ]
+            candidates = self.function_registry.lua_module_members(
+                package_qn, member_name
+            )
         else:
+            member_depth = package_qn.count(cs.SEPARATOR_DOT) + 2
             candidates = [
                 qn
                 for qn in self.function_registry.find_with_prefix_and_suffix(
