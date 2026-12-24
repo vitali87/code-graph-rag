@@ -769,3 +769,23 @@ class TestPlanForRun:
 
         with pytest.raises(RuntimeError, match="Rust engine's frame"):
             engine_frame.require_file_plan(repo)
+
+
+@pytest.mark.parametrize("opt_out", [False, True])
+def test_generated_source_ignore_rules_agree(tmp_path: Path, opt_out: bool) -> None:
+    repo = _tree(
+        tmp_path / "repo", ["pom.xml", "target/generated-sources/annotations/A.java"]
+    )
+    _write(repo / ".gitignore", "target/\n")
+    if opt_out:
+        _write(repo / ".cgrignore", "target/\n")
+    ignore = load_ignore_patterns(repo)
+    read = engine_frame.frame_ignore_patterns(repo)
+    assert read is not None
+    assert read.exclude == ignore.exclude
+    plan = _same_plan(
+        repo, ignore.exclude, frozenset({"target/generated-sources/annotations/**"})
+    )
+    assert (
+        "target/generated-sources/annotations/A.java" in _rel_paths(plan)
+    ) is not opt_out

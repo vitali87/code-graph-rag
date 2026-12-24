@@ -909,8 +909,11 @@ def frame_ignore_patterns(repo_path: Path) -> IgnoreFiles | None:
     if made is None or not hasattr(made, "ignore_patterns"):
         return None
     exclude, unignore, refused, unreadable, tracked = made.ignore_patterns(repo_path)
+    # Config imports the frame to validate the index-engine setting.
+    from .config import index_exclusions
+
     return IgnoreFiles(
-        exclude=frozenset(exclude),
+        exclude=index_exclusions(repo_path, set(exclude)),
         unignore=frozenset(unignore),
         refused_lines=tuple(refused),
         unreadable=tuple(unreadable),

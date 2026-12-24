@@ -11,45 +11,23 @@ Java import-probe roots, and stamp their modules `generated: true`.
 
 from __future__ import annotations
 
-import os
+import re
 from pathlib import Path
 
+from loguru import logger
+
+from .. import constants as cs
+from ..utils.java_build import GRADLE_GENERATED, MAVEN_GENERATED
+from ..utils.java_build import build_dirs as _build_dirs
 from ..utils.path_utils import (
     is_enterable_dir,
+    is_junction_left_out,
+    is_regular_file,
+    is_symlink_entry,
     is_utf8_name,
-    should_keep_dir,
+    matches_ignore_patterns,
     walk_tree,
 )
-
-_BUILD_FILES = ("pom.xml", "build.gradle", "build.gradle.kts")
-_MAVEN_GENERATED = ("target", "generated-sources")
-_GRADLE_GENERATED = ("build", "generated", "sources", "annotationProcessor")
-
-
-def _build_dirs(repo_path: Path) -> list[Path]:
-    # Directories holding a build file, found with the standard prune so
-    # vendored trees never contribute (the generated dirs themselves are
-    # probed by EXACT subpath, never walked into here). Its name rule too:
-    # a root under a folder whose name is not UTF-8 would carry it into the
-    # import map and the graph (#3722).
-    out: list[Path] = []
-    repo_str = str(repo_path)
-    prefix_len = len(repo_str) + 1
-    for dirpath, dirnames, filenames in walk_tree(repo_str):
-        rel_dir = (
-            dirpath[prefix_len:].replace(os.sep, "/")
-            if len(dirpath) >= prefix_len
-            else ""
-        )
-        dir_prefix = f"{rel_dir}/" if rel_dir else ""
-        dirnames[:] = sorted(
-            d
-            for d in dirnames
-            if should_keep_dir(d, dir_prefix, None, None) and is_utf8_name(d)
-        )
-        if any(name in filenames for name in _BUILD_FILES):
-            out.append(Path(dirpath))
-    return out
 
 
 def _package_roots(generated_dir: Path, depth: int) -> list[Path]:
@@ -72,42 +50,104 @@ def _child_dirs(parent: Path) -> list[Path]:
         children = sorted(parent.iterdir())
     except OSError:
         return []
-    return [
-        child
-        for child in children
-        if is_enterable_dir(child) and is_utf8_name(child.name)
-    ]
+    return [child for child in children if _can_probe(child, parent)]
 
 
-def discover_generated_source_roots(repo_path: Path) -> list[tuple[str, ...]]:
-    """Repo-relative package-tree roots of on-disk generated sources, as path
-    part tuples ordered deterministically; empty when none exist."""
+_PACKAGE = re.compile(rb"(?m)^\s*package\s+([\w.$\x80-\xff]+)\s*;")
+_HEADER_BYTES = 64 * 1024
+
+
+def _can_probe(path: Path, repo: Path) -> bool:
+    return (
+        is_utf8_name(path.name)
+        and path.name not in cs.VCS_METADATA_DIRS
+        and not is_symlink_entry(path)
+        and not is_junction_left_out(path, repo)
+        and is_enterable_dir(path)
+    )
+
+
+def _declared_root(path: Path, base: Path) -> Path | None:
+    # Generated files from one processor can have several source sets,
+    # e.g. protobuf/java and protobuf/grpc-java. Trust only a declaration
+    # matching the exact directory suffix below the processor.
+    if is_symlink_entry(path) or not is_regular_file(path):
+        return None
+    try:
+        with path.open("rb") as source:
+            match = _PACKAGE.search(source.read(_HEADER_BYTES))
+    except OSError:
+        return None
+    if match is None:
+        return None
+    package = tuple(match[1].decode(cs.ENCODING_UTF8, errors="replace").split("."))
+    directory = path.parent.relative_to(base)
+    if directory.parts[-len(package) :] != package:
+        return None
+    return path.parent.parents[len(package) - 1]
+
+
+def _source_roots(base: Path, repo: Path, excluded: frozenset[str]) -> set[Path]:
+    def skipped(path: Path, suffix: str) -> bool:
+        return bool(
+            excluded
+            and matches_ignore_patterns(
+                path.relative_to(repo).as_posix() + suffix, excluded
+            )
+        )
+
+    if skipped(base, "/"):
+        logger.warning("Excluded generated Java source root {path}", path=base)
+        return set()
+    roots: set[Path] = set()
+    for folder, dirs, files in walk_tree(base):
+        parent = Path(folder)
+        dirs[:] = [
+            d
+            for d in dirs
+            if _can_probe(parent / d, repo) and not skipped(parent / d, "/")
+        ]
+        for name in sorted(files):
+            if not name.endswith(cs.EXT_JAVA) or not is_utf8_name(name):
+                continue
+            path = parent / name
+            if not skipped(path, "") and (root := _declared_root(path, base)):
+                roots.add(root)
+                break
+    # Empty trees and default-package files still have their conventional root.
+    return roots or {base}
+
+
+def discover_generated_source_roots(
+    repo_path: Path, exclude_paths: frozenset[str] | None = None
+) -> list[tuple[str, ...]]:
+    """Repo-relative package-tree roots of on-disk generated sources."""
     repo_path = repo_path.resolve()
-    roots: list[tuple[str, ...]] = []
+    roots: set[tuple[str, ...]] = set()
     for build_dir in _build_dirs(repo_path):
-        # A `target/` or `build/` cgr may not enter (one a container build
-        # left root-owned) holds no root: the walk indexes nothing in it, and
-        # `Path.is_dir` raised PermissionError there on Python 3.12 and 3.13,
-        # which ended the run (#3748).
-        maven = build_dir.joinpath(*_MAVEN_GENERATED)
-        if is_enterable_dir(maven):
-            roots.extend(
-                tuple(root.relative_to(repo_path).parts)
-                for root in _package_roots(maven, 1)
-            )
-        gradle = build_dir.joinpath(*_GRADLE_GENERATED)
-        if is_enterable_dir(gradle):
-            roots.extend(
-                tuple(root.relative_to(repo_path).parts)
-                for root in _package_roots(gradle, 2)
-            )
-    return sorted(set(roots))
+        for layout, depth in ((MAVEN_GENERATED, 1), (GRADLE_GENERATED, 2)):
+            if not all(
+                _can_probe(build_dir.joinpath(*layout[:i]), repo_path)
+                for i in range(1, len(layout) + 1)
+            ):
+                continue
+            for base in _package_roots(build_dir.joinpath(*layout), depth):
+                for root in _source_roots(
+                    base, repo_path, exclude_paths or frozenset()
+                ):
+                    rel = root.relative_to(repo_path)
+                    if (
+                        rel.as_posix().isprintable()
+                        and not cs.TRACKED_PATH_PATTERN_CHARS.search(rel.as_posix())
+                    ):
+                        roots.add(rel.parts)
+    return sorted(roots)
 
 
 def unignore_patterns_for(roots: list[tuple[str, ...]]) -> frozenset[str]:
     # Concrete anchored patterns only: a `**/target/...` wildcard would defeat
     # the prune under every ignored directory in the repo.
-    return frozenset(f"{'/'.join(root)}/**" for root in roots)
+    return frozenset(f"{'/'.join(root)}/**/*{cs.EXT_JAVA}" for root in roots)
 
 
 def generated_prefixes_for(roots: list[tuple[str, ...]]) -> list[str]:
@@ -124,5 +164,9 @@ def generator_hint(rel_path: str, prefixes: list[str]) -> str | None:
             parts = prefix.rstrip("/").split("/")
             if "annotationProcessor" in parts:
                 return "annotationProcessor"
+            if MAVEN_GENERATED[-1] in parts:
+                index = parts.index(MAVEN_GENERATED[-1]) + 1
+                if index < len(parts):
+                    return parts[index]
             return parts[-1]
     return None
