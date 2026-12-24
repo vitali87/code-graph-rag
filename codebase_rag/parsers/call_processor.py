@@ -2773,6 +2773,7 @@ _JsIntroduction = tuple[int, int, str, Node | None]
 # use at once are the current file's nesting chain plus the factory modules
 # it reads; bounded because every entry keeps its parse tree alive.
 _JS_SCOPE_INDEX_CACHE_SIZE = 64
+_JS_BINDING_SCOPES = (*cs.JS_TS_FUNCTION_NODES, cs.TS_CLASS_STATIC_BLOCK)
 # Trees whose named functions stay indexed: the file being processed and the
 # few modules its factories live in.
 _JS_FUNCTION_INDEX_CACHE_SIZE = 8
@@ -2782,7 +2783,7 @@ _JS_FUNCTION_INDEX_CACHE_SIZE = 8
 def _js_scope_introductions(
     scope: Node,
 ) -> Mapping[str, tuple[_JsIntroduction, ...]]:
-    """Every introduction owned by this callable (or module root), by name.
+    """Declarations owned by this function, static block or module, by name.
 
     Each with the byte span of the scope it governs; nested callables own
     their locals and are skipped. Built once per scope: answering one name
@@ -2799,7 +2800,7 @@ def _js_scope_introductions(
     stack: list[Node] = list(scope.children)
     while stack:
         node = stack.pop()
-        if node.type in cs.JS_TS_FUNCTION_NODES:
+        if node.type in _JS_BINDING_SCOPES:
             continue
         if node.type == cs.TS_VARIABLE_DECLARATOR:
             _js_declarator_introduction(node, scope, intros)
@@ -2820,7 +2821,7 @@ def _js_enclosing_introductions(caller_node: Node) -> js_ts_utils.JsLocalIntros:
     found: defaultdict[str, list[js_ts_utils.JsLocalIntro]] = defaultdict(list)
     scope: Node | None = caller_node
     while scope is not None:
-        if scope.type in cs.JS_TS_FUNCTION_NODES:
+        if scope.type in _JS_BINDING_SCOPES:
             for name, intros in _js_scope_introductions(scope).items():
                 found[name].extend(
                     js_ts_utils.JsLocalIntro(
@@ -7229,7 +7230,7 @@ class CallProcessor:
             ordered_params = go_parameter_names(caller_node)
         elif language in _JS_TS_LANGUAGES:
             ordered_params = js_ts_parameter_names(caller_node)
-        elif language == cs.SupportedLanguage.CPP:
+        elif language in _C_FAMILY_LANGUAGES:
             ordered_params = cpp_parameter_names(caller_node)
         if ordered_params is not None:
             # Every flow-traced language records its callable params and the
@@ -7659,7 +7660,7 @@ class CallProcessor:
             is_python
             or language == cs.SupportedLanguage.GO
             or language in _JS_TS_LANGUAGES
-            or is_cpp
+            or language in _C_FAMILY_LANGUAGES
         )
         # C# and Dart get the argument-REFERENCE half only (a method group or
         # tear-off passed as an argument keeps its target reachable, Polly's
@@ -9520,7 +9521,7 @@ class CallProcessor:
         name = safe_decode_text(ident)
         if not name:
             return None
-        intro = self._js_innermost_introduction(ident, name)
+        intro = self._js_innermost_introduction(ident, name, ctx)
         if intro is None:
             return None
         kind, value = intro
@@ -11316,30 +11317,13 @@ class CallProcessor:
             return (cs.NodeLabel.CLASS, class_qn)
         return (callee_type, callee_qn)
 
-    def _ingest_first_party_call(
+    def _emit_self_or_abstract_dispatch(
         self,
         ctx: _CallScanContext,
         call_node: Node,
         call_name: str,
-        callee_type: str,
         callee_qn: str,
     ) -> None:
-        if (
-            ctx.is_python
-            # A stub the name-only fallback merely guessed (a dict literal's
-            # `.get(...)`) says nothing about the receiver: fanning it out
-            # turned one guess into exact edges to every conformer, test
-            # doubles included (issue #2931). It stays one heuristic edge.
-            and self._resolver.last_resolution != cs.EdgeResolution.HEURISTIC
-            and (
-                dispatch_targets := self._resolver.protocol_dispatch_targets(callee_qn)
-            )
-        ):
-            # The call resolved to a Protocol stub; the stub never runs, so emit
-            # edges to the method on every conformer instead of the stub.
-            self._emit_protocol_conformer_edges(ctx, dispatch_targets)
-            return
-
         if class_qn := self._python_self_dispatch_class(ctx, call_node, call_name):
             # self.M()/cls.M() statically targets the enclosing class's own or
             # inherited M and dynamically dispatches to every concrete subclass
@@ -11367,6 +11351,43 @@ class CallProcessor:
             # declaration had a node the call went unresolved and dispatched
             # to those overrides; keep those edges beside the static one.
             self._emit_js_this_dispatch(ctx, ctx.class_context, call_name)
+
+    def _redirect_class_call(
+        self, ctx: _CallScanContext, call_node: Node, callee_qn: str
+    ) -> tuple[str, str] | None:
+        # Record construction as INSTANTIATES -> the class node (keeps
+        # CALLS function/method-only). When the class defines __init__,
+        # ALSO redirect a CALLS edge to it (the constructor runs); when
+        # it does not (dataclass/NamedTuple/pydantic), INSTANTIATES is
+        # the only edge.
+        redirected = self._redirect_construction(ctx, callee_qn)
+        return self._scala_companion_apply(ctx, call_node, callee_qn) or redirected
+
+    def _ingest_first_party_call(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        call_name: str,
+        callee_type: str,
+        callee_qn: str,
+    ) -> None:
+        if (
+            ctx.is_python
+            # A stub the name-only fallback merely guessed (a dict literal's
+            # `.get(...)`) says nothing about the receiver: fanning it out
+            # turned one guess into exact edges to every conformer, test
+            # doubles included (issue #2931). It stays one heuristic edge.
+            and self._resolver.last_resolution != cs.EdgeResolution.HEURISTIC
+            and (
+                dispatch_targets := self._resolver.protocol_dispatch_targets(callee_qn)
+            )
+        ):
+            # The call resolved to a Protocol stub; the stub never runs, so emit
+            # edges to the method on every conformer instead of the stub.
+            self._emit_protocol_conformer_edges(ctx, dispatch_targets)
+            return
+
+        self._emit_self_or_abstract_dispatch(ctx, call_node, call_name, callee_qn)
 
         if ctx.is_flow_lang:
             # f(...) invoked through a parameter: the edge runs from the
@@ -11397,22 +11418,7 @@ class CallProcessor:
             return
 
         if callee_type == cs.NodeLabel.CLASS:
-            # Record construction as INSTANTIATES -> the class node (keeps
-            # CALLS function/method-only). When the class defines __init__,
-            # ALSO redirect a CALLS edge to it (the constructor runs); when
-            # it does not (dataclass/NamedTuple/pydantic), INSTANTIATES is
-            # the only edge.
-            redirected = self._redirect_construction(ctx, callee_qn)
-            if (
-                ctx.language == cs.SupportedLanguage.SCALA
-                and call_node.type == cs.TS_SCALA_CALL_EXPRESSION
-                and (companion := self._resolver.scala_companion(callee_qn))
-            ):
-                # C(args) runs the companion's apply. Explicit new C(args)
-                # bypasses it, including inside the factory itself (#3330).
-                apply_qn = f"{companion}{cs.SEPARATOR_DOT}{cs.SCALA_APPLY}"
-                if self._resolver.function_registry.get(apply_qn) == NodeType.METHOD:
-                    redirected = (cs.NodeLabel.METHOD, apply_qn)
+            redirected = self._redirect_class_call(ctx, call_node, callee_qn)
             if redirected is None:
                 return
             callee_type, callee_qn = redirected
@@ -11422,6 +11428,22 @@ class CallProcessor:
         ):
             return
         self._emit_callee_fanouts(ctx, call_name, callee_type, callee_qn)
+
+    def _scala_companion_apply(
+        self, ctx: _CallScanContext, call_node: Node, callee_qn: str
+    ) -> tuple[str, str] | None:
+        # C(args) runs the companion's apply. Explicit new C(args) bypasses it,
+        # including inside the factory itself (#3330).
+        if (
+            ctx.language != cs.SupportedLanguage.SCALA
+            or call_node.type != cs.TS_SCALA_CALL_EXPRESSION
+            or not (companion := self._resolver.scala_companion(callee_qn))
+        ):
+            return None
+        apply_qn = f"{companion}{cs.SEPARATOR_DOT}{cs.SCALA_APPLY}"
+        if self._resolver.function_registry.get(apply_qn) == NodeType.METHOD:
+            return (cs.NodeLabel.METHOD, apply_qn)
+        return None
 
     def _emit_protocol_conformer_edges(
         self, ctx: _CallScanContext, dispatch_targets: set[tuple[str, str]]
@@ -13251,28 +13273,50 @@ class CallProcessor:
             if not name:
                 continue
             if cpp:
+                if ident.type == cs.TS_CPP_IDENTIFIER and (
+                    name in cpp_utils.cpp_enclosing_function_value_names(ident)
+                    or name in local_enumerator_names(ident)
+                ):
+                    continue
                 targets, resolution = self._cpp_stored_targets(
                     ident, name, module_qn, class_context
                 )
-            else:
-                targets, resolution = self._c_function_value_targets(name, module_qn)
-            if not targets:
+                if targets:
+                    self._emit_stored_function_targets(
+                        ident, caller_spec, targets, resolution
+                    )
                 continue
-            if ident.type == cs.TS_CPP_IDENTIFIER and (
-                name in cpp_utils.cpp_enclosing_function_value_names(ident)
+            targets, resolution = self._c_function_value_targets(name, module_qn)
+            # A parameter, local or local enumeration constant of that name
+            # hides the function.
+            if (
+                not targets
+                or name
+                in cpp_utils.cpp_enclosing_function_value_names(
+                    ident, exclude_functions=True
+                )
                 or name in local_enumerator_names(ident)
             ):
                 continue
-            self._site_node = ident
-            self._resolution = resolution
-            for target_qn in targets:
-                kind = self._resolver.function_registry.get(target_qn)
-                if kind in (NodeType.FUNCTION, NodeType.METHOD):
-                    self._emit_rel(
-                        caller_spec,
-                        cs.RelationshipType.REFERENCES,
-                        (cs.NodeLabel(kind.value), cs.KEY_QUALIFIED_NAME, target_qn),
-                    )
+            self._emit_stored_function_targets(ident, caller_spec, targets, resolution)
+
+    def _emit_stored_function_targets(
+        self,
+        ident: Node,
+        caller_spec: tuple[str, str, str],
+        targets: list[str],
+        resolution: str,
+    ) -> None:
+        self._site_node = ident
+        self._resolution = resolution
+        for target_qn in targets:
+            kind = self._resolver.function_registry.get(target_qn)
+            if kind in (NodeType.FUNCTION, NodeType.METHOD):
+                self._emit_rel(
+                    caller_spec,
+                    cs.RelationshipType.REFERENCES,
+                    (cs.NodeLabel(kind.value), cs.KEY_QUALIFIED_NAME, target_qn),
+                )
 
     def _cpp_stored_targets(
         self, site: Node, name: str, module_qn: str, class_context: str | None
@@ -13285,15 +13329,19 @@ class CallProcessor:
                 return self._cpp_stored_variants(own, module_qn)
         # Keep the written qualifier. A missing Win::WndProc must never
         # reference a different class's WndProc, or a same-named free fn.
-        if qualified:
-            suffix = (
-                "".join(name.split())
-                .removeprefix(cs.SEPARATOR_DOUBLE_COLON)
-                .replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
-            )
-            if target := self._resolver.cpp_stored_target(suffix, module_qn):
-                return self._cpp_stored_variants(target, module_qn)
-            return [], cs.EdgeResolution.EXACT
+        scope = cpp_utils.extract_namespace_path(site)
+        if qualified or scope:
+            written = "".join(name.split())
+            if written.startswith(cs.SEPARATOR_DOUBLE_COLON):
+                scope = []
+                written = written.removeprefix(cs.SEPARATOR_DOUBLE_COLON)
+            suffix = written.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
+            for depth in range(len(scope), -1, -1):
+                path = cs.SEPARATOR_DOT.join((*scope[:depth], suffix))
+                if target := self._resolver.cpp_stored_target(path, module_qn):
+                    return self._cpp_stored_variants(target, module_qn)
+            if qualified:
+                return [], cs.EdgeResolution.EXACT
         return self._c_function_value_targets(name, module_qn)
 
     def _cpp_stored_variants(self, qn: str, module_qn: str) -> tuple[list[str], str]:
@@ -14923,6 +14971,8 @@ class CallProcessor:
         )
         if not arg_text:
             return
+        if self._is_c_shadowed_arg(arg_node, module_qn, language):
+            return
         if language == cs.SupportedLanguage.CSHARP:
             # `Callback<int>` passes the method group with explicit type
             # arguments; methods register generic-free, so strip them.
@@ -15407,6 +15457,55 @@ class CallProcessor:
                 for node in nodes
             )
 
+    def _is_c_shadowed_arg(
+        self, arg_node: Node, module_qn: str, language: cs.SupportedLanguage | None
+    ) -> bool:
+        if language != cs.SupportedLanguage.C:
+            return False
+        ident = (
+            arg_node.child_by_field_name(cs.CPP_FIELD_ARGUMENT)
+            if arg_node.type == cs.TS_CPP_POINTER_EXPRESSION
+            else arg_node
+        )
+        if ident is None or ident.type != cs.TS_CPP_IDENTIFIER:
+            return False
+        name = safe_decode_text(ident)
+        if not name:
+            return False
+        if name in cpp_utils.cpp_enclosing_function_value_names(
+            ident, exclude_functions=True
+        ) or name in local_enumerator_names(ident):
+            return True
+        own_qn = f"{module_qn}{cs.SEPARATOR_DOT}{name}"
+        if self._resolver.function_registry.get(own_qn) == NodeType.FUNCTION:
+            return False
+        return any(
+            name in self._c_file_scope(visible).objects
+            for visible in (module_qn, *self._c_include_closure(module_qn))
+        )
+
+    def _resolve_concrete_flow_arg(
+        self,
+        arg_node: Node,
+        module_qn: str,
+        local_var_types: dict[str, str] | None,
+        class_context: str | None,
+        caller_qn: str,
+        language: cs.SupportedLanguage,
+    ) -> tuple[str, str] | None:
+        arg_text = safe_decode_text(arg_node)
+        if not arg_text or self._is_c_shadowed_arg(arg_node, module_qn, language):
+            return None
+        return self._flow_argument_target(
+            arg_node,
+            arg_text,
+            module_qn,
+            local_var_types,
+            class_context,
+            caller_qn,
+            language,
+        )
+
     @_preserves_verdict
     def _collect_callable_flow(
         self,
@@ -15474,9 +15573,8 @@ class CallProcessor:
                     )
                 )
                 continue
-            resolved = self._flow_argument_target(
+            resolved = self._resolve_concrete_flow_arg(
                 arg_node,
-                arg_text,
                 module_qn,
                 local_var_types,
                 class_context,
@@ -19007,7 +19105,10 @@ class CallProcessor:
         return self._js_introduction_class_qn(kind, value, name, module_qn, depth)
 
     def _js_innermost_introduction(
-        self, ident: Node, name: str
+        self,
+        ident: Node,
+        name: str,
+        ctx: _CallScanContext | _JsValueContext | None = None,
     ) -> tuple[str, Node | None] | None:
         # The (kind, value) of the introduction of `name` that `ident` reads.
         # Scopes are visited innermost first and the first one introducing
@@ -19017,10 +19118,22 @@ class CallProcessor:
         pos = ident.start_byte
         scope = ident.parent
         while scope is not None:
-            if scope.type in cs.JS_TS_FUNCTION_NODES or scope.parent is None:
+            if scope.type in _JS_BINDING_SCOPES or scope.parent is None:
                 intros = _js_scope_introductions(scope).get(name, ())
                 decided, intro = _js_innermost_enclosing(intros, pos)
                 if decided:
+                    # For a captured local, the type map has already ruled
+                    # out hidden names and writes by the caller or a sibling.
+                    # An outer initializer must not resurrect that binding.
+                    if (
+                        isinstance(ctx, _CallScanContext)
+                        and scope.type in cs.JS_TS_FUNCTION_NODES
+                        and scope.start_byte < ctx.caller_node.start_byte
+                        and name not in (ctx.local_var_types or {})
+                        and intro is not None
+                        and intro[0] == _JS_DECL_PLAIN
+                    ):
+                        return None
                     return intro
             scope = scope.parent
         return None

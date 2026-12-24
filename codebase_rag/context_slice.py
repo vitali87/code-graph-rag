@@ -429,7 +429,7 @@ def _test_pieces(
     fetch_all: QueryFn, project: str, qn: str, repo_root: Path | None
 ) -> list[_Candidate]:
     out: list[_Candidate] = []
-    reach = ReachIndex.build(fetch_all, project)
+    reach = ReachIndex.build(fetch_all, project, qn)
     for row in reach.tests_reaching(qn):
         # The span is in the reach index already; the source is read only
         # if the test can still fit, never one graph query per test.
