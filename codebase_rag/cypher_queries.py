@@ -1624,11 +1624,17 @@ _GLOSS_OF_SYNCING_PROJECT = """(g.project = $project_name
        OR (g.project IS NULL AND g.target_qn STARTS WITH $project_prefix
            AND ALL(longer_project IN $longer_project_prefixes
                    WHERE NOT g.target_qn STARTS WITH (longer_project + '.'))))"""
+# A note `gloss_upgrade` left AMBIGUOUS has neither a hash nor a quote, so its
+# name alone would attach it, and that name may now mean another definition.
+_RENAMED_AMBIGUOUS = (
+    f"(coalesce(g.anchor_state, '') = '{GlossAnchorState.AMBIGUOUS.value}' "
+    "AND g.target_hash IS NULL AND g.anchor_quote IS NULL)"
+)
 CYPHER_REANCHOR_GLOSSES = f"""MATCH (g:{_GLOSS})
 WHERE {_GLOSS_OF_SYNCING_PROJECT}
 OPTIONAL MATCH (g)-[:{_ANNOTATES}]->(subject)
 WITH g, count(subject) AS subjects
-WHERE subjects = 0
+WHERE subjects = 0 AND NOT {_RENAMED_AMBIGUOUS}
 MATCH (t {{qualified_name: g.target_qn}})
 WHERE {_any_label("t", _GRAPH_DEFINITION_LABELS)}
 MERGE (g)-[:{_ANNOTATES}]->(t)
@@ -1728,6 +1734,55 @@ SET g.anchor_state = CASE WHEN origin = t.qualified_name
 MERGE (g)-[:{_ANNOTATES}]->(t)"""
 CYPHER_GLOSS_MARK = f"""MATCH (g:{_GLOSS} {{qualified_name: $qn}})
 SET g.anchor_state = $anchor_state, g.candidate_qns = $candidate_qns"""
+# A parser upgrade can rename a definition in a file nobody edited (PR #4115:
+# Nix's `check` nested in `str` went from `lib_nix.check` to
+# `lib_nix.str.check`). A subject with no hash cannot be told from whatever
+# holds the old name now, so `gloss_upgrade` reads where each such note sat
+# before the old definitions go, and places it from that afterwards.
+_OF_SYNCING_PROJECT = """t.qualified_name STARTS WITH $project_prefix
+  AND ALL(longer_project IN $longer_project_prefixes
+          WHERE NOT t.qualified_name STARTS WITH (longer_project + '.'))"""
+CYPHER_NOTES_ON_UNHASHED = f"""MATCH (g:{_GLOSS})-[held:{_ANNOTATES}|{_MENTIONS}]->(t)
+WHERE {_GLOSS_OF_SYNCING_PROJECT}
+  AND {_any_label("t", _GRAPH_DEFINITION_LABELS)} AND {_OF_SYNCING_PROJECT}
+  AND t.anchor_hash IS NULL
+  AND t.path IS NOT NULL AND t.start_line IS NOT NULL AND t.end_line IS NOT NULL
+RETURN g.qualified_name AS note, g.write_id AS write_id, type(held) AS rel,
+       t.qualified_name AS qualified_name, t.name AS name, t.path AS path,
+       t.start_line AS start_line, t.end_line AS end_line"""
+CYPHER_UNHASHED_DEFINITIONS_AT = f"""MATCH (t)
+WHERE {_any_label("t", _GRAPH_DEFINITION_LABELS)} AND {_OF_SYNCING_PROJECT}
+  AND t.path IN $paths AND t.anchor_hash IS NULL
+  AND t.start_line IS NOT NULL AND t.end_line IS NOT NULL
+RETURN t.qualified_name AS qualified_name, t.name AS name, t.path AS path,
+       t.start_line AS start_line, t.end_line AS end_line"""
+# The note must still be the one read before the re-parse (`write_id`): one
+# written since names a definition of the new graph. The edge to whatever
+# took the old name, put back with the file's other inbound edges, goes.
+CYPHER_GLOSS_FOLLOW_RENAME = f"""MATCH (g:{_GLOSS} {{qualified_name: $qn}})
+WHERE coalesce(g.write_id, '') = $write_id
+MATCH (t)
+WHERE {_any_label("t", _GRAPH_DEFINITION_LABELS)} AND t.qualified_name = $target_qn
+  AND t.path = $path AND t.start_line = $start_line AND t.end_line = $end_line
+WITH g, collect(t) AS targets
+WHERE size(targets) = 1
+WITH g, targets[0] AS t, coalesce(g.moved_from, g.target_qn) AS origin
+OPTIONAL MATCH (g)-[old:{_ANNOTATES}]->(prev)
+WHERE prev <> t
+WITH g, t, origin, collect(old) AS stale_subjects
+FOREACH (edge IN stale_subjects | DELETE edge)
+SET g.anchor_state = CASE WHEN origin = t.qualified_name
+    THEN '{_STATE_EXACT}' ELSE '{_STATE_MOVED}' END,
+    g.moved_from = CASE WHEN origin = t.qualified_name THEN null ELSE origin END,
+    g.target_qn = t.qualified_name, g.candidate_qns = null
+MERGE (g)-[:{_ANNOTATES}]->(t)"""
+CYPHER_GLOSS_DETACH_RENAMED = f"""MATCH (g:{_GLOSS} {{qualified_name: $qn}})
+WHERE coalesce(g.write_id, '') = $write_id
+SET g.anchor_state = '{GlossAnchorState.AMBIGUOUS.value}',
+    g.candidate_qns = $candidate_qns
+WITH g
+MATCH (g)-[old:{_ANNOTATES}]->()
+DELETE old"""
 # A note's mentions are placed after its subject (issue #3230), by
 # `gloss_repair.repair_mentions`: the attached notes that mention anything,
 # with each mention's recorded anchors and the edges it has now; the

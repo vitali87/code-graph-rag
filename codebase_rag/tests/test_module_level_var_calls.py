@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ from codebase_rag.tests.test_go_engine_incremental import (
     _repo,
     _write,
 )
+from codebase_rag.types_defs import LanguageQueries
 from evals.cgr_graph import _StatefulIngestor
 
 
@@ -498,3 +500,43 @@ def test_go_variables_are_looked_for_only_where_one_can_start() -> None:
     parsed.clear()
     assert exported_functions({}, {"p/a.go": plain}, parse) == (set(), False)
     assert parsed == []
+
+
+class _Asked(Mapping[cs.SupportedLanguage, LanguageQueries]):
+    """The query store, noting each language whose grammar is asked for."""
+
+    def __init__(self, queries: Mapping[cs.SupportedLanguage, LanguageQueries]) -> None:
+        self._queries = queries
+        self.languages: set[cs.SupportedLanguage] = set()
+
+    def __getitem__(self, language: cs.SupportedLanguage) -> LanguageQueries:
+        self.languages.add(language)
+        return self._queries[language]
+
+    def __iter__(self) -> Iterator[cs.SupportedLanguage]:
+        return iter(self._queries)
+
+    def __len__(self) -> int:
+        return len(self._queries)
+
+
+def test_a_sync_without_go_files_asks_for_no_go_grammar(tmp_path: Path) -> None:
+    # On a base install the grammar is not there, and conftest skips a test
+    # that asks for it: a sync that always asked had some 750 tests skipped.
+    repo = _repo(tmp_path / "repo", {"a.py": "def f():\n    return 1\n"})
+    parsers, queries = load_parsers()
+    asked = _Asked(queries)
+    updater = GraphUpdater(
+        ingestor=_StatefulIngestor(),
+        repo_path=repo,
+        parsers=parsers,
+        queries=asked,
+        project_name="demo",
+    )
+
+    updater.run()
+    _write(repo, {"a.py": "def f():\n    return 2\n"})
+    updater.run()
+
+    assert cs.SupportedLanguage.PYTHON in asked.languages
+    assert cs.SupportedLanguage.GO not in asked.languages

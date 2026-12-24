@@ -183,10 +183,14 @@ _GO_TYPE_LABELS = _CSHARP_TYPE_LABELS | {
 # `CYPHER_GLOSS_MENTION_ANCHORS` opens the mention pass that follows the
 # repair (issue #3230). With no Gloss nodes there is no note that mentions
 # anything, so the lookups it would lead to are never issued.
+#
+# `CYPHER_NOTES_ON_UNHASHED` opens `gloss_upgrade`'s read before a re-parse of
+# files nobody edited. With no Gloss nodes no note sits on anything.
 _NOT_MODELLED: frozenset[str] = frozenset(
     {
         cs.CYPHER_QUERY_EMBEDDINGS,
         cs.CYPHER_QUERY_PROJECT_NODE_IDS,
+        cq.CYPHER_NOTES_ON_UNHASHED,
         cq.CYPHER_UNANCHORED_GLOSSES,
         cq.CYPHER_GLOSS_MENTION_ANCHORS,
     }

@@ -57,8 +57,9 @@ from .flow_reads import FlowReads
 from .function_registry import FunctionRegistryTrie
 from .gloss_anchor import ParsedSource, parse_source
 from .gloss_repair import repair_mentions, repair_unanchored
+from .gloss_upgrade import NotePlace, follow_renames, notes_on_unhashed
 from .go_types_owed import GoTypesOwed, GoTypesOwedState
-from .graph_query import _longer_project_prefixes
+from .graph_query import QueryFn, _longer_project_prefixes
 from .handoff import clear_handoffs, write_file_plan, write_project_index
 from .index_engine import default_index_engine, resolve_index_engines
 from .interface_skip import (
@@ -2587,6 +2588,11 @@ class GraphUpdater:
         # the hash cache describes files parsed by other inputs, so this run
         # ignores it and re-parses every file once. Set per run.
         self._parser_changed: bool = False
+        # The text each file held when the graph was last built, on a run that
+        # re-parses files nobody edited, and where the notes on definitions
+        # without a content hash sat before it (`gloss_upgrade`). Set per run.
+        self._hashes_of_last_parse: FileHashCache = {}
+        self._note_places: list[NotePlace] = []
         # Written at the post-flush commit point in `run`, never inside
         # `_process_files` (issue #1615).
         self._pending_hash_cache: tuple[Path, FileHashCache] | None = None
@@ -5256,6 +5262,8 @@ class GraphUpdater:
         # Reset BEFORE the discard below, which is what SETS it (issue #1647).
         self._cache_discarded_in_memory = False
         self._parser_changed = False
+        self._hashes_of_last_parse = {}
+        self._note_places = []
         self._reconcile_cache_before_run(force=force, previous_root=previous_root)
 
         # Discovery must precede the in-sync check: a build that appeared
@@ -8878,13 +8886,16 @@ class GraphUpdater:
         the package assigns to it. The call's edge ends at the function, so
         none leads from the caller to the file that names or assigns it."""
         sources = {key: data for key, data in changed if key.endswith(cs.EXT_GO)}
+        folders = _go_package_dirs({*sources, *deleted})
+        if self._is_full_build or not folders:
+            return set()
         queries = self.queries.get(cs.SupportedLanguage.GO)
         parser = queries.get(cs.KEY_PARSER) if queries else None
-        if self._is_full_build or parser is None:
+        if parser is None:
             return set()
         names: set[str] = set()
         moved: list[str] = []
-        for folder in _go_package_dirs({*sources, *deleted}):
+        for folder in folders:
             here = {
                 key: data
                 for key, data in sources.items()
@@ -10021,6 +10032,39 @@ class GraphUpdater:
                 raise
             logger.warning(
                 "Could not read inbound edges from the graph; this full rebuild re-parses every caller, so source-derived edges are re-resolved, and Gloss notes are re-attached to their symbols by recorded name at the end of the run."
+            )
+            return []
+
+    def _gloss_scope(self, fetch_all: QueryFn) -> PropertyParams:
+        """The parameters that limit a Gloss query to this project's notes
+        (issue #3236)."""
+        return {
+            cs.KEY_PROJECT_NAME: self.project_name,
+            cs.KEY_PROJECT_PREFIX: f"{self.project_name}{cs.SEPARATOR_DOT}",
+            cs.KEY_LONGER_PROJECT_PREFIXES: list(
+                _longer_project_prefixes(fetch_all, self.project_name)
+            ),
+        }
+
+    def _read_note_places(self, new_hashes: Mapping[str, str]) -> list[NotePlace]:
+        """Where the notes on definitions without a content hash sit, on a run
+        whose parser may name those definitions otherwise (`gloss_upgrade`)."""
+        if not isinstance(self.ingestor, QueryProtocol):
+            return []
+        try:
+            return notes_on_unhashed(
+                self.ingestor.fetch_all,
+                self._gloss_scope(self.ingestor.fetch_all),
+                self._hashes_of_last_parse,
+                new_hashes,
+            )
+        except Exception:
+            # The inbound capture's posture: only a full build goes on over a
+            # graph it could not read.
+            if not self._is_full_build:
+                raise
+            logger.warning(
+                "Could not read which definitions the Gloss notes are on; a note whose definition this rebuild renames is re-attached by name alone."
             )
             return []
 
@@ -11950,6 +11994,8 @@ class GraphUpdater:
             eligible_files, scan, is_full_build, deleted_keys | deleted_set
         )
         captured_inbound = self._captured_inbound_edges(reindexed_keys, deleted_set)
+        if is_full_build or self._parser_changed:
+            self._note_places = self._read_note_places(scan.new_hashes)
         self._captured_trace_edges = [
             *self._capture_trace_edges((*reindexed_keys, *deleted_before_parse)),
             *self._resumed_trace_edges(),
@@ -12169,7 +12215,12 @@ class GraphUpdater:
             old_hashes.pop(stale_key, None)
         reindex_all = self._parser_changed and bool(old_hashes)
         if reindex_all:
+            self._hashes_of_last_parse = dict(old_hashes)
             old_hashes.clear()
+        elif force and not cache_is_dead and not project_mismatch:
+            self._hashes_of_last_parse, _error = engine_frame.frame_read_hash_cache(
+                cache_path
+            )
         self._had_prior_hash_cache = cache_path.is_file()
         if force:
             logger.info("Force mode enabled, bypassing hash cache")
@@ -12952,9 +13003,7 @@ class GraphUpdater:
         their bytes together on the engine's pool, while Go is on the
         engine; `_scan_flow_file` then finds them there. Every other file
         is scanned through py-tree-sitter as it is reached."""
-        if not self._go_on_the_engine() or not self._scans_flow(
-            cs.SupportedLanguage.GO
-        ):
+        if not self._go_on_the_engine():
             return
         wanted = {
             key: data
@@ -12962,7 +13011,7 @@ class GraphUpdater:
             if self._tree_sitter_language(path) == cs.SupportedLanguage.GO
             and ((cached := known.get(key)) is None or cached[0] != data)
         }
-        if not wanted:
+        if not wanted or not self._scans_flow(cs.SupportedLanguage.GO):
             return
         scans = go_engine.go_flow_scans(list(wanted.values()))
         for (key, data), scan in zip(wanted.items(), scans, strict=True):
@@ -17016,13 +17065,16 @@ class GraphUpdater:
             return
         try:
             # Only this project's definitions changed (issue #3236).
-            scope: PropertyParams = {
-                cs.KEY_PROJECT_NAME: self.project_name,
-                cs.KEY_PROJECT_PREFIX: f"{self.project_name}{cs.SEPARATOR_DOT}",
-                cs.KEY_LONGER_PROJECT_PREFIXES: list(
-                    _longer_project_prefixes(self.ingestor.fetch_all, self.project_name)
-                ),
-            }
+            scope = self._gloss_scope(self.ingestor.fetch_all)
+            # First the notes whose definition this run renamed: by name they
+            # would go to whatever holds the old one now.
+            renamed_mentions = follow_renames(
+                self.ingestor.fetch_all,
+                self.ingestor.execute_write,
+                scope,
+                self._note_places,
+            )
+            self._note_places = []
             self.ingestor.execute_write(cq.CYPHER_REANCHOR_GLOSSES, scope)
             # A note whose name did not come back is placed by content hash
             # (MOVED) or marked AMBIGUOUS / LOST. Before the mentions restore,
@@ -17041,6 +17093,7 @@ class GraphUpdater:
                 self.ingestor.execute_write,
                 self._read_project_source,
                 project_name=self.project_name,
+                renamed=renamed_mentions,
             )
             # Then grade: the subject's `anchor_hash` was just re-emitted by
             # the parse, so comparing it with the note's recorded hash here

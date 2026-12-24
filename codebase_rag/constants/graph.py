@@ -2184,6 +2184,7 @@ ANCHOR_QUOTE_VERSION = "aq1:"
 # Non-blank lines of context digested on each side of a definition.
 ANCHOR_CONTEXT_LINES = 3
 KEY_WRITE_ID = "write_id"
+KEY_NOTE = "note"
 KEY_CANDIDATES = "candidates"
 KEY_ORPHANED = "orphaned"
 GLOSS_ID_PREFIX = "gloss:"

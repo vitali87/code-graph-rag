@@ -204,17 +204,20 @@ A module's qualified name carries its extension: `app.rb` becomes
 `Module` is identified by its qualified name, so dropping the suffix would
 merge `Main.kt` and `Main.kts` onto one node.
 
-Graphs indexed before this keep the unsuffixed names, and a saved query
-written against the old shape stops matching once they move. An incremental
-sync will not move them: it compares each file's mtime against the hash cache
-rather than hashing its content, so it skips every file whose mtime has not
-advanced since the last sync. This change alters how a name is emitted rather
-than the file itself, so cgr warns that the parser changed but keeps the old
-results. Rebuilding with
-`cgr start --clean --update-graph` is what re-emits them. Both flags are
-required: `--clean` on its own deletes the graph and returns without
-rebuilding. Note that it clears **every** project in a shared graph, so
-re-index the others afterwards.
+A graph built before either naming keeps the old names until its next sync.
+That sync sees that the parser changed and re-parses every file once, so
+`cgr start --update-graph` is all it takes. A saved query written against an
+old name stops matching then, and one for a flat Nix name can match another
+function: `lib_nix.check` may have been the `check` in `str` and be an outer
+`check` now.
+
+Do not rebuild with `--clean` for this. It deletes the whole database, every
+other project in it included, and with it the Gloss notes, which exist only
+in the graph and cannot be read again from the source. The sync keeps the
+notes. One on a function it renamed follows the function and reads `MOVED`.
+If the file was edited since the last sync and now holds more functions of
+that name than the graph did, the note could belong to any of them: it reads
+`AMBIGUOUS`, attached to none, with the candidates listed.
 
 Haskell operator definitions keep their operator text as the stored name (for
 example, `<+>` or `|*|`); backtick definitions use the bare name (`plus`).
