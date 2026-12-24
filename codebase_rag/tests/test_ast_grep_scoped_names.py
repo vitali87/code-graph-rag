@@ -304,6 +304,21 @@ def test_nix_anonymous_let_bindings_keep_distinct_locations(tmp_path: Path) -> N
     assert _nodes(graph, module) == [(FUNCTION, "check", 2), (FUNCTION, "check@3", 3)]
 
 
+def test_nix_bindings_may_be_named_like_registry_bookkeeping(tmp_path: Path) -> None:
+    source = """{
+  outer = x: {
+    __type__ = { check = y: y; };
+    __qn__ = { check = y: y; };
+  };
+}"""
+    graph, module = _index(tmp_path, "dunder.nix", source)
+    assert sorted(_nodes(graph, module)) == [
+        (FUNCTION, "outer", 2),
+        (FUNCTION, "outer.__qn__.check", 4),
+        (FUNCTION, "outer.__type__.check", 3),
+    ]
+
+
 def test_only_the_three_named_languages_opt_in() -> None:
     scoped = {
         config.ast_grep_id
