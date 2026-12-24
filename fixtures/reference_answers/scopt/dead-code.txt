@@ -12,10 +12,10 @@ status: 0
 │ Method   │ scopt.native.src.main.scala.PlatformReadInstances.platform.applyArgumentExHandler  │ native/src/main/scala/PlatformReadInstances.scala │   19-26 │
 │ Method   │ scopt.native.src.main.scala.PlatformReadInstances.platform.exit                    │ native/src/main/scala/PlatformReadInstances.scala │   28-28 │
 │ Method   │ scopt.native.src.main.scala.PlatformReadInstances.platform.mkParseEx               │ native/src/main/scala/PlatformReadInstances.scala │   12-12 │
-│ Method   │ scopt.shared.src.main.scala.scopt.OParser.OParser@257.showTryHelp                  │ shared/src/main/scala/scopt/OParser.scala         │ 280-280 │
-│ Method   │ scopt.shared.src.main.scala.scopt.OParser.OParser@257.showTryHelp@284              │ shared/src/main/scala/scopt/OParser.scala         │ 284-284 │
-│ Method   │ scopt.shared.src.main.scala.scopt.OParser.OParser@257.showUsageAsError             │ shared/src/main/scala/scopt/OParser.scala         │ 279-279 │
-│ Method   │ scopt.shared.src.main.scala.scopt.OParser.OParser@257.showUsageAsError@283         │ shared/src/main/scala/scopt/OParser.scala         │ 283-283 │
+│ Method   │ scopt.shared.src.main.scala.scopt.OParser.OParser$.showTryHelp                     │ shared/src/main/scala/scopt/OParser.scala         │ 280-280 │
+│ Method   │ scopt.shared.src.main.scala.scopt.OParser.OParser$.showTryHelp@284                 │ shared/src/main/scala/scopt/OParser.scala         │ 284-284 │
+│ Method   │ scopt.shared.src.main.scala.scopt.OParser.OParser$.showUsageAsError                │ shared/src/main/scala/scopt/OParser.scala         │ 279-279 │
+│ Method   │ scopt.shared.src.main.scala.scopt.OParser.OParser$.showUsageAsError@283            │ shared/src/main/scala/scopt/OParser.scala         │ 283-283 │
 │ Function │ scopt.shared.src.main.scala.scopt.ORunner.ORunner.arguments                        │ shared/src/main/scala/scopt/ORunner.scala         │   18-18 │
 │ Function │ scopt.shared.src.main.scala.scopt.ORunner.ORunner.arguments@215                    │ shared/src/main/scala/scopt/ORunner.scala         │ 215-215 │
 │ Function │ scopt.shared.src.main.scala.scopt.ORunner.ORunner.checks                           │ shared/src/main/scala/scopt/ORunner.scala         │ 217-217 │
@@ -69,7 +69,7 @@ status: 0
 │ Method   │ scopt.shared.src.main.scala.scopt.OptionDef.OptionDef.shortOptOrBlank              │ shared/src/main/scala/scopt/OptionDef.scala       │ 190-190 │
 │ Method   │ scopt.shared.src.main.scala.scopt.OptionDef.OptionDef.tokensToRead                 │ shared/src/main/scala/scopt/OptionDef.scala       │ 249-257 │
 │ Method   │ scopt.shared.src.main.scala.scopt.OptionDef.OptionDef.valueString                  │ shared/src/main/scala/scopt/OptionDef.scala       │ 275-275 │
-│ Method   │ scopt.shared.src.main.scala.scopt.OptionDef.OptionDef@294.generateId               │ shared/src/main/scala/scopt/OptionDef.scala       │ 305-305 │
+│ Method   │ scopt.shared.src.main.scala.scopt.OptionDef.OptionDefCallback.onChange             │ shared/src/main/scala/scopt/OptionDef.scala       │ 310-310 │
 │ Function │ scopt.shared.src.main.scala.scopt.OptionParser.OptionParser.errorOnUnknownArgument │ shared/src/main/scala/scopt/OptionParser.scala    │ 181-181 │
 │ Method   │ scopt.shared.src.main.scala.scopt.OptionParser.OptionParser.onChange               │ shared/src/main/scala/scopt/OptionParser.scala    │ 161-161 │
 │ Method   │ scopt.shared.src.main.scala.scopt.OptionParser.OptionParser.optionsWithProgramName │ shared/src/main/scala/scopt/OptionParser.scala    │ 169-174 │

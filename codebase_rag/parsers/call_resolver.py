@@ -10379,6 +10379,8 @@ class CallResolver:
         module_qn: str,
         class_context: str | None,
         position: int,
+        *,
+        object_scope: str | None = None,
     ) -> tuple[str, str] | None:
         """The method a parameterless Scala selection `receiver.member` runs.
 
@@ -10388,17 +10390,51 @@ class CallResolver:
         name written for it, or `this`. The member must be a method of that
         class or an ancestor; no name-wide fallback answers for it.
         """
-        class_qn = (
-            class_context
-            if receiver_type == cs.SCALA_THIS
-            else self.scala_class_qn(receiver_type, module_qn, position)
-        )
+        if receiver_type == cs.SCALA_THIS:
+            class_qn = class_context
+        elif object_scope:
+            class_qn = self.scala_object_qn(
+                receiver_type, module_qn, position, object_scope
+            )
+        else:
+            class_qn = self.scala_class_qn(receiver_type, module_qn, position)
         if class_qn is None:
             return None
+        return self.scala_member(class_qn, member)
+
+    def scala_member(self, class_qn: str, member: str) -> tuple[str, str] | None:
         result = self._try_resolve_method(class_qn, member)
         if result is None or result[0] != NodeType.METHOD:
             return None
         return result
+
+    def scala_companion_callable(
+        self, companion_qn: str, member: str
+    ) -> tuple[str, str] | None:
+        result = self._try_resolve_method(companion_qn, member)
+        if result is None or result[0] not in (NodeType.METHOD, NodeType.CLASS):
+            return None
+        return result
+
+    def scala_object_qn(
+        self, name: str, module_qn: str, position: int, scope: str
+    ) -> str | None:
+        # A nested object hides a file-level object of the same name. The
+        # member lookup is in the value namespace, unlike a type annotation.
+        while scope and scope != module_qn:
+            local = f"{scope}{cs.SEPARATOR_DOT}{name}"
+            if self.function_registry.get(local) == NodeType.CLASS:
+                return self.scala_companion(local) or local
+            scope = scope.rpartition(cs.SEPARATOR_DOT)[0]
+        if class_qn := self.scala_class_qn(name, module_qn, position):
+            return self.scala_companion(class_qn) or class_qn
+        return None
+
+    def scala_companion(self, class_qn: str) -> str | None:
+        companion = class_qn + cs.SCALA_COMPANION_SUFFIX
+        if self.function_registry.get(companion) == NodeType.CLASS:
+            return companion
+        return None
 
     def scala_class_qn(
         self, written: str, module_qn: str, position: int | None = None

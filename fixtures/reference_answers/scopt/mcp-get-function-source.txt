@@ -4,5 +4,5 @@ isError: false
 Source code for node ID <node_id>:
 
 ```
-override private[scopt] def onChange[A: Read](value: OptionDef[A, C]): Unit = ()
+private[scopt] def onChange[A: Read](value: OptionDef[A, C]): Unit
 ```
