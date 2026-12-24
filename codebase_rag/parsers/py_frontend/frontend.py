@@ -149,9 +149,18 @@ def _record_site(
         OSError,
         EOFError,
         KeyError,
-    ):
-        # EOFError/OSError: concurrent cache race; KeyError: parso evicted a
-        # module jedi still looks up (#3290). Degrade this site to heuristics.
+        AttributeError,
+    ) as error:
+        # EOFError/OSError: another process raced jedi's on-disk parser cache.
+        # KeyError: parso evicted a module jedi still looks up (issue #3290).
+        # Jedi can ask a typeshed pseudo-class for a missing list_type_vars (#4029).
+        logger.debug(
+            "Jedi inference failed at {path}:{line}:{column} ({error}), using heuristics for this call",
+            path=rel_file,
+            line=line,
+            column=char_col,
+            error=error,
+        )
         return
     target = _single_resolvable_target(names)
     if target is None:
