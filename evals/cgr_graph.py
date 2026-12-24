@@ -1490,7 +1490,12 @@ class _StatefulIngestor:
                 self._delta_node_row(label, props)
                 for (label, _uid), props in self.nodes.items()
                 if label == module
-                and _str(props.get(cs.KEY_PATH)).endswith(cs.EXT_RS)
+                and (
+                    _str(props.get(cs.KEY_PATH)).endswith(cs.EXT_RS)
+                    or _str(props.get(cs.KEY_PATH)).startswith(
+                        cs.INLINE_MODULE_PATH_PREFIX
+                    )
+                )
                 and _str(props.get(cs.KEY_QUALIFIED_NAME)).startswith(prefix)
                 and not _shadowed_by_longer_owner(
                     _str(props.get(cs.KEY_QUALIFIED_NAME)), longer_project_prefixes
@@ -2594,17 +2599,26 @@ class _StatefulIngestor:
                     self._nodes_at_path(_FOLDER_LABEL, path, key=cs.KEY_ABSOLUTE_PATH)
                 )
             case cq.CYPHER_RELEASE_FOLDER:
-                self._release_folder(params or {})
-            case cq.CYPHER_DELETE_UNCLAIMED_FOLDER:
-                folders = self._nodes_at_path(
-                    _FOLDER_LABEL, path, key=cs.KEY_ABSOLUTE_PATH
+                self._release_entry(
+                    params or {}, _FOLDER_LABEL, cs.RelationshipType.CONTAINS_FOLDER
                 )
+            case cq.CYPHER_RELEASE_FILE:
+                self._release_entry(
+                    params or {}, _FILE_LABEL, cs.RelationshipType.CONTAINS_FILE
+                )
+            case cq.CYPHER_DELETE_UNCLAIMED_FOLDER | cq.CYPHER_DELETE_UNCLAIMED_FILE:
+                label = (
+                    _FILE_LABEL
+                    if query == cq.CYPHER_DELETE_UNCLAIMED_FILE
+                    else _FOLDER_LABEL
+                )
+                entries = self._nodes_at_path(label, path, key=cs.KEY_ABSOLUTE_PATH)
                 project_name = params.get(cs.KEY_PROJECT_NAME) if params else None
                 self._detach_delete(
                     {
-                        folder
-                        for folder in folders
-                        if not self._claimed_elsewhere(folder, project_name)
+                        entry
+                        for entry in entries
+                        if not self._claimed_elsewhere(entry, project_name)
                     }
                 )
             case cs.CYPHER_DELETE_PACKAGE_BY_QN:
@@ -3752,10 +3766,11 @@ class _StatefulIngestor:
             self._out[project].discard(edge)
             self._in.get((edge[3], edge[4]), set()).discard(edge)
 
-    def _release_folder(self, params: PropertyDict) -> None:
-        # Mirrors CYPHER_RELEASE_FOLDER: only the project's own containment
-        # edges into the Folder go, from its Project or one of its Packages,
-        # and not from a Package of a longer registered project name.
+    def _release_entry(
+        self, params: PropertyDict, label: str, relationship: cs.RelationshipType
+    ) -> None:
+        # Release only edges from this project or one of its own packages.
+        # A package of a longer registered project name keeps its edge.
         name = _str(params.get(cs.KEY_PROJECT_NAME))
         prefix = _str(params.get(cs.KEY_PROJECT_PREFIX))
         nested = {
@@ -3774,18 +3789,18 @@ class _StatefulIngestor:
                 and not _shadowed_by_longer_owner(holder_key, nested)
             )
 
-        folders = self._nodes_at_path(
-            _FOLDER_LABEL, params.get(cs.KEY_PATH), key=cs.KEY_ABSOLUTE_PATH
+        entries = self._nodes_at_path(
+            label, params.get(cs.KEY_PATH), key=cs.KEY_ABSOLUTE_PATH
         )
-        for folder in folders:
+        for entry in entries:
             for edge in [
                 edge
-                for edge in self._in.get(folder, set())
-                if edge[2] == cs.RelationshipType.CONTAINS_FOLDER.value and own(edge)
+                for edge in self._in.get(entry, set())
+                if edge[2] == relationship.value and own(edge)
             ]:
                 self.edge_props.pop(edge, None)
                 self._out.get((edge[0], edge[1]), set()).discard(edge)
-                self._in[folder].discard(edge)
+                self._in[entry].discard(edge)
 
     def _reaching(self, start: _NodeId, rels: frozenset[str]) -> set[_NodeId]:
         # `_reachable` walked against the edges: every node with a path of

@@ -368,7 +368,7 @@ class FunctionIngestMixin:
     csharp_methods: set[str]
     csharp_override_methods: set[str]
     csharp_extension_methods: dict[str, list[tuple[str, str, str, int]]]
-    csharp_local_functions: dict[str, tuple[FunctionSpanKey, int]]
+    csharp_local_functions: dict[str, tuple[FunctionSpanKey, int, tuple[int, int]]]
     csharp_generic_methods: set[str]
     csharp_call_shapes: dict[str, CSharpCallShape]
     csharp_method_return_types: dict[str, tuple[str, int]]
@@ -422,11 +422,43 @@ class FunctionIngestMixin:
             self._record_free_function_return_type(
                 func_node, language, resolution.qualified_name
             )
-            if language == cs.SupportedLanguage.LEAN:
-                self.import_processor.lean_declaration_modules[
-                    resolution.qualified_name
-                ] = module_qn
-                self._defer_lean_instance(func_node, module_qn)
+            self._record_language_function_metadata(
+                func_node, module_qn, language, resolution.qualified_name
+            )
+
+    def _record_language_function_metadata(
+        self,
+        func_node: Node,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+        qualified_name: str,
+    ) -> None:
+        if language == cs.SupportedLanguage.LUA and (
+            returned := lua_utils.factory_table(func_node)
+        ):
+            owner = self._lua_factory_owner(module_qn, returned.table)
+            if returned.constructor_sep is None:
+                self.method_return_types[qualified_name] = owner
+            else:
+                self.import_processor.lua_factory_delegates[qualified_name] = (
+                    owner,
+                    returned.constructor_sep,
+                )
+        if language == cs.SupportedLanguage.LEAN:
+            self.import_processor.lean_declaration_modules[qualified_name] = module_qn
+            self._defer_lean_instance(func_node, module_qn)
+
+    def _lua_factory_owner(self, module_qn: str, table: str) -> str:
+        # Resolve imported factory targets (`local Box = require("box")`)
+        # through the factory module's imports rather than prefixing the
+        # factory's own module (Greptile P1, #4080). If the required module
+        # has not been parsed yet, storing its module qn lets Pass 3 expand
+        # its returned table once all files are parsed.
+        imported = self.import_processor.import_mapping.get(module_qn, {}).get(table)
+        if not imported:
+            return f"{module_qn}{cs.SEPARATOR_DOT}{table}"
+        returned = self.import_processor.lua_returned_tables.get(imported)
+        return f"{imported}{cs.SEPARATOR_DOT}{returned}" if returned else imported
 
     def _defer_lean_instance(self, func_node: Node, module_qn: str) -> None:
         # `instance : C T`: which declarations `C` and `T` are is settled
@@ -1930,11 +1962,22 @@ class FunctionIngestMixin:
             host = host.parent
         if host is None:
             return
-        from .csharp import utils as csharp_utils
-
+        shape = csharp_call_shape(func_node)
+        self.csharp_call_shapes[qualified_name] = shape
+        scope = func_node.parent
+        while scope is not None and scope != host:
+            if scope.type in (
+                cs.TS_CSHARP_BLOCK,
+                "switch_body",
+                cs.TS_CSHARP_COMPILATION_UNIT,
+            ):
+                break
+            scope = scope.parent
+        scope_node = scope if scope is not None else host
         self.csharp_local_functions[qualified_name] = (
             function_span_key(module_qn, host),
-            len(csharp_utils.extract_parameter_type_names(func_node)),
+            len(shape.names),
+            (scope_node.start_byte, scope_node.end_byte),
         )
 
     def _record_java_anon_override(

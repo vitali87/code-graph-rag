@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from codebase_rag import constants as cs
 from codebase_rag.tests.conftest import get_relationships, run_updater
 
 SKIP = "c_sharp"
@@ -179,6 +180,96 @@ def test_bare_call_prefers_in_scope_local_function(
         and t.endswith("N.Builder.Handle")
         for s, t in pairs
     ), pairs
+
+
+def test_local_functions_accept_defaults_and_expanded_params(
+    csharp_project: Path, mock_ingestor: MagicMock
+) -> None:
+    (csharp_project / "Opt.cs").write_text(
+        """namespace Acme;
+public class Opt {
+    public int Run() {
+        int Scale(int x, int factor = 2) => x * factor;
+        int Sum(params int[] xs) => xs.Length;
+        int Mix(int x, int factor = 1, params int[] tail) => x * factor + tail.Length;
+        return Scale(1)
+            + Scale(1, 3)
+            + Sum()
+            + Sum(1, 2, 3)
+            + Sum(4)
+            + Mix(1)
+            + Mix(1, 2, 3, 4);
+    }
+    int Scale(int x) => 0;
+    int Sum() => 0;
+}
+""",
+        encoding="utf-8",
+    )
+    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
+    sites = sorted(
+        ((edge.kwargs.get("properties") or edge.args[3])[cs.KEY_LINE], edge.args[2][2])
+        for edge in get_relationships(mock_ingestor, "CALLS")
+        if edge.args[0][2].endswith(".Opt.Run")
+    )
+    assert sites == [
+        (line, f"csharp_calls.Opt.Acme.Opt.Run.{name}")
+        for line, name in enumerate(
+            ("Scale", "Scale", "Sum", "Sum", "Sum", "Mix", "Mix"), 7
+        )
+    ]
+
+
+def test_local_functions_reject_missing_required_and_excess_arguments(
+    csharp_project: Path, mock_ingestor: MagicMock
+) -> None:
+    # Incomplete calls in an editor must still respect both bounds.
+    (csharp_project / "Incomplete.cs").write_text(
+        """
+class Incomplete {
+    void Run() {
+        void Add(int x, int y = 0) { }
+        void Many(int first, params int[] rest) { }
+        Add();
+        Add(1, 2, 3);
+        Many();
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
+    assert not _call_pairs(mock_ingestor)
+
+
+def test_out_of_block_local_function_does_not_shadow_enclosing_method(
+    csharp_project: Path, mock_ingestor: MagicMock
+) -> None:
+    (csharp_project / "BlockScope.cs").write_text(
+        """
+class BlockScope {
+    void L() { }
+    void M() {
+        {
+            void L(int a = 0) { }
+            L();
+        }
+        L();
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
+    sites = sorted(
+        ((edge.kwargs.get("properties") or edge.args[3])[cs.KEY_LINE], edge.args[2][2])
+        for edge in get_relationships(mock_ingestor, "CALLS")
+        if edge.args[0][2].endswith(".BlockScope.M")
+    )
+    assert sites == [
+        (7, "csharp_calls.BlockScope.BlockScope.M.L"),
+        (9, "csharp_calls.BlockScope.BlockScope.L"),
+    ]
 
 
 def test_method_group_argument_is_referenced(
@@ -534,3 +625,63 @@ public class A {
     for callee in ("A.Log(string, int)", "A.Sum(int[])", "H.Opt(int, int)"):
         assert any(t.endswith(callee) for t in targets), (callee, targets)
     assert any(t.endswith("H.Many(int[])") for t in targets), targets
+
+
+def test_null_conditional_calls_keep_the_receiver_and_chain_result(
+    csharp_project: Path, mock_ingestor: MagicMock
+) -> None:
+    (csharp_project / "N.cs").write_text(
+        """#nullable enable
+namespace Acme
+{
+    public class Sink
+    {
+        public void Emit(string s) { }
+        public Sink Next() => this;
+    }
+    public class Other
+    {
+        public void Emit(string s) { }
+        public Other Next() => this;
+    }
+    public class Pipeline
+    {
+        private Sink? _sink;
+        public Pipeline(Sink? sink) { _sink = sink; }
+        public void Local(Sink? s) { s?.Emit("a"); }
+        public void Field() { _sink?.Emit("b"); }
+        public void This() { this._sink?.Emit("c"); }
+        public void Chain(Sink? s) { s?.Next().Emit("d"); }
+        public void NullForgiving(Sink? s) { s!.Emit("e"); }
+        public void Twice(Sink? s) { s?.Next()?.Emit("g"); }
+        public void Plain(Sink s) { s.Emit("f"); }
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
+    targets = {
+        (
+            edge.args[0][2].split(".")[-1],
+            edge.args[2][2].split("Acme.")[-1],
+            (edge.kwargs.get("properties") or edge.args[3])[cs.KEY_RESOLUTION],
+        )
+        for edge in get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+        if ".Pipeline." in edge.args[0][2]
+    }
+    callers = {
+        "Local(Sink)",
+        "Field",
+        "This",
+        "Chain(Sink)",
+        "Twice(Sink)",
+        "NullForgiving(Sink)",
+        "Plain(Sink)",
+    }
+    assert targets == {
+        (caller, "Sink.Emit(string)", cs.EdgeResolution.EXACT) for caller in callers
+    } | {
+        (caller, "Sink.Next", cs.EdgeResolution.EXACT)
+        for caller in ("Chain(Sink)", "Twice(Sink)")
+    }

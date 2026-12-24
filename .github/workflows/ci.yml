@@ -140,8 +140,9 @@ jobs:
         with:
           enable-cache: true
           # The semantic extra pulls multi-GB wheels. On disposable workers
-          # compressing them after a cold install can outlast the job timeout.
-          save-cache: ${{ runner.environment != 'self-hosted' }}
+          # compressing them after a cold install can outlast the job timeout,
+          # and per-PR caches are unshareable and evict main's shared caches.
+          save-cache: ${{ runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' }}
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
 
       - name: Set up Python
@@ -150,8 +151,18 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
+        shell: bash
         run: |
-          uv sync --extra treesitter-full --extra semantic --extra milvus --extra test --group dev
+          install_dependencies() {
+            uv sync --extra treesitter-full --extra semantic --extra milvus --extra test --group dev
+          }
+          # Concurrent cold caches can see a transient 403 or early EOF fetching
+          # a pinned grammar. A second failure must still fail this job (#3668).
+          if ! install_dependencies; then
+            echo "::warning::Dependency install failed. Retrying once in 10 seconds."
+            sleep 10
+            install_dependencies
+          fi
 
       # evals/ too: the pre-commit hook checks it, so a type error there failed
       # every local commit while this job stayed green (issue #3436).
@@ -175,38 +186,33 @@ jobs:
     # healthy runs at 99% and turned main red with no test failing. Raising
     # the cap only moves the cliff as the suite grows, so each cell runs part
     # of it (`--shard`, split by file in codebase_rag/tests/suite_shards.py);
-    # the cap stays to bound a hang. Windows and macOS run it in quarters:
-    # shard 2/3 reached 40-45 min against the cap on Windows and macOS with
-    # coverage, cancelling healthy pull requests right as pytest finished.
-    # Hosted Ubuntu's halves take about 20-35 min. A cold disposable
-    # worker spent eight minutes on setup and hit 45 minutes at 91%.
-    timeout-minutes: ${{ startsWith(matrix.runner, 'cgr-aci-') && 55 || 45 }}
+    # the cap stays to bound a hang. Every OS/Python cell runs in quarters:
+    # Windows/macOS hit the 45 min cap in thirds, Ubuntu py3.13 (`--engine-mode
+    # both`) hit 50-55 min in halves (runs #50249216292, #50573170303), and
+    # Ubuntu py3.12 shard 2/2 reached 42-55 min and timed out at 65% under
+    # nested shadow testing (run #50906620576).
+    # On a slow ACI Windows host the native Rust build and test setup
+    # alone took 26 minutes, and the 55-minute limit stopped pytest at 42%.
+    # The listener stops after 140 minutes, leaving 20 minutes for cleanup.
+    timeout-minutes: >-
+      ${{ startsWith(matrix.runner, 'cgr-aci-') &&
+          (matrix.os == 'windows-latest' && 120 || 55) || 45 }}
+    # ACI updates NTFS timestamps on read opens and can exceed the child
+    # process deadlines on cold hosts. Run these cases on hosted Windows,
+    # still in this required matrix for each Python version.
+    env:
+      WINDOWS_CACHE_CASE: codebase_rag/tests/test_engine_change_detection.py::test_a_cache_written_by_either_is_the_other_s_byte_for_byte
+      WINDOWS_IMPORT_CASE: codebase_rag/tests/test_cli_startup_imports.py::test_embedder_and_vector_store_defer_heavy_ml_and_backend_imports
+      WINDOWS_PROBE_CASE: codebase_rag/tests/test_stack_mgclient_child.py::test_real_probe_child_frozen_entrypoint_and_refusing_memgraph
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ["3.12", "3.13"]
-        shard: ["1/2", "2/2", "1/4", "2/4", "3/4", "4/4"]
-        exclude:
-          - os: ubuntu-latest
-            shard: "1/4"
-          - os: ubuntu-latest
-            shard: "2/4"
-          - os: ubuntu-latest
-            shard: "3/4"
-          - os: ubuntu-latest
-            shard: "4/4"
-          - os: windows-latest
-            shard: "1/2"
-          - os: windows-latest
-            shard: "2/2"
-          - os: macos-latest
-            shard: "1/2"
-          - os: macos-latest
-            shard: "2/2"
+        shard: ["1/4", "2/4", "3/4", "4/4"]
         # The engine each cell indexes on (`--engine-mode`,
         # docs/reports/PHASE1_SEAMS.md, section 2). Each entry only adds the
-        # key to the cells it matches, so the matrix keeps its 20 cells: the
+        # key to the cells it matches, so the regular shards have 24 cells: the
         # 3.12 cells test the Python engine on every system, Windows and
         # macOS 3.13 the Rust engine, and Ubuntu 3.13, where the extra indexes
         # cost least, compares the two. While no language runs on Rust, `rust`
@@ -215,6 +221,12 @@ jobs:
           # Keep matrix.os stable for check names, coverage and engine selection.
           - os: ubuntu-latest
             runner: *linux-runner
+          - os: windows-latest
+            runner: >-
+              ${{ vars.CI_WINDOWS_POOL == 'cgr-aci-win' && github.actor == github.repository_owner &&
+                  (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+                   (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+                  format('cgr-aci-{0}-w{1}', github.run_id, github.run_attempt) || 'windows-latest' }}
           - python-version: "3.12"
             engine-mode: python
           - python-version: "3.13"
@@ -222,6 +234,16 @@ jobs:
           - os: ubuntu-latest
             python-version: "3.13"
             engine-mode: both
+          # A shard outside the base list creates a new cell. No runner
+          # override here, so these checks use the hosted Windows image.
+          - os: windows-latest
+            python-version: "3.12"
+            engine-mode: python
+            shard: platform
+          - os: windows-latest
+            python-version: "3.13"
+            engine-mode: rust
+            shard: platform
 
     steps:
       - name: Checkout code
@@ -250,7 +272,7 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
-          save-cache: ${{ runner.environment != 'self-hosted' }}
+          save-cache: ${{ runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' }}
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
 
       - name: Set up Python
@@ -279,46 +301,83 @@ jobs:
       # outage failed PRs for reasons unrelated to the change under test
       # (issue #1092). Cached per model id, and prefetched in an explicit step
       # so a hub problem is an attributable failure here rather than a
-      # mysterious one inside pytest.
+      # mysterious one inside pytest. Only main writes the 934 MB cache entry;
+      # PRs restore from main without writing unshareable per-PR copies that
+      # evict main's cache past GitHub's 10 GB cap.
       - name: Cache HuggingFace hub
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/huggingface
           key: hf-unixcoder-base-${{ runner.os }}-v1
 
-      # A warm cache makes this a no-op with no network at all; a cold one
-      # retries, because 429 Too Many Requests is exactly the transient the
-      # issue reported. A genuine outage still fails here, loudly and in a
-      # step whose name says what broke.
+      - name: Restore HuggingFace hub cache
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/huggingface
+          key: hf-unixcoder-base-${{ runner.os }}-v1
+
+      # Verify local weights first so a warm cache makes zero hub requests
+      # (a bare snapshot_download still calls the revision API and hits 429s);
+      # a cold or incomplete cache retries with backoff. A genuine outage still
+      # fails here, loudly and in a step whose name says what broke.
       - name: Prefetch embedding model
         shell: bash
         run: |
-          for attempt in 1 2 3; do
+          if uv run --no-sync python -c "
+          import sys
+          from codebase_rag.utils.dependencies import has_local_embedding_weights
+          sys.exit(0 if has_local_embedding_weights() else 1)
+          "; then
+            echo "embedding model already cached locally"
+            exit 0
+          fi
+          for attempt in 1 2 3 4 5 6; do
             if uv run --no-sync python -c "
           from huggingface_hub import snapshot_download
           snapshot_download('microsoft/unixcoder-base')
           "; then
               exit 0
             fi
-            echo "prefetch attempt $attempt failed; retrying"
-            sleep $((attempt * 15))
+            delay=$((attempt * 15 + RANDOM % 15))
+            echo "prefetch attempt $attempt failed; retrying in ${delay}s"
+            sleep "$delay"
           done
-          echo "could not fetch the embedding model after 3 attempts"
+          echo "could not fetch the embedding model after 6 attempts"
           exit 1
 
       # --no-sync is required: a bare `uv run` re-syncs to .python-version
       # (3.12) with default deps only, so on a 3.13 matrix (and on Windows,
       # where interpreter discovery mismatches the venv) it silently rebuilds
       # the venv without the test extra and pytest loses the xdist -n flag.
+      # --dist=load overrides pyproject's --dist=loadgroup (needed only by
+      # integration/conftest.py): pytest-xdist 3.8.0's LoadScopeScheduling
+      # deadlocks at 99% if any worker crashes after completing a test.
       - name: Run unit tests (parallel, with coverage)
         if: matrix.os == 'macos-latest' && matrix.python-version == '3.12'
         run: |
-          uv run --no-sync pytest -n auto -m "not integration" --tb=short --shard ${{ matrix.shard }} --engine-mode ${{ matrix.engine-mode }} --cov=codebase_rag --cov-report=xml --cov-report=term
+          uv run --no-sync pytest -n auto -m "not integration" --dist=load --tb=short --shard ${{ matrix.shard }} --engine-mode ${{ matrix.engine-mode }} --cov=codebase_rag --cov-report=xml --cov-report=term
 
+      # Leave CPU time for subprocesses on four-core Azure Windows workers.
       - name: Run unit tests (parallel, no coverage)
-        if: matrix.os != 'macos-latest' || matrix.python-version != '3.12'
-        run: |
-          uv run --no-sync pytest -n auto -m "not integration" --tb=short --shard ${{ matrix.shard }} --engine-mode ${{ matrix.engine-mode }}
+        if: matrix.shard != 'platform' && (matrix.os != 'macos-latest' || matrix.python-version != '3.12')
+        run: >-
+          uv run --no-sync pytest
+          -n ${{ matrix.os == 'windows-latest' && startsWith(matrix.runner, 'cgr-aci-') && 3 || 'auto' }}
+          -m "not integration" --dist=load --tb=short
+          --shard ${{ matrix.shard }} --engine-mode ${{ matrix.engine-mode }}
+          ${{ matrix.os == 'windows-latest' && format('--deselect={0}', env.WINDOWS_CACHE_CASE) || '' }}
+          ${{ matrix.os == 'windows-latest' && format('--deselect={0}', env.WINDOWS_IMPORT_CASE) || '' }}
+          ${{ matrix.os == 'windows-latest' && format('--deselect={0}', env.WINDOWS_PROBE_CASE) || '' }}
+
+      - name: Check Windows timestamps and process startup
+        if: matrix.shard == 'platform'
+        run: >-
+          uv run --no-sync pytest --tb=short --engine-mode ${{ matrix.engine-mode }}
+          "${{ env.WINDOWS_CACHE_CASE }}"
+          "${{ env.WINDOWS_IMPORT_CASE }}"
+          "${{ env.WINDOWS_PROBE_CASE }}"
 
       - name: Upload coverage to Codecov
         if: always() && matrix.os == 'macos-latest' && matrix.python-version == '3.12'
@@ -387,11 +446,16 @@ jobs:
 
       - name: Run unit tests on the base install
         run: |
-          uv run --no-sync pytest -n auto -m "not integration" --tb=short --shard ${{ matrix.shard }}
+          uv run --no-sync pytest -n auto -m "not integration" --dist=load --tb=short --shard ${{ matrix.shard }}
 
   test-integration:
     name: Integration Tests (ubuntu-latest, shard ${{ matrix.shard }})
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ vars.CI_DOCKER_POOL == 'cgr-aci-docker' && github.actor == github.repository_owner &&
+          github.ref_type != 'tag' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+          format('cgr-aci-{0}-d{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     # Run in halves (`--shard`, codebase_rag/tests/suite_shards.py), each
     # against its own Memgraph: the whole set took 17-24 min against this cap
     # on main and was cancelled at 99% with no test failing, on main (run for
@@ -449,6 +513,7 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
+          save-cache: ${{ runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' }}
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
 
       - name: Set up Python
@@ -457,8 +522,18 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
+        shell: bash
         run: |
-          uv sync --extra treesitter-full --extra test --extra semantic --extra milvus --extra neo4j --group dev
+          install_dependencies() {
+            uv sync --extra treesitter-full --extra test --extra semantic --extra milvus --extra neo4j --group dev
+          }
+          # Concurrent cold caches can see a transient 403 or early EOF fetching
+          # a pinned grammar. A second failure must still fail this job (#3668).
+          if ! install_dependencies; then
+            echo "::warning::Dependency install failed. Retrying once in 10 seconds."
+            sleep 10
+            install_dependencies
+          fi
 
       - name: Run integration tests
         env:
@@ -468,14 +543,14 @@ jobs:
         run: |
           uv run pytest -m "integration" -v --tb=short --shard ${{ matrix.shard }} --cov=codebase_rag --cov-report=xml --cov-report=term
 
-      - name: Upload coverage to Codecov
-        if: always()
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+      - name: Save only this shard's coverage report
+        if: always() && hashFiles('coverage.xml') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          files: ./coverage.xml
-          flags: integration-ubuntu-latest
-          fail_ci_if_error: false
-          token: ${{ secrets.CODECOV_TOKEN }}
+          name: integration-coverage-${{ strategy.job-index }}
+          path: coverage.xml
+          overwrite: true
+          retention-days: 1
 
       - name: Stop Memgraph
         if: always()
@@ -483,6 +558,29 @@ jobs:
           docker stop memgraph || true
           docker rm memgraph || true
         shell: bash
+
+  integration-coverage:
+    name: Upload integration coverage
+    needs: test-integration
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: integration-coverage-*
+          path: ${{ runner.temp }}/reports
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: ${{ runner.temp }}/reports/integration-coverage-0/coverage.xml,${{ runner.temp }}/reports/integration-coverage-1/coverage.xml
+          disable_search: true
+          flags: integration-ubuntu-latest
+          fail_ci_if_error: false
+          token: ${{ secrets.CODECOV_TOKEN }}
 
   binary-smoke:
     name: Binary Smoke Test
@@ -516,8 +614,18 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
+        shell: bash
         run: |
-          uv sync --locked --extra treesitter-full --extra memgraph
+          install_dependencies() {
+            uv sync --locked --extra treesitter-full --extra memgraph
+          }
+          # Concurrent cold caches can see a transient 403 or early EOF fetching
+          # a pinned grammar. A second failure must still fail this job (#3668).
+          if ! install_dependencies; then
+            echo "::warning::Dependency install failed. Retrying once in 10 seconds."
+            sleep 10
+            install_dependencies
+          fi
 
       - name: Build binary
         run: uv run python build_binary.py
@@ -531,9 +639,15 @@ jobs:
   # ships a breaking major inside our declared range fails here instead of in a
   # user's terminal a week later (#1096).
   wheel-fresh-resolution:
-    name: Wheel Smoke (unlocked resolution)
-    runs-on: ubuntu-latest
+    name: Wheel Smoke (py${{ matrix.python-version }}, unlocked resolution)
+    runs-on: *linux-runner
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Exercise the newer interpreters with the installed wheels. The
+        # OS and shard matrix already covers 3.12 and 3.13 from the lock.
+        python-version: ["3.12", "3.14", "3.15"]
 
     steps:
       # This job installs freshly resolved third-party packages and then runs
@@ -550,7 +664,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
 
       # cargo (under the crate's wheel build) and pip trust the system store,
       # and the runner's ca-certificates may still carry distrusted eMudhra
@@ -596,7 +710,7 @@ jobs:
 
   pr-title-check:
     name: PR Title Convention
-    runs-on: ubuntu-latest
+    runs-on: *linux-runner
     if: github.event_name == 'pull_request'
     timeout-minutes: 5
     # The action reads the pull request's current title through the API.
@@ -607,7 +721,7 @@ jobs:
       - name: Check PR title format
         uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
         with:
           types: |
             build
@@ -635,13 +749,13 @@ jobs:
   go-frontend:
     name: Go Frontend
     runs-on: *linux-runner
-    # A cold worker can spend six minutes installing Go and the Python
-    # dependencies before the parity tests start. Keep the hosted budget.
+    # A cold Azure run used nearly 30 minutes before post-job cleanup.
+    # Give it room to finish while keeping the hosted budget.
     timeout-minutes: >-
       ${{ vars.CI_LINUX_POOL == 'cgr-aci' && github.actor == github.repository_owner &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
            (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
-          30 || 15 }}
+          45 || 15 }}
 
     steps:
       - name: Checkout code
@@ -668,6 +782,9 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
+          # Restore dependencies on all hosts. Archiving the disposable
+          # worker's wheels timed out after the tests passed.
+          save-cache: ${{ runner.environment != 'self-hosted' }}
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
 
       - name: Set up Python
@@ -676,8 +793,18 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
+        shell: bash
         run: |
-          uv sync --extra treesitter-full --extra test --group dev
+          install_dependencies() {
+            uv sync --extra treesitter-full --extra test --group dev
+          }
+          # Concurrent cold caches can see a transient 403 or early EOF fetching
+          # a pinned grammar. A second failure must still fail this job (#3668).
+          if ! install_dependencies; then
+            echo "::warning::Dependency install failed. Retrying once in 10 seconds."
+            sleep 10
+            install_dependencies
+          fi
 
       # Build the bundled tool explicitly so a Go compile error is an
       # attributable failure here, not a mysterious skip inside pytest. Deps
@@ -694,7 +821,7 @@ jobs:
       # every run of the type checker the Go tests below make, compared.
       - name: Run Go frontend tests
         run: |
-          uv run --no-sync pytest -n auto --tb=short -rs \
+          uv run --no-sync pytest -n auto --dist=load --tb=short -rs \
             -p codebase_rag.tests.go_types_parity --go-types-parity \
             codebase_rag/tests/test_engine_go_types.py \
             codebase_rag/tests/test_go_*.py \
@@ -712,7 +839,7 @@ jobs:
   # installs them and runs every test file that probes for one.
   toolchain-tests:
     name: Toolchain Tests
-    runs-on: ubuntu-latest
+    runs-on: *linux-runner
     timeout-minutes: 45
 
     steps:
@@ -729,9 +856,18 @@ jobs:
           go-version: ">=1.27.2"
           cache-dependency-path: codebase_rag/parsers/go_frontend/gotypes/go.sum
 
+      - name: Set up Node.js and npm on disposable runners
+        if: runner.environment == 'self-hosted'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
       # The C# oracle targets net10.0 (evals/oracles/csharp_oracle/Oracle.csproj).
       - name: Set up .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
         with:
           dotnet-version: "10.0.x"
 
@@ -741,8 +877,10 @@ jobs:
         run: |
           npm ci --prefix evals/oracles/ts_oracle
           echo "$GITHUB_WORKSPACE/evals/oracles/ts_oracle/node_modules/.bin" >> "$GITHUB_PATH"
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends lua5.4
+          packages=(lua5.4)
+          if ! command -v javac >/dev/null; then packages+=(default-jdk-headless); fi
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install --yes --no-install-recommends "${packages[@]}"
 
       - name: Show the toolchains
         run: |
@@ -773,8 +911,18 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
+        shell: bash
         run: |
-          uv sync --extra treesitter-full --extra test --group dev
+          install_dependencies() {
+            uv sync --extra treesitter-full --extra test --group dev
+          }
+          # Concurrent cold caches can see a transient 403 or early EOF fetching
+          # a pinned grammar. A second failure must still fail this job (#3668).
+          if ! install_dependencies; then
+            echo "::warning::Dependency install failed. Retrying once in 10 seconds."
+            sleep 10
+            install_dependencies
+          fi
 
       # Every test file that looks for a toolchain before running. `-rs`
       # prints why anything still skipped, so a toolchain the job lost shows.
@@ -784,7 +932,7 @@ jobs:
             'shutil\.which\("(go|dotnet|dotnet-trace|tsc|node|javac|java|lua|php|phpunit|cargo|dart)"|needs_tsc|needs_javac|oracle_available|go_available|java_available|cargo_available|lua_available|dotnet' \
             codebase_rag/tests --include='test_*.py' | sort)
           echo "${#files[@]} test files"
-          uv run --no-sync pytest -n auto -m "not integration" --tb=short -rs "${files[@]}"
+          uv run --no-sync pytest -n auto -m "not integration" --dist=load --tb=short -rs "${files[@]}"
 
       # The three Go evaluations (docs/reports/PHASE3_GO.md, section 9), on
       # Python and on the Rust engine under the preview: each scores the
@@ -873,7 +1021,18 @@ jobs:
       # compares fixtures/reference_graphs/environment.txt first and names
       # what this machine cannot parse.
       - name: Install dependencies
-        run: uv sync --extra treesitter-full --extra ast-grep
+        shell: bash
+        run: |
+          install_dependencies() {
+            uv sync --extra treesitter-full --extra ast-grep
+          }
+          # Concurrent cold caches can see a transient 403 or early EOF fetching
+          # a pinned grammar. A second failure must still fail this job (#3668).
+          if ! install_dependencies; then
+            echo "::warning::Dependency install failed. Retrying once in 10 seconds."
+            sleep 10
+            install_dependencies
+          fi
 
       # Keyed on the manifest: a pinned commit never changes, so a hit is
       # always the same checkout.
@@ -984,7 +1143,7 @@ jobs:
 
   greptile-gate:
     name: Greptile 5/5 Gate
-    runs-on: ubuntu-latest
+    runs-on: *linux-runner
     # Every pull request: Greptile reviews forks, Dependabot and every base,
     # and greptile.json has it review each push and draft. The gate fails
     # only on a score below 5/5; with Greptile absent (out of credits,
@@ -1015,7 +1174,7 @@ jobs:
 
   sonar-gate:
     name: Sonar Zero Issues Gate
-    runs-on: ubuntu-latest
+    runs-on: *linux-runner
     # Mirror the eligibility of the SonarCloud Analysis job in
     # sonarcloud.yml (PRs targeting main, excluding Dependabot and fork
     # heads): a PR that never gets analyzed must skip the gate instead of
@@ -1037,9 +1196,17 @@ jobs:
       contents: read
 
     steps:
+      - name: Install the GitHub CLI on disposable runners
+        if: runner.environment == 'self-hosted'
+        run: |
+          if ! command -v gh >/dev/null; then
+            sudo apt-get -o Acquire::Retries=3 update
+            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends gh
+          fi
+
       - name: Require a SonarCloud analysis of the head commit with zero open issues
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PROJECT_KEY: vitali87_code-graph-rag
           PR: ${{ github.event.pull_request.number }}
@@ -1095,7 +1262,7 @@ jobs:
               # which jq cannot iterate, so `active` falls back to 1 and the
               # verdict stays open instead of reading as "no job".
               runs=$(gh api "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" \
-                --jq '[.check_runs[] | select(.name == "SonarCloud Analysis")]' \
+                --jq '[.check_runs[] | select(.name == "SonarCloud Analysis" or .name == "SonarCloud Coverage")]' \
                 2>/dev/null || echo 'null')
               active=$(printf '%s' "$runs" \
                 | jq '[.[] | select(.status != "completed")] | length' \
@@ -1126,7 +1293,7 @@ jobs:
 
   all-checks-pass:
     name: All Checks Pass
-    runs-on: ubuntu-latest
+    runs-on: *linux-runner
     if: always()
     needs:
       [

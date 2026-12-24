@@ -71,7 +71,12 @@ from .editor_links import (
 from .embedded_graph.connection import EmbeddedConnection
 from .embedded_graph.executor import Result as EmbeddedResult
 from .graph_cli import cli as graph_cli
-from .graph_dialects import DIALECT_MEMGRAPH, DIALECT_NEO4J, DIALECT_SQLITE
+from .graph_dialects import (
+    DIALECT_ARCADEDB,
+    DIALECT_MEMGRAPH,
+    DIALECT_NEO4J,
+    DIALECT_SQLITE,
+)
 from .parser_loader import load_parsers
 from .port_cli import cli as port_cli
 from .project_selection import ProjectChoice, choose_project, scope_refusal
@@ -177,10 +182,14 @@ def _import_vector_store() -> None:
     importlib.import_module(".vector_store", __package__)
 
 
-def update_model_settings(*args: Any, **kwargs: Any) -> None:
+def update_model_settings(orchestrator: str | None, cypher: str | None) -> None:
+    # `main` is the chat and loads the LLM packages: a sync naming no model
+    # has nothing to apply and must not wait for them.
+    if not orchestrator and not cypher:
+        return
     from .main import update_model_settings as impl
 
-    return impl(*args, **kwargs)
+    impl(orchestrator, cypher)
 
 
 def prompt_for_unignored_directories(*args: Any, **kwargs: Any) -> frozenset[str]:
@@ -1856,11 +1865,16 @@ def diff_index_command(
     old_dir: str = typer.Option(..., "--old", help=ch.HELP_DIFF_OLD),
     new_dir: str = typer.Option(..., "--new", help=ch.HELP_DIFF_NEW),
     json_out: str | None = typer.Option(None, "--json-out", help=ch.HELP_DIFF_JSON_OUT),
+    allow_capture_mismatch: bool = typer.Option(
+        False, "--allow-capture-mismatch", help=ch.HELP_DIFF_ALLOW_CAPTURE_MISMATCH
+    ),
 ) -> None:
     try:
-        diff = diff_indexes(Path(old_dir), Path(new_dir))
+        diff = diff_indexes(
+            Path(old_dir), Path(new_dir), allow_capture_mismatch=allow_capture_mismatch
+        )
     except DiffError as error:
-        app_context.console.print(style(str(error), cs.Color.RED))
+        app_context.console.print(style(escape(str(error)), cs.Color.RED))
         raise typer.Exit(2) from error
     rendered = json.dumps(diff, indent=2, sort_keys=True)
     if json_out is not None:
@@ -1874,8 +1888,13 @@ def diff_index_command(
     if diff_is_empty(diff):
         # Without --json-out, stdout is the JSON and nothing else: a status
         # line after it would stop `json.loads(stdout)` from parsing it.
+        msg = (
+            cs.CLI_MSG_DIFF_EMPTY_SHARED
+            if cs.KEY_CAPTURE in diff
+            else cs.CLI_MSG_DIFF_EMPTY
+        )
         with _console_on_stderr() if json_out is None else nullcontext():
-            _info(style(cs.CLI_MSG_DIFF_EMPTY, cs.Color.GREEN))
+            _info(style(msg, cs.Color.GREEN))
 
 
 @app.command(
@@ -3119,6 +3138,8 @@ def _syncs_graph(memgraph_endpoint: str) -> tuple[str, str]:
     engine = cs.CLI_STATUS_GRAPH_ENGINES.get(backend, backend)
     if backend == DIALECT_SQLITE:
         return engine, escape(str(settings.graph_db_file))
+    if backend == DIALECT_ARCADEDB:
+        return engine, escape(settings.ARCADEDB_URI)
     if backend == DIALECT_NEO4J:
         return engine, escape(settings.NEO4J_URI)
     return engine, memgraph_endpoint

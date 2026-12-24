@@ -32,6 +32,7 @@ from .constants import (
     CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS,
     DEFINITION_NODE_LABELS,
     GLOSS_UNATTACHED_STATES,
+    INLINE_MODULE_PATH_PREFIX,
     KEY_FROM_MISSING,
     KEY_FROM_VAL,
     KEY_ROW_INDEX,
@@ -560,25 +561,30 @@ def _sweep_detached() -> str:
     )
 
 
-# The orphan prune's delete for a Folder whose directory is still on disk but
-# outside this project's walk (`.cgrignore`, `--exclude`; issue #2884). Folder
-# identity is the absolute path, so one checkout indexed under two names, or a
-# project nested in another, shares the node, and DETACH DELETE took it out of
-# the other project's tree too. This project's own containment edges go first
-# (from its Project or one of its Packages), then the Folder, only when no
-# other project still claims it. A Package under a longer registered name
-# (`demo.copy.pkg` beside `demo`) is that project's, so its edge stays: taken,
-# the claim check would find no other holder and delete the Folder from it.
-CYPHER_RELEASE_FOLDER = f"""
+# Files and folders are shared by absolute path. Release the current
+# project's own containment edges first. A Package under a longer name
+# (`demo.copy.pkg` beside `demo`) belongs to that project, so its edge
+# must stay for the subsequent claim check (#2884, #3650).
+def _release_entry(label: NodeLabel, relationship: RelationshipType) -> str:
+    return f"""
 OPTIONAL MATCH (longer:Project) WHERE longer.name STARTS WITH $project_prefix
 WITH collect(longer.name) AS nested
-MATCH (holder)-[r:CONTAINS_FOLDER]->(:Folder {{absolute_path: $path}})
+MATCH (holder)-[r:{relationship}]->(:{label} {{absolute_path: $path}})
 WHERE (holder:Project AND holder.name = $project_name)
 OR (holder:Package AND ({_belongs_to_named("holder")}))
 DELETE r
 """
+
+
+CYPHER_RELEASE_FOLDER = _release_entry(
+    NodeLabel.FOLDER, RelationshipType.CONTAINS_FOLDER
+)
+CYPHER_RELEASE_FILE = _release_entry(NodeLabel.FILE, RelationshipType.CONTAINS_FILE)
 CYPHER_DELETE_UNCLAIMED_FOLDER = (
     "MATCH (c:Folder {absolute_path: $path})\n" + _DELETE_UNLESS_CLAIMED_ELSEWHERE
+)
+CYPHER_DELETE_UNCLAIMED_FILE = (
+    "MATCH (c:File {absolute_path: $path})\n" + _DELETE_UNLESS_CLAIMED_ELSEWHERE
 )
 
 
@@ -973,24 +979,33 @@ LIMIT 1
 """
 
 
-# Trace-ingestion fetches: every callable (plus Module, for module-level
-# callers) of one project, and the statically discovered CALLS pairs so
-# runtime-only edges can be flagged as static_missed. Edges a previous trace
+# Trace-ingestion fetches: every callable, module and class body of one
+# project (a class frame contributes only its enclosing scope), plus
+# static CALLS pairs to identify static misses. Edges a previous trace
 # ingestion created (static_missed = true) are excluded, otherwise
 # re-ingesting a trace would reclassify its own runtime-only edges as
 # statically confirmed.
 CYPHER_TRACE_CALLABLES = """
 MATCH (n)
-WHERE (n:Function OR n:Method OR n:Module)
-  AND n.qualified_name STARTS WITH $prefix
+WHERE (n:Function OR n:Method OR n:Module OR n:Class)
+  AND (
+    n.qualified_name STARTS WITH $prefix
+    OR (n:Module AND n.qualified_name + '.' = $prefix)
+  )
 RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name,
        n.path AS path, n.start_line AS start_line, n.end_line AS end_line
 """
 
 CYPHER_TRACE_EXISTING_CALLS = """
 MATCH (a)-[r:CALLS]->(b)
-WHERE a.qualified_name STARTS WITH $prefix
-  AND b.qualified_name STARTS WITH $prefix
+WHERE (
+    a.qualified_name STARTS WITH $prefix
+    OR (a:Module AND a.qualified_name + '.' = $prefix)
+  )
+  AND (
+    b.qualified_name STARTS WITH $prefix
+    OR (b:Module AND b.qualified_name + '.' = $prefix)
+  )
   AND coalesce(r.static_missed, false) = false
 RETURN a.qualified_name AS from_qn, b.qualified_name AS to_qn
 """
@@ -1007,12 +1022,21 @@ RETURN a.qualified_name AS from_qn, b.qualified_name AS to_qn
 CYPHER_TRACE_EDGES_AT_PATHS = """
 MATCH (n)-[r:CALLS]-()
 WHERE n.path IN $paths
-  AND n.qualified_name STARTS WITH $prefix
+  AND (
+    n.qualified_name STARTS WITH $prefix
+    OR (n:Module AND n.qualified_name + '.' = $prefix)
+  )
   AND r.dynamic = true
 WITH DISTINCT r
 WITH r, startNode(r) AS a, endNode(r) AS b
-WHERE a.qualified_name STARTS WITH $prefix
-  AND b.qualified_name STARTS WITH $prefix
+WHERE (
+    a.qualified_name STARTS WITH $prefix
+    OR (a:Module AND a.qualified_name + '.' = $prefix)
+  )
+  AND (
+    b.qualified_name STARTS WITH $prefix
+    OR (b:Module AND b.qualified_name + '.' = $prefix)
+  )
 RETURN labels(a)[0] AS from_label, a.qualified_name AS from_qn,
        a.path AS from_path, a.anchor_hash AS from_hash,
        labels(b)[0] AS to_label, b.qualified_name AS to_qn,
@@ -2015,15 +2039,17 @@ WHERE a.qualified_name STARTS WITH $project_prefix
             AND NOT a.qualified_name STARTS WITH (longer_project + '.'))
 RETURN DISTINCT labels(a)[0] AS label, a.qualified_name AS qualified_name,
        a.name AS name, a.path AS path, a.start_line AS start_line,
-       a.end_line AS end_line, a.decorators AS decorators,
+       a.end_line AS end_line, a.decorated_start_line AS decorated_start_line,
+       a.decorators AS decorators,
        a.is_exported AS is_exported, b.qualified_name AS to_qn"""
 # Rust test classification inputs, fetched only when the walk reaches Rust.
-CYPHER_DELTA_RUST_MODULES = """MATCH (m:Module)
+# An inline `mod checks { ... }` has a synthesised path, not its file's.
+CYPHER_DELTA_RUST_MODULES = f"""MATCH (m:Module)
 WHERE m.qualified_name STARTS WITH $project_prefix
   AND ALL(longer_project IN $longer_project_prefixes
           WHERE m.qualified_name <> longer_project
             AND NOT m.qualified_name STARTS WITH (longer_project + '.'))
-  AND m.path ENDS WITH '.rs'
+  AND (m.path ENDS WITH '.rs' OR m.path STARTS WITH '{INLINE_MODULE_PATH_PREFIX}')
 RETURN labels(m)[0] AS label, m.qualified_name AS qualified_name, m.name AS name,
        m.path AS path, m.decorators AS decorators,
        m.rust_cfg_test_mods AS rust_cfg_test_mods,
@@ -2268,7 +2294,7 @@ DETACH DELETE n"""
 # Both endpoints are labelled, so each confirmation is two label + property
 # index lookups: unlabelled, every one scanned every node of the whole shared
 # graph (issue #3187). A label cannot be a parameter, so only the labels a
-# trace frame resolves to (CYPHER_TRACE_CALLABLES) are formatted in.
+# trace frame resolves to are formatted in. Classes supply scope only.
 _TRACE_CALLABLE_LABELS = frozenset(
     {NodeLabel.FUNCTION.value, NodeLabel.METHOD.value, NodeLabel.MODULE.value}
 )
