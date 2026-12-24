@@ -53,6 +53,7 @@ class FunctionRegistryTrie:
         "_simple_name_lookup",
         "_ending_with_cache",
         "_ending_with_tails",
+        "_lua_module_members",
         "_duplicates",
         "_variant_columns",
         "_variant_origins",
@@ -100,6 +101,7 @@ class FunctionRegistryTrie:
         # instead of scanning the whole cache (issue #1524: a scoped
         # re-ingest of a hub file re-registers thousands of definitions).
         self._ending_with_tails: dict[str, set[str]] = {}
+        self._lua_module_members: dict[str, dict[str, list[QualifiedName]]] = {}
         self._duplicates: dict[QualifiedName, list[QualifiedName]] = {}
         self._variant_columns: dict[QualifiedName, int] = {}
         # The file of each variant registered with one (`origin`).
@@ -796,6 +798,7 @@ class FunctionRegistryTrie:
             # value keeps the entry, and the trie already holds the name.
             return
         self._entries[qualified_name] = func_type
+        self._invalidate_lua_modules(qualified_name)
         if self._language is not None:
             self._languages[qualified_name] = self._language
 
@@ -874,6 +877,7 @@ class FunctionRegistryTrie:
             return
 
         del self._entries[qualified_name]
+        self._invalidate_lua_modules(qualified_name)
         self._duplicates.pop(qualified_name, None)
         self._type_twins.pop(qualified_name, None)
         # The line this variant claimed is free again, so the next definition
@@ -1053,6 +1057,36 @@ class FunctionRegistryTrie:
             node, lambda qn: qn.endswith(suffix_pattern)
         )
         return [qn for qn, _ in matches]
+
+    def lua_module_members(self, module: str, name: str) -> list[QualifiedName]:
+        """Index a returned table's `M.f` and `M:f` once per Lua module.
+
+        The caller has already tried its known alias. The alias-free lookup
+        needs every matching table (for ambiguity), but no nested members.
+        """
+        if module not in self._lua_module_members:
+            by_name: dict[str, list[QualifiedName]] = {}
+            prefix = f"{module}{cs.SEPARATOR_DOT}"
+            for qn, _ in self.find_with_prefix(module):
+                if qn == module:
+                    continue
+                table, dot, member = qn.removeprefix(prefix).partition(cs.SEPARATOR_DOT)
+                if not dot:
+                    member = table.partition(cs.LUA_METHOD_SEPARATOR)[2]
+                if member and cs.SEPARATOR_DOT not in member:
+                    by_name.setdefault(member, []).append(qn)
+            self._lua_module_members[module] = by_name
+        return list(self._lua_module_members[module].get(name, ()))
+
+    def _invalidate_lua_modules(self, qn: QualifiedName) -> None:
+        if not self._lua_module_members:
+            return
+        # The table is either part of the final segment (M:f) or its own
+        # segment (M.f). No other cached module can contain this member.
+        owner, _, leaf = qn.rpartition(cs.SEPARATOR_DOT)
+        if cs.LUA_METHOD_SEPARATOR in leaf:
+            self._lua_module_members.pop(owner, None)
+        self._lua_module_members.pop(owner.rpartition(cs.SEPARATOR_DOT)[0], None)
 
     def _invalidate_ending_with_cache(self, simple_name: str) -> None:
         if not self._ending_with_cache:
