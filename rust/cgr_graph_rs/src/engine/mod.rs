@@ -29,6 +29,7 @@
 pub mod discover;
 pub mod go;
 pub mod ignore;
+pub mod js_ts;
 mod lstat;
 pub mod merge;
 #[cfg(feature = "python")]

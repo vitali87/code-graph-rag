@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+from pathlib import Path
 from unittest.mock import patch
 
 from codebase_rag import cli
@@ -106,6 +107,63 @@ def test_provider_module_defers_sdk_imports() -> None:
         "OpenAIProvider(api_key='sk-test').create_model('gpt-4o')",
         _PROVIDER_SDKS,
     ) == ["openai"]
+
+
+# A local provider, so the models validate without a key of the developer's.
+_LOCAL_MODELS = (
+    "import os\n"
+    "for role in ('ORCHESTRATOR', 'CYPHER'):\n"
+    "    os.environ[f'{role}_PROVIDER'] = 'ollama'\n"
+    "    os.environ[f'{role}_MODEL'] = 'llama3.2'\n"
+)
+_CHAT_PACKAGES = (*_LLM_PACKAGES, "prompt_toolkit", "codebase_rag.main")
+
+
+def test_a_sync_loads_no_chat_package(tmp_path: Path) -> None:
+    # The provider registry asked whether a submodule of pydantic_ai exists,
+    # which imports pydantic_ai, on every `start --update-graph`.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "app.py").write_text("def core():\n    return 1\n", encoding="utf-8")
+    statement = (
+        f"{_LOCAL_MODELS}"
+        f"os.environ['CGR_HOME'] = {str(tmp_path / 'home')!r}\n"
+        "os.environ['GRAPH_BACKEND'] = 'sqlite'\n"
+        "os.environ['CGR_SKIP_EMBEDDINGS'] = 'true'\n"
+        "from typer.testing import CliRunner\n"
+        "from codebase_rag.cli import app\n"
+        "res = CliRunner().invoke(\n"
+        f"    app, ['start', '--update-graph', '--repo-path', {str(repo)!r}])\n"
+        "assert res.exit_code == 0, res.output\n"
+    )
+    assert _loaded_by(statement, _CHAT_PACKAGES) == []
+
+
+def test_a_model_flag_is_still_applied_and_a_bad_one_refused() -> None:
+    # Skipping the chat module is for a run that names no model.
+    statement = (
+        f"{_LOCAL_MODELS}"
+        "import typer\n"
+        "from codebase_rag import cli\n"
+        "cli._update_and_validate_models('ollama:chosen', None)\n"
+        "assert cli.settings.active_orchestrator_config.model_id == 'chosen'\n"
+        "try:\n"
+        "    cli._update_and_validate_models(None, 'nosuch:model')\n"
+        "except typer.Exit as e:\n"
+        "    assert e.exit_code == 1\n"
+        "else:\n"
+        "    raise AssertionError('an unknown provider was accepted')\n"
+    )
+    assert "codebase_rag.main" in _loaded_by(statement, _CHAT_PACKAGES)
+
+
+def test_the_provider_registry_loads_no_llm_package() -> None:
+    statement = (
+        "from codebase_rag.providers.base import unknown_provider_message\n"
+        "assert unknown_provider_message('litellm_proxy') is None\n"
+        "assert unknown_provider_message('litelm_proxy') is not None\n"
+    )
+    assert _loaded_by(statement, _LLM_PACKAGES) == []
 
 
 def test_embedder_and_vector_store_defer_heavy_ml_and_backend_imports() -> None:

@@ -206,12 +206,14 @@ MCP_RESOLVE = (
 )
 MCP_DEFINITION = (
     "File, line span, decorators, docstring and source of one definition by "
-    "qualified name (`found` is false when the graph has no such node). "
+    "qualified name or unique source name (bare or dotted suffix; ambiguous names "
+    "are refused). `found` is false when the graph has no such node. "
     "`start_line` and `source` open at the first decorator; `name_line` is "
     "the line of its name (the `def`/`class` line). " + _MCP_DETERMINISTIC_NOTE
 )
 MCP_CALLERS = (
-    "Call sites that invoke a qualified name, one row per site with the "
+    "Call sites that invoke a qualified name or unique source name (bare or dotted "
+    "suffix; ambiguous names are refused), one row per site with the "
     "caller, file, line, column, argument count and keyword names taken from "
     "the CALLS edges; `depth` > 1 follows the callers' callers (`through` "
     "names the callee each site invokes, `callee_path` its file). "
@@ -566,6 +568,11 @@ MCP_PARAM_CONFIRM = "Must be true to confirm the wipe operation"
 MCP_PARAM_NATURAL_LANGUAGE_QUERY = "Your question in plain English about the codebase"
 MCP_PARAM_QUALIFIED_NAME = (
     "Fully qualified name (e.g., 'app.services.UserService.create_user')"
+)
+MCP_PARAM_UNIQUE_NAME = (
+    "Fully qualified name or a unique bare/dotted source name in the selected "
+    "project (e.g., 'services.UserService.create_user'); no project hash needed "
+    "for a unique source name."
 )
 MCP_PARAM_FILE_PATH = "Relative path to the file from project root"
 MCP_PARAM_TARGET_CODE = "Exact code block to replace"
