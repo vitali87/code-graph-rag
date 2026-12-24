@@ -558,7 +558,7 @@ def test_go_analysis_toolchain_changes_only_active_fingerprints(
     monkeypatch.setattr(config.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
     monkeypatch.setenv("GOENV", str(tmp_path / "goenv"))
     monkeypatch.delenv("GOTOOLCHAIN", raising=False)
-    (tmp_path / "goenv").write_text("GOTOOLCHAIN=local\n")
+    (tmp_path / "goenv").write_bytes(b"GOTOOLCHAIN=local\n")
     (tmp_path / "go.mod").write_text("module example.com/m\n\ngo 1.22\n")
     local = compute_parser_fingerprint(repo_path=tmp_path)
     monkeypatch.setenv("GOTOOLCHAIN", "local")
