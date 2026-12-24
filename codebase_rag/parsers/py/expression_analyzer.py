@@ -161,6 +161,50 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
             )
         return None
 
+    def imported_call_type(
+        self, receiver: Node, module_qn: str, local_var_types: dict[str, str]
+    ) -> str | None:
+        """Type the intermediate value in pkg.Request(...).prepare()."""
+        callee = receiver.child_by_field_name(cs.FIELD_FUNCTION)
+        if callee is None or callee.type != cs.TS_PY_ATTRIBUTE:
+            return None
+        # Walk the callee alone. Dots and parentheses inside arguments,
+        # including URLs, are never path segments or method calls.
+        head = callee
+        parts: list[str] = []
+        while head.type == cs.TS_PY_ATTRIBUTE:
+            parent = head.child_by_field_name(cs.FIELD_OBJECT)
+            attr = safe_decode_text(head.child_by_field_name(cs.TS_PY_FIELD_ATTRIBUTE))
+            if parent is None or not attr or len(parts) >= cs.MAX_RECEIVER_CHAIN_HOPS:
+                return None
+            parts.append(attr)
+            head = parent
+        if (
+            head.type != cs.TS_PY_IDENTIFIER
+            or not (name := safe_decode_text(head))
+            or name not in self.import_processor.import_mapping.get(module_qn, {})
+            or name in local_var_types
+            or name in self.shadowed_import_names(receiver, module_qn)
+        ):
+            return None
+        path = cs.SEPARATOR_DOT.join((name, *reversed(parts)))
+        if owner := resolve_dotted_class(
+            path,
+            module_qn,
+            self.import_processor,
+            self.function_registry,
+            self.own_class_rebinds_import(module_qn, name, receiver),
+        ):
+            return owner
+        # An imported function can also return an instance. Keep its
+        # return type in the defining module's namespace.
+        inferred = self._infer_method_call_return_type(
+            path, module_qn, local_var_types, receiver
+        )
+        if inferred and self.function_registry.get(inferred) == NodeType.CLASS:
+            return inferred
+        return None
+
     def _attribute_constructor_type(
         self,
         method_call_text: str,

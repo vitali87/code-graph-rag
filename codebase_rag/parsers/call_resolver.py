@@ -11654,11 +11654,15 @@ class CallResolver:
         if cs.CHAR_PAREN_OPEN not in call_name or cs.CHAR_PAREN_CLOSE not in call_name:
             return False
         parts = call_name.split(cs.SEPARATOR_DOT)
-        # Rust: split between hops only. The `.` in a float argument cut
-        # `Circle::new(2.0).area` into `Circle::new(2` and `0)`, so no hop held
-        # both parens and `area` fell to a by-name guess (issue #2698).
-        if language == cs.SupportedLanguage.RUST:
+        # A dot in a Rust float or a Python URL is not a hop. Splitting
+        # there can leave no part with both parentheses and send the method
+        # of an unknown receiver to a by-name guess (#2698, #2645).
+        if language in (cs.SupportedLanguage.RUST, cs.SupportedLanguage.PYTHON):
             parts = _split_receiver_chain(call_name) or parts
+        if language == cs.SupportedLanguage.PYTHON:
+            # Leading parentheses group the receiver. Only a further pair,
+            # as in (pkg.make("a.b")).run, can denote a call in that hop.
+            parts[0] = parts[0].lstrip(cs.CHAR_PAREN_OPEN)
         method_calls = sum(
             cs.CHAR_PAREN_OPEN in part and cs.CHAR_PAREN_CLOSE in part for part in parts
         )

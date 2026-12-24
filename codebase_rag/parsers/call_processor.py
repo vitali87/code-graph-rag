@@ -8404,6 +8404,12 @@ class CallProcessor:
         ):
             ctx.py_flow = self._python_flow(ctx.caller_node)
         inferred = ctx.py_receiver_types.at(node, receiver, types or {}, ctx.py_flow)
+        if not inferred and receiver.type == cs.TS_PY_CALL:
+            inferred = (
+                self._resolver.type_inference.python_type_inference.imported_call_type(
+                    receiver, ctx.module_qn, types or {}
+                )
+            )
         if not inferred or self._has_compiler_target(ctx, node):
             return False
         if registry.get(inferred) == NodeType.CLASS:
