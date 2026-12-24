@@ -2,9 +2,11 @@
 
 The `--engine-mode` option (docs/reports/PHASE1_SEAMS.md, section 2):
 
-- `python`, the default: today's suite, unchanged, with the engine's frame
-  as users run it: on, beside Python's walk, warning of a difference and
-  going on with Python's answers (engine_frame.py).
+- `python`, the default: the suite on the default selection, `auto`, as
+  users run it, which puts Go on Rust since phase 3's step 12 and every other
+  language on Python, with the engine's frame on, beside Python's walk,
+  warning of a difference and going on with Python's answers
+  (engine_frame.py).
 - `rust`: the session runs with `CGR_INDEX_ENGINE=rust`, in its own process
   (the setting) and in any `cgr` a test starts (the variable), so every
   language the build can index on Rust is indexed there and the rest on
