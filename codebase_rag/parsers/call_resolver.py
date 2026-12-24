@@ -9471,6 +9471,20 @@ class CallResolver:
         )
         method_qn = f"{class_qn}{registry_separator}{method_name}"
 
+        if language == cs.SupportedLanguage.PYTHON:
+            # Consult module-level Python runtime exports before accepting a
+            # registered declaration, so a later import or alias that rebinds
+            # the name at import time wins in heuristic mode as well.
+            method_qn = self._follow_python_runtime_export(method_qn)
+            if method_qn in self.function_registry:
+                logger.debug(
+                    "Import-resolved static call: {call_name} -> {method_qn}",
+                    call_name=call_name,
+                    method_qn=method_qn,
+                )
+                return self.function_registry[method_qn], method_qn
+            return None
+
         if method_qn in self.function_registry:
             logger.debug(
                 "Import-resolved static call: {call_name} -> {method_qn}",
@@ -9482,21 +9496,6 @@ class CallResolver:
             target, method_name, language, member_import=is_js_member
         ):
             return result
-        if language == cs.SupportedLanguage.PYTHON:
-            followed = follow_reexports(
-                method_qn,
-                self.import_processor.python_runtime_exports,
-                self.function_registry,
-                python_stars=self.import_processor.python_runtime_star_rules,
-            )
-            if followed != method_qn and followed in self.function_registry:
-                logger.debug(
-                    "Import-resolved static call: {call_name} -> {method_qn}",
-                    call_name=call_name,
-                    method_qn=followed,
-                )
-                return self.function_registry[followed], followed
-            return None
         return self._try_resolve_package_member(class_qn, method_name)
 
     def _try_resolve_js_namespace_member(
@@ -9790,7 +9789,7 @@ class CallResolver:
 
         if class_name in import_map and (
             imported := self._import_qualified_method(
-                import_map[class_name], parts, method_name, call_name
+                import_map[class_name], parts, method_name, call_name, language
             )
         ):
             return imported
@@ -9813,11 +9812,26 @@ class CallResolver:
             parts, call_name, import_map, module_qn, local_var_types
         )
 
+    def _follow_python_runtime_export(self, qualified_name: str) -> str:
+        return follow_reexports(
+            qualified_name,
+            self.import_processor.python_runtime_exports,
+            self.function_registry,
+            python_stars=self.import_processor.python_runtime_star_rules,
+        )
+
     def _import_qualified_method(
-        self, class_qn: str, parts: list[str], method_name: str, call_name: str
+        self,
+        class_qn: str,
+        parts: list[str],
+        method_name: str,
+        call_name: str,
+        language: cs.SupportedLanguage | None = None,
     ) -> tuple[str, str] | None:
         """`method_name` on the module or class the call's first part imports."""
         method_qn = f"{class_qn}.{method_name}"
+        if language == cs.SupportedLanguage.PYTHON:
+            method_qn = self._follow_python_runtime_export(method_qn)
         if method_qn in self.function_registry:
             logger.debug(
                 ls.CALL_IMPORT_QUALIFIED,
@@ -9829,7 +9843,7 @@ class CallResolver:
         # call spelled `pkg.util.helper` repeats the module's tail; the
         # import names the module exactly, so the call is exact too and
         # must not fall to the name-only trie (issue #1526).
-        return self._import_tail_qualified(class_qn, parts, call_name)
+        return self._import_tail_qualified(class_qn, parts, call_name, language)
 
     def _typed_local_method(
         self,
@@ -9863,7 +9877,11 @@ class CallResolver:
         return None
 
     def _import_tail_qualified(
-        self, class_qn: str, parts: list[str], call_name: str
+        self,
+        class_qn: str,
+        parts: list[str],
+        call_name: str,
+        language: cs.SupportedLanguage | None = None,
     ) -> tuple[str, str] | None:
         """`parts` re-spells the tail of the imported module `class_qn`."""
         for cut in range(len(parts) - 1, 1, -1):
@@ -9871,6 +9889,8 @@ class CallResolver:
             if class_qn != tail and not class_qn.endswith(cs.SEPARATOR_DOT + tail):
                 continue
             method_qn = f"{class_qn}.{cs.SEPARATOR_DOT.join(parts[cut:])}"
+            if language == cs.SupportedLanguage.PYTHON:
+                method_qn = self._follow_python_runtime_export(method_qn)
             if method_qn in self.function_registry:
                 logger.debug(
                     ls.CALL_IMPORT_QUALIFIED, call_name=call_name, method_qn=method_qn
