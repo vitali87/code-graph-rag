@@ -795,6 +795,81 @@ def is_preceded_by_extends(child: Node, parent_node: Node) -> bool:
     return child_index > 0 and parent_node.children[child_index - 1].type == "extends"
 
 
+def _mixin_written_refs(call_expr_node: Node) -> list[str]:
+    arguments = find_child_by_type(call_expr_node, cs.TS_ARGUMENTS)
+    if arguments is None:
+        return []
+    refs: list[str] = []
+    for arg_child in arguments.children:
+        if arg_child.type == cs.TS_CALL_EXPRESSION:
+            refs.extend(_mixin_written_refs(arg_child))
+        elif (
+            arg_child.type == cs.TS_IDENTIFIER
+            and arg_child.text
+            and (parent_name := safe_decode_text(arg_child))
+        ):
+            refs.append(parent_name)
+    return refs
+
+
+def _first_extends_ref(extends_clause: Node) -> str | None:
+    for grandchild in extends_clause.children:
+        if grandchild.type in cs.JS_TS_PARENT_REF_TYPES and (
+            name := safe_decode_text(grandchild)
+        ):
+            return name
+    return None
+
+
+def _ts_heritage_clause_names(clause: Node | None) -> list[str]:
+    if clause is None:
+        return []
+    names: list[str] = []
+    for child in clause.named_children:
+        type_node = _ts_heritage_type_node(child)
+        if type_node is not None and (name := safe_decode_text(type_node)):
+            names.append(name)
+    return names
+
+
+def _js_ts_heritage_refs(class_heritage_node: Node) -> list[str]:
+    refs: list[str] = []
+    for child in class_heritage_node.children:
+        if child.type == cs.TS_EXTENDS_CLAUSE:
+            if name := _first_extends_ref(child):
+                refs.append(name)
+            break
+        if not is_preceded_by_extends(child, class_heritage_node):
+            continue
+        if child.type in cs.JS_TS_PARENT_REF_TYPES and (
+            name := safe_decode_text(child)
+        ):
+            refs.append(name)
+        elif child.type == cs.TS_CALL_EXPRESSION:
+            refs.extend(_mixin_written_refs(child))
+    return refs
+
+
+def js_ts_base_refs(class_node: Node) -> tuple[list[str], list[str]]:
+    """Written base and implemented interface names in JS/TS heritage order."""
+    inherited: list[str] = []
+    implemented: list[str] = []
+    if class_heritage := find_child_by_type(class_node, cs.TS_CLASS_HERITAGE):
+        inherited.extend(_js_ts_heritage_refs(class_heritage))
+        implemented.extend(
+            _ts_heritage_clause_names(
+                find_child_by_type(class_heritage, "implements_clause")
+            )
+        )
+    if class_node.type == cs.TS_INTERFACE_DECLARATION:
+        inherited.extend(
+            _ts_heritage_clause_names(
+                find_child_by_type(class_node, "extends_type_clause")
+            )
+        )
+    return inherited, implemented
+
+
 def _extract_interface_parents_with_sites(
     class_node: Node,
     module_qn: str,

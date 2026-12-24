@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::build::NoHelper;
 use super::events::{self, Events, Field};
 use super::goflags::{self, GOFLAGS};
 use super::payload::{self, InRepoModules, Pair, Position, SiteKey};
@@ -554,7 +555,7 @@ fn an_old_go_is_named_once_and_never_built() {
     let go = fake_go(&scratch, "go1.27.1", "touch \"$out\"; exit 0");
     let mut events = Events::default();
     let built = build::build_tool(&go, &helper, &scratch.0.join("home"), &quick(), &mut events);
-    assert!(built.is_none());
+    assert_eq!(built, Err(NoHelper::Refused));
     assert_eq!(events.keys(), vec![events::TOOLCHAIN_TOO_OLD]);
     assert_eq!(
         events.0[0].fields,
@@ -574,7 +575,10 @@ fn a_failed_build_is_remembered_and_not_retried() {
     let go = fake_go(&scratch, "go1.27.2", "echo 'go: broken' >&2; exit 1");
     let home = scratch.0.join("home");
     let mut events = Events::default();
-    assert!(build::build_tool(&go, &helper, &home, &quick(), &mut events).is_none());
+    assert_eq!(
+        build::build_tool(&go, &helper, &home, &quick(), &mut events),
+        Err(NoHelper::Refused)
+    );
     assert_eq!(events.keys(), vec![events::BUILD_FAILED]);
     assert_eq!(
         events.0[0].fields,
@@ -593,7 +597,10 @@ fn a_failed_build_is_remembered_and_not_retried() {
         "unexpected marker: {written:?}"
     );
     let mut again = Events::default();
-    assert!(build::build_tool(&go, &helper, &home, &quick(), &mut again).is_none());
+    assert_eq!(
+        build::build_tool(&go, &helper, &home, &quick(), &mut again),
+        Err(NoHelper::Refused)
+    );
     assert_eq!(again.keys(), vec![events::BUILD_FAILED_EARLIER]);
     assert_eq!(again.0[0].fields[1], ("minutes", Field::Int(60)));
     // Past the hour, or under other Go settings, it is built again; a
@@ -612,7 +619,10 @@ fn a_failed_build_is_remembered_and_not_retried() {
     ] {
         fs::write(&marker, &stale).unwrap();
         let mut later = Events::default();
-        assert!(build::build_tool(&go, &helper, &home, &quick(), &mut later).is_none());
+        assert_eq!(
+            build::build_tool(&go, &helper, &home, &quick(), &mut later),
+            Err(NoHelper::Refused)
+        );
         assert_eq!(later.keys(), vec![events::BUILD_FAILED], "{stale}");
     }
 }
@@ -629,7 +639,10 @@ fn a_built_helper_is_reused_and_a_timed_out_build_is_not_remembered() {
         ..quick()
     };
     let mut events = Events::default();
-    assert!(build::build_tool(&slow, &helper, &home, &limits, &mut events).is_none());
+    assert_eq!(
+        build::build_tool(&slow, &helper, &home, &limits, &mut events),
+        Err(NoHelper::TimedOut)
+    );
     assert_eq!(events.keys(), vec![events::BUILD_FAILED]);
     assert_eq!(
         events.0[0].fields,
@@ -651,7 +664,7 @@ fn a_built_helper_is_reused_and_a_timed_out_build_is_not_remembered() {
     let mut events = Events::default();
     assert_eq!(
         build::build_tool(&broken, &helper, &home, &quick(), &mut events),
-        Some(binary)
+        Ok(binary)
     );
     assert!(events.0.is_empty());
 }
@@ -673,8 +686,11 @@ fn a_held_lock_keeps_a_second_build_out_until_its_tries_run_out() {
         )
         .unwrap()
     };
-    let held = take(100).unwrap();
-    assert!(take(3).is_none());
+    let held = take(100).held.unwrap();
+    let busy = take(3);
+    assert!(busy.held.is_none());
+    // Its holder's build may be done by the next run.
+    assert!(busy.timed_out);
     // A wait that runs out says so, once.
     let mut events = Events::default();
     let waited = super::lock::acquire(
@@ -684,7 +700,7 @@ fn a_held_lock_keeps_a_second_build_out_until_its_tries_run_out() {
         Duration::from_millis(10),
         &mut events,
     );
-    assert!(waited.unwrap().is_none());
+    assert!(waited.unwrap().held.is_none());
     assert_eq!(
         events.0,
         vec![events::Event {
@@ -704,9 +720,11 @@ fn a_held_lock_keeps_a_second_build_out_until_its_tries_run_out() {
         Duration::from_millis(1),
         &mut Events::default(),
     );
-    assert!(fresh.unwrap().is_none());
+    let fresh = fresh.unwrap();
+    assert!(fresh.held.is_none());
+    assert!(!fresh.timed_out);
     drop(held);
-    assert!(take(100).is_some());
+    assert!(take(100).held.is_some());
 }
 
 #[cfg(unix)]
@@ -743,7 +761,10 @@ fn a_lock_that_cannot_be_created_is_given_up_at_once() {
             Duration::from_secs(1),
             &mut events,
         );
-        assert!(taken.unwrap().is_none());
+        let taken = taken.unwrap();
+        assert!(taken.held.is_none());
+        // It stays so for the next run.
+        assert!(!taken.timed_out);
         assert!(started.elapsed() < Duration::from_secs(1));
         assert_eq!(events.keys(), vec![events::BUILD_LOCK_UNUSABLE]);
         assert_eq!(events.0[0].fields, vec![("error", Field::Text(error))]);
@@ -765,7 +786,7 @@ fn a_folder_lock_of_a_dead_holder_is_cleared() {
         Duration::from_millis(2),
         &mut Events::default(),
     );
-    assert!(taken.unwrap().is_some());
+    assert!(taken.unwrap().held.is_some());
     assert!(lock.is_file());
     let live = scratch.0.join("live");
     fs::create_dir_all(&live).unwrap();
@@ -777,7 +798,9 @@ fn a_folder_lock_of_a_dead_holder_is_cleared() {
         Duration::from_millis(1),
         &mut Events::default(),
     );
-    assert!(waited.unwrap().is_none());
+    let waited = waited.unwrap();
+    assert!(waited.held.is_none());
+    assert!(waited.timed_out);
     assert!(live.is_dir());
 }
 
@@ -867,6 +890,105 @@ fn a_failed_anchor_degrades_only_itself() {
     );
 }
 
+/// The type checker run over a repository of `anchors` with `go`, as
+/// `type_facts` runs it: its degraded and analysed modules, and its
+/// events' keys.
+#[cfg(unix)]
+fn run_with(
+    scratch: &Scratch,
+    go: &Path,
+    anchors: &[&str],
+    limits: Limits,
+) -> (Vec<String>, Vec<String>, Vec<&'static str>) {
+    let helper = helper(scratch, "1.27.2");
+    let (repo, modules) = repo(scratch, anchors);
+    let home = scratch.0.join("home");
+    let request = super::Request {
+        repo: &repo,
+        modules: &modules,
+        go,
+        helper: &helper,
+        cgr_home: &home,
+        ignored_dirs: &[],
+        limits,
+    };
+    let outcome = super::type_facts(&request);
+    (
+        outcome.facts.degraded_modules,
+        outcome.facts.analysed_modules,
+        outcome.events.keys(),
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn a_build_or_a_wait_for_its_lock_that_runs_out_degrades_every_anchor() {
+    // Time running out says nothing of the next run's, which builds again:
+    // every module is recorded, so it reads each again (#1462). One
+    // warning says why, and none repeats it per module.
+    let scratch = Scratch::new("build-runs-out");
+    let slow = fake_go(&scratch, "go1.27.2", "sleep 5");
+    let limits = Limits {
+        build: Duration::from_millis(200),
+        ..quick()
+    };
+    let (degraded, analysed, keys) = run_with(&scratch, &slow, &["", "sub"], limits);
+    assert_eq!(degraded, [".", "sub"]);
+    assert!(analysed.is_empty());
+    assert_eq!(keys, vec![events::BUILD_FAILED]);
+
+    let scratch = Scratch::new("lock-runs-out");
+    let go = fake_go(&scratch, "go1.27.2", "touch \"$out\"; exit 0");
+    let lock = build::cache_dir(&scratch.0.join("home"), &helper(&scratch, "1.27.2"))
+        .join(build::BUILD_LOCK);
+    let held = super::lock::acquire(
+        &lock,
+        &|| Ok(false),
+        100,
+        Duration::from_millis(2),
+        &mut Events::default(),
+    )
+    .unwrap()
+    .held
+    .unwrap();
+    let limits = Limits {
+        lock_tries: 3,
+        lock_poll: Duration::from_millis(10),
+        ..Limits::default()
+    };
+    let (degraded, analysed, keys) = run_with(&scratch, &go, &["", "sub"], limits);
+    drop(held);
+    assert_eq!(degraded, [".", "sub"]);
+    assert!(analysed.is_empty());
+    assert_eq!(keys, vec![events::BUILD_LOCK_TIMED_OUT]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_helper_the_next_run_is_refused_too_degrades_no_anchor() {
+    // An old Go and a failed build hold for the next run as well: recorded,
+    // every run would read the whole repository's Go again for nothing.
+    for (version, build, key) in [
+        (
+            "go1.27.1",
+            "touch \"$out\"; exit 0",
+            events::TOOLCHAIN_TOO_OLD,
+        ),
+        (
+            "go1.27.2",
+            "echo 'go: broken' >&2; exit 1",
+            events::BUILD_FAILED,
+        ),
+    ] {
+        let scratch = Scratch::new("refused");
+        let go = fake_go(&scratch, version, build);
+        let (degraded, analysed, keys) = run_with(&scratch, &go, &["", "sub"], quick());
+        assert!(degraded.is_empty(), "{key}");
+        assert!(analysed.is_empty(), "{key}");
+        assert_eq!(keys, vec![key]);
+    }
+}
+
 #[test]
 fn build_output_is_shown_as_backslashreplace_shows_it() {
     use super::pytext::backslashed_text;
@@ -890,7 +1012,10 @@ fn a_build_that_prints_bytes_that_are_not_utf8_is_judged_by_its_exit() {
         "printf 'go: /srv/caf\\351/out\\n' >&2; exit 1",
     );
     let mut events = Events::default();
-    assert!(build::build_tool(&go, &helper, &home, &quick(), &mut events).is_none());
+    assert_eq!(
+        build::build_tool(&go, &helper, &home, &quick(), &mut events),
+        Err(NoHelper::Refused)
+    );
     assert_eq!(
         events.0[0].fields,
         vec![("stderr", Field::Text("go: /srv/caf\\xe9/out".into()))]
@@ -906,7 +1031,7 @@ fn a_build_that_prints_bytes_that_are_not_utf8_is_judged_by_its_exit() {
         "printf '\\351' >&2; echo built > \"$out\"; exit 0",
     );
     let mut events = Events::default();
-    assert!(build::build_tool(&go, &helper, &other, &quick(), &mut events).is_some());
+    assert!(build::build_tool(&go, &helper, &other, &quick(), &mut events).is_ok());
     assert!(events.0.is_empty());
 }
 
@@ -919,7 +1044,10 @@ fn a_cache_that_cannot_be_written_or_a_go_that_cannot_start_is_a_failed_build() 
     fs::write(&home, "").unwrap();
     let go = fake_go(&scratch, "go1.27.2", "touch \"$out\"; exit 0");
     let mut events = Events::default();
-    assert!(build::build_tool(&go, &helper, &home, &quick(), &mut events).is_none());
+    assert_eq!(
+        build::build_tool(&go, &helper, &home, &quick(), &mut events),
+        Err(NoHelper::Refused)
+    );
     let cache = home.join("go_gotypes-1.27.2");
     // The lock makes the cache's folder, and cannot (#3794).
     assert_eq!(
@@ -936,7 +1064,10 @@ fn a_cache_that_cannot_be_written_or_a_go_that_cannot_start_is_a_failed_build() 
     let missing = scratch.0.join("missing-go");
     let home = scratch.0.join("writable");
     let mut events = Events::default();
-    assert!(build::build_tool(&missing, &helper, &home, &quick(), &mut events).is_none());
+    assert_eq!(
+        build::build_tool(&missing, &helper, &home, &quick(), &mut events),
+        Err(NoHelper::Refused)
+    );
     assert_eq!(
         events.0[0].fields,
         vec![(
@@ -1192,7 +1323,10 @@ fn a_build_that_leaves_no_fresh_helper_is_warned_of_once() {
         let home = scratch.0.join("home");
         let go = fake_go(&scratch, "go1.27.2", build);
         let mut events = Events::default();
-        assert!(build::build_tool(&go, &helper, &home, &quick(), &mut events).is_none());
+        assert_eq!(
+            build::build_tool(&go, &helper, &home, &quick(), &mut events),
+            Err(NoHelper::Refused)
+        );
         let binary = home.join("go_gotypes-1.27.2/out").join(build::BINARY_NAME);
         assert_eq!(events.keys(), vec![events::BUILD_ARTIFACT_STALE], "{build}");
         assert_eq!(events.0[0].fields, vec![("artifact", Field::Path(binary))]);
@@ -1528,14 +1662,15 @@ fn the_cache_and_the_overlay_folder_are_absolute_whatever_home_and_tmpdir_say() 
     // file there instead (#3943 review).
     let cache = build::cache_dir(Path::new("relative-home"), Path::new("no-helper-here"));
     assert!(cache.is_absolute());
-    assert!(cache.ends_with(
-        Path::new("relative-home").join(cache.file_name().unwrap())
-    ));
+    assert!(cache.ends_with(Path::new("relative-home").join(cache.file_name().unwrap())));
     let base = overlay::absolute_or_as_is(PathBuf::from("relative-tmp"));
     assert!(base.is_absolute());
     assert!(base.ends_with("relative-tmp"));
     let already = std::env::temp_dir();
-    assert_eq!(overlay::absolute_or_as_is(already.clone()), std::path::absolute(&already).unwrap());
+    assert_eq!(
+        overlay::absolute_or_as_is(already.clone()),
+        std::path::absolute(&already).unwrap()
+    );
 }
 
 #[test]
@@ -1625,4 +1760,3 @@ fn spawning_a_script_retries_transient_etxtbsy_and_gives_up_when_held() {
         other => panic!("expected ETXTBSY while writable fd stays open, got {other:?}"),
     }
 }
-

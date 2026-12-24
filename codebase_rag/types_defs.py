@@ -79,6 +79,15 @@ class FunctionMatch(TypedDict):
     line_number: int
 
 
+class GoTypesOwedRecord(TypedDict):
+    """The Go modules owed a type check, as the state file holds them
+    (go_types_owed.py); its keys are `cs.GoTypesOwedKey`."""
+
+    version: int
+    retry: list[str]
+    unchecked: list[str]
+
+
 class MgclientProbeRequest(TypedDict):
     """One Memgraph probe, as the parent hands it to the probe's own process."""
 
@@ -1557,10 +1566,29 @@ class LanguageQueries(TypedDict):
     parser: Parser
 
 
+class RetrievalHopInput(TypedDict):
+    step: int
+    type: str
+    query: str
+    extract: NotRequired[str]
+    depends_on: NotRequired[list[int]]
+    notes: NotRequired[str]
+
+
 # float admits find_duplicate_code's 0-1 similarity threshold (issue #1342).
 # bool is listed for documentation only, being already a subtype of int, and
 # structural_replace's dry_run default has relied on that since it was added.
-MCPToolArguments = dict[str, str | int | float | bool | dict[str, str] | None]
+MCPToolArguments = dict[
+    str,
+    str
+    | int
+    | float
+    | bool
+    | dict[str, str]
+    | list[str]
+    | list[RetrievalHopInput]
+    | None,
+]
 
 
 class MCPInputSchemaProperty(TypedDict, total=False):
@@ -1569,7 +1597,10 @@ class MCPInputSchemaProperty(TypedDict, total=False):
     default: str | int | float | bool
     # JSON Schema's lower bound for a number, enforced by the MCP layer.
     minimum: int
-    items: dict[str, str]
+    maximum: int
+    minItems: int
+    maxItems: int
+    items: dict[str, JsonValue]
     # JSON Schema's key for the value type of an object used as a map.
     additionalProperties: dict[str, str]
 
@@ -2415,13 +2446,20 @@ AfterWrite = Callable[[list[str]], Awaitable[str]]
 
 
 class ReingestReport(NamedTuple):
-    """What one GraphUpdater.reingest() call touched (issue #1524)."""
+    """What one GraphUpdater.reingest() call touched (issue #1524).
+
+    `deferred` names the Go files the call left as the graph held them, as
+    the Rust engine's read of their package ahead of the re-parse was not
+    the bytes the call re-parses; each is marked for the next sync, and a
+    caller that can re-ingests it again once it reads alike (#3988 review).
+    """
 
     reparsed: tuple[str, ...]
     affected: tuple[str, ...]
     removed: tuple[str, ...]
     skipped: tuple[str, ...]
     elapsed_ms: float
+    deferred: tuple[str, ...] = ()
 
 
 class RelationshipSchema(NamedTuple):

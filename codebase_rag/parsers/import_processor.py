@@ -81,6 +81,7 @@ from .js_ts.commonjs_exports import (
     LocalBindings,
     commonjs_export_bindings,
     is_commonjs_module,
+    is_object_export_assignment,
 )
 from .js_ts.module_paths import (
     discover_js_workspace_packages,
@@ -89,6 +90,7 @@ from .js_ts.module_paths import (
 )
 from .js_ts.reexports import (
     JsExport,
+    JsMemberExport,
     JsNamespaceExport,
     follow_js_reexports,
     js_ts_module_qn,
@@ -2715,6 +2717,7 @@ class ImportProcessor:
         "php_class_module",
         "js_ts_bare_imports",
         "js_ts_package_imports",
+        "js_member_imports",
         "_tsconfig_rules",
         "_tsconfig_extended_keys",
         "_tsconfig_extended_digests",
@@ -3009,6 +3012,10 @@ class ImportProcessor:
         # JS/TS non-standard-scheme names (trie-eligible) vs external package names (never bind locally).
         self.js_ts_bare_imports: dict[str, set[str]] = {}
         self.js_ts_package_imports: dict[str, set[str]] = {}
+        # JS/TS locals bound by property destructuring (`const { default: fn } =
+        # require("./obj")`), so `.default` reads the property rather than an ES
+        # default import of `export =`.
+        self.js_member_imports: dict[str, set[str]] = {}
         # The rules a JS/TS import resolves by, read from the tsconfig and
         # jsconfig files and from every package.json on first use, and again
         # after `reset_js_resolution_rules`: the watcher and the MCP server
@@ -3311,6 +3318,7 @@ class ImportProcessor:
         self.drop_php_classes_for_module(module_qn)
         self.js_ts_bare_imports.pop(module_qn, None)
         self.js_ts_package_imports.pop(module_qn, None)
+        self.js_member_imports.pop(module_qn, None)
         # A re-parse that drops a fallback import must not leave the binding
         # it removed standing beside the one that remains.
         self.python_import_rebinds.pop(module_qn, None)
@@ -5497,8 +5505,9 @@ class ImportProcessor:
         known_module_paths: Mapping[str, str] | None = None,
         site: PropertyDict | None = None,
     ) -> str:
-        if full_name.endswith(cs.IMPORT_DEFAULT_SUFFIX):
-            return full_name[: -len(cs.IMPORT_DEFAULT_SUFFIX)]
+        for suffix in (cs.IMPORT_DEFAULT_SUFFIX, cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX):
+            if full_name.endswith(suffix):
+                return full_name[: -len(suffix)]
 
         # A namespace import, `export *` or bare `require` binds the module
         # itself, so a real module under the full name is the target. Probing
@@ -7265,6 +7274,7 @@ class ImportProcessor:
         self, captures: dict, module_qn: str, root_node: Node
     ) -> None:
         declarations: list[Node] = []
+        bindings: LocalBindings | None = None
         for import_node in captures.get(cs.CAPTURE_IMPORT, []):
             if import_node.type == cs.TS_IMPORT_STATEMENT:
                 self._parse_js_import_statement(import_node, module_qn)
@@ -7273,7 +7283,9 @@ class ImportProcessor:
                 cs.TS_LEXICAL_DECLARATION,
                 cs.TS_VARIABLE_DECLARATION,
             ):
-                self._parse_js_require(import_node, module_qn)
+                bindings = self._parse_js_require(
+                    import_node, module_qn, root_node, bindings
+                )
                 declarations.append(import_node)
 
             elif import_node.type == cs.TS_EXPORT_STATEMENT:
@@ -7308,14 +7320,17 @@ class ImportProcessor:
             # A plain name (`const x = U`) or an array pattern destructures
             # no key, and only a bare `U` can be the imported name itself.
             namespace = safe_decode_text(value_node)
-            module = bindings.get(namespace) if namespace else None
-            if module is None:
+            if not namespace or (module := bindings.get(namespace)) is None:
                 continue
             is_package = namespace in self.js_ts_package_imports.get(current_module, ())
+            is_member = self.binds_js_whole_module(
+                current_module, namespace
+            ) or self.is_js_member_import(current_module, namespace)
             for local, imported in _js_destructured_names(name_node):
                 bindings[local] = f"{module}{cs.SEPARATOR_DOT}{imported}"
                 self._record_import_site(current_module, local, decl_node, imported)
                 self._note_js_package_import(current_module, local, is_package)
+                self._note_js_member_import(current_module, local, is_member)
 
     def _record_commonjs_export_bindings(self, root_node: Node, module_qn: str) -> None:
         """Record what a CommonJS module publishes as its export table.
@@ -7340,7 +7355,12 @@ class ImportProcessor:
                     f"{module_qn}{cs.SEPARATOR_DOT}{found.binding}", local=True
                 )
             elif (target := imports.get(found.binding)) is not None:
-                published[name] = JsExport(target, local=False)
+                export_cls = (
+                    JsMemberExport
+                    if self.is_js_member_import(module_qn, found.binding)
+                    else JsExport
+                )
+                published[name] = export_cls(target, local=False)
         if published:
             self.js_export_bindings.setdefault(module_qn, {}).update(published)
 
@@ -7765,6 +7785,38 @@ class ImportProcessor:
             return module_qn
         return f"{module_qn}{cs.SEPARATOR_DOT}{cs.JS_INDEX_STEM}"
 
+    def _record_js_default_import(
+        self,
+        child: Node,
+        clause_node: Node,
+        source_module: str,
+        current_module: str,
+        is_aliased_scheme: bool,
+        is_package: bool,
+    ) -> None:
+        statement = clause_node.parent or clause_node
+        imported_name = safe_decode_with_fallback(child)
+        is_require = clause_node.type == cs.TS_IMPORT_REQUIRE_CLAUSE
+        suffix = (
+            cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX
+            if is_require
+            else cs.IMPORT_DEFAULT_SUFFIX
+        )
+        site_name = (
+            cs.TS_EXPORT_ASSIGNMENT_TOKEN if is_require else cs.TS_EXPORT_DEFAULT
+        )
+        self.import_mapping[current_module][imported_name] = f"{source_module}{suffix}"
+        self._record_import_site(current_module, imported_name, statement, site_name)
+        self._note_js_bare_import(current_module, imported_name, is_aliased_scheme)
+        self._note_js_package_import(current_module, imported_name, is_package)
+        self._note_js_member_import(current_module, imported_name, False)
+        logger.debug(
+            "JS default import: {name} -> {module}{suffix}",
+            name=imported_name,
+            module=source_module,
+            suffix=suffix,
+        )
+
     def _parse_js_import_clause(
         self,
         clause_node: Node,
@@ -7778,21 +7830,13 @@ class ImportProcessor:
         statement = clause_node.parent or clause_node
         for child in clause_node.children:
             if child.type == cs.TS_IDENTIFIER:
-                imported_name = safe_decode_with_fallback(child)
-                self.import_mapping[current_module][imported_name] = (
-                    f"{source_module}{cs.IMPORT_DEFAULT_SUFFIX}"
-                )
-                self._record_import_site(
-                    current_module, imported_name, statement, cs.TS_EXPORT_DEFAULT
-                )
-                self._note_js_bare_import(
-                    current_module, imported_name, is_aliased_scheme
-                )
-                self._note_js_package_import(current_module, imported_name, is_package)
-                logger.debug(
-                    "JS default import: {name} -> {module}.default",
-                    name=imported_name,
-                    module=source_module,
+                self._record_js_default_import(
+                    child,
+                    clause_node,
+                    source_module,
+                    current_module,
+                    is_aliased_scheme,
+                    is_package,
                 )
 
             elif child.type == cs.TS_NAMED_IMPORTS:
@@ -7828,6 +7872,19 @@ class ImportProcessor:
         elif names := self.js_ts_package_imports.get(current_module):
             names.discard(local_name)
 
+    def _note_js_member_import(
+        self, current_module: str, local_name: str, is_member: bool
+    ) -> None:
+        if is_member:
+            self.js_member_imports.setdefault(current_module, set()).add(local_name)
+        elif names := self.js_member_imports.get(current_module):
+            names.discard(local_name)
+
+    def is_js_member_import(self, module_qn: str, local_name: str) -> bool:
+        """Whether `local_name` in `module_qn` was bound by destructuring a
+        property out of a CommonJS `require()` or module object."""
+        return local_name in self.js_member_imports.get(module_qn, ())
+
     def _record_js_named_import(
         self,
         specifier: Node,
@@ -7851,6 +7908,7 @@ class ImportProcessor:
         self._record_import_site(current_module, local_name, statement, imported_name)
         self._note_js_bare_import(current_module, local_name, is_aliased_scheme)
         self._note_js_package_import(current_module, local_name, is_package)
+        self._note_js_member_import(current_module, local_name, False)
         logger.debug(
             "JS named import: {local} -> {module}.{name}",
             local=local_name,
@@ -7880,13 +7938,20 @@ class ImportProcessor:
             cs.IMPORTED_NAME_WILDCARD,
         )
         self._note_js_package_import(current_module, namespace_name, is_package)
+        self._note_js_member_import(current_module, namespace_name, False)
         logger.debug(
             "JS namespace import: {name} -> {module}",
             name=namespace_name,
             module=source_module,
         )
 
-    def _parse_js_require(self, decl_node: Node, current_module: str) -> None:
+    def _parse_js_require(
+        self,
+        decl_node: Node,
+        current_module: str,
+        root_node: Node,
+        bindings: LocalBindings | None,
+    ) -> LocalBindings | None:
         for declarator in decl_node.children:
             if declarator.type != cs.TS_VARIABLE_DECLARATOR:
                 continue
@@ -7908,15 +7973,27 @@ class ImportProcessor:
             ):
                 continue
             arg = next((a for a in args_node.children if a.type == cs.TS_STRING), None)
-            if arg is not None:
-                self._bind_js_require(name_node, arg, decl_node, current_module)
+            if arg is None:
+                continue
+            bindings = bindings or LocalBindings(root_node)
+            if (base := bindings.loader_base(func_node)) is None:
+                continue
+            self._bind_js_require(name_node, arg, decl_node, current_module, base)
+        return bindings
 
     def _bind_js_require(
-        self, name_node: Node, arg: Node, decl_node: Node, current_module: str
+        self,
+        name_node: Node,
+        arg: Node,
+        decl_node: Node,
+        current_module: str,
+        base: str = cs.PATH_CURRENT_DIR,
     ) -> None:
         # A CommonJS `require()` reads a dual-package exports map from the
         # require side.
-        require_text = safe_decode_with_fallback(arg).strip("'\"")
+        require_text = _rebased_js_specifier(
+            safe_decode_with_fallback(arg).strip("'\""), base
+        )
         target = self._resolve_js_import_target(require_text, current_module, True)
         resolved_module = target.module_qn
         self._note_unresolved_js_specifier(current_module, require_text, target)
@@ -7926,6 +8003,7 @@ class ImportProcessor:
             self.import_mapping[current_module][var_name] = resolved_module
             self._record_import_site(current_module, var_name, decl_node)
             self._note_js_package_import(current_module, var_name, target.is_package)
+            self._note_js_member_import(current_module, var_name, False)
             logger.debug(ls.IMP_JS_REQUIRE, var=var_name, module=resolved_module)
         elif name_node.type == cs.TS_OBJECT_PATTERN:
             # `const { writeFileSync } = require('fs')` / `{ x: y }`: bind each
@@ -7935,6 +8013,7 @@ class ImportProcessor:
                 self.import_mapping[current_module][local] = full
                 self._record_import_site(current_module, local, decl_node, imported)
                 self._note_js_package_import(current_module, local, target.is_package)
+                self._note_js_member_import(current_module, local, True)
                 logger.debug(ls.IMP_JS_REQUIRE, var=local, module=full)
 
     def _js_statement_source(
@@ -7943,9 +8022,11 @@ class ImportProcessor:
         # The statement's source string (`from './x'`) and what it resolves
         # to; None when the statement names no source at all.
         for child in statement.children:
-            if child.type == cs.TS_STRING:
-                source_text = safe_decode_with_fallback(child).strip("'\"")
-                target = self._resolve_js_import_target(source_text, module_qn)
+            require = child.type == cs.TS_IMPORT_REQUIRE_CLAUSE
+            literal = child.child_by_field_name(cs.FIELD_SOURCE) if require else child
+            if literal is not None and literal.type == cs.TS_STRING:
+                source_text = safe_decode_with_fallback(literal).strip("'\"")
+                target = self._resolve_js_import_target(source_text, module_qn, require)
                 self._note_unresolved_js_specifier(module_qn, source_text, target)
                 return source_text, target
         return None
@@ -7959,7 +8040,8 @@ class ImportProcessor:
             return
         is_aliased_scheme = _has_aliased_scheme(source_text)
         if not any(
-            child.type == cs.TS_IMPORT_CLAUSE and _js_clause_binds(child)
+            child.type in (cs.TS_IMPORT_CLAUSE, cs.TS_IMPORT_REQUIRE_CLAUSE)
+            and _js_clause_binds(child)
             for child in import_node.children
         ):
             # `import "./instrument"` or `import {} from "./instrument"`:
@@ -7967,7 +8049,7 @@ class ImportProcessor:
             self._record_js_side_effect_import(module_qn, target.module_qn, import_node)
             return
         for child in import_node.children:
-            if child.type == cs.TS_IMPORT_CLAUSE:
+            if child.type in (cs.TS_IMPORT_CLAUSE, cs.TS_IMPORT_REQUIRE_CLAUSE):
                 self._parse_js_import_clause(
                     child,
                     target.module_qn,
@@ -8065,6 +8147,7 @@ class ImportProcessor:
             export_node,
             original_name,
         )
+        self._note_js_member_import(current_module, exported_name, False)
         logger.debug(
             "JS re-export: {exported} -> {module}.{original}",
             exported=exported_name,
@@ -8081,6 +8164,16 @@ class ImportProcessor:
         site = self._import_sites.get(module_qn, {}).get(local_name)
         return site is not None and _js_binds_whole_module(site)
 
+    def js_import_site_start(
+        self, module_qn: str, local_name: str
+    ) -> tuple[int, int] | None:
+        """1-based (line, col) where `local_name`'s import declaration begins."""
+        site = self._import_sites.get(module_qn, {}).get(local_name)
+        if site is None:
+            return None
+        line, col = _site_start(site)
+        return (line, col) if line else None
+
     @staticmethod
     def names_js_aliased_scheme(qn: str) -> bool:
         """Whether a JS/TS import's target qn is a non-standard scheme's.
@@ -8095,6 +8188,9 @@ class ImportProcessor:
         qn: str,
         module_paths: Mapping[str, Path],
         function_registry: FunctionRegistryTrieProtocol,
+        *,
+        member: bool = False,
+        require_exported: bool = False,
     ) -> str:
         """Where a JS/TS import of `qn` leads through the barrels re-exporting
         it; see `js_ts.reexports.follow_js_reexports`."""
@@ -8105,6 +8201,9 @@ class ImportProcessor:
             module_paths,
             function_registry,
             self._js_missing_file_modules,
+            member=member,
+            member_imports=self.js_member_imports,
+            require_exported=require_exported,
         )
 
     def follow_module_reexports(
@@ -8112,6 +8211,8 @@ class ImportProcessor:
         qn: str,
         module_paths: Mapping[str, Path],
         function_registry: FunctionRegistryTrieProtocol,
+        *,
+        member: bool = False,
     ) -> str:
         """Where `qn` leads through the modules re-exporting it, by the rule
         of the language its module is written in.
@@ -8123,7 +8224,9 @@ class ImportProcessor:
         """
         module_qn, separator, _name = qn.rpartition(cs.SEPARATOR_DOT)
         if separator and js_ts_module_qn(module_qn, module_paths) is not None:
-            return self.follow_js_reexports(qn, module_paths, function_registry)
+            return self.follow_js_reexports(
+                qn, module_paths, function_registry, member=member
+            )
         return follow_reexports(qn, self.import_mapping, function_registry)
 
     def follow_js_default_import(
@@ -8131,6 +8234,8 @@ class ImportProcessor:
         qn: str,
         module_paths: Mapping[str, Path],
         function_registry: FunctionRegistryTrieProtocol,
+        *,
+        member: bool = False,
     ) -> str:
         """The definition a default import names, or `qn` unchanged.
 
@@ -8140,9 +8245,16 @@ class ImportProcessor:
         default. Read as `<module>.default`, a default-imported class typed
         nothing and was visible to no fallback (issue #3179).
         """
-        if not qn.endswith(cs.IMPORT_DEFAULT_SUFFIX) or qn in function_registry:
+        if (
+            not qn.endswith(
+                (cs.IMPORT_DEFAULT_SUFFIX, cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX)
+            )
+            or qn in function_registry
+        ):
             return qn
-        followed = self.follow_js_reexports(qn, module_paths, function_registry)
+        followed = self.follow_js_reexports(
+            qn, module_paths, function_registry, member=member
+        )
         return followed if followed in function_registry else qn
 
     def _record_js_export_bindings(
@@ -8166,6 +8278,14 @@ class ImportProcessor:
                 exported[cs.TS_EXPORT_DEFAULT] = JsExport(
                     f"{module_qn}{cs.SEPARATOR_DOT}{local}", local=True
                 )
+        if is_object_export_assignment(statement):
+            # TypeScript lowers export = { ... } to module.exports. The
+            # CommonJS reader records the members and their aliases, so
+            # make its table the namespace an import assignment reads
+            # under `=` without colliding with a `default` property.
+            exported[cs.TS_EXPORT_ASSIGNMENT_TOKEN] = JsNamespaceExport(
+                module_qn, local=False
+            )
         for local, name in _js_export_specifiers(statement):
             if not reexport:
                 exported[name] = JsExport(

@@ -1255,6 +1255,12 @@ impl PyEngine {
         read: Option<&PyGoRead>,
     ) -> PyResult<Bound<'py, PyTuple>> {
         let tree_rules = rules.map(rules_from).transpose()?;
+        // One folder for the read's check, the fold and every stage after it
+        // on the handle: a relative root resolved again once the interpreter
+        // lock is released would follow another thread's move to another
+        // working folder, and fold that checkout's files under a read the
+        // check accepted for this one.
+        let root = std::path::absolute(&root).unwrap_or(root);
         let (parameters, fields) = members;
         let groups = Groups { parameters, fields };
         let only: Option<BTreeSet<String>> = rows_paths.map(|paths| paths.into_iter().collect());

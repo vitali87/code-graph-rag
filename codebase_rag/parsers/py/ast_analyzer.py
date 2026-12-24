@@ -23,6 +23,7 @@ from ..js_ts.utils import find_method_in_ast as find_js_method_in_ast
 from ..utils import (
     follow_reexports,
     get_cached_query,
+    module_qn_for_entity,
     safe_decode_text,
     sorted_captures,
 )
@@ -1465,6 +1466,48 @@ else:
     _AstBase = object
 
 
+def _in_first_comprehension_iterable(node: Node, comprehension: Node) -> bool:
+    # In Python 3, only the outermost `for_in_clause`'s iterable expression is
+    # evaluated in the enclosing scope; all comprehension targets shadow outer
+    # names inside the body, filters, and subsequent clauses.
+    first_for = next(
+        (c for c in comprehension.named_children if c.type == cs.TS_PY_FOR_IN_CLAUSE),
+        None,
+    )
+    if first_for is None:
+        return False
+    first_right = first_for.child_by_field_name(cs.FIELD_RIGHT)
+    return (
+        first_right is not None
+        and first_right.start_byte <= node.start_byte
+        and node.end_byte <= first_right.end_byte
+    )
+
+
+def _scope_bindings_if_active(
+    scope: Node,
+    child: Node,
+    node: Node,
+    import_map: dict[str, str],
+    in_nested_fn: bool,
+) -> tuple[set[str] | frozenset[str] | None, bool]:
+    scope_type = scope.type
+    if scope_type in cs.PY_COMPREHENSION_TYPES and not _in_first_comprehension_iterable(
+        node, scope
+    ):
+        return _inner_scope_bindings(scope), True
+    is_body = child == scope.child_by_field_name(cs.FIELD_BODY)
+    if not is_body:
+        return None, False
+    if scope_type == cs.TS_PY_LAMBDA:
+        return _inner_scope_bindings(scope), True
+    if scope_type == cs.TS_PY_FUNCTION_DEFINITION:
+        return _locally_bound_names(scope, import_map), True
+    if scope_type == cs.TS_PY_CLASS_DEFINITION and not in_nested_fn:
+        return _locally_bound_names(scope, import_map), False
+    return None, False
+
+
 class PythonAstAnalyzerMixin(_AstBase):
     __slots__ = ()
 
@@ -1473,6 +1516,24 @@ class PythonAstAnalyzerMixin(_AstBase):
         import_map = self.import_processor.import_mapping.get(module_qn) or {}
         pkg_roots = self.import_processor.python_dotted_package_roots.get(module_qn)
         return local_names(caller, import_map, pkg_roots)
+
+    def is_name_shadowed_at(self, node: Node, name: str, module_qn: str) -> bool:
+        """Whether `name` at `node`'s position is shadowed by an enclosing
+        comprehension, lambda, function, or class-body binding (Greptile P1,
+        #4131)."""
+        import_map = self.import_processor.import_mapping.get(module_qn) or {}
+        in_nested_fn = False
+        child = node
+        scope = node.parent
+        while scope is not None:
+            bindings, enters_fn = _scope_bindings_if_active(
+                scope, child, node, import_map, in_nested_fn
+            )
+            if bindings is not None and name in bindings:
+                return True
+            in_nested_fn = in_nested_fn or enters_fn
+            child, scope = scope, scope.parent
+        return False
 
     def rebound_receivers(self, caller: Node) -> frozenset[str]:
         """`rebound_receivers` of the caller."""
@@ -2771,12 +2832,22 @@ class PythonAstAnalyzerMixin(_AstBase):
                 return None
 
     def _find_class_node(self, class_qn: str) -> Node | None:
-        # Locate a class definition node from its qualified name so cross-class
-        # attribute/property types resolve when handling chained calls.
+        # Locate a class definition node from its qualified name (including
+        # nested classes such as `module.Model.Status`) so cross-class
+        # attribute/property/enum lookups resolve cleanly.
         module_qn, _, class_name = class_qn.rpartition(cs.SEPARATOR_DOT)
         if not module_qn:
             return None
         file_path = self.module_qn_to_file_path.get(module_qn)
+        nested_parts: list[str] | None = None
+        if not file_path:
+            origin = module_qn_for_entity(class_qn, self.module_qn_to_file_path)
+            if not origin:
+                return None
+            file_path = self.module_qn_to_file_path.get(origin)
+            nested_parts = class_qn.removeprefix(f"{origin}{cs.SEPARATOR_DOT}").split(
+                cs.SEPARATOR_DOT
+            )
         if not file_path or not (entry := self.ast_cache.load(file_path)):
             return None
         root_node, language = entry
@@ -2785,7 +2856,10 @@ class PythonAstAnalyzerMixin(_AstBase):
         class_query = self.queries[cs.SupportedLanguage.PYTHON][cs.QUERY_KEY_CLASSES]
         if not class_query:
             return None
-        return self._definition_indexes(root_node).class_node(class_name, class_query)
+        index = self._definition_indexes(root_node)
+        if nested_parts is not None:
+            return index.qualified_class_node(nested_parts, class_query)
+        return index.class_node(class_name, class_query)
 
     def _find_callable_ast_node(self, qn: str) -> Node | None:
         # Dispatch on the registry label: a FUNCTION qn is module.func (module is

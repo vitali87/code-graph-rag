@@ -72,6 +72,18 @@ GO_FRONTEND_DEGRADED_RETRY = (
     "OVERRIDES and calls are matched by name this run, and their {count} Go "
     "file(s) are marked in the cache, so the next update reads them again"
 )
+GO_TYPES_OWED_CHECKED = (
+    "Go type check covers module(s) {modules} that an earlier run linked by "
+    "name: their {count} Go file(s) are read again"
+)
+GO_TYPES_OWED_UNREADABLE = (
+    "The record of Go modules owed a type check at {path} cannot be used "
+    "({error}); read as owing none"
+)
+GO_TYPES_OWED_SAVE_FAILED = (
+    "Could not save the record of Go modules owed a type check at {path}: "
+    "{error}; their files are read again only while the hash cache marks them"
+)
 GO_FRONTEND_NO_FACTS = (
     "Go frontend produced no facts; every join falls back to tree-sitter. "
     "Tool diagnostics:\n{stderr}"
@@ -130,7 +142,6 @@ TRUNCATED_SYMBOL_NAME = (
     "indexed under a truncated name and its callers will not resolve to it "
     "(issue #1810)"
 )
-
 # Build logs
 BUILD_BINARY = "Building binary: {name}"
 # Not the grammar-bindings BUILD_SUCCESS / BUILD_FAILED above: those name a

@@ -157,6 +157,7 @@ class _Memgraph(_StatefulIngestor):
                         cs.KEY_RUN_ID: run_id,
                         cs.KEY_OWNER_HOST: owner.get(cs.KEY_OWNER_HOST),
                         cs.KEY_OWNER_PID: owner.get(cs.KEY_OWNER_PID),
+                        cs.KEY_OWNER_TOKEN: owner.get(cs.KEY_OWNER_TOKEN),
                     }
                 )
             return rows
@@ -208,12 +209,23 @@ class _Memgraph(_StatefulIngestor):
             if token == params[cs.KEY_OWNER_TOKEN]:
                 self._clear(run)
             return
-        if params and query == cq.CYPHER_RETIRE_STRANDED_RUN:
+        if params and query in (
+            cq.CYPHER_RETIRE_STRANDED_RUN,
+            cq.CYPHER_RETIRE_STRANDED_RUN_WITH_TOKEN,
+        ):
             run = self._run(params)
             owner = self.owners.get(run, {})
-            if all(
-                owner.get(key) == params[key]
-                for key in (cs.KEY_OWNER_HOST, cs.KEY_OWNER_PID)
+            expected_token = (
+                params[cs.KEY_OWNER_TOKEN]
+                if query == cq.CYPHER_RETIRE_STRANDED_RUN_WITH_TOKEN
+                else None
+            )
+            if (
+                all(
+                    owner.get(key) == params[key]
+                    for key in (cs.KEY_OWNER_HOST, cs.KEY_OWNER_PID)
+                )
+                and owner.get(cs.KEY_OWNER_TOKEN) == expected_token
             ):
                 self._clear(run)
             return
@@ -459,7 +471,8 @@ class TestAFullSyncRetiresRunsItSupersedes:
         # As on Linux. On macOS and Windows the host's name is the hostname
         # alone, so nothing is retired there (review of PR #3496).
         with patch(
-            "codebase_rag.sync_guard.process_table_identified", return_value=True
+            "codebase_rag.utils.process_owner.process_table_identified",
+            return_value=True,
         ):
             yield
 

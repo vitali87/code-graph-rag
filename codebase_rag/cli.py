@@ -94,6 +94,7 @@ from .stack import StackManager
 from .stack.cli import cli as daemon_cli
 from .stack.constants import SERVICE_MEMGRAPH, SERVICE_QDRANT, StackState
 from .stack.manager import StackError
+from .sync_guard import FINISHED_SYNC_TOKENS as _FINISHED_SYNC_TOKENS
 from .sync_guard import RUNNING_SYNC_TOKENS as _RUNNING_SYNC_TOKENS
 from .sync_guard import OwnerCheck as _OwnerCheck
 from .sync_guard import SyncRefusedError, mark_sync_incomplete, release_project_claim
@@ -135,7 +136,12 @@ from .utils.path_utils import (
     root_proven_missing,
     unwritable_output_reason,
 )
-from .utils.process_owner import pid_may_be_running, process_host
+from .utils.process_owner import (
+    pid_may_be_running,
+    process_host,
+    process_table_identified,
+    recorded_process_has_exited,
+)
 from .utils.terminal_console import terminal_aware_console
 from .workspaces import WorkspaceConfig, WorkspaceError, load_workspace
 from .workspaces.cli import cli as workspace_cli
@@ -1065,24 +1071,30 @@ def _exit_if_syncing_home_or_root(repo: Path, assume_yes: bool) -> None:
 def _stopped_sync_token(owner: ResultRow) -> str | None:
     """The marker's owner token if the CLI sync that wrote it provably stopped.
 
-    Only a sync in this process table can be checked: one whose process is
-    gone, or one of this process's own that has returned. A marker from
-    another host, from a live process, or from before markers named their
-    owner is kept, since it may guard a graph that sync is still writing.
+    Only a sync in this process table (or from an earlier boot of this same
+    Mac) can be checked: one whose process is gone, or one of this process's
+    own that has returned. A marker from another host, from a live process, or
+    from before markers named their owner or machine identity is kept, since it
+    may guard a graph that sync is still writing.
     """
     pid = owner.get(cs.KEY_OWNER_PID)
     token = owner.get(cs.KEY_OWNER_TOKEN)
+    host = owner.get(cs.KEY_OWNER_HOST)
     if (
-        owner.get(cs.KEY_OWNER_HOST) != process_host()
+        not isinstance(host, str)
         or not isinstance(pid, int)
         or not isinstance(token, str)
     ):
         return None
-    if pid == os.getpid():
-        stopped = token not in _RUNNING_SYNC_TOKENS
-    else:
-        stopped = not pid_may_be_running(pid)
-    return token if stopped else None
+    if host == process_host():
+        if pid == os.getpid():
+            stopped = token not in _RUNNING_SYNC_TOKENS and (
+                process_table_identified() or token in _FINISHED_SYNC_TOKENS
+            )
+        else:
+            stopped = process_table_identified() and not pid_may_be_running(pid)
+        return token if stopped else None
+    return token if recorded_process_has_exited(host, pid) else None
 
 
 def _clear_stopped_sync_marker(ingestor: MemgraphIngestor, project_name: str) -> bool:

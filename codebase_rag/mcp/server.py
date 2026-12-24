@@ -38,6 +38,7 @@ from codebase_rag.mcp.tools import (
 from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.services.llm import LazyCypherGenerator
 from codebase_rag.types_defs import (
+    JsonValue,
     MCPHandlerType,
     MCPInputSchema,
     MCPInputSchemaProperty,
@@ -272,8 +273,16 @@ def _callable_handler(
     return handler_info
 
 
+def _plain_item(value: JsonValue) -> JsonValue:
+    if isinstance(value, dict):
+        return {str(k): _plain_item(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_plain_item(v) for v in value]
+    return str(value) if isinstance(value, str) else value
+
+
 def _plain_schema_property(prop: MCPInputSchemaProperty) -> MCPInputSchemaProperty:
-    out: MCPInputSchemaProperty = {}
+    out = prop.copy()
     if "type" in prop:
         out["type"] = str(prop["type"])
     if "description" in prop:
@@ -281,10 +290,8 @@ def _plain_schema_property(prop: MCPInputSchemaProperty) -> MCPInputSchemaProper
     if "default" in prop:
         default = prop["default"]
         out["default"] = str(default) if isinstance(default, str) else default
-    if "minimum" in prop:
-        out["minimum"] = prop["minimum"]
     if "items" in prop:
-        out["items"] = {str(k): str(v) for k, v in prop["items"].items()}
+        out["items"] = {str(k): _plain_item(v) for k, v in prop["items"].items()}
     if "additionalProperties" in prop:
         out["additionalProperties"] = {
             str(k): str(v) for k, v in prop["additionalProperties"].items()

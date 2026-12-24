@@ -116,12 +116,14 @@ cgr daemon up
 | `get_code_snippet` | Retrieve source code for a function, class, or method by its qualified name. Returns the source code, file path, line numbers, and docstring. |
 | `surgical_replace_code` | Surgically replace an exact code block in a file using diff-match-patch. Only modifies the exact target block, leaving the rest unchanged. After a successful write on an indexed project, the touched files are re-ingested and a structural delta is appended to the result as JSON: symbols added, removed and renamed, callers left dangling, call sites passing too many arguments, signature changes with a verdict per call site, new duplicates of existing functions, new import cycles, and the tests reaching the edited symbols. A project that is not indexed appends nothing, and a failed analysis appends an error note instead of a delta. Read it before the next edit. A write that leaves the file unparsable leads its result with the parse error, and the delta lists it in parse_errors. |
 | `read_file` | Read the contents of a file from the project. Supports pagination for large files. |
+| `author_markdown` | Review live Markdown in the server root, select an existing document, and find repeated goals across files. Requires treesitter-full. Preview an append, sync or consolidation. Show the diff and get explicit approval before repeating the same call with apply_preview set to its preview_id. One transaction covers all affected files. |
 | `write_file` | Write content to a file, creating it if it doesn't exist. Recorded in edit history so it can be reversed with `edits_undo`. After a successful write on an indexed project, the touched files are re-ingested and a structural delta is appended to the result as JSON: symbols added, removed and renamed, callers left dangling, call sites passing too many arguments, signature changes with a verdict per call site, new duplicates of existing functions, new import cycles, and the tests reaching the edited symbols. A project that is not indexed appends nothing, and a failed analysis appends an error note instead of a delta. Read it before the next edit. A write that leaves the file unparsable leads its result with the parse error, and the delta lists it in parse_errors. |
 | `delete_file` | Safely delete a file in the repository inside one undoable transaction. When the project is indexed, inspects live IMPORTS and CALLS edges into the file and refuses with the structured `usages` list unless `force` is true. Refuses paths outside the repository root, under `.git`, or matching sensitive-path rules. Re-ingests the deletion into the graph and returns the structural delta alongside `transaction_id`. Set `dry_run` to preview without deleting. |
 | `move_file` | Atomically move or rename a file inside the repository in one undoable transaction. Creates destination parent directories as needed, refuses to overwrite an existing destination unless `overwrite` is true, optionally retargets Python and JS/TS imports referencing the moved module (default `rewrite_imports=true`) behind a parse gate, re-ingests the moved and rewritten files into the graph, and returns the structural delta alongside `transaction_id`. Set `dry_run` to preview. |
 | `edits_show` | List the most recent recorded edit transactions for this repository, newest first, with transaction IDs, timestamps, touched files, and verification status. Set `include_diff` to true to include each transaction's unified diff. |
 | `edits_undo` | Reverse the last `count` recorded edit transactions for this repository, newest first, stopping at the first file that changed on disk since it was edited. Re-ingests every restored or removed file into the graph so subsequent graph queries immediately see the reverted state. |
 | `list_directory` | List contents of a directory in the project. |
+| `intelligent_code_search` | Follow an ordered graph and semantic retrieval plan in one project. Returns per-hop results, merged provenance, final hits and any partial failure. Without a plan, try exact symbol lookup then semantic search. |
 | `semantic_search` | Performs a semantic search for functions based on a natural language query describing their purpose, returning a list of potential matches with similarity scores. Requires the 'semantic' extra to be installed. Pass `project` to restrict results to one indexed project; use list_projects for the available names. Omit it to search them all. |
 | `structural_search` | Search code structurally by AST pattern using ast-grep syntax (not text/regex). Returns file paths, line and column numbers, and the matched code. Requires the 'ast-grep' extra to be installed. |
 | `structural_replace` | Rewrite code structurally by AST pattern using ast-grep syntax. Metavariables captured by the pattern are substituted into the rewrite. Defaults to dry_run (returns a diff); set dry_run=false to write changes. Requires the 'ast-grep' extra to be installed. After a successful write on an indexed project, the touched files are re-ingested and a structural delta is appended to the result as JSON: symbols added, removed and renamed, callers left dangling, call sites passing too many arguments, signature changes with a verdict per call site, new duplicates of existing functions, new import cycles, and the tests reaching the edited symbols. A project that is not indexed appends nothing, and a failed analysis appends an error note instead of a delta. Read it before the next edit. |
@@ -154,7 +156,7 @@ file's path brings the source back.
 Each tool tells the client whether it writes: `readOnlyHint` on the tools that
 only read, and `destructiveHint` on `wipe_database`, `delete_project`,
 `index_repository`, `rename`, `change_signature`, `move`, `extract`,
-`inline`, `surgical_replace_code`, `write_file` and `structural_replace`. All of them carry `openWorldHint: false`: none reaches
+`inline`, `surgical_replace_code`, `write_file`, `author_markdown` and `structural_replace`. All of them carry `openWorldHint: false`: none reaches
 past this server's graph and files. A client with its own approval rules can
 key them on these.
 
@@ -177,6 +179,58 @@ like credentials (`.env`, private keys, `.git/config`, ...); export
 
 *`call_tools.py` is a small client built on the `mcp` Python SDK; none of these tools calls an LLM.*
 
+## Authoring Markdown
+
+Call `author_markdown` before creating a new plan. It scans live `.md` and
+`.markdown` files under the server root, respects repository ignores and
+skips sensitive paths and symlinks. It requires the `treesitter-full` extra.
+The read-only server omits this tool because it can also apply edits.
+
+```json
+{"action": "review", "purpose": "planning", "scope": "service-api", "topic": "payments"}
+```
+
+The response recommends an existing `target`, lists `related_plans` and
+shows shared goals with file and line numbers. Review the suggestions
+before editing. Declared `purpose` and `scope` come from YAML front matter.
+Without a declared purpose, the tool checks the filename, first heading and
+task markers for evidence of a plan, summary, TODO or specification. Topic
+matches in paths and titles rank above matches in entries. Files are related
+when their declared scopes match, or when neither has a scope and they share
+a directory. The tool never creates a new file.
+
+To check off the same task in a plan and a TODO, preview a sync.
+
+```json
+{
+  "action": "sync",
+  "target": "docs/plan.md",
+  "previous": "- [ ] Ship cards",
+  "content": "- [x] Ship cards"
+}
+```
+
+- `append` takes a single goal or unordered list item in `content`. It reports
+  existing copies instead of proposing a duplicate. Matching ignores case,
+  spacing, bullet style and checkbox state.
+- `sync` matches `previous` in the target and related files. It refuses
+  ambiguous copies, conflicting checkbox states and duplicate replacement goals.
+- `consolidate` takes an explicit list of other plan `paths`. It moves plain
+  list items into the target, folds shared tasks together and leaves a link
+  behind. Prose, nested tasks, examples and items with Markdown links stay
+  in the original file.
+
+**Show the full diff and get approval.** To apply, repeat the same request
+with `apply_preview` set to the returned `preview_id`. A changed edit requires
+a fresh preview. One `edits_undo` reverses the whole transaction, also when
+the server was stopped part way through writing it. As with `write_file`,
+update the index separately to refresh the graph.
+
+Use `directory` to narrow the search. Reviews cover up to 1,000 UTF-8 files
+(1 MiB each, 16 MiB total) and list up to 20 suggestions per category.
+Edits cover up to 24 files and a 128 KiB diff. Use the regular editor for
+multi-line content or entries over 2,048 characters.
+
 ## Example Usage
 
 ```
@@ -184,6 +238,78 @@ like credentials (`.env`, private keys, `.git/config`, ...); export
 > What functions call UserService.create_user?
 > Update the login function to add rate limiting
 ```
+
+### Follow a search across several steps
+
+Use `intelligent_code_search` to mix graph lookups and semantic ranking in
+one indexed project. This request finds callers of `pay`, follows them back
+to their tests, then ranks functions in those test files. It also works in
+read-only mode. Semantic steps require the `semantic` extra and an index
+built with embeddings.
+
+```json
+{
+  "project": "shop",
+  "natural_language_query": "Which tests cover payment at checkout?",
+  "plan": [
+    {"step": 1, "type": "graph", "query": "resolve pay"},
+    {"step": 2, "type": "graph", "query": "callers"},
+    {"step": 3, "type": "graph", "query": "tests_reaching", "extract": "file_paths"},
+    {"step": 4, "type": "semantic", "query": "test charging a card at checkout"}
+  ]
+}
+```
+
+Read `final` for the last useful hits on each branch, `merged` for unique
+symbols with their step numbers and direct graph predecessors (`via`), and
+`hops` for individual results, scores, extracted values and failures.
+
+- Number 1–12 steps in order. Each depends on the previous one by default.
+  Use `"depends_on": []` to start an independent branch or `[1, 2]` to join
+  two branches. The server runs them in order under one graph read lock.
+- Start with a symbol, `resolve NAME`, `endpoints TEXT` (requires IO capture),
+  or a semantic description. Use `callers`, `callees`, `implementors`,
+  `overrides` or `tests_reaching` to traverse from previous hits. For a
+  first step, supply the symbol directly as in `callers pay`. Graph steps
+  accept these operations, never arbitrary Cypher.
+- For a following semantic step, `extract` defaults to `symbols` and appends
+  qualified names to its query. Use `file_paths` or `entity_ids` to keep
+  only matching candidates from a window of 100. Set `top_k` from 1 to 20
+  (default 5) to limit each step and the final list.
+- Optional `stop_conditions` include `"enough_results"` for a full step or
+  `"confidence>0.85"` for a semantic score above that threshold. The
+  planner's optional `confidence` (0–1) is reported separately.
+
+A failed or empty step blocks its dependents. Independent branches can
+still finish, and a partial result keeps earlier evidence. With no plan or
+no hits across the plan, the server tries the original question as a symbol
+lookup and then as a semantic search. Invalid plans sent directly are rejected.
+
+#### Connect a planner
+
+An MCP host can supply these steps itself or call
+`codebase_rag.mcp.client.planned_search` with two connected MCP sessions.
+
+```python
+from codebase_rag.mcp.client import planned_search
+
+reply = await planned_search(
+    server,
+    planner,
+    "plan_retrieval",
+    "Which tests cover payment at checkout?",
+    project="shop",
+)
+```
+
+Choose a planner tool (here `plan_retrieval`) that accepts `{"query": "..."}`
+and returns a JSON object containing `plan` and optionally `confidence`,
+`stop_conditions` and `notes`, as structured content or a single text block.
+Only the question goes to that tool. The host supplies the project and limit.
+A Sequential Thinking server that returns thoughts alone needs an adapter
+to produce this format. On timeout, an error or an invalid reply, the
+client asks the search server to use its local fallback. This helper starts
+no services and needs no new environment variables.
 
 ## LLM Provider Options
 

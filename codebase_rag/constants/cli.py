@@ -118,9 +118,18 @@ CLI_SYNC_RUN_ID = "cli-sync"
 # What tells two process tables apart beyond the hostname, which containers
 # with host networking share while each has its own pid namespace: the
 # kernel's boot id (per machine and boot) and this process's pid namespace.
-# Linux only; elsewhere the hostname stands alone.
+# macOS has no pid namespaces and names each boot in a sysctl instead.
+# Elsewhere the hostname stands alone.
 PROCESS_BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
 PROCESS_PID_NAMESPACE_PATH = "/proc/self/ns/pid"
+MACOS_BOOT_SESSION_SYSCTL = "kern.bootsessionuuid"
+MACOS_VIRTUAL_MACHINE_SYSCTL = "kern.hv_vmm_present"
+# Holds either value with room to spare; reading a longer one fails.
+MACOS_SYSCTL_MAX_BYTES = 128
+MACOS_HOST_UUID_BYTES = 16
+PROCESS_HOST_SEPARATOR = "|"
+PROCESS_HOST_PARTS = 3
+MACOS_HARDWARE_MARKER = "macos:hw"
 WINDOWS_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 # What OpenProcess fails with when no process has the pid.
 WINDOWS_ERROR_INVALID_PARAMETER = 87

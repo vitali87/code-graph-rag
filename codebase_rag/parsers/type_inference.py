@@ -640,6 +640,7 @@ class TypeInferenceEngine:
                 find_method_ast_node_func=self.python_type_inference._find_method_ast_node,
                 callable_result=self.js_callable_return_type,
                 queries=self.queries,
+                module_qn_to_file_path=self.module_qn_to_file_path,
             )
         return self._js_type_inference
 
@@ -2143,7 +2144,9 @@ class TypeInferenceEngine:
                     caller_node, module_qn
                 )
             case cs.SupportedLanguage.CSHARP:
-                return self.csharp_type_inference.build_variable_type_map(caller_node)
+                return self.csharp_type_inference.build_variable_type_map(
+                    caller_node, class_context
+                )
             case cs.SupportedLanguage.DART:
                 return self.dart_type_inference.build_local_variable_type_map(
                     caller_node

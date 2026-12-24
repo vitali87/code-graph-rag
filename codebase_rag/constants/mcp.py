@@ -41,12 +41,14 @@ class MCPToolName(StrEnum):
     GET_CODE_SNIPPET = "get_code_snippet"
     SURGICAL_REPLACE_CODE = "surgical_replace_code"
     READ_FILE = "read_file"
+    AUTHOR_MARKDOWN = "author_markdown"
     WRITE_FILE = "write_file"
     DELETE_FILE = "delete_file"
     MOVE_FILE = "move_file"
     EDITS_SHOW = "edits_show"
     EDITS_UNDO = "edits_undo"
     LIST_DIRECTORY = "list_directory"
+    INTELLIGENT_CODE_SEARCH = "intelligent_code_search"
     SEMANTIC_SEARCH = "semantic_search"
     STRUCTURAL_SEARCH = "structural_search"
     STRUCTURAL_REPLACE = "structural_replace"
@@ -95,6 +97,7 @@ MCP_READ_ONLY_TOOLS = frozenset(
         MCPToolName.READ_FILE,
         MCPToolName.LIST_DIRECTORY,
         MCPToolName.EDITS_SHOW,
+        MCPToolName.INTELLIGENT_CODE_SEARCH,
         MCPToolName.SEMANTIC_SEARCH,
         MCPToolName.STRUCTURAL_SEARCH,
         MCPToolName.FIND_DUPLICATE_CODE,
@@ -130,6 +133,7 @@ MCP_DESTRUCTIVE_TOOLS = frozenset(
         MCPToolName.REPLACE_SYMBOL,
         MCPToolName.DELETE_SYMBOL,
         MCPToolName.SURGICAL_REPLACE_CODE,
+        MCPToolName.AUTHOR_MARKDOWN,
         MCPToolName.WRITE_FILE,
         MCPToolName.DELETE_FILE,
         MCPToolName.MOVE_FILE,
@@ -209,11 +213,20 @@ class MCPParamName(StrEnum):
     LIMIT = "limit"
     CONTENT = "content"
     DIRECTORY_PATH = "directory_path"
+    PLAN = "plan"
+    CONFIDENCE = "confidence"
+    STOP_CONDITIONS = "stop_conditions"
     TOP_K = "top_k"
     QUESTION = "question"
     PATTERN = "pattern"
     REWRITE = "rewrite"
     LANGUAGE = "language"
+    ACTION = "action"
+    PURPOSE = "purpose"
+    TOPIC = "topic"
+    SCOPE = "scope"
+    PREVIOUS = "previous"
+    APPLY_PREVIEW = "apply_preview"
     SOURCE_QN = "source_qualified_name"
     SINK_QN = "sink_qualified_name"
     DRY_RUN = "dry_run"
@@ -323,6 +336,23 @@ MCP_UPDATE_ERROR = "Error updating repository: {error}"
 MCP_REINGEST_ERROR = "Error re-ingesting files: {error}"
 # Structural delta appended to write tools (issue #1525).
 MCP_DELTA_HEADER = "Structural delta:"
+RETRIEVAL_MAX_STEPS = 12
+RETRIEVAL_TOP_K = 5
+RETRIEVAL_MAX_K = 20
+RETRIEVAL_QUERY_LIMIT = 1024
+RETRIEVAL_SEMANTIC_WINDOW = 100
+RETRIEVAL_ENOUGH = "enough_results"
+RETRIEVAL_THRESHOLD = "confidence>"
+RETRIEVAL_CONDITION = r"^(enough_results|confidence>(0(\.[0-9]+)?|1(\.0+)?))$"
+RETRIEVAL_ORDER_ERROR = "Number hops from 1 and depend only on distinct earlier steps."
+RETRIEVAL_PLAN_ERROR = "Invalid retrieval plan: {reason}"
+RETRIEVAL_UNAVAILABLE = "Semantic search requires the semantic extra."
+RETRIEVAL_NO_ENDPOINTS = "Endpoint data was not captured. Reindex with --capture io."
+RETRIEVAL_MISSING_SEED = "Supply a symbol or a dependency for this graph operation."
+RETRIEVAL_FAILED = "Retrieval step failed."
+RETRIEVAL_BLOCKED = "A required earlier step yielded no results."
+RETRIEVAL_PLANNER_TIMEOUT = 15.0
+
 CONTEXT_DEFAULT_BUDGET = 4000
 MCP_CONTEXT_BUDGET_INVALID = "budget_tokens must be at least 1, got {budget}"
 MCP_DELTA_ERROR = "Structural delta unavailable: {error}"

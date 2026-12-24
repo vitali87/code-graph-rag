@@ -138,6 +138,17 @@ def test_case_loading_validation_and_argument_expansion(tmp_path: Path) -> None:
             args.text(f"<node_id:{ambiguous_or_missing}>")
 
 
+def test_search_hits_mask_only_the_row_of_the_reported_symbol() -> None:
+    args = _Arguments(ROOT, EXPORT)
+    hit = json.dumps(
+        {"qualified_name": "demo.f", "node_id": 41, "steps": [41]}, indent=2
+    )
+    assert args.search_hits(hit) == hit.replace('"node_id": 41', '"node_id": <node_id>')
+    for name, row in (("demo.f", 7), ("demo.C.m", 7), ("missing", 41)):
+        mismatch = json.dumps({"qualified_name": name, "node_id": row}, indent=2)
+        assert args.search_hits(mismatch) == mismatch
+
+
 def test_answer_formatting_placeholders_and_byte_exact_diff(tmp_path: Path) -> None:
     root = tmp_path / "cache" / "demo"
     root.mkdir(parents=True)

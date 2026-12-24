@@ -184,13 +184,14 @@ RENAME_JS_BLOCKS = frozenset(
     }
 )
 RENAME_PARAMETER_MARKER = "parameter"
+TS_IMPORT_REQUIRE_CLAUSE = "import_require_clause"
 # The JS/TS imports that bind a name the importer chooses, with no `alias`
 # field to say so: the default import (`import mul from`), a namespace
 # import (`import * as mul from`) and TypeScript's `import mul =
 # require(...)` and `import mul = a.b`. Their first named child is a local
 # of the file, as an alias is, not the exported symbol's own name.
 RENAME_JS_IMPORT_BINDINGS = frozenset(
-    {"import_clause", "namespace_import", "import_require_clause", "import_alias"}
+    {"import_clause", "namespace_import", TS_IMPORT_REQUIRE_CLAUSE, "import_alias"}
 )
 RENAME_LABEL_TYPES = frozenset({"label", "name_colon"})
 # What opens a scope a local binding shadows; a class body does not, since a

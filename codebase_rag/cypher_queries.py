@@ -293,7 +293,7 @@ CYPHER_STRANDED_RUN_IDS = (
     "WHERE m.run_id IS NOT NULL AND m.run_id <> $run_id "
     "AND coalesce(m.writing, true) "
     "RETURN m.run_id AS run_id, m.owner_host AS owner_host, "
-    "m.owner_pid AS owner_pid"
+    "m.owner_pid AS owner_pid, m.owner_token AS owner_token"
 )
 # Deletes one run `CYPHER_STRANDED_RUN_IDS` returned, once the forced rebuild
 # that supersedes it has committed and cleared its own marker, and only while
@@ -307,11 +307,17 @@ CYPHER_WRITING_RUNS = (
     "MATCH (m:IncompleteRun {project: $project_name}) "
     "WHERE coalesce(m.writing, true) "
     "RETURN m.run_id AS run_id, m.owner_host AS owner_host, "
-    "m.owner_pid AS owner_pid"
+    "m.owner_pid AS owner_pid, m.owner_token AS owner_token"
 )
 CYPHER_RETIRE_STRANDED_RUN = (
     "MATCH (m:IncompleteRun {project: $project_name, run_id: $run_id}) "
-    "WHERE m.owner_host = $owner_host AND m.owner_pid = $owner_pid DELETE m"
+    "WHERE m.owner_host = $owner_host AND m.owner_pid = $owner_pid "
+    "AND m.owner_token IS NULL DELETE m"
+)
+CYPHER_RETIRE_STRANDED_RUN_WITH_TOKEN = (
+    "MATCH (m:IncompleteRun {project: $project_name, run_id: $run_id}) "
+    "WHERE m.owner_host = $owner_host AND m.owner_pid = $owner_pid "
+    "AND m.owner_token = $owner_token DELETE m"
 )
 
 # Every project with an outstanding marker, whichever path wrote it: `cgr
@@ -1225,6 +1231,13 @@ RETURN count(n) AS skipped"""
 
 def wrap_with_unwind(query: str) -> str:
     return f"UNWIND $batch AS row\n{query}"
+
+
+CYPHER_RETRIEVAL_HITS = """MATCH (n)
+WHERE n.qualified_name IN $qns
+RETURN n.qualified_name AS qualified_name, id(n) AS node_id,
+       labels(n)[0] AS label, n.path AS path
+ORDER BY qualified_name, label"""
 
 
 def build_nodes_by_ids_query(node_ids: list[int]) -> str:

@@ -30,12 +30,17 @@ TS_LOCALS_PATTERN = """
 # `module.exports.x()`, prototype-pattern `this`): only these bind a dotted call
 # to a same-module free function; `view.render()` is an instance call.
 JS_MODULE_RECEIVERS = frozenset({"exports", "module", "this"})
+JS_NEW_KEYWORD = "new"
 # `this.` receiver prefix of a call name; a prototype-assigned function
 # (`Date.prototype.strftime`) dispatches such calls to a sibling method of
 # the same prototype target before the module-receiver fallback applies.
 JS_THIS_CALL_PREFIX = "this."
 
 JS_TS_PARENT_REF_TYPES = (TS_IDENTIFIER, TS_MEMBER_EXPRESSION)
+# TypeScript's CommonJS export (`export = value`) is an export_statement whose
+# token after `export` is `=`.
+TS_EXPORT_ASSIGNMENT_TOKEN = "="
+IMPORT_EXPORT_ASSIGNMENT_SUFFIX = ".="
 # A type-only export (`export type { T }`, `export interface I`) is erased at
 # runtime, so it says nothing about the module's value exports.
 TS_TYPE_ONLY_TOKEN = "type"
