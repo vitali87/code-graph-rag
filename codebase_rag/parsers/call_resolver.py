@@ -25,6 +25,7 @@ from ..utils import qn_markers
 from ..utils.source_encoding import grammar_bytes
 from .class_ingest.utils import bfs_mro, c3_linearize
 from .cpp import utils as cpp_utils
+from .cpp.namespace_calls import namespace_lookup
 from .csharp import utils as csharp_utils
 from .csharp.overloads import (
     DeclaredTypes,
@@ -2110,6 +2111,65 @@ class CallResolver:
             if dot and parent == class_qn and mname == simple:
                 targets.add((node_type, qn))
         return targets
+
+    def cpp_namespace_callee(
+        self, call: Node, module_qn: str, previous: tuple[str, str] | None
+    ) -> tuple[str, str] | None:
+        lookup = namespace_lookup(call)
+        if lookup is None or (
+            not lookup.qualified and previous and previous[0] != cs.NodeLabel.FUNCTION
+        ):
+            return previous
+        registry = self.function_registry
+        candidates = self._linkable_from(
+            self._trie_candidates(lookup.name, module_qn, call.start_byte), module_qn
+        )
+        by_path: dict[str, set[str]] = defaultdict(set)
+        for qn in candidates:
+            if registry[qn] != cs.NodeLabel.FUNCTION:
+                continue
+            module = module_qn_for_entity(
+                qn, self.type_inference.module_qn_to_file_path
+            )
+            if module is not None:
+                natural = qn_markers.natural_qn(qn)
+                by_path[natural[len(module) + 1 :]].add(natural)
+        # Each using-directive can bring one overload set into scope. Two
+        # different sets need argument types to disambiguate the name.
+        paths: set[str] = set()
+        if direct := next((p for p in lookup.direct if p in by_path), None):
+            paths.add(direct)
+        else:
+            for alternatives in lookup.directives:
+                for path in alternatives:
+                    if path in by_path:
+                        paths.add(path)
+                        break
+        if not paths and lookup.missing_scope:
+            # A preprocessor branch can end the enclosing namespace early
+            # in an error tree (aria2, download_helper.cc). Require the
+            # entire written suffix, and keep this inference heuristic.
+            suffix = cs.SEPARATOR_DOT + lookup.direct[-1]
+            recovered = [p for p in by_path if p.endswith(suffix)]
+            if len(recovered) == 1:
+                self.last_resolution = cs.EdgeResolution.HEURISTIC
+                return cs.NodeLabel.FUNCTION, self._best_trie_candidate(
+                    sorted(by_path[recovered[0]]), module_qn
+                )
+        if not paths:
+            if lookup.qualified and previous and previous[0] == cs.NodeLabel.FUNCTION:
+                return None
+            return previous
+        if len(paths) > 1:
+            return None
+        # Pass the natural name on so the usual arity check sees each overload.
+        matches = sorted(by_path[paths.pop()])
+        self.last_resolution = (
+            cs.EdgeResolution.EXACT
+            if len(matches) == 1
+            else cs.EdgeResolution.HEURISTIC
+        )
+        return cs.NodeLabel.FUNCTION, self._best_trie_candidate(matches, module_qn)
 
     def cpp_destructor_targets(self, class_qn: str) -> set[tuple[str, str]]:
         # Constructing a C++ object guarantees `~X` runs at end of
