@@ -59,6 +59,10 @@ class _CountingNode:
         return self._node.type
 
     @property
+    def start_byte(self) -> int:
+        return self._node.start_byte
+
+    @property
     def text(self) -> bytes | None:
         return self._node.text
 
@@ -324,3 +328,27 @@ class TestEditedSuperclassIsReadAgain:
         assert (_RUN, _GREETER_PING) not in calls
         clean = _clean_index(tmp_path, root)
         assert _full_snapshot(store, root) == _full_snapshot(clean, root)
+
+
+def test_reingest_replaces_dispatcher_overload_index(tmp_path: Path) -> None:
+    root = tmp_path / "proj"
+    filename = "src/main/java/app/Dispatch.java"
+    initial = (
+        "package app;\nclass Dispatch {\n"
+        "    void handle(int x) {}\n"
+        "    void run() { handle(1); }\n}\n"
+    )
+    _materialise(root, {filename: initial})
+    store = _StatefulIngestor()
+    updater = _updater(store, root)
+    updater.run()
+    assert any(dst.endswith(".handle(int)") for _, dst in _calls(store))
+    target = root / filename
+    target.write_text(
+        initial.replace("int x", "String x").replace("handle(1)", 'handle("x")'),
+        encoding="utf-8",
+    )
+    force_mtime_after_cache(root, target)
+    updater.reingest([target])
+    assert any(dst.endswith(".handle(String)") for _, dst in _calls(store))
+    assert _calls(store) == _calls(_clean_index(tmp_path, root))

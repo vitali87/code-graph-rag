@@ -3,8 +3,10 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from loguru import logger
 
 from codebase_rag import constants as cs
+from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.services.graph_service import MemgraphIngestor
@@ -244,3 +246,110 @@ class TestBatchedEmbeddingDispatch:
         assert mock_embed_batch.call_count == 1
         snippets_arg = mock_embed_batch.call_args[0][0]
         assert len(snippets_arg) == 3
+
+
+@pytest.fixture
+def info_messages() -> Generator[list[str], None, None]:
+    messages: list[str] = []
+    sink = logger.add(
+        lambda line: messages.append(line.strip()), level="INFO", format="{message}"
+    )
+    try:
+        yield messages
+    finally:
+        logger.remove(sink)
+
+
+def _embedding_rows(count: int) -> list[ResultRow]:
+    return [
+        {
+            cs.KEY_NODE_ID: i,
+            cs.KEY_QUALIFIED_NAME: f"proj.source.f{i}",
+            cs.KEY_LABEL: cs.NodeLabel.FUNCTION,
+            cs.KEY_START_LINE: 1,
+            cs.KEY_END_LINE: 2,
+            cs.KEY_PATH: "source.py",
+        }
+        for i in range(1, count + 1)
+    ]
+
+
+def test_progress_counts_scanned_rows_separately_from_saved_vectors(
+    updater_with_query: GraphUpdater,
+    query_ingestor: MagicMock,
+    temp_repo: Path,
+    info_messages: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (temp_repo / "source.py").write_text("def f():\n    return 1\n")
+    rows = _embedding_rows(11)
+    rows[0][cs.KEY_PATH] = "gone.py"
+    query_ingestor.fetch_all.return_value = rows
+    monkeypatch.setattr(settings, "QDRANT_BATCH_SIZE", 3)
+    monkeypatch.setattr(settings, "EMBEDDING_PROGRESS_INTERVAL", 4)
+    with (
+        _PATCH_DEPS,
+        _PATCH_EMBED_BATCH,
+        _PATCH_STORE_BATCH as store,
+        _PATCH_RECONCILE,
+        patch("codebase_rag.graph_updater.time") as clock,
+    ):
+        store.side_effect = [0, 3, 3, 1]
+        clock.monotonic.side_effect = [100, 108, 120, 130]
+        updater_with_query._generate_semantic_embeddings()
+
+    assert [line for line in info_messages if "ETA" in line] == [
+        "Embedding progress 4/11 processed, 0 saved, ETA 0:00:14",
+        "Embedding progress 10/11 processed, 6 saved, ETA 0:00:02",
+    ]
+    assert "Successfully generated 7 semantic embeddings" in info_messages
+
+
+@pytest.mark.parametrize(
+    ("provider", "device", "hint"),
+    [
+        (cs.EmbeddingProvider.UNIXCODER, cs.EmbeddingDevice.CPU, True),
+        (cs.EmbeddingProvider.UNIXCODER, cs.EmbeddingDevice.MPS, False),
+        (cs.EmbeddingProvider.UNIXCODER, cs.EmbeddingDevice.CUDA, False),
+        (cs.EmbeddingProvider.OPENAI, cs.EmbeddingDevice.CPU, False),
+    ],
+)
+def test_fast_batches_limit_info_and_only_local_cpu_gets_the_hint(
+    updater_with_query: GraphUpdater,
+    query_ingestor: MagicMock,
+    temp_repo: Path,
+    info_messages: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    provider: cs.EmbeddingProvider,
+    device: cs.EmbeddingDevice,
+    hint: bool,
+) -> None:
+    (temp_repo / "source.py").write_text("def f():\n    return 1\n")
+    query_ingestor.fetch_all.return_value = _embedding_rows(12)
+    monkeypatch.setattr(settings, "QDRANT_BATCH_SIZE", 3)
+    monkeypatch.setattr(settings, "EMBEDDING_PROGRESS_INTERVAL", 2)
+    monkeypatch.setattr(settings, "EMBEDDING_PROVIDER", provider)
+    with (
+        _PATCH_DEPS,
+        _PATCH_EMBED_BATCH,
+        _PATCH_STORE_BATCH,
+        _PATCH_RECONCILE,
+        patch("codebase_rag.embedder.has_torch", return_value=True),
+        patch("codebase_rag.embedder.has_transformers", return_value=True),
+        patch(
+            "codebase_rag.embedder._select_device", create=True, return_value=device
+        ) as select,
+        patch("codebase_rag.graph_updater.time") as clock,
+    ):
+        clock.monotonic.side_effect = [100, 101, 102, 103]
+        updater_with_query._generate_semantic_embeddings()
+
+    assert [line for line in info_messages if "ETA" in line] == [
+        "Embedding progress 3/12 processed, 3 saved, ETA 0:00:03"
+    ]
+    assert sum(
+        "CPU" in line and "--no-embeddings" in line for line in info_messages
+    ) == int(hint)
+    if provider == cs.EmbeddingProvider.OPENAI:
+        select.assert_not_called()
+    assert "Successfully generated 12 semantic embeddings" in info_messages

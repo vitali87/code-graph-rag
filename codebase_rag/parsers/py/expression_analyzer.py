@@ -66,6 +66,10 @@ if TYPE_CHECKING:
             self, caller: Node, module_qn: str
         ) -> frozenset[str]: ...
 
+        def shadowed_local_names(
+            self, caller: Node, module_qn: str
+        ) -> frozenset[str]: ...
+
         def own_class_rebinds_import(
             self, module_qn: str, name: str, scope: Node | None = None
         ) -> bool: ...
@@ -119,6 +123,10 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
             and func_node.text is not None
             and (callee := safe_decode_text(func_node))
         ):
+            if scope is not None and callee in self.shadowed_local_names(
+                scope, module_qn
+            ):
+                return None
             if self._names_a_lone_class(callee, module_qn):
                 return callee
             # A lowercase callee is a free-function factory: type from its
