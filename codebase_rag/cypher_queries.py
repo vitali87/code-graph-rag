@@ -1248,8 +1248,9 @@ LIMIT 1
 """
 
 CYPHER_DEAD_CODE_NODES = f"""MATCH (n)
-WHERE {_any_label("n", _DEAD_CODE_NODE_LABELS)} AND n.qualified_name STARTS WITH $project_prefix
-RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name,
+WHERE ({_any_label("n", _DEAD_CODE_NODE_LABELS)} AND n.qualified_name STARTS WITH $project_prefix)
+   OR (n:Module AND n.generated = true AND (n.qualified_name + '.') = $project_prefix)
+RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name, n.generated AS generated,
        n.name AS name, n.path AS path, n.namespace AS namespace,
        n.start_line AS start_line, n.end_line AS end_line,
        n.decorated_start_line AS decorated_start_line,
@@ -1276,16 +1277,22 @@ RETURN labels(a)[0] AS from_label, a.qualified_name AS from_qn,
 # excluded here; their count is reported separately as "not analyzed".
 _DUPLICATES_NODE_LABELS = "|".join((NodeLabel.FUNCTION.value, NodeLabel.METHOD.value))
 
+# Fingerprint order breaks ties and determines which pairs fit the scan
+# budget. Including generated modules can change the database's scan order.
 CYPHER_DUPLICATE_FINGERPRINTS = f"""MATCH (n)
-WHERE {_any_label("n", _DUPLICATES_NODE_LABELS)} AND n.qualified_name STARTS WITH $project_prefix
-  AND n.ast_fingerprint IS NOT NULL
-RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name,
+WHERE ({_any_label("n", _DUPLICATES_NODE_LABELS)} AND n.ast_fingerprint IS NOT NULL
+       AND n.qualified_name STARTS WITH $project_prefix)
+   OR (n:Module AND n.generated = true
+       AND (n.qualified_name STARTS WITH $project_prefix
+            OR (n.qualified_name + '.') = $project_prefix))
+RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name, n.generated AS generated,
        n.name AS name, n.path AS path,
        n.start_line AS start_line, n.start_col AS start_col,
        n.end_line AS end_line,
        n.ast_fingerprint AS ast_fingerprint,
        n.ast_fingerprint_nodes AS ast_fingerprint_nodes,
-       n.ast_branch_fingerprints AS ast_branch_fingerprints"""
+       n.ast_branch_fingerprints AS ast_branch_fingerprints
+ORDER BY label, qualified_name"""
 
 CYPHER_DUPLICATE_SKIPPED_COUNT = f"""MATCH (n)
 WHERE {_any_label("n", _DUPLICATES_NODE_LABELS)} AND n.qualified_name STARTS WITH $project_prefix

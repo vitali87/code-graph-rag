@@ -479,6 +479,7 @@ class _StatefulIngestor:
     # --- structural delta reads (issue #1525) --------------------------------
 
     _DELTA_NODE_KEYS = (
+        cs.KEY_GENERATED,
         cs.KEY_QUALIFIED_NAME,
         cs.KEY_NAME,
         cs.KEY_PATH,
@@ -1570,14 +1571,27 @@ class _StatefulIngestor:
                 for (fl, fv, rel, tl, tv) in self.edges
                 if _str(fv).startswith(prefix)
             ]
-        # Duplicate fingerprints and dead-code nodes: every definition of
-        # the project (the module rows the real query omits are skipped by
-        # the label filter above).
+        # Both reports need generated module paths alongside the definitions,
+        # including root `__init__.py`/`mod.rs` modules whose qualified_name
+        # equals the bare project name.
+        project_root = prefix.removesuffix(cs.SEPARATOR_DOT)
         return [
             self._delta_node_row(label, props)
             for (label, _uid), props in self.nodes.items()
-            if label not in self._DELTA_SKIPPED_LABELS
-            and _str(props.get(cs.KEY_QUALIFIED_NAME)).startswith(prefix)
+            if (
+                (
+                    label not in self._DELTA_SKIPPED_LABELS
+                    and _str(props.get(cs.KEY_QUALIFIED_NAME)).startswith(prefix)
+                )
+                or (
+                    label == module
+                    and props.get(cs.KEY_GENERATED)
+                    and (
+                        _str(props.get(cs.KEY_QUALIFIED_NAME)).startswith(prefix)
+                        or _str(props.get(cs.KEY_QUALIFIED_NAME)) == project_root
+                    )
+                )
+            )
             and not _shadowed_by_longer_owner(
                 _str(props.get(cs.KEY_QUALIFIED_NAME)), longer_project_prefixes
             )

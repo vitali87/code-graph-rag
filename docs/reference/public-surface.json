@@ -456,6 +456,24 @@
           "hidden": false,
           "default": false,
           "envvar": []
+        },
+        {
+          "name": "include_generated",
+          "kind": "option",
+          "flags": [
+            "--include-generated"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": false,
+          "envvar": []
         }
       ]
     },
@@ -764,6 +782,24 @@
           "flags": [
             "--classes",
             "--no-classes"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": false,
+          "envvar": []
+        },
+        {
+          "name": "include_generated",
+          "kind": "option",
+          "flags": [
+            "--include-generated"
           ],
           "type": "boolean",
           "nargs": 1,
@@ -1396,6 +1432,24 @@
           "is_flag": false,
           "hidden": false,
           "default": null,
+          "envvar": []
+        },
+        {
+          "name": "include_generated",
+          "kind": "option",
+          "flags": [
+            "--include-generated"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": false,
           "envvar": []
         }
       ]
@@ -5574,6 +5628,9 @@
           "base": {
             "type": "string"
           },
+          "include_generated": {
+            "type": "boolean"
+          },
           "isolated": {
             "type": "boolean"
           },
@@ -5632,6 +5689,9 @@
             "type": "array"
           },
           "include_classes": {
+            "type": "boolean"
+          },
+          "include_generated": {
             "type": "boolean"
           },
           "include_tests": {
@@ -5962,6 +6022,10 @@
       "name": "find_duplicate_code",
       "input_schema": {
         "properties": {
+          "include_generated": {
+            "default": false,
+            "type": "boolean"
+          },
           "limit": {
             "default": 20,
             "type": "integer"

@@ -276,6 +276,9 @@
         "include_classes": {
           "type": "boolean"
         },
+        "include_generated": {
+          "type": "boolean"
+        },
         "include_tests": {
           "type": "boolean"
         },
@@ -300,6 +303,9 @@
       "properties": {
         "base": {
           "type": "string"
+        },
+        "include_generated": {
+          "type": "boolean"
         },
         "isolated": {
           "type": "boolean"
@@ -1164,6 +1170,10 @@
   {
     "inputSchema": {
       "properties": {
+        "include_generated": {
+          "default": false,
+          "type": "boolean"
+        },
         "limit": {
           "default": 20,
           "type": "integer"

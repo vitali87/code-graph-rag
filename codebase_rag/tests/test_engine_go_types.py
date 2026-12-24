@@ -533,8 +533,10 @@ def test_old_go_failed_timed_out_and_stale_builds_match_python(
     timeout_home = _home(tmp_path, "timeout_home")
     monkeypatch.setattr(settings, "CGR_HOME", timeout_home)
     fake_go.set(version=FLOOR, build=BUILD_HANGS)
-    monkeypatch.setattr(frontend, "_BUILD_TIMEOUT", 1)
-    expected_to = python_run(repo)
+    # The stale-artifact cases below need the regular build deadline.
+    with monkeypatch.context() as timeout:
+        timeout.setattr(frontend, "_BUILD_TIMEOUT", 1)
+        expected_to = python_run(repo)
     assert rust_run(repo, engine, limits={"build_timeout": 1}) == expected_to
     assert [t for _, t in expected_to[1]] == [
         ls.GO_FRONTEND_BUILD_FAILED.format(stderr="timed out after 1s")
