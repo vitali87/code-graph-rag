@@ -9,7 +9,9 @@ Every sync records the digest of the bytes it parsed for each file, and a
 file whose digest differs is not the one the lines were counted in. A file
 with no recorded digest says nothing either way and is quoted as before: the
 graph may come from another machine, or from a run that could not write its
-state.
+state. Neither does a file that differs only in its line endings: git writes
+those as each checkout is configured (`core.autocrlf`), so a worktree beside
+the indexed checkout may hold the same commit with others, and no line moves.
 """
 
 from __future__ import annotations
@@ -27,6 +29,9 @@ from .utils.json_io import load_json
 
 _CACHED_STATES = 8
 _CACHED_DIGESTS = 512
+_CRLF = b"\r\n"
+_LF = b"\n"
+_CR = b"\r"
 
 
 class _Stamp(NamedTuple):
@@ -54,15 +59,27 @@ def _recorded_digests(cache_path: Path, stamp: _Stamp) -> Mapping[str, JsonValue
     return recorded if isinstance(recorded, dict) else {}
 
 
-@lru_cache(maxsize=_CACHED_DIGESTS)
-def _digest(path: Path, stamp: _Stamp) -> str:
+def _digest(text: bytes) -> str:
     # The digest `graph_updater._hash_file` records, of the same bytes.
-    return hashlib.md5(path.read_bytes(), usedforsecurity=False).hexdigest()
+    return hashlib.md5(text, usedforsecurity=False).hexdigest()
+
+
+@lru_cache(maxsize=_CACHED_DIGESTS)
+def _holds_recorded(path: Path, stamp: _Stamp, recorded: str) -> bool:
+    text = path.read_bytes()
+    if _digest(text) == recorded:
+        return True
+    unix = text.replace(_CRLF, _LF)
+    if _CR in unix:
+        # A CR of its own ends a line too, as in the CR CR LF an ending
+        # converted twice leaves, so the lines may have moved.
+        return False
+    return recorded in (_digest(unix), _digest(unix.replace(_LF, _CRLF)))
 
 
 def changed_since_sync(indexed_root: Path, rel_path: str, file: Path) -> bool:
-    """Whether `file` differs from what the last sync of `indexed_root` parsed
-    at `rel_path`.
+    """Whether `file` differs, in more than its line endings, from what the
+    last sync of `indexed_root` parsed at `rel_path`.
 
     `file` is given apart from the root because a sibling worktree may be
     read against a graph of the checkout beside it. Ask after reading the
@@ -75,6 +92,6 @@ def changed_since_sync(indexed_root: Path, rel_path: str, file: Path) -> bool:
         )
         if not isinstance(recorded, str) or recorded == cs.HASH_CACHE_UNREADABLE:
             return False
-        return _digest(file, _stamp(file)) != recorded
+        return not _holds_recorded(file, _stamp(file), recorded)
     except OSError:
         return False
