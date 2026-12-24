@@ -444,6 +444,10 @@ MCP_FIXED_ROOT_NOT_INDEXED = (
 # it" / "no test reaches it" (issue #2461).
 MCP_UNKNOWN_TARGET = "{qualified_name!r} is not in the graph."
 MCP_UNKNOWN_TARGET_HINT = " `resolve` lists the qualified names a name matches."
+MCP_AMBIGUOUS_TARGET = (
+    "{target!r} is ambiguous ({count} definitions): {candidates}. "
+    "Pass a qualified name; `resolve` lists all matches."
+)
 MCP_UNKNOWN_ENDPOINT = (
     "{target!r} names no endpoint project {project!r} exposes: neither a "
     "handler nor an endpoint identity."

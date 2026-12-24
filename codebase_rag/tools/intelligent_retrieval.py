@@ -1,7 +1,6 @@
 """Execute bounded MCP retrieval plans within the caller's graph read lock."""
 
 from collections.abc import Iterable, Iterator
-from functools import cached_property
 from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
@@ -80,11 +79,7 @@ class _Search:
         self.fetch = store.fetch_all
         self.project = project
         self.limit = top_k
-        self.owns = graph_query._strict_owner_check(self.fetch, project)
-
-    @cached_property
-    def tests(self) -> graph_query.ReachIndex:
-        return graph_query.ReachIndex.build(self.fetch, self.project)
+        self.owns = graph_query.verified_owner_check(self.fetch, project)
 
     def _hydrate(self, candidates: Iterable[Hit]) -> Iterator[Hit]:
         # In particular a vector store can hold stale ids after a rebuild.
@@ -119,7 +114,8 @@ class _Search:
     def _neighbors(self, op: str, seed: str) -> Iterator[str]:
         if op == cs.MCPToolName.TESTS_REACHING:
             yield from (
-                row["qualified_name"] for row in self.tests.tests_reaching(seed)
+                row["qualified_name"]
+                for row in graph_query.tests_reaching(self.fetch, self.project, seed)
             )
         elif op == cs.MCPToolName.CALLERS:
             yield from (
