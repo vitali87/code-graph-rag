@@ -292,6 +292,16 @@ literal URL matches, a client stub's RPC operation and a server's ENDPOINT
 to the CONTRACT they implement, and a `key/deployment` DISPATCH variant to
 its head key.
 
+PHP routes are part of the `io` capture group. For example, a Laravel
+`Route::get('articles/{slug}', [ArticleController::class, 'show'])` in
+`routes/api.php` exposes `GET /api/articles/{slug}` from the controller's
+`show` method. The indexer assumes Laravel's conventional `/api` mount,
+combines literal group prefixes and expands unfiltered `resource` and
+`apiResource` calls for regular plurals such as `photos`. It also reads
+Symfony `#[Route]` attributes on classes and methods, and registrations
+on locally created Slim, Lumen and Mezzio apps. Inline handlers use the
+closure or its module. Dynamic paths and unresolved controllers are skipped.
+
 ## I/O and Data-Flow Edges
 
 The `io` capture group (opt-in; excluded from the default capture set) adds the relationships that model how code touches external resources and how values move between them: the three below, and `EXPOSES` and `RESOLVES_TO` from [Resource Kinds](#resource-kinds).

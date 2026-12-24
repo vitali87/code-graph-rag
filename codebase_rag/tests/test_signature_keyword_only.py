@@ -240,6 +240,48 @@ def test_folded_effectful_body_replacement_is_not_dropped_or_reordered(
     assert "helper(a=print('first'), b=print('second'))" in _read(root2, "pkg/util.py")
 
 
+def test_valid_nested_call_in_mapped_argument_is_applied(temp_repo: Path) -> None:
+    fixture = {
+        "pkg/__init__.py": "",
+        "pkg/util.py": (
+            "def needs_arg(x: int) -> str:\n    return str(x)\n\n"
+            "def helper(a: int) -> int:\n    return a\n"
+        ),
+        "pkg/app.py": (
+            "from pkg.util import helper, needs_arg\n\n"
+            "def run() -> int:\n    return helper(1)\n"
+        ),
+        "pkg/unrelated.py": "def other():\n    return 42\n",
+    }
+    root = _project(temp_repo, fixture)
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        HELPER,
+        ["a", "*", "pad: str"],
+        {"pad": "=needs_arg(7)"},
+        reingest=updater.reingest,
+    )
+    assert report.applied, report
+    assert report.verdict is not None
+    assert report.verdict.ok
+    assert not report.unmapped
+    expected = fixture | {
+        "pkg/util.py": fixture["pkg/util.py"].replace(
+            "helper(a: int)", "helper(a: int, *, pad: str)"
+        ),
+        "pkg/app.py": fixture["pkg/app.py"].replace(
+            "helper(1)", "helper(1, pad=needs_arg(7))"
+        ),
+    }
+    assert all(_read(root, p) == s for p, s in expected.items())
+    _smoke(root, "from pkg.app import run\nassert run() == 1")
+    assert undo_transaction(root, report.transaction_id).applied
+    assert all(_read(root, p) == s for p, s in fixture.items())
+
+
 def test_nested_call_arity_in_mapped_argument_rolls_back(temp_repo: Path) -> None:
     fixture = {
         "pkg/__init__.py": "",

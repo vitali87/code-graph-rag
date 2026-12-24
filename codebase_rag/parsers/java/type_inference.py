@@ -140,6 +140,7 @@ class JavaTypeInferenceEngine(
         "_class_headers",
         "_class_methods",
         "_supertype_walks",
+        "_return_types",
     )
 
     def __init__(
@@ -204,6 +205,9 @@ class JavaTypeInferenceEngine(
         self._class_headers: dict[Path, JavaClassHeaders] = {}
         self._class_methods: dict[str, dict[str, list[tuple[str, str]]]] = {}
         self._supertype_walks: dict[str, tuple[str, ...]] = {}
+        # {(class qn, method, parameter types): its return type, or None}.
+        # Kafka's client module asks for 4,352 of them 144,687 times.
+        self._return_types: dict[tuple[str, str, tuple[str, ...]], str | None] = {}
 
         self._fqn_to_module_qn: dict[str, list[str]] = self._build_fqn_lookup_map()
 
@@ -213,6 +217,7 @@ class JavaTypeInferenceEngine(
         self._class_headers.clear()
         self._class_methods.clear()
         self._supertype_walks.clear()
+        self._return_types.clear()
 
     def resolve_java_call_site(
         self, call_node: ASTNode, module_qn: str
