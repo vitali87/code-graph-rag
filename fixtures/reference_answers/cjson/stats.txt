@@ -24,7 +24,7 @@ Scoped to: cjson
 ┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
 ┃ Relationship Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
-│ CALLS               │ 1,529 │
+│ CALLS               │ 1,687 │
 │ DEFINES             │   493 │
 │ CONTAINS_SECTION    │   399 │
 │ IMPORTS             │   221 │
@@ -38,7 +38,7 @@ Scoped to: cjson
 │ CONTAINS_PACKAGE    │     3 │
 │ INSTANTIATES        │     2 │
 ├─────────────────────┼───────┤
-│ Total Relationships │ 3,278 │
+│ Total Relationships │ 3,436 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...
