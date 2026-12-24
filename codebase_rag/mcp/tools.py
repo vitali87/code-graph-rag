@@ -10,7 +10,7 @@ import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Unpack
 
 from loguru import logger
 from mcp.types import ToolAnnotations
@@ -49,6 +49,7 @@ from codebase_rag.services.llm import (
 from codebase_rag.services.provenance import head_commit
 from codebase_rag.sync_guard import retire_stranded_runs, run_owner, stranded_runs
 from codebase_rag.sync_lock import repo_sync_lock
+from codebase_rag.tools import markdown_authoring
 from codebase_rag.tools import tool_descriptions as td
 from codebase_rag.tools.ast_grep_service import AstGrepService
 from codebase_rag.tools.code_retrieval import (
@@ -230,6 +231,7 @@ _NOT_GRAPH_READERS = frozenset(
         cs.MCPToolName.DELETE_SYMBOL,
         cs.MCPToolName.SURGICAL_REPLACE_CODE,
         cs.MCPToolName.READ_FILE,
+        cs.MCPToolName.AUTHOR_MARKDOWN,
         cs.MCPToolName.WRITE_FILE,
         cs.MCPToolName.DELETE_FILE,
         cs.MCPToolName.MOVE_FILE,
@@ -1127,6 +1129,17 @@ class MCPToolsRegistry:
                 [P.FILE_PATH],
                 returns_json=False,
                 with_project=True,
+            ),
+            T.AUTHOR_MARKDOWN: self._tool(
+                T.AUTHOR_MARKDOWN,
+                self.author_markdown,
+                {
+                    **{
+                        key: _prop(description)
+                        for key, description in td.MCP_MARKDOWN_FIELDS.items()
+                    },
+                    P.PATHS: _str_array(td.MCP_MARKDOWN_PATHS),
+                },
             ),
             T.WRITE_FILE: self._tool(
                 T.WRITE_FILE,
@@ -5944,6 +5957,15 @@ class MCPToolsRegistry:
                 )
             raise
 
+    async def author_markdown(
+        self, **options: Unpack[markdown_authoring.AuthorOptions]
+    ) -> markdown_authoring.Review:
+        request = markdown_authoring.build_request(options)
+        async with self._ingestor_lock:
+            return await _run_in_thread(
+                markdown_authoring.author, self.project_files, request
+            )
+
     def _rooted_indexed_projects(self, projects: list[str], root: Path) -> list[str]:
         return [
             p
@@ -6190,7 +6212,11 @@ class MCPToolsRegistry:
         return "".join(parts)
 
     def _edits_show_sync(self, count: int, include_diff: bool) -> object:
-        from codebase_rag.editing.transaction import entry_project, load_history
+        from codebase_rag.editing.transaction import (
+            entry_interrupted,
+            entry_project,
+            load_history,
+        )
 
         root = Path(self.project_root).resolve()
         entries = load_history(root)
@@ -6210,6 +6236,8 @@ class MCPToolsRegistry:
             }
             if recorded_project := entry_project(entry):
                 item[cs.EDIT_KEY_PROJECT] = recorded_project
+            if entry_interrupted(entry):
+                item[cs.EDIT_KEY_INTERRUPTED] = True
             if include_diff:
                 item["diff"] = self._safe_entry_diff(root, entry)
             items.append(item)

@@ -5406,6 +5406,56 @@
       "needs_extra": null
     },
     {
+      "name": "author_markdown",
+      "input_schema": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "apply_preview": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "directory": {
+            "type": "string"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "previous": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "topic": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": false,
+        "destructive_hint": true,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": false,
+      "needs_extra": null
+    },
+    {
       "name": "callees",
       "input_schema": {
         "properties": {

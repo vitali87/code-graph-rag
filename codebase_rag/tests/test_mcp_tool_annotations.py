@@ -45,6 +45,7 @@ WRITERS = frozenset(
         cs.MCPToolName.REPLACE_SYMBOL,
         cs.MCPToolName.DELETE_SYMBOL,
         cs.MCPToolName.SURGICAL_REPLACE_CODE,
+        cs.MCPToolName.AUTHOR_MARKDOWN,
         cs.MCPToolName.WRITE_FILE,
         cs.MCPToolName.DELETE_FILE,
         cs.MCPToolName.MOVE_FILE,
@@ -58,6 +59,10 @@ WRITERS = frozenset(
 # The graph-driven edit operations, each called with arguments that would
 # rewrite the repository if the server ran it.
 EDIT_CALLS: list[tuple[cs.MCPToolName, dict[str, str | int | list[str]]]] = [
+    (
+        cs.MCPToolName.AUTHOR_MARKDOWN,
+        {"action": "append", "target": "plan.md", "content": "- a task"},
+    ),
     (
         cs.MCPToolName.CHANGE_SIGNATURE,
         {"qualified_name": "proj.lib.helper", "new_params": ["a", "b"]},
@@ -176,6 +181,7 @@ async def test_the_destructive_tools_say_so(repo: Path, no_llm: None) -> None:
         cs.MCPToolName.WIPE_DATABASE,
         cs.MCPToolName.DELETE_PROJECT,
         cs.MCPToolName.DELETE_GLOSS,
+        cs.MCPToolName.AUTHOR_MARKDOWN,
         cs.MCPToolName.WRITE_FILE,
         cs.MCPToolName.DELETE_FILE,
         cs.MCPToolName.MOVE_FILE,
