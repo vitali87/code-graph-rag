@@ -178,6 +178,7 @@ CLI_STATUS_ROOT_MISSING = "(missing)"
 CLI_MSG_GRAPH_UPDATED = "Graph update completed!"
 CLI_MSG_APP_TERMINATED = "\nApplication terminated by user."
 CLI_MSG_DIFF_EMPTY = "No structural delta: the snapshots are equivalent"
+CLI_MSG_DIFF_EMPTY_SHARED = "No structural delta in shared capture categories (unshared categories were excluded)"
 PACKAGE_NAME = "code-graph-rag"
 # How a test spawns the CLI as a subprocess. Shared so the deadline gate in
 # test_cli_smoke can assert no other test file spawns it outside that gate

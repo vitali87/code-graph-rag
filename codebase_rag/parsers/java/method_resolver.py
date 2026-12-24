@@ -618,6 +618,7 @@ class JavaMethodResolverMixin:
     # The overload family each pick of the call being resolved was weighed
     # in, by the picked method: the call's ties come from the same family.
     _family_picks: dict[str, list[tuple[str, str]]]
+    _return_types: dict[tuple[str, str, tuple[str, ...]], str | None]
     _class_methods: dict[str, dict[str, list[tuple[str, str]]]]
 
     @abstractmethod
@@ -1859,19 +1860,24 @@ class JavaMethodResolverMixin:
         if not class_qn or not method_name:
             return None
 
+        key = (class_qn, method_name, param_types)
+        if key in self._return_types:
+            return self._return_types[key]
         ctx = get_class_context_from_qn(
             class_qn, self.module_qn_to_file_path, self.ast_cache
         )
-        if not ctx:
-            return None
-
-        return self._find_method_return_type_in_ast(
-            ctx.root_node,
-            ctx.target_class_name,
-            method_name,
-            ctx.module_qn,
-            param_types,
+        return_type = self._return_types[key] = (
+            self._find_method_return_type_in_ast(
+                ctx.root_node,
+                ctx.target_class_name,
+                method_name,
+                ctx.module_qn,
+                param_types,
+            )
+            if ctx
+            else None
         )
+        return return_type
 
     def _find_method_return_type_in_ast(
         self,
