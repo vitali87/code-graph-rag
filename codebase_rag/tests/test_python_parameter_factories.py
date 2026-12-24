@@ -134,3 +134,37 @@ def construct(cls: type[Client]):
     )
     assert "c" not in types("build")
     assert "c" not in types("construct")
+
+
+def test_conditional_factory_alias(tmp_path: Path) -> None:
+    _, types = _analyze(
+        tmp_path,
+        """from typing import Callable
+from pkg import Client
+class Other: pass
+Build = Callable[..., Client]
+if use_other:
+    Build = Callable[..., Other]
+
+def build(make: Build):
+    c = make()
+""",
+        managers=False,
+    )
+    assert "c" not in types("build")
+
+
+def test_factory_replaced_in_pattern(tmp_path: Path) -> None:
+    _, types = _analyze(
+        tmp_path,
+        """from typing import Callable
+from pkg import Client
+
+def build(make: Callable[..., Client], obj):
+    match obj:
+        case _ as make:
+            c = make()
+""",
+        managers=False,
+    )
+    assert "c" not in types("build")
