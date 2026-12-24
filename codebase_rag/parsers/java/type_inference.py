@@ -142,6 +142,7 @@ class JavaTypeInferenceEngine(
         "_class_headers",
         "_class_methods",
         "_supertype_walks",
+        "_declared_fqns",
     )
 
     def __init__(
@@ -203,6 +204,7 @@ class JavaTypeInferenceEngine(
 
         self._lookup_cache: dict[str, str | None] = {}
         self._lookup_in_progress: set[str] = set()
+        self._declared_fqns: dict[str, str] = {}
         self._class_headers: dict[Path, JavaClassHeaders] = {}
         self._class_methods: dict[str, dict[str, list[tuple[str, str]]]] = {}
         self._supertype_walks: dict[str, tuple[str, ...]] = {}
@@ -211,7 +213,8 @@ class JavaTypeInferenceEngine(
 
     def reset_resolution_memos(self) -> None:
         # A file re-parsed since the last call pass has a new tree to read
-        # its class headers and implemented interfaces from.
+        # its package, class headers and implemented interfaces from.
+        self._declared_fqns.clear()
         self._class_headers.clear()
         self._class_methods.clear()
         self._supertype_walks.clear()

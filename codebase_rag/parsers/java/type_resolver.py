@@ -204,6 +204,7 @@ class JavaTypeResolverMixin:
     _java_direct_supertypes: Callable[..., tuple[list[str], bool]]
     _java_type_declaration: Callable[..., ASTNode | None]
     _instance_type_ref: Callable[..., str]
+    same_package_type_qn: Callable[..., str | None]
     _static_import_class_qn: Callable[..., str | None]
 
     def _module_qn_to_java_fqn(self, module_qn: str) -> str | None:
@@ -436,7 +437,11 @@ class JavaTypeResolverMixin:
             if type_name in import_map:
                 return self._imported_class_qn(import_map[type_name], module_qn)
 
-        return self._module_local_type(type_name, module_qn) or type_name
+        return (
+            self._module_local_type(type_name, module_qn)
+            or self.same_package_type_qn(type_name, module_qn)
+            or type_name
+        )
 
     def _module_local_type(self, type_name: str, module_qn: str) -> str | None:
         # An enum is a type declaration like a class or an interface: a
