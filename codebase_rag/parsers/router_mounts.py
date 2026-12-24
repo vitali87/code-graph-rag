@@ -63,6 +63,14 @@ def _member(call: Node) -> tuple[Node | None, str | None]:
 
 
 def _prefix(arg: Node | None, go: bool) -> str | None:
+    # An empty mount inherits the parent. Empty endpoint paths are still
+    # rejected by the registration parser.
+    if (
+        arg is not None
+        and arg.end_byte - arg.start_byte == 2
+        and _decode(arg) in ('""', "''", "``")
+    ):
+        return ""
     value = er._literal_path(arg, er._GO_PATH_LITERALS if go else er._JS_PATH_LITERALS)
     if value is None or (value and not value.startswith("/")):
         return None
@@ -89,6 +97,7 @@ class RouterMounts:
         self._cache: dict[tuple[_Key, int], tuple[str, ...]] = {}
         self._declarations: list[Node] = []
         self._groups = False
+        self._assignments: dict[_Key, list[Node]] = {}
 
     def observe(self, node: Node) -> None:
         if node.type == cs.TS_CALL_EXPRESSION:
@@ -97,7 +106,9 @@ class RouterMounts:
                 self._pending.append((receiver, member, er._call_args(node)))
             elif self._go and member == rm.GROUP:
                 self._groups = True
-        elif node.type in rm.DECLARATIONS:
+        elif node.type in rm.DECLARATIONS or (
+            not self._go and node.type == cs.TS_JS_ASSIGNMENT_EXPRESSION
+        ):
             self._declarations.append(node)
 
     def _declare(self, node: Node) -> None:
@@ -110,6 +121,13 @@ class RouterMounts:
             for param in _parameters(node):
                 if param.type == cs.TS_PY_IDENTIFIER and (name := _decode(param)):
                     self._bindings[node, name] = None
+        elif node.type == cs.TS_JS_ASSIGNMENT_EXPRESSION:
+            name = er._handler_identifier(
+                node.child_by_field_name(cs.TS_FIELD_LEFT), cs.TS_PY_IDENTIFIER
+            )
+            if name:
+                self._assignments.setdefault((scope, name), []).append(node)
+                self._bindings[node, name] = node.child_by_field_name(cs.TS_FIELD_RIGHT)
         elif node.type == cs.TS_VARIABLE_DECLARATOR:
             name = er._handler_identifier(
                 node.child_by_field_name(cs.TS_FIELD_NAME), cs.TS_PY_IDENTIFIER
@@ -133,6 +151,11 @@ class RouterMounts:
         name = _decode(ident) or ""
         for scope in _scopes(ident):
             key = scope, name
+            # A new JS router assigned to the same name starts a separate
+            # set of routes and mounts. The RHS still sees the old value.
+            for write in self._assignments.get(key, ()):
+                if write.end_byte <= ident.start_byte:
+                    return write, name
             # In a Go short declaration the new binding starts *after*
             # its initializer: sub := sub.Group("/more") reads the outer sub.
             value = self._bindings.get(key)
@@ -146,10 +169,18 @@ class RouterMounts:
                 return key
         return ident, name
 
+    def _middleware(self, arg: Node) -> bool:
+        if arg.type == cs.TS_PY_IDENTIFIER:
+            binding = self._bindings.get(self._key(arg))
+            return binding is not None and binding.type in rm.FUNCTIONS
+        return arg.type in rm.FUNCTIONS
+
     def finish(self) -> None:
         # Most modules contain no mount. Only resolve declarations for
         # modules that actually need the name-to-receiver map.
         if self._pending or self._groups:
+            for writes in self._assignments.values():
+                writes.sort(key=lambda write: write.end_byte, reverse=True)
             for node in self._declarations:
                 self._declare(node)
         self._declarations.clear()
@@ -175,8 +206,10 @@ class RouterMounts:
                 self._mounts.setdefault(self._key(param), []).append((receiver, path))
             else:
                 # Express permits middleware between the prefix and sub-router.
-                path = _prefix(args[0], self._go) if len(args) > 1 else ""
-                for child in args[1:] if len(args) > 1 else args:
+                # A known middleware function is not a computed path.
+                has_path = len(args) > 1 and (self._go or not self._middleware(args[0]))
+                path = _prefix(args[0], self._go) if has_path else ""
+                for child in args[1:] if has_path else args:
                     if child.type == cs.TS_PY_IDENTIFIER:
                         self._mounts.setdefault(self._key(child), []).append(
                             (receiver, path)
