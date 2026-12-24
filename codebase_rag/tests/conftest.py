@@ -1293,9 +1293,10 @@ def mock_updater(temp_repo: Path, mock_ingestor: MagicMock) -> MagicMock:
 def cleanup_qdrant_client() -> Generator[None, None, None]:
     yield
 
+    vs = sys.modules.get("codebase_rag.vector_store")
+    if vs is None:
+        return
     try:
-        import codebase_rag.vector_store as vs
-
         vs.close_vector_store_client()
     except Exception:
         pass
