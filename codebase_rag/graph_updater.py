@@ -13978,26 +13978,36 @@ class GraphUpdater:
             )
         if parsed:
             self._parsed_files.append((filepath, language))
-            if (
-                slotted
-                and language in CALL_SITE_FINGERPRINT_LANGUAGES
-                and key is not None
-                and file_bytes is not None
-                and (root_node := self._parse_tree(filepath, language, file_bytes))
-                is not None
-            ):
-                self._flow_call_sites_this_run[key] = extract_file_calls(
-                    root_node, language
-                )
             # A slot's file is due for its rows before it registers anything.
-            if engine_rows and not slotted:
-                self._go_rows_files.append((filepath, digest))
-            elif slotted:
+            if slotted:
+                self._note_slot_call_sites(filepath, language, key, file_bytes)
                 self._remember_go_route_source(filepath, key, digest, file_bytes)
+            elif engine_rows:
+                self._go_rows_files.append((filepath, digest))
             if js_ts_rows:
                 self._js_ts_rows_files.append((filepath, language, digest))
         # A file pass 2 failed on keeps what it wrote and queued, as on
         # Python: the engine writes no rows for it.
+
+    def _note_slot_call_sites(
+        self,
+        filepath: Path,
+        language: cs.SupportedLanguage,
+        key: str | None,
+        file_bytes: bytes | None,
+    ) -> None:
+        """The call sites of a file the engine read ahead: pass 2, which notes
+        every other file's as it parses it, never parsed this one."""
+        if (
+            language not in CALL_SITE_FINGERPRINT_LANGUAGES
+            or key is None
+            or file_bytes is None
+        ):
+            return
+        if (root_node := self._parse_tree(filepath, language, file_bytes)) is not None:
+            self._flow_call_sites_this_run[key] = extract_file_calls(
+                root_node, language
+            )
 
     def _remember_go_route_source(
         self,

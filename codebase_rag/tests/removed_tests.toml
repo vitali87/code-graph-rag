@@ -93046,4 +93046,4 @@ pull_request = 3992
 test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_a_reingest_reads_the_files_it_re_parses"
 replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_a_reingest_folds_its_walk_whatever_engine_go_is_on"]
 reason = "Checked that a re-ingest of a retained updater handed `js_ts_read` the file it re-parsed, not every file an earlier run parsed (`_parsed_files`, #3989 review), through a claim scope. The preview no longer reads pass 2's parsed files: it folds the repository's walk on every run and re-ingest, which the fold needs whole to register the project's definitions in walk order, so the scope is gone. The replacement checks the same hazard on the fold: a re-ingest hands it the walk on disk, never a file only an earlier run parsed."
-pull_request = 3992
+pull_request = 4016
