@@ -42,6 +42,7 @@ _FILLER = "filler"
 class _Reader:
     unit: Unit = field(default_factory=Unit)
     program: Token | None = None
+    enclosing: list[Token] = field(default_factory=list)
     section: Token | None = None
     paragraph: Token | None = None
     record: Token | None = None
@@ -60,6 +61,7 @@ class _Reader:
                 self.unit.define(self.paragraph, self.previous)
                 self.paragraph = None
             if section and self.section:
+                self.unit.sections.add(self.section.start)
                 self.unit.define(self.section, self.previous)
                 self.section = None
 
@@ -67,15 +69,23 @@ class _Reader:
         self.finish_group()
         self.finish_label(section=True)
         if self.program and last:
+            self.unit.programs.add(self.program.start)
             self.unit.define(self.program, last)
-        self.program = None
+        self.program = self.enclosing.pop() if self.enclosing else None
         self.procedure = False
 
     def line(self, tokens: list[Token]) -> None:
         first = tokens[0]
         second = tokens[1].key if len(tokens) > 1 else None
         if first.key == _ID and second == ".":
-            self.finish_program(self.previous)
+            # The next program can be contained in the current one. Its
+            # END PROGRAM closes only that innermost program.
+            self.finish_group()
+            self.finish_label(section=True)
+            if self.program:
+                self.enclosing.append(self.program)
+            self.program = None
+            self.procedure = False
             self.awaiting_name = len(tokens) == 2
             if not self.awaiting_name:
                 self.program = tokens[2]
@@ -139,4 +149,6 @@ def read(source: str) -> Unit:
     for tokens in lines(source, COBOL):
         reader.line(tokens)
     reader.finish_program(reader.previous)
+    while reader.program:
+        reader.finish_program(reader.previous)
     return reader.unit

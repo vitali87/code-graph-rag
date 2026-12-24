@@ -8,6 +8,9 @@ import pytest
 from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.legacy import pli
+from codebase_rag.parsers.legacy.index import Project
+from codebase_rag.parsers.legacy.model import PLI
 from codebase_rag.tools.ast_grep_service import _structural_tier_ids
 from codebase_rag.tools.language_catalog import ast_grep_languages
 
@@ -454,3 +457,117 @@ def test_fortran_installation_is_independent_of_other_structural_readers(
     )
     assert _nodes(graph, cs.NodeLabel.CLASS) == {"demo.card_cpy.CARD-REC": (1, 2)}
     assert not _nodes(graph, cs.NodeLabel.FUNCTION)
+
+
+def test_pli_handler_does_not_end_procedure(tmp_path: Path) -> None:
+    sink = _graph(
+        tmp_path,
+        {
+            "main.pli": """Main: procedure;
+  on error begin;
+    put skip list('error');
+  end;
+  call Other;
+end Main;
+Other: procedure;
+end Other;
+"""
+        },
+    )
+    assert _nodes(sink, cs.NodeLabel.FUNCTION)["demo.main_pli.Main"] == (1, 6)
+    assert ("demo.main_pli.Main", "demo.main_pli.Other") in _edges(
+        sink, cs.RelationshipType.CALLS
+    )
+
+
+def test_nested_program_and_cross_section_perform(tmp_path: Path) -> None:
+    sink = _graph(
+        tmp_path,
+        {
+            "pay.cbl": """       >>SOURCE FORMAT FREE
+identification division.
+program-id. PAY.
+procedure division.
+FIRST-PART section.
+START-PAY.
+    perform CLOSE-PAY.
+LAST-PART section.
+CLOSE-PAY.
+    goback.
+identification division.
+program-id. NESTED.
+procedure division.
+    goback.
+end program NESTED.
+end program PAY.
+"""
+        },
+    )
+    root = "demo.pay_cbl.PAY"
+    functions = _nodes(sink, cs.NodeLabel.FUNCTION)
+    assert functions[root] == (3, 16)
+    assert functions[root + ".NESTED"] == (12, 15)
+    assert (root + ".FIRST-PART.START-PAY", root + ".LAST-PART.CLOSE-PAY") in _edges(
+        sink, cs.RelationshipType.CALLS
+    )
+
+
+def test_fortran_procedure_arguments_are_indirect(tmp_path: Path) -> None:
+    sink = _graph(
+        tmp_path,
+        {
+            "work.f90": """subroutine apply(cb)
+    external cb
+    call cb()
+end subroutine apply
+subroutine cb()
+end subroutine cb
+"""
+        },
+    )
+    assert "demo.work_f90.apply" in _nodes(sink, cs.NodeLabel.FUNCTION)
+    assert not _edges(sink, cs.RelationshipType.CALLS)
+
+
+def test_calls_share_their_enclosing_scope() -> None:
+    unit = pli.read(
+        "Outer: proc; Inner: proc; call A; call B; end Inner; end Outer;",
+        require_declaration=False,
+    )
+    assert unit is not None
+    project = Project()
+    project.register(PLI, "main.pli", "demo.main_pli", unit)
+    first, second = project.calls
+    assert first.scope is second.scope
+    assert [target.qn for target in first.scope.owners()] == [
+        "demo.main_pli.Outer.Inner",
+        "demo.main_pli.Outer",
+        "demo.main_pli",
+    ]
+
+
+def test_no_perform_edge_to_ambiguous_paragraph(tmp_path: Path) -> None:
+    sink = _graph(
+        tmp_path,
+        {
+            "pay.cbl": """       >>SOURCE FORMAT FREE
+identification division.
+program-id. PAY.
+procedure division.
+FIRST-PART section.
+START-PAY.
+    perform CLOSE-PAY.
+NEXT-PART section.
+CLOSE-PAY.
+    goback.
+LAST-PART section.
+CLOSE-PAY.
+    goback.
+end program PAY.
+"""
+        },
+    )
+    assert "demo.pay_cbl.PAY.FIRST-PART.START-PAY" in _nodes(
+        sink, cs.NodeLabel.FUNCTION
+    )
+    assert not _edges(sink, cs.RelationshipType.CALLS)

@@ -127,6 +127,23 @@ def read(data: bytes, suffix: str) -> Unit:
             continue
         if node.type in _DECLS:
             _declaration(unit, node)
+            if node.type in ("subroutine", "function"):
+                header = next(
+                    (
+                        child
+                        for child in node.named_children
+                        if child.type == _DECLS[node.type][0]
+                    ),
+                    None,
+                )
+                if header and (
+                    params := header.child_by_field_name(cs.FIELD_PARAMETERS)
+                ):
+                    unit.parameters[node.start_byte] = {
+                        _token(param).key
+                        for param in params.named_children
+                        if param.type == _IDENTIFIER
+                    }
         elif node.type == _USE:
             if use := _use(node):
                 unit.refs.append(use)

@@ -15,6 +15,7 @@ from . import cobol, fortran, pli, rpg
 from .model import COBOL, FORTRAN, PLI, RPG, Kind, Reference, Token, Unit
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
     from ...services import IngestorProtocol
@@ -41,9 +42,20 @@ class _Target(NamedTuple):
     qn: str
 
 
+class _Scope(NamedTuple):
+    target: _Target
+    parent: _Scope | None
+
+    def owners(self) -> Iterator[_Target]:
+        scope: _Scope | None = self
+        while scope is not None:
+            yield scope.target
+            scope = scope.parent
+
+
 class _Call(NamedTuple):
     language: str
-    owners: tuple[_Target, ...]
+    scope: _Scope
     ref: Reference
 
 
@@ -71,6 +83,11 @@ class Project:
     modules: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
     uses: dict[str, list[Reference]] = field(default_factory=lambda: defaultdict(list))
     calls: list[_Call] = field(default_factory=list)
+    programs: set[str] = field(default_factory=set)
+    paragraphs: dict[tuple[str, str], list[_Target]] = field(
+        default_factory=lambda: defaultdict(list)
+    )
+    parameters: dict[str, set[str]] = field(default_factory=dict)
 
     def register(
         self, language: str, path: str, module: str, unit: Unit
@@ -85,9 +102,18 @@ class Project:
             path.casefold(),
             file.with_suffix("").as_posix().casefold(),
         }
+        sections: dict[str, str] = {}
         for decl, definition in zip(declarations, placed, strict=True):
             target = _Target(definition.label, definition.qualified_name)
             name = decl.name.casefold()
+            if decl.start in unit.programs:
+                self.programs.add(target.qn)
+            elif decl.start in unit.sections:
+                sections[target.qn] = definition.parent_qn
+            elif definition.parent_qn in sections:
+                self.paragraphs[(sections[definition.parent_qn], name)].append(target)
+            if params := unit.parameters.get(decl.start):
+                self.parameters[target.qn] = params
             if decl.start in unit.modules:
                 self.modules[name].append(target.qn)
                 exports.add(_MODULE + name)
@@ -106,7 +132,9 @@ class Project:
         placed: list[PlacedDefinition],
     ) -> list[Import]:
         # Walk the source spans once. Sibling routines never see one another's USEs.
-        scopes = [_Target(cs.NodeLabel.MODULE, module)]
+        # Share the scope chain across references instead of copying every
+        # enclosing declaration into every call.
+        scopes = [_Scope(_Target(cs.NodeLabel.MODULE, module), None)]
         ends: list[int] = []
         imports: list[Import] = []
         i = 0
@@ -118,13 +146,18 @@ class Project:
                 ends.pop()
             while i < len(placed) and declarations[i].start <= token.start:
                 if declarations[i].end > token.start:
-                    scopes.append(_Target(placed[i].label, placed[i].qualified_name))
+                    scopes.append(
+                        _Scope(
+                            _Target(placed[i].label, placed[i].qualified_name),
+                            scopes[-1],
+                        )
+                    )
                     ends.append(declarations[i].end)
                 i += 1
             if ref.kind in (Kind.INCLUDE, Kind.USE):
                 name = token.name.casefold()
                 if ref.kind == Kind.USE:
-                    self.uses[scopes[-1].qn].append(ref)
+                    self.uses[scopes[-1].target.qn].append(ref)
                     name = _MODULE + name
                 imports.append(
                     Import(
@@ -135,17 +168,28 @@ class Project:
                     )
                 )
             else:
-                self.calls.append(_Call(language, tuple(scopes), ref))
+                self.calls.append(_Call(language, scopes[-1], ref))
         return imports
 
     def _resolve(self, call: _Call) -> tuple[_Target, cs.EdgeResolution] | None:
         name = call.ref.site.name.casefold()
         if call.ref.kind != Kind.EXTERNAL:
-            for owner in reversed(call.owners):
+            for owner in call.scope.owners():
+                if name in self.parameters.get(owner.qn, ()):
+                    # A Fortran dummy procedure is supplied by the caller.
+                    return None
                 if targets := self.children.get((owner.qn, name)):
                     return (
                         (targets[0], cs.EdgeResolution.EXACT)
                         if len(targets) == 1
+                        else None
+                    )
+                if call.ref.kind == Kind.LOCAL and owner.qn in self.programs:
+                    # PERFORM can cross sections, but never a program boundary.
+                    nearby = self.paragraphs.get((owner.qn, name), ())
+                    return (
+                        (nearby[0], cs.EdgeResolution.EXACT)
+                        if len(nearby) == 1
                         else None
                     )
                 matches: set[_Target] = set()
@@ -178,7 +222,7 @@ class Project:
         for call in self.calls:
             if result := self._resolve(call):
                 target, resolution = result
-                owner = call.owners[-1]
+                owner = call.scope.target
                 line, col, end_line, end_col = _site(call.ref.site)
                 sink.ensure_relationship_batch(
                     (owner.label, cs.KEY_QUALIFIED_NAME, owner.qn),

@@ -47,7 +47,9 @@ def read(source: str, *, require_declaration: bool) -> Unit | None:
         else:
             for i, token in enumerate(statement):
                 if token.key in _BLOCKS and (
-                    not i or statement[i - 1].key in ("then", "else", "otherwise", ")")
+                    not i
+                    or (head.key == "on" and token.key == "begin")
+                    or statement[i - 1].key in ("then", "else", "otherwise", ")")
                 ):
                     blocks.append(None)
                 if (

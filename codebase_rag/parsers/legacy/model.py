@@ -55,6 +55,9 @@ class Unit:
     declarations: list[Declaration] = field(default_factory=list)
     refs: list[Reference] = field(default_factory=list)
     modules: set[int] = field(default_factory=set)
+    programs: set[int] = field(default_factory=set)
+    sections: set[int] = field(default_factory=set)
+    parameters: dict[int, set[str]] = field(default_factory=dict)
 
     def define(
         self, name: Token, last: Token, kind: DeclKind = DeclKind.FUNCTION
