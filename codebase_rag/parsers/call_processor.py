@@ -1992,13 +1992,13 @@ class _JsFileBindingCollector:
         if node_type == cs.TS_VARIABLE_DECLARATOR:
             self._visit_declarator(node, fn_container)
         elif node_type == cs.TS_JS_FOR_IN_STATEMENT:
-            # Covers for-of and for-in, with or without var/let/const: the
-            # left side binds (or rebinds) its identifiers. The enclosing
-            # callable body over-approximates the lexical variants' scope,
-            # which can only suppress.
+            # Lexical loop bindings stop at the loop. A var declaration
+            # or a write to an existing binding can still affect later reads.
             left = node.child_by_field_name(cs.FIELD_LEFT)
+            kind = node.child_by_field_name(cs.FIELD_KIND)
             if left is not None:
-                self._add_pattern(left, fn_container)
+                lexical = kind is not None and kind.type != cs.TS_JS_VAR_KIND
+                self._add_pattern(left, node if lexical else fn_container)
         elif node_type == cs.TS_JS_CATCH_CLAUSE:
             param = node.child_by_field_name(cs.FIELD_PARAMETER)
             if param is not None:
@@ -12738,13 +12738,7 @@ class CallProcessor:
                 pair, scope.caller_spec, scope.module_qn, scope.ensure_rel
             )
             return
-        # A SHORTHAND property (`{ retryStrategy }` == `retryStrategy:
-        # retryStrategy`): the identifier is both key and value, so it
-        # can name a first-class function value to reference. ponytail:
-        # a local data var shadowing a same-named module function is
-        # over-referenced (the resolver is name-based), matching the
-        # existing explicit-pair path; a per-scope shadow check is the
-        # upgrade path if it ever matters.
+        # A shorthand property reads the same binding as an explicit value.
         if pair.type == cs.TS_SHORTHAND_PROPERTY_IDENTIFIER:
             self._emit_scope_ref(scope, pair)
             return
@@ -13652,6 +13646,7 @@ class CallProcessor:
             resolve_func,
             ensure_rel,
             caller_qn,
+            collection_value=True,
             language=language,
         )
 
@@ -14375,6 +14370,31 @@ class CallProcessor:
             return [], {}
         return _split_call_arguments(args_node)
 
+    def _js_collection_binding(self, node: Node, name: str, module_qn: str) -> bool:
+        # A setting like `{timeout}` may have a project-wide namesake,
+        # or shadow a function in this module. Only the innermost binding
+        # can supply the callback. Imports, including require declarators,
+        # are resolved through the normal import map.
+        imported = name in self._resolver.import_processor.import_mapping.get(
+            module_qn, {}
+        )
+        entries = [
+            (owner.start_byte, fn, owner)
+            for fn, owner in self._js_bindings_at(node, name, module_qn)
+            if owner is not None
+        ]
+        if not entries:
+            return (
+                imported
+                or self._resolver.last_resolution != cs.EdgeResolution.HEURISTIC
+            )
+        start = max(entry[0] for entry in entries)
+        return any(
+            fn is not None or (imported and owner.parent is None)
+            for pos, fn, owner in entries
+            if pos == start
+        )
+
     @_site_scoped
     def _emit_callback_edge(
         self,
@@ -14388,6 +14408,7 @@ class CallProcessor:
         caller_qn: str | None = None,
         rel_type: cs.RelationshipType = cs.RelationshipType.CALLS,
         *,
+        collection_value: bool = False,
         language: cs.SupportedLanguage | None,
     ) -> None:
         # A TS cast (`handler as any`, `fn satisfies T`, `cb!`) is transparent
@@ -14462,6 +14483,15 @@ class CallProcessor:
         if go_base and not self._exact_go_function(resolved):
             return
         res_type, res_qn = resolved
+        if (
+            language in _JS_TS_LANGUAGES
+            and (
+                arg_node.type == cs.TS_SHORTHAND_PROPERTY_IDENTIFIER
+                or (collection_value and arg_node.type == cs.TS_IDENTIFIER)
+            )
+            and not self._js_collection_binding(arg_node, arg_text, module_qn)
+        ):
+            return
         registry = self._resolver.function_registry
         if res_type == cs.NodeLabel.CLASS:
             constructor = self._class_callback_target(
