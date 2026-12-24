@@ -23,7 +23,7 @@ from ..utils import (
     safe_decode_text,
     strip_angle_type_arguments,
 )
-from .type_resolver import JAVA_TYPE_DECL_NODE_TYPES
+from .type_resolver import JAVA_TYPE_DECL_NODE_TYPES, JavaCallScope
 from .utils import (
     enum_constants,
     extract_class_info,
@@ -53,15 +53,6 @@ _JAVA_COMMENTS = frozenset({cs.TS_LINE_COMMENT, cs.TS_BLOCK_COMMENT})
 # an annotation type also extend a JDK type nobody wrote down.
 _JAVA_FULLY_DECLARED_TYPES = frozenset(
     {cs.TS_CLASS_DECLARATION, cs.TS_INTERFACE_DECLARATION}
-)
-# The declarations that name a type a qualified `this` can refer to.
-_JAVA_NAMED_TYPE_DECLARATIONS = frozenset(
-    {
-        cs.TS_CLASS_DECLARATION,
-        cs.TS_INTERFACE_DECLARATION,
-        cs.TS_ENUM_DECLARATION,
-        cs.TS_RECORD_DECLARATION,
-    }
 )
 _NO_SUPERTYPES = JavaSupertypes({}, frozenset())
 
@@ -667,6 +658,7 @@ class JavaMethodResolverMixin:
     # The overload family each pick of the call being resolved was weighed
     # in, by the picked method: the call's ties come from the same family.
     _family_picks: dict[str, list[tuple[str, str]]]
+    _class_methods: dict[str, dict[str, list[tuple[str, str]]]]
 
     @abstractmethod
     def _resolve_java_type_name(
@@ -719,7 +711,7 @@ class JavaMethodResolverMixin:
     ) -> str | None: ...
 
     @abstractmethod
-    def _find_containing_java_class(self, node: ASTNode) -> ASTNode | None: ...
+    def _java_call_scope(self, node: ASTNode, module_qn: str) -> JavaCallScope: ...
 
     def _java_this_type(
         self, context_node: ASTNode | None, module_qn: str
@@ -830,21 +822,12 @@ class JavaMethodResolverMixin:
         # The qualifier of `Outer.this` must name a lexically enclosing
         # class, so it is read from the declarations around the call, ahead
         # of an imported or other same-named type (Greptile, PR #2972).
-        names: list[str] = []
-        target = None
-        current = context_node.parent if context_node is not None else None
-        while current is not None:
-            if current.type in _JAVA_NAMED_TYPE_DECLARATIONS:
-                name_node = current.child_by_field_name(cs.FIELD_NAME)
-                if name_node is None or not (decl := safe_decode_text(name_node)):
-                    return None
-                names.append(decl)
-                if target is None and decl == name:
-                    target = len(names)
-            current = current.parent
-        if target is None:
+        if context_node is None:
             return None
-        qn = cs.SEPARATOR_DOT.join([module_qn, *reversed(names[target - 1 :])])
+        names = self._java_call_scope(context_node, module_qn).receivers
+        if name not in names:
+            return None
+        qn = cs.SEPARATOR_DOT.join([module_qn, *reversed(names[names.index(name) :])])
         if (
             qn in self.function_registry
             and self.function_registry[qn] in _JAVA_TYPE_NODE_TYPES
@@ -857,11 +840,8 @@ class JavaMethodResolverMixin:
     ) -> str | None:
         if context_node is None:
             return None
-        if not (class_node := self._find_containing_java_class(context_node)):
-            return None
-        if not (class_name := extract_class_info(class_node).get(cs.FIELD_NAME)):
-            return None
-        return self._resolve_java_type_name(class_name, module_qn)
+        names = self._java_call_scope(context_node, module_qn).receivers
+        return self._resolve_java_type_name(names[0], module_qn) if names else None
 
     def _enclosing_anon_base_qn(
         self, context_node: ASTNode | None, module_qn: str
@@ -872,32 +852,8 @@ class JavaMethodResolverMixin:
         # anon (its base), not the enclosing named class. None otherwise.
         if context_node is None:
             return None
-        named = (
-            cs.TS_CLASS_DECLARATION,
-            cs.TS_INTERFACE_DECLARATION,
-            cs.TS_ENUM_DECLARATION,
-            cs.TS_RECORD_DECLARATION,
-        )
-        current = context_node.parent
-        while current is not None:
-            if current.type in named:
-                return None
-            if current.type == cs.TS_CLASS_BODY:
-                parent = current.parent
-                if (
-                    parent is not None
-                    and parent.type == cs.TS_OBJECT_CREATION_EXPRESSION
-                    and (type_node := parent.child_by_field_name(cs.FIELD_TYPE))
-                    is not None
-                    and type_node.text is not None
-                ):
-                    base = type_node.text.decode(cs.ENCODING_UTF8).split(
-                        cs.CHAR_ANGLE_OPEN, 1
-                    )[0]
-                    return self._resolve_java_type_name(base, module_qn)
-                return None
-            current = current.parent
-        return None
+        base = self._java_call_scope(context_node, module_qn).anonymous_base
+        return self._resolve_java_type_name(base, module_qn) if base else None
 
     def _resolve_field_access_chain_type(
         self,
@@ -1103,14 +1059,7 @@ class JavaMethodResolverMixin:
         # Every named class around the call, innermost first: a nested class
         # registers as module.Outer.Inner, so the qn is the chain of names.
         # `checked_qn` is the lexical class the caller already searched.
-        names: list[str] = []
-        current = call_node.parent
-        while current is not None:
-            if current.type in cs.JAVA_CLASS_NODE_TYPES and (
-                name := safe_decode_text(current.child_by_field_name(cs.FIELD_NAME))
-            ):
-                names.append(name)
-            current = current.parent
+        names = self._java_call_scope(call_node, module_qn).names
         for depth in range(len(names)):
             class_qn = cs.SEPARATOR_DOT.join((module_qn, *reversed(names[depth:])))
             if class_qn == checked_qn:
@@ -1163,12 +1112,8 @@ class JavaMethodResolverMixin:
             visited.add(owner)
             static = self._static_method_signatures(owner, method_name)
             prefix = f"{owner}{cs.SEPARATOR_DOT}"
-            for qn, method_type in self._find_registry_entries_under(owner):
+            for method_type, qn in self._methods_named(owner, method_name):
                 signature = qn.removeprefix(prefix)
-                if signature == qn or not self._is_matching_method(
-                    signature, method_name
-                ):
-                    continue
                 if signature not in declared and (
                     static is None or signature in static
                 ):
@@ -1407,17 +1352,18 @@ class JavaMethodResolverMixin:
     def _methods_named(self, class_qn: str, method_name: str) -> list[tuple[str, str]]:
         # Every overload of `method_name` declared directly on `class_qn`; a
         # nested class's member carries an extra segment and never matches.
-        matches: list[tuple[str, str]] = []
-        for qn, method_type in self._find_registry_entries_under(class_qn):
-            if qn == class_qn:
-                continue
-            suffix = qn[len(class_qn) :]
-            if not suffix.startswith(cs.SEPARATOR_DOT):
-                continue
-            member = suffix[1:]
-            if self._is_matching_method(member, method_name):
-                matches.append((method_type, qn))
-        return matches
+        if (methods := self._class_methods.get(class_qn)) is None:
+            methods = {}
+            prefix = class_qn + cs.SEPARATOR_DOT
+            for qn, method_type in self._find_registry_entries_under(class_qn):
+                if not qn.startswith(prefix):
+                    continue
+                # Dots inside qualified parameter types belong to the signature.
+                name = qn[len(prefix) :].partition(cs.CHAR_PAREN_OPEN)[0]
+                if cs.SEPARATOR_DOT not in name:
+                    methods.setdefault(name, []).append((method_type, qn))
+            self._class_methods[class_qn] = methods
+        return methods.get(method_name, [])
 
     def java_method_reference_targets(
         self,
@@ -1912,13 +1858,6 @@ class JavaMethodResolverMixin:
                         seen_modules.add(module_candidate)
 
         return candidate_modules
-
-    def _is_matching_method(self, member: str, method_name: str) -> bool:
-        return (
-            member == method_name
-            or member.startswith(f"{method_name}{cs.CHAR_PAREN_OPEN}")
-            or member == f"{method_name}{cs.EMPTY_PARENS}"
-        )
 
     @recursion_guard(
         key_func=lambda self, class_qn, *_, **__: class_qn,
