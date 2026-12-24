@@ -20,10 +20,10 @@
 # | factory return, factory alias, factory chain | each factory's `return make()`, and the alias call | callers of a producer |
 # | returned invoker (`return run_callback`) | the getter's return | callers of an invoker: the getter holds a REFERENCES edge to it |
 # | closure call (`make()(cb)`, written in the caller's file) | the factories' returns | the factories a re-parsed file's closure calls name (`FlowCallees`) |
-# | a call site gaining, changing or losing a callback, directly, through a forwarder or a factory, or by its file's deletion | the edge starts at the receiver | the receivers a new or deleted file, or an edited one whose interface fingerprint moved, hands a function to now (found by name, by the slot it is handed at) or did (by its old edges); an edited Go file, which has no fingerprint, is read against what the graph kept of it (`go_call_sites`): the receiver of each function a function whose code moved hands on, and the receivers holding a flow edge into a function of another file one of those named and no longer hands on (`test_a_go_call_site_handing_on_another_function_resyncs_its_receiver`, `test_a_go_function_handing_on_another_callback_resyncs_its_receiver`); an edited C++ file has no rule, as nothing says its calls moved |
+# | a call site gaining, changing or losing a callback, directly, through a forwarder or a factory, or by its file's deletion | the edge starts at the receiver | the receivers a new or deleted file, an edited one whose interface fingerprint moved, or an edited Go/C++ file whose call-site fingerprint moved (#3835), hands a function to now (found by name, by the slot it is handed at) or did (by its old edges) |
 # | a local handed on (`b = h; run(b)`) bound anew | the same | the receivers an edited file hands a local it assigns, even when its fingerprint held: the fingerprint keeps the argument's text only |
 # | decorator, `functools.partial`, higher-order builtin | none: the edge starts at the call site, from its own walk | dependents |
-# | attribute store (`Spec(handler=h)`, then `spec.handler()`) | the construction sites' bindings | the bindings are kept per site, so a re-walked or deleted site binds what it binds now; a field call re-parsed without its sites, and a site binding anew without the field call, have no rule (`test_a_field_call_and_its_sites_resync_apart`) |
+# | attribute store (`Spec(handler=h)`, then `spec.handler()`) | the construction sites' bindings and the class's ctor metadata | per-project flow state records field sites, field calls and ctor metadata (#3835): a re-parsed field call brings in its sites and ctors, and an edited or deleted site/ctor brings in its field calls, sibling sites and ctors |
 from __future__ import annotations
 
 import os
@@ -606,29 +606,101 @@ def test_a_field_call_reaches_what_its_construction_sites_bind_now(
         _resync(tmp_path / key, _FIELD, after, "reused")
 
 
-@pytest.mark.parametrize(
-    ("after", "mode"),
-    [
-        pytest.param(
-            {"fire.py": _FIRE + "# edited\n"},
-            "new",
-            id="field-call-alone-new",
-            marks=pytest.mark.xfail(strict=True, reason="no field-site rule"),
-        ),
-        pytest.param(
-            {"site.py": _SITE.replace("h1", "h2")},
-            "reingest",
-            id="site-alone-reingest",
-            marks=pytest.mark.xfail(strict=True, reason="no field-call rule"),
-        ),
-    ],
-)
+# Per-project flow state (#3835) records which files construct a class with a
+# callable field, which files call a field, and each class's ctor metadata, so
+# a field call and its construction sites resync cleanly even when edited apart.
+_RESYNC_APART_FIELD_EDITS = [
+    pytest.param(
+        {"fire.py": _FIRE + "# edited\n"},
+        mode,
+        id=f"field-call-alone-{mode}",
+    )
+    for mode in ("new", "reused", "reingest")
+] + [
+    pytest.param(
+        {"site.py": _SITE.replace("h1", "h2")},
+        mode,
+        id=f"site-alone-{mode}",
+    )
+    for mode in ("new", "reused", "reingest")
+]
+
+
+@pytest.mark.parametrize(("after", "mode"), _RESYNC_APART_FIELD_EDITS)
 def test_a_field_call_and_its_sites_resync_apart(
     temp_repo: Path, after: dict[str, str | None], mode: str
 ) -> None:
     _resync(temp_repo, _FIELD, after, mode)
 
 
+@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
+def test_a_new_field_site_reaches_an_existing_field_call(
+    temp_repo: Path, mode: str
+) -> None:
+    before = {key: text for key, text in _FIELD.items() if key != "site.py"}
+    _resync(temp_repo, before, {"site.py": _SITE}, mode)
+
+
+@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
+def test_deleting_a_field_site_alone_drops_the_field_call_edge(
+    temp_repo: Path, mode: str
+) -> None:
+    _resync(temp_repo, _FIELD, {"site.py": None}, mode)
+
+
+@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
+def test_editing_one_of_two_field_sites_keeps_the_other_sites_edge(
+    temp_repo: Path, mode: str
+) -> None:
+    site2 = (
+        "from cbs import h2\nfrom spec import Spec\n\n\n"
+        "def build_two():\n    return Spec(handler=h2)\n"
+    )
+    before = {**_FIELD, "site2.py": site2}
+    _resync(temp_repo, before, {"site.py": _SITE.replace("h1", "h2")}, mode)
+
+
+def test_positional_renamed_ctor_field_survives_comment_edit_then_fire_edit(
+    temp_repo: Path,
+) -> None:
+    # A comment-only edit to site.py on a fresh updater must keep the persisted
+    # resolved (Spec, cb) site even though spec.py did not re-parse, so a
+    # subsequent fire.py-only sync still brings site.py and spec.py in.
+    before = {
+        "spec.py": (
+            "class Spec:\n    def __init__(self, handler):\n        self.cb = handler\n"
+        ),
+        "cbs.py": _CALLBACKS,
+        "site.py": (
+            "from cbs import h1\nfrom spec import Spec\n\n\n"
+            "def build():\n    return Spec(h1)\n"
+        ),
+        "fire.py": (
+            "from spec import Spec\n\n\ndef fire(spec: Spec):\n    return spec.cb()\n"
+        ),
+    }
+    root = temp_repo / PROJECT
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    after_site_comment = {**before, "site.py": before["site.py"] + "# note\n"}
+    _apply_files(root, before, after_site_comment)
+    _updater(store, root).run()
+
+    after_fire_comment = {
+        **after_site_comment,
+        "fire.py": before["fire.py"] + "# note\n",
+    }
+    _apply_files(root, after_site_comment, after_fire_comment)
+    _updater(store, root).run()
+
+    assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+
+
+# Go forwards a func value as Python does: wrap.Wrap hands its parameter to
+# registry.RunCallback, which calls it, and the call pass binds the
+# callback entry.go passes through the pass-through.
 _GO_WRAP = {
     "go.mod": "module example.com/m\n\ngo 1.21\n",
     "util/util.go": "package util\n\nfunc Log(msg string) {}\n",
@@ -663,11 +735,9 @@ def test_a_go_forwarder_brings_in_its_callers(temp_repo: Path) -> None:
     assert {"wrap/wrap.go", "entry/entry.go"} <= got, sorted(got)
 
 
-# Go has no interface fingerprint, and taking every Go edit as a change
-# re-parsed half of golang/tools for one comment. So an edited Go call site
-# is read against what the graph kept of its file: Main's code moved, and
-# `handler`, which its old edges never named, brings in the receiver it is
-# handed to. A new or deleted Go file is followed as any other.
+# Go's call-site fingerprint (#3835) moves when a call gains, changes or drops
+# a callback, bringing the receiver in, while a comment-only edit keeps the
+# fingerprint and leaves the receiver out of the re-parse.
 _GO_RUN = {
     "go.mod": _GO_WRAP["go.mod"],
     "registry/registry.go": (
@@ -676,6 +746,7 @@ _GO_RUN = {
     "entry/entry.go": (
         'package entry\n\nimport "example.com/m/registry"\n\n'
         "func handler() int {\n\treturn 1\n}\n\n"
+        "func other() int {\n\treturn 2\n}\n\n"
         "func Main() int {\n\treturn registry.RunCallback(nil)\n}\n"
     ),
 }
@@ -689,11 +760,129 @@ def test_a_go_call_site_edit_keeps_its_receivers_edges(
     after = _GO_RUN["entry/entry.go"].replace(
         "RunCallback(nil)", "RunCallback(handler)"
     )
-    _resync(temp_repo, _GO_RUN, {"entry/entry.go": after}, "new")
+    _resync(temp_repo, _GO_RUN, {"entry/entry.go": after}, mode)
 
 
 @pytest.mark.usefixtures("treesitter_go")
-def test_a_new_go_call_site_brings_in_its_receiver(temp_repo: Path) -> None:
+@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
+@pytest.mark.parametrize(
+    ("start_arg", "end_arg"),
+    [("handler", "other"), ("handler", "nil")],
+    ids=["switches-callback", "drops-callback"],
+)
+def test_a_go_call_site_switches_or_drops_its_callback(
+    temp_repo: Path, start_arg: str, end_arg: str, mode: str
+) -> None:
+    before = {
+        **_GO_RUN,
+        "entry/entry.go": _GO_RUN["entry/entry.go"].replace(
+            "RunCallback(nil)", f"RunCallback({start_arg})"
+        ),
+    }
+    after = before["entry/entry.go"].replace(
+        f"RunCallback({start_arg})", f"RunCallback({end_arg})"
+    )
+    _resync(temp_repo, before, {"entry/entry.go": after}, mode)
+
+
+@pytest.mark.usefixtures("treesitter_go")
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_a_go_comment_edit_does_not_pull_in_callback_receiver(
+    temp_repo: Path, mode: str
+) -> None:
+    # Callback lives in its own package (`cbs`) so `registry` holds no edge
+    # into `entry`: only a call-site fingerprint change should pull `registry` in.
+    before = {
+        "go.mod": _GO_WRAP["go.mod"],
+        "cbs/cbs.go": "package cbs\n\nfunc Handler() int {\n\treturn 1\n}\n",
+        "registry/registry.go": _GO_RUN["registry/registry.go"],
+        "entry/entry.go": (
+            'package entry\n\nimport (\n\t"example.com/m/cbs"\n'
+            '\t"example.com/m/registry"\n)\n\n'
+            "func Main() int {\n\treturn registry.RunCallback(cbs.Handler)\n}\n"
+        ),
+    }
+    root = temp_repo / PROJECT
+    _materialise(root, before)
+    got = _late_flow_sync(
+        root,
+        {"entry/entry.go": before["entry/entry.go"] + "// harmless comment\n"},
+        mode,
+    )
+    assert "entry/entry.go" in got
+    assert "registry/registry.go" not in got, sorted(got)
+
+
+_CPP_RUN = {
+    "registry.hpp": "void run_callback(void (*fn)());\n",
+    "registry.cpp": (
+        '#include "registry.hpp"\n\nvoid run_callback(void (*fn)()) {\n    fn();\n}\n'
+    ),
+    "entry.cpp": (
+        '#include "registry.hpp"\n\n'
+        "void handler() {}\n"
+        "void other() {}\n"
+        "void main_fn() {\n    run_callback(nullptr);\n}\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
+@pytest.mark.parametrize(
+    ("start_arg", "end_arg"),
+    [
+        ("nullptr", "handler"),
+        ("nullptr", "&handler"),
+        ("handler", "other"),
+        ("handler", "nullptr"),
+    ],
+    ids=["gains-callback", "gains-address-of", "switches-callback", "drops-callback"],
+)
+def test_a_cpp_call_site_edit_keeps_its_receivers_edges(
+    temp_repo: Path, start_arg: str, end_arg: str, mode: str
+) -> None:
+    before = {
+        **_CPP_RUN,
+        "entry.cpp": _CPP_RUN["entry.cpp"].replace(
+            "run_callback(nullptr)", f"run_callback({start_arg})"
+        ),
+    }
+    after = before["entry.cpp"].replace(
+        f"run_callback({start_arg})", f"run_callback({end_arg})"
+    )
+    _resync(temp_repo, before, {"entry.cpp": after}, mode)
+
+
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_a_cpp_comment_edit_does_not_pull_in_callback_receiver(
+    temp_repo: Path, mode: str
+) -> None:
+    # Callback lives in its own translation unit (`cbs`) so `registry.cpp`
+    # holds no edge into `entry.cpp`.
+    before = {
+        "cbs.hpp": "void handler();\n",
+        "cbs.cpp": '#include "cbs.hpp"\n\nvoid handler() {}\n',
+        "registry.hpp": _CPP_RUN["registry.hpp"],
+        "registry.cpp": _CPP_RUN["registry.cpp"],
+        "entry.cpp": (
+            '#include "cbs.hpp"\n#include "registry.hpp"\n\n'
+            "void main_fn() {\n    run_callback(handler);\n}\n"
+        ),
+    }
+    root = temp_repo / PROJECT
+    _materialise(root, before)
+    got = _late_flow_sync(
+        root,
+        {"entry.cpp": before["entry.cpp"] + "// harmless comment\n"},
+        mode,
+    )
+    assert "entry.cpp" in got
+    assert "registry.cpp" not in got, sorted(got)
+
+
+@pytest.mark.usefixtures("treesitter_go")
+@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
+def test_a_new_go_call_site_brings_in_its_receiver(temp_repo: Path, mode: str) -> None:
     caller = _GO_RUN["entry/entry.go"].replace(
         "RunCallback(nil)", "RunCallback(handler)"
     )
@@ -701,370 +890,10 @@ def test_a_new_go_call_site_brings_in_its_receiver(temp_repo: Path) -> None:
         temp_repo,
         {key: text for key, text in _GO_RUN.items() if key != "entry/entry.go"},
         {"entry/entry.go": caller},
-        "reingest",
+        mode,
     )
 
 
-# A Go call site handing its receiver a function of the receiver's own file:
-# p.go, which defines Apply, invoking its parameter, and both callbacks, is
-# not edited. Apply's edge to the callback starts in p.go and is written
-# from q.go's walk, so p.go walks again when q.go's edit moves the callback:
-# Main's code moved, so `p.B` handed on brings in the receiver it is handed
-# to, and `p.A` no longer named the receivers holding a flow edge into it.
-# An edit that moves no code handing a function on re-parses q.go alone: a
-# comment, or a new function handing nothing.
-_GO_APPLY = {
-    "go.mod": _GO_WRAP["go.mod"],
-    "p/p.go": (
-        "package p\n\nfunc Apply(fn func() int) int {\n\treturn fn()\n}\n\n"
-        "func A() int { return 1 }\n\nfunc B() int { return 2 }\n"
-    ),
-    "q/q.go": (
-        'package q\n\nimport "example.com/m/p"\n\n'
-        "func Main() int {\n\treturn p.Apply(p.A)\n}\n"
-    ),
-}
-_GO_APPLY_SITE = _GO_APPLY["q/q.go"]
-GO_CALLBACK_EDITS = {
-    "another_function": _GO_APPLY_SITE.replace("Apply(p.A)", "Apply(p.B)"),
-    "no_function": _GO_APPLY_SITE.replace("Apply(p.A)", "Apply(nil)"),
-    "a_second_call": _GO_APPLY_SITE.replace("Apply(p.A)", "Apply(p.A) + p.Apply(p.B)"),
-    # CodeRabbit on PR #3986: Main still writes `p.A`, but hands it on to
-    # nothing, so the old callback is gone all the same.
-    "no_function_but_still_named": _GO_APPLY_SITE.replace(
-        "return p.Apply(p.A)", "_ = p.A\n\treturn p.Apply(nil)"
-    ),
-    "named_with_no_call": _GO_APPLY_SITE.replace(
-        "return p.Apply(p.A)", "_ = p.A\n\treturn 0"
-    ),
-}
-GO_SAME_CALLBACK_EDITS = {
-    "a_comment": _GO_APPLY_SITE + "\n// edited\n",
-    "a_comment_naming_another_function": _GO_APPLY_SITE.replace(
-        "func Main", "// Main could hand p.B on.\nfunc Main"
-    ),
-    "a_function_handing_nothing": _GO_APPLY_SITE
-    + "\nfunc Other() int {\n\treturn p.A()\n}\n",
-}
-
-
-@pytest.mark.usefixtures("treesitter_go")
-@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
-@pytest.mark.parametrize(
-    "site", GO_CALLBACK_EDITS.values(), ids=GO_CALLBACK_EDITS.keys()
-)
-def test_a_go_call_site_handing_on_another_function_resyncs_its_receiver(
-    temp_repo: Path, site: str, mode: str
-) -> None:
-    root = temp_repo / PROJECT
-    _materialise(root, _GO_APPLY)
-    assert ("proj.p.p.Apply", "proj.p.p.A") in _flow_edges(root)
-
-    got = _late_flow_sync(root, {"q/q.go": site}, mode)
-
-    assert got == {"p/p.go", "q/q.go"}, sorted(got)
-
-
-@pytest.mark.usefixtures("treesitter_go")
-@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
-@pytest.mark.parametrize(
-    "site", GO_SAME_CALLBACK_EDITS.values(), ids=GO_SAME_CALLBACK_EDITS.keys()
-)
-def test_a_go_call_site_handing_on_the_same_function_reparses_alone(
-    temp_repo: Path, site: str, mode: str
-) -> None:
-    root = temp_repo / PROJECT
-    _materialise(root, _GO_APPLY)
-
-    got = _late_flow_sync(root, {"q/q.go": site}, mode)
-
-    assert got == {"q/q.go"}, sorted(got)
-
-
-# Each function of an edited Go file whose code moved brings in the
-# receivers of the functions it hands on, by the package and name the call
-# pass binds, and of those it named and no longer hands on (CodeRabbit on PR
-# #3986): `b.Callback` is not `a.Callback`; Use's `p.B` counts however often
-# Keep names it; and the parameter `B` of a literal beside Scoped's call
-# does not hide the package's `B` from it. A function handed on through
-# another import alias is handed on all the same, so its receiver walks
-# again too, as it does for a function naming one it hands on to nothing;
-# an edit leaving every handoff as it was re-parses q's package alone.
-_GO_SCOPE = (
-    'package q\n\nimport (\n\t"example.com/m/a"\n\t"example.com/m/b"\n'
-    '\t"example.com/m/p"\n)\n\n'
-    "func Other() int {\n\treturn p.Apply(a.Callback)\n}\n\n"
-    "func Use() int {\n\treturn p.Apply(p.A)\n}\n\n"
-    "func Keep() {\n\t_ = p.A\n\t_ = p.B\n\t_ = b.Callback\n}\n\n"
-    "func Scoped() int {\n\t_ = A\n\t_ = func(B int) int { return 0 }\n"
-    "\treturn p.Apply(A)\n}\n\n"
-    "func Count() int {\n\treturn 0\n}\n"
-)
-_GO_FUNCTIONS = {
-    **_GO_APPLY,
-    "a/a.go": "package a\n\nfunc Callback() int { return 1 }\n",
-    "b/b.go": "package b\n\nfunc Callback() int { return 2 }\n",
-    "q/cb.go": "package q\n\nfunc A() int { return 1 }\n\nfunc B() int { return 2 }\n",
-    "q/q.go": _GO_SCOPE,
-}
-# An edited Go file re-parses with the other files of its package.
-_GO_PACKAGE_Q = {"q/q.go", "q/cb.go"}
-GO_FUNCTION_CALLBACK_EDITS = {
-    # Keep names p.A, which Use hands Apply, but hands it on to nothing:
-    # the graph cannot tell such a name from a callback, so Apply walks
-    # again, which loses it no edge.
-    "a_function_naming_callbacks_it_hands_to_nothing": _GO_SCOPE.replace(
-        "\t_ = b.Callback\n}", "\t_ = b.Callback\n\t_ = 1\n}"
-    ),
-    "a_namesake_of_another_package": _GO_SCOPE.replace(
-        "p.Apply(a.Callback)", "p.Apply(b.Callback)"
-    ),
-    "one_another_function_names": _GO_SCOPE.replace(
-        "return p.Apply(p.A)", "return p.Apply(p.B)"
-    ),
-    "one_a_literal_beside_binds": _GO_SCOPE.replace(
-        "return p.Apply(A)", "return p.Apply(B)"
-    ),
-    "the_same_through_another_import_alias": _GO_SCOPE.replace(
-        '\t"example.com/m/a"', '\tca "example.com/m/a"'
-    ).replace("a.Callback", "ca.Callback"),
-}
-GO_FUNCTION_SAME_CALLBACK_EDITS = {
-    "a_comment": _GO_SCOPE + "\n// edited\n",
-    # In a function naming no function of the project.
-    "a_statement_handing_nothing": _GO_SCOPE.replace(
-        "func Count() int {\n", "func Count() int {\n\t_ = 1\n"
-    ),
-}
-
-
-@pytest.mark.usefixtures("treesitter_go")
-@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
-@pytest.mark.parametrize(
-    "site",
-    GO_FUNCTION_CALLBACK_EDITS.values(),
-    ids=GO_FUNCTION_CALLBACK_EDITS.keys(),
-)
-def test_a_go_function_handing_on_another_callback_resyncs_its_receiver(
-    temp_repo: Path, site: str, mode: str
-) -> None:
-    root = temp_repo / PROJECT
-    _materialise(root, _GO_FUNCTIONS)
-    edges = _flow_edges(root)
-    assert ("proj.p.p.Apply", "proj.a.a.Callback") in edges
-    assert ("proj.p.p.Apply", "proj.q.cb.A") in edges
-
-    got = _late_flow_sync(root, {"q/q.go": site}, mode)
-
-    assert got == {"p/p.go", *_GO_PACKAGE_Q}, sorted(got)
-
-
-@pytest.mark.usefixtures("treesitter_go")
-@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
-@pytest.mark.parametrize(
-    "site",
-    GO_FUNCTION_SAME_CALLBACK_EDITS.values(),
-    ids=GO_FUNCTION_SAME_CALLBACK_EDITS.keys(),
-)
-def test_a_go_function_handing_on_the_same_callback_reparses_alone(
-    temp_repo: Path, site: str, mode: str
-) -> None:
-    root = temp_repo / PROJECT
-    _materialise(root, _GO_FUNCTIONS)
-
-    got = _late_flow_sync(root, {"q/q.go": site}, mode)
-
-    assert got == _GO_PACKAGE_Q, sorted(got)
-
-
-# CodeRabbit on PR #3986: q imports h with a dot, so its bare `B` is h's, and
-# handing it on brings in the receiver as `p.B` would. Handing it on as
-# before, as a comment leaves it, re-parses q alone.
-_GO_DOT = {
-    "go.mod": _GO_WRAP["go.mod"],
-    "p/p.go": _GO_APPLY["p/p.go"],
-    "h/h.go": "package h\n\nfunc B() int { return 3 }\n",
-    "q/q.go": (
-        'package q\n\nimport (\n\t. "example.com/m/h"\n\t"example.com/m/p"\n)\n\n'
-        "func Main() int {\n\treturn p.Apply(nil)\n}\n"
-    ),
-}
-_GO_DOT_HANDED = _GO_DOT["q/q.go"].replace("p.Apply(nil)", "p.Apply(B)")
-
-
-@pytest.mark.usefixtures("treesitter_go")
-@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
-def test_a_go_dot_imported_callback_handed_on_resyncs_its_receiver(
-    temp_repo: Path, mode: str
-) -> None:
-    root = temp_repo / PROJECT
-    _materialise(root, _GO_DOT)
-
-    got = _late_flow_sync(root, {"q/q.go": _GO_DOT_HANDED}, mode)
-
-    assert got == {"p/p.go", "q/q.go"}, sorted(got)
-    assert ("proj.p.p.Apply", "proj.h.h.B") in _flow_edges(root)
-
-
-@pytest.mark.usefixtures("treesitter_go")
-@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
-def test_a_go_dot_imported_callback_handed_on_as_before_reparses_alone(
-    temp_repo: Path, mode: str
-) -> None:
-    root = temp_repo / PROJECT
-    _materialise(root, {**_GO_DOT, "q/q.go": _GO_DOT_HANDED})
-    assert ("proj.p.p.Apply", "proj.h.h.B") in _flow_edges(root)
-
-    got = _late_flow_sync(root, {"q/q.go": _GO_DOT_HANDED + "\n// edited\n"}, mode)
-
-    assert got == {"q/q.go"}, sorted(got)
-
-
-# CodeRabbit on PR #3986: only q's import moves, from a to b, so Use's code
-# and its hash hold, but `h.Callback` is b's now. Use counts as changed, so
-# Apply walks again: the edge into a's Callback goes and b's comes.
-_GO_REBOUND = {
-    "go.mod": _GO_WRAP["go.mod"],
-    "p/p.go": _GO_APPLY["p/p.go"],
-    "a/a.go": "package a\n\nfunc Callback() int { return 1 }\n",
-    "b/b.go": "package b\n\nfunc Callback() int { return 2 }\n",
-    "q/q.go": (
-        'package q\n\nimport (\n\th "example.com/m/a"\n\t"example.com/m/p"\n)\n\n'
-        "func Use() int {\n\treturn p.Apply(h.Callback)\n}\n"
-    ),
-}
-
-
-@pytest.mark.usefixtures("treesitter_go")
-@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
-def test_a_go_import_moved_under_unchanged_code_resyncs_its_receiver(
-    temp_repo: Path, mode: str
-) -> None:
-    root = temp_repo / PROJECT
-    _materialise(root, _GO_REBOUND)
-    assert ("proj.p.p.Apply", "proj.a.a.Callback") in _flow_edges(root)
-    site = _GO_REBOUND["q/q.go"].replace('h "example.com/m/a"', 'h "example.com/m/b"')
-
-    got = _late_flow_sync(root, {"q/q.go": site}, mode)
-
-    assert got == {"p/p.go", "q/q.go"}, sorted(got)
-    edges = _flow_edges(root)
-    assert ("proj.p.p.Apply", "proj.b.b.Callback") in edges
-    assert ("proj.p.p.Apply", "proj.a.a.Callback") not in edges
-
-
-_GO_REBOUND_SWAP = {
-    "go.mod": _GO_WRAP["go.mod"],
-    "p/p.go": _GO_APPLY["p/p.go"],
-    "a/a.go": "package a\n\nfunc Callback() int { return 1 }\n",
-    "b/b.go": "package b\n\nfunc Callback() int { return 2 }\n",
-    "q/q.go": (
-        'package q\n\nimport (\n\th "example.com/m/a"\n\tother "example.com/m/b"\n'
-        '\t"example.com/m/p"\n)\n\n'
-        "var Saved func() int\n\n"
-        "func Use() int {\n\tSaved = other.Callback\n\treturn p.Apply(h.Callback)\n}\n"
-    ),
-}
-
-
-@pytest.mark.usefixtures("treesitter_go")
-@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
-def test_swapped_go_import_aliases_with_saved_reference_resync_receiver(
-    temp_repo: Path, mode: str
-) -> None:
-    # CodeRabbit Major on PR #3986: Use already references b.Callback in an
-    # assignment while passing a.Callback to p.Apply. Swapping the aliases must
-    # still re-walk Apply so its flow edge moves from a.Callback to b.Callback,
-    # while a comment-only edit does not re-walk Apply.
-    root = temp_repo / PROJECT
-    _materialise(root, _GO_REBOUND_SWAP)
-    assert ("proj.p.p.Apply", "proj.a.a.Callback") in _flow_edges(root)
-
-    commented = _GO_REBOUND_SWAP["q/q.go"] + "\n// comment only\n"
-    got_comment = _late_flow_sync(root, {"q/q.go": commented}, mode)
-    assert got_comment == {"q/q.go"}, sorted(got_comment)
-
-    swapped = commented.replace('h "example.com/m/a"', 'h "example.com/m/b"').replace(
-        'other "example.com/m/b"', 'other "example.com/m/a"'
-    )
-    got_swap = _late_flow_sync(root, {"q/q.go": swapped}, mode)
-    assert got_swap == {"p/p.go", "q/q.go"}, sorted(got_swap)
-    edges = _flow_edges(root)
-    assert ("proj.p.p.Apply", "proj.b.b.Callback") in edges
-    assert ("proj.p.p.Apply", "proj.a.a.Callback") not in edges
-
-
-_GO_RECEIVER_RETARGET = {
-    "go.mod": _GO_WRAP["go.mod"],
-    "a/a.go": "package a\n\nfunc Apply(fn func() int) int {\n\treturn fn()\n}\n",
-    "b/b.go": (
-        "package b\n\nfunc Apply(fn func() int) int {\n\treturn fn()\n}\n\n"
-        "func Run(fn func() int) int {\n\treturn fn()\n}\n"
-    ),
-    "h/h.go": "package h\n\nfunc Callback() int { return 1 }\n",
-    "q/q.go": (
-        'package q\n\nimport (\n\trun "example.com/m/a"\n\t"example.com/m/h"\n)\n\n'
-        "func Use() int {\n\treturn run.Apply(h.Callback)\n}\n"
-    ),
-}
-
-
-@pytest.mark.usefixtures("treesitter_go")
-@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
-def test_go_receiver_import_change_moves_flow_edge_between_receivers(
-    temp_repo: Path, mode: str
-) -> None:
-    # Greptile P1 on PR #3986: keeping `run.Apply(h.Callback)` unchanged while
-    # moving `run` from package `a` to `b` must re-walk both `a.Apply` and
-    # `b.Apply` so the flow edge moves cleanly from `a.Apply` to `b.Apply`.
-    root = temp_repo / PROJECT
-    _materialise(root, _GO_RECEIVER_RETARGET)
-    assert ("proj.a.a.Apply", "proj.h.h.Callback") in _flow_edges(root)
-
-    retargeted = _GO_RECEIVER_RETARGET["q/q.go"].replace(
-        'run "example.com/m/a"', 'run "example.com/m/b"'
-    )
-    got = _late_flow_sync(root, {"q/q.go": retargeted}, mode)
-
-    assert got == {"a/a.go", "b/b.go", "q/q.go"}, sorted(got)
-    edges = _flow_edges(root)
-    assert ("proj.b.b.Apply", "proj.h.h.Callback") in edges
-    assert ("proj.a.a.Apply", "proj.h.h.Callback") not in edges
-
-
-@pytest.mark.usefixtures("treesitter_go")
-@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
-def test_go_moved_handoff_refreshes_old_and_new_receivers(
-    temp_repo: Path, mode: str
-) -> None:
-    # Greptile P1 on PR #3986: changing `a.Apply(h.Callback)` to
-    # `b.Run(h.Callback)` keeps handing `h.Callback` on, so the sync must still
-    # refresh `a/a.go` to drop the stale `a.Apply -> h.Callback` edge.
-    root = temp_repo / PROJECT
-    initial = {
-        **_GO_RECEIVER_RETARGET,
-        "q/q.go": (
-            'package q\n\nimport (\n\t"example.com/m/a"\n\t"example.com/m/b"\n'
-            '\t"example.com/m/h"\n)\n\n'
-            "var _ = b.Run\n\n"
-            "func Use() int {\n\treturn a.Apply(h.Callback)\n}\n"
-        ),
-    }
-    _materialise(root, initial)
-    assert ("proj.a.a.Apply", "proj.h.h.Callback") in _flow_edges(root)
-
-    moved = initial["q/q.go"].replace("a.Apply(h.Callback)", "b.Run(h.Callback)")
-    got = _late_flow_sync(root, {"q/q.go": moved}, mode)
-
-    assert got == {"a/a.go", "b/b.go", "q/q.go"}, sorted(got)
-    edges = _flow_edges(root)
-    assert ("proj.b.b.Run", "proj.h.h.Callback") in edges
-    assert ("proj.a.a.Apply", "proj.h.h.Callback") not in edges
-
-
-# Two functions sharing the simple name `run` invoke position 0 under
-# different parameter names (`cb` vs `fn`): both keyword names must be kept so
-# `wrap` forwarding via `run(fn=cb)` brings in `entry.py`.
 _SAME_NAME_KEYWORD_FILES = {
     "util.py": _LOG,
     "a.py": "from util import log\n\n\ndef run(cb):\n    log(1)\n    return cb()\n",
@@ -1333,6 +1162,847 @@ def test_wrapper_added_in_same_sync_brings_in_existing_receiver(
     else:
         synced.reingest([root / "wrap.py", root / "entry.py"])
 
+    assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+
+
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_aborted_sync_leaves_flow_state_file_untouched(
+    temp_repo: Path, mode: str
+) -> None:
+    root = temp_repo / PROJECT
+    before = {**_FIELD, "util.py": _LOG, "registry.py": _INVOKER}
+    _materialise(root, before)
+    store = _FlowCallerOutage()
+    _updater(store, root).run(force=True)
+
+    flow_files = list(
+        state_file(root, cs.HASH_CACHE_FILENAME).parent.glob(
+            cs.FLOW_STATE_PROJECT_TEMPLATE.format(digest="*")
+        )
+    )
+    assert len(flow_files) == 1
+    before_bytes = flow_files[0].read_bytes()
+
+    _apply_files(
+        root,
+        before,
+        {**before, **_EDIT, "site.py": _SITE.replace("h1", "h2")},
+    )
+    synced = _updater(store, root)
+    store.down = True
+    if mode == "new":
+        with pytest.raises(RuntimeError, match="flow caller lookup failed"):
+            synced.run()
+    else:
+        with pytest.raises(ReingestAborted, match="flow caller lookup failed"):
+            synced.reingest([root / "util.py", root / "site.py"])
+    assert flow_files[0].read_bytes() == before_bytes
+    assert not synced.committed
+
+
+@pytest.mark.usefixtures("treesitter_go")
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_go_wrapper_retargeting_forwarded_callback_updates_both_receivers(
+    temp_repo: Path, mode: str
+) -> None:
+    # Greptile, PR #3900: changing a Go wrapper from `a.RunCallback(cb)` to
+    # `b.RunCallback(cb)` where `cb` is a parameter must move the call-site
+    # fingerprint and queue both the old and new receivers.
+    before = {
+        "go.mod": "module example.com/m\n\ngo 1.22\n",
+        "a/a.go": "package a\n\nfunc RunCallback(cb func()) { cb() }\n",
+        "b/b.go": "package b\n\nfunc RunCallback(cb func()) { cb() }\n",
+        "wrap/wrap.go": (
+            'package wrap\n\nimport "example.com/m/a"\n\n'
+            "func Forward(cb func()) { a.RunCallback(cb) }\n"
+        ),
+        "entry/entry.go": (
+            'package entry\n\nimport "example.com/m/wrap"\n\n'
+            "func Handler() {}\n\nfunc Main() { wrap.Forward(Handler) }\n"
+        ),
+    }
+    after: dict[str, str | None] = {
+        "wrap/wrap.go": (
+            'package wrap\n\nimport "example.com/m/b"\n\n'
+            "func Forward(cb func()) { b.RunCallback(cb) }\n"
+        ),
+    }
+    _resync(temp_repo, before, after, mode)
+
+
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_python_ctor_attr_rename_connects_unchanged_untyped_field_caller(
+    temp_repo: Path, mode: str
+) -> None:
+    # Greptile + CodeRabbit, PR #3900: renaming `self.old = handler` to
+    # `self.new = handler` in `Spec.__init__` must pull in an unchanged,
+    # untyped caller invoking `obj.new()` even though saved ctor metadata still
+    # records `old`.
+    before = {
+        "spec.py": (
+            "class Spec:\n    def __init__(self, handler):\n"
+            "        self.old = handler\n"
+        ),
+        "cbs.py": _CALLBACKS,
+        "site.py": (
+            "from cbs import h1\nfrom spec import Spec\n\n\n"
+            "def build():\n    return Spec(h1)\n"
+        ),
+        "fire.py": "def fire(obj):\n    return obj.new()\n",
+    }
+    after: dict[str, str | None] = {
+        "spec.py": (
+            "class Spec:\n    def __init__(self, handler):\n"
+            "        self.new = handler\n"
+        ),
+    }
+    _resync(temp_repo, before, after, mode)
+
+
+@pytest.mark.usefixtures("treesitter_go")
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_go_callback_import_retarget_updates_receiver_edges(
+    temp_repo: Path, mode: str
+) -> None:
+    # CodeRabbit, PR #3900: changing `import cb "example.com/m/first"` to
+    # `import cb "example.com/m/second"` while `registry.RunCallback(cb.Handler)`
+    # stays verbatim must invalidate the call-site fingerprint and update the
+    # receiver's CALLS edge.
+    before = {
+        "go.mod": "module example.com/m\n\ngo 1.22\n",
+        "reg/reg.go": "package reg\n\nfunc RunCallback(cb func()) { cb() }\n",
+        "first/first.go": "package first\n\nfunc Handler() {}\n",
+        "second/second.go": "package second\n\nfunc Handler() {}\n",
+        "entry/entry.go": (
+            "package entry\n\nimport (\n"
+            '\tcb "example.com/m/first"\n'
+            '\t"example.com/m/reg"\n'
+            ")\n\nfunc Main() { reg.RunCallback(cb.Handler) }\n"
+        ),
+    }
+    after: dict[str, str | None] = {
+        "entry/entry.go": (
+            "package entry\n\nimport (\n"
+            '\tcb "example.com/m/second"\n'
+            '\t"example.com/m/reg"\n'
+            ")\n\nfunc Main() { reg.RunCallback(cb.Handler) }\n"
+        ),
+    }
+    _resync(temp_repo, before, after, mode)
+
+
+@pytest.mark.usefixtures("treesitter_go")
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_go_factory_binding_swap_updates_receiver_edges(
+    temp_repo: Path, mode: str
+) -> None:
+    # CodeRabbit, PR #3900: swapping `f := a.Make(); g := b.Other()` to
+    # `f := b.Other(); g := a.Make()` keeps the same factory-name set but
+    # changes which receiver `f(Handler)` reaches.
+    before = {
+        "go.mod": "module example.com/m\n\ngo 1.22\n",
+        "a/a.go": (
+            "package a\n\nfunc RunA(cb func()) { cb() }\n\n"
+            "func Make() func(func()) { return RunA }\n"
+        ),
+        "b/b.go": (
+            "package b\n\nfunc RunB(cb func()) { cb() }\n\n"
+            "func Other() func(func()) { return RunB }\n"
+        ),
+        "entry/entry.go": (
+            "package entry\n\nimport (\n"
+            '\t"example.com/m/a"\n'
+            '\t"example.com/m/b"\n'
+            ")\n\nfunc Handler() {}\n\nfunc OtherHandler() {}\n\n"
+            "func Main() {\n\tf := a.Make()\n\tg := b.Other()\n"
+            "\tf(Handler)\n\tg(OtherHandler)\n}\n"
+        ),
+    }
+    after: dict[str, str | None] = {
+        "entry/entry.go": (
+            "package entry\n\nimport (\n"
+            '\t"example.com/m/a"\n'
+            '\t"example.com/m/b"\n'
+            ")\n\nfunc Handler() {}\n\nfunc OtherHandler() {}\n\n"
+            "func Main() {\n\tf := b.Other()\n\tg := a.Make()\n"
+            "\tf(Handler)\n\tg(OtherHandler)\n}\n"
+        ),
+    }
+    _resync(temp_repo, before, after, mode)
+
+
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_python_class_body_alias_factory_stays_in_closure(
+    temp_repo: Path, mode: str
+) -> None:
+    # CodeRabbit, PR #3900: a Python factory returning a class-body alias
+    # (`run = invoke; def make(self): return self.run`) must remain in the
+    # incremental closure even though `run` has no Function/Method node.
+    before = {
+        "registry.py": "def invoke(cb):\n    return cb()\n",
+        "factory.py": (
+            "from registry import invoke\n\n\n"
+            "class Runner:\n    run = invoke\n\n"
+            "    def make(self):\n        return self.run\n"
+        ),
+        "cbs.py": _CALLBACKS,
+    }
+    after: dict[str, str | None] = {
+        "entry.py": (
+            "from cbs import h1\nfrom factory import Runner\n\n\n"
+            "def main():\n    return Runner().make()(h1)\n"
+        ),
+    }
+    _resync(temp_repo, before, after, mode)
+
+
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_flow_state_save_failure_surfaces_and_holds_hash_cache(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    # CodeRabbit, PR #3900: a failure writing the flow-state file must surface
+    # and prevent committing the hash cache (and clearing `_pending_flow_state`
+    # on `run`) on both `run` and `reingest`.
+    import codebase_rag.graph_updater as gu
+
+    root = temp_repo / PROJECT
+    before = dict(_FIELD)
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    cache = state_file(root, cs.HASH_CACHE_FILENAME)
+    before_hashes = cache.read_bytes()
+    _apply_files(root, before, {**before, "site.py": "def make():\n    return None\n"})
+
+    def fail_save(_path: Path, _state: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(gu, "_save_flow_state", fail_save)
+    synced = _updater(store, root)
+    if mode == "new":
+        with pytest.raises(OSError, match="disk full"):
+            synced.run()
+        assert synced._pending_flow_state is not None
+    else:
+        with pytest.raises(OSError, match="disk full"):
+            synced.reingest([root / "site.py"])
+    assert cache.read_bytes() == before_hashes
+    assert not synced.committed
+
+
+def test_save_flow_state_uses_exclusive_temp_and_ignores_planted_pid_symlink(
+    tmp_path: Path,
+) -> None:
+    # CodeRabbit, PR #3900: `_save_flow_state` must use `_open_exclusive_temp`
+    # so a planted symlink at `<state>.<pid>.tmp` is never followed or written.
+    import codebase_rag.graph_updater as gu
+    from codebase_rag.parsers.callable_flow_scope import FlowState
+
+    state_path = tmp_path / ".cgr-flow-state-test.json"
+    victim = tmp_path / "victim.txt"
+    victim.write_text("untouched", encoding="utf-8")
+    planted = state_path.with_name(f"{state_path.name}.{os.getpid()}.tmp")
+    try:
+        planted.symlink_to(victim)
+    except OSError:
+        pytest.skip("symlinks unavailable on this platform")
+
+    gu._save_flow_state(state_path, FlowState(call_site_fps={"a.go": "abc"}))
+
+    assert victim.read_text(encoding="utf-8") == "untouched"
+    assert state_path.is_file()
+    loaded = gu._load_flow_state(state_path)
+    assert loaded is not None
+    assert loaded.call_site_fps == {"a.go": "abc"}
+
+
+def test_cacheless_full_build_survives_unwritable_flow_state_without_hash_cache(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # CodeRabbit, PR #3900: an unwritable state dir on a cacheless full build
+    # must warn and complete (matching checkout_state's cacheless contract)
+    # without publishing a hash cache.
+    import codebase_rag.graph_updater as gu
+
+    root = temp_repo / PROJECT
+    _materialise(root, _FIELD)
+    store = _StatefulIngestor()
+
+    def fail_save(_path: Path, _state: object) -> None:
+        raise OSError("read-only state dir")
+
+    monkeypatch.setattr(gu, "_save_flow_state", fail_save)
+    updater = _updater(store, root)
+    updater.run()
+
+    assert not state_file(root, cs.HASH_CACHE_FILENAME).exists()
+    assert updater._pending_flow_state is not None
+    assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+
+
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_missing_flow_state_with_hash_cache_recovers_on_sync_and_aborts_reingest(
+    temp_repo: Path, mode: str
+) -> None:
+    # CodeRabbit, PR #3900: when the flow-state file is missing while the hash
+    # cache is intact, a batch sync must rebuild field closure across Python
+    # files (keeping `fire -> h1`), while scoped `reingest` must abort before
+    # deleting or committing hashes.
+    root = temp_repo / PROJECT
+    before = {
+        "spec.py": _SPEC,
+        "cbs.py": _CALLBACKS,
+        "site.py": _SITE,
+        "fire.py": "def fire(obj):\n    return obj.handler()\n",
+    }
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    for flow_file in state_file(root, cs.HASH_CACHE_FILENAME).parent.glob(
+        cs.FLOW_STATE_PROJECT_TEMPLATE.format(digest="*")
+    ):
+        flow_file.unlink()
+
+    after = {
+        **before,
+        "fire.py": "def fire(obj):\n    # edited\n    return obj.handler()\n",
+    }
+    _apply_files(root, before, after)
+    cache = state_file(root, cs.HASH_CACHE_FILENAME)
+    before_hashes = cache.read_bytes()
+    synced = _updater(store, root)
+    if mode == "new":
+        synced.run()
+        assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+    else:
+        with pytest.raises(ReingestAborted, match="callable-flow state unavailable"):
+            synced.reingest([root / "fire.py"])
+        assert cache.read_bytes() == before_hashes
+        assert not synced.reingest_mutated
+
+
+def test_v1_flow_state_preserves_callable_field_edges_on_first_reingest(
+    temp_repo: Path,
+) -> None:
+    # CodeRabbit, PR #3900: a valid v1 sidecar retains its compatible
+    # callable-field records on the first scoped re-ingest after upgrade, so an
+    # edit to an untyped caller preserves `fire -> h1` and upgrades to v2.
+    import json
+
+    root = temp_repo / PROJECT
+    before = {
+        "spec.py": _SPEC,
+        "cbs.py": _CALLBACKS,
+        "site.py": _SITE,
+        "fire.py": "def fire(obj):\n    return obj.handler()\n",
+    }
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    flow_files = list(
+        state_file(root, cs.HASH_CACHE_FILENAME).parent.glob(
+            cs.FLOW_STATE_PROJECT_TEMPLATE.format(digest="*")
+        )
+    )
+    assert len(flow_files) == 1
+    data = json.loads(flow_files[0].read_text(encoding="utf-8"))
+    data["version"] = 1
+    data["call_site_fps"] = {"stale.go": "old-v1-digest"}
+    flow_files[0].write_text(json.dumps(data), encoding="utf-8")
+
+    after = {
+        **before,
+        "fire.py": "def fire(obj):\n    # comment\n    return obj.handler()\n",
+    }
+    _apply_files(root, before, after)
+    _updater(store, root).reingest([root / "fire.py"])
+
+    assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+    upgraded = json.loads(flow_files[0].read_text(encoding="utf-8"))
+    assert upgraded["version"] == 2
+    assert "stale.go" not in upgraded["call_site_fps"]
+
+
+@pytest.mark.usefixtures("treesitter_go")
+def test_pass3_ast_eviction_and_concurrent_edit_keeps_planned_go_fingerprint(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # CodeRabbit, PR #3900: if a Go file is edited concurrently after Pass 2
+    # planning and evicted from the AST cache before Pass 3, the persisted
+    # call-site fingerprint must still reflect the planned bytes so the next
+    # sync detects the concurrent callback change.
+    root = temp_repo / PROJECT
+    before = {
+        "go.mod": "module example.com/m\n\ngo 1.22\n",
+        "reg/reg.go": "package reg\n\nfunc RunCallback(cb func()) { cb() }\n",
+        "cbs/cbs.go": "package cbs\n\nfunc First() {}\n\nfunc Second() {}\n",
+        "entry/entry.go": (
+            "package entry\n\nimport (\n"
+            '\t"example.com/m/cbs"\n'
+            '\t"example.com/m/reg"\n'
+            ")\n\nfunc Main() { reg.RunCallback(cbs.First) }\n"
+        ),
+    }
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    commented = before["entry/entry.go"] + "// comment\n"
+    _apply_files(root, before, {**before, "entry/entry.go": commented})
+
+    concurrent = before["entry/entry.go"].replace("cbs.First", "cbs.Second")
+    entry_path = root / "entry" / "entry.go"
+    real_process_calls = GraphUpdater._process_function_calls
+
+    def evict_and_edit_before_pass3(
+        self: GraphUpdater, only: set[Path] | None = None
+    ) -> None:
+        self.ast_cache.clear()
+        entry_path.write_text(concurrent, encoding="utf-8")
+        real_process_calls(self, only=only)
+
+    monkeypatch.setattr(
+        GraphUpdater, "_process_function_calls", evict_and_edit_before_pass3
+    )
+    _updater(store, root).run()
+    monkeypatch.setattr(GraphUpdater, "_process_function_calls", real_process_calls)
+
+    # Make the concurrent write visible to the next sync's mtime check.
+    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+    os.utime(entry_path, (cache_mtime + 2, cache_mtime + 2))
+    _updater(store, root).run()
+    assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+
+
+@pytest.mark.usefixtures("treesitter_go")
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_go_multi_function_factory_swap_updates_separate_receiver_files(
+    temp_repo: Path, mode: str
+) -> None:
+    # CodeRabbit, PR #3900: swapping `f := fa.Make()` and `f := fb.Make()`
+    # across two functions `Left` and `Right` in the same Go file keeps the
+    # same `(f, factory)` set and callback triples unless factory identity is
+    # tied to the scoped callback call, and must update both separate receiver
+    # files' callback edges.
+    before = {
+        "go.mod": "module example.com/m\n\ngo 1.22\n",
+        "ra/ra.go": "package ra\n\nfunc RunA(cb func()) { cb() }\n",
+        "rb/rb.go": "package rb\n\nfunc RunB(cb func()) { cb() }\n",
+        "fa/fa.go": (
+            'package fa\n\nimport "example.com/m/ra"\n\n'
+            "func Make() func(func()) { return ra.RunA }\n"
+        ),
+        "fb/fb.go": (
+            'package fb\n\nimport "example.com/m/rb"\n\n'
+            "func Make() func(func()) { return rb.RunB }\n"
+        ),
+        "entry/handlers.go": "package entry\n\nfunc First() {}\n\nfunc Second() {}\n",
+        "entry/entry.go": (
+            "package entry\n\nimport (\n"
+            '\t"example.com/m/fa"\n'
+            '\t"example.com/m/fb"\n'
+            ")\n\nfunc Left() {\n\tf := fa.Make()\n\tf(First)\n}\n\n"
+            "func Right() {\n\tf := fb.Make()\n\tf(Second)\n}\n"
+        ),
+    }
+    after: dict[str, str | None] = {
+        "entry/entry.go": (
+            "package entry\n\nimport (\n"
+            '\t"example.com/m/fa"\n'
+            '\t"example.com/m/fb"\n'
+            ")\n\nfunc Left() {\n\tf := fb.Make()\n\tf(First)\n}\n\n"
+            "func Right() {\n\tf := fa.Make()\n\tf(Second)\n}\n"
+        ),
+    }
+    _resync(temp_repo, before, after, mode)
+    calls = {
+        (edge[1], edge[4])
+        for edge in _clean(temp_repo / PROJECT)[1]
+        if edge[2] == cs.RelationshipType.CALLS.value
+    }
+    assert (f"{PROJECT}.ra.ra.RunA", f"{PROJECT}.entry.handlers.Second") in calls
+    assert (f"{PROJECT}.rb.rb.RunB", f"{PROJECT}.entry.handlers.First") in calls
+
+
+@pytest.mark.usefixtures("treesitter_go")
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_go_forwarder_swap_between_two_functions_updates_both_receivers(
+    temp_repo: Path, mode: str
+) -> None:
+    # CodeRabbit, PR #3900: swapping `a.RunA(cb)` and `b.RunB(cb)` between two
+    # forwarders `Left` and `Right` in one Go file keeps the same unordered
+    # `(callee, pos, arg)` set unless enclosing caller names are included.
+    before = {
+        "go.mod": "module example.com/m\n\ngo 1.22\n",
+        "a/a.go": "package a\n\nfunc RunA(cb func()) { cb() }\n",
+        "b/b.go": "package b\n\nfunc RunB(cb func()) { cb() }\n",
+        "wrap/wrap.go": (
+            "package wrap\n\nimport (\n"
+            '\t"example.com/m/a"\n'
+            '\t"example.com/m/b"\n'
+            ")\n\nfunc Left(cb func()) { a.RunA(cb) }\n\n"
+            "func Right(cb func()) { b.RunB(cb) }\n"
+        ),
+        "entry/entry.go": (
+            'package entry\n\nimport "example.com/m/wrap"\n\n'
+            "func First() {}\n\nfunc Second() {}\n\n"
+            "func Main() {\n\twrap.Left(First)\n\twrap.Right(Second)\n}\n"
+        ),
+    }
+    after: dict[str, str | None] = {
+        "wrap/wrap.go": (
+            "package wrap\n\nimport (\n"
+            '\t"example.com/m/a"\n'
+            '\t"example.com/m/b"\n'
+            ")\n\nfunc Left(cb func()) { b.RunB(cb) }\n\n"
+            "func Right(cb func()) { a.RunA(cb) }\n"
+        ),
+    }
+    _resync(temp_repo, before, after, mode)
+
+
+@pytest.mark.usefixtures("treesitter_go")
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_missing_sidecar_go_only_edit_keeps_python_incomplete_until_rebuilt(
+    temp_repo: Path, mode: str
+) -> None:
+    # Greptile + CodeRabbit, PR #3900: in a mixed Python/Go project whose flow
+    # sidecar was removed, a Go-only sync must keep `python_complete=False` so
+    # a later edit to an untyped Python field caller still recovers on batch
+    # sync and aborts cleanly on scoped `reingest`.
+    root = temp_repo / PROJECT
+    before = {
+        "go.mod": "module example.com/m\n\ngo 1.22\n",
+        "main.go": "package main\n\nfunc Run() {}\n",
+        "spec.py": _SPEC,
+        "cbs.py": _CALLBACKS,
+        "site.py": _SITE,
+        "fire.py": "def fire(obj):\n    return obj.handler()\n",
+    }
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    for flow_file in state_file(root, cs.HASH_CACHE_FILENAME).parent.glob(
+        cs.FLOW_STATE_PROJECT_TEMPLATE.format(digest="*")
+    ):
+        flow_file.unlink()
+
+    mid = {**before, "main.go": "package main\n\n// comment\nfunc Run() {}\n"}
+    _apply_files(root, before, mid)
+    if mode == "new":
+        _updater(store, root).run()
+    else:
+        _updater(store, root).reingest([root / "main.go"])
+
+    after = {
+        **mid,
+        "fire.py": "def fire(obj):\n    # comment\n    return obj.handler()\n",
+    }
+    _apply_files(root, mid, after)
+    synced = _updater(store, root)
+    if mode == "new":
+        synced.run()
+        assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+    else:
+        with pytest.raises(ReingestAborted, match="callable-flow state unavailable"):
+            synced.reingest([root / "fire.py"])
+        assert not synced.reingest_mutated
+
+
+def test_corrupt_utf8_and_non_object_flow_sidecar_handled_as_unavailable(
+    temp_repo: Path,
+) -> None:
+    # CodeRabbit, PR #3900: invalid UTF-8 bytes or a non-object `field_sites`
+    # table in the sidecar must be treated as unavailable state (recovering on
+    # batch sync and aborting scoped `reingest`).
+    import json
+
+    root = temp_repo / PROJECT
+    before = {
+        "spec.py": _SPEC,
+        "cbs.py": _CALLBACKS,
+        "site.py": _SITE,
+        "fire.py": "def fire(obj):\n    return obj.handler()\n",
+    }
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    flow_files = list(
+        state_file(root, cs.HASH_CACHE_FILENAME).parent.glob(
+            cs.FLOW_STATE_PROJECT_TEMPLATE.format(digest="*")
+        )
+    )
+    assert len(flow_files) == 1
+    flow_files[0].write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "field_sites": [],
+                "field_calls": {},
+                "field_ctors": {},
+                "call_site_fps": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    after = {
+        **before,
+        "fire.py": "def fire(obj):\n    # c1\n    return obj.handler()\n",
+    }
+    _apply_files(root, before, after)
+    aborted = _updater(store, root)
+    with pytest.raises(ReingestAborted, match="callable-flow state unavailable"):
+        aborted.reingest([root / "fire.py"])
+    assert not aborted.reingest_mutated
+
+    flow_files[0].write_bytes(b"\xff\xfe\x00not-utf8")
+    _updater(store, root).run()
+    assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+
+
+def test_scoped_reingest_checks_same_stem_python_survivor_when_sidecar_missing(
+    temp_repo: Path,
+) -> None:
+    # CodeRabbit, PR #3900: adding a same-stem `fire.pyi` pulls `fire.py` into
+    # `survivors`; when the flow sidecar is missing, `_require_flow_state_for_reingest`
+    # must check the final rewrite set and abort before deleting `fire.py`.
+    root = temp_repo / PROJECT
+    before = {
+        "spec.py": _SPEC,
+        "cbs.py": _CALLBACKS,
+        "site.py": _SITE,
+        "fire.py": "def fire(obj):\n    return obj.handler()\n",
+    }
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    for flow_file in state_file(root, cs.HASH_CACHE_FILENAME).parent.glob(
+        cs.FLOW_STATE_PROJECT_TEMPLATE.format(digest="*")
+    ):
+        flow_file.unlink()
+
+    stub = root / "fire.pyi"
+    stub.write_text("def fire(obj): ...\n", encoding="utf-8")
+    synced = _updater(store, root)
+    with pytest.raises(ReingestAborted, match="callable-flow state unavailable"):
+        synced.reingest([stub])
+    assert not synced.reingest_mutated
+
+
+@pytest.mark.usefixtures("treesitter_go")
+def test_single_file_run_does_not_mark_incomplete_python_flow_complete(
+    temp_repo: Path,
+) -> None:
+    # CodeRabbit, PR #3900: when `python_complete` is False, a single-file
+    # `run()` on `util.py` must refuse before deletion instead of claiming a
+    # complete Python rebuild; a subsequent whole-project sync of `fire.py`
+    # then still recovers the callable-field edge.
+    import json
+
+    root = temp_repo / PROJECT
+    before = {
+        "go.mod": "module example.com/m\n\ngo 1.22\n",
+        "main.go": "package main\n\nfunc Run() {}\n",
+        "spec.py": _SPEC,
+        "cbs.py": _CALLBACKS,
+        "site.py": _SITE,
+        "fire.py": "def fire(obj):\n    return obj.handler()\n",
+        "util.py": "def helper():\n    return 1\n",
+    }
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    flow_files = list(
+        state_file(root, cs.HASH_CACHE_FILENAME).parent.glob(
+            cs.FLOW_STATE_PROJECT_TEMPLATE.format(digest="*")
+        )
+    )
+    assert len(flow_files) == 1
+    flow_files[0].unlink()
+
+    mid = {**before, "main.go": "package main\n\n// comment\nfunc Run() {}\n"}
+    _apply_files(root, before, mid)
+    _updater(store, root).run()
+    saved = json.loads(flow_files[0].read_text(encoding="utf-8"))
+    assert saved["python_complete"] is False
+
+    util_edited = {**mid, "util.py": "def helper():\n    return 2\n"}
+    _apply_files(root, mid, util_edited)
+    single = _updater(store, root / "util.py")
+    with pytest.raises(RuntimeError, match="callable-flow state unavailable"):
+        single.run()
+    saved_after = json.loads(flow_files[0].read_text(encoding="utf-8"))
+    assert saved_after["python_complete"] is False
+
+    after = {
+        **util_edited,
+        "fire.py": "def fire(obj):\n    # comment\n    return obj.handler()\n",
+    }
+    _apply_files(root, util_edited, after)
+    _updater(store, root).run()
+    assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+    saved_recovered = json.loads(flow_files[0].read_text(encoding="utf-8"))
+    assert saved_recovered["python_complete"] is True
+
+
+@pytest.mark.usefixtures("treesitter_go")
+@pytest.mark.parametrize("mode", ["new", "reingest"])
+def test_go_same_named_methods_swap_updates_receiver_edges(
+    temp_repo: Path, mode: str
+) -> None:
+    # CodeRabbit, PR #3900: `Left.Forward` and `Right.Forward` in one Go file
+    # share simple name `Forward`; including the receiver type in caller
+    # identity distinguishes them without line numbers so swapping callees
+    # updates both receivers while comment-only edits keep the fingerprint.
+    from codebase_rag.parser_loader import load_parsers
+    from codebase_rag.parsers.callable_flow_scope import (
+        call_site_fingerprint,
+        extract_file_calls,
+    )
+
+    before_wrap = (
+        "package wrap\n\nimport (\n"
+        '\t"example.com/m/a"\n'
+        '\t"example.com/m/b"\n'
+        ")\n\ntype Left struct{}\n\ntype Right struct{}\n\n"
+        "func (Left) Forward(cb func()) { a.RunA(cb) }\n\n"
+        "func (Right) Forward(cb func()) { b.RunB(cb) }\n"
+    )
+    comment_wrap = "// leading comment\n" + before_wrap
+    swapped_wrap = (
+        "package wrap\n\nimport (\n"
+        '\t"example.com/m/a"\n'
+        '\t"example.com/m/b"\n'
+        ")\n\ntype Left struct{}\n\ntype Right struct{}\n\n"
+        "func (Left) Forward(cb func()) { b.RunB(cb) }\n\n"
+        "func (Right) Forward(cb func()) { a.RunA(cb) }\n"
+    )
+    parsers, _ = load_parsers()
+    go_parser = parsers[cs.SupportedLanguage.GO]
+    fp_before = call_site_fingerprint(
+        extract_file_calls(
+            go_parser.parse(before_wrap.encode()).root_node, cs.SupportedLanguage.GO
+        ),
+        set(),
+    )
+    fp_comment = call_site_fingerprint(
+        extract_file_calls(
+            go_parser.parse(comment_wrap.encode()).root_node, cs.SupportedLanguage.GO
+        ),
+        set(),
+    )
+    fp_swapped = call_site_fingerprint(
+        extract_file_calls(
+            go_parser.parse(swapped_wrap.encode()).root_node, cs.SupportedLanguage.GO
+        ),
+        set(),
+    )
+    assert fp_before == fp_comment
+    assert fp_before != fp_swapped
+
+    before = {
+        "go.mod": "module example.com/m\n\ngo 1.22\n",
+        "a/a.go": "package a\n\nfunc RunA(cb func()) { cb() }\n",
+        "b/b.go": "package b\n\nfunc RunB(cb func()) { cb() }\n",
+        "wrap/wrap.go": before_wrap,
+        "entry/entry.go": (
+            'package entry\n\nimport "example.com/m/wrap"\n\n'
+            "func First() {}\n\nfunc Second() {}\n\n"
+            "func Main() {\n\twrap.Left{}.Forward(First)\n"
+            "\twrap.Right{}.Forward(Second)\n}\n"
+        ),
+    }
+    _resync(temp_repo, before, {"wrap/wrap.go": swapped_wrap}, mode)
+
+
+def test_cpp_same_named_methods_and_lambda_comments_fingerprint() -> None:
+    # CodeRabbit, PR #3900: C++ same-named methods (inline and out-of-line)
+    # include enclosing class/namespace in caller identity, and lambdas do not
+    # leak line numbers into the digest.
+    from codebase_rag.parser_loader import load_parsers
+    from codebase_rag.parsers.callable_flow_scope import (
+        call_site_fingerprint,
+        extract_file_calls,
+    )
+
+    parsers, _ = load_parsers()
+    cpp_parser = parsers[cs.SupportedLanguage.CPP]
+    src_before = (
+        "struct Left { void Forward(void (*cb)()) { run_a(cb); } };\n"
+        "struct Right { void Forward(void (*cb)()) { run_b(cb); } };\n"
+        "void call_lambda() { auto fn = []() { run_a(h1); }; fn(); }\n"
+    )
+    src_comment = "// top comment\n\n" + src_before
+    src_swapped = (
+        "struct Left { void Forward(void (*cb)()) { run_b(cb); } };\n"
+        "struct Right { void Forward(void (*cb)()) { run_a(cb); } };\n"
+        "void call_lambda() { auto fn = []() { run_a(h1); }; fn(); }\n"
+    )
+    callables = {"h1"}
+    fp_before = call_site_fingerprint(
+        extract_file_calls(
+            cpp_parser.parse(src_before.encode()).root_node, cs.SupportedLanguage.CPP
+        ),
+        callables,
+    )
+    fp_comment = call_site_fingerprint(
+        extract_file_calls(
+            cpp_parser.parse(src_comment.encode()).root_node, cs.SupportedLanguage.CPP
+        ),
+        callables,
+    )
+    fp_swapped = call_site_fingerprint(
+        extract_file_calls(
+            cpp_parser.parse(src_swapped.encode()).root_node, cs.SupportedLanguage.CPP
+        ),
+        callables,
+    )
+    assert fp_before == fp_comment
+    assert fp_before != fp_swapped
+
+
+def test_missing_sidecar_held_construction_site_triggers_python_recovery(
+    temp_repo: Path,
+) -> None:
+    # CodeRabbit, PR #3900: when the flow sidecar is missing, an edited
+    # Python construction site whose interface fingerprint holds (e.g. a local
+    # loop/alias binding passed to `Spec(handler=cb)`) must still trigger
+    # Python recovery so an unchanged `fire(obj): obj.handler()` updates.
+    root = temp_repo / PROJECT
+    before = {
+        "spec.py": _SPEC,
+        "cbs.py": _CALLBACKS,
+        "site.py": (
+            "from cbs import h1, h2\nfrom spec import Spec\n\n\n"
+            "def make():\n    for cb in (h1,):\n        return Spec(handler=cb)\n"
+        ),
+        "fire.py": "def fire(obj):\n    return obj.handler()\n",
+    }
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    for flow_file in state_file(root, cs.HASH_CACHE_FILENAME).parent.glob(
+        cs.FLOW_STATE_PROJECT_TEMPLATE.format(digest="*")
+    ):
+        flow_file.unlink()
+
+    after = {
+        **before,
+        "site.py": (
+            "from cbs import h1, h2\nfrom spec import Spec\n\n\n"
+            "def make():\n    for cb in (h2,):\n        return Spec(handler=cb)\n"
+        ),
+    }
+    _apply_files(root, before, after)
+    _updater(store, root).run()
     assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
 
 

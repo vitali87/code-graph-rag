@@ -258,3 +258,133 @@ def rust_kinds(tmp_path_factory: pytest.TempPathFactory) -> _Calls:
         "rust",
         (cs.RelationshipType.CALLS, cs.RelationshipType.INSTANTIATES),
     )
+
+
+_NAMED_IMPORTS = {
+    "Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+    "src/lib.rs": """pub mod aaa;
+pub mod text;
+pub mod util;
+pub mod glob;
+pub mod user;
+pub use text::pad;
+pub use util::trim as clean;
+pub use text::pad as left_pad;
+""",
+    "src/text.rs": """pub fn pad(s: &str) -> &str { s }
+pub fn trim(s: &str) -> &str { s }
+""",
+    "src/aaa.rs": """pub fn pad(n: u32) -> u32 { n }
+pub fn trim(n: u32) -> u32 { n }
+pub fn clean(n: u32) -> u32 { n }
+pub fn left_pad(n: u32) -> u32 { n }
+""",
+    "src/util.rs": "pub use crate::text::trim;\n",
+    "src/glob.rs": "pub use crate::text::*;\n",
+    "src/user.rs": """use crate::pad;
+use crate::util::trim;
+use crate::{clean, left_pad};
+use crate::glob::trim as strip;
+pub fn run() { pad("x"); trim("y"); }
+pub fn renamed() { left_pad("x"); }
+pub fn chain() { clean("x"); }
+pub fn wildcard() { strip("y"); }
+""",
+}
+
+
+@pytest.mark.parametrize(
+    ("caller", "names"),
+    [
+        ("run", {"pad", "trim"}),
+        ("renamed", {"pad"}),
+        ("chain", {"trim"}),
+        ("wildcard", {"trim"}),
+    ],
+)
+def test_named_import_follows_the_published_function(
+    tmp_path: Path, caller: str, names: set[str]
+) -> None:
+    calls = _calls(tmp_path / "rsnamed", _NAMED_IMPORTS, "rust")
+    assert _callees(calls, f"src.user.{caller}") == {
+        f"src.text.{name}": cs.EdgeResolution.EXACT for name in names
+    }
+
+
+def test_named_import_through_globs_skips_private_functions(tmp_path: Path) -> None:
+    # Greptile P1, PR #4095: `pub use crate::hidden::*; pub use crate::visible::*;`
+    # cannot re-export a private `hidden::helper`, so `use crate::facade::helper`
+    # must resolve to `visible::helper` rather than `hidden::helper`.
+    files = {
+        "Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+        "src/lib.rs": "pub mod hidden;\npub mod visible;\npub mod facade;\npub mod user;\n",
+        "src/hidden.rs": "fn helper() {}\n",
+        "src/visible.rs": "pub fn helper() {}\n",
+        "src/facade.rs": "pub use crate::hidden::*;\npub use crate::visible::*;\n",
+        "src/user.rs": "use crate::facade::helper;\npub fn run() { helper(); }\n",
+    }
+    calls = _calls(tmp_path / "rsnamedvis", files, "rust")
+    assert _callees(calls, "src.user.run") == {
+        "src.visible.helper": cs.EdgeResolution.EXACT
+    }
+
+
+def test_glob_rejection_does_not_poison_sibling_visible_branch(tmp_path: Path) -> None:
+    # Greptile P1, PR #4095: an inaccessible glob branch reaching `hidden::helper`
+    # via `bad` must not poison cycle tracking for the sibling `super::*` branch
+    # inside `hidden` that can legally see `hidden::helper`.
+    files = {
+        "Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+        "src/lib.rs": "pub mod bad;\npub mod hidden;\n",
+        "src/bad.rs": "pub use crate::hidden::*;\n",
+        "src/hidden.rs": """fn helper() {}
+pub mod good {
+    use super::*;
+    pub mod facade {
+        use crate::bad::*;
+        use super::*;
+        pub mod child {
+            pub fn run() {
+                super::helper();
+            }
+        }
+    }
+}
+""",
+    }
+    calls = _calls(tmp_path / "rsbranchvis", files, "rust")
+    assert _callees(calls, "src.hidden.good.facade.child.run") == {
+        "src.hidden.helper": cs.EdgeResolution.EXACT
+    }
+
+
+def test_glob_diamond_missing_subtree_stays_linear(tmp_path: Path) -> None:
+    # Greptile P1 + CodeRabbit Major, PR #4095: a deep acyclic glob diamond
+    # that does not define `helper` must memoize context-independent misses so
+    # traversal stays O(V+E) instead of exponential before finding `real::helper`.
+    layers = 20
+    mod_decls = ["pub mod real;", "pub mod facade;", "pub mod user;"]
+    files: dict[str, str] = {
+        "Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+        "src/real.rs": "pub fn helper() {}\n",
+        "src/facade.rs": "pub use crate::l0_a::*;\npub use crate::l0_b::*;\npub use crate::real::*;\n",
+        "src/user.rs": (
+            "use crate::facade::helper;\n"
+            "use crate::facade::missing_fn;\n"
+            "pub fn run() { helper(); missing_fn(); }\n"
+        ),
+    }
+    for i in range(layers):
+        for side in ("a", "b"):
+            name = f"l{i}_{side}"
+            mod_decls.append(f"pub mod {name};")
+            if i + 1 < layers:
+                body = f"pub use crate::l{i + 1}_a::*;\npub use crate::l{i + 1}_b::*;\n"
+            else:
+                body = "pub fn leaf() {}\n"
+            files[f"src/{name}.rs"] = body
+    files["src/lib.rs"] = "\n".join(mod_decls) + "\n"
+    calls = _calls(tmp_path / "rsdiamond", files, "rust")
+    assert _callees(calls, "src.user.run") == {
+        "src.real.helper": cs.EdgeResolution.EXACT
+    }

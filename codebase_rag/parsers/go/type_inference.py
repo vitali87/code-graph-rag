@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 from tree_sitter import Node
@@ -151,37 +151,30 @@ def redeclared_span_bindings(
     return spans
 
 
-def declared_type_at(
-    bindings: go_utils.GoLocalBindings,
-    name: str,
-    point: int,
-    value_type: Callable[[Node], str | None],
-) -> str | None:
-    """The type the declaration of local `name` in scope at byte `point`
-    gives it, when the function declares `name` more than once: a receiver
-    `src` in `x := src.Make()` is the `src` declared there, not whichever
-    one the flat map kept. None where the name is declared once, or the
-    declaration in scope has no type to read."""
-    declarations = _declarations(bindings.get(name, ()))
-    if len(declarations) < 2:
-        return None
-    in_scope = [
-        (span[0], declaration)
-        for span, declaration in declarations
-        if span[0] <= point < span[1]
+def typed_redeclarations(
+    bindings: go_utils.GoLocalBindings, value_type: Callable[[Node], str | None]
+) -> Iterator[SpanBinding]:
+    """Yield each shadowed name's type as its declaration becomes visible.
+
+    A receiver in `x := x.Next()` reads an earlier declaration. Walking in
+    scope-start order lets the caller consult only already resolved types,
+    without recursing through a chain of shadowed initializers (#3647).
+    """
+    events = [
+        (start, end, name, declaration)
+        for name, found in bindings.items()
+        if len(found) > 1 and len(declarations := _declarations(found)) > 1
+        for (start, end), declaration in declarations
     ]
-    if not in_scope:
-        return None
-    # Go's scopes nest, so the innermost declaration starts last.
-    declaration = max(in_scope, key=lambda entry: entry[0])[1]
-    if declaration.type == cs.TS_GO_RANGE_CLAUSE:
-        # `for _, src := range bs`: the element type, as the loop's binding
-        # has it.
-        left = declaration.child_by_field_name(cs.FIELD_LEFT)
-        slots = _ranged_slots(declaration, bindings) or (None, None)
-        bound = dict(_bound_types(left, slots)) if left is not None else {}
-        return bound.get(name) or None
-    return _declared_type(declaration, name, value_type)
+    for start, end, name, declaration in sorted(events, key=lambda event: event[0]):
+        if declaration.type == cs.TS_GO_RANGE_CLAUSE:
+            left = declaration.child_by_field_name(cs.FIELD_LEFT)
+            slots = _ranged_slots(declaration, bindings) or (None, None)
+            bound = dict(_bound_types(left, slots)) if left is not None else {}
+            typed = bound.get(name)
+        else:
+            typed = _declared_type(declaration, name, value_type)
+        yield start, end, name, typed or cs.UNTYPED_SPAN_BINDING
 
 
 def _declarations(

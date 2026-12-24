@@ -110,7 +110,7 @@ def _module_language(path: str) -> str:
     return str(spec.language) if spec is not None else "unknown"
 
 
-def _coverage_from_nodes(nodes) -> JsonDict:
+def _coverage_from_nodes(nodes: list[pb.Node]) -> dict[str, dict[str, int]]:
     per_language: dict[str, dict[str, int]] = {}
     for node in nodes:
         if node.WhichOneof(cs.PROTOBUF_PAYLOAD_ONEOF) != cs.ONEOF_MODULE:
@@ -124,7 +124,7 @@ def _coverage_from_nodes(nodes) -> JsonDict:
     return {lang: per_language[lang] for lang in sorted(per_language)}
 
 
-def _coverage_summary(index_dir: Path) -> JsonDict:
+def _coverage_summary(index_dir: Path) -> dict[str, dict[str, int]]:
     nodes = []
     for name in (cs.PROTOBUF_INDEX_FILE, cs.PROTOBUF_NODES_FILE):
         artifact = index_dir / name
@@ -191,7 +191,7 @@ def build_manifest(
         "manifest_version": _MANIFEST_VERSION,
         "analyzer_version": _analyzer_version(),
         "codec_schema_sha256": _codec_schema_sha256(),
-        "capture": capture,
+        cs.KEY_CAPTURE: capture,
         "source": source,
         "artifacts": artifacts,
         "coverage": _coverage_summary(index_dir),
