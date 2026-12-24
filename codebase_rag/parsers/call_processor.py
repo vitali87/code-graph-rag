@@ -10967,6 +10967,171 @@ class CallProcessor:
                 ctx, callee[1], ctor_rel=cs.RelationshipType.REFERENCES
             )
 
+    def _js_method_variants(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        call_name: str,
+        callee_qn: str,
+        targets: list[str],
+    ) -> list[str]:
+        # Static and instance methods can share even a source line (#3682).
+        # Their registered modifiers separate the two sets without relying
+        # on which declaration took the unmarked name.
+        registry = self._resolver.function_registry
+        if len({registry.is_static(t) for t in targets}) < 2:
+            return targets
+        member = call_node.child_by_field_name(cs.FIELD_FUNCTION)
+        if member is None or member.type != cs.TS_MEMBER_EXPRESSION:
+            return targets
+        call_var_types = self._call_var_types_for_node(ctx, call_node, call_name)
+        static = self._js_method_static_side(ctx, member, callee_qn, call_var_types)
+        if static is None:
+            return targets
+        return [t for t in targets if registry.is_static(t) == static]
+
+    def _js_identifier_receiver_shadowed(
+        self, receiver: Node | None, module_qn: str
+    ) -> bool:
+        if receiver is None or receiver.type != cs.TS_IDENTIFIER:
+            return False
+        recv_name = safe_decode_text(receiver)
+        if not recv_name:
+            return False
+        intro = self._js_innermost_introduction(receiver, recv_name)
+        if intro is None:
+            return False
+        kind, value = intro
+        if (
+            kind == _JS_DECL_PLAIN
+            and value is not None
+            and value.type == cs.TS_CLASS_EXPRESSION
+        ):
+            return False
+        return not (
+            value is not None
+            and value.type == cs.TS_CALL_EXPRESSION
+            and recv_name
+            in self._resolver.import_processor.import_mapping.get(module_qn, {})
+            and (fn := value.child_by_field_name(cs.FIELD_FUNCTION)) is not None
+            and safe_decode_text(fn) == cs.IMPORT_REQUIRE
+        )
+
+    def _js_member_is_imported_class(self, receiver: Node, module_qn: str) -> bool:
+        root_node = receiver.child_by_field_name(cs.FIELD_OBJECT)
+        if self._js_identifier_receiver_shadowed(root_node, module_qn):
+            return False
+        name = safe_decode_text(receiver) or ""
+        root, _, path = name.partition(cs.SEPARATOR_DOT)
+        imports = self._resolver.import_processor.import_mapping.get(module_qn, {})
+        return (
+            root in imports
+            and self._resolver.function_registry.get(
+                f"{imports[root]}{cs.SEPARATOR_DOT}{path}"
+            )
+            == NodeType.CLASS
+        )
+
+    def _js_receiver_static_side(
+        self,
+        ctx: _CallScanContext,
+        member: Node,
+        receiver: Node | None,
+        callee_qn: str,
+    ) -> bool | None:
+        if _ts_cast_target(member) is not None or (
+            receiver is not None and receiver.type == cs.TS_NEW_EXPRESSION
+        ):
+            return False
+        if receiver is None:
+            return None
+        if receiver.type == cs.TS_CALL_EXPRESSION:
+            # The chain resolver knows if the previous call returned
+            # the class itself or an instance.
+            return self._resolver.function_registry.is_static(callee_qn)
+        if receiver.type == cs.TS_MEMBER_EXPRESSION:
+            return (
+                True
+                if self._js_member_is_imported_class(receiver, ctx.module_qn)
+                else None
+            )
+        if receiver.type == cs.TS_SUPER:
+            return self._js_ts_is_static_context(member)
+        return None
+
+    def _js_method_static_side(
+        self,
+        ctx: _CallScanContext,
+        member: Node,
+        callee_qn: str,
+        call_var_types: dict[str, str] | None,
+    ) -> bool | None:
+        _, static = self._js_ts_owned_arg_static_side(
+            member, ctx.module_qn, call_var_types
+        )
+        receiver, _ = _peel_ts_getter_receiver(
+            member.child_by_field_name(cs.FIELD_OBJECT)
+        )
+        if static is not None:
+            if static and self._js_identifier_receiver_shadowed(
+                receiver, ctx.module_qn
+            ):
+                return None
+            return static
+        return self._js_receiver_static_side(ctx, member, receiver, callee_qn)
+
+    def _filter_macro_targets(self, call_node: Node, targets: list[str]) -> list[str]:
+        # Filter the fan-out by the macro registry: an invocation
+        # binds only macros, a plain call only non-macros.
+        is_macro_invocation = call_node.type in (
+            cs.TS_RS_MACRO_INVOCATION,
+            cs.TS_JULIA_MACROCALL_EXPRESSION,
+        )
+        return [t for t in targets if (t in self.macro_qns) == is_macro_invocation]
+
+    def _narrow_resolved_targets(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        call_name: str,
+        callee_qn: str,
+        targets: list[str],
+    ) -> list[str] | None:
+        if ctx.is_js_ts and len(targets) > 1:
+            targets = self._js_method_variants(
+                ctx, call_node, call_name, callee_qn, targets
+            )
+        if ctx.language in _C_FAMILY_LANGUAGES:
+            targets = self._resolver.linkable_variants(
+                callee_qn, targets, ctx.module_qn
+            )
+        if ctx.language in (
+            cs.SupportedLanguage.RUST,
+            cs.SupportedLanguage.JULIA,
+        ):
+            targets = self._filter_macro_targets(call_node, targets)
+            if not targets:
+                return None
+        if len(
+            targets
+        ) > 1 and not self._resolver.import_processor.rust_block_item_qns.isdisjoint(
+            targets
+        ):
+            # The dedup bucket holds a Rust block-local item beside an
+            # item of another scope. Those are different functions
+            # sharing a natural name, not spellings of one callee, and
+            # the span-gated probe already chose between them, so the
+            # hedge that fans an ambiguous callee onto its twins would
+            # cross the block boundary here (issue #1061). The callee in its
+            # own family: another language may hold its name (#3954).
+            targets = [self._defined_qn(callee_qn)]
+        if self._resolver.last_bound_member == callee_qn:
+            # `a.go()` named a's own `go` through a's object literal; another
+            # object's `go` shares its `@line` group, not its binding (#2763
+            # review).
+            targets = [callee_qn]
+        return targets
+
     def _emit_resolved_callee_targets(
         self,
         ctx: _CallScanContext,
@@ -10992,43 +11157,12 @@ class CallProcessor:
             ],
             ctx.caller_qn,
         )
-        if ctx.language in _C_FAMILY_LANGUAGES:
-            targets = self._resolver.linkable_variants(
-                callee_qn, targets, ctx.module_qn
-            )
-        if ctx.language in (
-            cs.SupportedLanguage.RUST,
-            cs.SupportedLanguage.JULIA,
-        ):
-            # Filter the fan-out by the macro registry: an invocation
-            # binds only macros, a plain call only non-macros.
-            is_macro_invocation = call_node.type in (
-                cs.TS_RS_MACRO_INVOCATION,
-                cs.TS_JULIA_MACROCALL_EXPRESSION,
-            )
-            targets = [
-                t for t in targets if (t in self.macro_qns) == is_macro_invocation
-            ]
-            if not targets:
-                return False
-        if len(
-            targets
-        ) > 1 and not self._resolver.import_processor.rust_block_item_qns.isdisjoint(
-            targets
-        ):
-            # The dedup bucket holds a Rust block-local item beside an
-            # item of another scope. Those are different functions
-            # sharing a natural name, not spellings of one callee, and
-            # the span-gated probe already chose between them, so the
-            # hedge that fans an ambiguous callee onto its twins would
-            # cross the block boundary here (issue #1061). The callee in its
-            # own family: another language may hold its name (#3954).
-            targets = [self._defined_qn(callee_qn)]
-        if self._resolver.last_bound_member == callee_qn:
-            # `a.go()` named a's own `go` through a's object literal; another
-            # object's `go` shares its `@line` group, not its binding (#2763
-            # review).
-            targets = [callee_qn]
+        narrowed = self._narrow_resolved_targets(
+            ctx, call_node, call_name, callee_qn, targets
+        )
+        if narrowed is None:
+            return False
+        targets = narrowed
         # The resolver's verdict on this callee, then one edge per
         # same-named candidate when the callee fans out (issue #1526).
         self._resolution = self._resolver.last_resolution

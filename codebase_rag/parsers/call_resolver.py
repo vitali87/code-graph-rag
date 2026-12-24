@@ -10314,6 +10314,16 @@ class CallResolver:
                 )
         return None
 
+    def _js_chained_instance_target(self, method_qn: str) -> tuple[str, str]:
+        # A call result typed as an instance must select the instance twin
+        # before the receiver's type is lost at the end of the chain.
+        registry = self.function_registry
+        if registry.is_static(method_qn):
+            for variant in registry.variants(method_qn):
+                if not registry.is_static(variant):
+                    return registry[variant], variant
+        return registry[method_qn], method_qn
+
     def _js_static_member_target(
         self, class_qn: str, method: str
     ) -> tuple[str, str] | None:
@@ -10324,9 +10334,15 @@ class CallResolver:
         if found is None:
             return None
         member_qn, line = found
+        variants = self.function_registry.variants(member_qn)
+        # Both members may be on the same line. A unique static modifier
+        # identifies the method even then (#3682).
+        static = [qn for qn in variants if self.function_registry.is_static(qn)]
+        if len(static) == 1:
+            return self.function_registry[static[0]], static[0]
         marked = {
             marker: variant
-            for variant in self.function_registry.variants(member_qn)
+            for variant in variants
             if (marker := qn_markers.marker_line(variant)) is not None
         }
         if line in marked:
@@ -11314,6 +11330,54 @@ class CallResolver:
                 full_object_type = resolved_class
         return full_object_type
 
+    def _resolve_chained_member(
+        self,
+        object_type: str,
+        final_method: str,
+        call_name: str,
+        object_expr: str,
+        module_qn: str,
+        caller_qn: str | None,
+        language: cs.SupportedLanguage | None,
+    ) -> tuple[str, str] | None:
+        full_object_type = self._qualify_chained_object_type(
+            object_type, module_qn, _rust_caller(language, caller_qn)
+        )
+        method_qn = f"{full_object_type}.{final_method}"
+        if method_qn in self.function_registry:
+            logger.debug(
+                "Resolved chained call: {call_name} -> {method_qn} (via {obj_expr}:{obj_type})",
+                call_name=call_name,
+                method_qn=method_qn,
+                obj_expr=object_expr,
+                obj_type=object_type,
+            )
+            if language in cs.JS_TS_LANGUAGES:
+                return self._js_chained_instance_target(method_qn)
+            return self.function_registry[method_qn], method_qn
+
+        if inherited_method := self._resolve_inherited_method(
+            full_object_type, final_method
+        ):
+            logger.debug(
+                "Resolved chained inherited call: {call_name} -> {method_qn} (via {obj_expr}:{obj_type})",
+                call_name=call_name,
+                method_qn=inherited_method[1],
+                obj_expr=object_expr,
+                obj_type=object_type,
+            )
+            if language in cs.JS_TS_LANGUAGES:
+                return self._js_chained_instance_target(inherited_method[1])
+            return inherited_method
+
+        if language == cs.SupportedLanguage.DART and (
+            extension := self._dart_extension_member(
+                full_object_type, final_method, module_qn
+            )
+        ):
+            return extension
+        return None
+
     def _resolve_chained_call(
         self,
         call_name: str,
@@ -11354,40 +11418,15 @@ class CallResolver:
             # The class itself, not an instance: only a static member binds.
             return self._js_static_member_target(class_value, final_method)
         if object_type:
-            full_object_type = self._qualify_chained_object_type(
-                object_type, module_qn, _rust_caller(language, caller_qn)
+            return self._resolve_chained_member(
+                object_type,
+                final_method,
+                call_name,
+                object_expr,
+                module_qn,
+                caller_qn,
+                language,
             )
-
-            method_qn = f"{full_object_type}.{final_method}"
-
-            if method_qn in self.function_registry:
-                logger.debug(
-                    "Resolved chained call: {call_name} -> {method_qn} (via {obj_expr}:{obj_type})",
-                    call_name=call_name,
-                    method_qn=method_qn,
-                    obj_expr=object_expr,
-                    obj_type=object_type,
-                )
-                return self.function_registry[method_qn], method_qn
-
-            if inherited_method := self._resolve_inherited_method(
-                full_object_type, final_method
-            ):
-                logger.debug(
-                    "Resolved chained inherited call: {call_name} -> {method_qn} (via {obj_expr}:{obj_type})",
-                    call_name=call_name,
-                    method_qn=inherited_method[1],
-                    obj_expr=object_expr,
-                    obj_type=object_type,
-                )
-                return inherited_method
-
-            if language == cs.SupportedLanguage.DART and (
-                extension := self._dart_extension_member(
-                    full_object_type, final_method, module_qn
-                )
-            ):
-                return extension
 
         # C/C++ only, and ONLY when the receiver type was never inferred: its return
         # type is unrecordable (`auto`/trailing/decltype, e.g. fmt's
