@@ -149,8 +149,8 @@ class DartTypeInferenceEngine:
 
     @staticmethod
     def _record_local(node: Node, types: dict[str, str], conflicts: set[str]) -> None:
-        # Two typable shapes: a DECLARED type (`Greeter t = ...` puts a
-        # type_identifier before the name) and a CONSTRUCTION initializer
+        # Use a declared type first. Otherwise a literal gives its SDK
+        # type, and a CONSTRUCTION initializer gives the constructed type
         # (`var b = Greeter('x')` / `final n = Greeter.named('y')`: the
         # initializer's UpperCamelCase base identifier names the constructed
         # class; a lowercase base is an ordinary call of unknown return type,
@@ -223,6 +223,11 @@ def _record_binding(
         return
     if declared_type is not None:
         _record(var_name, declared_type, types, conflicts)
+        return
+    # Only a literal that ends its initializer. A selector after the
+    # literal can change the type, as in `var i = "abc".length`.
+    if literal := cs.DART_LITERAL_TYPES.get(parts[-1].type):
+        _record(var_name, literal, types, conflicts)
         return
     if (
         init_base is not None

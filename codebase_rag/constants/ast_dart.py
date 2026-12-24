@@ -229,3 +229,52 @@ DART_CONSTRUCTOR_SIGNATURE_TYPES = frozenset(
 
 # Keywords that may precede a formal parameter's type and are not part of it.
 DART_PARAMETER_MODIFIERS = frozenset({"final", "const", "var", "covariant"})
+
+DART_LITERAL_TYPES = {
+    TS_DART_STRING_LITERAL: "String",
+    "decimal_integer_literal": "int",
+    "hex_integer_literal": "int",
+    "decimal_floating_point_literal": "double",
+    "true": "bool",
+    "false": "bool",
+}
+# A space cannot occur in an identifier. Keep literal receivers distinct
+# from static calls on a same-named class and from a shadowing local.
+DART_LITERAL_PREFIX = "literal "
+
+# dart:core instance members take precedence over an extension on a
+# scalar, even though the SDK itself has no nodes in the project.
+_DART_OBJECT_MEMBERS = frozenset(
+    {"hashCode", "noSuchMethod", "runtimeType", "toString"}
+)
+_DART_NUMBER_MEMBERS = _DART_OBJECT_MEMBERS | frozenset(
+    (
+        "abs ceil ceilToDouble clamp compareTo floor floorToDouble isFinite "
+        "isInfinite isNaN isNegative remainder round roundToDouble sign toDouble "
+        "toInt toStringAsExponential toStringAsFixed toStringAsPrecision "
+        "truncate truncateToDouble"
+    ).split()
+)
+DART_CORE_MEMBERS = {
+    "bool": _DART_OBJECT_MEMBERS,
+    "double": _DART_NUMBER_MEMBERS,
+    "int": _DART_NUMBER_MEMBERS
+    | frozenset(
+        "bitLength gcd isEven isOdd modInverse modPow toRadixString toSigned toUnsigned".split()
+    ),
+    "num": _DART_NUMBER_MEMBERS,
+    "String": _DART_OBJECT_MEMBERS
+    | frozenset(
+        (
+            "allMatches codeUnitAt codeUnits compareTo contains endsWith indexOf "
+            "isEmpty isNotEmpty lastIndexOf length matchAsPrefix padLeft padRight "
+            "replaceAll replaceAllMapped replaceFirst replaceFirstMapped replaceRange "
+            "runes split splitMapJoin startsWith substring toLowerCase toUpperCase "
+            "trim trimLeft trimRight"
+        ).split()
+    ),
+}
+
+# The static type that opts out of typing: a `dynamic p` has no type a
+# member call on it can resolve through.
+DART_DYNAMIC_TYPE = "dynamic"
