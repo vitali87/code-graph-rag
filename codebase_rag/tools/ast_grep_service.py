@@ -44,13 +44,17 @@ def _structural_tier_ids() -> dict[str, str]:
     leaving them out refused them by name and skipped their files (issue
     #2783). Empty when the configs cannot be loaded.
     """
-    from ..parsers.ast_grep_tier import load_pattern_configs
+    from ..parsers.ast_grep_tier import grammar_available, load_pattern_configs
 
     try:
         configs = load_pattern_configs()
     except Exception:  # noqa: BLE001
         return {}
-    return {extension: config.ast_grep_id for extension, config in configs.items()}
+    return {
+        extension: config.ast_grep_id
+        for extension, config in configs.items()
+        if grammar_available(config.ast_grep_id)
+    }
 
 
 def _ast_grep_lang_ids() -> frozenset[str]:

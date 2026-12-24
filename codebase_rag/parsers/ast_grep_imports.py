@@ -15,6 +15,7 @@ from .. import constants as cs
 from .. import logs as ls
 from ..services import QueryProtocol
 from ..utils.path_utils import is_regular_file
+from . import ast_grep_perl
 from .flat_module import flat_module_qn
 
 if TYPE_CHECKING:
@@ -105,6 +106,7 @@ class Import(NamedTuple):
     alias: str | None = None
     relative: bool = False
     site: tuple[int, int, int, int] | None = None
+    load_path: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,6 +206,10 @@ def _solidity_imports(node: SgNode, target: str) -> Iterator[Import]:
 
 
 def imports(language: str, node: SgNode, target: str) -> Iterator[Import]:
+    if language == ast_grep_perl.LANGUAGE:
+        if path := ast_grep_perl.load_path(node, target):
+            yield Import(target, load_path=path)
+        return
     match language:
         case "ruby":
             if expanded := _EXPAND_PATH.fullmatch(target):
@@ -272,7 +278,10 @@ class Index:
         for key, file in sources.items():
             for name in file.exports:
                 self.providers[(file.language, name)].add(key)
-            if file.language == RUBY:
+            if file.language == ast_grep_perl.LANGUAGE:
+                for name in ast_grep_perl.providers(key):
+                    self.providers[(file.language, name)].add(key)
+            elif file.language == RUBY:
                 parts = key.split("/")
                 for i, part in enumerate(parts):
                     if part == _RUBY_LIB:
@@ -290,7 +299,7 @@ class Index:
 
     def _resolve(self, key: str, ref: Import) -> set[str]:
         lang = self.sources[key].language
-        target = ref.target
+        target = ref.load_path or ref.target
         if lang == RUBY:
             if not target.endswith(_RUBY_EXT):
                 target += _RUBY_EXT

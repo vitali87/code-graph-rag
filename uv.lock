@@ -431,6 +431,7 @@ dependencies = [
 ast-grep = [
     { name = "ast-grep-py" },
     { name = "pyyaml" },
+    { name = "tree-sitter-perl" },
 ]
 cpp = [
     { name = "libclang" },
@@ -472,6 +473,7 @@ test = [
     { name = "pyyaml" },
     { name = "sqlite-vec" },
     { name = "testcontainers" },
+    { name = "tree-sitter-perl" },
 ]
 treesitter-full = [
     { name = "tree-sitter-c" },
@@ -576,6 +578,8 @@ requires-dist = [
     { name = "tree-sitter-julia", marker = "extra == 'treesitter-full'", specifier = ">=0.23.1" },
     { name = "tree-sitter-lua", marker = "extra == 'treesitter-full'", specifier = ">=0.0.19" },
     { name = "tree-sitter-markdown", marker = "extra == 'treesitter-full'", specifier = ">=0.5.1" },
+    { name = "tree-sitter-perl", marker = "extra == 'ast-grep'", specifier = "==2.1.4" },
+    { name = "tree-sitter-perl", marker = "extra == 'test'", specifier = "==2.1.4" },
     { name = "tree-sitter-php", marker = "extra == 'treesitter-full'", specifier = ">=0.24.1" },
     { name = "tree-sitter-python", specifier = ">=0.25.0" },
     { name = "tree-sitter-python", marker = "extra == 'treesitter-full'", specifier = ">=0.23.6" },
@@ -3547,6 +3551,20 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/d9/cc/f3351f4bb923195112cee407ae2ae6dd40c27b5b0936c3cca7ffc88d39c5/tree_sitter_markdown-0.5.4-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:333a03bd72c51323594e33a8551a8d0aad60ce93b8e02e5f7aaae208f9cd2243", size = 186663, upload-time = "2026-10-24T09:40:55.825Z" },
     { url = "https://files.pythonhosted.org/packages/39/83/11598ac8aca1b6f129f82ed00ccec90bc072a3f48dbd6d9fc626349cd1cf/tree_sitter_markdown-0.5.4-cp310-abi3-win_amd64.whl", hash = "sha256:99f0e61ccfc1a9f80f886a510c74690d205de5e51eefd368c41a4cdf73b18817", size = 142962, upload-time = "2026-10-24T09:40:56.84Z" },
     { url = "https://files.pythonhosted.org/packages/31/38/231a22c2aa15badc4a7f70368bd62ad672b9bb0daf3fad9a0a5d2ad201e8/tree_sitter_markdown-0.5.4-cp310-abi3-win_arm64.whl", hash = "sha256:898a2124be2bc9994dec979de146c3d6cf0e967baf59d5c2fe7ff77c6d5c0cae", size = 140655, upload-time = "2026-10-24T09:40:57.917Z" },
+]
+
+[[package]]
+name = "tree-sitter-perl"
+version = "2.1.4"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/64/c1/dc80a5569d594bc1ec4e4ae33ee0fa167c223a497e8234ac2a0fa0b28abd/tree_sitter_perl-2.1.4.tar.gz", hash = "sha256:c07ea43aaad8e7814b593fa14fda4ddf6f7c1369597d882bd62335c5d71b0861", size = 644141, upload-time = "2026-12-18T11:05:41.11Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/bc/a3/e668e9b8ac22ca51211d68dc7abe4da36f39640c177c59e8d7cfcbaa16a4/tree_sitter_perl-2.1.4-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:56ecee7361226658e06ab2fb6b4db454381a7db73ed03c5217beda149ab97511", size = 173920, upload-time = "2026-12-18T11:05:31.772Z" },
+    { url = "https://files.pythonhosted.org/packages/e3/41/10d49bb99b28f773419260476340a4609c63b27401bcdef50dd5ff6efc4d/tree_sitter_perl-2.1.4-cp39-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:ef1d96a7af4dacc1b3e81bf89dd883da3936dc43d588192ecc26ee5348fc6341", size = 270556, upload-time = "2026-12-18T11:05:33.448Z" },
+    { url = "https://files.pythonhosted.org/packages/7d/2f/43ccd4d245c13c68e1fae3e326c93de04721dc95523bef9abb70c6328bf8/tree_sitter_perl-2.1.4-cp39-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:42b6ff275bbd1a8f4fe030bd2a9360a75cd1ee20943b9461ddc4df363b3423d3", size = 283876, upload-time = "2026-12-18T11:05:35.202Z" },
+    { url = "https://files.pythonhosted.org/packages/67/94/cd23c9b991951dc1d84c0d454b640befe5b29f82cadb6af2dc0334b03dff/tree_sitter_perl-2.1.4-cp39-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:6d9ac225e929f8f9ac360bc6a1f39eca8f995f036c561bd40693d6ba27b9c9df", size = 280825, upload-time = "2026-12-18T11:05:36.853Z" },
+    { url = "https://files.pythonhosted.org/packages/8c/cc/baa02a2ce83454c19db3ad4fa10ab3711c39f36ddefa0eeb4b6cb1df5cb6/tree_sitter_perl-2.1.4-cp39-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:47a0e4a05187858f78a6ca0bef60b72a89f04de13f6c282bb85507b395d9e4ce", size = 267268, upload-time = "2026-12-18T11:05:38.293Z" },
+    { url = "https://files.pythonhosted.org/packages/b6/01/787a9ed308a05ab26f4e09be6b6577be8f6247f330a19eb10dccb01093e9/tree_sitter_perl-2.1.4-cp39-abi3-win_amd64.whl", hash = "sha256:e914b4b616716d520c7205ae0a2af3deb4168d21d76d01c18375540f4059ca13", size = 156838, upload-time = "2026-12-18T11:05:39.685Z" },
 ]
 
 [[package]]
