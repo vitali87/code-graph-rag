@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from tree_sitter import Node
 
 from ... import constants as cs
@@ -35,11 +37,16 @@ class RustTypeInferenceEngine:
     # engine (which has the return-type map).
     __slots__ = ()
 
-    def build_local_variable_type_map(self, caller_node: Node) -> dict[str, str]:
+    def build_local_variable_type_map(
+        self,
+        caller_node: Node,
+        *,
+        constructor_return: Callable[[str, str], str | None] | None = None,
+    ) -> dict[str, str]:
         var_types: dict[str, str] = {}
         self._collect_parameters(caller_node, var_types)
         if body := caller_node.child_by_field_name(cs.FIELD_BODY):
-            self._collect_bindings(body, var_types)
+            self._collect_bindings(body, var_types, constructor_return)
         # `other: &Self`, `let s: Self = ..`, `let p = Self { .. }` name the
         # enclosing impl's type; left as `Self`, no receiver typed (#3168).
         # Only a `Self` local needs the impl, so only then walk up to it.
@@ -959,7 +966,12 @@ class RustTypeInferenceEngine:
             ):
                 var_types[name] = type_name
 
-    def _collect_bindings(self, node: Node, var_types: dict[str, str]) -> None:
+    def _collect_bindings(
+        self,
+        node: Node,
+        var_types: dict[str, str],
+        constructor_return: Callable[[str, str], str | None] | None,
+    ) -> None:
         # Only `let` bindings go in the flat map. Match-variant bindings are NOT
         # flattened here: a shared name across arms (or a nested match rebinding a
         # param) would clobber the entry with the wrong (last) type. They come
@@ -971,10 +983,15 @@ class RustTypeInferenceEngine:
         while stack:
             current = stack.pop()
             if current.type == cs.TS_RS_LET_DECLARATION:
-                self._collect_let_binding(current, var_types)
+                self._collect_let_binding(current, var_types, constructor_return)
             stack.extend(reversed(current.children))
 
-    def _collect_let_binding(self, node: Node, var_types: dict[str, str]) -> None:
+    def _collect_let_binding(
+        self,
+        node: Node,
+        var_types: dict[str, str],
+        constructor_return: Callable[[str, str], str | None] | None,
+    ) -> None:
         # `let x: T = ...` (explicit annotation) and `let x = T { .. }` (struct
         # literal) yield a directly-known type. `let x = T::assoc(..)` is left for
         # collect_call_var_bindings (needs the return-type map).
@@ -990,7 +1007,7 @@ class RustTypeInferenceEngine:
             return
         value = node.child_by_field_name(cs.FIELD_VALUE)
         if value is not None and (
-            type_name := _constructed_guard(value, var_types)
+            type_name := _constructed_guard(value, var_types, constructor_return)
             or _constructed_type(value)
         ):
             var_types[name] = type_name
@@ -1442,7 +1459,11 @@ def _rust_generic_element_name(type_node: Node) -> str | None:
     return None
 
 
-def _constructed_guard(value: Node, var_types: dict[str, str]) -> str | None:
+def _constructed_guard(
+    value: Node,
+    var_types: dict[str, str],
+    constructor_return: Callable[[str, str], str | None] | None,
+) -> str | None:
     # Rc::new(RefCell::new(Counter::new())) retains RefCell<Counter>.
     # Only look inside the single argument of a known pointer or guard.
     while value.type == cs.TS_RS_CALL_EXPRESSION:
@@ -1466,7 +1487,15 @@ def _constructed_guard(value: Node, var_types: dict[str, str]) -> str | None:
             constructor = value.child_by_field_name(cs.FIELD_FUNCTION)
             target = _scoped_chain_segments(constructor) if constructor else None
             if target and target[1] in (cs.RS_NEW_METHOD, cs.RS_DEFAULT_METHOD):
-                inner = target[0]
+                # new/default can be associated functions returning another type.
+                declared = (
+                    constructor_return(target[0], target[1])
+                    if constructor_return
+                    else None
+                )
+                inner = (
+                    declared if declared and declared != cs.RS_SELF_TYPE else target[0]
+                )
         return f"{outer}<{inner}>" if inner else None
     return None
 

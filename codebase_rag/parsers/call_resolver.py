@@ -9922,7 +9922,13 @@ class CallResolver:
                 for hop in hops
             ):
                 if result := self.type_inference._walk_rust_hops(
-                    current_type, hops, module_qn
+                    current_type,
+                    hops,
+                    module_qn,
+                    calls=[cs.CHAR_PAREN_OPEN in part for part in parts[1:]],
+                    scoped=lambda name: self._rust_scoped_type(
+                        name, module_qn, caller_qn
+                    ),
                 ):
                     return result
         for part in parts[1:]:

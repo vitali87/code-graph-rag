@@ -145,3 +145,49 @@ pub fn borrowed(m: &Mutex<Payload>) -> bool {
     assert {edge for edge in calls if edge[2] == cs.EdgeResolution.EXACT} == {
         ("ordinary", "Payload.value", cs.EdgeResolution.EXACT)
     }
+
+
+def test_guard_calls_prefer_methods_and_body_imports(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    calls = _calls(
+        temp_repo,
+        mock_ingestor,
+        """pub struct Wrong;
+impl Wrong { pub fn value(&self) {} }
+pub struct Right;
+impl Right { pub fn value(&self) {} }
+pub struct Holder { borrow: Wrong }
+impl Holder { pub fn borrow(&self) -> Right { Right } }
+pub fn method(h: Holder) { h.borrow().value(); }
+pub fn field(h: Holder) { h.borrow.value(); }
+pub mod inner {
+    pub struct Holder;
+    impl Holder { pub fn borrow(&self) -> super::Wrong { super::Wrong } }
+}
+pub fn local() { use crate::inner::Holder; let h: Holder = Holder; h.borrow().value(); }
+""",
+    )
+    assert ("method", "Right.value", "exact") in calls
+    assert ("field", "Wrong.value", "exact") in calls
+    assert ("local", "Wrong.value", "exact") in calls
+
+
+def test_guard_uses_declared_constructor_return(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    calls = _calls(
+        temp_repo,
+        mock_ingestor,
+        """use std::cell::RefCell;
+pub struct Payload;
+impl Payload { pub fn value(&self) {} }
+pub struct Factory;
+impl Factory {
+    pub fn new() -> Payload { Payload }
+    pub fn value(&self) {}
+}
+pub fn wrapped() { let v = RefCell::new(Factory::new()); v.borrow().value(); }
+""",
+    )
+    assert calls == {("wrapped", "Payload.value", "exact")}
