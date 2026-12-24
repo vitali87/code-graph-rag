@@ -986,12 +986,21 @@ class TypeInferenceEngine:
         element_entries = engine.collect_element_entries(caller_node)
         if class_context:
             span = (caller_node.start_byte, caller_node.end_byte)
-            for field, elem in self.class_field_element_types.get(
+            # A nested field (`self.inner.items`) is common for Arc-backed state.
+            owners = {cs.KEYWORD_SELF: class_context}
+            for field, type_name in self.class_field_types.get(
                 class_context, {}
             ).items():
-                element_entries.append(
-                    (f"{cs.KEYWORD_SELF}{cs.SEPARATOR_DOT}{field}", elem, *span, 0)
-                )
+                owner = self._resolve_rust_type_qn(type_name, module_qn, exact=True)
+                if owner in self.class_field_element_types:
+                    owners[f"{cs.KEYWORD_SELF}{cs.SEPARATOR_DOT}{field}"] = owner
+            for prefix, owner in owners.items():
+                for field, elem in self.class_field_element_types.get(
+                    owner, {}
+                ).items():
+                    element_entries.append(
+                        (f"{prefix}{cs.SEPARATOR_DOT}{field}", elem, *span, 0)
+                    )
         bindings.extend(
             binding
             for binding in engine.collect_closure_param_bindings(
@@ -999,7 +1008,37 @@ class TypeInferenceEngine:
             )
             if self._rust_binding_type_resolves(binding[3], module_qn)
         )
-        return bindings
+        # A typed Some/Ok payload outranks the same arm's variant-name guess.
+        scoped = engine.collect_pattern_bindings(caller_node, element_entries)
+        for index, (start, end, name, target) in enumerate(scoped):
+            resolved = self._resolve_rust_pattern_target(target, scope, start)
+            if resolved != target:
+                scoped[index] = start, end, name, resolved
+        return scoped + bindings
+
+    def _resolve_rust_pattern_target(
+        self, target: str, scope: _RustPathScope, pos: int
+    ) -> str:
+        if cs.SEPARATOR_DOUBLE_COLON not in target or cs.CHAR_ANGLE_OPEN in target:
+            return target
+        head = target.partition(cs.SEPARATOR_DOUBLE_COLON)[0]
+        if head in _RUST_RELATIVE_PATH_HEADS:
+            candidate = self.import_processor._rewrite_rust_local_use_path(
+                target, scope.effective_module
+            )
+            resolved: str | None = follow_reexports(
+                candidate, self.import_processor.import_mapping, self.function_registry
+            )
+        else:
+            resolved = self._rust_scoped_type_path(target, scope, pos)
+        if (
+            resolved is None
+            or cs.SEPARATOR_DOUBLE_COLON in resolved
+            or resolved not in self.function_registry
+        ):
+            # An external element must not bind to a local namesake.
+            return cs.CHAR_UNDERSCORE
+        return resolved
 
     def _rust_variant_payload_type(
         self, variant_path: str, scope: _RustPathScope, arm_start: int
@@ -1056,7 +1095,7 @@ class TypeInferenceEngine:
         tail = rest.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
         bound = scope.calls.local_use(head, arm_start)
         mapping = self.import_processor.import_mapping
-        for owner in scope.calls.scopes:
+        for owner in (*scope.calls.scopes, scope.module_qn):
             if bound is not None:
                 break
             if (item := f"{owner}{cs.SEPARATOR_DOT}{head}") in self.function_registry:

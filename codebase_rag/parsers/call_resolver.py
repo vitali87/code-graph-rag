@@ -9940,6 +9940,13 @@ class CallResolver:
         # What `receiver.method()` hands the next hop. A receiver that is a
         # JS/TS class itself (`C.self()` from a static `return this`) reaches
         # only its static members, its ancestors' included.
+        if (
+            language == cs.SupportedLanguage.RUST
+            and method in cs.RS_RESULT_UNWRAP_METHODS
+        ):
+            outer, _, inner = receiver_type.partition(cs.CHAR_ANGLE_OPEN)
+            if outer in cs.RS_RESULT_WRAPPERS and inner.endswith(cs.CHAR_ANGLE_CLOSE):
+                return inner[:-1]
         if (class_value := _class_value_of(receiver_type)) is not None:
             found = self._js_static_member(class_value, method)
             if found is None:

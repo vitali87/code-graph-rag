@@ -880,7 +880,7 @@ _FLAT_LOOP_TYPES = frozenset(
         cs.TS_JS_WHILE_STATEMENT,
         cs.TS_ENHANCED_FOR_STATEMENT,
         cs.TS_CPP_FOR_RANGE_LOOP,
-        "for_expression",
+        cs.TS_RS_FOR_EXPRESSION,
         "while_expression",
         "foreach_statement",
     }
