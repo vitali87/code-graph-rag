@@ -110,6 +110,8 @@ from .utils import (
     enclosing_class_node,
     function_span_key,
     get_function_captures,
+    go_instantiated_callee,
+    go_instantiated_value,
     go_parameter_names,
     js_ts_parameter_names,
     module_qn_for_entity,
@@ -1455,6 +1457,10 @@ def _macro_turbofish_reaches_args(ident: Node) -> bool:
 
 
 def _find_call_arguments_node(call_node: Node) -> Node | None:
+    if call_node.type == cs.TS_GO_TYPE_CONVERSION_EXPRESSION and go_instantiated_callee(
+        call_node
+    ):
+        return call_node
     args_node = call_node.child_by_field_name(cs.FIELD_ARGUMENTS)
     if args_node is not None:
         return args_node
@@ -1543,6 +1549,9 @@ def _add_py_keyword_argument(child: Node, keyword: dict[str, Node]) -> None:
 
 
 def _split_call_arguments(args_node: Node) -> tuple[list[Node], dict[str, Node]]:
+    if args_node.type == cs.TS_GO_TYPE_CONVERSION_EXPRESSION:
+        operand = args_node.child_by_field_name(cs.TS_GO_FIELD_OPERAND)
+        return ([operand] if operand else []), {}
     positional: list[Node] = []
     keyword: dict[str, Node] = {}
     for child in args_node.named_children:
@@ -1642,7 +1651,7 @@ def _passes_every_result(args_node: Node, positional: list[Node]) -> bool:
     this shape is walked up to its root.
     """
     if (
-        args_node.type != cs.TS_ARGUMENT_LIST
+        args_node.type not in (cs.TS_ARGUMENT_LIST, cs.TS_GO_TYPE_CONVERSION_EXPRESSION)
         or len(positional) != 1
         or positional[0].type != cs.TS_GO_CALL_EXPRESSION
     ):
@@ -6038,6 +6047,10 @@ class CallProcessor:
         # Normalized like the definition, so `TAX(x)` reaches `tax`.
         if language == cs.SupportedLanguage.SQL:
             return sql_object_reference_name(call_node)
+        if language == cs.SupportedLanguage.GO and (
+            base := go_instantiated_callee(call_node)
+        ):
+            return safe_decode_text(base)
         # A Dart call node is a selector/cascade_section holding the
         # argument_part; the target name lives in the PRECEDING sibling
         # chain, not inside the node.
@@ -8323,6 +8336,15 @@ class CallProcessor:
             return cs.NodeLabel.METHOD.value, qn
         return None
 
+    def _exact_go_function(self, resolved: tuple[str, str] | None) -> bool:
+        # An index or conversion can also be an instantiation. A bare-name
+        # guess (e.g. a local TypeFor for reflect.TypeFor[T]) is insufficient.
+        return (
+            resolved is not None
+            and resolved[0] == cs.NodeLabel.FUNCTION
+            and self._resolver.last_resolution == cs.EdgeResolution.EXACT
+        )
+
     def _ingest_call_with_types(
         self,
         ctx: _CallScanContext,
@@ -8334,6 +8356,13 @@ class CallProcessor:
             ctx, call_node, call_name, call_var_types
         )
         callee_info = self._fallback_callee(ctx, call_node, call_name, callee_info)
+
+        if (
+            ctx.language == cs.SupportedLanguage.GO
+            and go_instantiated_callee(call_node)
+            and not self._exact_go_function(callee_info)
+        ):
+            return
 
         if ctx.generics and (
             not callee_info
@@ -14273,7 +14302,17 @@ class CallProcessor:
             arg_node, source_spec, module_qn, local_var_types, ensure_rel, language
         ):
             return
-        if not (arg_text := _callback_arg_name(arg_node, language)):
+        go_base = (
+            go_instantiated_value(arg_node)
+            if language == cs.SupportedLanguage.GO
+            else None
+        )
+        arg_text = (
+            safe_decode_text(go_base)
+            if go_base
+            else _callback_arg_name(arg_node, language)
+        )
+        if not arg_text:
             return
         if self._is_c_shadowed_arg(arg_node, module_qn, language):
             return
@@ -14310,6 +14349,8 @@ class CallProcessor:
                 call_point=arg_node.start_byte,
             )
         ):
+            return
+        if go_base and not self._exact_go_function(resolved):
             return
         res_type, res_qn = resolved
         registry = self._resolver.function_registry
@@ -14780,9 +14821,14 @@ class CallProcessor:
             # a pass-through param; peel .bind like the direct-argument path
             # or the propagated flow edge is lost.
             arg_node = self._peel_bound_callable(raw_arg)
-            if arg_node.type not in _FLOW_ARG_REF_TYPES:
+            go_base = (
+                go_instantiated_value(arg_node)
+                if language == cs.SupportedLanguage.GO
+                else None
+            )
+            if go_base is None and arg_node.type not in _FLOW_ARG_REF_TYPES:
                 continue
-            arg_text = safe_decode_text(arg_node)
+            arg_text = safe_decode_text(go_base or arg_node)
             if not arg_text:
                 continue
             if scan_ctx is not None and (
@@ -14816,7 +14862,11 @@ class CallProcessor:
                 caller_qn,
                 language,
             )
-            if resolved is not None and resolved[0] in callable_labels:
+            if (
+                resolved is not None
+                and resolved[0] in callable_labels
+                and (not go_base or self._exact_go_function(resolved))
+            ):
                 self._flow_bucket.args.append(
                     _CallableFlowArg(
                         callee_qn,

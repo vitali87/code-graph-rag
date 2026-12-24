@@ -17,7 +17,7 @@ from .. import constants as cs
 from .. import cypher_queries as cq
 from .. import graph_query
 from ..graph_query import QueryFn
-from ..parsers.utils import call_site_start
+from ..parsers.utils import call_site_start, go_instantiated_callee
 
 # Resolutions that bound a site by guesswork: an operation rewrites through
 # them only when the caller accepts the risk with `allow_heuristic`.
@@ -135,6 +135,10 @@ def calls_starting_at(root: Node, row: int, col: int) -> list[Node]:
         is_call = (
             node.child_by_field_name(cs.FIELD_FUNCTION) is not None
             or node.type == cs.TS_JAVA_METHOD_INVOCATION
+            or (
+                node.type == cs.TS_GO_TYPE_CONVERSION_EXPRESSION
+                and go_instantiated_callee(node) is not None
+            )
         )
         if is_call and (
             node.start_point == (row, col) or call_site_start(node) == (row, col)
