@@ -1213,21 +1213,6 @@ def _rust_norm_manifest_path(path: str) -> str:
     return posixpath.normpath(path.replace("\\", cs.SEPARATOR_SLASH))
 
 
-def _cpp_include_spec(include_node: Node) -> tuple[str, bool] | None:
-    """(include path, is a system include) from a `preproc_include`, or None.
-
-    The LAST string child wins, as it always did; a quoted path is stripped
-    of its quotes and an angle-bracket path of its brackets.
-    """
-    spec: tuple[str, bool] | None = None
-    for child in include_node.children:
-        if child.type == cs.TS_STRING_LITERAL:
-            spec = (safe_decode_with_fallback(child).strip('"'), False)
-        elif child.type == "system_lib_string":
-            spec = (safe_decode_with_fallback(child).strip("<>"), True)
-    return spec if spec is not None and spec[0] else None
-
-
 def _include_path_suffix(include_path: str) -> str:
     """A written include path as the repository path suffix it names:
     normalised, with every `.` and `..` segment dropped wherever it falls
@@ -8990,7 +8975,7 @@ class ImportProcessor:
 
     def _parse_cpp_imports(self, captures: dict, module_qn: str) -> None:
         for import_node in captures.get(cs.CAPTURE_IMPORT, []):
-            if import_node.type == "preproc_include":
+            if import_node.type == cs.TS_PREPROC_INCLUDE:
                 self._parse_cpp_include(import_node, module_qn)
             elif import_node.type == "template_function":
                 self._parse_cpp_module_import(import_node, module_qn)
@@ -9046,8 +9031,19 @@ class ImportProcessor:
             )
         return self._cpp_module_qn_map[matches[0]]
 
+    def cpp_included_file(
+        self, include_path: str, module_qn: str
+    ) -> tuple[str, Path] | None:
+        """Resolve a header through the same repository map as IMPORTS."""
+        target = self._resolve_cpp_include_target(include_path, module_qn)
+        if target is None or (rel := self._cpp_qn_to_rel.get(target)) is None:
+            return None
+        return target, self.repo_path / rel
+
     def _parse_cpp_include(self, include_node: Node, module_qn: str) -> None:
-        spec = _cpp_include_spec(include_node)
+        from .cpp.utils import cpp_include_spec
+
+        spec = cpp_include_spec(include_node)
         if spec is None:
             return
         include_path, is_system_include = spec
