@@ -4,7 +4,11 @@ from pathlib import Path
 
 import pytest
 
+from codebase_rag.capture import resolve_capture
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.endpoints import _EndpointIndex, url_matches_template
+from codebase_rag.tests.test_go_engine_index import _embedded_graph
 from codebase_rag.tests.test_route_call_endpoints import _endpoint, _run
 
 
@@ -122,3 +126,57 @@ def test_file_suffix_and_unknown_prefix() -> None:
             assert bool(index.match(path, frozenset(), frozenset({"web"})).exact) == (
                 path in paths
             )
+
+
+def test_svelte_optional_segments(tmp_path: Path) -> None:
+    edges = _run(
+        tmp_path,
+        {
+            "svelte.config.js": "",
+            "src/routes/[[lang]]/api/users/+server.ts": "export function GET(){}",
+        },
+        "typescript",
+    )
+    assert _endpoint(edges, ".GET", "GET /api/users")
+    assert _endpoint(edges, ".GET", "GET /{lang}/api/users")
+    assert len(edges) == 2
+
+
+def test_mixed_segment_matches_in_both_directions() -> None:
+    template = "/api/user-{id}.json"
+    index = _EndpointIndex({"route": (f"GET {template}", "web")})
+    for value in ("user-42.json", "user-.json", "admin-42.json", "user-42.txt"):
+        path = "/api/" + value
+        expected = value == "user-42.json"
+        assert url_matches_template(path, template) == expected
+        assert (
+            bool(index.match(path, frozenset(), frozenset({"web"})).exact) == expected
+        )
+
+
+def test_scoped_next_config_edit_refreshes_routes(tmp_path: Path) -> None:
+    root = tmp_path / "web"
+    route = root / "app" / "status" / "route.ts"
+    route.parent.mkdir(parents=True)
+    route.write_text("export function GET(){}")
+    config = root / "next.config.js"
+    config.write_text("module.exports = { basePath: '/v1' }")
+    parsers, queries = load_parsers()
+    with _embedded_graph(tmp_path / "web.sqlite") as store:
+
+        def endpoints() -> set[str]:
+            return {
+                str(row["qn"]).split("::")[-1]
+                for row in store.fetch_all(
+                    "MATCH ()-[:EXPOSES]->(r:Resource) RETURN r.qualified_name AS qn"
+                )
+            }
+
+        updater = GraphUpdater(
+            store, root, parsers, queries, capture=resolve_capture(["io"])
+        )
+        updater.run()
+        assert endpoints() == {"GET /v1/status"}
+        config.write_text("module.exports = { basePath: '/v2' }")
+        updater.reingest(["next.config.js"])
+        assert endpoints() == {"GET /v2/status"}

@@ -139,12 +139,20 @@ def _parse_url(url: str) -> ParseResult | None:
 
 
 _REST = re.compile(r"^{\.\.\.[\w-]+(\?)?}$")
-_FILE_SUFFIX = re.compile(r"^{[\w-]+}(\.[^/{}]+)$")
+_MIXED_SEGMENT = re.compile(r"^([^/{}]*){[\w-]+}([^/{}]*)$")
+
+
+def _matches_affixes(actual: str, prefix: str, suffix: str) -> bool:
+    return (
+        len(actual) > len(prefix) + len(suffix)
+        and actual.startswith(prefix)
+        and actual.endswith(suffix)
+    )
 
 
 def _segment_matches(actual: str, expected: str) -> bool:
-    if suffix := _FILE_SUFFIX.match(expected):
-        return actual.endswith(suffix[1]) and len(actual) > len(suffix[1])
+    if mixed := _MIXED_SEGMENT.match(expected):
+        return _matches_affixes(actual, mixed[1], mixed[2])
     return bool(_TEMPLATE_PARAM_RE.match(expected)) or expected == actual
 
 
@@ -536,7 +544,7 @@ class _Routes:
     # Stored from the end of the template. A parameter consumes exactly
     # one segment, so its branch and the literal branch can both match.
     children: dict[str, _Routes] = field(default_factory=dict)
-    suffixes: dict[str, _Routes] = field(default_factory=dict)
+    affixes: dict[tuple[str, str], _Routes] = field(default_factory=dict)
     direct: list[_Endpoint] = field(default_factory=list)
     rest: list[tuple[_Endpoint, bool]] = field(default_factory=list)
     unknown_lead: list[_Endpoint] = field(default_factory=list)
@@ -544,21 +552,22 @@ class _Routes:
 
     def child(self, part: str) -> _Routes:
         # Empty segments are discarded, leaving "" for parameters.
-        if suffix := _FILE_SUFFIX.match(part):
-            children, key = self.suffixes, suffix[1]
-        else:
-            children = self.children
-            key = "" if _TEMPLATE_PARAM_RE.match(part) else part
-        if key not in children:
-            children[key] = _Routes()
-        return children[key]
+        if (mixed := _MIXED_SEGMENT.match(part)) and (mixed[1] or mixed[2]):
+            pair = (mixed[1], mixed[2])
+            if pair not in self.affixes:
+                self.affixes[pair] = _Routes()
+            return self.affixes[pair]
+        key = "" if _TEMPLATE_PARAM_RE.match(part) else part
+        if key not in self.children:
+            self.children[key] = _Routes()
+        return self.children[key]
 
     def matches(self, part: str) -> Iterator[_Routes]:
         for key in (part, ""):
             if (match := self.children.get(key)) is not None:
                 yield match
-        for suffix, match in self.suffixes.items():
-            if len(part) > len(suffix) and part.endswith(suffix):
+        for (prefix, suffix), match in self.affixes.items():
+            if _matches_affixes(part, prefix, suffix):
                 yield match
 
 
