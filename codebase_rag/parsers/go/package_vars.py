@@ -92,16 +92,24 @@ def exported_functions(
     whether such a call may run another function now."""
     held: set[str] = set()
     touched: set[str] = set()
-    for sources, is_changed in ((changed, True), (unchanged, False)):
-        for source in sources.values():
-            starts = _STARTS_AS_A_NAME.search(source) is not None
-            if not (is_changed or starts):
-                continue
-            root = parse(source)
-            for name, function in declared_variables(root):
-                if name[:1].isupper():
-                    held.update((name,) if function else ())
-                    touched.update((name,) if is_changed else ())
-            if is_changed:
-                touched.update(assigned_names(root))
+    for source in changed.values():
+        root = parse(source)
+        variables = _exported_variables(root)
+        held |= {name for name, function in variables.items() if function}
+        touched |= variables.keys()
+        touched.update(assigned_names(root))
+    for source in unchanged.values():
+        if _STARTS_AS_A_NAME.search(source) is not None:
+            variables = _exported_variables(parse(source))
+            held |= {name for name, function in variables.items() if function}
     return held, not held.isdisjoint(touched)
+
+
+def _exported_variables(root: Node) -> dict[str, bool]:
+    """Each exported variable of a file, and whether a declaration starts it
+    as a function."""
+    found: dict[str, bool] = {}
+    for name, function in declared_variables(root):
+        if name[:1].isupper():
+            found[name] = found.get(name, False) or function is not None
+    return found

@@ -4094,18 +4094,17 @@ class CallResolver:
         ):
             return True, result
 
-        held = (
-            self._python_module_var_call(call)
-            if call.language == cs.SupportedLanguage.PYTHON
-            else self._go_package_var_call(call_name, module_qn)
-            if call.language == cs.SupportedLanguage.GO
-            else None
-        )
+        held = self._held_by_module_variable(call)
         if held is not None:
             self._remember_cacheable(cache_key, held)
-            return True, held
+        return held is not None, held
 
-        return False, None
+    def _held_by_module_variable(self, call: _CallSite) -> tuple[str, str] | None:
+        if call.language == cs.SupportedLanguage.PYTHON:
+            return self._python_module_var_call(call)
+        if call.language == cs.SupportedLanguage.GO:
+            return self._go_package_var_call(call.call_name, call.module_qn)
+        return None
 
     def _python_module_var_call(self, call: _CallSite) -> tuple[str, str] | None:
         """What a call through a module-level name runs, when the name holds

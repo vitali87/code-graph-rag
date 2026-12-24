@@ -73,24 +73,32 @@ def module_names(root: Node) -> dict[str, ModuleName]:
         node = stack.pop()
         if held := _held_by(node):
             for name, whole in _bound(node):
-                found = held if whole else _UNKNOWN
-                again = names.get(name)
-                if again is not None and (again, found) != (_PACKAGE, _PACKAGE):
-                    found = _UNKNOWN
-                names[name] = found
+                names[name] = _joined(names.get(name), held if whole else _UNKNOWN)
                 bound_at[name] = node.start_byte
-        if node.type == cs.TS_PY_IMPORT_FROM_STATEMENT and any(
-            child.type == cs.TS_WILDCARD_IMPORT for child in node.named_children
-        ):
-            last_star = max(last_star, node.start_byte)
+        last_star = max(last_star, _star_import_at(node))
         if node.type not in _DEFINITIONS:
             stack.extend(c for c in node.named_children if c.type not in unread)
-    for name, start in bound_at.items():
-        if start < last_star:
-            names[name] = _UNKNOWN
+    names.update(
+        (name, _UNKNOWN) for name, start in bound_at.items() if start < last_star
+    )
     if cs.PY_GLOBAL_BYTES in source:
         names.update(dict.fromkeys(_declared_global(root), _UNKNOWN))
     return names
+
+
+def _joined(before: ModuleName | None, found: ModuleName) -> ModuleName:
+    """What a name holds once another statement binds it too."""
+    if before is None or before == found == _PACKAGE:
+        return found
+    return _UNKNOWN
+
+
+def _star_import_at(node: Node) -> int:
+    """Where an `import *` starts; -1 for any other node."""
+    is_star = node.type == cs.TS_PY_IMPORT_FROM_STATEMENT and any(
+        child.type == cs.TS_WILDCARD_IMPORT for child in node.named_children
+    )
+    return node.start_byte if is_star else -1
 
 
 def _bound(statement: Node) -> Iterator[tuple[str, bool]]:
