@@ -4,7 +4,8 @@ from enum import StrEnum
 
 from .languages import SupportedLanguage
 
-IMPORT_NODES_INCLUDE = ("preproc_include",)
+TS_PREPROC_INCLUDE = "preproc_include"
+IMPORT_NODES_INCLUDE = (TS_PREPROC_INCLUDE,)
 
 JS_TS_FUNCTION_NODES = (
     "function_declaration",
@@ -103,7 +104,7 @@ IMPORT_BOUND_CALL_LANGUAGES = frozenset(
     }
 )
 
-CPP_IMPORT_NODES = ("preproc_include", "template_function", "declaration")
+CPP_IMPORT_NODES = (TS_PREPROC_INCLUDE, "template_function", "declaration")
 
 # AST field names for name extraction
 NAME_FIELDS = ("identifier", "name", "id")
@@ -434,6 +435,7 @@ TS_IMPORT_SPEC = "import_spec"
 
 TS_DECLARATION = "declaration"
 TS_STRING_LITERAL = "string_literal"
+TS_SYSTEM_LIB_STRING = "system_lib_string"
 TS_TEMPLATE_ARGUMENT_LIST = "template_argument_list"
 # Plain call/constructor argument list (C++ `in("x.txt")` init_declarator
 # value, Java `new FileWriter("x")` arguments).

@@ -318,6 +318,16 @@ def _node_ref(label: str, uid: PropertyValue) -> str:
     return f"{label}\x00{uid}"
 
 
+def _outside(method: PropertyDict, holder: PropertyDict) -> bool:
+    # Whether `method` starts before its holder does or not before its last
+    # line. No answer without the three lines, as Cypher's null gives none.
+    line = method.get(cs.KEY_START_LINE)
+    first, last = holder.get(cs.KEY_START_LINE), holder.get(cs.KEY_END_LINE)
+    if not (isinstance(line, int) and isinstance(first, int) and isinstance(last, int)):
+        return False
+    return not first <= line < last
+
+
 def _texts(value: PropertyValue | None) -> list[ResultScalar] | None:
     # A stored list property as the store returns it; absent reads as null.
     return [_text(item) for item in value] if isinstance(value, list) else None
@@ -1837,6 +1847,12 @@ class _StatefulIngestor:
                     set(raw_paths) if isinstance(raw_paths, list) else set(),
                     _text(params.get(cs.KEY_PROJECT_NAME)) if params else None,
                     _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None,
+                )
+            case cs.CYPHER_OUT_OF_LINE_METHOD_PATHS:
+                raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
+                return self._out_of_line_method_rows(
+                    set(raw_paths) if isinstance(raw_paths, list) else set(),
+                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX)),
                 )
             case cs.CYPHER_FOREIGN_MEMBER_PATHS:
                 raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
@@ -3465,6 +3481,28 @@ class _StatefulIngestor:
                     child_path = _text(self.nodes.get(child, {}).get(cs.KEY_PATH))
                     if child_path is not None and child_path not in paths:
                         found.add(child_path)
+        return [{cs.KEY_PATH: path} for path in sorted(found)]
+
+    def _out_of_line_method_rows(self, paths: set[str], prefix: str) -> list[ResultRow]:
+        # Mirrors CYPHER_OUT_OF_LINE_METHOD_PATHS.
+        found: set[str] = set()
+        for from_label, from_value, rel, to_label, to_value, *_ in self._edges_into(
+            paths
+        ):
+            if (
+                rel in _DEFINES_RELS
+                and to_label == cs.NodeLabel.METHOD
+                and str(_text(to_value)).startswith(prefix)
+            ):
+                method = self.nodes[(to_label, to_value)]
+                holder = self.nodes.get((from_label, from_value), {})
+                path = _text(method.get(cs.KEY_PATH))
+                if path is not None and (
+                    from_label == cs.NodeLabel.MODULE
+                    or _text(holder.get(cs.KEY_PATH)) != path
+                    or _outside(method, holder)
+                ):
+                    found.add(path)
         return [{cs.KEY_PATH: path} for path in sorted(found)]
 
     def _member_owner_rows(
