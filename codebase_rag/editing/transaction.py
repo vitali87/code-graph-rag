@@ -857,41 +857,21 @@ def _undo_newest(
 ) -> TransactionOutcome | None:
     """Reverse the newest history entry under the caller's lock; None if empty."""
     entries = load_history(root)
-    if not entries:
-        if expected_id is not None:
-            raise TransactionConflict(
-                cs.EDIT_NOT_NEWEST.format(transaction_id=expected_id, newest="")
-            )
-        return None
-    entry = entries[-1]
-    newest = str(entry.get(cs.EDIT_KEY_ID, ""))
-    if expected_id is not None and newest != expected_id:
+    entry = entries[-1] if entries else None
+    newest = "" if entry is None else str(entry.get(cs.EDIT_KEY_ID, ""))
+    if expected_id not in (None, newest):
         raise TransactionConflict(
             cs.EDIT_NOT_NEWEST.format(transaction_id=expected_id, newest=newest)
         )
+    if entry is None:
+        return None
     interrupted = entry_interrupted(entry)
     reverse = EditTransaction(root, record=False)
     _validate_entry_modes(entry)
-    recorded: set[str] = set()
-    for staged in entry_files(entry):
-        key = reverse._relative(staged.path)
-        if is_cgr_state_path(key):
-            # The history is data on disk: an entry naming the lock or the
-            # history itself must not replace their inodes.
-            raise TransactionError(cs.EDIT_RESERVED_PATH.format(path=key))
-        recorded.add(key)
-        safe_mode = _sanitise_mode(staged.mode)
-        forward_mode = (
-            _sanitise_mode(staged.after_mode)
-            if staged.after_mode is not None
-            else safe_mode
-        )
-        if interrupted and _is_as_before(root / key, staged.before, safe_mode):
-            # The stopped run had not reached this file, or put it back.
-            continue
-        reverse._overlay[key] = StagedFile(
-            key, staged.after, staged.before, mode=forward_mode, after_mode=safe_mode
-        )
+    recorded = [
+        _stage_reverse(reverse, root, staged, interrupted)
+        for staged in entry_files(entry)
+    ]
     # An undo stopped on the way leaves the same half-changed tree as an edit
     # does, and the same mark lets the next undo finish it.
     reverse._history = _History(
@@ -910,13 +890,37 @@ def _undo_newest(
         # hold any of them as edited (CodeRabbit, PR #4295).
         outcome = outcome._replace(
             applied=True,
-            files=tuple(sorted(recorded)),
-            message=cs.EDIT_RECOVERED.format(count=len(recorded)),
+            files=tuple(sorted(set(recorded))),
+            message=cs.EDIT_RECOVERED.format(count=len(set(recorded))),
         )
     return outcome._replace(
         transaction_id=newest,
         project=entry_project(entry),
     )
+
+
+def _stage_reverse(
+    reverse: EditTransaction, root: Path, staged: StagedFile, interrupted: bool
+) -> str:
+    """Stage what puts a recorded file back, unless a stopped run left it as
+    it was; the file's path below `root`."""
+    key = reverse._relative(staged.path)
+    if is_cgr_state_path(key):
+        # The history is data on disk: an entry naming the lock or the
+        # history itself must not replace their inodes.
+        raise TransactionError(cs.EDIT_RESERVED_PATH.format(path=key))
+    safe_mode = _sanitise_mode(staged.mode)
+    forward_mode = (
+        _sanitise_mode(staged.after_mode)
+        if staged.after_mode is not None
+        else safe_mode
+    )
+    # A stopped run had not reached such a file, or put it back.
+    if not (interrupted and _is_as_before(root / key, staged.before, safe_mode)):
+        reverse._overlay[key] = StagedFile(
+            key, staged.after, staged.before, mode=forward_mode, after_mode=safe_mode
+        )
+    return key
 
 
 def _is_as_before(path: Path, before: bytes | None, mode: int | None) -> bool:
