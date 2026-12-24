@@ -32,9 +32,10 @@ from .utils import split_top_level as _split_top_level
 from .with_analyzer import WithTarget
 
 _WITH_STMT_CAPTURE = "with_stmt"
+_COMPREHENSIONS = " ".join(f"({kind})" for kind in sorted(cs.PY_COMPREHENSION_TYPES))
 _PY_TRAVERSE_QUERY = (
     f"({cs.TS_PY_ASSIGNMENT}) @assignment "
-    f"({cs.TS_PY_LIST_COMPREHENSION}) @comprehension "
+    f"[{_COMPREHENSIONS}] @comprehension "
     f"({cs.TS_PY_FOR_STATEMENT}) @for_stmt "
     f"({cs.TS_PY_WITH_STATEMENT}) @{_WITH_STMT_CAPTURE} "
     f"({cs.TS_PY_NAMED_EXPRESSION}) @named_expr "
@@ -1886,7 +1887,7 @@ class PythonAstAnalyzerMixin(_AstBase):
 
             if node_type == cs.TS_PY_ASSIGNMENT:
                 assignments.append(current)
-            elif node_type == cs.TS_PY_LIST_COMPREHENSION:
+            elif node_type in cs.PY_COMPREHENSION_TYPES:
                 comprehensions.append(current)
             elif node_type == cs.TS_PY_FOR_STATEMENT:
                 for_statements.append(current)

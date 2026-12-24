@@ -5262,6 +5262,10 @@ class CallResolver:
         if typed is not None:
             # A builtin's name the module binds itself (`from lib import Bag
             # as dict`) is that binding, not the builtin (Greptile, PR #2912).
+            if typed.startswith(cs.PY_LIST_TYPE_PREFIX):
+                # The element marker enables iteration. The container's own
+                # append / pop / clear methods are still external.
+                return True
             return typed in cs.PY_BUILTIN_VALUE_TYPES and not self._module_binds(
                 call.module_qn, typed
             )
