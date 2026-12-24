@@ -183,6 +183,7 @@ from .services import (
     QueryingIngestorProtocol,
     QueryProtocol,
 )
+from .services.protobuf_service import ProtobufFileIngestor
 from .services.resource_cleanup import prune_unanchored_resources
 from .sync_lock import holds_sync_lock
 from .trace.carry import CapturedTraceEdge, capture_trace_edges, carry_trace_edges
@@ -4444,8 +4445,7 @@ class GraphUpdater:
         # a reused updater's previous one.
         self.committed = False
         self._reset_common_run_state()
-        if self.handoff_dir is not None:
-            clear_handoffs(self.handoff_dir)
+        self._clear_run_artifacts()
         # Reset per-run parse tracking so a reused updater does not reprocess
         # a previous run's files in Pass 3.
         self._parsed_files.clear()
@@ -4465,10 +4465,6 @@ class GraphUpdater:
         # still describes it (#2411).
         previous_root = self._previous_project_root(force)
         self._embeddings_interrupted = False
-        # Per-run as well: an in-sync run walks no calls, and must not report
-        # a previous run's failures as its own.
-        if self.factory._call_processor is not None:
-            self.factory._call_processor.failed_call_files.clear()
         self._sink.ensure_node_batch(
             cs.NODE_PROJECT,
             {
@@ -4486,9 +4482,7 @@ class GraphUpdater:
         # Reset BEFORE the discard below, which is what SETS it (issue #1647).
         self._cache_discarded_in_memory = False
         self._parser_changed = False
-        if not force and self._single_file is None:
-            self._drop_cache_if_graph_lost(previous_root)
-            self._reparse_all_if_parser_changed()
+        self._reconcile_cache_before_run(force=force, previous_root=previous_root)
 
         # Discovery must precede the in-sync check: a build that appeared
         # since the cached run changes the eligible set, and the check walks
@@ -4686,8 +4680,7 @@ class GraphUpdater:
         # Once per sync, after every file was seen: files the ast-grep tier
         # would parse but could not, for want of its extra (issue #2634).
         self.ast_grep_tier.warn_unparsed()
-        logger.info("\n--- Analysis complete. Flushing all data to database... ---")
-        self.ingestor.flush_all()
+        self._flush_analysis_results()
         # After that flush: the carry reads the static edges Pass 3 just
         # wrote to decide which observations confirm one (issue #2429).
         self._carry_trace_edges(self._captured_trace_edges, self._trace_gone_paths)
@@ -4716,6 +4709,28 @@ class GraphUpdater:
         if self._embeddings_interrupted:
             raise ex.EmbeddingsInterrupted
         self._retire_legacy_dotted_project()
+
+    def _clear_run_artifacts(self) -> None:
+        if self.handoff_dir is not None:
+            clear_handoffs(self.handoff_dir)
+        # Per-run as well: an in-sync run walks no calls, and must not report
+        # a previous run's failures as its own.
+        if self.factory._call_processor is not None:
+            self.factory._call_processor.failed_call_files.clear()
+
+    def _reconcile_cache_before_run(
+        self, *, force: bool, previous_root: str | None
+    ) -> None:
+        if not force and self._single_file is None:
+            self._drop_cache_if_graph_lost(previous_root)
+            self._reparse_all_if_parser_changed()
+
+    def _flush_analysis_results(self) -> None:
+        logger.info("\n--- Analysis complete. Flushing all data to database... ---")
+        # A snapshot joins its own buffered rows. Publish it only once the
+        # post-pass links are complete, at the final flush.
+        if not isinstance(self.ingestor, ProtobufFileIngestor):
+            self.ingestor.flush_all()
 
     def _previous_project_root(self, force: bool) -> str | None:
         """The root the graph's project was last indexed from, on a run that
@@ -5473,7 +5488,19 @@ class GraphUpdater:
         # The raw ingestor bypasses the capture filter, so gate explicitly.
         if not self.capture.rel_enabled(cs.RelationshipType.RESOLVES_TO):
             return
-        if not isinstance(self.ingestor, QueryProtocol):
+        if isinstance(self.ingestor, ProtobufFileIngestor):
+            from .parsers.protobuf_links import link_index_resources
+
+            if self.capture.rel_enabled(cs.RelationshipType.EXPOSES):
+                link_index_resources(
+                    self.ingestor,
+                    self.repo_path,
+                    self.project_name,
+                    self.exclude_paths,
+                    self.unignore_paths,
+                )
+            return
+        if not isinstance(self.ingestor, QueryingIngestorProtocol):
             return
         created = link_endpoints(self.ingestor)
         if created:
