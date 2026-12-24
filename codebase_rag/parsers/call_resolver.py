@@ -4184,10 +4184,13 @@ class CallResolver:
             target = f"{module_qn}{cs.SEPARATOR_DOT}{head}"
         else:
             return self._python_held_callable(head, module_qn, seen)
-        if (kind := self.function_registry.get(target)) is not None:
-            return (kind, target) if kind in _PY_HELD_TYPES else None
         owner_qn, _, name = target.rpartition(cs.SEPARATOR_DOT)
-        return self._python_held_callable(name, owner_qn, seen)
+        kind = self.function_registry.get(target)
+        # `def f` followed by `f = g` leaves `g` in what an importer reads.
+        kept = self._python_names_of(owner_qn).get(name)
+        if kind is None or (kept is not None and kept.holds is not Holds.DEFINITION):
+            return self._python_held_callable(name, owner_qn, seen)
+        return (kind, target) if kind in _PY_HELD_TYPES else None
 
     def _go_functions_of(self, package_qn: str) -> dict[str, tuple[str, str]]:
         """The functions the package's variables hold (`package_functions`)."""
