@@ -164,28 +164,13 @@ class FakeGraph:
             cq.CYPHER_GRAPH_IMPORTERS,
         ):
             return []
-        if query == cq.CYPHER_DEAD_CODE_NODES:
+        if query == cq.CYPHER_DELTA_CALLERS_OF:
+            frontier = p[cs.KEY_QNS]
+            assert isinstance(frontier, list)
             return [
-                {
-                    **_row(q),
-                    cs.KEY_IS_EXPORTED: False,
-                    cs.KEY_OVERRIDES_EXTERNAL: False,
-                    cs.KEY_RUST_CFG_TEST_MODS: [],
-                    cs.KEY_RUST_UNGATED_MODS: [],
-                }
-                for q in NODES
-                if q.startswith(prefix)
-            ]
-        if query == cq.CYPHER_DEAD_CODE_RELS:
-            return [
-                {
-                    cs.KEY_FROM_LABEL: NODES[src],
-                    cs.KEY_FROM_QN: src,
-                    cs.KEY_REL_TYPE: cs.RelationshipType.CALLS.value,
-                    cs.KEY_TO_LABEL: NODES[dst],
-                    cs.KEY_TO_QN: dst,
-                }
+                {**_row(src), cs.KEY_IS_EXPORTED: False, cs.KEY_TO_QN: dst}
                 for src, dst in CALLS
+                if dst in frontier and src.startswith(prefix)
             ]
         raise AssertionError(f"unexpected query: {query[:60]}")
 
