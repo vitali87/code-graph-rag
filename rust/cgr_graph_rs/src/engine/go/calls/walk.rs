@@ -129,6 +129,7 @@ struct Caller<'t> {
     class_context: Option<String>,
     locals: Option<Locals>,
     spans: Vec<SpanBinding>,
+    type_arguments: HashMap<String, Vec<String>>,
     /// The caller's parameter names (`caller_params`).
     params: Vec<String>,
     /// `x := factory(...)` bindings, read at the first bare call left
@@ -432,6 +433,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             class_context: None,
             locals: None,
             spans: Vec::new(),
+            type_arguments: HashMap::new(),
             params: Vec::new(),
             factory_aliases: None,
         };
@@ -488,6 +490,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             class_context,
             locals: None,
             spans: Vec::new(),
+            type_arguments: HashMap::new(),
             params: Vec::new(),
             factory_aliases: None,
         }
@@ -646,6 +649,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 locals = merged;
             }
         }
+        caller.type_arguments = infer::type_arguments(caller.node, self.source);
         // `_enrich_go_call_locals`.
         let mut scopes: Option<HashMap<String, Vec<(usize, usize)>>> = None;
         for (name, segments, call_point) in call_var_bindings(caller.node, self.source) {
@@ -660,10 +664,14 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                     continue;
                 }
             }
-            if let Some(return_type) =
+            let concrete = match segments.as_slice() {
+                [base, method] => self.specialized_result(caller, &locals, base, method),
+                _ => None,
+            };
+            if let Some(return_type) = concrete.or_else(|| {
                 self.resolver
                     .go_call_return_type(&segments, &self.module_qn, &locals)
-            {
+            }) {
                 infer::set(&mut locals, name, return_type);
             }
         }
@@ -697,6 +705,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             class_context: None,
             locals: None,
             spans: Vec::new(),
+            type_arguments: HashMap::new(),
             params: Vec::new(),
             factory_aliases: None,
         };
@@ -1543,6 +1552,26 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             .then_some(SiteFact::External)
     }
 
+    /// A return of T on Box[T] names the argument on this receiver only.
+    fn specialized_result(
+        &self,
+        caller: &Caller<'_>,
+        locals: &Locals,
+        base: &str,
+        method: &str,
+    ) -> Option<String> {
+        let args = caller.type_arguments.get(base)?;
+        let owner = self
+            .resolver
+            .resolve_class_name(infer::get(locals, base)?, &self.module_qn)?;
+        let pos = self
+            .view()
+            .method_spec(&format!("{owner}{DOT}{method}"))?
+            .result_parameter?;
+        self.resolver
+            .go_written_type(args.get(pos)?, &self.module_qn)
+    }
+
     /// `_go_value_receiver_callee`: (decided, callee).
     fn value_receiver_callee(
         &mut self,
@@ -1553,6 +1582,20 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         let Some((root, methods)) = call_receiver_chain(call, self.source) else {
             return (false, None);
         };
+        if !caller.type_arguments.is_empty() && root.kind() == CALL_EXPRESSION {
+            if let (Some(segments), Some(variables)) = (callee_segments(root, self.source), locals)
+            {
+                if let ([base, method], [member]) = (segments.as_slice(), methods.as_slice()) {
+                    if let Some(ty) = self.specialized_result(caller, variables, base, method) {
+                        let found = self
+                            .resolver
+                            .resolve_class_name(&ty, &self.module_qn)
+                            .and_then(|qn| self.resolver.try_resolve_method(&qn, member));
+                        return (true, found);
+                    }
+                }
+            }
+        }
         let (owned, mut class_qn) =
             if matches!(root.kind(), COMPOSITE_LITERAL | TYPE_ASSERTION_EXPRESSION) {
                 let (class_qn, owned) = self.literal_receiver_class(go_written_type_node(root));

@@ -1269,6 +1269,39 @@ fn a_files_type_declarations_are_walked_once() {
 }
 
 #[test]
+fn a_generic_result_keeps_the_selected_receiver_argument() {
+    let found = calls(
+        "generic_result",
+        &[(
+            "w.go",
+            r#"package w
+type Widget struct{}
+func (Widget) Render() {}
+type Other struct{}
+func (Other) Render() {}
+type Pair[K, V any] struct { v V }
+func (p *Pair[K, V]) Get() V { return p.v }
+func Direct(b *Pair[Other, Widget]) { b.Get().Render() }
+func Local(b *Pair[Widget, Other]) { w := b.Get(); w.Render() }
+"#,
+        )],
+    );
+    assert!(
+        has(
+            &found,
+            "proj.w.Direct -CALLS-> proj.w.Widget.Render [exact]"
+        ),
+        "{:?}",
+        edges(&found)
+    );
+    assert!(
+        has(&found, "proj.w.Local -CALLS-> proj.w.Other.Render [exact]"),
+        "{:?}",
+        edges(&found)
+    );
+}
+
+#[test]
 fn a_short_heavy_call_batch_uses_the_pool_in_walk_order() {
     let engine = Engine::new(4).unwrap();
     let counts = [40, 30, 36, 26];

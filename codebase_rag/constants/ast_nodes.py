@@ -445,6 +445,7 @@ TS_DO_STATEMENT = "do_statement"
 TS_BREAK_STATEMENT = "break_statement"
 TS_TYPE_IDENTIFIER = "type_identifier"
 TS_TYPE_ARGUMENTS = "type_arguments"
+TS_FORMAL_PARAMETERS = "formal_parameters"
 
 TS_RETURN_STATEMENT = "return_statement"
 TS_NEW_EXPRESSION = "new_expression"
