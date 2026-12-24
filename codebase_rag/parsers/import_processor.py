@@ -2293,6 +2293,8 @@ class ImportProcessor:
         "csharp_global_static_imports",
         "csharp_global_usings",
         "java_static_imports",
+        "lua_returned_tables",
+        "lua_factory_delegates",
         "commonjs_direct_exports",
         "esm_default_exports",
         "conditional_imports",
@@ -2418,6 +2420,8 @@ class ImportProcessor:
         self.module_qn_to_file_path: dict[str, Path] = (
             module_qn_to_file_path if module_qn_to_file_path is not None else {}
         )
+        self.lua_returned_tables: dict[str, str] = {}
+        self.lua_factory_delegates: dict[str, tuple[str, str]] = {}
         self.import_mapping: dict[str, dict[str, str]] = {}
         # C# `using static N.T;` per module: {(enclosing_ns, type_path)}, "" for file-level (#2005).
         self.csharp_static_imports: dict[str, set[tuple[str, str]]] = {}
@@ -2876,6 +2880,10 @@ class ImportProcessor:
         self._inferred_module_imports.pop(module_qn, None)
         # A re-parsed module that no longer directly exports one function
         # must not leave the stale whole-module alias mapping behind.
+        self.lua_returned_tables.pop(module_qn, None)
+        prefix = f"{module_qn}{cs.SEPARATOR_DOT}"
+        for key in [k for k in self.lua_factory_delegates if k.startswith(prefix)]:
+            del self.lua_factory_delegates[key]
         self.commonjs_direct_exports.pop(module_qn, None)
         self.esm_default_exports.pop(module_qn, None)
         # Reset per-module PHP use-function state too, so a re-index that drops a
@@ -3145,6 +3153,8 @@ class ImportProcessor:
                     self._parse_cpp_imports(captures, module_qn)
                 case cs.SupportedLanguage.LUA:
                     self._parse_lua_imports(captures, module_qn)
+                    if table := lua_utils.returned_table_name(root_node):
+                        self.lua_returned_tables[module_qn] = table
                 case cs.SupportedLanguage.JULIA:
                     self._parse_julia_imports(captures, module_qn)
                 case cs.SupportedLanguage.LEAN:

@@ -9064,6 +9064,33 @@ class CallResolver:
             return None
         return self.function_registry[followed], followed
 
+    def resolve_lua_call_result(
+        self, node: Node, module_qn: str, call_name: str, types: dict[str, str] | None
+    ) -> tuple[bool, tuple[str, str] | None]:
+        index = node.child_by_field_name(cs.FIELD_NAME)
+        if index is None or index.type != cs.TS_LUA_METHOD_INDEX_EXPRESSION:
+            return False, None
+        receiver = index.child_by_field_name(cs.TS_LUA_FIELD_TABLE)
+        if receiver is None or receiver.type != cs.TS_LUA_FUNCTION_CALL:
+            return False, None
+        member = safe_decode_text(index.child_by_field_name(cs.TS_LUA_FIELD_METHOD))
+        owner = self.type_inference.lua_type_inference.known_call_result_type(
+            receiver, module_qn, types
+        )
+        if owner and member:
+            return True, self._lua_table_member(
+                owner, member, cs.LUA_METHOD_SEPARATOR, call_name
+            )
+        # A local function with no single result table (or hidden by a
+        # parameter) cannot select an arbitrary same-named method. Preserve
+        # the existing fallback for dynamic chains and callable modules.
+        callee = receiver.child_by_field_name(cs.FIELD_NAME)
+        if callee is not None and callee.type == cs.TS_LUA_IDENTIFIER:
+            qualified = f"{module_qn}{cs.SEPARATOR_DOT}{safe_decode_text(callee)}"
+            if self.function_registry.get(qualified) == NodeType.FUNCTION:
+                return True, None
+        return False, None
+
     def _try_resolve_lua_module_member(
         self,
         imported_qn: str,
@@ -9072,6 +9099,12 @@ class CallResolver:
         separator: str,
         call_name: str,
     ) -> tuple[str, str] | None:
+        # Prefer the table actually returned by the file. An alias like
+        # `builders` must not let `Picker:new` steal `pickers.new`.
+        if table := self.import_processor.lua_returned_tables.get(imported_qn):
+            owner = f"{imported_qn}{cs.SEPARATOR_DOT}{table}"
+            if result := self._lua_table_member(owner, member, separator, call_name):
+                return result
         # `require` binds the table a module returns. The module usually names
         # it after the alias (`local Storage = {}` in storage/Storage.lua);
         # otherwise (`local M = {}`) the package-member search finds the one

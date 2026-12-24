@@ -6392,6 +6392,10 @@ class CallProcessor:
             return name
 
         if name_node := call_node.child_by_field_name(cs.FIELD_NAME):
+            if language == cs.SupportedLanguage.LUA and (
+                name := lua_utils.table_call_name(name_node)
+            ):
+                return name
             if name_node.text is not None:
                 return decode_node_text(name_node.text)
 
@@ -8543,6 +8547,39 @@ class CallProcessor:
                     (target_type, cs.KEY_QUALIFIED_NAME, variant),
                 )
 
+    def _resolve_language_specific_callee(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        call_name: str,
+        call_var_types: dict[str, str] | None,
+    ) -> tuple[bool, tuple[str, str] | None]:
+        if ctx.is_java and call_node.type == cs.TS_METHOD_INVOCATION:
+            return True, self._resolve_java_callee(ctx, call_node, call_var_types)
+        if ctx.language == cs.SupportedLanguage.LUA:
+            return self._resolver.resolve_lua_call_result(
+                call_node, ctx.module_qn, call_name, call_var_types
+            )
+        if ctx.is_csharp and call_node.type == cs.TS_CSHARP_INVOCATION_EXPRESSION:
+            return True, self._resolve_csharp_callee(
+                ctx, call_node, call_name, call_var_types
+            )
+        if (
+            ctx.language == cs.SupportedLanguage.PYTHON
+            and call_node.type == cs.TS_PY_CALL
+        ):
+            return True, self._resolve_python_callee(
+                ctx, call_node, call_name, call_var_types
+            )
+        if (
+            ctx.language == cs.SupportedLanguage.GO
+            and call_node.type == cs.TS_GO_CALL_EXPRESSION
+        ):
+            return True, self._resolve_go_callee(
+                ctx, call_node, call_name, call_var_types
+            )
+        return False, None
+
     def _resolve_call_callee(
         self,
         ctx: _CallScanContext,
@@ -8555,24 +8592,11 @@ class CallProcessor:
             and (scala := self._resolve_scala_callee(ctx, call_node, call_name)).decided
         ):
             return scala.callee
-        if ctx.is_java and call_node.type == cs.TS_METHOD_INVOCATION:
-            return self._resolve_java_callee(ctx, call_node, call_var_types)
-        if ctx.is_csharp and call_node.type == cs.TS_CSHARP_INVOCATION_EXPRESSION:
-            return self._resolve_csharp_callee(
-                ctx, call_node, call_name, call_var_types
-            )
-        if (
-            ctx.language == cs.SupportedLanguage.PYTHON
-            and call_node.type == cs.TS_PY_CALL
-        ):
-            return self._resolve_python_callee(
-                ctx, call_node, call_name, call_var_types
-            )
-        if (
-            ctx.language == cs.SupportedLanguage.GO
-            and call_node.type == cs.TS_GO_CALL_EXPRESSION
-        ):
-            return self._resolve_go_callee(ctx, call_node, call_name, call_var_types)
+        handled, result = self._resolve_language_specific_callee(
+            ctx, call_node, call_name, call_var_types
+        )
+        if handled:
+            return result
         if (
             ctx.language == cs.SupportedLanguage.PHP
             and (
