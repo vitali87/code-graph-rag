@@ -2451,6 +2451,7 @@ class GraphUpdater:
         # or re-ingest (`_mark_unreadable_for_retry`), which a re-ingest
         # marks in the hash cache it publishes.
         self._unreadable_for_retry: set[str] = set()
+        self._previous_call_failures: set[str] = set()
         # The Go module roots whose type check did not finish this run or
         # re-ingest (`_run_go_frontend`): the heuristics answered for them.
         self._go_types_degraded: tuple[str, ...] = ()
@@ -4445,6 +4446,7 @@ class GraphUpdater:
         self._go_engine_calls = None
         self._forget_go_rows()
         self._unreadable_for_retry.clear()
+        self._previous_call_failures.clear()
         self._go_types_degraded = ()
         self._go_index_unreadable = frozenset()
         self._go_read_apart = False
@@ -4781,6 +4783,13 @@ class GraphUpdater:
             return None
         return self._stored_project_root()
 
+    def _failed_call_keys(self) -> list[str]:
+        return [
+            path.relative_to(self.repo_path).as_posix()
+            for path in self.call_pass_failures
+            if path.is_relative_to(self.repo_path)
+        ]
+
     def _record_sync_time(self, files: FileHashCache | None = None) -> None:
         """Stamp the Project with when this sync completed (issue #2444).
 
@@ -4814,6 +4823,7 @@ class GraphUpdater:
                         for _, lang in self._parsed_files
                     )
                     else None,
+                    cs.KEY_CALL_PASS_FAILURES: self._failed_call_keys() or None,
                 },
             )
         except Exception as exc:
@@ -4931,7 +4941,18 @@ class GraphUpdater:
         hash_cache_published = True
         new_hashes: FileHashCache | None = None
         if self._pending_hash_cache is not None:
+            # The file parsed, but some CALLS are missing. Retry even when
+            # its bytes are unchanged so a second strict sync cannot pass
+            # merely because it found the first run's cache (#3173).
             cache_path, new_hashes = self._pending_hash_cache
+            # An unreadable file had no opportunity to repair its missing
+            # calls. Keep the warning until a successful read or deletion.
+            for key in self._previous_call_failures:
+                if new_hashes.get(key) == cs.HASH_CACHE_UNREADABLE:
+                    self.factory.call_processor.failed_call_files.add(
+                        self.repo_path / key
+                    )
+            self._mark_for_retry(self._failed_call_keys())
             # A single-file run may UPDATE an existing cache but must never
             # CREATE one, for the same reason it does not record the
             # exclusion state below: it walked one file and cannot describe
@@ -9723,6 +9744,12 @@ class GraphUpdater:
             cq.CYPHER_PROJECT_ROOT_PATH, {cs.KEY_PROJECT_NAME: self.project_name}
         )
         root = rows[0].get(cs.KEY_ROOT_PATH) if rows else None
+        if rows and root == str(self.repo_path.resolve()):
+            failures = rows[0].get(cs.KEY_CALL_PASS_FAILURES)
+            if isinstance(failures, list):
+                self._previous_call_failures.update(
+                    key for key in failures if isinstance(key, str)
+                )
         return root if isinstance(root, str) and root else None
 
     def _retire_legacy_dotted_project(self) -> None:
@@ -13929,6 +13956,9 @@ class GraphUpdater:
         # The re-ingest ran the type checker again: a module it did not
         # finish has its files read again by the next run, as a run's do.
         self._mark_go_types_degraded_for_retry(hashes)
+        for key in self._failed_call_keys():
+            if key in hashes:
+                hashes[key] = cs.HASH_CACHE_UNREADABLE
         # Re-parsed, then out of reach when a later stage read it again
         # (`_mark_unreadable_for_retry`): its rows are missing, so the next
         # run reads it again, as it does a file a sync marks.

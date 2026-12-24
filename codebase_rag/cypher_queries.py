@@ -95,7 +95,8 @@ CYPHER_LIST_PROJECTS = (
 # read from disk only when that root IS the local repository, never on the
 # strength of a matching project name alone.
 CYPHER_PROJECT_ROOT_PATH = (
-    "MATCH (p:Project {name: $project_name}) RETURN p.root_path AS root_path"
+    "MATCH (p:Project {name: $project_name}) RETURN p.root_path AS root_path, "
+    "p.call_pass_failures AS call_pass_failures"
 )
 # What the project's last sync captured (issue #2521), with the root the
 # re-index hint names.
@@ -405,6 +406,7 @@ WITH p, nested, collect(DISTINCT container) + collect(DISTINCT defined) AS owned
 # read before could reconcile none of that.
 CYPHER_RECORD_PROJECT_SYNC = (
     "MATCH (p:Project {name: $project_name}) SET p.last_synced_at = $last_synced_at, "
+    "p.call_pass_failures = $call_pass_failures, "
     "p.python_frontend = CASE WHEN $clear_python_frontend THEN null "
     "ELSE coalesce($python_frontend, p.python_frontend) END"
 )
@@ -413,6 +415,7 @@ CYPHER_RECORD_PROJECT_SYNC = (
 CYPHER_PROJECT_SYNC_TIMES = (
     "MATCH (p:Project) "
     "RETURN p.name AS name, p.last_synced_at AS last_synced_at, "
+    "p.call_pass_failures AS call_pass_failures, "
     "p.root_path AS root_path ORDER BY p.name"
 )
 

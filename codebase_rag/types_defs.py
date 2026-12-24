@@ -1440,6 +1440,7 @@ class ProjectSync(NamedTuple):
     # The checkout the project was indexed from (#2479); None for a project
     # that records none, or one known only from its incomplete-run marker.
     root_path: str | None = None
+    call_pass_failures: tuple[str, ...] = ()
 
 
 class AstFingerprintResult(NamedTuple):
@@ -2308,7 +2309,8 @@ NODE_SCHEMAS: tuple[NodeSchema, ...] = (
     NodeSchema(
         NodeLabel.PROJECT,
         "{name: string, root_path: string?, captured_relationships: list[string]?, "
-        "last_synced_at: string?, python_frontend: string?}",
+        "last_synced_at: string?, python_frontend: string?, "
+        "call_pass_failures: list[string]?}",
     ),
     NodeSchema(
         NodeLabel.PACKAGE,

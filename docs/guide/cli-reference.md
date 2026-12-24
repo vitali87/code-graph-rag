@@ -104,6 +104,7 @@ cgr start --repo-path /path/to/repo [OPTIONS]
 | Option | Description |
 |------|-----------|
 | `--repo-path` | Repository to open. Defaults to the current directory. |
+| `--fail-on-call-errors` | Exit 1 after sync if call analysis failed in any file. The next sync retries those files even without edits. |
 | `--update-graph` | Parse the repository, sync its graph, then exit without starting the assistant (cgr start already syncs before it starts), so it cannot be combined with --ask-agent, --output-format json or --projects. With --workspace, sync each of the workspace's repositories instead, then start the assistant scoped to the workspace, which takes --ask-agent, --output-format and --projects as usual. Cannot be combined with --no-sync in either case. |
 | `--clean` | DESTRUCTIVE: Delete every project from the shared graph and clear the selected repository's sync cache. With --update-graph, rebuild after deletion. Asks for confirmation when other projects would be destroyed; use --yes to skip the prompt. |
 | `--yes`, `-y` | Answer yes to destructive confirmations, such as the one --clean asks before deleting other projects from the shared graph. |
@@ -125,6 +126,13 @@ cgr start --repo-path /path/to/repo [OPTIONS]
 | `--projects` | Limit queries to comma-separated project names. Overrides --project-name; defaults to the selected repository or workspace. |
 | `--workspace` | Query every project defined in workspace NAME. |
 <!-- /SECTION:cli_options_start -->
+
+For a CI job that depends on complete call edges, run
+`cgr start --update-graph --fail-on-call-errors`. A call analysis failure
+makes this command exit 1 after saving the rest of the graph. The default
+command warns and continues. `cgr status` shows the affected files from the
+last project sync. The next sync retries them even if their contents have
+not changed.
 
 `--clean` asks for confirmation before it deletes other projects. When it runs
 non-interactively and other projects would be destroyed, or when the existing

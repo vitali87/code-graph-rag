@@ -333,6 +333,7 @@ KEY_OWNER_PID = "owner_pid"
 KEY_OWNER_TOKEN = "owner_token"
 # When a sync of the project last completed, on its Project node (#2444).
 KEY_LAST_SYNCED_AT = "last_synced_at"
+KEY_CALL_PASS_FAILURES = "call_pass_failures"
 # ast-grep finding node properties (issue #413)
 KEY_MESSAGE = "message"
 KEY_SNIPPET = "snippet"
