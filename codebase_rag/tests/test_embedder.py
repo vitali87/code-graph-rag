@@ -250,3 +250,12 @@ def test_embedding_cache_persistence_roundtrip() -> None:
         assert cache2.get("fn_b") == [0.3, 0.4]
         assert cache2.get("fn_c") is None
         assert len(cache2) == 2
+
+
+@pytest.mark.skipif(not _has_semantic_deps(), reason="torch/transformers not installed")
+def test_lazy_numpy_export_resolves() -> None:
+    import numpy as np
+
+    from codebase_rag import embedder
+
+    assert embedder.np is np

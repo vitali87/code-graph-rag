@@ -95,10 +95,12 @@ from .utils import (
     local_binder,
     nullable_lifts,
     signature_type_name,
+    split_array_type_text,
     split_type_ref,
     strip_generic_arguments,
     type_parameter_constraints,
     type_parameter_names,
+    type_ref,
     unique_carrier,
     value_binder_at,
     value_binders_at,
@@ -1562,7 +1564,8 @@ class CSharpTypeInferenceEngine:
         | None = None,
         csharp_call_sites: dict[CallSiteKey, ResolvedCallSite] | None = None,
         csharp_external_sites: set[CallSiteKey] | None = None,
-        csharp_local_functions: dict[str, tuple[FunctionSpanKey, int]] | None = None,
+        csharp_local_functions: dict[str, tuple[FunctionSpanKey, int, tuple[int, int]]]
+        | None = None,
         csharp_generic_methods: set[str] | None = None,
         csharp_call_shapes: dict[str, CSharpCallShape] | None = None,
         csharp_class_generic_arity: dict[str, int] | None = None,
@@ -1729,7 +1732,9 @@ class CSharpTypeInferenceEngine:
                 if declarator.type == cs.TS_CSHARP_VARIABLE_DECLARATOR:
                     self._record_local(declarator, declared, types, conflicted)
 
-    def site_types(self, site: Node, types: dict[str, str]) -> dict[str, str]:
+    def site_types(
+        self, site: Node, types: dict[str, str], caller_qn: str | None = None
+    ) -> dict[str, str]:
         """The method's type map as seen at `site`.
 
         The map holds the method's parameters and declared locals, one type
@@ -1746,13 +1751,13 @@ class CSharpTypeInferenceEngine:
                 continue
             if view is types:
                 view = dict(types)
-            if text := self._binder_type_text(binder):
+            if text := self._binder_type_text(binder, caller_qn):
                 view[name] = annotate_type_ref(text)
             else:
                 view.pop(name, None)
         return view
 
-    def _binder_type_text(self, binder: Node) -> str | None:
+    def _binder_type_text(self, binder: Node, caller_qn: str | None) -> str | None:
         """The type `binder` gives its name: the written one, or for `var`
         the one its value is read to have (None when neither is read)."""
         owner = binder.parent
@@ -1765,12 +1770,14 @@ class CSharpTypeInferenceEngine:
                 owner,
             )
         if owner.type == cs.TS_CSHARP_FOREACH_STATEMENT:
-            return _written_type_text(owner) or self._foreach_element_text(owner)
+            return _written_type_text(owner) or self._foreach_element_text(
+                owner, caller_qn
+            )
         if owner.type in _TYPED_BINDERS:
             return _written_type_text(owner)
         return None
 
-    def _foreach_element_text(self, loop: Node) -> str | None:
+    def _foreach_element_text(self, loop: Node, caller_qn: str | None) -> str | None:
         # A `var` loop variable takes the element type of its collection's
         # declared type, when the collection is a variable in scope at the
         # loop or a field and that type is an array or a known collection
@@ -1784,28 +1791,73 @@ class CSharpTypeInferenceEngine:
                 return None
             # Any binder of the name in scope hides the field, even one whose
             # type is not read (bot review on PR #2990).
-            binder = value_binder_at(collection, name)
-            declared = (
-                self._field_type_text(loop, name)
-                if binder is None
-                else self._binder_type_text(binder)
-            )
-        elif (
-            collection.type == cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION
-            and (
-                receiver := collection.child_by_field_name(
-                    cs.TS_CSHARP_FIELD_EXPRESSION
-                )
-            )
-            is not None
-            and receiver.type == cs.TS_CSHARP_THIS
-            and (
-                name := safe_decode_text(collection.child_by_field_name(cs.FIELD_NAME))
-            )
-        ):
-            declared = self._field_type_text(loop, name)
-        else:
+            if (binder := value_binder_at(collection, name)) is not None:
+                declared = self._binder_type_text(binder, caller_qn)
+                return self._element_text(declared) if declared else None
+        elif (name := self._foreach_this_field_name(collection)) is None:
             return None
+        return self._foreach_field_element_text(loop, name, caller_qn)
+
+    @staticmethod
+    def _foreach_this_field_name(collection: Node) -> str | None:
+        if collection.type != cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
+            return None
+        receiver = collection.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
+        if receiver is None or receiver.type != cs.TS_CSHARP_THIS:
+            return None
+        return safe_decode_text(collection.child_by_field_name(cs.FIELD_NAME))
+
+    def _qualify_field_element(
+        self, element: str, owner: str, bounds: Mapping[str, tuple[str, ...]]
+    ) -> str | None:
+        # Resolve inherited/partial field element types in the declaring
+        # owner's file while checking type parameters at every nesting level
+        # before resolving project types (Greptile P1, #4062).
+        if (array_parts := split_array_type_text(element)) is not None:
+            inner, rank = array_parts
+            qualified = self._qualify_field_element(inner, owner, bounds)
+            return None if qualified is None else f"{qualified}{rank}"
+        if (inner := collection_element_text(element)) is not None:
+            head = element.partition(cs.CHAR_ANGLE_OPEN)[0].strip()
+            if not self._may_name_project_type(head):
+                qualified = self._qualify_field_element(inner, owner, bounds)
+                return None if qualified is None else f"{head}<{qualified}>"
+        return self._qualify_leaf_field_element(element, owner, bounds)
+
+    def _qualify_leaf_field_element(
+        self, element: str, owner: str, bounds: Mapping[str, tuple[str, ...]]
+    ) -> str | None:
+        annotated = annotate_type_ref(element)
+        if self._names_own_parameter(annotated, owner):
+            core = split_type_ref(annotated)[0].removesuffix(cs.CHAR_QUESTION_MARK)
+            return element if bounds.get(core) else None
+        owner_module = self.csharp_class_owner_module.get(owner)
+        if owner_module is None:
+            return element
+        stripped = strip_generic_arguments(element.removesuffix(cs.CHAR_QUESTION_MARK))
+        arity = generic_arity_of_type_text(element)
+        if resolved := self._resolve_in(owner_module, stripped, arity):
+            return type_ref(resolved, arity)
+        return None if self._may_name_project_type(stripped) else element
+
+    def _foreach_field_element_text(
+        self, loop: Node, name: str, caller_qn: str | None
+    ) -> str | None:
+        if class_qn := self._containing_class_qn(caller_qn):
+            if not (field := self._declared_field(class_qn, name)):
+                return None
+            owner, written = field
+            element = self._element_text(written)
+            if not element:
+                return None
+            bounds = (
+                _type_parameter_bounds_at(loop)
+                if owner in self._partial_roots(class_qn)
+                else {}
+            )
+            return self._qualify_field_element(element, owner, bounds)
+        # A local function may have no registered containing class.
+        declared = self._field_type_text(loop, name)
         return self._element_text(declared) if declared else None
 
     def _element_text(self, declared: str) -> str | None:
@@ -1842,9 +1894,7 @@ class CSharpTypeInferenceEngine:
 
     @staticmethod
     def _field_type_text(at: Node, name: str) -> str | None:
-        # A field of the type that declares the member holding `at`, read off
-        # the syntax: the per-class field map is keyed by class qn, unknown
-        # here.
+        # Fall back to the enclosing syntax when there is no class qn.
         body = _enclosing_type_body(at)
         for member in body.named_children if body is not None else ():
             if member.type != cs.TS_CSHARP_FIELD_DECLARATION:
@@ -1960,18 +2010,18 @@ class CSharpTypeInferenceEngine:
         return annotate_type_ref(spelled) if spelled else None
 
     def _field_type(self, class_qn: str, field_name: str) -> str | None:
-        # The declared type of `field_name` on class_qn or any base class,
-        # read from the per-class maps recorded at ingestion (so it reaches a
-        # field inherited from a base in another file). Seed the BFS with every
-        # partial part of the class so a field declared on ANOTHER part
-        # (`helper` on P1, used in a method on P2) is found; a visited guard
-        # stops a malformed inheritance cycle looping.
-        # A field of a type parameter of the type declaring it (`T F` of an
-        # `H<T>`) is of no type its name names: the receiver's closing tells
-        # which, which a name alone does not carry (Greptile review of PR
-        # 2814).
+        if not (field := self._declared_field(class_qn, field_name)):
+            return None
+        owner, written = field
+        declared = annotate_type_ref(written)
+        return None if self._names_own_parameter(declared, owner) else declared
+
+    def _declared_field(self, class_qn: str, field_name: str) -> tuple[str, str] | None:
+        # Search every part at each inheritance level before the next base.
+        # Keep the declaring owner so its type parameters never bind to a
+        # project type with the same name, even inside a collection.
         seen: set[str] = set()
-        queue = deque(self.csharp_partial_groups.get(class_qn) or [class_qn])
+        queue = deque(self._partial_roots(class_qn))
         while queue:
             current = queue.popleft()
             if current in seen:
@@ -1979,11 +2029,9 @@ class CSharpTypeInferenceEngine:
             seen.add(current)
             fields = self.class_field_types.get(current)
             if fields and field_name in fields:
-                declared = fields[field_name]
-                return (
-                    None if self._names_own_parameter(declared, current) else declared
-                )
-            queue.extend(self.class_inheritance.get(current, []))
+                return current, fields[field_name]
+            for base in self.class_inheritance.get(current, []):
+                queue.extend(self._partial_roots(base))
         return None
 
     def _names_own_parameter(self, type_name: str, declaring_qn: str) -> bool:
@@ -2074,10 +2122,16 @@ class CSharpTypeInferenceEngine:
         func = call_node.child_by_field_name(cs.TS_FIELD_FUNCTION)
         if func is None:
             return None
-        if func.type != cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
+        if func.type == cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
+            receiver = func.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
+            method_name = safe_decode_text(func.child_by_field_name(cs.FIELD_NAME))
+        elif func.type == cs.TS_CSHARP_CONDITIONAL_ACCESS_EXPRESSION:
+            # In `s?.Next()` the condition is the receiver. The name lives
+            # on the member binding and the result still types the next hop.
+            receiver = func.child_by_field_name(cs.TS_FIELD_CONDITION)
+            method_name = safe_decode_text(self._callee_name_node(call_node))
+        else:
             return self._resolve_non_member_call(func, call_node, module_qn, caller_qn)
-        method_name = safe_decode_text(func.child_by_field_name(cs.FIELD_NAME))
-        receiver = func.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
         if not method_name or receiver is None:
             return None
         # `Policy.Handle<TException>()`: a generic member's NAME field is a
@@ -2097,7 +2151,7 @@ class CSharpTypeInferenceEngine:
 
         # A `foreach`, pattern or lambda variable holds its name only in its
         # own scope, which the method-wide map cannot say (issue #2938).
-        local_var_types = self.site_types(call_node, local_var_types or {})
+        local_var_types = self.site_types(call_node, local_var_types or {}, caller_qn)
         receiver_class_qn = self._resolve_receiver_class_qn(
             receiver, local_var_types or {}, module_qn, caller_qn
         ) or self._named_receiver_class(
@@ -2495,7 +2549,7 @@ class CSharpTypeInferenceEngine:
         name = name.split(cs.CHAR_ANGLE_OPEN, 1)[0]
         arg_count = self._count_arguments(call_node)
         if local := self._find_in_scope_local_function(
-            name, arg_count, caller_qn, module_qn
+            name, arg_count, call_node, caller_qn, module_qn
         ):
             return cs.NodeLabel.FUNCTION.value, local
         # Same-arity twins (`M(X) => M<Void>(x)` beside `M<T>(X)` on another
@@ -2636,42 +2690,92 @@ class CSharpTypeInferenceEngine:
         return scope
 
     def _find_in_scope_local_function(
-        self, name: str, arg_count: int, caller_qn: str | None, module_qn: str
+        self,
+        name: str,
+        arg_count: int,
+        call_node: Node,
+        caller_qn: str | None,
+        module_qn: str,
     ) -> str | None:
         # Walk the caller's scope chain probing for a registered local
         # function. Each level is probed both as-is and with the overload
         # signature suffix stripped, because local functions register under the
         # BARE method scope name while the caller_qn carries the host overload's
         # signatured identity (`Handle(System.Func)` hosts `Handle.Handle`). A
-        # hit must match the call's arity AND be declared in a host the caller
-        # sits inside (C# scoping), without which the parameterless sibling
-        # overload would capture the local fn textually nested under its own
-        # bare qn.
+        # hit must match the call's arity, sit inside the declaration's block
+        # span, and be declared in a host the caller sits inside (C# scoping),
+        # without which the parameterless sibling overload or a call outside an
+        # inner block would capture a hidden local function.
         if not caller_qn:
             return None
         scope = caller_qn
         while len(scope) > len(module_qn):
             stripped = scope.split(cs.CHAR_PAREN_OPEN, 1)[0]
-            for probe_scope in dict.fromkeys((scope, stripped)):
-                candidate = f"{probe_scope}{cs.SEPARATOR_DOT}{name}"
-                # Same-name local fns in SIBLING BLOCKS flatten to one scope
-                # qn; later declarations carry an `@line` duplicate suffix,
-                # so probe every registered variant, not just the natural qn
-                # (else an arity-matched later declaration is missed and the
-                # arity-blind fallback's duplicate fan-out fabricates a
-                # phantom edge onto the uncalled sibling).
-                for variant in self.function_registry.variants(candidate):
-                    entry = self.csharp_local_functions.get(variant)
-                    if (
-                        entry is not None
-                        and entry[1] == arg_count
-                        and self._caller_within_host(caller_qn, entry[0])
-                    ):
-                        return variant
+            if match := self._local_function_at_scope(
+                name, arg_count, call_node, caller_qn, scope
+            ):
+                return match
             if cs.SEPARATOR_DOT not in stripped:
                 return None
             scope = stripped.rsplit(cs.SEPARATOR_DOT, 1)[0]
         return None
+
+    def _local_function_in_scope(
+        self,
+        caller_qn: str,
+        call_node: Node,
+        entry: tuple[FunctionSpanKey, int, tuple[int, int]],
+    ) -> bool:
+        start_byte, end_byte = entry[2]
+        return (
+            start_byte <= call_node.start_byte
+            and call_node.end_byte <= end_byte
+            and self._caller_within_host(caller_qn, entry[0])
+        )
+
+    def _local_function_at_scope(
+        self,
+        name: str,
+        arg_count: int,
+        call_node: Node,
+        caller_qn: str,
+        scope: str,
+    ) -> str | None:
+        stripped = scope.split(cs.CHAR_PAREN_OPEN, 1)[0]
+        compatible: str | None = None
+        for probe_scope in dict.fromkeys((scope, stripped)):
+            candidate = f"{probe_scope}{cs.SEPARATOR_DOT}{name}"
+            # Same-name local fns in SIBLING BLOCKS flatten to one scope
+            # qn; later declarations carry an `@line` duplicate suffix,
+            # so probe every registered variant, not just the natural qn
+            # (else an arity-matched later declaration is missed and the
+            # arity-blind fallback's duplicate fan-out fabricates a
+            # phantom edge onto the uncalled sibling).
+            for variant in self.function_registry.variants(candidate):
+                entry = self.csharp_local_functions.get(variant)
+                if entry is None or not self._local_function_in_scope(
+                    caller_qn, call_node, entry
+                ):
+                    continue
+                if entry[1] == arg_count:
+                    return variant
+                if compatible is None and self._local_function_accepts_arity(
+                    variant, entry[1], arg_count
+                ):
+                    compatible = variant
+        return compatible
+
+    def _local_function_accepts_arity(
+        self, variant: str, declared: int, arg_count: int
+    ) -> bool:
+        # Local names carry no signature. Check the parsed bounds
+        # and keep looking for an exact-arity sibling in this scope.
+        shape = self.csharp_call_shapes.get(variant)
+        return (
+            shape is not None
+            and shape.required <= arg_count
+            and (arg_count < declared or shape.variadic)
+        )
 
     def csharp_local_function_group(
         self, name: str, caller_qn: str | None, module_qn: str

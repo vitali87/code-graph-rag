@@ -503,6 +503,9 @@ EG_RUST_GO_READ_DIGESTS = "go_read_digests"
 # stopped reading Go lacks (go_engine.py).
 EG_RUST_GO_READ = "go_read"
 EG_RUST_GO_RECORDS = "go_records"
+# The JS/TS engine's read and extraction (js_ts_engine.py), which an
+# extension from before phase 4's step 4a lacks.
+EG_RUST_JS_TS_READ = "js_ts_read"
 # What the callable-flow closure of a sync reads of each Go file, which an
 # extension from before the closure read Go on the engine lacks
 # (go_engine.py).

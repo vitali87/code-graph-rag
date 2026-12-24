@@ -1,4 +1,6 @@
+import itertools
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -49,6 +51,13 @@ _RS_TYPE_NODE_TYPES = frozenset(
 )
 
 
+class _RustBlockUses(NamedTuple):
+    start: int
+    end: int
+    uses: Mapping[str, str]
+    mod_holes: Sequence[tuple[int, int]]
+
+
 class _RustCallScope(NamedTuple):
     """Where a Rust caller looks a helper's name up, innermost first.
 
@@ -56,25 +65,37 @@ class _RustCallScope(NamedTuple):
     its own body first, up to the `mod` it is in: a nested fn sees the
     body it is declared in, but a `mod` sees none of the bodies around it.
     `scopes` are the qns of the `mod` blocks around it, found through any
-    fn body (a fn declared in a body is still in the body's module). `span`
-    is the caller's byte range: a `use` in a block of its own body serves
-    the calls written in that block alone, so those are looked up per call.
+    fn body (a fn declared in a body is still in the body's module).
+    `blocks` holds imports inside the body, each visible only in that block.
     """
 
     uses: tuple[Mapping[str, str], ...]
     scopes: tuple[str, ...]
-    span: tuple[int, int]
+    blocks: tuple[_RustBlockUses, ...]
+
+    def local_uses(self, point: int | None) -> Iterator[Mapping[str, str]]:
+        if point is not None:
+            for block in self.blocks:
+                if block.start <= point < block.end and not any(
+                    start <= point < end for start, end in block.mod_holes
+                ):
+                    yield block.uses
+        yield from self.uses
+
+    def local_use(self, name: str, point: int | None) -> str | None:
+        return next(
+            (uses[name] for uses in self.local_uses(point) if name in uses), None
+        )
 
 
 class _RustPathScope(NamedTuple):
     """Where a Rust caller's paths are read: its file module, the `mod` its
-    `self::`/`super::` count from, its impl target, its own qn, and the
+    `self::`/`super::` count from, its impl target, and the
     `use`s of the bodies, blocks and `mod`s around it."""
 
     module_qn: str
     effective_module: str
     class_context: str | None
-    caller_qn: str
     calls: _RustCallScope
 
 
@@ -325,7 +346,8 @@ class TypeInferenceEngine:
         csharp_bind_flows: dict[CallSiteKey, frozenset[str]] | None = None,
         csharp_out_writes: dict[CallSiteKey, dict[int, str]] | None = None,
         csharp_external_sites: set[CallSiteKey] | None = None,
-        csharp_local_functions: dict[str, tuple[FunctionSpanKey, int]] | None = None,
+        csharp_local_functions: dict[str, tuple[FunctionSpanKey, int, tuple[int, int]]]
+        | None = None,
         csharp_generic_methods: set[str] | None = None,
         csharp_call_shapes: dict[str, CSharpCallShape] | None = None,
         csharp_class_generic_arity: dict[str, int] | None = None,
@@ -603,6 +625,7 @@ class TypeInferenceEngine:
             self._lua_type_inference = LuaTypeInferenceEngine(
                 import_processor=self.import_processor,
                 function_registry=self.function_registry,
+                method_return_types=self.method_return_types,
                 project_name=self.project_name,
             )
         return self._lua_type_inference
@@ -615,6 +638,7 @@ class TypeInferenceEngine:
                 function_registry=self.function_registry,
                 project_name=self.project_name,
                 find_method_ast_node_func=self.python_type_inference._find_method_ast_node,
+                callable_result=self.js_callable_return_type,
                 queries=self.queries,
             )
         return self._js_type_inference
@@ -837,33 +861,56 @@ class TypeInferenceEngine:
         would let an outer declaration of the name answer for it."""
         engine = self.go_type_inference
         bindings = go_utils.local_bindings(caller_node)
+        resolved: dict[str, list[tuple[int, int, str]]] = {}
 
+        @cache
         def value_type(value: ASTNode) -> str | None:
-            if (typed := engine.infer_value_type(value)) is not None:
-                return typed
-            segments = (
-                engine.callee_segments(value)
-                if value.type == cs.TS_GO_CALL_EXPRESSION
-                else None
-            )
-            if not segments:
-                return None
-            receiver_types = dict(var_types or {})
-            # `x := src.Make()` calls the `src` declared where the call is;
-            # the flat map may hold another block's `src`.
-            if len(segments) > 1 and (
-                declared := go_ti.declared_type_at(
-                    bindings, segments[0], value.start_byte, value_type
-                )
-            ):
-                if in_scope := self._go_span_type(declared, module_qn):
-                    receiver_types[segments[0]] = in_scope
-            return self._infer_go_call_return_type(segments, module_qn, receiver_types)
+            return self._go_scoped_value_type(value, module_qn, var_types, resolved)
 
         def span_type(type_name: str) -> str:
             return self._go_span_type(type_name, module_qn)
 
+        for start, end, name, typed in go_ti.typed_redeclarations(bindings, value_type):
+            resolved.setdefault(name, []).append((start, end, typed))
         return engine.collect_local_span_bindings(caller_node, value_type, span_type)
+
+    def _go_scoped_value_type(
+        self,
+        value: ASTNode,
+        module_qn: str,
+        var_types: dict[str, str] | None,
+        resolved: dict[str, list[tuple[int, int, str]]],
+    ) -> str | None:
+        engine = self.go_type_inference
+        if (typed := engine.infer_value_type(value)) is not None:
+            return typed
+        if value.type != cs.TS_GO_CALL_EXPRESSION:
+            return None
+        segments = engine.callee_segments(value)
+        if not segments:
+            return None
+        receiver_types = dict(var_types or {})
+        # `x := src.Make()` calls the `src` declared where the call is;
+        # the flat map may hold another block's `src`.
+        if len(segments) > 1 and (
+            in_scope := self._go_scoped_receiver_type(
+                segments[0], value.start_byte, module_qn, resolved
+            )
+        ):
+            receiver_types[segments[0]] = in_scope
+        return self._infer_go_call_return_type(segments, module_qn, receiver_types)
+
+    def _go_scoped_receiver_type(
+        self,
+        name: str,
+        site: int,
+        module_qn: str,
+        resolved: dict[str, list[tuple[int, int, str]]],
+    ) -> str | None:
+        for start, end, declared in reversed(resolved.get(name, ())):
+            if start <= site < end:
+                return self._go_span_type(declared, module_qn)
+        return None
 
     def _go_span_type(self, type_name: str, module_qn: str) -> str:
         # A qn a call's return type resolved to already is one; a written type
@@ -900,7 +947,6 @@ class TypeInferenceEngine:
         caller_node: ASTNode,
         module_qn: str,
         class_context: str | None,
-        caller_qn: str,
     ) -> list[tuple[int, int, str, str]]:
         """Span-scoped Rust bindings overlaid at each call's position.
 
@@ -924,7 +970,6 @@ class TypeInferenceEngine:
                 [module_qn, *rs_utils.build_module_path(caller_node)]
             ),
             class_context,
-            caller_qn,
             self._rust_call_scope(caller_node, module_qn),
         )
         bindings = [
@@ -941,12 +986,21 @@ class TypeInferenceEngine:
         element_entries = engine.collect_element_entries(caller_node)
         if class_context:
             span = (caller_node.start_byte, caller_node.end_byte)
-            for field, elem in self.class_field_element_types.get(
+            # A nested field (`self.inner.items`) is common for Arc-backed state.
+            owners = {cs.KEYWORD_SELF: class_context}
+            for field, type_name in self.class_field_types.get(
                 class_context, {}
             ).items():
-                element_entries.append(
-                    (f"{cs.KEYWORD_SELF}{cs.SEPARATOR_DOT}{field}", elem, *span, 0)
-                )
+                owner = self._resolve_rust_type_qn(type_name, module_qn, exact=True)
+                if owner in self.class_field_element_types:
+                    owners[f"{cs.KEYWORD_SELF}{cs.SEPARATOR_DOT}{field}"] = owner
+            for prefix, owner in owners.items():
+                for field, elem in self.class_field_element_types.get(
+                    owner, {}
+                ).items():
+                    element_entries.append(
+                        (f"{prefix}{cs.SEPARATOR_DOT}{field}", elem, *span, 0)
+                    )
         bindings.extend(
             binding
             for binding in engine.collect_closure_param_bindings(
@@ -954,7 +1008,37 @@ class TypeInferenceEngine:
             )
             if self._rust_binding_type_resolves(binding[3], module_qn)
         )
-        return bindings
+        # A typed Some/Ok payload outranks the same arm's variant-name guess.
+        scoped = engine.collect_pattern_bindings(caller_node, element_entries)
+        for index, (start, end, name, target) in enumerate(scoped):
+            resolved = self._resolve_rust_pattern_target(target, scope, start)
+            if resolved != target:
+                scoped[index] = start, end, name, resolved
+        return scoped + bindings
+
+    def _resolve_rust_pattern_target(
+        self, target: str, scope: _RustPathScope, pos: int
+    ) -> str:
+        if cs.SEPARATOR_DOUBLE_COLON not in target or cs.CHAR_ANGLE_OPEN in target:
+            return target
+        head = target.partition(cs.SEPARATOR_DOUBLE_COLON)[0]
+        if head in _RUST_RELATIVE_PATH_HEADS:
+            candidate = self.import_processor._rewrite_rust_local_use_path(
+                target, scope.effective_module
+            )
+            resolved: str | None = follow_reexports(
+                candidate, self.import_processor.import_mapping, self.function_registry
+            )
+        else:
+            resolved = self._rust_scoped_type_path(target, scope, pos)
+        if (
+            resolved is None
+            or cs.SEPARATOR_DOUBLE_COLON in resolved
+            or resolved not in self.function_registry
+        ):
+            # An external element must not bind to a local namesake.
+            return cs.CHAR_UNDERSCORE
+        return resolved
 
     def _rust_variant_payload_type(
         self, variant_path: str, scope: _RustPathScope, arm_start: int
@@ -967,13 +1051,12 @@ class TypeInferenceEngine:
         # scope. Otherwise, or for a variant without a single payload, the
         # variant name stands, which is the payload type under the newtype
         # idiom (`Command::Get(Get)`).
-        module_qn = scope.module_qn
         enum_path, separator, written = variant_path.rpartition(
             cs.SEPARATOR_DOUBLE_COLON
         )
         head = enum_path.partition(cs.SEPARATOR_DOUBLE_COLON)[0]
         if not separator:
-            target = self._rust_imported_variant(written, module_qn, scope.caller_qn)
+            target = self._rust_imported_variant(written, scope, arm_start)
         elif enum_path == cs.RS_SELF_TYPE and scope.class_context:
             target = f"{scope.class_context}{cs.SEPARATOR_DOT}{written}"
         elif head in _RUST_RELATIVE_PATH_HEADS:
@@ -1010,9 +1093,9 @@ class TypeInferenceEngine:
         # (`crate::facade::Strategy`) is followed to the enum it names.
         head, _, rest = path.partition(cs.SEPARATOR_DOUBLE_COLON)
         tail = rest.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
-        bound = self._rust_local_use(head, scope.module_qn, arm_start, scope.calls)
+        bound = scope.calls.local_use(head, arm_start)
         mapping = self.import_processor.import_mapping
-        for owner in scope.calls.scopes:
+        for owner in (*scope.calls.scopes, scope.module_qn):
             if bound is not None:
                 break
             if (item := f"{owner}{cs.SEPARATOR_DOT}{head}") in self.function_registry:
@@ -1055,24 +1138,22 @@ class TypeInferenceEngine:
         return self._resolve_rust_type_qn(payload, enum_module, exact=True)
 
     def _rust_imported_variant(
-        self, name: str, module_qn: str, caller_qn: str
+        self, name: str, scope: _RustPathScope, arm_start: int
     ) -> str | None:
-        # The `<enum qn>.<variant>` a bare variant names. Only a `use` puts
-        # a variant in scope, so a same-named variant of an enum nothing
-        # imports is not it (PR #3014 review). The function's own uses
-        # shadow its module's; in each, a use of the name itself outranks a
-        # glob of an enum's variants (`use Strategy::*;`), and two globs
-        # supplying it leave it ambiguous.
-        imports = self.import_processor
-        for scope in (
-            imports.rust_fn_scope_imports.get(caller_qn, {}),
-            imports.import_mapping.get(module_qn, {}),
-        ):
-            if (target := scope.get(name)) is not None:
+        # A bare variant needs a `use`. Search the arm's blocks and bodies
+        # before its immediate module: Rust `use` bindings never cross a
+        # `mod` boundary (#3660).
+        local = scope.calls.local_uses(arm_start)
+        owner = scope.calls.scopes[0] if scope.calls.scopes else scope.module_qn
+        module_uses = self.import_processor.import_mapping.get(owner, {})
+        for uses in itertools.chain(local, (module_uses,)):
+            # A direct import wins over globs in the same scope. Ambiguous
+            # globs shadow outer imports too.
+            if (target := uses.get(name)) is not None:
                 return target
             globbed = [
                 f"{base}{cs.SEPARATOR_DOT}{name}"
-                for key, base in scope.items()
+                for key, base in uses.items()
                 if key.startswith(cs.RS_WILDCARD_PREFIX)
                 and name in self._rust_variant_payloads(base)
             ]
@@ -1613,13 +1694,18 @@ class TypeInferenceEngine:
         # them, or the last `use` hides the earlier ones from a nested fn
         # (Greptile, PR #3010). rustc rejects two binding one name (E0252).
         blocks: dict[tuple[int, int], dict[str, str]] = {}
+        inner: dict[tuple[int, int], _RustBlockUses] = {}
         for (
             start,
             end,
             block_uses,
+            mod_holes,
             *_,
         ) in self.import_processor.rust_block_scope_imports.get(module_qn, ()):
-            blocks.setdefault((start, end), {}).update(block_uses)
+            merged = blocks.setdefault((start, end), {})
+            merged.update(block_uses)
+            if caller_node.start_byte <= start and end <= caller_node.end_byte:
+                inner[start, end] = _RustBlockUses(start, end, merged, mod_holes)
         uses: list[Mapping[str, str]] = []
         node: ASTNode | None = caller_node
         while node is not None and node.type not in (
@@ -1635,7 +1721,9 @@ class TypeInferenceEngine:
             for depth in range(len(path), 0, -1)
         )
         return _RustCallScope(
-            tuple(uses), scopes, (caller_node.start_byte, caller_node.end_byte)
+            tuple(uses),
+            scopes,
+            tuple(inner[key] for key in sorted(inner, reverse=True)),
         )
 
     def _rust_body_uses(
@@ -1657,50 +1745,6 @@ class TypeInferenceEngine:
         if node.type == cs.TS_RS_BLOCK:
             return blocks.get((node.start_byte, node.end_byte))
         return None
-
-    def _rust_local_use(
-        self,
-        name: str,
-        module_qn: str,
-        call_point: int | None,
-        scope: _RustCallScope,
-    ) -> str | None:
-        # What a `use` in the blocks and bodies around a call binds `name`
-        # to. Any of them shadows every `mod`-level binding of the name.
-        if (
-            inner := self._rust_inner_block_use(name, module_qn, call_point, scope)
-        ) is not None:
-            return inner
-        return next((uses[name] for uses in scope.uses if name in uses), None)
-
-    def _rust_inner_block_use(
-        self,
-        name: str,
-        module_qn: str,
-        call_point: int | None,
-        scope: _RustCallScope,
-    ) -> str | None:
-        # The `use` of the innermost block of the caller's own body that holds
-        # the call, unless a `mod` written in that block holds it instead.
-        if call_point is None:
-            return None
-        first, last = scope.span
-        best: tuple[int, str] | None = None
-        for (
-            start,
-            end,
-            uses,
-            mod_holes,
-            *_,
-        ) in self.import_processor.rust_block_scope_imports.get(module_qn, ()):
-            if (
-                name in uses
-                and first <= start <= call_point < end <= last
-                and not any(s <= call_point < e for s, e in mod_holes)
-                and (best is None or end - start < best[0])
-            ):
-                best = (end - start, uses[name])
-        return best[1] if best else None
 
     def _infer_rust_call_return_type(
         self,
@@ -1862,9 +1906,7 @@ class TypeInferenceEngine:
             if shadow_type and self._rust_binding_type_resolves(shadow_type, module_qn):
                 return shadow_type
             return None
-        if (
-            target := self._rust_local_use(name, module_qn, call_point, scope)
-        ) is not None:
+        if (target := scope.local_use(name, call_point)) is not None:
             return self._rust_imported_fn_return_type(target, module_qn)
         # Each enclosing `mod`, innermost first, then the file module: a fn
         # defined in a scope, or a `use` there, shadows every outer one
@@ -1987,9 +2029,7 @@ class TypeInferenceEngine:
         if head in (cs.RUST_CRATE_KEYWORD, cs.KEYWORD_SELF, cs.KEYWORD_SUPER):
             yield from self._rust_prefixed_module(path, head, module_qn, scope.scopes)
             return
-        if (
-            local := self._rust_local_use(head, module_qn, call_point, scope)
-        ) is not None:
+        if (local := scope.local_use(head, call_point)) is not None:
             if cs.SEPARATOR_DOUBLE_COLON not in local:
                 yield cs.SEPARATOR_DOT.join([local, *rest])
             return
