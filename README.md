@@ -59,8 +59,7 @@ Code-Graph-RAG parses a multi-language codebase with Tree-sitter, sharpened by c
 
 <!-- SECTION:latest_news -->
 - **Database Schema Tier** — Trace SQL and ORM reads and writes to columns, check migrations across services, and compare models with the current schema using `cgr schema`.
-- **Rust Engine**: Index Go on the Rust engine by default, improving performance.
-- **Feature additions**: Added support for indexing structs, enums, value types, events and errors in Solidity and the ability to index self-hosted ArcadeDB over Bolt.
+- **Integration Updates**: Improved support for various languages including Solidity, Dart, PHP, and Java.
 <!-- /SECTION:latest_news -->
 
 See [NEWS.md](NEWS.md) for the full history.

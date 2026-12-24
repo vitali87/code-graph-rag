@@ -12,9 +12,10 @@ the README. The release workflow prepends feature entries via
 inserted; hand edits remain welcome between releases and render too.
 
 - **Database Schema Tier** — Trace SQL and ORM reads and writes to columns, check migrations across services, and compare models with the current schema using `cgr schema`.
+- **Integration Updates**: Improved support for various languages including Solidity, Dart, PHP, and Java.
+<!-- latest-release-end -->
 - **Rust Engine**: Index Go on the Rust engine by default, improving performance.
 - **Feature additions**: Added support for indexing structs, enums, value types, events and errors in Solidity and the ability to index self-hosted ArcadeDB over Bolt.
-<!-- latest-release-end -->
 - **Symbol Management**: **Graph-Native Symbol CRUD:**  Users can now add, replace, and delete symbols within the code graph.
 - **Container Handling**: **Workspace Project Scoping:**  Improved handling of container traceback repositories and workspace project scoping in read-only file tools.
 - **Rust Engine Integration**: **Go Language Support:**  Significant progress in integrating the Go language into the Rust engine, including type checking, definition extraction, and interface linking.
