@@ -1,0 +1,130 @@
+name: Stop tests after merge
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-slim
+    timeout-minutes: 8
+    permissions:
+      actions: write
+      pull-requests: read
+      contents: read
+    steps:
+      # Use only the base workflow and API metadata. Never check out the PR
+      # or interpolate its branch name into code running with this token.
+      - name: Cancel redundant pull request tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python3 {0}
+        run: |
+          import json
+          import os
+          import time
+          from urllib.error import HTTPError
+          from urllib.parse import urlencode
+          from urllib.request import Request, urlopen
+
+          TESTS = {
+              ".github/workflows/ci.yml",
+              ".github/workflows/build-binaries.yml",
+              ".github/workflows/docker-publish.yml",
+              ".github/workflows/rust-wheels.yml",
+          }
+
+          def api(path, method="GET", **params):
+              url = f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/{path}"
+              headers = {
+                  "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2026-03-10",
+              }
+              req = Request(url + "?" + urlencode(params), headers=headers, method=method)
+              with urlopen(req, timeout=30) as response:
+                  return json.load(response) if method == "GET" else None
+
+          def pages(path, **params):
+              page = 1
+              while True:
+                  data = api(path, page=page, per_page=100, **params)
+                  rows = data if isinstance(data, list) else data["workflow_runs"]
+                  yield from rows
+                  if len(rows) < 100:
+                      break
+                  page += 1
+
+          def matches(run, pr):
+              head = pr["head"]
+              return (
+                  run["event"] == "pull_request"
+                  and run["path"] in TESTS
+                  and run["head_branch"] == head["ref"]
+                  and (run.get("head_repository") or {}).get("id") == head["repo"]["id"]
+                  and pr["created_at"] <= run["created_at"] <= pr["merged_at"]
+                  and all(p["number"] == pr["number"] for p in run["pull_requests"])
+                  and run["status"] in {"queued", "in_progress", "pending", "waiting", "requested"}
+              )
+
+          def cancel(run, pr, force=False):
+              path = f"actions/runs/{int(run['id'])}"
+              current = api(path)
+              if not matches(current, pr) or current["run_attempt"] != run["run_attempt"]:
+                  return False
+              try:
+                  api(path + ("/force-cancel" if force else "/cancel"), "POST")
+              except HTTPError as exc:
+                  if exc.code != 409:
+                      raise
+                  return False
+              print("Requested cancellation", run["id"], run["path"], "force", force)
+              return True
+
+          def cleanup(pr):
+              head = pr["head"]
+              if not pr["merged_at"] or not head.get("repo"):
+                  return
+              # GitHub can drop run.pull_requests after a merge. A branch
+              # shared by multiple open PRs must keep its checks.
+              ref = head["repo"]["owner"]["login"] + ":" + head["ref"]
+              if any(p["number"] != pr["number"] for p in pages("pulls", state="open", head=ref)):
+                  return
+              runs = list(pages(
+                  "actions/runs", event="pull_request", branch=head["ref"],
+                  created=pr["created_at"] + ".." + pr["merged_at"],
+              ))
+              pending = [run for run in runs if matches(run, pr) and cancel(run, pr)]
+              if pending:
+                  # A summary guarded by always() can outlive normal cancellation.
+                  time.sleep(45)
+                  for run in pending:
+                      cancel(run, pr, force=True)
+
+          def merge_oid(node_id):
+              # REST 2026-03-10 no longer returns merge_commit_sha.
+              query = "query($id: ID!) { node(id: $id) { ... on PullRequest { mergeCommit { oid } } } }"
+              request = Request(
+                  os.environ["GITHUB_GRAPHQL_URL"],
+                  data=json.dumps({"query": query, "variables": {"id": node_id}}).encode(),
+                  headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                           "Content-Type": "application/json"},
+              )
+              with urlopen(request, timeout=30) as response:
+                  result = json.load(response)
+              if result.get("errors"):
+                  raise RuntimeError("Cannot verify the pull request merge commit")
+              return result["data"]["node"]["mergeCommit"]["oid"]
+
+          def merged_tests(sha):
+              # A push can also be a direct commit. Only a confirmed merge
+              # of this exact commit into main can authorize cancellation.
+              for pr in pages(f"commits/{sha}/pulls"):
+                  if (pr["base"]["ref"] == "main" and pr["merged_at"]
+                          and merge_oid(pr["node_id"]) == sha):
+                      cleanup(pr)
+
+          if __name__ == "__main__":
+              merged_tests(os.environ["GITHUB_SHA"])
