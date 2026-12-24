@@ -109,6 +109,7 @@ from .parsers.endpoint_prefixes import (
     imported_module_qns,
 )
 from .parsers.endpoint_routes import (
+    CONTROLLER_LANGUAGES,
     CYPHER_DELETE_MODULE_EXPOSES,
     CYPHER_MODULE_FUNCTION_STARTS,
     CYPHER_PROJECT_MODULES,
@@ -5327,7 +5328,7 @@ class GraphUpdater:
         else:
             files = {qn: p for qn, p in files.items() if qn in only}
         engine_read = self._go_route_digests(files.values())
-        languages = ROUTE_CALL_LANGUAGES | cs.JS_TS_LANGUAGES
+        languages = ROUTE_CALL_LANGUAGES | cs.JS_TS_LANGUAGES | CONTROLLER_LANGUAGES
         out: dict[str, tuple[Node, cs.SupportedLanguage, Path]] = {}
         apart: list[str] = []
         for qn, path in files.items():

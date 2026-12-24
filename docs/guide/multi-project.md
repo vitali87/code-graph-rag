@@ -120,6 +120,9 @@ What the route extractors recognise, and what the links can and cannot say:
 |----------|-------------------|
 | Python | FastAPI and Flask style decorators (`@app.get`, `@router.post`, `@app.route`), with `include_router` mount prefixes resolved |
 | JavaScript / TypeScript | Express and `express.Router` handlers (`app.get(...)`, `router.post(...)`), including handlers registered as options. The handler is the last argument after the path (earlier ones are middleware); an inline function or arrow is its own handler node |
+| Java / Kotlin | Spring `@RestController` or `@Controller` with class and method `@RequestMapping` or method shortcuts such as `@GetMapping` |
+| C# | ASP.NET Core `[Route]` and `[HttpGet]` etc. on controllers and actions. For example, `api/[controller]` on `ProductsController` and `{id:int}` on its GET action expose `GET /api/products/{id}`. |
+| TypeScript | NestJS `@Controller('users')` and `@Get(':id')` expose `GET /users/:id`. A pathless `@Post()` exposes `POST /users`. |
 | Go | `http.HandleFunc` / `Handle`, and the `echo`, `gin`, `chi` and `mux` router factories |
 
 For file-based JavaScript and TypeScript routes, cgr looks for a framework
