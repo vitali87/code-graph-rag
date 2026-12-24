@@ -94082,20 +94082,23 @@ pull_request = 4274
 
 [[removed]]
 test = "codebase_rag/tests/test_mcp_update_and_search.py::TestUpdateSearchAgentAndClient::test_ask_agent_and_rag_agent_lazy_init_caching"
-obsolete = "codebase_rag/mcp/client.py"
-reason = "MCP ask_agent, rag_agent, main_single_query, and mcp/client.py removed with agent harness (#3860)."
+obsolete = "codebase_rag/services/llm.py"
+reason = "Checked that the MCP server built its chat agent once and that ask_agent reused it. The tool and the agent it asked are removed with the agent harness (#3860)."
 pull_request = 4274
 
 [[removed]]
 test = "codebase_rag/tests/test_mcp_update_and_search.py::TestUpdateSearchAgentAndClient::test_main_single_query_outputs_to_stdout_and_logs_to_stderr"
-obsolete = "codebase_rag/mcp/client.py"
-reason = "MCP ask_agent, rag_agent, main_single_query, and mcp/client.py removed with agent harness (#3860)."
+obsolete = "codebase_rag/main.py"
+reason = "Checked that main_single_query printed the agent's answer on stdout and its logs on stderr. It is removed with the agent harness (#3860)."
 pull_request = 4274
 
 [[removed]]
 test = "codebase_rag/tests/test_mcp_update_and_search.py::TestUpdateSearchAgentAndClient::test_mcp_client_handles_json_plain_empty_and_non_text_responses"
-obsolete = "codebase_rag/mcp/client.py"
-reason = "MCP ask_agent, rag_agent, main_single_query, and mcp/client.py removed with agent harness (#3860)."
+replaced_by = [
+    "codebase_rag/tests/test_intelligent_search.py::test_client_accepts_the_planner_wire_formats_and_owns_scope",
+    "codebase_rag/tests/test_intelligent_search.py::test_unavailable_planner_and_scope_override_use_scoped_fallback",
+]
+reason = "Checked how the client that put a question to ask_agent read a JSON, a plain-text, an empty and an image reply. That client is removed with ask_agent (#3860), and codebase_rag/mcp/client.py keeps only planned_search (#4229). The replacements check the replies it reads: a structured and a JSON-text plan, and the local fallback for a reply that holds none."
 pull_request = 4274
 
 [[removed]]
@@ -95056,4 +95059,22 @@ pull_request = 4274
 test = "codebase_rag/tests/test_workspace_update_graph.py::test_assistant_scope_fail_closed"
 obsolete = "codebase_rag/main.py"
 reason = "Interactive chat --ask-agent workspace session launcher removed with codebase_rag/main.py (#3860)."
+pull_request = 4274
+
+[[removed]]
+test = "codebase_rag/tests/test_cli_startup_imports.py::test_a_sync_loads_no_chat_package"
+obsolete = "codebase_rag/main.py"
+reason = "Checked that a sync did not import the chat and its packages from codebase_rag/main.py. The chat is removed, and its packages are no longer dependencies (#3860)."
+pull_request = 4274
+
+[[removed]]
+test = "codebase_rag/tests/test_cli_startup_imports.py::test_a_model_flag_is_still_applied_and_a_bad_one_refused"
+obsolete = "codebase_rag/main.py"
+reason = "Checked that --orchestrator and --cypher reached the settings through update_model_settings in codebase_rag/main.py, and that a bad value was refused. Both flags and the function are removed (#3860)."
+pull_request = 4274
+
+[[removed]]
+test = "codebase_rag/tests/test_cli_startup_imports.py::test_the_provider_registry_loads_no_llm_package"
+obsolete = "codebase_rag/providers/base.py"
+reason = "Checked that listing the model providers imported none of their packages. The provider registry is removed (#3860)."
 pull_request = 4274
