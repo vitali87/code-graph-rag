@@ -43,9 +43,7 @@ def _registry(root: Path) -> MCPToolsRegistry:
     ingestor = MagicMock()
     ingestor.fetch_all = store.fetch_all
     ingestor.list_projects.return_value = [project]
-    return MCPToolsRegistry(
-        project_root=str(root), ingestor=ingestor, cypher_gen=MagicMock()
-    )
+    return MCPToolsRegistry(project_root=str(root), ingestor=ingestor)
 
 
 async def test_read_file_input_bounds_and_schema(temp_repo: Path) -> None:

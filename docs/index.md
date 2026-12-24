@@ -1,10 +1,10 @@
 ---
-description: "Graph-based RAG system that parses multi-language codebases with Tree-sitter and compiler-grade frontends, builds knowledge graphs, and enables natural language querying, editing, and optimisation."
+description: "Code knowledge graph, deterministic queries, semantic search, and AST-safe refactoring over CLI, Python SDK, and MCP."
 ---
 
 # Code-Graph-RAG
 
-**The ultimate RAG for your monorepo.** Query, understand, and edit multi-language codebases with the power of AI and knowledge graphs.
+**The code knowledge graph for your monorepo.** Index, query, and safely refactor multi-language codebases over the CLI, Python SDK, and MCP.
 
 <p align="center">
   <b>1. Index:</b> <code>cgr start --update-graph</code> parses a repository into a knowledge graph (sped up)
@@ -13,41 +13,31 @@ description: "Graph-based RAG system that parses multi-language codebases with T
   <img src="assets/demo-indexing.gif" alt="cgr parsing the code-graph-rag repository into a Memgraph knowledge graph, then printing node and relationship counts">
 </p>
 
-<p align="center">
-  <b>2. Ask:</b> <code>cgr start</code> answers questions and edits code, grounded in that graph
-</p>
-<p align="center">
-  <img src="assets/demo.gif" alt="Code-Graph-RAG agent answering questions about the indexed repository">
-</p>
-
 ## What is Code-Graph-RAG?
 
-Code-Graph-RAG is an accurate Retrieval-Augmented Generation (RAG) system that analyses multi-language codebases using Tree-sitter, sharpened by compiler-grade frontends and runtime traces where available, builds comprehensive knowledge graphs in Memgraph, and enables natural language querying of codebase structure and relationships as well as editing capabilities.
+Code-Graph-RAG analyses multi-language codebases using Tree-sitter, sharpened by compiler-grade frontends and runtime traces where available, builds a knowledge graph in an embedded SQLite file (or Memgraph/Neo4j), and exposes deterministic graph queries, semantic search, and graph-verified refactoring over the CLI, Python SDK, and MCP server.
 
 ## Key Features
 
 - **Multi-Language Support** for Python, TypeScript, JavaScript, Rust, Java, C++, Go, Lua, and more
 - **Tree-sitter Parsing** for robust, language-agnostic AST analysis, with optional compiler-grade frontends (libclang, `go/types`, Roslyn, `javac`, Jedi) and [dynamic tracing](guide/dynamic-tracing.md) layered on top
-- **Knowledge Graph Storage** using Memgraph for interconnected codebase structure
-- **Natural Language Querying** to ask questions about your code in plain English
-- **AI-Powered Cypher Generation** with Google Gemini, OpenAI, and Ollama support
+- **Embedded Knowledge Graph Storage** in a local SQLite file by default, with optional Memgraph and Neo4j backends
+- **Deterministic Graph Queries** via `cgr graph`, `cgr context`, and MCP tools (`resolve`, `callers`, `callees`, `implementors`, `overrides`, `importers`, `tests_reaching`, `find_path`, read-only `run_cypher`)
 - **Code Snippet Retrieval** with actual source code for found functions and methods
-- **Advanced File Editing** with AST-based function targeting and visual diff previews
-- **Shell Command Execution** for running tests and CLI tools
-- **Interactive Code Optimisation** with language-specific best practices
-- **Reference-Guided Optimisation** using your own coding standards
-- **Dead Code Detection** to find functions unreachable from any entry point
+- **Graph-Verified Refactoring & Editing** (`rename`, `change_signature`, `move`, `extract`, `inline`, symbol CRUD, surgical patching, and ast-grep structural search/replace)
+- **Dead Code & Duplicate Detection** to find functions unreachable from any entry point and structural code clones
 - **Dependency Analysis** from `pyproject.toml`
 - **Semantic Code Search** using UniXcoder embeddings to find functions by intent
-- **MCP Server Integration** for seamless use with Claude Code
+- **MCP Server Integration** for seamless use with Claude Code and other MCP clients
 - **Real-Time Graph Updates** via file watcher for active development
 
 ## Quick Start
 
 ```bash
 pip install 'code-graph-rag[treesitter-full]'
-cgr daemon up
 cgr start --repo-path ./my-project --update-graph
+cgr graph resolve main --repo-path ./my-project
+cgr mcp-server
 ```
 
 See the [Installation](getting-started/installation.md) guide for full setup instructions.

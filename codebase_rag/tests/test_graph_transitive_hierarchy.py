@@ -329,9 +329,7 @@ async def test_mcp_schema_descriptions_depth_parity_clamping_and_unknown_project
     ing.fetch_all = MagicMock(side_effect=_fetch_for(budget=1000))
     ing.list_projects.return_value = [P, EXTRA, OTHER]
     with patch("codebase_rag.mcp.tools.load_parsers", return_value=({}, {})):
-        reg = MCPToolsRegistry(
-            project_root=str(tmp_path), ingestor=ing, cypher_gen=MagicMock()
-        )
+        reg = MCPToolsRegistry(project_root=str(tmp_path), ingestor=ing)
 
     callers_depth = reg._tools[cs.MCPToolName.CALLERS].input_schema["properties"][
         cs.MCPParamName.DEPTH

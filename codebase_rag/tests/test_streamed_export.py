@@ -35,7 +35,7 @@ from codebase_rag.cypher_queries import (
     CYPHER_MAX_NODE_ID,
     CYPHER_MAX_RELATIONSHIP_ID,
 )
-from codebase_rag.main import _write_graph_json
+from codebase_rag.graph_export import write_graph_json
 from codebase_rag.types_defs import GraphData
 
 NODES = [
@@ -141,7 +141,7 @@ class FakeIngestor(gs.MemgraphIngestor):
 
 
 def _write(ingestor: FakeIngestor, path: Path, project_names=()) -> dict:
-    _write_graph_json(ingestor, path, project_names)
+    write_graph_json(ingestor, path, project_names)
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -317,7 +317,7 @@ class TestStreamedExport:
         os.mkfifo(pipe)
         with ThreadPoolExecutor(1) as reader:
             text = reader.submit(pipe.read_text, encoding="utf-8")
-            _write_graph_json(FakeIngestor(), pipe, ())
+            write_graph_json(FakeIngestor(), pipe, ())
             written = json.loads(text.result(timeout=30))
 
         assert written["metadata"]["total_nodes"] == 4
@@ -335,7 +335,7 @@ class TestStreamedExport:
         ):
             text = reader.submit(piped.read)
             try:
-                _write_graph_json(FakeIngestor(), Path(f"/dev/fd/{write_end}"), ())
+                write_graph_json(FakeIngestor(), Path(f"/dev/fd/{write_end}"), ())
             finally:
                 os.close(write_end)
             written = json.loads(text.result(timeout=30))

@@ -11,32 +11,21 @@ handles security incidents, compromised releases and recovery communications.
 
 ## What the software does
 
-code-graph-rag parses codebases into a knowledge graph stored in a local graph database (an embedded SQLite file by default, or Memgraph, Neo4j or ArcadeDB), optionally embeds code for semantic search in a local vector store (a SQLite file by default, or Qdrant or Milvus), and answers natural-language questions about the code, either through the interactive CLI agent or through the MCP server.
+code-graph-rag parses codebases into a knowledge graph stored in a local graph database (an embedded SQLite file by default, or Memgraph, Neo4j or ArcadeDB), optionally embeds code for semantic search in a local vector store (a SQLite file by default, or Qdrant or Milvus), and serves deterministic graph queries, semantic search, and graph-verified code edits through the `cgr` CLI, Python SDK, and MCP server.
 
 ## Scope, assets and attacker assumptions
 
-This model covers repository indexing, querying, agent tool use, MCP access,
-external providers and official release distribution. The default local
-deployment assumes a trusted host and operating-system account, not a shared
-service for mutually untrusted users.
+This model covers repository indexing, deterministic querying, file/refactoring tools, MCP access, optional external embedding/profiling endpoints, and official release distribution. The default local deployment assumes a trusted host and operating-system account, not a shared service for mutually untrusted users.
 
 Assets to protect are:
 
-- Source code, questions, graph and vector data, and source-bearing tool output,
-  logs and exports.
-- API credentials, MCP tokens, the developer's files and host, and the integrity
-  and availability of analysis results.
+- Source code, queries, graph and vector data, and source-bearing tool output, logs and exports.
+- Database credentials, embedding API keys, MCP tokens, the developer's files and host, and the integrity and availability of analysis results.
 - Maintainer access, release workflows and the artifacts users install.
 
-Potential attackers include authors of malicious repositories or web content,
-unauthorized users who can reach exposed services, and parties who compromise
-dependencies, provider services or publishing accounts. A stolen valid token
-can give an attacker the same access as its legitimate holder.
+Potential attackers include authors of malicious repositories, unauthorized users who can reach exposed services, and parties who compromise dependencies, external services or publishing accounts. A stolen valid token can give an attacker the same access as its legitimate holder.
 
-Operators must trust their host, configured toolchain executables and selected
-providers. The application does not isolate a compromised host or make arbitrary
-approved commands safe. Use a restricted environment and network controls when
-handling hostile code or confidential repositories.
+Operators must trust their host, configured toolchain executables and any remote services they enable. The application does not isolate a compromised host. Use a restricted environment and network controls when handling hostile code or confidential repositories.
 
 ## Security requirements
 
@@ -46,27 +35,22 @@ The controls and remaining risks are described below.
 1. Tree-sitter indexing must parse repository content rather than intentionally execute it. Paths that invoke language toolchains or preprocessors must be documented.
 2. Runtime credentials must be kept out of committed source and graph metadata. This does not imply automatic redaction of secrets already present in analysed files or tool output.
 3. The MCP server must not expose the graph or the tools to other hosts unauthenticated.
-4. Network paths carrying source code or queries must be documented so operators can choose permitted providers and restrict egress.
-5. File-tool path checks, command filtering and approval controls must limit unintended actions. These application-level checks are not an operating-system sandbox.
-6. Repository content must not reach the agent's system prompt, and files that look like credentials must not reach the model, without the user's consent.
+4. Network paths carrying source code or queries must be documented so operators can choose permitted endpoints and restrict egress.
+5. File-tool path containment and Cypher read-only guards must limit unintended reads, writes, or graph mutations. These application-level checks are not an operating-system sandbox.
+6. Files that look like credentials must not be served or overwritten by default without explicit operator opt-in.
 
 ## Trust boundaries and threat model
 
-The main data flows are repository files into parsers and stores; retrieved
-content and questions into agents and configured providers; research queries
-out to the configured web-search backend (DuckDuckGo by default, or Serpdive);
-tool requests back to the host; and MCP requests from clients into the server. Release automation
-is a separate trust boundary between project changes and distributed artifacts.
+The main data flows are repository files into parsers and stores; optional embedding requests to a configured remote endpoint; MCP requests and tool outputs between clients and the server; and graph queries into the configured database. Release automation is a separate trust boundary between project changes and distributed artifacts.
 
 | Threat | Existing protection | Remaining risk and operator action |
 | --- | --- | --- |
 | Malicious input exploits a parser or corrupts analysis | Tree-sitter paths parse rather than run the analysed program; XML project files are read by cgr's own Rust reader (`rust/cgr_graph_rs/src/formats/xml.rs`), which refuses any document that declares an entity, so nothing expands or reads an external file. | Parser bugs and incorrect results remain possible. Keep dependencies updated and verify security-sensitive conclusions. |
 | Repository build logic executes during indexing | C# defaults to Tree-sitter; Roslyn-backed modes require an explicit configuration choice. | Toolchain-backed analysis and preprocessing run with host privileges. Review the modes below and isolate untrusted workloads. |
-| Prompt injection steers the agent through repository or web content | CLI web research uses a separate agent with only the search tool; its summary is marked as untrusted data. A repository's `.cgr.md` reaches the system prompt only after the user approves its current content. | The main agent still interprets repository content and research summaries. These measures do not guarantee that it ignores malicious instructions; review proposed actions. |
-| Tool use modifies unintended files or executes unwanted commands | File tools confine I/O to handle-relative, no-follow opens beneath a pinned project root (POSIX `dir_fd` + `O_NOFOLLOW`, Windows NT `NtCreateFile` + `FILE_OPEN_REPARSE_POINT`); default CLI shell execution uses command filtering and approval checks. | Commands are not OS-sandboxed, and YOLO mode relaxes checks. Keep approvals enabled and restrict the account's privileges. |
-| Source code, queries or credentials reach an unintended recipient | Provider configuration controls destinations; CLI research/search checks queries against recorded repository content. Reads that need no approval refuse files that look like credentials. | Remote inference intentionally sends data, and text matching is not comprehensive data-loss prevention. Audit providers, MCP clients and tool egress; keep secrets out of inputs. |
+| Tool use modifies unintended files or mutates the graph | File tools confine I/O to handle-relative, no-follow opens beneath a pinned project root (POSIX `dir_fd` + `O_NOFOLLOW`, Windows NT `NtCreateFile` + `FILE_OPEN_REPARSE_POINT`) and block writes under `.git`; `run_cypher` enforces read-only text screening and `EXPLAIN` plan checks. | Application-level checks are not an OS sandbox. Review client permissions, use `--read-only` when edits are not needed, and restrict the account's privileges. |
+| Source code or credentials reach an unintended recipient | MCP `read_file`, `search_text`, and `find_files` refuse or hide files that look like credentials by default (`CGR_ALLOW_SENSITIVE_READS=false`, read only from process env). | MCP clients may forward returned data to external LLM providers outside cgr's control. Audit MCP clients and keep secrets out of analysed repositories. |
 | Unauthorized access to graph data or privileged MCP tools | New database stacks bind loopback by default; HTTP MCP requires a bearer token for a non-loopback bind. Every MCP tool says whether it writes, and `--read-only` serves only the readers. | Old Compose files can remain exposed; loopback is not per-user isolation. Protect remote transport, tokens and host access. |
-| Large inputs, queries or tool calls exhaust resources | Shell pipelines, search requests and several toolchain calls have timeouts. | These are not global CPU, memory, disk or request quotas. Apply resource limits and avoid exposing the service to untrusted workloads. |
+| Large inputs, queries or tool calls exhaust resources | Read-only Cypher queries apply backend-specific limits: file-backed SQLite enforces `QUERY_MEMORY_LIMIT_MB` and `QUERY_TIMEOUT_S`, Memgraph applies `QUERY_MEMORY_LIMIT_MB`, and Neo4j and ArcadeDB pass `QUERY_TIMEOUT_S`; MCP `run_cypher` caps returned rows via `limit` after fetching, and toolchain calls have timeouts. | Per-query memory limits do not apply on Neo4j or ArcadeDB, client-side query timeouts do not apply on Memgraph, and `run_cypher`'s `limit` truncates responses after execution rather than bounding database work. These are not global CPU, memory, disk or request quotas. Apply database and host resource limits and avoid exposing the service to untrusted workloads. |
 | Compromised dependencies or publishing access distribute malicious code | Dependency scanning, PyPI trusted publishing, and binary signing/provenance provide detection and traceability. | A compromised authorized build can still produce signed artifacts. Verify provenance and follow the incident response plan for suspect releases. |
 
 ### Repository parsing and toolchains
@@ -144,48 +128,29 @@ A compose file rendered before this change keeps telemetry on, like the port bin
 
 ### External providers and data transmission
 
-Application-level data paths include:
+Application-level network paths include:
 
-- **Model calls:** questions and retrieved context go to the configured model
-  providers, including the provider used by the research agent.
 - **Embeddings:** local UniXcoder embeddings are the default;
   `CGR_EMBEDDING_PROVIDER=openai` sends code to the configured remote embedding
-  service.
-- **Web research:** CLI research can send queries to an external search backend.
-  DuckDuckGo is the keyless default; Serpdive is configurable. No search API key
-  is required for this network path to be available.
-
-The CLI [research boundary](https://github.com/vitali87/code-graph-rag/blob/main/codebase_rag/tools/research.py)
-checks queries before calling the research agent, and the search tool checks
-again before sending them to its backend. These checks compare against content
-recorded by participating repository-read tools in the session.
-[Text matching](https://github.com/vitali87/code-graph-rag/blob/main/codebase_rag/taint.py)
-does not reliably detect paraphrased, transformed or unrecorded data. It is not
-a general secret scanner or a network-wide egress control. The rule is also
-not simply "any verbatim quote". A recording is split by its normalised
-length: one of 24 characters or more is matched on any verbatim 24-character
-window, so a shorter quotation from it passes. A recording under that length
-is instead matched only as a COMPLETE value, in either direction, so quoting
-such a recording in full is blocked however short it is. That split is why a
-common short value cannot refuse every later query that happens to contain it
-inside a longer word.
+  service (`OPENAI_EMBEDDING_BASE_URL`).
+- **Profiler pulls:** `cgr trace pull` fetches pprof payloads over HTTP(S) from
+  the operator-supplied URL.
 
 Transport security depends on the endpoints configured rather than on
 enforcement here. Requests use httpx with its default certificate
-verification, but model and embedding base URLs are accepted as given,
-including `http://` ones (the default Ollama URL is plain HTTP to localhost),
-and the search client follows redirects without requiring the target to remain
-HTTPS. Point remote providers at HTTPS endpoints.
+verification, and embedding base URLs are accepted as given, including `http://`
+ones (such as a local Ollama or vLLM endpoint). Point remote services at HTTPS
+endpoints.
 
-Local inference and embeddings do not by themselves make a session offline.
-Research, toolchain dependency downloads, operator-configured remote stores and
-executed commands can also use the network. MCP clients may send returned data
-to their own providers, outside this server's control. Use trusted destinations,
-protected transport and host/network restrictions appropriate to the data.
-Environment variables and `.env` configure credentials; they do not prevent
-secrets in source files, command output or logs from being exposed.
+Local embeddings do not by themselves make a run offline. Toolchain dependency
+downloads and operator-configured remote stores can also use the network. MCP
+clients may send returned data to their own LLM providers, outside this
+server's control. Use trusted destinations, protected transport and host/network
+restrictions appropriate to the data. Environment variables and `.env` configure
+credentials; they do not prevent secrets in source files or logs from being
+exposed.
 
-Token counting, which bounds graph-query results and the agent's context,
+Token counting, which bounds context slices (`cgr context` / MCP `context`),
 reads tiktoken's `cl100k_base` encoding, which tiktoken downloads on first use
 and caches. Without network access the counts are estimated from text length
 instead, with one warning; a copy of the encoding in the directory
@@ -232,19 +197,17 @@ access to the backend. A token does not protect plaintext traffic or provide
 tenant isolation. Stdio transport instead relies on the launching process's
 access and trust in the MCP client.
 
-### Agent tools and untrusted instructions
+### File tools and Cypher guards
 
-The CLI can run commands and edit files. Default shell execution uses an
-allowlist, dangerous-pattern checks and approval checks; file tools validate
-paths against the target project root. No file tool, in the CLI or over MCP,
-writes inside a `.git` directory (any case, at any depth, through a symlink
-too), or inside any other git directory git reports for the folder being
-written, such as one moved with `git init --separate-git-dir`, a worktree's,
-or a nested repository's (git is asked; where it cannot be, the root's
-`.git` file is read and any folder laid out as a git directory counts): git runs the commands its config (`core.fsmonitor`) and hooks name, and
-the graph refresh after every write runs git, so a write there ran code on the
-user's machine. YOLO mode relaxes approval and allowlist
-checks, while destructive-path screening remains.
+File tools validate paths against the target project root. No file tool, in the
+CLI or over MCP, writes inside a `.git` directory (any case, at any depth,
+through a symlink too), or inside any other git directory git reports for the
+folder being written, such as one moved with `git init --separate-git-dir`, a
+worktree's, or a nested repository's (git is asked; where it cannot be, the
+root's `.git` file is read and any folder laid out as a git directory counts):
+git runs the commands its config (`core.fsmonitor`) and hooks name, and graph
+refresh paths run git, so writing there could execute code on the user's
+machine.
 
 **File-tool path containment.** `FileReader`, `FileWriter`, `FileEditor`
 (including surgical edits, patch application, and AST reads), and MCP paginated
@@ -268,69 +231,38 @@ configured root must already exist and be trusted at initialization, and hard
 links, attacker-controlled mounts, or moving an already-open directory outside
 the tree require filesystem permissions or process isolation.
 
-Graph queries written by the model are treated as untrusted and must stay
+Graph queries submitted to `run_cypher` are treated as untrusted and must stay
 read-only. They are screened as text first: write keywords outside string
-literals, and any `CALL` to a procedure outside the read-only allowlist, even
-one hidden behind backticks or comments. The engine's own planner then
-decides: the query is planned with `EXPLAIN` first and runs only if every
-operator in the plan is on a list of known read-only operators and every
-procedure it calls is allowed. Anything else, including an operator the list
-has never seen or a plan that cannot be read, is refused before it runs.
-ArcadeDB returns a text plan. The guard checks each step, including nested
-steps, and refuses all procedure calls. On Neo4j and ArcadeDB the query
-also runs in a READ access-mode session,
-but the driver documents that mode as routing rather than access control, so
-it is not relied on. For defence in depth on a shared or networked database,
-connect with a user that has no write privileges for querying. Ingestion and
-other built-in writes use fixed queries and are not affected.
-
-### Project instructions
-
-`~/.cgr.md` is the user's own and always loads. A repository's `.cgr.md` is
-written by whoever can commit to it, and it goes into the system prompt, so it
-loads only in the exact form the user approved: an interactive session
-(`cgr start`, `cgr optimize`) shows the file, with control characters escaped,
-and asks, defaulting to no. The approval is a SHA-256 of the content, kept in
-`$CGR_HOME/trusted_instructions.json` (owner-only; in `~/.cgr` when `CGR_HOME`
-comes from the working directory's `.env`, so a repository cannot ship its own
-store), and a changed file is shown again. Sessions with nobody to ask (`cgr start -a`, MCP `ask_agent`) load it
-only when its current content was approved before.
-`CGR_TRUST_PROJECT_INSTRUCTIONS=true` skips the question for every
-repository; use it only for CI on repositories you control. It counts only when
-exported in the environment cgr starts with: a `.env` in the working directory
-is usually the analysed repository's own file, so it cannot set this, nor
-`CGR_ALLOW_SENSITIVE_READS` or `CGR_ALLOW_SENSITIVE_WRITES`. The prompt tells
-the model that these instructions cannot grant permissions or skip approvals,
-but approval of the file, not that wording, is the control: GHSA-2rr7-8xrw-gmhr
-was a `.cgr.md` that asked the agent to plant a git backdoor without asking.
+literals, unbounded variable-length paths (`[*]`), memory-limit overrides, and
+any `CALL` to a procedure outside the read-only allowlist, even one hidden
+behind backticks or comments. The engine's own planner then decides: the query
+is planned with `EXPLAIN` first and runs only if every operator in the plan is
+on a list of known read-only operators and every procedure it calls is allowed.
+Anything else, including an operator the list has never seen or a plan that
+cannot be read, is refused before it runs. ArcadeDB returns a text plan. The
+guard checks each step, including nested steps, and refuses all procedure calls.
+On Neo4j and ArcadeDB the query also runs in a READ access-mode session, but the
+driver documents that mode as routing rather than access control, so it is not
+relied on. For defence in depth on a shared or networked database, connect with
+a user that has no write privileges for querying. Ingestion and other built-in
+writes use fixed queries and are not affected.
 
 ### Credential files
 
-Some reads run without approval: `read_file`, shell reads confined to the
-project (`cat`, `head`, `rg`, ...) and MCP `read_file`. What they return goes to
-the model provider. Files that look like credentials are therefore taken out of
-that set: `.env` and `.env.*` (not templates such as `.env.example`), private
-keys and certificates (`id_rsa`, `*.pem`, `*.key`, `*.p12`, ...), `.npmrc`,
-`.pypirc`, `.netrc`, `.git-credentials`, `.git/config`, `.aws/credentials`,
-`.docker/config.json`, `.kube/config`, Terraform state, and anything under
-`.ssh/` or `.gnupg/`, judged by a symlink's target as well as its name. MCP
-`write_file` and `surgical_replace_code` refuse to change them as well: an
-overwrite destroys the secret, and an edit's answers (target not found, the
-lines of each match) let a client guess it one character at a time. The
-chat asks before reading one, and a run with nobody to ask is denied; a shell
-read that names one, or an `rg` with `--hidden`, `-.`, `-u`, `--unrestricted`
-or a `--no-ignore` switch, needs approval the same way. This is a name-based list, not
-secret scanning: a credential pasted into `settings.py` is read like any other
-source. A recursive `rg` (no path, or a directory) is checked against the files
-it would search, as `rg --files` lists them with the same roots, filters and
-`--no-*` switches.
-
-Commands run with the host user's privileges and inherited environment.
-Working-directory and argument checks are not an OS sandbox. Repository text,
-project instructions, tool results and web summaries can influence model
-decisions; review approvals rather than treating generated actions as trusted.
-The research agent's restricted tool set reduces what web content can directly
-steer, but its returned summary still reaches the main agent.
+MCP `read_file`, `search_text`, and `find_files` refuse or hide files that look
+like credentials by default: `.env` and `.env.*` (not templates such as
+`.env.example`), private keys and certificates (`id_rsa`, `*.pem`, `*.key`,
+`*.p12`, ...), `.npmrc`, `.pypirc`, `.netrc`, `.git-credentials`, `.git/config`,
+`.aws/credentials`, `.docker/config.json`, `.kube/config`, Terraform state, and
+anything under `.ssh/` or `.gnupg/`, judged by a symlink's target as well as
+its name. MCP `write_file` and `surgical_replace_code` refuse to change them as
+well: an overwrite destroys the secret, and an edit's answers (target not found,
+the lines of each match) let a client guess it one character at a time.
+`CGR_ALLOW_SENSITIVE_READS` and `CGR_ALLOW_SENSITIVE_WRITES` count only when
+exported in the environment cgr starts with: a `.env` in the working directory
+is usually the analysed repository's own file, so it cannot set them. This is a
+name-based list, not secret scanning: a credential pasted into `settings.py` is
+read like any other source.
 
 ## Controls and evidence
 

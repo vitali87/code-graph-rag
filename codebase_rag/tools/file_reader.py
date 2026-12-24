@@ -3,7 +3,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from loguru import logger
-from pydantic_ai import ApprovalRequired, RunContext, Tool
 
 from .. import constants as cs
 from .. import logs as ls
@@ -12,9 +11,7 @@ from ..decorators import validate_project_path
 from ..schemas import FileReadResult
 from ..secure_files import ProjectFiles
 from ..sensitive_paths import is_sensitive_path
-from ..taint import ReadContentRecord
 from ..utils.source_encoding import SourceEncodingError, decode_for_read
-from . import tool_descriptions as td
 
 
 class FileReader:
@@ -76,40 +73,9 @@ class FileReader:
             )
 
 
-async def read_file_text(
-    file_reader: FileReader,
-    file_path: str,
-    read_record: ReadContentRecord | None = None,
-) -> str:
-    """Read a file as tool output, recording its content on success."""
+async def read_file_text(file_reader: FileReader, file_path: str) -> str:
+    """Read a file as tool output."""
     result = await file_reader.read_file(file_path)
     if result.error_message:
         return te.failure(result.error_message)
-    content = result.content or ""
-    if read_record is not None:
-        # Feed the egress taint gate (issue #1128): this content must
-        # never later appear verbatim in an outbound web query.
-        read_record.record(content)
-    return content
-
-
-def create_file_reader_tool(
-    file_reader: FileReader, read_record: ReadContentRecord | None = None
-) -> Tool[None]:
-    """Build the `read_file` tool, recording file content in `read_record` so
-    it feeds the egress taint gate (issue #1128)."""
-
-    async def read_file_content(ctx: RunContext[None], file_path: str) -> str:
-        """Read a file; a likely credential store waits for the operator."""
-        # Deferred rather than refused, so the operator can still let one
-        # through; a run with nobody to ask (`cgr ask`, MCP ask_agent)
-        # denies it (issue #3457).
-        if not ctx.tool_call_approved and file_reader.is_sensitive(file_path):
-            raise ApprovalRequired(metadata={cs.ARG_FILE_PATH: file_path})
-        return await read_file_text(file_reader, file_path, read_record)
-
-    return Tool[None](
-        function=read_file_content,
-        name=td.AgenticToolName.READ_FILE,
-        description=td.FILE_READER,
-    )
+    return result.content or ""

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from functools import partial
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import anyio
 import pytest
@@ -53,7 +52,6 @@ def _setup_registry(repo: Path) -> tuple[MemgraphIngestor, MCPToolsRegistry, str
     registry = MCPToolsRegistry(
         project_root=str(repo),
         ingestor=ingestor,
-        cypher_gen=MagicMock(),
     )
     return ingestor, registry, project
 
@@ -842,7 +840,6 @@ class TestFileLifecycleReviewEdgeCases:
             registry = MCPToolsRegistry(
                 project_root=str(repo),
                 ingestor=ingestor,
-                cypher_gen=MagicMock(),
             )
             bad_proj = await registry.delete_file("lib.py", project="misspelled")
             assert isinstance(bad_proj, dict)
@@ -894,7 +891,6 @@ class TestFileLifecycleReviewEdgeCases:
             unindexed_reg = MCPToolsRegistry(
                 project_root=str(unindexed),
                 ingestor=ingestor,
-                cypher_gen=MagicMock(),
             )
             await unindexed_reg.write_file("hello.txt", "hi\n")
             undone = await unindexed_reg.edits_undo(count=1)

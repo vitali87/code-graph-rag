@@ -129,11 +129,10 @@ def test_an_sdk_class_records_its_public_methods() -> None:
     sdk = {entry["name"]: entry for entry in python_sdk()}
 
     loader = {member["name"] for member in sdk["GraphLoader"]["members"]}
-    generator = {member["name"] for member in sdk["CypherGenerator"]["members"]}
     every = {member["name"] for entry in sdk.values() for member in entry["members"]}
 
     assert "find_nodes_by_label" in loader
-    assert "generate" in generator
+    assert "CypherGenerator" not in sdk
     assert not any(
         name.startswith((cs.SURFACE_PRIVATE_PREFIX, cs.SURFACE_PYDANTIC_PREFIX))
         for name in every
@@ -179,10 +178,8 @@ def _plain(value: int) -> int:
 
 
 def test_an_sdk_method_records_whether_it_is_awaited() -> None:
-    sdk = {entry["name"]: entry for entry in python_sdk()}
-    generator = {member["name"]: member for member in sdk["CypherGenerator"]["members"]}
-
-    assert generator["generate"]["is_async"]
+    assert _sdk_member("f", _awaited)["is_async"] is True
+    assert _sdk_member("f", _plain)["is_async"] is False
     assert (
         _sdk_member("f", _awaited)["signature"] == _sdk_member("f", _plain)["signature"]
     )

@@ -106,7 +106,6 @@ def _start(
             side_effect=_updater_factory(clock, in_sync),
         ),
         patch("codebase_rag.cli.load_parsers", return_value=({}, {})),
-        patch("codebase_rag.cli._update_and_validate_models"),
     ):
         return CliRunner().invoke(app, ["start", "--no-start-stack", *args])
 

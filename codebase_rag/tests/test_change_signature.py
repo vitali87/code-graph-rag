@@ -242,9 +242,7 @@ async def test_mcp_change_signature_tool_runs_under_the_lock_and_reports(
     ingestor = MagicMock()
     ingestor.fetch_all = store.fetch_all
     ingestor.list_projects.return_value = [PROJECT]
-    registry = MCPToolsRegistry(
-        project_root=str(root), ingestor=ingestor, cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(root), ingestor=ingestor)
     schema = next(
         s
         for s in registry.get_tool_schemas()
@@ -283,9 +281,7 @@ async def test_mcp_change_signature_refusal_is_a_payload_not_an_exception(
     ingestor = MagicMock()
     ingestor.fetch_all = store.fetch_all
     ingestor.list_projects.return_value = [PROJECT]
-    registry = MCPToolsRegistry(
-        project_root=str(root), ingestor=ingestor, cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(root), ingestor=ingestor)
     payload = await registry.change_signature(
         qualified_name=HELPER,
         new_params=["a", "n: int", "b"],

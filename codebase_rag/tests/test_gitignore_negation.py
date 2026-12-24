@@ -23,7 +23,7 @@ from codebase_rag.config import (
     load_ignore_patterns,
 )
 from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.main import prompt_for_unignored_directories
+from codebase_rag.ignore_setup import prompt_for_unignored_directories
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.utils.path_utils import (
     should_keep_dir,
@@ -221,9 +221,9 @@ def test_interactive_setup_offers_the_exclude_line(tmp_path: Path) -> None:
     # offered by its exclude line, never as a multi-line row.
     root = _repo(tmp_path, *_CASES["issue"])
     with (
-        patch("codebase_rag.main.Prompt.ask", return_value="all"),
-        patch("codebase_rag.main.Confirm.ask", return_value=False),
-        patch("codebase_rag.main.app_context"),
+        patch("codebase_rag.ignore_setup.Prompt.ask", return_value="all"),
+        patch("codebase_rag.ignore_setup.Confirm.ask", return_value=False),
+        patch("codebase_rag.ignore_setup.app_context"),
     ):
         kept = prompt_for_unignored_directories(root)
     assert "src/gen/*.py" in kept, kept
@@ -244,9 +244,9 @@ def test_one_block_however_many_excludes_precede_a_negation(tmp_path: Path) -> N
 def test_interactive_setup_offers_every_exclude_of_the_block(tmp_path: Path) -> None:
     root = _repo(tmp_path, "out_a/\n" + _ISSUE_GITIGNORE, [])
     with (
-        patch("codebase_rag.main.Prompt.ask", return_value="all"),
-        patch("codebase_rag.main.Confirm.ask", return_value=False),
-        patch("codebase_rag.main.app_context"),
+        patch("codebase_rag.ignore_setup.Prompt.ask", return_value="all"),
+        patch("codebase_rag.ignore_setup.Confirm.ask", return_value=False),
+        patch("codebase_rag.ignore_setup.app_context"),
     ):
         kept = prompt_for_unignored_directories(root)
     assert {"out_a/", "src/gen/*.py"} <= kept, kept

@@ -1,7 +1,6 @@
-"""Agentic tool exposing structural duplicate detection.
+"""Structural duplicate detection report helper.
 
-Runs the same engine as `cgr duplicates` and returns a text report the agent
-can act on (read the members, propose the shared implementation).
+Runs the same engine as `cgr duplicates` and returns a text report.
 """
 
 from __future__ import annotations
@@ -10,7 +9,6 @@ import asyncio
 from typing import TYPE_CHECKING
 
 from loguru import logger
-from pydantic_ai import Tool
 
 from .. import constants as cs
 from .. import logs as ls
@@ -18,7 +16,6 @@ from .. import tool_errors as te
 from ..cypher_queries import CYPHER_LIST_PROJECTS
 from ..duplicates import collect_duplicates_with_coverage, default_duplicates_config
 from ..types_defs import DuplicateGroup, DuplicatesReport
-from . import tool_descriptions as td
 
 if TYPE_CHECKING:
     from ..services import QueryProtocol
@@ -152,17 +149,11 @@ async def _find_duplicates(
     return _render_report(report, resolved, threshold, min_size, limit)
 
 
-def create_find_duplicates_tool(ingestor: QueryProtocol) -> Tool:
-    async def find_duplicate_code(
-        project: str | None = None,
-        threshold: float = cs.DUPLICATES_DEFAULT_THRESHOLD,
-        min_size: int = cs.DUPLICATES_DEFAULT_MIN_NODES,
-        limit: int = cs.DUPLICATES_DEFAULT_GROUP_LIMIT,
-    ) -> str:
-        return await _find_duplicates(ingestor, project, threshold, min_size, limit)
-
-    return Tool(
-        find_duplicate_code,
-        name=td.AgenticToolName.FIND_DUPLICATE_CODE,
-        description=td.FIND_DUPLICATE_CODE,
-    )
+async def find_duplicate_code(
+    ingestor: QueryProtocol,
+    project: str | None = None,
+    threshold: float = cs.DUPLICATES_DEFAULT_THRESHOLD,
+    min_size: int = cs.DUPLICATES_DEFAULT_MIN_NODES,
+    limit: int = cs.DUPLICATES_DEFAULT_GROUP_LIMIT,
+) -> str:
+    return await _find_duplicates(ingestor, project, threshold, min_size, limit)

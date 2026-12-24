@@ -1707,9 +1707,9 @@ class MemgraphIngestor:
         )
 
     def fetch_read_only(self, query: str) -> list[ResultRow]:
-        """Run an untrusted (LLM-generated) query so that it cannot write.
+        """Run an untrusted query so that it cannot write.
 
-        The text checks in `services.llm` are the first layer; this is the
+        The text checks in `services.cypher_guard` are the first layer; this is the
         one that does not depend on reading the query text correctly. On all
         engines the query is planned with EXPLAIN and refused before it runs
         unless every planned operator is a known read and every procedure is

@@ -89,9 +89,7 @@ def project_root(tmp_path: Path) -> Path:
 
 
 def _registry(root: Path, store: Store) -> MCPToolsRegistry:
-    registry = MCPToolsRegistry(
-        project_root=str(root), ingestor=store.ingestor, cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(root), ingestor=store.ingestor)
     store.ingestor.list_projects.return_value = [derive_project_name(root)]
     return registry
 

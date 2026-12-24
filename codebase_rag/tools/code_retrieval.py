@@ -4,14 +4,12 @@ import asyncio
 from pathlib import Path
 
 from loguru import logger
-from pydantic_ai import Tool
 
 from .. import tool_errors as te
 from ..cypher_queries import CYPHER_FIND_BY_QUALIFIED_NAME, CYPHER_LIST_PROJECTS
 from ..schemas import CodeSnippet
 from ..services import QueryProtocol
 from ..source_freshness import changed_since_sync
-from ..taint import ReadContentRecord
 from ..types_defs import ResultRow
 from ..utils.path_utils import (
     SourceLocation,
@@ -20,7 +18,6 @@ from ..utils.path_utils import (
     project_roots_from_rows,
 )
 from ..utils.source_extraction import read_source_lines
-from . import tool_descriptions as td
 
 
 def _missing_snippet(
@@ -176,25 +173,3 @@ class CodeRetriever:
         except Exception as e:
             logger.exception(f"[CodeRetriever] Error: {e}")
             return _missing_snippet(qualified_name, str(e))
-
-
-def create_code_retrieval_tool(
-    code_retriever: CodeRetriever, read_record: ReadContentRecord | None = None
-) -> Tool:
-    """Build the `get_code_snippet` tool, recording returned source in
-    `read_record` so it feeds the egress taint gate (issue #1128)."""
-
-    async def get_code_snippet(qualified_name: str) -> CodeSnippet:
-        """Fetch the source for a qualified name, recording what it returns."""
-        logger.info(f"[Tool:GetCode] Retrieving code for: {qualified_name}")
-        snippet = await code_retriever.find_code_snippet(qualified_name)
-        if read_record is not None and snippet.found:
-            # Feed the egress taint gate (issue #1128).
-            read_record.record(snippet.source_code)
-        return snippet
-
-    return Tool(
-        function=get_code_snippet,
-        name=td.AgenticToolName.GET_CODE_SNIPPET,
-        description=td.CODE_RETRIEVAL,
-    )

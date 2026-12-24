@@ -12,21 +12,6 @@ class Color(StrEnum):
     BLUE = "blue"
 
 
-class KeyBinding(StrEnum):
-    CTRL_J = "c-j"
-    CTRL_E = "c-e"
-    ENTER = "enter"
-    CTRL_C = "c-c"
-    SHIFT_TAB = "s-tab"
-    UP = "up"
-    DOWN = "down"
-
-
-class PermissionMode(StrEnum):
-    NORMAL = "normal"
-    YOLO = "yolo"
-
-
 class StyleModifier(StrEnum):
     BOLD = "bold"
     DIM = "dim"
@@ -50,6 +35,11 @@ class PruneOutcome(StrEnum):
 CLI_ERR_OUTPUT_REQUIRES_UPDATE = (
     "Error: --output/-o option requires --update-graph to be specified."
 )
+CLI_ERR_START_REQUIRES_ACTION = (
+    "Error: interactive chat has been removed. Pass --update-graph to index or "
+    "sync a repository, --clean to clear the graph, or run 'cgr mcp-server' to "
+    "connect an MCP client."
+)
 # click's own exit status for a bad parameter value.
 CLI_EXIT_USAGE_ERROR = 2
 # `--fail-on-found` on check, dead-code and duplicates: the command found what
@@ -59,10 +49,6 @@ CLI_ERR_OUTPUT_NOT_WRITABLE = "Error: --output cannot be written here: {target}"
 # The probe itself failed (a component over the file name limit, a parent
 # that cannot be searched); `reason` is the OS's own wording (issue #3688).
 CLI_ERR_OUTPUT_UNUSABLE = "Error: --output cannot be used, {reason}: {path}"
-CLI_ERR_JSON_REQUIRES_ASK_AGENT = (
-    "Error: --output-format json requires --ask-agent/-a; "
-    "it only applies to single-query output."
-)
 CLI_ERR_PROJECT_OWNED_ELSEWHERE = (
     "Error: project '{project_name}' already indexes {root}. Choose another "
     "--project-name, or pass --yes to replace it with this repository."
@@ -74,19 +60,11 @@ CLI_ERR_PROJECT_OWNER_UNREADABLE = (
     "({error}); nothing was changed. Retry once the graph answers, or pass "
     "--yes to sync this repository into it regardless."
 )
-CLI_ERR_STARTUP = "Startup Error: {error}"
-CLI_REMEDY_DROP_UPDATE_GRAPH = (
-    "Drop --update-graph: cgr start syncs the graph before the assistant "
-    "starts unless --no-sync is given."
-)
 # The spellings `--project` replaced on the commands that read or delete one
 # project (issue #2415); still accepted, hidden from --help.
 CLI_OPT_PROJECT_NAME = "--project-name"
 CLI_OPT_NAME = "--name"
 
-MSG_SYNCING_KNOWLEDGE_GRAPH = (
-    "[bold cyan]Syncing knowledge graph[/bold cyan] (incremental, --no-sync to skip)"
-)
 CLI_MSG_SYNC_SKIPPED = "Knowledge graph already in sync for '{project}' ({elapsed:.2f}s, no changes detected)."
 CLI_MSG_SYNC_DONE = "Knowledge graph sync done for '{project}' in {elapsed:.2f}s."
 CLI_MSG_CALL_PASS_FAILURES = (
@@ -300,17 +278,6 @@ CLI_MSG_AUTO_EXCLUDE = (
 )
 
 UI_ESCAPED_CHAR = "\\u{code:04x}"
-# `cgr start -a` has no operator to ask: what the model is told when it asks
-# for an edit or a non-read-only command without --no-confirm (issue #2657).
-ASK_AGENT_APPROVAL_DENIED = (
-    "Edits and non-read-only commands are disabled in --ask-agent mode; "
-    "answer without them. The user can re-run with --no-confirm to allow them."
-)
-UI_HELP_COMMANDS = """[bold cyan]Available commands:[/bold cyan]
-  /model <provider:model> - Switch to a different model
-  /model                  - Show current model
-  /help                   - Show this help
-  exit, quit              - Exit the session"""
 
 
 class DeadCodeFormat(StrEnum):
@@ -321,94 +288,6 @@ class DeadCodeFormat(StrEnum):
 class DuplicatesFormat(StrEnum):
     TABLE = "table"
     JSON = "json"
-
-
-class QueryFormat(StrEnum):
-    TABLE = "table"
-    JSON = "json"
-
-
-# Image file extensions for chat image handling
-MULTIMODAL_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf")
-MIME_TYPE_FALLBACK = "application/octet-stream"
-YES_ANSWERS = frozenset({"y", "yes", ""})
-NO_ANSWERS = frozenset({"n", "no"})
-SHIFT_TAB_ESCAPE = b"\x1b[Z"
-DIFF_GIT_HEADER = "diff --git "
-MARKDOWN_FENCE = "```"
-DIFF_CONTINUATION_PREFIXES = (
-    "diff --git ",
-    "index ",
-    "--- ",
-    "+++ ",
-    "@@ ",
-    "+",
-    "-",
-    " ",
-    "\\ ",
-    "new file mode",
-    "deleted file mode",
-    "old mode",
-    "new mode",
-    "rename from ",
-    "rename to ",
-    "similarity index ",
-    "Binary files ",
-)
-
-EXIT_COMMANDS = frozenset({"exit", "quit"})
-
-MODEL_COMMAND_PREFIX = "/model"
-HELP_COMMAND = "/help"
-
-HORIZONTAL_SEPARATOR = "─" * 60
-
-
-LOG_FORMAT = "{time:YYYY-MM-DD HH:mm:ss.SSS} | {message}"
-
-TMP_DIR = ".tmp"
-
-
-SESSION_CONTEXT_START = (
-    "\n\n[SESSION CONTEXT - Previous conversation in this session]:\n"
-)
-SESSION_CONTEXT_END = "\n[END SESSION CONTEXT]\n\n"
-
-
-class DiffMarker:
-    ADD = "+"
-    DEL = "-"
-    HUNK = "@"
-    HEADER_ADD = "+++"
-    HEADER_DEL = "---"
-
-
-MSG_CONNECTED_MEMGRAPH = "Successfully connected to Memgraph."
-MSG_TOOL_CALL_CANCELLED = "Tool call cancelled by user."
-
-PROMPT_ASK_QUESTION = "Ask a question"
-STATUS_BAR_SEPARATOR_CHAR = "─"
-STATUS_BAR_SEPARATOR_COLOR = "#666666"
-STATUS_BAR_CONFIG_COLOR = "#888888"
-STATUS_BAR_CONFIG_LABEL_COLOR = "#5fafd7"
-STATUS_BAR_CONFIG_SEPARATOR = "  │  "
-STATUS_BAR_CONFIG_LABEL_O = "O"
-STATUS_BAR_CONFIG_LABEL_C = "C"
-STATUS_BAR_CONFIG_LABEL_EDIT = "edit"
-STATUS_BAR_CONFIG_LABEL_INSTRUCTIONS = "instructions"
-STATUS_BAR_CONFIG_LABEL_REPO = "repo"
-STATUS_BAR_EDIT_ON = "on"
-STATUS_BAR_EDIT_OFF = "off"
-TOKEN_THRESHOLD_WARNING = 50
-TOKEN_THRESHOLD_CRITICAL = 80
-# Shown when compaction drops old tool output (#1500). Names the count and
-# the saving so the user can tell an intentional compaction from the agent
-# simply forgetting, and says the results are re-fetchable rather than lost.
-COMPACTION_NOTICE = (
-    "[dim]Compacted context: dropped {parts} earlier tool "
-    "result(s), freeing ~{tokens:,} tokens. Re-run a tool if you need its "
-    "output again; set CGR_CONTEXT_COMPACTION_ENABLED=false to disable.[/dim]"
-)
 
 
 INTERACTIVE_COL_NUM = "#"
@@ -424,10 +303,6 @@ MSG_SURGICAL_SUCCESS = "Successfully applied surgical code replacement in: {path
 # An empty or one-character target can match on every line; the refusal
 # names this many of them.
 SURGICAL_MATCH_LINES_SHOWN = 10
-MSG_CHAT_GRAPH_NOT_UPDATED = (
-    " The knowledge graph was NOT updated ({error}): graph queries still "
-    "describe the code before this change until `cgr start --update-graph` runs."
-)
 # Span-preserving patchers (issue #1529).
 PATCH_BAD_POSITION = "No such position: line {line}, column {col}"
 PATCH_BAD_SPAN = "Span ({start}, {end}) is outside the file or reversed"
@@ -831,7 +706,6 @@ MSG_SURGICAL_FAILED = (
 )
 
 
-QUERY_NOT_AVAILABLE = "N/A"
 DICT_KEY_RESULTS = "results"
 DICT_KEY_ERROR = "error"
 # The fields a JSON tool result reports completed work in: an applied rename or
@@ -843,7 +717,6 @@ TIKTOKEN_ENCODING = "cl100k_base"
 # token is estimated as this many bytes of UTF-8: about what cl100k_base
 # averages on code and JSON (issue #2914).
 TOKEN_ESTIMATE_BYTES_PER_TOKEN = 4
-QUERY_SUMMARY_SUCCESS = "Successfully retrieved {count} item(s) from the graph."
 
 
 class ScopeRefusal(StrEnum):
@@ -894,7 +767,6 @@ QUERY_SUMMARY_UNSCOPEABLE_REASONS: dict[ScopeRefusal, str] = {
     ),
 }
 QUERY_SCOPE_LIST_SEPARATOR = ", "
-QUERY_RESULTS_PANEL_TITLE = "[bold blue]Cypher Query Results[/bold blue]"
 
 MSG_SEMANTIC_SOURCE_UNAVAILABLE = (
     "Could not retrieve source code for node ID {id}. "

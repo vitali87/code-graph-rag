@@ -77,7 +77,6 @@ def _registry(
         registry = MCPToolsRegistry(
             project_root=str(root),
             ingestor=ingestor,
-            cypher_gen=MagicMock(),
             workspace=workspace,
         )
     return registry, ran

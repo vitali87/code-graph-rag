@@ -1,18 +1,17 @@
 # Code-Graph-RAG
 
-Code-Graph-RAG parses a multi-language codebase with Tree-sitter, sharpened by compiler-grade frontends and runtime traces where available, builds a knowledge graph of its structure in an embedded graph database that needs no server, and lets you query, edit, and optimise that code in plain English. It works across a monorepo of mixed languages under one unified graph schema.
+Code-Graph-RAG parses a multi-language codebase with Tree-sitter, sharpened by compiler-grade frontends and runtime traces where available, builds a knowledge graph of its structure in an embedded graph database that needs no server, and exposes deterministic graph queries, semantic search, and AST-safe refactoring over the CLI, Python SDK, and MCP. It works across a monorepo of mixed languages under one unified graph schema.
 
 ## What It Does
 
 Point it at a repository and it reads every source file, extracts functions, classes, methods, and modules along with the relationships between them, and stores the result as an interconnected graph. Once the graph exists you can:
 
-- Ask questions about the codebase in natural language and get answers grounded in the real structure.
-- Retrieve the actual source of any function, class, or method by name or by intent.
-- Edit code through the agent with AST-based surgical patching and a diff preview before anything changes.
+- Query callers, callees, implementors, overrides, importers, and tests reaching any symbol deterministically from the CLI (`cgr graph`) or MCP (`cgr mcp-server`).
+- Retrieve the actual source of any function, class, or method by qualified name or semantic similarity.
+- Refactor code safely with graph-verified edits (`cgr rename`, `cgr change-signature`, `cgr move`, `cgr extract`, `cgr inline`, symbol CRUD, and surgical AST patching).
 - Search and rewrite code structurally by AST pattern with ast-grep, instead of text or regex.
 - Trace data flow through assignments, calls, and I/O sinks via `FLOWS_TO` taint edges.
-- Optimise code against language best practices or your own coding standards.
-- Find dead code by walking call and reference edges from entry points.
+- Find dead code by walking call and reference edges from entry points, and detect structural duplicates.
 - Overlay runtime behaviour: trace a test run (or pull production eBPF profiles) and merge the calls that actually happened into the graph, exposing dispatch that static analysis cannot see.
 - Group several repositories into a named workspace and query them as one graph.
 - Trace calls between microservices: route decorators become endpoint templates, and HTTP client URLs resolve to the handlers that serve them, linking services across project boundaries.
@@ -83,7 +82,7 @@ for git installs and the other methods.
 ### Prerequisites
 
 - Python 3.12+
-- `ripgrep` (`rg`) (for shell command text searching)
+- `ripgrep` (`rg`)
 - Only for the optional Memgraph backend: Docker, and `cmake` where no
   `pymgclient` wheel fits your platform
 
@@ -106,11 +105,12 @@ for the available interpreter-pinning alternatives.
 
 The package installs a `cgr` command.
 
-**Parse a repo, then query it:**
+**Parse a repo, then query it or serve MCP tools:**
 
 ```bash
 cgr start --repo-path ./my-project --update-graph   # parse into the graph
-cgr start --repo-path ./my-project                  # launch the interactive chat
+cgr graph resolve main --repo-path ./my-project     # deterministic graph query
+cgr mcp-server                                      # serve tools to an MCP client
 ```
 
 The graph is written to `~/.cgr/graph.sqlite`. To use Memgraph instead, install
@@ -134,12 +134,6 @@ cgr index -o ./index-output --repo-path ./my-project
 cgr export -o graph.json
 ```
 
-**AI-guided optimisation:**
-
-```bash
-cgr optimize python --repo-path ./my-project
-```
-
 **Find dead code (functions unreachable from any entry point):**
 
 ```bash
@@ -151,13 +145,13 @@ cgr dead-code --format json --fail-on-found     # CI-friendly report
 Results are candidates for review, not a guaranteed delete list. See the
 [Dead Code Detection guide](https://docs.code-graph-rag.com/guide/dead-code/).
 
-**Group repositories into a workspace and query them together:**
+**Group repositories into a workspace and sync them together:**
 
 ```bash
 cgr workspace create my-platform
 cgr workspace add-repo my-platform ./service-a
 cgr workspace add-repo my-platform ./service-b
-cgr start --workspace my-platform
+cgr start --workspace my-platform --update-graph
 ```
 
 **Inspect the graph and the stack:**
@@ -206,8 +200,8 @@ The JVM (Java, Scala), .NET, PHP, Lua, Dart, Go, Rust, and C/C++ each have a rec
 
 Run `cgr mcp-server` to serve the tools over stdio or HTTP for Claude Code and other MCP clients. The MCP surface registers:
 
-- **Ask and retrieve:** `ask_agent`, `query_code_graph`, `get_code_snippet`, and `semantic_search` (needs the `semantic` extra)
-- **Structural editing:** `surgical_replace_code`, plus `structural_search` and `structural_replace` (need the `ast-grep` extra)
+- **Query and retrieve:** `run_cypher`, `get_code_snippet`, `get_function_source`, `get_context_slice`, `find_dead_code`, `find_duplicate_code`, `semantic_search` (needs the `semantic` extra), and deterministic graph queries (`resolve_symbol`, `find_callers`, `find_callees`, `find_implementors`, `find_overrides`, `find_importers`, `find_tests_reaching`, `check_structural_delta`)
+- **Structural editing & refactoring:** `surgical_replace_code`, `rename_symbol`, `change_signature`, `move_symbol`, `extract_function`, `inline_function`, `add_symbol`, `replace_symbol`, `delete_symbol`, plus `structural_search` and `structural_replace` (need the `ast-grep` extra)
 - **Files and projects:** `read_file`, `write_file`, `list_directory`, `list_projects`, `index_repository`, `update_repository`, `delete_project`, `wipe_database`
 
 ## Python SDK
@@ -243,22 +237,6 @@ with MemgraphIngestor(host="localhost", port=7687) as db:
         print(row)
 ```
 
-### Generate Cypher from natural language
-
-```python
-import asyncio
-from cgr import CypherGenerator
-
-
-async def main():
-    gen = CypherGenerator()
-    cypher = await gen.generate("Find all classes that inherit from BaseModel")
-    print(cypher)
-
-
-asyncio.run(main())
-```
-
 ### Semantic code search
 
 Requires the `semantic` extra.
@@ -268,15 +246,6 @@ from cgr import embed_code
 
 embedding = embed_code("def authenticate(user, password): ...")
 print(f"Embedding dimension: {len(embedding)}")
-```
-
-### Configuration
-
-```python
-from cgr import settings
-
-settings.set_orchestrator("openai", "gpt-5.6-terra", api_key="sk-...")
-settings.set_cypher("google", "gemini-3.5-flash-lite", api_key="your-key")
 ```
 
 ## Environment Variables
@@ -289,13 +258,9 @@ Configure via `.env` or environment variables:
 | `SQLITE_GRAPH_PATH` | `~/.cgr/graph.sqlite` | Embedded graph file |
 | `MEMGRAPH_HOST` | `localhost` | Memgraph hostname (with `GRAPH_BACKEND=memgraph`) |
 | `MEMGRAPH_PORT` | `7687` | Memgraph port (with `GRAPH_BACKEND=memgraph`) |
-| `ORCHESTRATOR_PROVIDER` | | Provider: `google`, `openai`, `anthropic`, `azure`, `ollama`, `minimax`, `litellm_proxy` |
-| `ORCHESTRATOR_MODEL` | | Model ID (e.g. `gpt-5.6-terra`, `gemini-3.6-flash`, `claude-sonnet-5`, `qwen2.5-coder`) |
-| `ORCHESTRATOR_API_KEY` | | API key for the provider (not needed for `ollama`) |
-| `CYPHER_PROVIDER` | | Provider for Cypher generation |
-| `CYPHER_MODEL` | | Model ID for Cypher generation (e.g. `qwen2.5-coder`, `gpt-5.6-luna`, `gemini-3.5-flash-lite`) |
-| `CYPHER_API_KEY` | | API key for Cypher provider (not needed for `ollama`) |
 | `TARGET_REPO_PATH` | `.` | Default repository path |
+| `CGR_EMBEDDING_PROVIDER` | `local` | Embedding provider: `local` (UniXcoder) or `openai` (OpenAI-compatible endpoint) |
+| `CGR_VECTOR_STORE_BACKEND` | `sqlite` | Vector store backend: `sqlite`, `qdrant`, or `milvus` |
 
 ## Documentation
 

@@ -37,7 +37,6 @@ class MCPToolName(StrEnum):
     REPLACE_SYMBOL = "replace_symbol"
     DELETE_SYMBOL = "delete_symbol"
     CONTEXT = "context"
-    QUERY_CODE_GRAPH = "query_code_graph"
     GET_CODE_SNIPPET = "get_code_snippet"
     SURGICAL_REPLACE_CODE = "surgical_replace_code"
     READ_FILE = "read_file"
@@ -54,7 +53,6 @@ class MCPToolName(StrEnum):
     STRUCTURAL_REPLACE = "structural_replace"
     FIND_DUPLICATE_CODE = "find_duplicate_code"
     GET_FUNCTION_SOURCE = "get_function_source"
-    ASK_AGENT = "ask_agent"
     FLOW_VERDICT = "flow_verdict"
     EXPLAIN_TRACEBACK = "explain_traceback"
     RANK_ROOT_CAUSES = "rank_root_causes"
@@ -73,10 +71,10 @@ class MCPToolName(StrEnum):
     SEARCH_TEXT = "search_text"
 
 
-# The tools that only read: the graph, the project's files, or an agent
-# answer whose writes `ask_agent` always denies. Named this way round so a new
-# tool counts as writing, and `--read-only` withholds it, until someone adds
-# it here; `test_every_tool_is_classified` keeps these sets in step (#3458).
+# The tools that only read the graph or the project's files. Named this way
+# round so a new tool counts as writing, and `--read-only` withholds it, until
+# someone adds it here; `test_every_tool_is_classified` keeps these sets in
+# step (#3458).
 MCP_READ_ONLY_TOOLS = frozenset(
     {
         MCPToolName.LIST_PROJECTS,
@@ -92,7 +90,6 @@ MCP_READ_ONLY_TOOLS = frozenset(
         MCPToolName.ENDPOINT_CALLERS,
         MCPToolName.REMOTE_DEPENDENCIES,
         MCPToolName.CONTEXT,
-        MCPToolName.QUERY_CODE_GRAPH,
         MCPToolName.GET_CODE_SNIPPET,
         MCPToolName.READ_FILE,
         MCPToolName.LIST_DIRECTORY,
@@ -102,7 +99,6 @@ MCP_READ_ONLY_TOOLS = frozenset(
         MCPToolName.STRUCTURAL_SEARCH,
         MCPToolName.FIND_DUPLICATE_CODE,
         MCPToolName.GET_FUNCTION_SOURCE,
-        MCPToolName.ASK_AGENT,
         MCPToolName.FLOW_VERDICT,
         MCPToolName.EXPLAIN_TRACEBACK,
         MCPToolName.RANK_ROOT_CAUSES,
@@ -217,7 +213,6 @@ class MCPParamName(StrEnum):
     CONFIDENCE = "confidence"
     STOP_CONDITIONS = "stop_conditions"
     TOP_K = "top_k"
-    QUESTION = "question"
     PATTERN = "pattern"
     REWRITE = "rewrite"
     LANGUAGE = "language"
@@ -418,11 +413,6 @@ MCP_GRAPH_TRUNCATED_HINT = (
     "Showing the {shown} nearest of {total} rows. Pass a larger `limit` for "
     "more, or a smaller `depth` / `max_depth` to narrow the walk."
 )
-MCP_ASK_AGENT_ERROR = "Error running ask_agent: {error}"
-MCP_ASK_AGENT_APPROVAL_DENIED = (
-    "ask_agent cannot edit files or run non-read-only commands; answer "
-    "without them. The client can make the change with the MCP edit tools."
-)
 # Refused rather than answered with zero rows: an empty result for a
 # misspelled project name is indistinguishable from a genuine empty result.
 MCP_UNKNOWN_PROJECT = "Unknown project {project!r}. Indexed projects: {known}"
@@ -545,7 +535,7 @@ MCP_RUN_CYPHER_NESTED_AGGREGATE_REFUSED = (
 )
 MCP_RUN_CYPHER_WORKSPACE_DISABLED = (
     "run_cypher is disabled under --workspace to preserve workspace isolation; "
-    "use the workspace-scoped tools or query_code_graph"
+    "use the workspace-scoped tools instead"
 )
 MCP_RUN_CYPHER_PAGINATION_UNSCOPED = (
     "Cypher SKIP/LIMIT runs before project scoping in a multi-project graph and "

@@ -6,7 +6,6 @@ class CLICommandName(StrEnum):
     INDEX = "index"
     WATCH = "watch"
     EXPORT = "export"
-    OPTIMIZE = "optimize"
     MCP_SERVER = "mcp-server"
     GRAPH_LOADER = "graph-loader"
     LANGUAGE = "language"
@@ -41,7 +40,7 @@ class CLICommandName(StrEnum):
 
 APP_DESCRIPTION = (
     "Analyse source code with Tree-sitter, store its structure in a shared "
-    "knowledge graph, and query it in natural language."
+    "knowledge graph, and query or edit it through the CLI and MCP server."
 )
 APP_EPILOG = "Run 'cgr help COMMAND' for details about a command."
 
@@ -50,11 +49,10 @@ PANEL_GRAPH = "Build and inspect the graph"
 PANEL_MANAGE = "Manage cgr"
 PANEL_HELP = "Help"
 
-CMD_START = "Open the code assistant for a repository or workspace"
+CMD_START = "Sync or clean the shared knowledge graph for a repository or workspace"
 CMD_INDEX = "Write an offline protobuf index for a repository"
 CMD_WATCH = "Keep a repository's graph in sync while you edit it"
 CMD_EXPORT = "Export the shared graph, or chosen projects, to JSON"
-CMD_OPTIMIZE = "Run a language-focused code optimisation session"
 CMD_MCP_SERVER = "Serve cgr tools over stdio or HTTP"
 CMD_GRAPH_LOADER = "Summarise an exported graph JSON file"
 CMD_LANGUAGE = "Manage language grammars and parser metadata"
@@ -387,9 +385,9 @@ CMD_STATUS = "Show stack state and the last sync time for each project"
 
 EXAMPLES_START = (
     "EXAMPLES\n\n"
-    "  cgr start --repo-path ./my-repo\n\n"
-    "  cgr start --workspace backend\n\n"
-    '  cgr start --ask-agent "Where is authentication handled?"'
+    "  cgr start --update-graph --repo-path ./my-repo\n\n"
+    "  cgr start --update-graph --workspace backend\n\n"
+    "  cgr start --clean --update-graph --repo-path ./my-repo"
 )
 EXAMPLES_INDEX = "EXAMPLE\n\n  cgr index --repo-path ./my-repo -o ./index-out"
 EXAMPLES_WATCH = (
@@ -405,7 +403,6 @@ EXAMPLES_EXPORT = (
     "  cgr export -o this-repo.json --repo-path .\n\n"
     "  cgr export -o shop.json --workspace shop"
 )
-EXAMPLES_OPTIMIZE = "EXAMPLE\n\n  cgr optimize python --repo-path ./my-repo"
 EXAMPLES_MCP_SERVER = (
     "EXAMPLES\n\n  cgr mcp-server\n\n  cgr mcp-server --transport http --port 8080"
 )
@@ -599,33 +596,20 @@ HELP_DAEMON_LOGS_SERVICE = (
     "Show only SERVICE logs (memgraph, qdrant, or lab). By default, show all services."
 )
 HELP_NO_START_STACK = "Do not start the shared stack automatically."
-HELP_NO_SYNC = "Do not synchronise the graph before starting the assistant."
 HELP_NO_EMBEDDINGS = (
     "Do not generate semantic embeddings during sync. Graph nodes and relationships "
     "are still updated. Equivalent env: CGR_SKIP_EMBEDDINGS=1."
 )
-HELP_PROJECTS = (
-    "Limit queries to comma-separated project names. Overrides --project-name; "
-    "defaults to the selected repository or workspace."
-)
-HELP_WORKSPACE = "Query every project defined in workspace NAME."
+HELP_WORKSPACE = "Sync every project defined in workspace NAME."
 
 HELP_BATCH_SIZE = "Flush to Memgraph after this many buffered nodes or relationships."
 HELP_MEMGRAPH_HOST = "Memgraph host."
 HELP_MEMGRAPH_PORT = "Memgraph port."
-HELP_ORCHESTRATOR = (
-    "Model for the planning assistant, in provider:model form "
-    "(for example openai:gpt-5.6-terra or ollama:qwen2.5-coder)."
-)
-HELP_CYPHER_MODEL = "Model used to generate Cypher, in provider:model form."
-HELP_NO_CONFIRM = "Skip edit confirmation prompts."
-HELP_NO_INSTRUCTIONS = (
-    "Do not load ~/.cgr.md or <repo>/.cgr.md into the session prompt."
-)
 
-HELP_REPO_PATH_RETRIEVAL = "Repository to open. Defaults to the current directory."
+HELP_REPO_PATH_RETRIEVAL = (
+    "Repository to sync or clean. Defaults to the current directory."
+)
 HELP_REPO_PATH_INDEX = "Repository to index. Defaults to the current directory."
-HELP_REPO_PATH_OPTIMIZE = "Repository to optimise. Defaults to the current directory."
 HELP_REPO_PATH_WATCH = "Repository to watch. Defaults to the current directory."
 HELP_PROJECT_NAME_WATCH = (
     "Project name to store in the graph. Defaults to the name "
@@ -645,13 +629,8 @@ HELP_MAX_WAIT = (
 )
 
 HELP_UPDATE_GRAPH = (
-    "Parse the repository, sync its graph, then exit without starting the "
-    "assistant (cgr start already syncs before it starts), so it cannot be "
-    "combined with --ask-agent, --output-format json or --projects. With "
-    "--workspace, sync each of the workspace's repositories instead, then "
-    "start the assistant scoped to the workspace, which takes --ask-agent, "
-    "--output-format and --projects as usual. Cannot be combined with "
-    "--no-sync in either case."
+    "Parse the repository and sync its graph (with --workspace, sync every "
+    "repository in the workspace instead)."
 )
 HELP_CLEAN_DB = (
     "DESTRUCTIVE: Delete every project from the shared graph and clear the selected "
@@ -683,8 +662,6 @@ HELP_EXPORT_REPO_PATH = (
 )
 HELP_OUTPUT_PROTO_DIR = "Write protobuf index files under DIRECTORY."
 HELP_SPLIT_INDEX = "Write separate nodes.bin and relationships.bin files."
-HELP_LANGUAGE_ARG = "Language to optimise, such as python, java, javascript, or cpp."
-HELP_REFERENCE_DOC = "Reference document to use during optimisation."
 HELP_GRAPH_FILE = "Exported graph JSON file to load."
 HELP_EXPORTED_GRAPH_FILE = "Path to the exported_graph.json file."
 
@@ -725,15 +702,11 @@ HELP_CAPTURE = (
     "unknown group or type is an error."
 )
 
-HELP_ASK_AGENT = "Ask one question, write the answer to stdout, and exit."
-
-HELP_QUERY_OUTPUT_FORMAT = "Format --ask-agent output as table or json."
-
 HELP_MCP_TRANSPORT = "Transport to serve: stdio or http."
 HELP_MCP_HTTP_HOST = "HTTP bind host. Used only with --transport http."
 HELP_MCP_HTTP_PORT = "HTTP bind port. Used only with --transport http."
 HELP_MCP_READ_ONLY = (
-    "Serve only the tools that read (graph queries, file reads, ask_agent); "
+    "Serve only the tools that read (graph queries, file reads, search); "
     "write_file, the edit tools, indexing, annotate and the delete tools are "
     "neither listed nor run. Also set by MCP_READ_ONLY=true."
 )
@@ -859,7 +832,6 @@ CMD_DIFF_INDEX = "Structural diff between two protobuf index snapshots"
 
 CLI_COMMANDS: dict[CLICommandName, str] = {
     CLICommandName.START: CMD_START,
-    CLICommandName.OPTIMIZE: CMD_OPTIMIZE,
     CLICommandName.MCP_SERVER: CMD_MCP_SERVER,
     CLICommandName.INDEX: CMD_INDEX,
     CLICommandName.WATCH: CMD_WATCH,

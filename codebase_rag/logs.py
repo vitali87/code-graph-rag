@@ -130,7 +130,6 @@ BUILD_SUCCESS = "Successfully built {lang} bindings"
 SUBMODULE_LOAD_FAILED = "Failed to load {lang} from submodule bindings: {error}"
 
 
-CGR_INSTRUCTIONS_LOADED = "Loaded project instructions from {path} ({chars} chars)"
 CGR_FILE_SKIPPED_SYMLINK = "Skipping symlink {path}: symlinks are not allowed here"
 CGR_FILE_SKIPPED_NON_REGULAR = "Skipping non-regular file {path}"
 CGR_FILE_SKIPPED_TOO_LARGE = "Skipping {path}: exceeds the {limit}-byte safety limit"
@@ -198,8 +197,6 @@ MG_NO_CONN_RELS = (
     "No database connection for relationship group '{pattern}', skipping flush."
 )
 MG_FETCH_QUERY = "Executing fetch query: {query} with params: {params}"
-
-CYPHER_ERROR = "  [CypherGenerator] Error: {error}"
 
 TOOL_FILE_BINARY = "[FileReader] {message}"
 TOOL_FILE_EDIT_SURGICAL_SUCCESS = (
@@ -304,9 +301,6 @@ MCP_DELETING_PROJECT = "[MCP] Deleting project: {project_name}"
 MCP_ERROR_DELETE_PROJECT = "[MCP] Error deleting project: {error}"
 MCP_WIPING_DATABASE = "[MCP] Wiping entire database!"
 MCP_ERROR_WIPE = "[MCP] Error wiping database: {error}"
-MCP_QUERY_CODE_GRAPH = "[MCP] query_code_graph: {query}"
-MCP_QUERY_RESULTS = "[MCP] Query returned {count} results"
-MCP_ERROR_QUERY = "[MCP] Error querying code graph: {error}"
 MCP_GET_CODE_SNIPPET = "[MCP] get_code_snippet: {name}"
 MCP_ERROR_CODE_SNIPPET = "[MCP] Error retrieving code snippet: {error}"
 MCP_SURGICAL_REPLACE = "[MCP] surgical_replace_code in {path}"
@@ -327,8 +321,6 @@ MCP_DELTA_FAILED = "[MCP] Structural delta failed: {error}"
 MCP_ERROR_REINGEST = "[MCP] Error re-ingesting files: {error}"
 MCP_GRAPH_QUERY_ERROR = "[MCP] Error running {tool}: {error}"
 MCP_SEMANTIC_SEARCH = "[MCP] semantic_search: {query}"
-MCP_ASK_AGENT = "[MCP] ask_agent: {question}"
-MCP_ASK_AGENT_ERROR = "[MCP] Error running ask_agent: {error}"
 
 # MCP server logs
 MCP_SERVER_INFERRED_ROOT = "[GraphCode MCP] Using inferred project root: {path}"
@@ -594,9 +586,6 @@ INDEX_ENGINE_NOT_ON_RUST = (
     "index it on; {language} indexes on Python"
 )
 
-WEB_SEARCH_HTTP_ERROR = "Web search returned HTTP {status} for query {digest}"
-WEB_SEARCH_ERROR = "Web search failed for query {digest}: {error}"
-RESEARCH_FAILED = "Research sub-agent failed for query {digest}: {error}"
 DELOMBOK_RUN_FAILED = "delombok run failed ({error}); parsing raw source"
 JAVA_FRONTEND_BUILD_FAILED = (
     "javac frontend tool build failed ({stderr}); using tree-sitter"

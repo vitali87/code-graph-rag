@@ -142,7 +142,6 @@ def repo(tmp_path: Path) -> Path:
 def cli_sync() -> Iterator[MagicMock]:
     with (
         patch("codebase_rag.cli.connect_memgraph") as connect,
-        patch("codebase_rag.cli._update_and_validate_models"),
     ):
         yield connect
 
@@ -385,9 +384,7 @@ def test_cli_start_index_and_clean_locking(
 @pytest.mark.anyio
 @pytest.mark.parametrize("anyio_backend", ["asyncio"])
 async def test_mcp_update_and_index_refused_while_sync_runs(repo: Path) -> None:
-    registry = MCPToolsRegistry(
-        project_root=str(repo), ingestor=MagicMock(), cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(repo), ingestor=MagicMock())
     with (
         _held_elsewhere(repo, "click__a4231746") as holder,
         patch("codebase_rag.mcp.tools.GraphUpdater") as updater_cls,

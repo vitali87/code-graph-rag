@@ -46,18 +46,12 @@ _GRAPH_READERS = frozenset(
         "list_projects",
         "semantic_search",
         "intelligent_code_search",
-        "query_code_graph",
         "get_code_snippet",
         # Duplicate detection spans several graph reads (fingerprints, then
         # skipped-symbol coverage) and a node id is only meaningful within one
         # generation, so both must serialise against the rebuild.
         "find_duplicate_code",
         "get_function_source",
-        # The agent reads the graph through the RAW tool objects rather than
-        # the handlers above, so its bypass is total: none of the wrappers
-        # apply. It needs the lock for the whole run because its answer is
-        # composed across several tool calls.
-        "ask_agent",
         # Read/diagnostic/traversal handlers added in #3869.
         "dead_code",
         "check",
@@ -79,13 +73,13 @@ _GRAPH_READERS = frozenset(
 # green.
 #
 # Inferring readers instead was the obvious alternative and it does not work
-# here. `semantic_search`, `query_code_graph`, `get_code_snippet` and
-# `ask_agent` reach the graph through captured `_tool` objects and never
-# mention `self.ingestor`, so a "reaches self.ingestor" heuristic misses four
-# handlers that genuinely need the lock. Enumerating the SAFE ones is
-# checkable by reading each body once; enumerating the dangerous ones is not.
+# here. Handlers such as `get_code_snippet` reach the graph through helper
+# objects like `self.code_retriever` without always touching `self.ingestor`
+# directly, so a "reaches self.ingestor" heuristic misses handlers that
+# genuinely need the lock. Enumerating the SAFE ones is checkable by reading
+# each body once; enumerating the dangerous ones is not.
 #
-# All three below delegate to file-system or AST tools. Adding a handler here
+# All handlers below delegate to file-system or AST tools. Adding a handler here
 # is a deliberate claim that it touches no graph state. The write tools left
 # this list with issue #1525: they re-ingest what they wrote and read the
 # graph for the structural delta, under the lock.

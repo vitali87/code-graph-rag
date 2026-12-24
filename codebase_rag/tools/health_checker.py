@@ -6,14 +6,12 @@ import subprocess
 from collections.abc import Generator
 from contextlib import contextmanager
 
-import httpx
 from loguru import logger
 
 from .. import constants as cs
 from .. import cypher_queries as cq
-from .. import exceptions as ex
 from .. import graph_audit, parser_loader
-from ..config import PROVIDER_ENV_KEYS, ModelConfig, settings
+from ..config import settings
 from ..graph_dialects import (
     DIALECT_ARCADEDB,
     DIALECT_MEMGRAPH,
@@ -29,7 +27,6 @@ from ..services.graph_service import (
     unsupported_memgraph_version,
 )
 from ..types_defs import ConnectionProtocol, CursorProtocol, ResultRow
-from ..utils.endpoints import join_endpoint_path, strip_v1_suffix
 
 # pymgclient 1.6 re-exports its C extension through `import *`, which a type
 # checker cannot see into, so the exception type is bound once here.
@@ -118,39 +115,6 @@ def _backend_endpoint() -> str:
     if settings.GRAPH_BACKEND == DIALECT_SQLITE:
         return str(settings.graph_db_file)
     return f"{settings.MEMGRAPH_HOST}:{settings.MEMGRAPH_PORT}"
-
-
-def _ollama_models(base_url: str) -> list[str] | None:
-    """The models an Ollama server has pulled, or None if none answered."""
-    try:
-        with httpx.Client(timeout=settings.OLLAMA_HEALTH_TIMEOUT) as client:
-            response = client.get(join_endpoint_path(base_url, cs.OLLAMA_HEALTH_PATH))
-    except httpx.HTTPError:
-        return None
-    if response.status_code != cs.HTTP_OK:
-        return None
-    try:
-        payload = response.json()
-    except ValueError:
-        # Something other than Ollama is listening on the port.
-        return None
-    models = payload.get("models") if isinstance(payload, dict) else None
-    if not isinstance(models, list):
-        return None
-    return [
-        str(entry.get(cs.OLLAMA_TAGS_NAME))
-        for entry in models
-        if isinstance(entry, dict) and entry.get(cs.OLLAMA_TAGS_NAME)
-    ]
-
-
-def _ollama_has_model(pulled: list[str], model_id: str) -> bool:
-    # An untagged name is what Ollama resolves to `:latest`; a tagged one
-    # names exactly one pull.
-    wanted = {model_id}
-    if cs.OLLAMA_TAG_SEPARATOR not in model_id:
-        wanted.add(f"{model_id}{cs.OLLAMA_TAG_SEPARATOR}{'latest'}")
-    return any(name in wanted for name in pulled)
 
 
 class HealthChecker:
@@ -261,107 +225,6 @@ class HealthChecker:
                 except Exception as e:
                     logger.warning(f"Failed to close Memgraph connection: {e}")
 
-    def check_model_role(self, role: cs.ModelRole) -> HealthCheckResult:
-        """Whether the runtime would accept this role's model credentials.
-
-        Judged by the same call `cgr start` makes before it runs
-        (`ModelConfig.validate_api_key`), so this check and the start-up
-        gate cannot disagree: a local model needs no key, a provider's
-        own key variable counts where the runtime accepts it, and a
-        missing key is named by the variable the runtime reads
-        (issue #1910).
-        """
-        role_name = cs.HEALTH_MODEL_ROLE_NAMES.get(role.value, role.value)
-        try:
-            config = (
-                settings.active_orchestrator_config
-                if role == cs.ModelRole.ORCHESTRATOR
-                else settings.active_cypher_config
-            )
-        except ValueError as e:
-            # A half-configured role is refused by `cgr start` too; doctor
-            # reports it as a failed check instead of crashing on it.
-            return HealthCheckResult(
-                name=cs.HEALTH_CHECK_MODEL_MISCONFIGURED.format(role=role_name),
-                passed=False,
-                message=cs.HEALTH_CHECK_MODEL_MISCONFIGURED_MSG,
-                error=str(e),
-            )
-        label = {
-            "role": role_name,
-            "provider": config.provider,
-            "model": config.model_id,
-        }
-        try:
-            config.validate_api_key(role)
-        except ex.UnknownProviderError as e:
-            # No key fixes a provider nothing serves (issue #2897).
-            return HealthCheckResult(
-                name=cs.HEALTH_CHECK_MODEL_MISCONFIGURED.format(role=role_name),
-                passed=False,
-                message=cs.HEALTH_CHECK_MODEL_MISCONFIGURED_MSG,
-                error=str(e),
-            )
-        except ValueError:
-            role_var = f"{role.value.upper()}_API_KEY"
-            # The gate accepts a provider-owned variable for some providers;
-            # read its map rather than restating the rule here.
-            provider_var = PROVIDER_ENV_KEYS.get(config.provider.lower())
-            error = (
-                f"Set {role_var} (or {provider_var}) in your environment or .env file, or choose a local model."
-                if provider_var
-                else f"Set {role_var} in your environment or .env file, or choose a local model."
-            )
-            return HealthCheckResult(
-                name="{role} model not ready ({provider}:{model})".format(**label),
-                passed=False,
-                message="API key not set",
-                error=error,
-            )
-        if config.provider.lower() == cs.Provider.OLLAMA:
-            return self._check_ollama_model(config, role, label)
-        # Key-based providers are not called over the network here: what
-        # passed is the credentials, and the name says so (#2423).
-        return HealthCheckResult(
-            name="{role} model credentials present ({provider}:{model})".format(
-                **label
-            ),
-            passed=True,
-            message=f"Credentials accepted for {config.provider}",
-        )
-
-    def _check_ollama_model(
-        self, config: ModelConfig, role: cs.ModelRole, label: dict[str, str]
-    ) -> HealthCheckResult:
-        """Ready only when Ollama answers and has the model (#2423).
-
-        Ollama needs no key, so the credential rule alone passed with no
-        server running and no model pulled.
-        """
-        base_url = strip_v1_suffix(config.endpoint or settings.ollama_endpoint)
-        pulled = _ollama_models(base_url)
-        if pulled is None:
-            return HealthCheckResult(
-                name="{role} model not reachable ({provider}:{model})".format(**label),
-                passed=False,
-                message="Ollama not reachable",
-                error="Nothing answering as Ollama at {url}. Install and start Ollama, set OLLAMA_BASE_URL, or set {role}_PROVIDER and {role}_MODEL to another provider.".format(
-                    url=base_url, role=role.value.upper()
-                ),
-            )
-        if not _ollama_has_model(pulled, config.model_id):
-            return HealthCheckResult(
-                name="{role} model not pulled ({provider}:{model})".format(**label),
-                passed=False,
-                message="Model not pulled",
-                error=f"Run: ollama pull {config.model_id}",
-            )
-        return HealthCheckResult(
-            name="{role} model ready ({provider}:{model})".format(**label),
-            passed=True,
-            message=f"Ollama at {base_url} has the model",
-        )
-
     def check_tree_sitter_grammars(self) -> HealthCheckResult:
         """Whether every supported language's grammar is installed (#2905).
 
@@ -385,9 +248,6 @@ class HealthChecker:
                 languages=cs.HEALTH_CHECK_GRAMMARS_LIST_SEPARATOR.join(missing)
             ),
         )
-
-    def check_model_roles(self) -> list[HealthCheckResult]:
-        return [self.check_model_role(role) for role in cs.ModelRole]
 
     def check_external_tool(
         self, tool_name: str, command: str | None = None
@@ -533,7 +393,6 @@ class HealthChecker:
             self.results.append(self.check_docker())
         self.results.append(self.check_memgraph_connection())
         self.results.extend(self.check_graph_integrity())
-        self.results.extend(self.check_model_roles())
         self.results.append(self.check_tree_sitter_grammars())
         for tool_name, cmd in cs.HEALTH_CHECK_EXTERNAL_TOOLS:
             self.results.append(self.check_external_tool(tool_name, cmd))

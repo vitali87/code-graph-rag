@@ -47,10 +47,7 @@ def no_stack(monkeypatch: pytest.MonkeyPatch) -> Iterator[MagicMock]:
         memgraph_endpoint=STACK_MEMGRAPH,
         qdrant_endpoint="127.0.0.1:6333",
     )
-    with (
-        patch("codebase_rag.cli.StackManager") as manager,
-        patch("codebase_rag.cli._update_and_validate_models"),
-    ):
+    with patch("codebase_rag.cli.StackManager") as manager:
         manager.return_value.status.return_value = stopped
         yield manager
 
