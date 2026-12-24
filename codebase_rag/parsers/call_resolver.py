@@ -4420,6 +4420,93 @@ class CallResolver:
             return self._rust_scoped_use_type(target, module_qn, module_qn)
         return self._rust_scope_type(f"{module_qn}{cs.SEPARATOR_DOT}{path}")
 
+    def rust_associated_targets(
+        self,
+        owner: str,
+        trait: str | None,
+        item: str,
+        bounds: dict[str, list[str]],
+        module: str,
+        caller: str,
+        class_context: str | None,
+    ) -> list[str] | None:
+        """None leaves an ordinary type path to the existing resolver.
+        An empty answer for a parameter or qualified path is final (#3107).
+        """
+        if trait is None and owner not in bounds:
+            return None
+
+        registry = self.function_registry
+        targets: set[str] = set()
+        spellings = [trait] if trait is not None else bounds[owner]
+        for spelling in spellings:
+            bound = self._rust_associated_type(spelling, module, caller)
+            if not bound:
+                continue
+            if trait is not None and owner not in bounds:
+                concrete = (
+                    class_context
+                    if owner == cs.RS_SELF_TYPE
+                    else self._rust_associated_type(owner, module, caller)
+                )
+                if concrete and (
+                    methods := self._rust_qualified_impl(concrete, bound, item)
+                ):
+                    return methods
+            if registry.get(bound) != NodeType.INTERFACE:
+                continue
+            # A bound such as Key: Value can inherit the requested item.
+            # Several bounds can also reach the very same declaration.
+            for ancestor in self._mro(bound):
+                candidate = f"{ancestor}{cs.SEPARATOR_DOT}{item}"
+                if (
+                    registry.get(ancestor) == NodeType.INTERFACE
+                    and registry.get(candidate) == NodeType.METHOD
+                ):
+                    targets.update(registry.variants(candidate))
+        return sorted(targets)
+
+    def _rust_associated_type(
+        self, path: str, module: str, caller: str | None = None
+    ) -> str | None:
+        if caller:
+            scoped = (
+                self._rust_inline_path_type(path, module, caller)
+                if cs.SEPARATOR_DOUBLE_COLON in path
+                else self._rust_scoped_type(path, module, caller)
+            )
+            if scoped is not None:
+                return scoped
+        # Even when one side is a primitive or a prelude trait, a local
+        # impl on that type or of that trait can own the method.
+        return self._rust_written_type(path, module) or (
+            path if path in cs.RS_PRELUDE_NAMES else None
+        )
+
+    def _rust_qualified_impl(self, concrete: str, trait: str, item: str) -> list[str]:
+        # An inherent method or a second trait's override can share the
+        # same owner AND method name. Match both paths on each impl, even
+        # for methods in a different module, before considering a default.
+        registry = self.function_registry
+        paths = self.import_processor.rust_impl_trait_paths
+        targets: set[str] = set()
+        for qn in registry.find_ending_with(item):
+            owner = qn.rpartition(cs.SEPARATOR_DOT)[0]
+            module = owner.rpartition(cs.SEPARATOR_DOT)[0]
+            for variant in registry.variants(qn):
+                if (
+                    (written := paths.get(variant))
+                    and self._rust_associated_type(written, module) == trait
+                    and any(
+                        self._rust_associated_type(path, module) == concrete
+                        for path in self.import_processor.rust_impl_self_paths.get(
+                            variant, ()
+                        )
+                    )
+                ):
+                    targets.add(variant)
+        return sorted(targets)
+
     def _rust_impl_on_external_type(
         self, owner: str, method_qn: str | None = None
     ) -> bool:

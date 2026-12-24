@@ -554,22 +554,22 @@ class RustTypeInferenceEngine:
         # Only a plain identifier binds a substitutable parameter name: a
         # where-clause left side like `Self::Item` or `Vec<M>` constrains a
         # projection, not a bare parameter.
-        if (
-            name_node is None
-            or name_node.type != cs.TS_TYPE_IDENTIFIER
-            or bounds_node is None
-        ):
+        if name_node is None or name_node.type != cs.TS_TYPE_IDENTIFIER:
             return
         name = safe_decode_text(name_node)
         if not name:
+            return
+        # A parameter without a resolvable bound still shadows other types
+        # of the same name. T::item must stop here even for T: Send (#3107).
+        merged.setdefault(name, [])
+        if bounds_node is None:
             return
         spellings = [
             spelling
             for child in bounds_node.children
             if (spelling := self._bound_spelling(child))
         ]
-        if spellings:
-            merged.setdefault(name, []).extend(spellings)
+        merged[name].extend(spellings)
 
     def _bound_spelling(self, node: Node) -> str | None:
         # A bound's usable spelling: a bare trait name as-is, a scoped path

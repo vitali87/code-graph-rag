@@ -265,6 +265,7 @@ class _CallScanContext:
     factory_aliases: dict[str, tuple[str, bool]] | None = None
     cpp_local_aliases: dict[str, list[tuple[str, int, int]]] | None = None
     php_scope_classes: php_class_names.ScopeCache | None = None
+    rust_bounds: dict[str, list[str]] | None = None
     cpp_indirection: dict[str, int] | None = None
     py_flow: FlowBindings | None = None
     py_param_types: dict[str, str] | None = None
@@ -6130,7 +6131,18 @@ class CallProcessor:
             return None
         if not _macro_turbofish_reaches_args(ident):
             return None
-        return self._macro_call_name(ident)
+        name = self._macro_call_name(ident)
+        if name and name.startswith(cs.RS_SELF_TYPE + cs.SEPARATOR_DOUBLE_COLON):
+            # Self in a macro definition depends on the expansion site.
+            # It cannot name a nearby tuple or array implementation (#3107).
+            parent = ident.parent
+            while parent:
+                if parent.type == cs.TS_RS_MACRO_DEFINITION:
+                    return None
+                if parent.type in (cs.TS_RS_IMPL_ITEM, cs.TS_RS_TRAIT_ITEM):
+                    break
+                parent = parent.parent
+        return name
 
     def _get_call_target_name(
         self, call_node: Node, language: cs.SupportedLanguage | None = None
@@ -7723,10 +7735,34 @@ class CallProcessor:
                 )
             self._record_python_chained_call(ctx, call_node)
             return
+        if (
+            ctx.language == cs.SupportedLanguage.RUST
+            and self._ingest_rust_associated_call(ctx, call_node, call_name)
+        ):
+            return
         if ctx.language == cs.SupportedLanguage.SQL:
             self._ingest_sql_routine_call(ctx, call_name)
             return
         self._ingest_named_call(ctx, call_node, call_name)
+
+    def _ingest_rust_associated_call(
+        self, ctx: _CallScanContext, node: Node, call_name: str
+    ) -> bool:
+        if not (path := rs_utils.associated_call(node, call_name)):
+            return False
+        if ctx.rust_bounds is None:
+            inference = self._resolver.type_inference.rust_type_inference
+            ctx.rust_bounds = inference.collect_generic_bounds(ctx.caller_node)
+        targets = self._resolver.rust_associated_targets(
+            *path, ctx.rust_bounds, ctx.module_qn, ctx.caller_qn, ctx.class_context
+        )
+        if targets is None:
+            return False
+        if len(targets) > 1:
+            self._resolution = cs.EdgeResolution.OVERLOAD
+        for target in targets:
+            self._emit_callee_target(ctx, cs.NodeLabel.METHOD, target)
+        return True
 
     def _ingest_sql_routine_call(self, ctx: _CallScanContext, call_name: str) -> None:
         self._link_sql_routine(ctx.module_qn, ctx.caller_spec, call_name)
