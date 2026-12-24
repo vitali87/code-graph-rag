@@ -75,6 +75,7 @@ from .language_spec import (
 from .name_partners import DiscardingIngestor, NamePartners
 from .parser_fingerprint import compute_parser_fingerprint
 from .parser_loader import COMBINED_FUNC_CLASS_IMPORT_QUERIES
+from .parsers import django_routes
 from .parsers import utils as parser_utils
 from .parsers.ast_grep_tier import AstGrepTier
 from .parsers.c_header import c_header_root
@@ -5182,7 +5183,7 @@ class GraphUpdater:
         if not self.capture.rel_enabled(cs.RelationshipType.EXPOSES):
             return
         dp = self.factory.definition_processor
-        known_files = self._python_module_files()
+        known_files, inventory_complete = self._python_module_files_checked()
         if only is None:
             module_files = known_files
             module_asts = self._python_module_asts(module_files)
@@ -5203,7 +5204,10 @@ class GraphUpdater:
                     entries, only, known_files, module_asts
                 )
             )
-        if not entries:
+        django = self._django_routes(
+            known_files, module_asts, only, inventory_complete=inventory_complete
+        )
+        if not entries and not django:
             return
         self._drop_stale_handler_exposes(
             [qn for _label, qn, _decorators, _module in entries]
@@ -5230,7 +5234,149 @@ class GraphUpdater:
                 module_qn=module_qn,
                 prefix_resolver=registry.mount_prefixes,
             )
+        for endpoint in django:
+            _emit_endpoint(
+                self._sink,
+                endpoint.label,
+                endpoint.handler,
+                endpoint.identity,
+                origin=django_routes.ORIGIN,
+            )
         dp.pending_endpoints.clear()
+
+    def _previous_django_handlers(self) -> tuple[list[str], bool]:
+        if not isinstance(self.ingestor, QueryProtocol):
+            return [], True
+        try:
+            rows = self.ingestor.fetch_all(
+                django_routes.CYPHER_PREVIOUS,
+                {cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT},
+            )
+        except Exception:
+            self._exposes_cleanup_skipped = True
+            return [], False
+        return (
+            [
+                qn
+                for row in self._owned_rows(rows, cs.KEY_QUALIFIED_NAME)
+                if isinstance(qn := row.get(cs.KEY_QUALIFIED_NAME), str)
+            ],
+            True,
+        )
+
+    def _should_skip_django_scan(
+        self,
+        known: Mapping[str, Path],
+        loaded: Mapping[str, Node],
+        previous: list[str],
+        previous_ok: bool,
+    ) -> bool:
+        if previous or not previous_ok:
+            return False
+        has_candidate, unreadable = self._has_django_candidate(known, loaded)
+        if unreadable:
+            self._mark_unreadable_for_retry(unreadable)
+            self._exposes_cleanup_skipped = True
+        return not has_candidate
+
+    def _load_django_asts(
+        self,
+        known: Mapping[str, Path],
+        loaded: Mapping[str, Node],
+        only: set[str] | None,
+    ) -> tuple[dict[str, Node], list[str]]:
+        asts = dict(loaded)
+        if only is not None:
+            asts.update(
+                self._python_module_asts(
+                    {qn: p for qn, p in known.items() if qn not in asts}
+                )
+            )
+        unreadable_sources = self._unreadable_python_keys(known, asts)
+        if unreadable_sources:
+            self._mark_unreadable_for_retry(unreadable_sources)
+            self._exposes_cleanup_skipped = True
+        return asts, unreadable_sources
+
+    def _django_routes(
+        self,
+        known: Mapping[str, Path],
+        loaded: Mapping[str, Node],
+        only: set[str] | None,
+        *,
+        inventory_complete: bool = True,
+    ) -> list[django_routes.Endpoint]:
+        # An include may refer to another URLconf by a string, with no
+        # Python import to follow. A prefix edit moves every view below it.
+        previous, previous_ok = self._previous_django_handlers()
+        if only is not None and not inventory_complete:
+            self._exposes_cleanup_skipped = True
+            return []
+        if only is not None and self._should_skip_django_scan(
+            known, loaded, previous, previous_ok
+        ):
+            return []
+        asts, unreadable_sources = self._load_django_asts(known, loaded, only)
+        endpoints, complete = django_routes.collect_checked(
+            {
+                qn: root
+                for qn, root in asts.items()
+                if not self._is_test_module(known.get(qn))
+            },
+            _package_modules(known),
+        )
+        can_cleanup = complete and inventory_complete and not unreadable_sources
+        if not can_cleanup:
+            self._exposes_cleanup_skipped = True
+        if previous and can_cleanup:
+            self._drop_stale_exposes(django_routes.CYPHER_DROP, {"qns": previous})
+        return endpoints
+
+    def _rel_key_for_path(self, path: Path) -> str | None:
+        try:
+            return path.relative_to(self.repo_path).as_posix()
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _path_present_on_disk(path: Path) -> bool:
+        return not _vanished(path)
+
+    def _unreadable_python_keys(
+        self, known: Mapping[str, Path], asts: Mapping[str, Node]
+    ) -> list[str]:
+        keys: list[str] = []
+        for qn, path in known.items():
+            if qn in asts or self._is_test_module(path):
+                continue
+            if self._path_present_on_disk(path) and (
+                rel := self._rel_key_for_path(path)
+            ):
+                keys.append(rel)
+        return sorted(keys)
+
+    def _check_django_candidate_file(self, path: Path, unreadable: list[str]) -> bool:
+        if (entry := self.ast_cache.cache.get(path)) is not None:
+            return django_routes.candidate(entry[0])
+        raw = _read_bytes_or_none(path)
+        if raw is not None:
+            return django_routes.has_candidate_bytes(raw)
+        if self._path_present_on_disk(path) and (rel := self._rel_key_for_path(path)):
+            unreadable.append(rel)
+        return False
+
+    def _has_django_candidate(
+        self, known: Mapping[str, Path], loaded: Mapping[str, Node]
+    ) -> tuple[bool, list[str]]:
+        if any(django_routes.candidate(root) for root in loaded.values()):
+            return True, []
+        unreadable: list[str] = []
+        for qn, path in known.items():
+            if qn in loaded or self._is_test_module(path):
+                continue
+            if self._check_django_candidate_file(path, unreadable):
+                return True, unreadable
+        return False, sorted(unreadable)
 
     def _scoped_module_closure(
         self, only: set[str], known: Mapping[str, Path]
@@ -5761,6 +5907,9 @@ class GraphUpdater:
         return out
 
     def _python_module_files(self) -> dict[str, Path]:
+        return self._python_module_files_checked()[0]
+
+    def _python_module_files_checked(self) -> tuple[dict[str, Path], bool]:
         # Re-parsed files first; on an incremental run the unchanged modules
         # come back from the graph's Module nodes.
         dp = self.factory.definition_processor
@@ -5769,9 +5918,10 @@ class GraphUpdater:
             for qn, path in dp.module_qn_to_file_path.items()
             if path.suffix == ".py"
         }
-        for qn, path in self._graph_python_modules():
+        graph_modules, ok = self._load_graph_python_modules()
+        for qn, path in graph_modules:
             files.setdefault(qn, path)
-        return files
+        return files, ok
 
     def _python_module_asts(self, files: Mapping[str, Path]) -> dict[str, Node]:
         # Loaded through the disk-backed AST cache.
@@ -5783,13 +5933,16 @@ class GraphUpdater:
         return asts
 
     def _graph_python_modules(self) -> list[tuple[str, Path]]:
+        return self._load_graph_python_modules()[0]
+
+    def _load_graph_python_modules(self) -> tuple[list[tuple[str, Path]], bool]:
         if not isinstance(self.ingestor, QueryProtocol):
-            return []
+            return [], True
         params = {cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT}
         try:
             rows = list(self.ingestor.fetch_all(CYPHER_PROJECT_PY_MODULES, params))
         except Exception:
-            return []
+            return [], False
         out: list[tuple[str, Path]] = []
         for row in rows:
             if not isinstance(row, dict):
@@ -5798,7 +5951,7 @@ class GraphUpdater:
             # `svc.` also selects `svc.v2`'s modules (issues #2126, #1991).
             if isinstance(qn, str) and isinstance(rel_path, str) and self._owns(qn):
                 out.append((qn, self.repo_path / rel_path))
-        return out
+        return out, True
 
     def _link_endpoint_resources(self) -> None:
         # After flush_all so this run's Resource nodes are queryable; NETWORK

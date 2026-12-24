@@ -2121,6 +2121,10 @@ MERGE_KEY_PROPS_BY_REL: dict[str, tuple[str, ...]] = {
     RelationshipType.IMPLEMENTS.value: (KEY_LINE, KEY_COL),
     RelationshipType.ACCEPTS.value: (KEY_LINE, KEY_COL),
     RelationshipType.RETURNS.value: (KEY_LINE, KEY_COL),
+    # Keep Django URLconf EXPOSES edges distinct from decorator/call-registered
+    # EXPOSES edges on the same (handler, resource) pair so removing a Django
+    # mount leaves another framework's exposure intact (PR #4123).
+    RelationshipType.EXPOSES.value: ("django_urlconf",),
 }
 
 NODE_UNIQUE_CONSTRAINTS: dict[str, str] = {
