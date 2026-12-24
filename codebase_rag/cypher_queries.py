@@ -1233,6 +1233,13 @@ def wrap_with_unwind(query: str) -> str:
     return f"UNWIND $batch AS row\n{query}"
 
 
+CYPHER_RETRIEVAL_HITS = """MATCH (n)
+WHERE n.qualified_name IN $qns
+RETURN n.qualified_name AS qualified_name, id(n) AS node_id,
+       labels(n)[0] AS label, n.path AS path
+ORDER BY qualified_name, label"""
+
+
 def build_nodes_by_ids_query(node_ids: list[int]) -> str:
     placeholders = ", ".join(f"${i}" for i in range(len(node_ids)))
     return f"""

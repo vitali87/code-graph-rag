@@ -31,6 +31,7 @@
   {"name": "mcp-overrides", "tool": "overrides", "arguments": {"qualified_name": "itsdangerous.src.itsdangerous.signer.SigningAlgorithm.get_signature"}},
   {"name": "mcp-resolve", "tool": "resolve", "arguments": {"target": "loads"}},
   {"name": "mcp-tests-reaching", "tool": "tests_reaching", "arguments": {"qualified_name": "itsdangerous.src.itsdangerous.encoding.base64_decode"}},
+  {"name": "mcp-intelligent-code-search", "tool": "intelligent_code_search", "arguments": {"natural_language_query": "Who calls want_bytes?", "plan": [{"step": 1, "type": "graph", "query": "resolve want_bytes"}, {"step": 2, "type": "graph", "query": "callers"}], "top_k": 3}},
   {"name": "mcp-context", "tool": "context", "arguments": {"target": "itsdangerous.src.itsdangerous.signer.Signer.sign", "budget_tokens": 1500}},
   {"name": "mcp-glosses", "tool": "glosses", "arguments": {"target": "itsdangerous.src.itsdangerous.encoding.want_bytes"}},
   {"name": "mcp-endpoints", "tool": "endpoints"},

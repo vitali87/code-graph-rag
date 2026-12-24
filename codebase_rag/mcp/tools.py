@@ -68,6 +68,8 @@ from codebase_rag.tools.file_reader import (
     read_file_text,
 )
 from codebase_rag.tools.file_writer import FileWriter, create_file_writer_tool
+from codebase_rag.tools.intelligent_retrieval import search_response
+from codebase_rag.tools.retrieval_plan import Hop
 from codebase_rag.tools.semantic_search import (
     create_get_function_source_tool,
     semantic_code_search,
@@ -81,6 +83,7 @@ from codebase_rag.types_defs import (
     DeleteProjectResult,
     DeleteProjectSuccessResult,
     GraphRowsPage,
+    JsonValue,
     ListProjectsErrorResult,
     ListProjectsResult,
     ListProjectsSuccessResult,
@@ -93,6 +96,7 @@ from codebase_rag.types_defs import (
     ReingestReport,
     ReingestToolResult,
     ResultRow,
+    RetrievalHopInput,
     SemanticSearchResult,
     StructuralReplaceChange,
 )
@@ -246,6 +250,7 @@ _GRAPH_READING_TOOLS = frozenset(cs.MCPToolName) - _NOT_GRAPH_READERS
 
 _READS_THE_GRAPH = frozenset(
     {
+        cs.MCPToolName.INTELLIGENT_CODE_SEARCH,
         cs.MCPToolName.RESOLVE,
         cs.MCPToolName.DEFINITION,
         cs.MCPToolName.CALLERS,
@@ -535,7 +540,10 @@ def _prop(
     *,
     default: str | int | float | bool | None = None,
     minimum: int | None = None,
-    items: dict[str, str] | None = None,
+    maximum: int | None = None,
+    min_items: int | None = None,
+    max_items: int | None = None,
+    items: dict[str, JsonValue] | None = None,
     additional_properties: dict[str, str] | None = None,
 ) -> MCPInputSchemaProperty:
     spec = MCPInputSchemaProperty(type=kind, description=description)
@@ -543,6 +551,12 @@ def _prop(
         spec["default"] = default
     if minimum is not None:
         spec["minimum"] = minimum
+    if maximum is not None:
+        spec["maximum"] = maximum
+    if min_items is not None:
+        spec["minItems"] = min_items
+    if max_items is not None:
+        spec["maxItems"] = max_items
     if items is not None:
         spec["items"] = items
     if additional_properties is not None:
@@ -1022,6 +1036,43 @@ class MCPToolsRegistry:
                     P.DRY_RUN: _prop(td.MCP_PARAM_RENAME_DRY_RUN, S.BOOLEAN),
                 },
                 [P.QUALIFIED_NAME],
+                with_project=True,
+            ),
+            T.INTELLIGENT_CODE_SEARCH: self._tool(
+                T.INTELLIGENT_CODE_SEARCH,
+                self.intelligent_code_search,
+                {
+                    P.NATURAL_LANGUAGE_QUERY: _prop(
+                        td.MCP_PARAM_NATURAL_LANGUAGE_QUERY
+                    ),
+                    P.PLAN: _prop(
+                        td.MCP_PARAM_RETRIEVAL_PLAN,
+                        S.ARRAY,
+                        min_items=1,
+                        max_items=cs.RETRIEVAL_MAX_STEPS,
+                        items=Hop.model_json_schema(),
+                    ),
+                    P.TOP_K: _prop(
+                        td.MCP_PARAM_TOP_K,
+                        S.INTEGER,
+                        minimum=1,
+                        maximum=cs.RETRIEVAL_MAX_K,
+                        default=cs.RETRIEVAL_TOP_K,
+                    ),
+                    P.STOP_CONDITIONS: _prop(
+                        td.MCP_PARAM_RETRIEVAL_STOPS,
+                        S.ARRAY,
+                        max_items=2,
+                        items=dict(_STR_ITEMS),
+                    ),
+                    P.CONFIDENCE: _prop(
+                        td.MCP_PARAM_RETRIEVAL_CONFIDENCE,
+                        S.NUMBER,
+                        minimum=0,
+                        maximum=1,
+                    ),
+                },
+                [P.NATURAL_LANGUAGE_QUERY],
                 with_project=True,
             ),
             T.CONTEXT: self._tool(
@@ -3027,13 +3078,13 @@ class MCPToolsRegistry:
 
     # --- deterministic graph queries (issue #1523) -------------------------------
 
-    async def _graph_query(
+    async def _graph_query[T](
         self,
         tool: cs.MCPToolName,
         project: str | None,
-        run: Callable[[str], object],
+        run: Callable[[str], T],
         target: str | None = None,
-    ) -> object:
+    ) -> T | dict[str, JsonValue]:
         # Every path that reads the graph, the project check included, runs
         # under the ingestor lock so an index/update rebuild cannot tear the
         # read (issue #1471). A typo in `project` would otherwise read as a
@@ -3097,7 +3148,9 @@ class MCPToolsRegistry:
                 result = await _run_in_thread(run, project_name)
                 if target is not None and _found_nothing(result):
                     return await _run_in_thread(
-                        self._checked_target_result, project_name, target, result
+                        lambda: self._checked_target_result(
+                            project_name, target, result
+                        )
                     )
                 return result
         except Exception as e:
@@ -3214,14 +3267,14 @@ class MCPToolsRegistry:
             graph_query.did_you_mean(close) if close else cs.MCP_UNKNOWN_TARGET_HINT
         )
 
-    def _checked_target_result(
+    def _checked_target_result[T](
         self,
         project_name: str,
         target: str,
-        result: object,
+        result: T,
         *,
         owner_check: graph_query.OwnerCheck | None = None,
-    ) -> object:
+    ) -> T | dict[str, JsonValue]:
         if _found_nothing(result) and (
             unknown := self._unknown_target_error(
                 project_name, target, owner_check=owner_check
@@ -4433,6 +4486,29 @@ class MCPToolsRegistry:
             return await _run_in_thread(search_text, target_root, pattern, opts)
         except RepoSearchError as error:
             return {cs.DICT_KEY_ERROR: str(error)}
+
+    async def intelligent_code_search(
+        self,
+        natural_language_query: str,
+        plan: list[RetrievalHopInput] | None = None,
+        top_k: int = cs.RETRIEVAL_TOP_K,
+        stop_conditions: list[str] | None = None,
+        confidence: float | None = None,
+        project: str | None = None,
+    ) -> dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.INTELLIGENT_CODE_SEARCH,
+            project,
+            lambda name: search_response(
+                self.ingestor,
+                name,
+                natural_language_query,
+                plan,
+                top_k,
+                stop_conditions,
+                confidence,
+            ),
+        )
 
     async def context(
         self,

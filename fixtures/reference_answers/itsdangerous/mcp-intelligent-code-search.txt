@@ -1,0 +1,171 @@
+> tools/call intelligent_code_search {"natural_language_query": "Who calls want_bytes?", "plan": [{"query": "resolve want_bytes", "step": 1, "type": "graph"}, {"query": "callers", "step": 2, "type": "graph"}], "top_k": 3}
+isError: false
+--- text
+{
+  "project": "itsdangerous",
+  "status": "complete",
+  "hops": [
+    {
+      "step": 1,
+      "type": "graph",
+      "query": "resolve want_bytes",
+      "extract": "symbols",
+      "depends_on": [],
+      "status": "ok",
+      "extracted": [
+        "itsdangerous.src.itsdangerous.encoding.want_bytes"
+      ],
+      "results": [
+        {
+          "qualified_name": "itsdangerous.src.itsdangerous.encoding.want_bytes",
+          "node_id": <node_id>,
+          "path": "src/itsdangerous/encoding.py",
+          "label": "Function",
+          "steps": [
+            1
+          ],
+          "via": []
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "type": "graph",
+      "query": "callers",
+      "extract": "symbols",
+      "depends_on": [
+        1
+      ],
+      "status": "ok",
+      "extracted": [
+        "itsdangerous.src.itsdangerous.encoding.base64_decode",
+        "itsdangerous.src.itsdangerous.encoding.base64_encode",
+        "itsdangerous.src.itsdangerous.serializer.Serializer.__init__"
+      ],
+      "results": [
+        {
+          "qualified_name": "itsdangerous.src.itsdangerous.encoding.base64_decode",
+          "node_id": <node_id>,
+          "path": "src/itsdangerous/encoding.py",
+          "label": "Function",
+          "steps": [
+            2
+          ],
+          "via": [
+            "itsdangerous.src.itsdangerous.encoding.want_bytes"
+          ]
+        },
+        {
+          "qualified_name": "itsdangerous.src.itsdangerous.encoding.base64_encode",
+          "node_id": <node_id>,
+          "path": "src/itsdangerous/encoding.py",
+          "label": "Function",
+          "steps": [
+            2
+          ],
+          "via": [
+            "itsdangerous.src.itsdangerous.encoding.want_bytes"
+          ]
+        },
+        {
+          "qualified_name": "itsdangerous.src.itsdangerous.serializer.Serializer.__init__",
+          "node_id": <node_id>,
+          "path": "src/itsdangerous/serializer.py",
+          "label": "Method",
+          "steps": [
+            2
+          ],
+          "via": [
+            "itsdangerous.src.itsdangerous.encoding.want_bytes"
+          ]
+        }
+      ]
+    }
+  ],
+  "merged": [
+    {
+      "qualified_name": "itsdangerous.src.itsdangerous.encoding.want_bytes",
+      "node_id": <node_id>,
+      "path": "src/itsdangerous/encoding.py",
+      "label": "Function",
+      "steps": [
+        1
+      ],
+      "via": []
+    },
+    {
+      "qualified_name": "itsdangerous.src.itsdangerous.encoding.base64_decode",
+      "node_id": <node_id>,
+      "path": "src/itsdangerous/encoding.py",
+      "label": "Function",
+      "steps": [
+        2
+      ],
+      "via": [
+        "itsdangerous.src.itsdangerous.encoding.want_bytes"
+      ]
+    },
+    {
+      "qualified_name": "itsdangerous.src.itsdangerous.encoding.base64_encode",
+      "node_id": <node_id>,
+      "path": "src/itsdangerous/encoding.py",
+      "label": "Function",
+      "steps": [
+        2
+      ],
+      "via": [
+        "itsdangerous.src.itsdangerous.encoding.want_bytes"
+      ]
+    },
+    {
+      "qualified_name": "itsdangerous.src.itsdangerous.serializer.Serializer.__init__",
+      "node_id": <node_id>,
+      "path": "src/itsdangerous/serializer.py",
+      "label": "Method",
+      "steps": [
+        2
+      ],
+      "via": [
+        "itsdangerous.src.itsdangerous.encoding.want_bytes"
+      ]
+    }
+  ],
+  "final": [
+    {
+      "qualified_name": "itsdangerous.src.itsdangerous.encoding.base64_decode",
+      "node_id": <node_id>,
+      "path": "src/itsdangerous/encoding.py",
+      "label": "Function",
+      "steps": [
+        2
+      ],
+      "via": [
+        "itsdangerous.src.itsdangerous.encoding.want_bytes"
+      ]
+    },
+    {
+      "qualified_name": "itsdangerous.src.itsdangerous.encoding.base64_encode",
+      "node_id": <node_id>,
+      "path": "src/itsdangerous/encoding.py",
+      "label": "Function",
+      "steps": [
+        2
+      ],
+      "via": [
+        "itsdangerous.src.itsdangerous.encoding.want_bytes"
+      ]
+    },
+    {
+      "qualified_name": "itsdangerous.src.itsdangerous.serializer.Serializer.__init__",
+      "node_id": <node_id>,
+      "path": "src/itsdangerous/serializer.py",
+      "label": "Method",
+      "steps": [
+        2
+      ],
+      "via": [
+        "itsdangerous.src.itsdangerous.encoding.want_bytes"
+      ]
+    }
+  ]
+}

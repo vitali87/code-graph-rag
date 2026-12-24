@@ -6238,6 +6238,109 @@
       "needs_extra": null
     },
     {
+      "name": "intelligent_code_search",
+      "input_schema": {
+        "properties": {
+          "confidence": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          "natural_language_query": {
+            "type": "string"
+          },
+          "plan": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "depends_on": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "type": "integer"
+                      },
+                      "maxItems": 12,
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "extract": {
+                  "default": "symbols",
+                  "enum": [
+                    "symbols",
+                    "entity_ids",
+                    "file_paths"
+                  ],
+                  "type": "string"
+                },
+                "notes": {
+                  "default": "",
+                  "maxLength": 1024,
+                  "type": "string"
+                },
+                "query": {
+                  "maxLength": 1024,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "step": {
+                  "type": "integer"
+                },
+                "type": {
+                  "enum": [
+                    "graph",
+                    "semantic"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "step",
+                "type",
+                "query"
+              ],
+              "type": "object"
+            },
+            "maxItems": 12,
+            "minItems": 1,
+            "type": "array"
+          },
+          "project": {
+            "type": "string"
+          },
+          "stop_conditions": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2,
+            "type": "array"
+          },
+          "top_k": {
+            "default": 5,
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "natural_language_query"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
       "name": "list_directory",
       "input_schema": {
         "properties": {

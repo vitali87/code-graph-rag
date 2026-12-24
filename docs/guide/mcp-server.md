@@ -122,6 +122,7 @@ cgr daemon up
 | `edits_show` | List the most recent recorded edit transactions for this repository, newest first, with transaction IDs, timestamps, touched files, and verification status. Set `include_diff` to true to include each transaction's unified diff. |
 | `edits_undo` | Reverse the last `count` recorded edit transactions for this repository, newest first, stopping at the first file that changed on disk since it was edited. Re-ingests every restored or removed file into the graph so subsequent graph queries immediately see the reverted state. |
 | `list_directory` | List contents of a directory in the project. |
+| `intelligent_code_search` | Follow an ordered graph and semantic retrieval plan in one project. Returns per-hop results, merged provenance, final hits and any partial failure. Without a plan, try exact symbol lookup then semantic search. |
 | `semantic_search` | Performs a semantic search for functions based on a natural language query describing their purpose, returning a list of potential matches with similarity scores. Requires the 'semantic' extra to be installed. Pass `project` to restrict results to one indexed project; use list_projects for the available names. Omit it to search them all. |
 | `structural_search` | Search code structurally by AST pattern using ast-grep syntax (not text/regex). Returns file paths, line and column numbers, and the matched code. Requires the 'ast-grep' extra to be installed. |
 | `structural_replace` | Rewrite code structurally by AST pattern using ast-grep syntax. Metavariables captured by the pattern are substituted into the rewrite. Defaults to dry_run (returns a diff); set dry_run=false to write changes. Requires the 'ast-grep' extra to be installed. After a successful write on an indexed project, the touched files are re-ingested and a structural delta is appended to the result as JSON: symbols added, removed and renamed, callers left dangling, call sites passing too many arguments, signature changes with a verdict per call site, new duplicates of existing functions, new import cycles, and the tests reaching the edited symbols. A project that is not indexed appends nothing, and a failed analysis appends an error note instead of a delta. Read it before the next edit. |
@@ -184,6 +185,78 @@ like credentials (`.env`, private keys, `.git/config`, ...); export
 > What functions call UserService.create_user?
 > Update the login function to add rate limiting
 ```
+
+### Follow a search across several steps
+
+Use `intelligent_code_search` to mix graph lookups and semantic ranking in
+one indexed project. This request finds callers of `pay`, follows them back
+to their tests, then ranks functions in those test files. It also works in
+read-only mode. Semantic steps require the `semantic` extra and an index
+built with embeddings.
+
+```json
+{
+  "project": "shop",
+  "natural_language_query": "Which tests cover payment at checkout?",
+  "plan": [
+    {"step": 1, "type": "graph", "query": "resolve pay"},
+    {"step": 2, "type": "graph", "query": "callers"},
+    {"step": 3, "type": "graph", "query": "tests_reaching", "extract": "file_paths"},
+    {"step": 4, "type": "semantic", "query": "test charging a card at checkout"}
+  ]
+}
+```
+
+Read `final` for the last useful hits on each branch, `merged` for unique
+symbols with their step numbers and direct graph predecessors (`via`), and
+`hops` for individual results, scores, extracted values and failures.
+
+- Number 1–12 steps in order. Each depends on the previous one by default.
+  Use `"depends_on": []` to start an independent branch or `[1, 2]` to join
+  two branches. The server runs them in order under one graph read lock.
+- Start with a symbol, `resolve NAME`, `endpoints TEXT` (requires IO capture),
+  or a semantic description. Use `callers`, `callees`, `implementors`,
+  `overrides` or `tests_reaching` to traverse from previous hits. For a
+  first step, supply the symbol directly as in `callers pay`. Graph steps
+  accept these operations, never arbitrary Cypher.
+- For a following semantic step, `extract` defaults to `symbols` and appends
+  qualified names to its query. Use `file_paths` or `entity_ids` to keep
+  only matching candidates from a window of 100. Set `top_k` from 1 to 20
+  (default 5) to limit each step and the final list.
+- Optional `stop_conditions` include `"enough_results"` for a full step or
+  `"confidence>0.85"` for a semantic score above that threshold. The
+  planner's optional `confidence` (0–1) is reported separately.
+
+A failed or empty step blocks its dependents. Independent branches can
+still finish, and a partial result keeps earlier evidence. With no plan or
+no hits across the plan, the server tries the original question as a symbol
+lookup and then as a semantic search. Invalid plans sent directly are rejected.
+
+#### Connect a planner
+
+An MCP host can supply these steps itself or call
+`codebase_rag.mcp.client.planned_search` with two connected MCP sessions.
+
+```python
+from codebase_rag.mcp.client import planned_search
+
+reply = await planned_search(
+    server,
+    planner,
+    "plan_retrieval",
+    "Which tests cover payment at checkout?",
+    project="shop",
+)
+```
+
+Choose a planner tool (here `plan_retrieval`) that accepts `{"query": "..."}`
+and returns a JSON object containing `plan` and optionally `confidence`,
+`stop_conditions` and `notes`, as structured content or a single text block.
+Only the question goes to that tool. The host supplies the project and limit.
+A Sequential Thinking server that returns thoughts alone needs an adapter
+to produce this format. On timeout, an error or an invalid reply, the
+client asks the search server to use its local fallback. This helper starts
+no services and needs no new environment variables.
 
 ## LLM Provider Options
 

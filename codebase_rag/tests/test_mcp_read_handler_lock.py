@@ -45,6 +45,7 @@ _GRAPH_READERS = frozenset(
         "rank_root_causes",
         "list_projects",
         "semantic_search",
+        "intelligent_code_search",
         "query_code_graph",
         "get_code_snippet",
         # Duplicate detection spans several graph reads (fingerprints, then
@@ -514,8 +515,14 @@ def test_the_lock_detector_follows_only_pure_delegation() -> None:
     - The call must be on `self`. Following an arbitrary call would resolve any
       same-named function in the file, which is not the method being invoked.
     """
+
+    def method(source: str) -> ast.AsyncFunctionDef:
+        node = ast.parse(source).body[0]
+        assert isinstance(node, ast.AsyncFunctionDef)
+        return node
+
     methods = {
-        name: ast.parse(source).body[0]
+        name: method(source)
         for name, source in {
             "_run_ingest": (
                 "async def _run_ingest(self, fn):\n"
