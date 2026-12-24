@@ -137,10 +137,30 @@ def main(
     out_dir: Annotated[
         Path, typer.Option(help="Directory for imports_scores.csv and the diff json.")
     ] = Path(ec.DEFAULT_OUT_DIR),
+    language: Annotated[
+        ec.ImportLanguage,
+        typer.Option(
+            help="Import oracle to run. Python uses its top-level classification metric."
+        ),
+    ] = ec.ImportLanguage.PYTHON,
 ) -> None:
     target = target.resolve()
     project = project_name or target.name
     logger.info(ls.IMPORTS_TARGET.format(target=target, project=project))
+
+    if language != ec.ImportLanguage.PYTHON:
+        from .resolved_edges import IMPORT_METRICS, grade
+
+        grade(
+            ec.ResolvedLanguage(language.value),
+            target,
+            project,
+            out_dir,
+            IMPORT_METRICS,
+            ec.IMPORTS_SCORES_FILENAME,
+            ec.IMPORTS_DIFF_FILENAME,
+        )
+        return
 
     oracle = oracle_import_deps(target, project)
     logger.success(ls.IMPORTS_ORACLE_DONE.format(count=len(oracle)))

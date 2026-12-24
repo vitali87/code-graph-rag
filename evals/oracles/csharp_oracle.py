@@ -98,7 +98,9 @@ def _sdk_major(sdk_line: str) -> int:
 
 
 def _dll_fresh() -> bool:
-    return _DLL.is_file() and _DLL.stat().st_mtime >= _SOURCE.stat().st_mtime
+    return _DLL.is_file() and _DLL.stat().st_mtime >= max(
+        _SOURCE.stat().st_mtime, (_ORACLE_DIR / ec.RESOLVED_CS).stat().st_mtime
+    )
 
 
 def _ensure_built(dotnet: str) -> bool:

@@ -548,6 +548,7 @@ LUA_DIFF_FILENAME = "lua_diff.json"
 # label as a regression. The exclusion keeps that gap visible and honest.
 # Definitions nested inside a module are still graded — they are real nodes cgr
 # emits.
+RUBY_SUFFIX = ".rb"
 RUBY_SCORED_NODE_KINDS: tuple[cs.NodeLabel, ...] = (
     cs.NodeLabel.FUNCTION,
     cs.NodeLabel.METHOD,
@@ -789,7 +790,47 @@ CSHARP_SUPERTYPES_LABEL = "supertypes(simple-name)"
 TS_SUPERTYPES_LABEL = "supertypes(simple-name)"
 
 
+class ResolvedLanguage(StrEnum):
+    TYPESCRIPT = "typescript"
+    JAVA = "java"
+    CSHARP = "csharp"
+    GO = "go"
+
+
+class ImportLanguage(StrEnum):
+    PYTHON = "python"
+    TYPESCRIPT = "typescript"
+    JAVA = "java"
+    CSHARP = "csharp"
+    GO = "go"
+
+
+class ResolvedMetric(StrEnum):
+    INTERNAL = "imports-internal"
+    EXTERNAL = "imports-external"
+    IMPORTS = "imports"
+    BASES = "direct-bases"
+    SATISFACTION = "interface-satisfaction"
+    OVERRIDES = "overrides"
+    CALLS = "qualified-calls"
+    FLOW = "env-stdout"
+
+
+RESOLVED_LANGUAGE_HELP = "Compiler oracle for TypeScript, Java, C# or Go."
+RESOLVED_TITLE = "Resolved first-party edges and dependencies ({language})"
+RESOLVED_STEM = "resolved_{language}"
+RESOLVED_SCORES = "{stem}_scores.csv"
+RESOLVED_DIFF = "{stem}_diff.json"
+RESOLVED_TIMEOUT_S = 180
+RESOLVED_JAVA = "Resolved.java"
+RESOLVED_TS = "resolved.js"
+RESOLVED_GO = "go_resolved"
+RESOLVED_CS = "Resolved.cs"
+RESOLVED_MANIFEST = "sources.txt"
+
+
 class InheritanceLanguage(StrEnum):
+    GO = "go"
     PYTHON = "python"
     JAVA = "java"
     CPP = "cpp"
@@ -800,7 +841,7 @@ class InheritanceLanguage(StrEnum):
 INHERITANCE_LANGUAGE_HELP = (
     "Language to grade: python (ast oracle), java (javac oracle), "
     "cpp (libclang oracle), csharp (Roslyn oracle) or "
-    "typescript (tsc oracle)."
+    "typescript (tsc oracle), or go (interface satisfaction)."
 )
 
 INDEXING_DEFAULT_CORPUS = "django"
@@ -906,3 +947,21 @@ JARVIS_COLUMNS = ("category", "precision", "recall", "tp", "fp", "fn")
 JARVIS_HELP_CACHE = "Checkout of the dataset."
 JARVIS_HELP_OUT = "Where to write scores and diffs."
 JARVIS_HELP_CATEGORY = "Score one category only."
+
+DEFINITION_CASES = "definition_cases"
+DEFINITION_CASE_FILES = "*.toml"
+DEFINITION_LABEL = "definitions"
+DEFINITION_SCORES = "definition_scores.csv"
+DEFINITION_DIFF = "definition_diff.json"
+DEFINITION_TITLE = "Definition coverage against hand-labelled examples"
+DEFINITION_KINDS = frozenset(
+    {
+        cs.NodeLabel.FUNCTION,
+        cs.NodeLabel.METHOD,
+        cs.NodeLabel.CLASS,
+        cs.NodeLabel.INTERFACE,
+        cs.NodeLabel.TYPE,
+        cs.NodeLabel.ENUM,
+        cs.NodeLabel.SECTION,
+    }
+)

@@ -70,6 +70,24 @@ if (!string.IsNullOrEmpty(ignoreEnv))
 var root = args.Length > 0 ? args[0] : ".";
 var rootFull = Path.GetFullPath(root);
 
+static List<MetadataReference> RuntimeReferences()
+{
+    var tpa = (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string) ?? string.Empty;
+    var references = new List<MetadataReference>();
+    foreach (var asmPath in tpa.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+    {
+        try { references.Add(MetadataReference.CreateFromFile(asmPath)); }
+        catch { }
+    }
+    return references;
+}
+
+if (args.Length == 2)
+{
+    Resolved.Run(rootFull, args[1], RuntimeReferences());
+    return;
+}
+
 var files = new List<(string Rel, SyntaxNode Root, SyntaxTree Tree)>();
 foreach (var path in EnumerateCsFiles(rootFull, ignoredDirs))
 {
@@ -107,13 +125,7 @@ foreach (var (_, fileRoot, _) in files)
 // packages such as test frameworks are not referenced here) falls back to the
 // historical name-based counting so real first-party calls in those files are
 // not lost.
-var tpa = (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string) ?? string.Empty;
-var references = new List<MetadataReference>();
-foreach (var asmPath in tpa.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-{
-    try { references.Add(MetadataReference.CreateFromFile(asmPath)); }
-    catch { }
-}
+var references = RuntimeReferences();
 // SDK ImplicitUsings live in generated obj/GlobalUsings.g.cs, which the file
 // walk rightly skips; synthesize a global using for every in-source namespace
 // (plus the SDK defaults) so cross-project receivers resolve exactly as the
