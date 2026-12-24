@@ -33,7 +33,7 @@ bare identifier names a function of the registering scope or the module
 (issue #2521).
 
 Ceilings (each simply yields nothing, never a wrong template): sub-router
-mounting (``app.use('/prefix', router)``), a gorilla mux ``.Methods()``
+mounts with computed prefixes or in different modules, a gorilla mux ``.Methods()``
 argument that is not a literal verb or an ``http.Method<Verb>`` constant,
 factories and consts bound in a different module. A JS handler referenced
 through an import or an attribute, and a Go function literal (not a graph
@@ -53,6 +53,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from tree_sitter import Node
+
+    from .router_mounts import RouterMounts
 
 METHOD_ANY = "ANY"
 
@@ -202,6 +204,7 @@ class _ModuleEvidence:
     wrapper_bindings: frozenset[tuple[str, str, tuple[int, int] | None]]
     # (receiver type name, method name) for every module method declaration.
     module_methods: frozenset[tuple[str, str]]
+    mounts: RouterMounts
 
 
 def _literal_path(
@@ -267,6 +270,8 @@ def _receiver_is_framework(fn: Node, evidence: _ModuleEvidence) -> bool:
     receiver = fn.child_by_field_name(cs.TS_FIELD_OBJECT) or fn.child_by_field_name(
         cs.FIELD_OPERAND
     )
+    if receiver is not None and evidence.mounts.mounted(receiver):
+        return True
     if receiver is None or receiver.type not in (
         cs.TS_PY_IDENTIFIER,
         cs.TS_GO_IDENTIFIER,
@@ -897,9 +902,13 @@ def _collect_evidence(root: Node, language: cs.SupportedLanguage) -> _ModuleEvid
     methods: set[tuple[str, str]] = set()
     net_http = False
     stack = [root]
+    from .router_mounts import RouterMounts
+
     is_go = language is cs.SupportedLanguage.GO
+    mounts = RouterMounts(is_go)
     while stack:
         node = stack.pop()
+        mounts.observe(node)
         if is_go:
             net_http = (
                 _go_evidence(
@@ -917,6 +926,7 @@ def _collect_evidence(root: Node, language: cs.SupportedLanguage) -> _ModuleEvid
         for name, type_name, span in composites
         if type_name in types
     )
+    mounts.finish()
     return _ModuleEvidence(
         frozenset(declared),
         frozenset(receivers),
@@ -924,6 +934,7 @@ def _collect_evidence(root: Node, language: cs.SupportedLanguage) -> _ModuleEvid
         consts,
         wrappers,
         frozenset(methods),
+        mounts,
     )
 
 
@@ -960,7 +971,7 @@ def collect_route_registrations(
             stack.extend((child, inner) for child in node.named_children)
             continue
         if node.type == call_type:
-            out.extend(extract(node, scope, evidence))
+            out.extend(evidence.mounts.apply(node, extract(node, scope, evidence)))
         elif node.type == cs.TS_CLASS_DECLARATION and language in cs.JS_TS_LANGUAGES:
             out.extend(nest_routes(node))
         stack.extend((child, scope) for child in node.named_children)
