@@ -32,6 +32,7 @@ from .constants import (
     CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS,
     DEFINITION_NODE_LABELS,
     GLOSS_UNATTACHED_STATES,
+    INLINE_MODULE_PATH_PREFIX,
     KEY_FROM_MISSING,
     KEY_FROM_VAL,
     KEY_ROW_INDEX,
@@ -560,25 +561,30 @@ def _sweep_detached() -> str:
     )
 
 
-# The orphan prune's delete for a Folder whose directory is still on disk but
-# outside this project's walk (`.cgrignore`, `--exclude`; issue #2884). Folder
-# identity is the absolute path, so one checkout indexed under two names, or a
-# project nested in another, shares the node, and DETACH DELETE took it out of
-# the other project's tree too. This project's own containment edges go first
-# (from its Project or one of its Packages), then the Folder, only when no
-# other project still claims it. A Package under a longer registered name
-# (`demo.copy.pkg` beside `demo`) is that project's, so its edge stays: taken,
-# the claim check would find no other holder and delete the Folder from it.
-CYPHER_RELEASE_FOLDER = f"""
+# Files and folders are shared by absolute path. Release the current
+# project's own containment edges first. A Package under a longer name
+# (`demo.copy.pkg` beside `demo`) belongs to that project, so its edge
+# must stay for the subsequent claim check (#2884, #3650).
+def _release_entry(label: NodeLabel, relationship: RelationshipType) -> str:
+    return f"""
 OPTIONAL MATCH (longer:Project) WHERE longer.name STARTS WITH $project_prefix
 WITH collect(longer.name) AS nested
-MATCH (holder)-[r:CONTAINS_FOLDER]->(:Folder {{absolute_path: $path}})
+MATCH (holder)-[r:{relationship}]->(:{label} {{absolute_path: $path}})
 WHERE (holder:Project AND holder.name = $project_name)
 OR (holder:Package AND ({_belongs_to_named("holder")}))
 DELETE r
 """
+
+
+CYPHER_RELEASE_FOLDER = _release_entry(
+    NodeLabel.FOLDER, RelationshipType.CONTAINS_FOLDER
+)
+CYPHER_RELEASE_FILE = _release_entry(NodeLabel.FILE, RelationshipType.CONTAINS_FILE)
 CYPHER_DELETE_UNCLAIMED_FOLDER = (
     "MATCH (c:Folder {absolute_path: $path})\n" + _DELETE_UNLESS_CLAIMED_ELSEWHERE
+)
+CYPHER_DELETE_UNCLAIMED_FILE = (
+    "MATCH (c:File {absolute_path: $path})\n" + _DELETE_UNLESS_CLAIMED_ELSEWHERE
 )
 
 
@@ -2015,15 +2021,17 @@ WHERE a.qualified_name STARTS WITH $project_prefix
             AND NOT a.qualified_name STARTS WITH (longer_project + '.'))
 RETURN DISTINCT labels(a)[0] AS label, a.qualified_name AS qualified_name,
        a.name AS name, a.path AS path, a.start_line AS start_line,
-       a.end_line AS end_line, a.decorators AS decorators,
+       a.end_line AS end_line, a.decorated_start_line AS decorated_start_line,
+       a.decorators AS decorators,
        a.is_exported AS is_exported, b.qualified_name AS to_qn"""
 # Rust test classification inputs, fetched only when the walk reaches Rust.
-CYPHER_DELTA_RUST_MODULES = """MATCH (m:Module)
+# An inline `mod checks { ... }` has a synthesised path, not its file's.
+CYPHER_DELTA_RUST_MODULES = f"""MATCH (m:Module)
 WHERE m.qualified_name STARTS WITH $project_prefix
   AND ALL(longer_project IN $longer_project_prefixes
           WHERE m.qualified_name <> longer_project
             AND NOT m.qualified_name STARTS WITH (longer_project + '.'))
-  AND m.path ENDS WITH '.rs'
+  AND (m.path ENDS WITH '.rs' OR m.path STARTS WITH '{INLINE_MODULE_PATH_PREFIX}')
 RETURN labels(m)[0] AS label, m.qualified_name AS qualified_name, m.name AS name,
        m.path AS path, m.decorators AS decorators,
        m.rust_cfg_test_mods AS rust_cfg_test_mods,
