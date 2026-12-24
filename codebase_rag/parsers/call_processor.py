@@ -4004,6 +4004,7 @@ class CallProcessor:
                     cs.SupportedLanguage.CPP,
                     cs.SupportedLanguage.DART,
                     cs.SupportedLanguage.PHP,
+                    cs.SupportedLanguage.RUST,
                 )
                 and language not in _JS_TS_LANGUAGES
                 and not has_python_property_reads
@@ -4018,8 +4019,8 @@ class CallProcessor:
                 # (`run() { return () => 1; }`) gets its REFERENCES edge only
                 # when the class pass runs (issue #970), and PHP, where a
                 # method can store `[$this, 'm']` or a closure without any
-                # call node (issue #3117). These passes run per caller inside
-                # class processing, so they proceed.
+                # call node (issue #3117). Rust impl methods may also store
+                # fn items without calling anything (#3076).
                 return
             field_initializer_starts = self._process_calls_in_classes(
                 root_node,
@@ -4295,7 +4296,6 @@ class CallProcessor:
             self._ingest_go_module_references(root_node, module_qn, language, queries)
         if language in _C_FAMILY_LANGUAGES:
             self._ingest_table_references(module_qn)
-        if language == cs.SupportedLanguage.C:
             # A file-scope ops table or hook struct (`static hooks_t h = {
             # my_alloc, my_free };`) is wired when the program loads, often in
             # a file that makes no call at all.
@@ -4304,6 +4304,7 @@ class CallProcessor:
                 (cs.NodeLabel.MODULE, cs.KEY_QUALIFIED_NAME, module_qn),
                 module_qn,
                 self._flow_scope_boundaries(queries[language][cs.QUERY_CONFIG]),
+                cpp=language == cs.SupportedLanguage.CPP,
             )
         if language in _JS_TS_LANGUAGES:
             # A module-scope JSX element (export default <App />) can sit
@@ -7327,6 +7328,8 @@ class CallProcessor:
             cs.SupportedLanguage.PYTHON,
             cs.SupportedLanguage.GO,
             cs.SupportedLanguage.PHP,
+            cs.SupportedLanguage.CSHARP,
+            cs.SupportedLanguage.RUST,
         ):
             # A PHP closure is registered, but it gets no caller pass. Keep
             # walking through it so a function stored inside it is still
@@ -7459,12 +7462,14 @@ class CallProcessor:
                 module_qn,
                 self._flow_scope_boundaries(queries[language][cs.QUERY_CONFIG]),
             )
-        if language == cs.SupportedLanguage.C and caller_type != cs.NodeLabel.MODULE:
+        if language in _C_FAMILY_LANGUAGES and caller_type != cs.NodeLabel.MODULE:
             self._ingest_c_function_value_references(
                 caller_node,
                 caller_spec,
                 module_qn,
                 self._flow_scope_boundaries(queries[language][cs.QUERY_CONFIG]),
+                cpp=language == cs.SupportedLanguage.CPP,
+                class_context=class_context,
             )
         if language == cs.SupportedLanguage.CPP:
             self._ingest_cpp_braced_return_instantiations(
@@ -11875,9 +11880,61 @@ class CallProcessor:
                 node, module_qn
             ):
                 continue
-            if rhs_field := _ASSIGNMENT_RHS_FIELDS.get(node.type):
+            if language == cs.SupportedLanguage.CSHARP:
+                if group := csharp_utils.assigned_method_group(node):
+                    self._site_node, name = group
+                    self._emit_csharp_method_group(
+                        self._site_node,
+                        name,
+                        caller_spec,
+                        module_qn,
+                        local_var_types,
+                        caller_qn,
+                        ensure_rel,
+                        cs.RelationshipType.REFERENCES,
+                    )
+            elif language == cs.SupportedLanguage.RUST:
+                if path := rs_utils.assigned_function_path(node):
+                    self._rust_stored_function(scope, path)
+            elif rhs_field := _ASSIGNMENT_RHS_FIELDS.get(node.type):
                 self._ingest_assignment_rhs(node, rhs_field, scope, language)
             stack.extend(node.children)
+
+    def _rust_stored_function(self, scope: _RefEmitScope, path: Node) -> None:
+        name = safe_decode_text(path)
+        if not name:
+            return
+        resolved = scope.resolve_func(
+            name,
+            scope.module_qn,
+            scope.local_var_types,
+            scope.class_context,
+            scope.caller_qn,
+            scope.language,
+            call_point=path.start_byte,
+        )
+        if (
+            not resolved
+            or self._resolver.last_resolution == cs.EdgeResolution.HEURISTIC
+        ):
+            return
+        kind, target = resolved
+        if (
+            kind not in (NodeType.FUNCTION, NodeType.METHOD)
+            or target not in self._resolver.function_registry
+            or rs_utils.path_is_local(path, name)
+        ):
+            return
+        self._site_node = path
+        self._emit_callback_targets(
+            scope.caller_spec,
+            kind,
+            target,
+            cs.RelationshipType.REFERENCES,
+            scope.ensure_rel,
+            scope.module_qn,
+            scope.language,
+        )
 
     def _ingest_assignment_rhs(
         self,
@@ -12535,15 +12592,34 @@ class CallProcessor:
         caller_spec: tuple[str, str, str],
         module_qn: str,
         boundary_types: frozenset[str],
+        *,
+        cpp: bool = False,
+        class_context: str | None = None,
     ) -> None:
         # C's callbacks, vtables and ops tables store a function in a pointer
         # and call it through the pointer, a call the graph never sees (issue
         # #2529). The site that stores it references it instead, as Go's func
         # maps and C#/Dart's passed method groups do, so the REFERENCES edge
         # keeps it reachable for dead-code and the call graph.
-        for ident in c_function_value_identifiers(scope_node, boundary_types):
+        for ident in c_function_value_identifiers(
+            scope_node, boundary_types, stored_only=cpp
+        ):
             name = safe_decode_text(ident)
             if not name:
+                continue
+            if cpp:
+                if ident.type == cs.TS_CPP_IDENTIFIER and (
+                    name in cpp_utils.cpp_enclosing_function_value_names(ident)
+                    or name in local_enumerator_names(ident)
+                ):
+                    continue
+                targets, resolution = self._cpp_stored_targets(
+                    ident, name, module_qn, class_context, caller_spec[2]
+                )
+                if targets:
+                    self._emit_stored_function_targets(
+                        ident, caller_spec, targets, resolution
+                    )
                 continue
             targets, resolution = self._c_function_value_targets(name, module_qn)
             # A parameter, local or local enumeration constant of that name
@@ -12557,14 +12633,70 @@ class CallProcessor:
                 or name in local_enumerator_names(ident)
             ):
                 continue
-            self._site_node = ident
-            self._resolution = resolution
-            for target_qn in targets:
+            self._emit_stored_function_targets(ident, caller_spec, targets, resolution)
+
+    def _emit_stored_function_targets(
+        self,
+        ident: Node,
+        caller_spec: tuple[str, str, str],
+        targets: list[str],
+        resolution: str,
+    ) -> None:
+        self._site_node = ident
+        self._resolution = resolution
+        for target_qn in targets:
+            kind = self._resolver.function_registry.get(target_qn)
+            if kind in (NodeType.FUNCTION, NodeType.METHOD):
                 self._emit_rel(
                     caller_spec,
                     cs.RelationshipType.REFERENCES,
-                    (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, target_qn),
+                    (cs.NodeLabel(kind.value), cs.KEY_QUALIFIED_NAME, target_qn),
                 )
+
+    def _cpp_stored_targets(
+        self,
+        site: Node,
+        name: str,
+        module_qn: str,
+        class_context: str | None,
+        caller_qn: str,
+    ) -> tuple[list[str], str]:
+        registry = self._resolver.function_registry
+        qualified = site.type == cs.TS_CPP_QUALIFIED_IDENTIFIER
+        if not qualified and class_context:
+            own = f"{class_context}{cs.SEPARATOR_DOT}{name}"
+            if registry.get(own) == NodeType.METHOD:
+                return self._cpp_stored_variants(own, module_qn)
+        # Keep the written qualifier. A missing Win::WndProc must never
+        # reference a different class's WndProc, or a same-named free fn.
+        scope = cpp_utils.extract_namespace_path(site)
+        if qualified or scope:
+            written = "".join(name.split())
+            absolute = written.startswith(cs.SEPARATOR_DOUBLE_COLON)
+            if absolute:
+                scope = []
+                written = written.removeprefix(cs.SEPARATOR_DOUBLE_COLON)
+            suffix = written.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
+            if qualified and not absolute:
+                # A local class is nested under the enclosing function.
+                local = f"{caller_qn}{cs.SEPARATOR_DOT}{suffix}"
+                if registry.get(local) == NodeType.METHOD:
+                    return self._cpp_stored_variants(local, module_qn)
+            for depth in range(len(scope), -1, -1):
+                path = cs.SEPARATOR_DOT.join((*scope[:depth], suffix))
+                if target := self._resolver.cpp_stored_target(path, module_qn):
+                    return self._cpp_stored_variants(target, module_qn)
+            if qualified:
+                return [], cs.EdgeResolution.EXACT
+        return self._c_function_value_targets(name, module_qn)
+
+    def _cpp_stored_variants(self, qn: str, module_qn: str) -> tuple[list[str], str]:
+        targets = self._resolver.linkable_variants(
+            qn, self._resolver.function_registry.variants(qn), module_qn
+        )
+        return targets, (
+            cs.EdgeResolution.OVERLOAD if len(targets) > 1 else cs.EdgeResolution.EXACT
+        )
 
     def _c_function_value_targets(
         self, name: str, module_qn: str

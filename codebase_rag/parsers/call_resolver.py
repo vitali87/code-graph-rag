@@ -2303,6 +2303,30 @@ class CallResolver:
         self.last_resolution = cs.EdgeResolution.HEURISTIC
         return cs.NodeLabel.METHOD, methods[0]
 
+    def cpp_stored_target(self, suffix: str, module_qn: str) -> str | None:
+        """Resolve the written owner of a stored C++ function pointer."""
+        registry = self.function_registry
+        files = self.type_inference.module_qn_to_file_path
+        candidates = self._linkable_from(registry.find_ending_with(suffix), module_qn)
+        matches: dict[str, set[str]] = defaultdict(set)
+        for qn in candidates:
+            if registry.get(qn) not in (NodeType.METHOD, NodeType.FUNCTION):
+                continue
+            module = module_qn_for_entity(qn, files)
+            if module and files[module].name.endswith(
+                cs.C_EXTENSIONS + cs.CPP_EXTENSIONS
+            ):
+                natural = qn_markers.natural_qn(qn)
+                if natural == f"{module}{cs.SEPARATOR_DOT}{suffix}":
+                    matches[module].add(natural)
+        # Different executables often declare identically named classes.
+        # Prefer the current file, then included headers, to other programs.
+        if local := matches.get(module_qn):
+            return next(iter(local)) if len(local) == 1 else None
+        visible = matches.keys() & include_closure(self.import_processor, module_qn)
+        choices = {qn for key in visible or matches.keys() for qn in matches[key]}
+        return next(iter(choices)) if len(choices) == 1 else None
+
     def cpp_namespace_callee(
         self, call: Node, module_qn: str, previous: tuple[str, str] | None
     ) -> tuple[str, str] | None:

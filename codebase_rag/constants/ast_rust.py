@@ -70,6 +70,8 @@ TS_RS_MUT_PATTERN = "mut_pattern"
 TS_RS_MUTABLE_SPECIFIER = "mutable_specifier"
 TS_RS_STRUCT_EXPRESSION = "struct_expression"
 TS_RS_FIELD_DECLARATION_LIST = "field_declaration_list"
+TS_RS_FIELD_INITIALIZER = "field_initializer"
+TS_RS_SHORTHAND_FIELD_IDENTIFIER = "shorthand_field_identifier"
 TS_RS_FIELD_DECLARATION = "field_declaration"
 TS_RS_VISIBILITY_MODIFIER = "visibility_modifier"
 # The syntax around a `pub(...)` restriction; what is left names its scope:
@@ -80,6 +82,11 @@ RS_VISIBILITY_SYNTAX_TOKENS = frozenset({"pub", "(", ")", "in"})
 # visible as their trait.
 RS_VISIBILITY_FN_TYPES = frozenset({TS_RS_FUNCTION_ITEM, TS_RS_FUNCTION_SIGNATURE_ITEM})
 TS_RS_MATCH_ARM = "match_arm"
+TS_RS_FOR_EXPRESSION = "for_expression"
+TS_RS_IF_EXPRESSION = "if_expression"
+TS_RS_WHILE_EXPRESSION = "while_expression"
+TS_RS_LET_CONDITION = "let_condition"
+TS_RS_LET_CHAIN = "let_chain"
 # `&s` / `&mut s`: a borrow is value-preserving, unwrapped by the lean flow
 # walk so the referent's taint carries through (issue #714).
 TS_RS_REFERENCE_EXPRESSION = "reference_expression"

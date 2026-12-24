@@ -37,14 +37,23 @@ class CFileScope(NamedTuple):
 
 
 def c_function_value_identifiers(
-    scope: Node, boundary_types: frozenset[str]
+    scope: Node, boundary_types: frozenset[str], *, stored_only: bool = False
 ) -> Iterator[Node]:
     """Identifiers under `scope` that stand where a function pointer value
     goes. Whether one names a function is for the caller to resolve."""
     stack = list(scope.children)
+    if stored_only:
+        # A declaration can also hold an initialized pointer or table.
+        boundary_types = boundary_types - {cs.TS_CPP_DECLARATION}
     while stack:
         node = stack.pop()
         if node.type in boundary_types:
+            continue
+        if stored_only and node.type in (
+            cs.TS_ARGUMENT_LIST,
+            cs.TS_RETURN_STATEMENT,
+        ):
+            stack.extend(node.children)
             continue
         for value in _value_slots(node):
             yield from designated_identifiers(value)
@@ -76,7 +85,7 @@ def designated_identifiers(value: Node) -> Iterator[Node]:
     while pending:
         node = pending.pop()
         match node.type:
-            case cs.TS_CPP_IDENTIFIER:
+            case cs.TS_CPP_IDENTIFIER | cs.TS_CPP_QUALIFIED_IDENTIFIER:
                 yield node
             case cs.TS_PARENTHESIZED_EXPRESSION:
                 pending.extend(node.named_children[:1])
