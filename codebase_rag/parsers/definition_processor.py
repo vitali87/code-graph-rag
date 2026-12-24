@@ -243,7 +243,9 @@ class DefinitionProcessor(
         # lazily. Bare-name resolution uses this to honor C# scoping: a local
         # fn is callable only from inside its host, and shadows same-name
         # method overloads there (Polly's PredicateBuilder.HandleInner).
-        self.csharp_local_functions: dict[str, tuple[FunctionSpanKey, int]] = {}
+        self.csharp_local_functions: dict[
+            str, tuple[FunctionSpanKey, int, tuple[int, int]]
+        ] = {}
         # qns of C# methods declared WITH type parameters (`M<T>(X)`), so
         # bare-call resolution can prefer the overload whose genericness
         # matches the callee shape (`M<TResult>(x)` vs `M(x)`) when

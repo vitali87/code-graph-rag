@@ -1562,7 +1562,8 @@ class CSharpTypeInferenceEngine:
         | None = None,
         csharp_call_sites: dict[CallSiteKey, ResolvedCallSite] | None = None,
         csharp_external_sites: set[CallSiteKey] | None = None,
-        csharp_local_functions: dict[str, tuple[FunctionSpanKey, int]] | None = None,
+        csharp_local_functions: dict[str, tuple[FunctionSpanKey, int, tuple[int, int]]]
+        | None = None,
         csharp_generic_methods: set[str] | None = None,
         csharp_call_shapes: dict[str, CSharpCallShape] | None = None,
         csharp_class_generic_arity: dict[str, int] | None = None,
@@ -2501,7 +2502,7 @@ class CSharpTypeInferenceEngine:
         name = name.split(cs.CHAR_ANGLE_OPEN, 1)[0]
         arg_count = self._count_arguments(call_node)
         if local := self._find_in_scope_local_function(
-            name, arg_count, caller_qn, module_qn
+            name, arg_count, call_node, caller_qn, module_qn
         ):
             return cs.NodeLabel.FUNCTION.value, local
         # Same-arity twins (`M(X) => M<Void>(x)` beside `M<T>(X)` on another
@@ -2642,42 +2643,92 @@ class CSharpTypeInferenceEngine:
         return scope
 
     def _find_in_scope_local_function(
-        self, name: str, arg_count: int, caller_qn: str | None, module_qn: str
+        self,
+        name: str,
+        arg_count: int,
+        call_node: Node,
+        caller_qn: str | None,
+        module_qn: str,
     ) -> str | None:
         # Walk the caller's scope chain probing for a registered local
         # function. Each level is probed both as-is and with the overload
         # signature suffix stripped, because local functions register under the
         # BARE method scope name while the caller_qn carries the host overload's
         # signatured identity (`Handle(System.Func)` hosts `Handle.Handle`). A
-        # hit must match the call's arity AND be declared in a host the caller
-        # sits inside (C# scoping), without which the parameterless sibling
-        # overload would capture the local fn textually nested under its own
-        # bare qn.
+        # hit must match the call's arity, sit inside the declaration's block
+        # span, and be declared in a host the caller sits inside (C# scoping),
+        # without which the parameterless sibling overload or a call outside an
+        # inner block would capture a hidden local function.
         if not caller_qn:
             return None
         scope = caller_qn
         while len(scope) > len(module_qn):
             stripped = scope.split(cs.CHAR_PAREN_OPEN, 1)[0]
-            for probe_scope in dict.fromkeys((scope, stripped)):
-                candidate = f"{probe_scope}{cs.SEPARATOR_DOT}{name}"
-                # Same-name local fns in SIBLING BLOCKS flatten to one scope
-                # qn; later declarations carry an `@line` duplicate suffix,
-                # so probe every registered variant, not just the natural qn
-                # (else an arity-matched later declaration is missed and the
-                # arity-blind fallback's duplicate fan-out fabricates a
-                # phantom edge onto the uncalled sibling).
-                for variant in self.function_registry.variants(candidate):
-                    entry = self.csharp_local_functions.get(variant)
-                    if (
-                        entry is not None
-                        and entry[1] == arg_count
-                        and self._caller_within_host(caller_qn, entry[0])
-                    ):
-                        return variant
+            if match := self._local_function_at_scope(
+                name, arg_count, call_node, caller_qn, scope
+            ):
+                return match
             if cs.SEPARATOR_DOT not in stripped:
                 return None
             scope = stripped.rsplit(cs.SEPARATOR_DOT, 1)[0]
         return None
+
+    def _local_function_in_scope(
+        self,
+        caller_qn: str,
+        call_node: Node,
+        entry: tuple[FunctionSpanKey, int, tuple[int, int]],
+    ) -> bool:
+        start_byte, end_byte = entry[2]
+        return (
+            start_byte <= call_node.start_byte
+            and call_node.end_byte <= end_byte
+            and self._caller_within_host(caller_qn, entry[0])
+        )
+
+    def _local_function_at_scope(
+        self,
+        name: str,
+        arg_count: int,
+        call_node: Node,
+        caller_qn: str,
+        scope: str,
+    ) -> str | None:
+        stripped = scope.split(cs.CHAR_PAREN_OPEN, 1)[0]
+        compatible: str | None = None
+        for probe_scope in dict.fromkeys((scope, stripped)):
+            candidate = f"{probe_scope}{cs.SEPARATOR_DOT}{name}"
+            # Same-name local fns in SIBLING BLOCKS flatten to one scope
+            # qn; later declarations carry an `@line` duplicate suffix,
+            # so probe every registered variant, not just the natural qn
+            # (else an arity-matched later declaration is missed and the
+            # arity-blind fallback's duplicate fan-out fabricates a
+            # phantom edge onto the uncalled sibling).
+            for variant in self.function_registry.variants(candidate):
+                entry = self.csharp_local_functions.get(variant)
+                if entry is None or not self._local_function_in_scope(
+                    caller_qn, call_node, entry
+                ):
+                    continue
+                if entry[1] == arg_count:
+                    return variant
+                if compatible is None and self._local_function_accepts_arity(
+                    variant, entry[1], arg_count
+                ):
+                    compatible = variant
+        return compatible
+
+    def _local_function_accepts_arity(
+        self, variant: str, declared: int, arg_count: int
+    ) -> bool:
+        # Local names carry no signature. Check the parsed bounds
+        # and keep looking for an exact-arity sibling in this scope.
+        shape = self.csharp_call_shapes.get(variant)
+        return (
+            shape is not None
+            and shape.required <= arg_count
+            and (arg_count < declared or shape.variadic)
+        )
 
     def csharp_local_function_group(
         self, name: str, caller_qn: str | None, module_qn: str

@@ -182,6 +182,96 @@ def test_bare_call_prefers_in_scope_local_function(
     ), pairs
 
 
+def test_local_functions_accept_defaults_and_expanded_params(
+    csharp_project: Path, mock_ingestor: MagicMock
+) -> None:
+    (csharp_project / "Opt.cs").write_text(
+        """namespace Acme;
+public class Opt {
+    public int Run() {
+        int Scale(int x, int factor = 2) => x * factor;
+        int Sum(params int[] xs) => xs.Length;
+        int Mix(int x, int factor = 1, params int[] tail) => x * factor + tail.Length;
+        return Scale(1)
+            + Scale(1, 3)
+            + Sum()
+            + Sum(1, 2, 3)
+            + Sum(4)
+            + Mix(1)
+            + Mix(1, 2, 3, 4);
+    }
+    int Scale(int x) => 0;
+    int Sum() => 0;
+}
+""",
+        encoding="utf-8",
+    )
+    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
+    sites = sorted(
+        ((edge.kwargs.get("properties") or edge.args[3])[cs.KEY_LINE], edge.args[2][2])
+        for edge in get_relationships(mock_ingestor, "CALLS")
+        if edge.args[0][2].endswith(".Opt.Run")
+    )
+    assert sites == [
+        (line, f"csharp_calls.Opt.Acme.Opt.Run.{name}")
+        for line, name in enumerate(
+            ("Scale", "Scale", "Sum", "Sum", "Sum", "Mix", "Mix"), 7
+        )
+    ]
+
+
+def test_local_functions_reject_missing_required_and_excess_arguments(
+    csharp_project: Path, mock_ingestor: MagicMock
+) -> None:
+    # Incomplete calls in an editor must still respect both bounds.
+    (csharp_project / "Incomplete.cs").write_text(
+        """
+class Incomplete {
+    void Run() {
+        void Add(int x, int y = 0) { }
+        void Many(int first, params int[] rest) { }
+        Add();
+        Add(1, 2, 3);
+        Many();
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
+    assert not _call_pairs(mock_ingestor)
+
+
+def test_out_of_block_local_function_does_not_shadow_enclosing_method(
+    csharp_project: Path, mock_ingestor: MagicMock
+) -> None:
+    (csharp_project / "BlockScope.cs").write_text(
+        """
+class BlockScope {
+    void L() { }
+    void M() {
+        {
+            void L(int a = 0) { }
+            L();
+        }
+        L();
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
+    sites = sorted(
+        ((edge.kwargs.get("properties") or edge.args[3])[cs.KEY_LINE], edge.args[2][2])
+        for edge in get_relationships(mock_ingestor, "CALLS")
+        if edge.args[0][2].endswith(".BlockScope.M")
+    )
+    assert sites == [
+        (7, "csharp_calls.BlockScope.BlockScope.M.L"),
+        (9, "csharp_calls.BlockScope.BlockScope.L"),
+    ]
+
+
 def test_method_group_argument_is_referenced(
     csharp_project: Path, mock_ingestor: MagicMock
 ) -> None:
