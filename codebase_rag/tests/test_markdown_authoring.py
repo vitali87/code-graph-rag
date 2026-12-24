@@ -13,9 +13,7 @@ from codebase_rag.parsers.document_tier import document_tier_available
 
 @pytest.fixture
 def registry(tmp_path: Path) -> Iterator[MCPToolsRegistry]:
-    server = MCPToolsRegistry(
-        project_root=str(tmp_path), ingestor=MagicMock(), cypher_gen=MagicMock()
-    )
+    server = MCPToolsRegistry(project_root=str(tmp_path), ingestor=MagicMock())
     yield server
     server.project_files.close()
 

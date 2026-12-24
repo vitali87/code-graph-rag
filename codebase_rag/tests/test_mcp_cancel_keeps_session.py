@@ -92,7 +92,6 @@ async def test_the_session_answers_after_a_cancelled_call(
         return {"success": True, "project": project_name}
 
     with (
-        patch.object(mcp_server, "LazyCypherGenerator", MagicMock()),
         patch.object(MCPToolsRegistry, "_index_repository_sync", gate),
         patch.object(MCPToolsRegistry, "_delete_project_sync", delete),
     ):
@@ -204,9 +203,7 @@ async def test_cancelling_wipe_preserves_database_wide_guard(
 ) -> None:
     ingestor = MagicMock()
     ingestor.clean_database.side_effect = gate
-    registry = MCPToolsRegistry(
-        project_root=str(repo), ingestor=ingestor, cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(repo), ingestor=ingestor)
     clear_embeddings = MagicMock()
 
     with patch("codebase_rag.mcp.tools.clear_all_embeddings", clear_embeddings):
@@ -231,19 +228,14 @@ async def test_cancelling_wipe_preserves_database_wide_guard(
     assert registry._require_marker_cleared("proj") is None
     assert registry._graph_incomplete is True
     assert registry._incomplete_unbounded is True
-    assert (
-        registry._incomplete_refusal("proj", cs.MCPToolName.QUERY_CODE_GRAPH)
-        is not None
-    )
+    assert registry._incomplete_refusal("proj", cs.MCPToolName.RUN_CYPHER) is not None
 
 
 @pytest.mark.parametrize("tool", ["write_file", "surgical_replace_code"])
 async def test_cancelling_file_edit_still_refreshes_graph_before_unlocking(
     repo: Path, gate: _Gate, tool: str
 ) -> None:
-    registry = MCPToolsRegistry(
-        project_root=str(repo), ingestor=MagicMock(), cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(repo), ingestor=MagicMock())
     delta_calls: list[list[str]] = []
 
     def record_delta(
@@ -336,9 +328,7 @@ async def test_a_cancelled_edit_whose_refresh_aborts_refuses_later_reads(
     project = derive_project_name(repo)
     ingestor.list_projects.return_value = [project]
     _keep_run_marks(ingestor)
-    registry = MCPToolsRegistry(
-        project_root=str(repo), ingestor=ingestor, cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(repo), ingestor=ingestor)
 
     def aborted_observe(*_args: object, **_kwargs: object) -> None:
         gate()
@@ -372,11 +362,9 @@ async def test_a_cancelled_edit_whose_refresh_aborts_refuses_later_reads(
     assert "return 2" in (repo / "lib.py").read_text(encoding="utf-8")
     assert scope.cancelled_caught is cancelled
     # A server started later knows only what the graph's store says.
-    restarted = MCPToolsRegistry(
-        project_root=str(repo), ingestor=ingestor, cypher_gen=MagicMock()
-    )
+    restarted = MCPToolsRegistry(project_root=str(repo), ingestor=ingestor)
     refusals = [
-        server._incomplete_refusal(project, cs.MCPToolName.QUERY_CODE_GRAPH)
+        server._incomplete_refusal(project, cs.MCPToolName.RUN_CYPHER)
         for server in (registry, restarted)
     ]
     if cancelled:
@@ -395,9 +383,7 @@ async def test_an_edit_of_another_file_does_not_reopen_the_graph(
     project = derive_project_name(repo)
     ingestor.list_projects.return_value = [project]
     ingestor.fetch_all.return_value = []
-    registry = MCPToolsRegistry(
-        project_root=str(repo), ingestor=ingestor, cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(repo), ingestor=ingestor)
     registry._live_updater = MagicMock(repo_path=repo, project_name=project)
 
     def aborted_observe(*_args: object, **_kwargs: object) -> None:
@@ -421,7 +407,7 @@ async def test_an_edit_of_another_file_does_not_reopen_the_graph(
         await registry.write_file("other.py", "X = 1\n")
 
     observe.assert_not_called()
-    assert registry._incomplete_refusal(project, cs.MCPToolName.QUERY_CODE_GRAPH)
+    assert registry._incomplete_refusal(project, cs.MCPToolName.RUN_CYPHER)
 
 
 @pytest.mark.asyncio
@@ -431,9 +417,7 @@ async def test_cancelling_structural_replace_waits_for_worker_and_refreshes_grap
     target = repo / "lib.py"
     target.write_text("def helper():\n    return 1\n", encoding="utf-8")
 
-    registry = MCPToolsRegistry(
-        project_root=str(repo), ingestor=MagicMock(), cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(repo), ingestor=MagicMock())
     delta_calls: list[list[str]] = []
 
     def record_delta(paths: list[str]) -> str:

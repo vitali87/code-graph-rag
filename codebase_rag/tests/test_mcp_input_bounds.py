@@ -152,22 +152,6 @@ async def test_unknown_symbol_refusal_consistency(temp_repo: Path) -> None:
     assert definition[cs.DICT_KEY_ERROR] == callers[cs.DICT_KEY_ERROR]
     assert definition["found"] is False
 
-    registry._code_tool = MagicMock()
-
-    async def not_found(qualified_name: str) -> MagicMock:
-        return MagicMock(
-            model_dump=lambda: {
-                "qualified_name": qualified_name,
-                "source_code": "",
-                "file_path": "",
-                "line_start": 0,
-                "line_end": 0,
-                "found": False,
-                "error_message": te.CODE_ENTITY_NOT_FOUND,
-            }
-        )
-
-    registry._code_tool.function = not_found
     snip = await registry.get_code_snippet("no.such.symbol")
     assert _reports_failure(snip)
     assert snip.get(cs.DICT_KEY_ERROR) == callers[cs.DICT_KEY_ERROR]

@@ -62,9 +62,7 @@ def store(tmp_path: Path) -> Iterator[MemgraphIngestor]:
 
 @pytest.fixture
 def registry(store: MemgraphIngestor, tmp_path: Path) -> MCPToolsRegistry:
-    return MCPToolsRegistry(
-        project_root=str(tmp_path), ingestor=store, cypher_gen=MagicMock()
-    )
+    return MCPToolsRegistry(project_root=str(tmp_path), ingestor=store)
 
 
 async def test_plan_is_a_read_only_mcp_tool_with_a_three_step_trail(

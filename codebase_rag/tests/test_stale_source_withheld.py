@@ -15,9 +15,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from collections.abc import Iterator
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import pytest
 from mcp import Client
@@ -62,7 +60,7 @@ pytestmark = [pytest.mark.anyio]
 
 
 @pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "proj"
     (root / "pkg").mkdir(parents=True)
     (root / "pkg" / "__init__.py").write_bytes(b"")
@@ -71,8 +69,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setattr(settings, "GRAPH_BACKEND", DIALECT_SQLITE)
     monkeypatch.setenv(cs.MCPEnvVar.TARGET_REPO_PATH, str(root))
     _index(root)
-    with patch.object(mcp_server, "LazyCypherGenerator", MagicMock()):
-        yield root
+    return root
 
 
 def _qn(root: Path, name: str) -> str:
