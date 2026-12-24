@@ -11,6 +11,7 @@
 # selector(.b) + selector(argument_part)). A cascade (`obj..m()`) holds its
 # argument_part directly inside the `cascade_section`.
 TS_DART_SELECTOR = "selector"
+TS_DART_NULL_ASSERTION = "!"
 TS_DART_ARGUMENT_PART = "argument_part"
 # Inside an argument_part: `arguments` holds `argument` wrappers for
 # positional values and `named_argument` (label + expression) for named ones.
