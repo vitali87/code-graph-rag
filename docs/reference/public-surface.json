@@ -10069,6 +10069,18 @@
           "number": 28,
           "type": "BOOL",
           "repeated": false
+        },
+        {
+          "name": "generated",
+          "number": 30,
+          "type": "BOOL",
+          "repeated": false
+        },
+        {
+          "name": "generator",
+          "number": 31,
+          "type": "STRING",
+          "repeated": false
         }
       ]
     },
