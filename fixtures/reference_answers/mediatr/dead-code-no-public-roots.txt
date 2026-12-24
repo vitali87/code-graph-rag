@@ -907,6 +907,22 @@ status: 0
     "end_line": 29
   },
   {
+    "label": "Method",
+    "name": "Handle",
+    "qualified_name": "mediatr.src.MediatR.Wrappers.RequestHandlerWrapper.RequestHandlerBase.Handle(object, IServiceProvider, CancellationToken)",
+    "path": "src/MediatR/Wrappers/RequestHandlerWrapper.cs",
+    "start_line": 11,
+    "end_line": 12
+  },
+  {
+    "label": "Method",
+    "name": "Handle",
+    "qualified_name": "mediatr.src.MediatR.Wrappers.RequestHandlerWrapper.RequestHandlerWrapperImpl`1.Handle(object, IServiceProvider, CancellationToken)",
+    "path": "src/MediatR/Wrappers/RequestHandlerWrapper.cs",
+    "start_line": 51,
+    "end_line": 53
+  },
+  {
     "label": "Function",
     "name": "Handler",
     "qualified_name": "mediatr.src.MediatR.Wrappers.RequestHandlerWrapper.RequestHandlerWrapperImpl`1.Handle.Handler",
@@ -915,12 +931,36 @@ status: 0
     "end_line": 64
   },
   {
+    "label": "Method",
+    "name": "Handle",
+    "qualified_name": "mediatr.src.MediatR.Wrappers.RequestHandlerWrapper.RequestHandlerWrapperImpl`2.Handle(object, IServiceProvider, CancellationToken)",
+    "path": "src/MediatR/Wrappers/RequestHandlerWrapper.cs",
+    "start_line": 30,
+    "end_line": 32
+  },
+  {
     "label": "Function",
     "name": "Handler",
     "qualified_name": "mediatr.src.MediatR.Wrappers.RequestHandlerWrapper.RequestHandlerWrapperImpl`2.Handle.Handler",
     "path": "src/MediatR/Wrappers/RequestHandlerWrapper.cs",
     "start_line": 37,
     "end_line": 38
+  },
+  {
+    "label": "Method",
+    "name": "Handle",
+    "qualified_name": "mediatr.src.MediatR.Wrappers.StreamRequestHandlerWrapper.StreamRequestHandlerBase.Handle(object, IServiceProvider, CancellationToken)",
+    "path": "src/MediatR/Wrappers/StreamRequestHandlerWrapper.cs",
+    "start_line": 14,
+    "end_line": 14
+  },
+  {
+    "label": "Method",
+    "name": "Handle",
+    "qualified_name": "mediatr.src.MediatR.Wrappers.StreamRequestHandlerWrapper.StreamRequestHandlerWrapperImpl.Handle(object, IServiceProvider, CancellationToken)",
+    "path": "src/MediatR/Wrappers/StreamRequestHandlerWrapper.cs",
+    "start_line": 29,
+    "end_line": 35
   },
   {
     "label": "Function",

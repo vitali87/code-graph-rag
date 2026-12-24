@@ -12,11 +12,13 @@ from ...types_defs import (
     FunctionSpanKey,
     LanguageQueries,
     SimpleNameLookup,
+    SpanBinding,
 )
 from ..frontends.protocol import CallSiteKey, ResolvedCallSite
 from ..import_processor import ImportProcessor
 from ..semantic_call_join import call_site_key, resolve_call_site
 from ..utils import safe_decode_text
+from .lambda_parameters import inferred_lambda_parameters
 from .method_resolver import JavaMethodResolverMixin
 from .type_resolver import JavaClassHeaders, JavaTypeResolverMixin
 from .utils import find_package_start_index
@@ -386,27 +388,35 @@ class JavaTypeInferenceEngine(
             if _encloses(lam, site):
                 self._bind_lambda_parameters(lam, types, module_qn)
 
+    def _lambda_declarations(self, lam: ASTNode, module_qn: str) -> dict[str, str]:
+        types: dict[str, str] = {}
+        self._analyze_java_parameters(lam, types, module_qn)
+        for name, element in inferred_lambda_parameters(lam).items():
+            types[name] = (
+                self._resolve_java_type_name(element, module_qn)
+                if element
+                else cs.UNTYPED_SPAN_BINDING
+            )
+        return types
+
+    def lambda_bindings(self, caller: ASTNode, module_qn: str) -> list[SpanBinding]:
+        # Sibling lambdas can reuse a name with unrelated types. Bind even
+        # an untyped parameter so the caller's field cannot type its calls.
+        bindings: list[SpanBinding] = []
+        for lam in _nodes_of_type(caller, cs.TS_JAVA_LAMBDA_EXPRESSION):
+            if body := lam.child_by_field_name(cs.FIELD_BODY):
+                for name, bound in self._lambda_declarations(lam, module_qn).items():
+                    bindings.append((body.start_byte, body.end_byte, name, bound))
+        return bindings
+
     def _bind_lambda_parameters(
         self, lam: ASTNode, types: dict[str, str], module_qn: str
     ) -> None:
-        params = lam.child_by_field_name(cs.FIELD_PARAMETERS)
-        if params is None:
-            return
-        # `x -> ...` and `(x, y) -> ...` leave the type to inference, which
-        # this pass cannot do: the name is unknown rather than a field's.
-        untyped = (
-            [params]
-            if params.type == cs.TS_IDENTIFIER
-            else [
-                child
-                for child in params.named_children
-                if child.type == cs.TS_IDENTIFIER
-            ]
-        )
-        for name_node in untyped:
-            if name := safe_decode_text(name_node):
+        for name, bound in self._lambda_declarations(lam, module_qn).items():
+            if bound == cs.UNTYPED_SPAN_BINDING:
                 types.pop(name, None)
-        self._analyze_java_parameters(lam, types, module_qn)
+            else:
+                types[name] = bound
 
     def resolve_java_method_call(
         self,

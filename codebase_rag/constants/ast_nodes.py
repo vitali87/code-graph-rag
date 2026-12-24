@@ -444,6 +444,7 @@ TS_DO_STATEMENT = "do_statement"
 # Shared verbatim by the JS/TS, Java, and C++ grammars.
 TS_BREAK_STATEMENT = "break_statement"
 TS_TYPE_IDENTIFIER = "type_identifier"
+TS_TYPE_ARGUMENTS = "type_arguments"
 
 TS_RETURN_STATEMENT = "return_statement"
 TS_NEW_EXPRESSION = "new_expression"

@@ -484,6 +484,90 @@ def extract_method_info(method_node: ASTNode) -> JavaMethodInfo:
     )
 
 
+def collection_declaration(receiver: ASTNode) -> ASTNode | None:
+    """Find the un-erased declaration in the nearest enclosing scope."""
+    field = receiver.type == cs.TS_FIELD_ACCESS
+    method = receiver.type == cs.TS_METHOD_INVOCATION
+    obj = receiver.child_by_field_name(cs.FIELD_OBJECT)
+    if field and obj and obj.type == cs.TS_THIS:
+        name = safe_decode_text(receiver.child_by_field_name(cs.FIELD_FIELD))
+    elif method and not obj:
+        name = safe_decode_text(receiver.child_by_field_name(cs.FIELD_NAME))
+    elif receiver.type == cs.TS_IDENTIFIER:
+        name = safe_decode_text(receiver)
+    else:
+        return None
+    if not name:
+        return None
+    scope = receiver.parent
+    while scope:
+        if scope.type == cs.TS_CLASS_BODY or (
+            not field and scope.type == cs.TS_JAVA_BLOCK
+        ):
+            for decl in reversed(scope.named_children):
+                if method:
+                    if (
+                        decl.type == cs.TS_METHOD_DECLARATION
+                        and safe_decode_text(decl.child_by_field_name(cs.FIELD_NAME))
+                        == name
+                    ):
+                        return decl.child_by_field_name(cs.FIELD_TYPE)
+                    continue
+                if decl.type != cs.TS_FIELD_DECLARATION and not (
+                    decl.type == cs.TS_LOCAL_VARIABLE_DECLARATION
+                    and decl.start_byte < receiver.start_byte
+                ):
+                    continue
+                if any(
+                    safe_decode_text(var.child_by_field_name(cs.FIELD_NAME)) == name
+                    for var in decl.children_by_field_name(cs.FIELD_DECLARATOR)
+                ):
+                    return decl.child_by_field_name(cs.FIELD_TYPE)
+        elif (
+            not field
+            and not method
+            and (params := scope.child_by_field_name(cs.FIELD_PARAMETERS))
+        ):
+            for param in params.named_children:
+                if safe_decode_text(param.child_by_field_name(cs.FIELD_NAME)) == name:
+                    return param.child_by_field_name(cs.FIELD_TYPE)
+        scope = scope.parent
+    return None
+
+
+def collection_arguments(
+    declared: ASTNode, containers: frozenset[str]
+) -> list[ASTNode]:
+    if declared.type != cs.TS_GENERIC_TYPE or not declared.named_children:
+        return []
+    outer = safe_decode_text(declared.named_children[0])
+    if not outer or outer.rpartition(cs.SEPARATOR_DOT)[2] not in containers:
+        return []
+    for child in declared.named_children:
+        if child.type == cs.TS_TYPE_ARGUMENTS:
+            return child.named_children
+    return []
+
+
+def indexed_element(call: ASTNode) -> str | None:
+    """The result of a standard list get(i) or an optional get()."""
+    if (
+        safe_decode_text(call.child_by_field_name(cs.FIELD_NAME))
+        != cs.JAVA_GETTER_PATTERN
+    ):
+        return None
+    obj = call.child_by_field_name(cs.FIELD_OBJECT)
+    args = call.child_by_field_name(cs.FIELD_ARGUMENTS)
+    if not obj or not args or args.named_child_count > 1:
+        return None
+    declared = collection_declaration(obj)
+    if not declared:
+        return None
+    owners = cs.JAVA_LISTS if args.named_child_count else cs.JAVA_OPTIONAL_TYPES
+    parts = collection_arguments(declared, owners)
+    return safe_decode_text(parts[0]) if len(parts) == 1 else None
+
+
 def extract_field_info(field_node: ASTNode) -> JavaFieldInfo:
     if field_node.type != cs.TS_FIELD_DECLARATION:
         return JavaFieldInfo(

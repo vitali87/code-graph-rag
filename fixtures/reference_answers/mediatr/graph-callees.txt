@@ -44,7 +44,7 @@ status: 0
     "line": 136,
     "path": "src/MediatR/Registration/ServiceRegistrar.cs",
     "qualified_name": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.CanBeCastTo(Type, Type)",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable<Assembly>, bool, MediatRServiceConfiguration, CancellationToken)"
   },
   {
@@ -59,7 +59,7 @@ status: 0
     "line": 165,
     "path": "src/MediatR/Registration/ServiceRegistrar.cs",
     "qualified_name": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.CanBeCastTo(Type, Type)",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable<Assembly>, bool, MediatRServiceConfiguration, CancellationToken)"
   },
   {

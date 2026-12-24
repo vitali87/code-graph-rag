@@ -30,6 +30,7 @@ from .utils import (
     extract_method_call_info,
     extract_method_info,
     extract_package_name,
+    indexed_element,
     java_written_supertype_count,
     method_reference_receiver_text,
 )
@@ -1978,7 +1979,7 @@ class JavaMethodResolverMixin:
 
     def _heuristic_method_return_type(self, method_call: str) -> str | None:
         method_lower = method_call.lower()
-        if "get" in method_lower and (
+        if cs.JAVA_GETTER_PATTERN in method_lower and (
             getter_type := _java_getter_return_type(method_lower)
         ):
             return getter_type
@@ -2044,6 +2045,8 @@ class JavaMethodResolverMixin:
             receiver, local_var_types, module_qn
         )
         if not resolved:
+            if element := indexed_element(receiver):
+                return self._resolve_java_type_name(element, module_qn)
             return None
         return self._declared_return_type_of(resolved[1])
 

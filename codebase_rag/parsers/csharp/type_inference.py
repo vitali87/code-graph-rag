@@ -1765,6 +1765,17 @@ class CSharpTypeInferenceEngine:
         owner = binder.parent
         if owner is None:
             return None
+        if binder.type == cs.TS_CSHARP_IMPLICIT_PARAMETER:
+            return self._lambda_element(owner)
+        if (
+            owner.type == cs.TS_CSHARP_PARAMETER
+            and not owner.child_by_field_name(cs.FIELD_TYPE)
+            and (params := owner.parent)
+            and params.type == cs.TS_CSHARP_PARAMETER_LIST
+            and params.named_children[0] == owner
+            and params.parent
+        ):
+            return self._lambda_element(params.parent)
         if owner.type == cs.TS_CSHARP_VARIABLE_DECLARATOR:
             decl = owner.parent
             return _local_declarator_type_text(
@@ -1814,6 +1825,58 @@ class CSharpTypeInferenceEngine:
         else:
             return None
         return self._element_text(declared) if declared else None
+
+    def _lambda_element(self, lam: Node) -> str | None:
+        # Only the first parameter of the first callback names the element.
+        # The second in Select((item, index) => ...) is an integer.
+        if lam.type != cs.TS_CSHARP_LAMBDA_EXPRESSION:
+            return None
+        arg = lam.parent
+        if not arg or arg.type != cs.TS_CSHARP_ARGUMENT:
+            return None
+        args = arg.parent
+        if (
+            not args
+            or args.type != cs.TS_CSHARP_ARGUMENT_LIST
+            or args.named_children[0] != arg
+            or not args.parent
+        ):
+            return None
+        return self._sequence_element(args.parent, cs.CSHARP_SEQUENCE_CALLBACKS)
+
+    def _sequence_element(self, call: Node, methods: frozenset[str]) -> str | None:
+        for _ in range(cs.MAX_RECEIVER_CHAIN_HOPS):
+            member = call.child_by_field_name(cs.FIELD_FUNCTION)
+            if not member or member.type != cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
+                return None
+            method = safe_decode_text(member.child_by_field_name(cs.FIELD_NAME))
+            if method not in methods:
+                return None
+            source = member.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
+            if not source:
+                return None
+            if source.type != cs.TS_CSHARP_INVOCATION_EXPRESSION:
+                return self._sequence_source_element(source)
+            call, methods = source, cs.CSHARP_SEQUENCE_PRESERVING
+        return None
+
+    def _sequence_source_element(self, source: Node) -> str | None:
+        if source.type == cs.TS_CSHARP_IDENTIFIER:
+            name = safe_decode_text(source)
+            if not name:
+                return None
+            if value_binder_at(source, name) is not None:
+                written = self._written_receiver_type(source)
+                return self._element_text(written) if written else None
+        elif source.type == cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
+            obj = source.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
+            name = safe_decode_text(source.child_by_field_name(cs.FIELD_NAME))
+            if not obj or obj.type != cs.TS_CSHARP_THIS or not name:
+                return None
+        else:
+            return None
+        written = self._field_type_text(source, name)
+        return self._element_text(written) if written else None
 
     def _element_text(self, declared: str) -> str | None:
         # An array's element type is the array's own, whatever type it names.
@@ -4154,7 +4217,11 @@ class CSharpTypeInferenceEngine:
         inner = self.resolve_csharp_method_call(
             invocation, local_var_types, module_qn, caller_qn
         )
-        if inner is None:
+        if inner is None or inner == CSHARP_EXTERNAL_TARGET:
+            if element := self._sequence_element(
+                invocation, cs.CSHARP_SEQUENCE_ELEMENTS
+            ):
+                return split_type_ref(annotate_type_ref(element))
             return None
         entry = self.csharp_method_return_types.get(inner[1])
         if entry is None or self._names_own_parameter(entry[0], inner[1]):
@@ -4774,6 +4841,11 @@ class CSharpTypeInferenceEngine:
             for qn in self.simple_name_lookup.get(spelled, set())
             if self.function_registry.get(qn) in _TYPE_DECLS
         ]
+        # The simple-name lookup spans all languages. A Java User next to
+        # the C# User cannot make List<User>'s element ambiguous (#3102).
+        if len(candidates) > 1:
+            declared = [qn for qn in candidates if qn in self.csharp_class_namespaced]
+            candidates = declared or candidates
         return self._disambiguate_type_candidates(candidates, generic_arity, module_qn)
 
     def arity_index(self) -> CSharpArityIndex:

@@ -285,6 +285,66 @@ CSHARP_ENUMERABLE_GENERICS = frozenset(
         "BlockingCollection",
     }
 )
+CSHARP_SEQUENCE_ELEMENTS = frozenset(
+    {
+        "First",
+        "FirstOrDefault",
+        "Last",
+        "LastOrDefault",
+        "Single",
+        "SingleOrDefault",
+        "ElementAt",
+        "ElementAtOrDefault",
+    }
+)
+CSHARP_SEQUENCE_CALLBACKS = frozenset(
+    {
+        "ForEach",
+        "Where",
+        "Select",
+        "SelectMany",
+        "Any",
+        "All",
+        "Count",
+        "LongCount",
+        "First",
+        "FirstOrDefault",
+        "Last",
+        "LastOrDefault",
+        "Single",
+        "SingleOrDefault",
+        "OrderBy",
+        "OrderByDescending",
+        "ThenBy",
+        "ThenByDescending",
+        "GroupBy",
+        "TakeWhile",
+        "SkipWhile",
+        "Find",
+        "FindLast",
+        "FindAll",
+        "Exists",
+        "TrueForAll",
+    }
+)
+CSHARP_SEQUENCE_PRESERVING = frozenset(
+    {
+        "Where",
+        "OrderBy",
+        "OrderByDescending",
+        "ThenBy",
+        "ThenByDescending",
+        "Skip",
+        "Take",
+        "SkipWhile",
+        "TakeWhile",
+        "Distinct",
+        "Reverse",
+        "ToArray",
+        "ToList",
+        "AsEnumerable",
+    }
+)
 TS_CSHARP_VARIABLE_DECLARATOR = "variable_declarator"
 TS_CSHARP_IMPLICIT_TYPE = "implicit_type"
 TS_CSHARP_FIELD_DECLARATION = "field_declaration"
