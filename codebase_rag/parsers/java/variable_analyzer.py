@@ -21,6 +21,7 @@ from .utils import (
     get_root_node_from_module_qn,
     spread_element_type_node,
 )
+from .variable_types import enhanced_for_type
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -336,7 +337,7 @@ class JavaVariableAnalyzerMixin:
             ):
                 assigned.setdefault(name, []).append((current, limit))
             if current.id != scope_node.id and current.type in (
-                "class_body",
+                cs.TS_JAVA_CLASS_BODY,
                 cs.TS_JAVA_LAMBDA_EXPRESSION,
             ):
                 limit = current.end_byte
@@ -837,6 +838,8 @@ class JavaVariableAnalyzerMixin:
         if (var_type := safe_decode_text(type_node)) and (
             var_name := safe_decode_text(name_node)
         ):
+            if var_type == cs.JAVA_INFERRED_LOCAL_TYPE and type_node.parent is not None:
+                var_type = enhanced_for_type(type_node.parent) or var_type
             resolved_type = self._resolve_java_type_name(var_type, module_qn)
             local_var_types[var_name] = resolved_type
             logger.debug(
