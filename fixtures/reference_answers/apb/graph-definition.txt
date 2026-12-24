@@ -1,0 +1,18 @@
+$ cgr -q graph definition apb.src.apb_cdc.apb_cdc_intf.apb_cdc_intf --project apb --repo-path '<root>'
+status: 0
+--- stdout
+{
+  "decorators": [],
+  "docstring": null,
+  "end_line": 251,
+  "found": true,
+  "label": "Method",
+  "name": "apb_cdc_intf",
+  "name_line": 239,
+  "path": "src/apb_cdc.sv",
+  "qualified_name": "apb.src.apb_cdc.apb_cdc_intf.apb_cdc_intf",
+  "source": "module apb_cdc_intf #(\n  parameter int unsigned APB_ADDR_WIDTH = 0,\n  parameter int unsigned APB_DATA_WIDTH = 0,\n  /// Depth of the FIFO crossing the clock domain, given as 2**LOG_DEPTH.\n  parameter int unsigned LOG_DEPTH = 1\n)(\n  input logic src_pclk_i,\n  input logic src_preset_ni,\n  APB.Slave   src,\n  input logic dst_pclk_i,\n  input logic dst_preset_ni,\n  APB.Master  dst\n);",
+  "start_col": 0,
+  "start_line": 239
+}
+--- stderr

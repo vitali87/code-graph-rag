@@ -489,6 +489,7 @@ treesitter-full = [
     { name = "tree-sitter-rust" },
     { name = "tree-sitter-scala" },
     { name = "tree-sitter-sql" },
+    { name = "tree-sitter-systemverilog" },
     { name = "tree-sitter-typescript" },
 ]
 
@@ -582,6 +583,7 @@ requires-dist = [
     { name = "tree-sitter-rust", marker = "extra == 'treesitter-full'", specifier = ">=0.24.0" },
     { name = "tree-sitter-scala", marker = "extra == 'treesitter-full'", specifier = ">=0.24.0" },
     { name = "tree-sitter-sql", marker = "extra == 'treesitter-full'", specifier = ">=0.3.11" },
+    { name = "tree-sitter-systemverilog", marker = "extra == 'treesitter-full'", specifier = "==0.5.0" },
     { name = "tree-sitter-typescript", marker = "extra == 'treesitter-full'", specifier = "==0.23.2" },
     { name = "typer", specifier = ">=0.21.1" },
     { name = "watchdog", specifier = ">=6.0.0" },
@@ -3627,6 +3629,22 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/52/e9/a7afd7f68ce165c040ce50e67bb05553784a8e17f37e057405d693fc869d/tree_sitter_sql-0.3.11-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:0e22ea8de690dd9960d8c0c36c4cd25417b084e1e29c91ac0235fbdb3abb4664", size = 379447, upload-time = "2025-10-01T13:44:13.062Z" },
     { url = "https://files.pythonhosted.org/packages/eb/b3/57ff42dadd33c06fabe6c725de50e1625e1060f1571cc21a9260febadc1f/tree_sitter_sql-0.3.11-cp310-abi3-win_amd64.whl", hash = "sha256:c57b877702d218c0856592d33320c02b2dc8411d8820b3bf7b81be86c54fa0bb", size = 343550, upload-time = "2025-10-01T13:44:13.988Z" },
     { url = "https://files.pythonhosted.org/packages/77/60/f10b8551f435d57a4748820ee30e66df2682820b2972375c2b89d2e5fb10/tree_sitter_sql-0.3.11-cp310-abi3-win_arm64.whl", hash = "sha256:8a1e42f0a2c9b01b23074708ecf5b8d21b9a0440e3dff279d8cf466cdf1a877e", size = 333547, upload-time = "2025-10-01T13:44:14.893Z" },
+]
+
+[[package]]
+name = "tree-sitter-systemverilog"
+version = "0.5.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/12/a6/2f3ebb5016da12eca5f065478ac20fe44440b912726d30ad5e52833bc965/tree_sitter_systemverilog-0.5.0.tar.gz", hash = "sha256:d50502237b7b2927f6d1177d0f1c0636d415687800e532051b6c51a19f83d03c", size = 2699655, upload-time = "2026-11-16T22:48:58.599Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/26/ec/e8ebafbb0bbf485a4c255fb09daf2e8342134daf0b06a620e60c54398b3a/tree_sitter_systemverilog-0.5.0-cp310-abi3-macosx_10_9_x86_64.whl", hash = "sha256:64244a8519d73d3f3e948f2f12cbe9043051d2ef3748e6b26f85e286287dc5cd", size = 864174, upload-time = "2026-11-16T22:48:47.704Z" },
+    { url = "https://files.pythonhosted.org/packages/0f/ab/79ad7e6d125a0cffdd61885560ddfa366654d71dba8051685f393de0fd13/tree_sitter_systemverilog-0.5.0-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:ac6acc844b1804560f2972650b569db76cb72b93933504c8339953c1e572de6d", size = 1044217, upload-time = "2026-11-16T22:48:49.766Z" },
+    { url = "https://files.pythonhosted.org/packages/2b/07/9dc148df4e11bd6dbf2a95079bbea074a1e64d28d1efaab11814fbb1f3a7/tree_sitter_systemverilog-0.5.0-cp310-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:d5e7fbc2404f8a81d70442dd718cf20c0b712104ddf3953a970d8743cb10ca9f", size = 895794, upload-time = "2026-11-16T22:48:50.93Z" },
+    { url = "https://files.pythonhosted.org/packages/51/f9/12e9465bf63bbf5adf1b41e96a3ad857aed445b5237f499ab04b66a7aa60/tree_sitter_systemverilog-0.5.0-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:fea26d15ce9f8050b9c03c95af9b60dd6d369d1b4df52539d4e8a2a315588f50", size = 893571, upload-time = "2026-11-16T22:48:52.273Z" },
+    { url = "https://files.pythonhosted.org/packages/5d/85/970a6c1dc1bda7324dba7c47c90e2c82a03667edb62f5cd43d0de46b55f7/tree_sitter_systemverilog-0.5.0-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:54ded9b261d45a43bd4a51dbb568e9c7dd602021048d625d40900ae964c363c5", size = 892728, upload-time = "2026-11-16T22:48:53.58Z" },
+    { url = "https://files.pythonhosted.org/packages/69/2e/5750bdff6ac47d179528abd6251ce84b1e3c3ff831af28c49913764c949d/tree_sitter_systemverilog-0.5.0-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:b4e70ec9bb03864f55636228f0d590921506361491955f10ade582de3cc142aa", size = 895030, upload-time = "2026-11-16T22:48:54.724Z" },
+    { url = "https://files.pythonhosted.org/packages/3e/3c/c97244b51a1ca4dd4a770217ae0b81c0eae5065b6ca3f96fae1323aab713/tree_sitter_systemverilog-0.5.0-cp310-abi3-win_amd64.whl", hash = "sha256:0d9dd61b9af1cad8b4dacd5a922c4354c5d2b3cf1d9af7d1736da5e09d75aa3d", size = 868666, upload-time = "2026-11-16T22:48:55.768Z" },
+    { url = "https://files.pythonhosted.org/packages/88/b7/59dd5b31e15515a592dec83bed91d46d01cd1166d1d0116b64940802f931/tree_sitter_systemverilog-0.5.0-cp310-abi3-win_arm64.whl", hash = "sha256:2fd88d575922b20f3a205fbaa7a380cd14164a441b3af4dc91b11018a4d8e45b", size = 867038, upload-time = "2026-11-16T22:48:57.216Z" },
 ]
 
 [[package]]

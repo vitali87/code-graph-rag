@@ -96,6 +96,8 @@ See the [Architecture Overview](docs/architecture/overview.md) and [Graph Schema
 
 Python, TypeScript, TSX, JavaScript, Rust, Go, Java, C, C++, C#, PHP, Lua, Dart, Julia, and Lean 4 are fully supported. Scala is in development, and Ruby, Kotlin, Swift, Elixir, Haskell, Solidity, Bash, and Nix have structural support (modules, functions, classes where the language has them, and imports) through the pluggable ast-grep tier. See the [Language Support](docs/architecture/language-support.md) matrix for per-language capabilities.
 
+[SystemVerilog](docs/architecture/language-support.md#systemverilog) support is in development. The `treesitter-full` extra indexes design units, packages, tasks, functions and instantiations in `.sv`, `.svh`, `.v` and `.vh` files.
+
 ## Installation
 
 `cgr` is published to PyPI. Install it system-wide with the `treesitter-full` (tree-sitter grammars), `ast-grep` (Ruby, Kotlin, Swift, Elixir, Haskell, Solidity, Bash, Nix) and `semantic` (vector search) extras:

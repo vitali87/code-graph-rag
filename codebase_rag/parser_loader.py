@@ -232,6 +232,12 @@ def _language_imports() -> list[LanguageImport]:
             cs.SupportedLanguage.SQL,
         ),
         LanguageImport(
+            cs.SupportedLanguage.SYSTEMVERILOG,
+            cs.TreeSitterModule.SYSTEMVERILOG,
+            cs.QUERY_LANGUAGE,
+            cs.SupportedLanguage.SYSTEMVERILOG,
+        ),
+        LanguageImport(
             cs.SupportedLanguage.JULIA,
             cs.TreeSitterModule.JULIA,
             cs.QUERY_LANGUAGE,

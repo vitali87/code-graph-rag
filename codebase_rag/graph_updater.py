@@ -3468,6 +3468,15 @@ class GraphUpdater:
         """
         # First: every module of the run is named now, and everything below
         # (inheritance, Pass 3) resolves through the import map.
+        from .parsers.systemverilog.macros import materialize
+
+        materialize(
+            self.factory.import_processor.systemverilog,
+            self.repo_path,
+            self._sink,
+            self.function_registry,
+            self.simple_name_lookup,
+        )
         self.factory.import_processor.lua_lsp.join(
             self.factory.definition_processor.function_locations
         )
@@ -7815,6 +7824,21 @@ class GraphUpdater:
             | self._broken_link_waiter_keys(present_keys)
         )
 
+    def _systemverilog_waiters(
+        self, keys: Iterable[str], eligible: Iterable[str] | None = None
+    ) -> set[str]:
+        # Design units occupy one namespace regardless of directory or file
+        # stem. A new declaration can make an existing instantiation ambiguous
+        # even when no edge leads from the caller to the edited file.
+        if not any(key.endswith(cs.SYSTEMVERILOG_EXTENSIONS) for key in keys):
+            return set()
+        if eligible is None:
+            self.factory.import_processor.reset_systemverilog()
+            eligible = (key for _, key in self._walked_files())
+        elif self._is_full_build:
+            return set()
+        return {key for key in eligible if key.endswith(cs.SYSTEMVERILOG_EXTENSIONS)}
+
     def _lua_annotation_waiters(
         self, keys: Iterable[str], eligible: Iterable[str] | None = None
     ) -> set[str]:
@@ -10579,6 +10603,7 @@ class GraphUpdater:
     def _process_files(self, force: bool = False) -> None:
         self.factory.import_processor.reset_rust_path_caches()
         self.factory.import_processor.reset_julia_path_caches()
+        self.factory.import_processor.reset_systemverilog()
         self.factory.import_processor.reset_lean_caches()
         self.factory.import_processor.reset_dart_path_caches()
         self.factory.import_processor.reset_js_path_caches()
@@ -10675,6 +10700,9 @@ class GraphUpdater:
                 {*present, *deleted_before_parse}, eligible_by_key
             ),
             *self._dart_package_waiters({*present, *deleted_before_parse}),
+            *self._systemverilog_waiters(
+                {*present, *deleted_before_parse}, eligible_by_key
+            ),
             *self._lean_lakefile_waiters({*present, *deleted_before_parse}),
             *self._julia_nested_scope_waiters(deleted_before_parse),
             # Dispatch dependents join the waiters, not the affected
@@ -14038,6 +14066,7 @@ class GraphUpdater:
             *self._unresolved_reference_waiters(created_entries, modified_entries),
             *self._lua_annotation_waiters(keys),
             *self._dart_package_waiters(keys),
+            *self._systemverilog_waiters(keys),
             *self._lean_lakefile_waiters(keys),
             *self._julia_nested_scope_waiters(sorted(gone)),
             # Dispatch dependents join the waiters, as on the batch

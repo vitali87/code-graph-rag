@@ -1,0 +1,46 @@
+$ cgr -q graph importers apb.include.apb.typedef --project apb
+status: 0
+--- stdout
+[
+  {
+    "alias": null,
+    "col": 0,
+    "end_col": 26,
+    "end_line": 236,
+    "imported_name": null,
+    "line": 236,
+    "module": "apb.src.apb_cdc",
+    "path": "src/apb_cdc.sv"
+  },
+  {
+    "alias": null,
+    "col": 0,
+    "end_col": 26,
+    "end_line": 61,
+    "imported_name": null,
+    "line": 61,
+    "module": "apb.src.apb_demux",
+    "path": "src/apb_demux.sv"
+  },
+  {
+    "alias": null,
+    "col": 0,
+    "end_col": 26,
+    "end_line": 45,
+    "imported_name": null,
+    "line": 45,
+    "module": "apb.src.apb_err_slv",
+    "path": "src/apb_err_slv.sv"
+  },
+  {
+    "alias": null,
+    "col": 0,
+    "end_col": 26,
+    "end_line": 199,
+    "imported_name": null,
+    "line": 199,
+    "module": "apb.src.apb_regs",
+    "path": "src/apb_regs.sv"
+  }
+]
+--- stderr

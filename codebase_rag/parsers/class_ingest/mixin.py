@@ -164,9 +164,9 @@ def _skip_method(
         return True
     # A Scala given can itself own methods. Disabling local defs must
     # not also attach those methods to the enclosing object.
-    if (
-        settings.CAPTURE_FUNCTION_LOCAL_DEFINITIONS
-        or lang_config.language == cs.SupportedLanguage.SCALA
+    if settings.CAPTURE_FUNCTION_LOCAL_DEFINITIONS or lang_config.language in (
+        cs.SupportedLanguage.SCALA,
+        cs.SupportedLanguage.SYSTEMVERILOG,
     ):
         return not _method_belongs_directly(method_node, class_node, lang_config)
     return _is_nested_inside_function(method_node, class_body, lang_config)
@@ -2676,6 +2676,9 @@ class ClassIngestMixin:
             if named_type and class_node.type == cs.TS_TYPE_ALIAS_DECLARATION
             else cs.FIELD_BODY
         )
+        if language == cs.SupportedLanguage.SYSTEMVERILOG:
+            # Design units and packages contain their members directly.
+            body_node = class_node
         if body_node is None and class_node.type == cs.TS_DART_MIXIN_DECLARATION:
             # mixin_declaration is the one Dart type declaration whose
             # class_body is a positional child, not a `body` field; without

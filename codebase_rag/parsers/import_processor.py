@@ -127,6 +127,7 @@ from .stdlib_extractor import (
     load_persistent_cache,
     save_persistent_cache,
 )
+from .systemverilog.imports import Project as SystemVerilogProject
 from .ts_frontend.bindings import TsBindings
 from .utils import (
     PythonStarRules,
@@ -2288,6 +2289,7 @@ class ImportProcessor:
         "_julia_declared",
         "_julia_scope_declared",
         "_julia_scope_bindings",
+        "systemverilog",
         "_lean_names",
         "_lean_private_imports",
         "lean_declaration_modules",
@@ -2408,6 +2410,7 @@ class ImportProcessor:
         self._cpp_qn_to_rel: dict[str, str] = {}
         # Julia file -> nested-scope map key -> bindings written; parse record (survives layout cache resets, #3787).
         self._julia_scope_bindings: dict[str, dict[str, dict[str, str]]] = {}
+        self.systemverilog = SystemVerilogProject()
         # Lean project-wide names (lazy), non-public module imports, and decl qn -> owning module.
         self._lean_names: LeanNames | None = None
         self._lean_private_imports: dict[str, set[str]] = {}
@@ -3158,6 +3161,15 @@ class ImportProcessor:
                     self._parse_lua_imports(captures, module_qn)
                 case cs.SupportedLanguage.JULIA:
                     self._parse_julia_imports(captures, module_qn)
+                case cs.SupportedLanguage.SYSTEMVERILOG:
+                    if path := self.module_qn_to_file_path.get(module_qn):
+                        plain_imports = self.systemverilog.record(
+                            module_qn,
+                            cached_relative_path(path, self.repo_path).as_posix(),
+                            root_node,
+                            captures.get(cs.CAPTURE_IMPORT, ()),
+                            queries[language]["parser"],
+                        )
                 case cs.SupportedLanguage.LEAN:
                     self._parse_lean_imports(captures, module_qn)
                 case cs.SupportedLanguage.PHP:
@@ -3920,6 +3932,17 @@ class ImportProcessor:
                     continue
                 self._emit_import_edge(entry, cs.NodeLabel.MODULE, target)
                 emitted += 1
+                continue
+            if entry.language == cs.SupportedLanguage.SYSTEMVERILOG:
+                target = self.systemverilog.import_target(
+                    entry.module_qn, entry.full_name
+                )
+                if target is not None:
+                    label, qualified = target
+                    if label == cs.NodeLabel.EXTERNAL_MODULE:
+                        self._ensure_external_module_node(qualified, qualified)
+                    self._emit_import_edge(entry, label, qualified)
+                    emitted += 1
                 continue
             if entry.language == cs.SupportedLanguage.LEAN:
                 emitted += self._flush_lean_import(entry)
@@ -7999,6 +8022,9 @@ class ImportProcessor:
         self._julia_file_stems = None
         self._julia_declared = None
         self._julia_scope_declared = None
+
+    def reset_systemverilog(self) -> None:
+        self.systemverilog = SystemVerilogProject()
 
     def reset_lean_caches(self) -> None:
         # Same contract as reset_rust_path_caches: the module index and the

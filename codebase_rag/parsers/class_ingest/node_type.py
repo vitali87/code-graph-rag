@@ -16,6 +16,9 @@ def determine_node_type(
     class_qn: str,
     language: cs.SupportedLanguage,
 ) -> NodeType:
+    # An HDL interface is an instantiable design unit.
+    if language == cs.SupportedLanguage.SYSTEMVERILOG:
+        return NodeType.CLASS
     if language == cs.SupportedLanguage.LEAN:
         return _lean_type_node_type(class_node, class_name, class_qn)
     match class_node.type:

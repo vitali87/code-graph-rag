@@ -1,0 +1,11 @@
+package greeting;
+  function automatic int greet(input int n);
+    return n + 1;
+  endfunction
+endpackage
+
+module top;
+  import greeting::*;
+  initial $display(greet(1));
+endmodule
+
