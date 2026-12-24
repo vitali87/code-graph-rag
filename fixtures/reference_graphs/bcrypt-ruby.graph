@@ -361,10 +361,10 @@ N	ExternalModule	"bcrypt/error"	{"name":"bcrypt/error","path":"bcrypt/error"}
 N	ExternalModule	"bcrypt/password"	{"name":"bcrypt/password","path":"bcrypt/password"}
 N	ExternalModule	"bcrypt_ext"	{"name":"bcrypt_ext","path":"bcrypt_ext"}
 N	ExternalModule	"java"	{"name":"java","path":"java"}
-N	ExternalModule	"java.io"	{"name":"io","path":"java.io.UnsupportedEncodingException"}
-N	ExternalModule	"java.security"	{"name":"security","path":"java.security.SecureRandom"}
-N	ExternalModule	"java.util"	{"name":"util","path":"java.util.Arrays"}
-N	ExternalModule	"junit.framework"	{"name":"framework","path":"junit.framework.TestCase"}
+N	ExternalModule	"java.io"	{"name":"io","path":"java.io"}
+N	ExternalModule	"java.security"	{"name":"security","path":"java.security"}
+N	ExternalModule	"java.util"	{"name":"util","path":"java.util"}
+N	ExternalModule	"junit.framework"	{"name":"framework","path":"junit.framework"}
 N	ExternalModule	"junit.framework.TestCase"	{"name":"TestCase","path":"junit.framework.TestCase"}
 N	ExternalModule	"mkmf"	{"name":"mkmf","path":"mkmf"}
 N	ExternalModule	"openssl"	{"name":"openssl","path":"openssl"}
