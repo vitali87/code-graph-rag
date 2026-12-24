@@ -652,10 +652,41 @@ def is_local_value(identifier: Node) -> bool:
     function is assigned to before the read, binds the function the
     definition pass registers under that name, so it hides nothing.
     """
+    return _is_local_value(identifier, for_call=False)
+
+
+def is_callback_value(identifier: Node) -> bool:
+    """A value invocation that must not fall back to a named function."""
+    return _is_local_value(identifier, for_call=True)
+
+
+def _is_local_value(identifier: Node, *, for_call: bool) -> bool:
     name = safe_decode_text(identifier)
     if not name or (found := _nearest_binding(identifier, name)) is None:
         return False
     binding, scope, child = found
+    if (
+        for_call
+        and binding.type == cs.TS_LUA_VARIABLE_DECLARATION
+        and not any(
+            child.type == cs.TS_LUA_ASSIGNMENT_STATEMENT
+            for child in binding.named_children
+        )
+    ):
+        # A forward-declared local may be assigned its registered function
+        # after the calling closure is defined, or on a conditional branch.
+        pending = [scope]
+        while pending:
+            node = pending.pop()
+            if node.end_byte <= binding.end_byte:
+                continue
+            if (
+                _assigned_kind(node, name)
+                and (owner := _nearest_binding(node, name)) is not None
+                and owner[0] == binding
+            ):
+                return False
+            pending.extend(node.named_children)
     after = binding.end_byte if binding != scope else child.start_byte
     # The last assignment before the read decides, whatever the binding
     # first held (CodeRabbit, PR #2974).
