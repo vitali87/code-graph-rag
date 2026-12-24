@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from functools import lru_cache
 from pathlib import Path
 from types import ModuleType
@@ -221,39 +221,50 @@ def _batches_by_width(
 
 
 if has_torch() and has_transformers():
-    _LAZY_TORCH_EXPORTS = frozenset({"torch", "np", "UniXcoder"})
     _LAZY_IMPORT_LOCK = threading.Lock()
 
-    def _ensure_torch_stack() -> None:
-        # Defer importing torch, numpy, and transformers until local UniXcoder
-        # embeddings are actually invoked (or patched via module attribute),
-        # avoiding ~700 MB RSS overhead for OpenAI-only callers and non-ML
-        # test workers.
+    def _import_torch() -> ModuleType:
+        import torch as torch_mod
+
+        return torch_mod
+
+    def _import_numpy() -> ModuleType:
+        import numpy as np_mod
+
+        return np_mod
+
+    def _import_unixcoder() -> type[UniXcoder]:
+        from .unixcoder import UniXcoder as unixcoder_cls
+
+        return unixcoder_cls
+
+    _LAZY_LOADERS: dict[str, Callable[[], ModuleType | type[UniXcoder]]] = {
+        "torch": _import_torch,
+        "np": _import_numpy,
+        "UniXcoder": _import_unixcoder,
+    }
+
+    def _ensure_lazy(name: str) -> None:
+        # Defer importing torch, numpy, and UniXcoder independently until
+        # actually needed: avoids ~700 MB RSS overhead for OpenAI-only callers
+        # and non-ML test workers, and keeps device checks (_select_device)
+        # from importing transformers / torch._dynamo while callers patch
+        # torch.backends.mps.is_available.
         module_globals = globals()
-        if _LAZY_TORCH_EXPORTS.issubset(module_globals):
+        if name in module_globals:
             return
         with _LAZY_IMPORT_LOCK:
-            if "torch" not in module_globals:
-                import torch as torch_mod
-
-                module_globals["torch"] = torch_mod
-            if "np" not in module_globals:
-                import numpy as np_mod
-
-                module_globals["np"] = np_mod
-            if "UniXcoder" not in module_globals:
-                from .unixcoder import UniXcoder as unixcoder_cls
-
-                module_globals["UniXcoder"] = unixcoder_cls
+            if name not in module_globals:
+                module_globals[name] = _LAZY_LOADERS[name]()
 
     def __getattr__(name: str) -> ModuleType | type[UniXcoder]:
-        if name in _LAZY_TORCH_EXPORTS:
-            _ensure_torch_stack()
+        if name in _LAZY_LOADERS:
+            _ensure_lazy(name)
             return globals()[name]
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
     def _device_available(device: cs.EmbeddingDevice) -> bool:
-        _ensure_torch_stack()
+        _ensure_lazy("torch")
         match device:
             case cs.EmbeddingDevice.CUDA:
                 return torch.cuda.is_available()
@@ -263,7 +274,7 @@ if has_torch() and has_transformers():
                 return True
 
     def _select_device(*, warn: bool = True) -> cs.EmbeddingDevice:
-        _ensure_torch_stack()
+        _ensure_lazy("torch")
         if (override := settings.EMBEDDING_DEVICE) is not None:
             if _device_available(override):
                 return override
@@ -280,7 +291,7 @@ if has_torch() and has_transformers():
     _batches_since_cache_drop = 0
 
     def _sync_after_batch(device: torch.device | str) -> None:
-        _ensure_torch_stack()
+        _ensure_lazy("torch")
         # MPS wedges inside Metal's waitUntilCompleted when command buffers
         # accumulate across thousands of batches (issue #689); draining the
         # stream after every batch keeps each command buffer short-lived,
@@ -297,7 +308,8 @@ if has_torch() and has_transformers():
 
     @lru_cache(maxsize=1)
     def get_model() -> UniXcoder:
-        _ensure_torch_stack()
+        _ensure_lazy("torch")
+        _ensure_lazy("UniXcoder")
         model = UniXcoder(cs.UNIXCODER_MODEL)
         model.eval()
         device = _select_device()
@@ -313,7 +325,7 @@ if has_torch() and has_transformers():
         return model
 
     def _unixcoder_embed_code(code: str, max_length: int | None) -> list[float]:
-        _ensure_torch_stack()
+        _ensure_lazy("torch")
         if max_length is None:
             max_length = settings.EMBEDDING_MAX_LENGTH
         model = get_model()
@@ -330,7 +342,7 @@ if has_torch() and has_transformers():
     def _unixcoder_embed_batch(
         snippets: list[str], max_length: int | None, batch_size: int
     ) -> list[list[float]]:
-        _ensure_torch_stack()
+        _ensure_lazy("torch")
         if max_length is None:
             max_length = settings.EMBEDDING_MAX_LENGTH
         model = get_model()
