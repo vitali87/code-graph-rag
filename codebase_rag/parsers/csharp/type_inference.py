@@ -1141,6 +1141,8 @@ _TYPED_BINDERS = frozenset(
         cs.TS_CSHARP_PROPERTY_DECLARATION,
     }
 )
+# Nodes that list whole members or statements, never a modifier of their own.
+_UNMODIFIED_CONTAINERS = frozenset({cs.TS_CSHARP_DECLARATION_LIST, cs.TS_CSHARP_BLOCK})
 # Callables whose calls resolve with the enclosing method's type map.
 _INLINE_CALLABLES = frozenset(
     {cs.TS_CSHARP_LAMBDA_EXPRESSION, cs.TS_CSHARP_ANONYMOUS_METHOD_EXPRESSION}
@@ -1693,7 +1695,9 @@ class CSharpTypeInferenceEngine:
         while (
             current is not None and current.type not in cs.CSHARP_TYPE_DECLARATION_NODES
         ):
-            if any(
+            # A type body and a block hold every sibling member or statement
+            # and never a modifier, so scanning one per member is quadratic.
+            if current.type not in _UNMODIFIED_CONTAINERS and any(
                 child.type == cs.TS_CSHARP_MODIFIER
                 and safe_decode_text(child) == cs.TS_CSHARP_MODIFIER_STATIC
                 for child in current.children
