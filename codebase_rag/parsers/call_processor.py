@@ -8710,10 +8710,12 @@ class CallProcessor:
             func = self._prefixed_generic_callee(func)
         if func is None or func.type != cs.TS_MEMBER_EXPRESSION:
             return callee_info
-        declared = self._js_receiver_declaration(
-            ctx, func.child_by_field_name(cs.FIELD_OBJECT)
-        )
+        receiver = func.child_by_field_name(cs.FIELD_OBJECT)
+        declared = self._js_receiver_declaration(ctx, receiver)
         if declared is None:
+            if target := self._js_imported_static_target(ctx, receiver, func):
+                self._resolver.last_resolution = cs.EdgeResolution.EXACT
+                return target
             return callee_info
         if declared.foreign:
             return None
@@ -8731,6 +8733,31 @@ class CallProcessor:
         if callee_info is not None and self._js_class_owns(class_qn, callee_info):
             self._resolver.last_resolution = cs.EdgeResolution.EXACT
         return callee_info
+
+    def _js_imported_static_target(
+        self, ctx: _CallScanContext, receiver: Node | None, func: Node
+    ) -> tuple[str, str] | None:
+        # A barrel re-exports the class, not each static method. Resolve
+        # its name at the receiver so a local binding still wins (#3008).
+        if receiver is None or receiver.type != cs.TS_IDENTIFIER:
+            return None
+        name = safe_decode_text(receiver)
+        imports = self._resolver.import_processor
+        if (
+            not name
+            or name not in imports.import_mapping.get(ctx.module_qn, {})
+            or imports.binds_js_whole_module(ctx.module_qn, name)
+            or self._js_factory_is_shadowed(receiver, name)
+            or self._js_innermost_introduction(receiver, name) is not None
+        ):
+            return None
+        owner = self._resolver._named_class(
+            name, ctx.module_qn, ctx.language, receiver.start_byte
+        )
+        prop = func.child_by_field_name(cs.FIELD_PROPERTY)
+        if not owner or prop is None or not (method := safe_decode_text(prop)):
+            return None
+        return self._resolver._js_static_member_target(owner, method)
 
     def _js_class_owns(self, class_qn: str, callee_info: tuple[str, str]) -> bool:
         # The callee is what the class's instances run: an instance member of
@@ -17591,13 +17618,28 @@ class CallProcessor:
             return self._js_destructured_return_class(value, name, module_qn, depth + 1)
         return None
 
+    def _js_factory_is_shadowed(self, site: Node, name: str) -> bool:
+        js = self._resolver.type_inference.js_type_inference
+        if js._js_bound_by_enclosing_callable(site, name, None):
+            return True
+        if js_ts_utils.enclosing_value_declaration(site, name) is not None:
+            return True
+        root = site
+        while root.parent is not None:
+            root = root.parent
+        pos = site.start_byte
+        return any(
+            start <= pos < end and (start, end) != (root.start_byte, root.end_byte)
+            for start, end, _kind, _value in _js_scope_introductions(root).get(name, ())
+        )
+
     def _js_call_result_class_qn(self, call: Node, module_qn: str) -> str | None:
         func = call.child_by_field_name(cs.FIELD_FUNCTION)
         if func is None:
             return None
         if func.type == cs.TS_IDENTIFIER:
             fn_name = safe_decode_text(func)
-            if not fn_name:
+            if not fn_name or self._js_factory_is_shadowed(func, fn_name):
                 return None
             return self._js_factory_return_class(
                 self._js_symbol_name_qn(fn_name, module_qn)
@@ -17703,8 +17745,14 @@ class CallProcessor:
     def _js_function_return_class(
         self, fn_node: Node, fn_qn: str, factory_module: str
     ) -> str | None:
-        if ctor := self._js_direct_return_ctor(fn_node):
-            return self._js_registered_class(ctor, factory_module)
+        if fn_node.type in (
+            cs.TS_GENERATOR_FUNCTION,
+            cs.TS_GENERATOR_FUNCTION_DECLARATION,
+        ) or any(child.type == cs.TS_JS_ASYNC_KEYWORD for child in fn_node.children):
+            return None
+        decided, direct = self._js_direct_return_class(fn_node, factory_module)
+        if decided:
+            return direct
         js = self._resolver.type_inference.js_type_inference
         returned = js._analyze_return_statements(fn_node, fn_qn)
         if returned is None:
@@ -17722,7 +17770,7 @@ class CallProcessor:
         if func is None or func.type != cs.TS_IDENTIFIER:
             return None
         fn_name = safe_decode_text(func)
-        if not fn_name:
+        if not fn_name or self._js_factory_is_shadowed(func, fn_name):
             return None
         fn_qn = self._js_symbol_name_qn(fn_name, module_qn)
         registry = self._resolver.function_registry
@@ -17785,7 +17833,11 @@ class CallProcessor:
         return objects
 
     @staticmethod
-    def _js_direct_return_ctor(fn_node: Node) -> str | None:
+    def _js_own_return_expressions(fn_node: Node) -> list[Node]:
+        body = fn_node.child_by_field_name(cs.FIELD_BODY)
+        if body is not None and body.type == cs.TS_NEW_EXPRESSION:
+            return [body]
+        returns: list[Node] = []
         stack: list[Node] = list(fn_node.children)
         while stack:
             node = stack.pop()
@@ -17793,11 +17845,45 @@ class CallProcessor:
                 # A nested callable's returns are its own.
                 continue
             if node.type == cs.TS_RETURN_STATEMENT:
-                for child in node.named_children:
-                    if child.type == cs.TS_NEW_EXPRESSION:
-                        return js_ts_utils.extract_constructor_name(child)
+                returns.extend(node.named_children)
             stack.extend(node.children)
-        return None
+        return returns
+
+    def _js_new_expr_class(self, expr: Node, factory_module: str) -> str | None:
+        ctor_node = expr.child_by_field_name(cs.FIELD_CONSTRUCTOR)
+        ctor_name = js_ts_utils.extract_constructor_name(expr)
+        if not ctor_name:
+            return None
+        if (
+            ctor_node is not None
+            and ctor_node.type == cs.TS_IDENTIFIER
+            and self._js_factory_is_shadowed(ctor_node, ctor_name)
+        ):
+            return None
+        return self._js_value_type_class_qn(expr, factory_module, 0)
+
+    def _js_direct_return_class(
+        self, fn_node: Node, factory_module: str
+    ) -> tuple[bool, str | None]:
+        classes: set[str] = set()
+        saw_new = False
+        has_other = False
+        for expr in self._js_own_return_expressions(fn_node):
+            if expr.type in (cs.TS_JS_NULL, cs.TS_JS_UNDEFINED):
+                continue
+            if expr.type != cs.TS_NEW_EXPRESSION:
+                has_other = True
+                continue
+            saw_new = True
+            resolved = self._js_new_expr_class(expr, factory_module)
+            if resolved is None:
+                return True, None
+            classes.add(resolved)
+        if not saw_new:
+            return False, None
+        if has_other or len(classes) != 1:
+            return True, None
+        return True, next(iter(classes))
 
     def _js_function_node_by_qn(self, fn_qn: str) -> Node | None:
         # Locate a top-level FUNCTION's definition node from its qn (the
@@ -17813,9 +17899,12 @@ class CallProcessor:
     def _js_symbol_name_qn(self, name: str, module_qn: str) -> str | None:
         # The qn a bare name denotes in this module: the imported member's qn
         # when the name is imported, else the module-local qn.
-        import_map = self._resolver.import_processor.import_mapping.get(module_qn)
+        imports = self._resolver.import_processor
+        import_map = imports.import_mapping.get(module_qn)
         if import_map is not None and name in import_map:
             imported = import_map[name]
+            if not imports.binds_js_whole_module(module_qn, name):
+                return self._resolver._follow_reexports(imported)
             if imported.endswith(f"{cs.SEPARATOR_DOT}{name}"):
                 return imported
             return f"{imported}{cs.SEPARATOR_DOT}{name}"

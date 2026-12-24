@@ -1520,6 +1520,7 @@ class JsTypeInferenceEngine:
         # cache.
         ctor_index = cache(partial(self._js_ctor_binding_index, method_node))
 
+        found: set[str] = set()
         for return_node in return_nodes:
             # Nested callables own their returns: a callback's `return new
             # Foo()` (or `return x`) is the callback's value, never the
@@ -1534,9 +1535,9 @@ class JsTypeInferenceEngine:
             if inferred := self._return_node_type(
                 return_node, method_qn, owner_is_method, ctor_index
             ):
-                return inferred
+                found.add(inferred)
 
-        return None
+        return next(iter(found)) if len(found) == 1 else None
 
     def _return_node_type(
         self,
