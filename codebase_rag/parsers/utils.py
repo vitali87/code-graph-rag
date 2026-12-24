@@ -960,6 +960,95 @@ class _CallableScanConfig(NamedTuple):
     identifier_type: str
     closure_types: frozenset[str]
     opaque_types: frozenset[str]
+    is_shadowed: Callable[[Node, str, Node], bool] | None = None
+
+
+class _CallableScanState(NamedTuple):
+    body: Node
+    invoked: set[str]
+    config: _CallableScanConfig
+    bound_names: Callable[[Node], set[str]]
+    sites: dict[str, list[Node]] | None = None
+
+
+def _cpp_declarator_binds(declarator: Node, name: str) -> bool:
+    if declarator.type == "structured_binding_declarator":
+        return any(
+            child.type == cs.TS_IDENTIFIER and safe_decode_text(child) == name
+            for child in declarator.children
+        )
+    return cpp_declarator_name(declarator) == name
+
+
+def _cpp_declaration_declares_before(decl: Node, call_node: Node, name: str) -> bool:
+    for declarator in decl.children_by_field_name(cs.FIELD_DECLARATOR):
+        lhs = (
+            declarator.child_by_field_name(cs.FIELD_DECLARATOR)
+            if declarator.type == cs.CppNodeType.INIT_DECLARATOR
+            else declarator
+        )
+        if (
+            lhs is not None
+            and lhs.end_byte <= call_node.start_byte
+            and _cpp_declarator_binds(lhs, name)
+        ):
+            return True
+    return False
+
+
+def _cpp_for_range_declares(scope: Node, call_node: Node, name: str) -> bool:
+    init = scope.child_by_field_name("initializer")
+    if (
+        init is not None
+        and init.start_byte < call_node.start_byte
+        and _cpp_scope_declares(init, call_node, name)
+    ):
+        return True
+    body = scope.child_by_field_name(cs.KEY_BODY)
+    if body is None or not (
+        body.start_byte <= call_node.start_byte and call_node.end_byte <= body.end_byte
+    ):
+        return False
+    decl = scope.child_by_field_name(cs.FIELD_DECLARATOR)
+    return decl is not None and _cpp_declarator_binds(decl, name)
+
+
+def _cpp_scope_declares(scope: Node, call_node: Node, name: str) -> bool:
+    if scope.type == "for_range_loop":
+        return _cpp_for_range_declares(scope, call_node, name)
+    if scope.type == "catch_clause":
+        params = scope.child_by_field_name(cs.KEY_PARAMETERS)
+        return (
+            params is not None
+            and params.end_byte <= call_node.start_byte
+            and name in _cpp_param_list_names(params)
+        )
+    for sibling in scope.children:
+        if sibling.start_byte >= call_node.start_byte:
+            return False
+        if sibling.type in ("condition_clause", "init_statement") and (
+            _cpp_scope_declares(sibling, call_node, name)
+        ):
+            return True
+        if sibling.type == cs.CppNodeType.DECLARATION and (
+            _cpp_declaration_declares_before(sibling, call_node, name)
+        ):
+            return True
+    return False
+
+
+def _is_cpp_call_shadowed(call_node: Node, name: str, body_node: Node) -> bool:
+    # A C/C++ parameter is shadowed at `call_node` when an enclosing block,
+    # loop, condition clause or catch handler declares `name` lexically before
+    # the call inside the function body.
+    current = call_node.parent
+    while current is not None:
+        if _cpp_scope_declares(current, call_node, name):
+            return True
+        if current == body_node:
+            return False
+        current = current.parent
+    return False
 
 
 _PY_SCAN = _CallableScanConfig(
@@ -981,11 +1070,13 @@ _JS_SCAN = _CallableScanConfig(
     cs.JS_TS_CALLABLE_OPAQUE_TYPES,
 )
 _CPP_CLOSURE_SCOPES = frozenset({cs.TS_CPP_LAMBDA_EXPRESSION})
+_CPP_OPAQUE_SCOPES = cs.CPP_NESTED_SCOPE_NODE_TYPES - _CPP_CLOSURE_SCOPES
 _CPP_SCAN = _CallableScanConfig(
     cs.TS_CPP_CALL_EXPRESSION,
     cs.CppNodeType.IDENTIFIER,
     _CPP_CLOSURE_SCOPES,
-    frozenset(),
+    _CPP_OPAQUE_SCOPES,
+    _is_cpp_call_shadowed,
 )
 _CPP_PARAMETER_DECLARATIONS = frozenset(
     {
@@ -1004,20 +1095,27 @@ def _invoked_parameter_names(
     # Every language differs only in its scan config and its scope-binding
     # rule; the scan itself is shared.
     invoked: set[str] = set()
-    _scan_invoked_parameters(
-        body_node, set(candidates), invoked, scan, scope_bound_names
-    )
+    state = _CallableScanState(body_node, invoked, scan, scope_bound_names)
+    _scan_invoked_parameters(body_node, set(candidates), state)
     return invoked
 
 
 def _cpp_scope_bound_names(scope_node: Node) -> set[str]:
-    # A C++ lambda's own parameters shadow a same-named captured parameter of the
-    # enclosing function, so subtract them before scanning the lambda body.
-    # Otherwise the lambda invoking its own `cb` looks like an invocation of the
-    # outer `cb`. The parameters hang off the lambda's `declarator`, an
-    # abstract_function_declarator whose `parameters` list mirrors a function's.
+    # A C++ lambda's own parameters and init-captures (`[cb = actual]`) shadow
+    # a same-named parameter of the enclosing function, so subtract them before
+    # scanning the lambda body. Otherwise the lambda invoking its own `cb`
+    # looks like an invocation of the outer `cb`.
     declarator = scope_node.child_by_field_name(cs.FIELD_DECLARATOR)
-    return set(_cpp_declarator_param_names(declarator))
+    bound = set(_cpp_declarator_param_names(declarator))
+    captures = scope_node.child_by_field_name("captures")
+    if captures is not None:
+        for cap in captures.named_children:
+            if cap.type != "lambda_capture_initializer":
+                continue
+            left = cap.child_by_field_name("left")
+            if left is not None and (name := safe_decode_text(left)):
+                bound.add(name)
+    return bound
 
 
 def cpp_declarator_name(declarator: Node | None) -> str | None:
@@ -1095,35 +1193,53 @@ def _js_ts_parameter_name(param: Node) -> str | None:
     return None
 
 
-def _all_invoked(
-    candidates: set[str], invoked: set[str], sites: dict[str, list[Node]] | None
-) -> bool:
-    return sites is None and candidates <= invoked
+def _all_invoked(candidates: set[str], state: _CallableScanState) -> bool:
+    return state.sites is None and candidates <= state.invoked
+
+
+def _scan_cpp_lambda(
+    lambda_node: Node, candidates: set[str], state: _CallableScanState
+) -> None:
+    # Init-capture initializers (`[cb = cb()]`) and default argument values run
+    # in the enclosing scope; lambda parameters and capture names shadow only
+    # inside the lambda body (CodeRabbit, PR #4207).
+    body = lambda_node.child_by_field_name(cs.KEY_BODY)
+    for part in lambda_node.named_children:
+        if part == body or part.named_child_count == 0:
+            continue
+        _scan_invoked_parameters(part, candidates, state)
+        if _all_invoked(candidates, state):
+            return
+    if body is None:
+        return
+    inner = candidates - state.bound_names(lambda_node)
+    if inner and not _all_invoked(inner, state):
+        _scan_invoked_parameters(body, inner, state)
 
 
 def _scan_invoked_child(
     child: Node,
     candidates: set[str],
-    invoked: set[str],
-    config: _CallableScanConfig,
-    bound_names: Callable[[Node], set[str]],
-    sites: dict[str, list[Node]] | None,
+    state: _CallableScanState,
     stack: list[Node],
 ) -> bool:
     # Inspect one non-leaf named child; return True when every candidate has
     # been found and callers need no call sites.
     child_type = child.type
-    if child_type == config.call_type:
-        _record_invocation(child, candidates, invoked, config, sites)
-        if _all_invoked(candidates, invoked, sites):
+    if child_type == state.config.call_type:
+        _record_invocation(child, candidates, state)
+        if _all_invoked(candidates, state):
             return True
-    if child_type in config.closure_types:
-        inner = candidates - bound_names(child)
-        if inner and not _all_invoked(inner, invoked, sites):
-            _scan_invoked_parameters(child, inner, invoked, config, bound_names, sites)
-            if _all_invoked(candidates, invoked, sites):
+    if child_type in state.config.closure_types:
+        if child_type == cs.TS_CPP_LAMBDA_EXPRESSION:
+            _scan_cpp_lambda(child, candidates, state)
+            return _all_invoked(candidates, state)
+        inner = candidates - state.bound_names(child)
+        if inner and not _all_invoked(inner, state):
+            _scan_invoked_parameters(child, inner, state)
+            if _all_invoked(candidates, state):
                 return True
-    elif child_type not in config.opaque_types:
+    elif child_type not in state.config.opaque_types:
         stack.append(child)
     return False
 
@@ -1131,10 +1247,7 @@ def _scan_invoked_child(
 def _scan_invoked_parameters(
     scope_node: Node,
     candidates: set[str],
-    invoked: set[str],
-    config: _CallableScanConfig,
-    bound_names: Callable[[Node], set[str]],
-    sites: dict[str, list[Node]] | None = None,
+    state: _CallableScanState,
 ) -> None:
     # Mark a candidate parameter invoked when it is called by bare name in this
     # lexical scope. Descend into nested closures that CAPTURE a candidate (do not
@@ -1143,7 +1256,7 @@ def _scan_invoked_parameters(
     # bound names are removed first so a shadowing local cannot masquerade as the
     # captured outer parameter. Class-like scopes are skipped entirely. `sites`,
     # when given, also collects every invoking call node per parameter.
-    if not candidates or _all_invoked(candidates, invoked, sites):
+    if not candidates or _all_invoked(candidates, state):
         return
     stack: list[Node] = [scope_node]
     while stack:
@@ -1151,27 +1264,27 @@ def _scan_invoked_parameters(
         for child in node.named_children:
             if child.named_child_count == 0:
                 continue
-            if _scan_invoked_child(
-                child, candidates, invoked, config, bound_names, sites, stack
-            ):
+            if _scan_invoked_child(child, candidates, state, stack):
                 return
 
 
 def _record_invocation(
     node: Node,
     candidates: set[str],
-    invoked: set[str],
-    config: _CallableScanConfig,
-    sites: dict[str, list[Node]] | None,
+    state: _CallableScanState,
 ) -> None:
     # When `node` calls a candidate by bare name (`cb()`), mark that candidate
     # invoked and, if `sites` collects them, keep `node` as one of its sites.
-    name = _bare_call_name(node, config)
+    name = _bare_call_name(node, state.config)
     if name is None or name not in candidates:
         return
-    invoked.add(name)
-    if sites is not None:
-        sites.setdefault(name, []).append(node)
+    if state.config.is_shadowed is not None and state.config.is_shadowed(
+        node, name, state.body
+    ):
+        return
+    state.invoked.add(name)
+    if state.sites is not None:
+        state.sites.setdefault(name, []).append(node)
 
 
 def _bare_call_name(node: Node, config: _CallableScanConfig) -> str | None:
@@ -1407,7 +1520,7 @@ def _callable_scan_inputs(
     elif language in cs.JS_TS_LANGUAGES:
         names = js_ts_parameter_names(func_node)
         scan, scope_bound = _JS_SCAN, _js_ts_scope_bound_names
-    elif language == cs.SupportedLanguage.CPP:
+    elif language in (cs.SupportedLanguage.C, cs.SupportedLanguage.CPP):
         names = cpp_parameter_names(func_node)
         scan, scope_bound = _CPP_SCAN, _cpp_scope_bound_names
     else:
@@ -1460,14 +1573,10 @@ def callable_parameter_invocations(
     if (inputs := _callable_scan_inputs(func_node, language)) is None:
         return {}
     sites: dict[str, list[Node]] = {}
-    _scan_invoked_parameters(
-        inputs.body,
-        set(inputs.names),
-        set(),
-        inputs.scan,
-        inputs.scope_bound,
-        sites,
+    state = _CallableScanState(
+        inputs.body, set(), inputs.scan, inputs.scope_bound, sites
     )
+    _scan_invoked_parameters(inputs.body, set(inputs.names), state)
     for nodes in sites.values():
         nodes.sort(key=lambda node: node.start_byte)
     return sites

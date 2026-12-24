@@ -88,6 +88,81 @@ def test_unit_suite_jobs_prefetch_this_model_before_pytest(
     )
 
 
+@pytest.mark.parametrize(
+    ("workflow", "job"),
+    [(w, j) for w, j, _ in _jobs_running_the_unit_suite()],
+)
+def test_unit_suite_jobs_check_local_cache_before_downloading(
+    workflow: str, job: str
+) -> None:
+    steps = _steps_for(workflow, job)
+    scripts = [
+        _step_script(step)
+        for step in steps
+        if f'snapshot_download("{EMBEDDING_MODEL}")' in _step_script(step)
+        or f"snapshot_download('{EMBEDDING_MODEL}')" in _step_script(step)
+    ]
+    assert scripts, f"{workflow}:{job} has no prefetch step"
+    script = scripts[0]
+    probe_pos = script.find("has_local_embedding_weights()")
+    download_pos = script.find("snapshot_download(")
+    assert probe_pos != -1, (
+        f"{workflow}:{job} calls snapshot_download without checking "
+        "has_local_embedding_weights() first, hitting HuggingFace on warm caches"
+    )
+    assert probe_pos < download_pos, (
+        f"{workflow}:{job} checks local weights after snapshot_download"
+    )
+
+
+@pytest.mark.parametrize(
+    ("workflow", "job"),
+    [(w, j) for w, j, _ in _jobs_running_the_unit_suite()],
+)
+def test_unit_suite_jobs_write_hf_cache_only_on_main_and_jitter_retries(
+    workflow: str, job: str
+) -> None:
+    steps = _steps_for(workflow, job)
+    hf_cache_steps = [
+        step
+        for step in steps
+        if (step.get("with") or {}).get("path") == "~/.cache/huggingface"
+    ]
+    save_steps = [
+        step
+        for step in hf_cache_steps
+        if step.get("uses", "").startswith("actions/cache@")
+    ]
+    restore_steps = [
+        step
+        for step in hf_cache_steps
+        if step.get("uses", "").startswith("actions/cache/restore@")
+    ]
+    assert len(save_steps) == 1, f"{workflow}:{job} must have one main cache save step"
+    assert save_steps[0].get("if") == "github.ref == 'refs/heads/main'", (
+        f"{workflow}:{job} saves unshareable per-PR HuggingFace caches that evict main's cache"
+    )
+    assert len(restore_steps) == 1, (
+        f"{workflow}:{job} must restore main's HuggingFace cache on non-main refs"
+    )
+    assert restore_steps[0].get("if") == "github.ref != 'refs/heads/main'"
+    assert (
+        save_steps[0]["with"]["key"]
+        == restore_steps[0]["with"]["key"]
+        == "hf-unixcoder-base-${{ runner.os }}-v1"
+    )
+
+    prefetch = next(
+        _step_script(step)
+        for step in steps
+        if f"snapshot_download('{EMBEDDING_MODEL}')" in _step_script(step)
+        or f'snapshot_download("{EMBEDDING_MODEL}")' in _step_script(step)
+    )
+    assert "RANDOM" in prefetch, (
+        f"{workflow}:{job} retries HuggingFace in lockstep without jitter"
+    )
+
+
 class TestLocalWeightsProbe:
     """`has_local_embedding_weights()` must answer without touching the network.
 
