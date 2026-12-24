@@ -11510,6 +11510,11 @@ class GraphUpdater:
             # every type's do (issues #2483, #3781).
             owners = self._go_member_owners(present, eligible_by_key)
             owners.extend(self._cpp_member_owner_keys({*present, *deleted_keys}))
+            # Rust can implement a type in another file. Changing or
+            # deleting the impl must retire its methods from that type.
+            owners.extend(
+                self._member_owner_keys({*present, *deleted_keys}, (cs.EXT_RS,))
+            )
             reindexed_keys = self._queue_affected_callers(
                 owners,
                 present,
@@ -13885,6 +13890,7 @@ class GraphUpdater:
             for key in (
                 *self._foreign_member_keys(frontier),
                 *self._cpp_member_owner_keys(frontier),
+                *self._member_owner_keys(frontier, (cs.EXT_RS,)),
             ):
                 if key in scope:
                     continue

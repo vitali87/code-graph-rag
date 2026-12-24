@@ -7638,16 +7638,16 @@ class CallResolver:
         indexed first-party graph) is distinguishable from "no scope
         claims it".
         """
-        if (
-            cs.SEPARATOR_DOT in call_name
-            or cs.SEPARATOR_DOUBLE_COLON in call_name
-            or not caller_qn.startswith(f"{module_qn}{cs.SEPARATOR_DOT}")
-        ):
+        if cs.SEPARATOR_DOT in call_name or cs.SEPARATOR_DOUBLE_COLON in call_name:
             return None
+        # Body imports are keyed by the registered function, even when a
+        # path-qualified impl attaches it to a type in a different module.
         target = self.import_processor.rust_fn_scope_imports.get(caller_qn, {}).get(
             call_name
         )
         if target is None:
+            if not caller_qn.startswith(f"{module_qn}{cs.SEPARATOR_DOT}"):
+                return None
             local, target = self._rust_walk_enclosing_scopes(
                 call_name, module_qn, caller_qn, call_point
             )
@@ -8735,6 +8735,25 @@ class CallResolver:
             possible_matches = self._csharp_prefer_imported(
                 possible_matches, module_qn, call_name
             )
+
+        if language == cs.SupportedLanguage.RUST and len(possible_matches) > 1:
+            # A newly visible path impl may share a method name with the
+            # caller's imported type (alacritty, #3170). For an untyped
+            # window_context, prefer the imported WindowContext over a
+            # method in an unrelated module. Still a heuristic.
+            receiver, _, _ = call_name.rpartition(cs.SEPARATOR_DOT)
+            if receiver.isidentifier() and receiver not in (local_var_types or {}):
+                spelling = "".join(
+                    part.capitalize() for part in receiver.split(cs.CHAR_UNDERSCORE)
+                )
+                if owner := self.import_processor.import_mapping.get(module_qn, {}).get(
+                    spelling
+                ):
+                    possible_matches = [
+                        qn
+                        for qn in possible_matches
+                        if qn.rpartition(cs.SEPARATOR_DOT)[0] == owner
+                    ] or possible_matches
 
         best_candidate_qn = self._best_trie_candidate(possible_matches, module_qn)
         logger.debug(
