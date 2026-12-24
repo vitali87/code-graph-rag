@@ -253,15 +253,44 @@ def test_self_calls_on_enclosing_and_inherited_classes_are_exact(
         assert _calls(graph, caller)[callee] == "exact", (caller, callee)
 
 
+def _rename_query(graph: RecordedGraph) -> QueryFn:
+    def fetch(query: str, params: PropertyParams | None) -> list[ResultRow]:
+        return graph.fetch_all(query, dict(params) if params is not None else None)
+
+    return fetch
+
+
+def test_python_rename_updates_both_forms_of_super_on_one_line(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """class Base:
+    def helper(self):
+        return 1
+
+
+class Child(Base):
+    def run(self):
+        return super(Child, self).helper() + super().helper()
+"""
+    _write(temp_repo, "m.py", source)
+    graph = _index(temp_repo, mock_ingestor)
+    report = rename(
+        temp_repo,
+        _rename_query(graph),
+        graph.project,
+        f"{graph.project}.m.Base.helper",
+        "assist",
+    )
+    assert report.applied, report.message
+    assert (temp_repo / "m.py").read_text() == source.replace("helper", "assist")
+
+
 def test_a_leaf_method_renames_without_allow_heuristic(
     graph: RecordedGraph,
 ) -> None:
     assert graph.root_path is not None
 
-    def fetch(query: str, params: PropertyParams | None) -> list[ResultRow]:
-        return graph.fetch_all(query, dict(params) if params is not None else None)
-
-    query: QueryFn = fetch
+    query = _rename_query(graph)
     report = rename(
         Path(graph.root_path),
         query,

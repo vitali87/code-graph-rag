@@ -70,6 +70,7 @@ from .py import (
     resolve_class_name,
 )
 from .py.receiver_rebinding import instance_attribute_names
+from .py.utils import resolve_dotted_class
 from .rs import utils as rs_utils
 from .semantic_call_join import call_site_key, declared_location
 from .type_inference import TypeInferenceEngine
@@ -710,6 +711,8 @@ class CallResolver:
         return class_qn
 
     def _mro(self, class_qn: str) -> list[str]:
+        if self._module_language(class_qn) == cs.SupportedLanguage.PYTHON:
+            return self._c3_mro(class_qn)
         return bfs_mro(class_qn, self.class_inheritance)
 
     def record_callable_field_binding(
@@ -3858,6 +3861,11 @@ class CallResolver:
         call_name, module_qn = call.call_name, call.module_qn
         if result := self._try_resolve_iife(call_name, module_qn):
             return True, result
+
+        if call_name.startswith(
+            f"{cs.KEYWORD_SUPER}{cs.CHAR_PAREN_OPEN}"
+        ) and self._is_python_call(call):
+            return True, self._python_super_member(call)
 
         # A JS/TS chain off `super.m()` is typed hop by hop like one off
         # `this.m()`. Dart also needs the return type of the first hop.
@@ -11718,6 +11726,70 @@ class CallResolver:
 
         return None
 
+    def _python_super_member(self, call: _CallSite) -> tuple[str, str] | None:
+        # Split outside the argument list: the starting class itself may
+        # be module-qualified. A chain beyond the immediate member is not
+        # a lookup on super.
+        parts = _split_receiver_chain(call.call_name)
+        if not parts or len(parts) != 2:
+            return None
+        proxy, member = parts
+        args = (
+            proxy.partition(cs.CHAR_PAREN_OPEN)[2]
+            .removesuffix(cs.CHAR_PAREN_CLOSE)
+            .strip()
+        )
+        owner = start = call.class_context
+        if args:
+            name, _, receiver = args.partition(cs.CHAR_COMMA)
+            if not receiver.strip():
+                return None
+            start = self._python_super_start(name.strip(), call.module_qn)
+            receiver_type = (call.local_var_types or {}).get(receiver.strip())
+            if receiver_type:
+                imports = self.import_processor.import_mapping.get(call.module_qn, {})
+                owner = (
+                    self._resolve_class_qn_from_type(
+                        receiver_type, imports, call.module_qn
+                    )
+                    or owner
+                )
+        if not start:
+            return None
+        order = self._c3_mro(owner or start)
+        if start not in order:
+            order = self._c3_mro(start)
+        suffix = order[order.index(start) :]
+        if hit := self._resolve_inherited_along_mro(suffix, member):
+            return hit
+        if any(
+            self.function_registry.binds_non_method(base, member) for base in suffix[1:]
+        ):
+            return None
+        # A cooperative mixin may have no implementation after it until
+        # a subclass supplies the next base. Never pick between siblings.
+        candidates = set()
+        for subclass in self._concrete_subclasses(order[0]):
+            linear = self._c3_mro(subclass)
+            if start not in linear:
+                continue
+            if target := self._resolve_inherited_along_mro(
+                linear[linear.index(start) :], member
+            ):
+                candidates.add(target)
+                if len(candidates) > 1:
+                    return None
+        return next(iter(candidates), None)
+
+    def _python_super_start(self, name: str, module_qn: str) -> str | None:
+        if cs.SEPARATOR_DOT in name:
+            return resolve_dotted_class(
+                name, module_qn, self.import_processor, self.function_registry
+            )
+        imports = self.import_processor.import_mapping.get(module_qn, {})
+        qn = self._follow_reexports(imports.get(name, f"{module_qn}.{name}"))
+        return qn if self.function_registry.get(qn) == NodeType.CLASS else None
+
     def _resolve_super_call(
         self,
         call_name: str,
@@ -11909,6 +11981,9 @@ class CallResolver:
         return {hit} if hit else set()
 
     def _mro_method_qns(self, class_qn: str, method_name: str) -> set[str]:
+        if self._module_language(class_qn) == cs.SupportedLanguage.PYTHON:
+            target = self._method_by_mro(class_qn, method_name)
+            return {target[1]} if target else set()
         results: set[str] = set()
         visited: set[str] = set()
         queue: deque[str] = deque([class_qn])
@@ -11980,13 +12055,15 @@ class CallResolver:
         return self._php_fqcn_bases_cache
 
     def _binding_aware_mro(self, class_qn: str, member: str) -> list[str] | None:
-        """class_qn's C3 MRO when a class body in it binds `member` by assignment.
+        """The C3 order of a Python class, including a rehydrated binding.
 
         A value (`run = None`) or an alias (`run = _impl`) is recorded only
         for a Python class body, and Python looks either up in C3 order:
         `class C(A, B)` with `A(Base)` reaches Base's `run` before B's. Every
-        other lookup keeps the breadth-first walk it always had (None).
+        Python lookup follows that same order, including method-only bases.
         """
+        if self._module_language(class_qn) == cs.SupportedLanguage.PYTHON:
+            return self._c3_mro(class_qn)
         registry = self.function_registry
         holders = registry.non_method_holders(member) | registry.alias_holders(member)
         if not holders:
@@ -11995,15 +12072,31 @@ class CallResolver:
         return None if holders.isdisjoint(order) else order
 
     def _c3_mro(self, class_qn: str) -> list[str]:
-        # Python's linearisation (C3), falling back to breadth-first on cycles
-        # or inconsistent base hierarchies.
-        return c3_linearize(
-            class_qn,
+        # A single-base prefix is already in order. Walk it once without
+        # allocating a copy of every suffix of a generated class chain.
+        prefix: dict[str, None] = {}
+        current = class_qn
+        while len(bases := self.class_inheritance.get(current, [])) == 1:
+            if current in prefix:
+                return list(prefix)
+            prefix[current] = None
+            current = self._follow_reexports(bases[0])
+        if not bases:
+            return [*prefix, current]
+        order = c3_linearize(
+            current,
             lambda cls: [
                 self._follow_reexports(base)
                 for base in self.class_inheritance.get(cls, [])
             ],
-        ) or [self._follow_reexports(qn) for qn in self._mro(class_qn)]
+        )
+        if order is not None:
+            return [*prefix, *order]
+        # An invalid or incomplete hierarchy has no C3 linearisation.
+        return [
+            self._follow_reexports(qn)
+            for qn in bfs_mro(class_qn, self.class_inheritance)
+        ]
 
     def _resolve_inherited_method(
         self, class_qn: str, method_name: str, own_members: bool = True
