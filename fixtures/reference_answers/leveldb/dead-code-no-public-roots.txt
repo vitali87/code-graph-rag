@@ -1092,6 +1092,22 @@ status: 0
   },
   {
     "label": "Method",
+    "name": "Status",
+    "qualified_name": "leveldb.include.leveldb.status.leveldb.Status.Status@30",
+    "path": "include/leveldb/status.h",
+    "start_line": 103,
+    "end_line": 105
+  },
+  {
+    "label": "Method",
+    "name": "Status",
+    "qualified_name": "leveldb.include.leveldb.status.leveldb.Status.Status@33",
+    "path": "include/leveldb/status.h",
+    "start_line": 33,
+    "end_line": 33
+  },
+  {
+    "label": "Method",
     "name": "~Status",
     "qualified_name": "leveldb.include.leveldb.status.leveldb.Status.~Status",
     "path": "include/leveldb/status.h",
@@ -1961,6 +1977,14 @@ status: 0
     "path": "util/cache.cc",
     "start_line": 388,
     "end_line": 394
+  },
+  {
+    "label": "Function",
+    "name": "GetLengthPrefixedSlice",
+    "qualified_name": "leveldb.util.coding.leveldb.GetLengthPrefixedSlice",
+    "path": "util/coding.cc",
+    "start_line": 145,
+    "end_line": 153
   },
   {
     "label": "Method",

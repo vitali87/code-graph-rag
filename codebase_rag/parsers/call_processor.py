@@ -28,6 +28,7 @@ from ..services import IngestorProtocol
 from ..types_defs import (
     ASTCacheProtocol,
     FunctionLocation,
+    FunctionLocations,
     FunctionRegistryTrieProtocol,
     FunctionSpanKey,
     GoCaller,
@@ -72,6 +73,7 @@ from .julia import utils as julia_utils
 from .lean import calls as lean_calls
 from .lean import utils as lean_utils
 from .lua import utils as lua_utils
+from .overload_arity import Arity, call_arity, declared_arity
 from .php import class_names as php_class_names
 from .php import references as php_references
 from .php import utils as php_utils
@@ -3071,6 +3073,7 @@ class CallProcessor:
         "_js_symbol_assignments",
         "js_symbol_member_types",
         "_js_proto_evidence_cache",
+        "_overload_arities",
         "_c_file_scopes",
         "_c_include_closures",
         "_js_factory_classes",
@@ -3171,6 +3174,7 @@ class CallProcessor:
         self._js_symbol_assignments: list[tuple[str, str, str]] = []
         self.js_symbol_member_types: dict[str, set[str]] = {}
         self._js_proto_evidence_cache: dict[tuple[str, str | None], bool] = {}
+        self._overload_arities: dict[str, Arity | None] = {}
         # What each C/C++ source declares at file scope, read when a bare
         # function name in C resolves outside its own file (issue #2529).
         self._c_file_scopes: dict[str, CFileScope] = {}
@@ -3865,6 +3869,7 @@ class CallProcessor:
         self._package_index = {}
         self._package_index_size = -1
         self._path_to_module_qn = None
+        self._overload_arities.clear()
         self._c_file_scopes = {}
         self._c_include_closures = {}
         # A re-parsed factory may construct something else now.
@@ -11047,6 +11052,15 @@ class CallProcessor:
             # cross the block boundary here (issue #1061). The callee in its
             # own family: another language may hold its name (#3954).
             targets = [self._defined_qn(callee_qn)]
+        if (
+            len(targets) > 1
+            and (count := call_arity(call_node, ctx.language)) is not None
+        ):
+            # Keep the conservative fan-out if no signature fits. A header
+            # outside the project can supply a default the body omits.
+            targets = [
+                qn for qn in targets if self._overload_accepts(qn, count)
+            ] or targets
         if self._resolver.last_bound_member == callee_qn:
             # `a.go()` named a's own `go` through a's object literal; another
             # object's `go` shares its `@line` group, not its binding (#2763
@@ -11072,6 +11086,22 @@ class CallProcessor:
             self._emit_callee_target(ctx, callee_type, target_qn)
         self._resolution = call_resolution
         return True
+
+    def _overload_accepts(self, qn: str, count: int) -> bool:
+        # Read only actual overloads, once per pass, and retain no syntax
+        # trees. The location index also covers unchanged files on sync.
+        if qn not in self._overload_arities:
+            if not isinstance(self.function_locations, FunctionLocations):
+                return True
+            self._overload_arities[qn] = declared_arity(
+                qn,
+                self._resolver.function_registry.overload_signature(qn),
+                self.function_locations.spans_of(qn),
+                self.module_qn_to_file_path,
+                self._resolver.type_inference.ast_cache,
+            )
+        arity = self._overload_arities[qn]
+        return arity is None or arity.accepts(count)
 
     def _emit_callee_target(
         self, ctx: _CallScanContext, callee_type: str, target_qn: str
