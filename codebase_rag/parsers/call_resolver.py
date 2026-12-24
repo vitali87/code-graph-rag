@@ -10587,20 +10587,9 @@ class CallResolver:
             )
         ) is not None:
             return constructed
-        cut = len(base)
-        for bracket in (cs.CHAR_ANGLE_OPEN, cs.CHAR_PAREN_OPEN):
-            idx = base.find(bracket)
-            if idx != -1 and idx < cut:
-                cut = idx
-        callee = base[:cut]
-        if not callee:
+        callee = self._extract_factory_callee(base, language)
+        if callee is None:
             return None
-        if cs.SEPARATOR_DOUBLE_COLON in callee:
-            # A `::`-qualified non-C++ callee is the Rust assoc path's job,
-            # handled by the caller; C++ namespace paths normalize to dots.
-            if language != cs.SupportedLanguage.CPP:
-                return None
-            callee = callee.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
         resolved = self.resolve_function_call(
             callee,
             module_qn,
@@ -10615,10 +10604,12 @@ class CallResolver:
             # #3240).
             receiver=receiver,
         )
-        if resolved is not None:
-            return_type = self._callee_return_type(resolved[1], language)
-            if return_type:
-                return self._resolve_type_to_class_qn(return_type, module_qn)
+        if resolved is not None and (
+            return_qn := self._resolve_factory_return_type(
+                resolved[1], module_qn, language
+            )
+        ):
+            return return_qn
         if language in (cs.SupportedLanguage.CPP, cs.SupportedLanguage.DART):
             # Constructor temporary: `X(...)` resolved to a ctor (never a
             # recorded return) or to nothing at all; if X names a registered
@@ -10626,6 +10617,91 @@ class CallResolver:
             # Dart `_Usage(...).generate()`).
             return self._resolve_type_to_class_qn(callee, module_qn)
         return None
+
+    @staticmethod
+    def _extract_factory_callee(
+        base: str, language: cs.SupportedLanguage | None
+    ) -> str | None:
+        cut = len(base)
+        for bracket in (cs.CHAR_ANGLE_OPEN, cs.CHAR_PAREN_OPEN):
+            idx = base.find(bracket)
+            if idx != -1 and idx < cut:
+                cut = idx
+        callee = base[:cut]
+        if not callee:
+            return None
+        if cs.SEPARATOR_DOUBLE_COLON in callee:
+            # A `::`-qualified non-C++ callee is the Rust assoc path's job,
+            # handled by the caller; C++ namespace paths normalize to dots.
+            if language != cs.SupportedLanguage.CPP:
+                return None
+            callee = callee.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
+        return callee
+
+    def _resolve_factory_return_type(
+        self, callee_qn: str, module_qn: str, language: cs.SupportedLanguage | None
+    ) -> str | None:
+        return_type = self._callee_return_type(callee_qn, language)
+        if not return_type:
+            return None
+        if language == cs.SupportedLanguage.RUST:
+            return self._resolve_rust_return_type_qn(return_type, callee_qn, module_qn)
+        return self._resolve_type_to_class_qn(return_type, module_qn)
+
+    def _resolve_rust_return_type_qn(
+        self, return_type: str, callee_qn: str, caller_module_qn: str
+    ) -> str | None:
+        # A Rust factory's return type (struct, enum, or `impl Trait` /
+        # `Box<dyn Trait>`) is written in the factory's own scope, not the
+        # caller's: resolve it through enclosing inline `mod` scopes and the
+        # declaring module before checking crate-reachable types (Greptile P1,
+        # #4099).
+        kinds = (cs.NodeLabel.CLASS, cs.NodeLabel.INTERFACE)
+        declaring_module = (
+            module_qn_for_entity(callee_qn, self.type_inference.module_qn_to_file_path)
+            or callee_qn.rpartition(cs.SEPARATOR_DOT)[0]
+            or caller_module_qn
+        )
+        effective = self.rust_function_modules.get(callee_qn, declaring_module)
+        scoped = self._rust_enclosing_scope_type(
+            return_type, declaring_module, callee_qn, effective
+        )
+        if scoped is not None:
+            return scoped if self.function_registry.get(scoped) in kinds else None
+        if self._rust_file_use_is_external(return_type, declaring_module):
+            return None
+        candidate = self._resolve_rust_declaring_module_type(
+            return_type, declaring_module
+        )
+        if candidate and self.function_registry.get(candidate) in kinds:
+            return candidate
+        # Bare return types recorded from scoped paths (`impl shapes::Shape`)
+        # are only safe to match crate-wide when unique; an ambiguous bare
+        # name must not pick an unrelated same-named type.
+        matches = [
+            qn
+            for qn in self.function_registry.find_ending_with(return_type)
+            if self.function_registry.get(qn) in kinds
+            and self._rust_crate_reaches(declaring_module, qn)
+        ]
+        return matches[0] if len(matches) == 1 else None
+
+    def _resolve_rust_declaring_module_type(
+        self, type_name: str, declaring_module: str
+    ) -> str | None:
+        import_map = self.import_processor.import_mapping.get(declaring_module, {})
+        if cs.SEPARATOR_DOUBLE_COLON in type_name:
+            return self._resolve_rust_class_qn(type_name, declaring_module)
+        if cs.SEPARATOR_DOT in type_name:
+            return self._follow_reexports(type_name)
+        if target := import_map.get(type_name):
+            if cs.SEPARATOR_DOUBLE_COLON in target:
+                return self._resolve_rust_class_qn(target, declaring_module)
+            return self._follow_reexports(target)
+        own = self._follow_reexports(f"{declaring_module}{cs.SEPARATOR_DOT}{type_name}")
+        if own in self.function_registry:
+            return own
+        return self._rust_glob_imported_type(type_name, declaring_module)
 
     def _resolve_type_to_class_qn(self, type_path: str, module_qn: str) -> str | None:
         # Resolve a recorded return-type path to a registered CLASS qn. A factory
