@@ -181,6 +181,7 @@ from .parsers.java_lombok import (
 )
 from .parsers.js_ts.reexports import js_ts_module_qn
 from .parsers.lean import utils as lean_utils
+from .parsers.module_instances import js_module_holds_instance
 from .parsers.notebook import (
     NotebookSkipped,
     NotebookSource,
@@ -8801,6 +8802,68 @@ class GraphUpdater:
             and PurePosixPath(path).suffix in cs.JS_TS_ALL_EXTENSIONS
         }
 
+    def _module_instance_waiters(self, keys: Iterable[str]) -> set[str]:
+        """JS/TS and Dart files holding a module-level variable whose class,
+        or whose factory, is in one of the edited or deleted `keys` (issue
+        #3115).
+
+        `store.save()` in a file that imports `const store = Store.create()`
+        runs what `Store` declares, and no edge leads from that file to
+        `Store`'s. The file holding `store` is unchanged too, so it joins as a
+        waiter, whose own importers re-parse with it."""
+        suffixes = {*cs.JS_TS_ALL_EXTENSIONS, cs.DART_EXT}
+        targets = sorted(key for key in keys if PurePosixPath(key).suffix in suffixes)
+        if (
+            self._is_full_build
+            or not targets
+            or not isinstance(self.ingestor, QueryProtocol)
+        ):
+            return set()
+        try:
+            rows = self.ingestor.fetch_all(
+                cs.CYPHER_PYTHON_MODULE_IMPORTERS,
+                {
+                    cs.CYPHER_PARAM_PATHS: targets,
+                    cs.KEY_PROJECT_NAME: self.project_name,
+                    cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
+                },
+            )
+        except Exception:
+            logger.warning(ls.PRUNE_QUERY_FAILED, label="module instance holders")
+            return set()
+        names: dict[str, set[str]] = {}
+        for row in rows:
+            path = row.get(cs.KEY_CALLER_PATH)
+            if isinstance(path, str) and PurePosixPath(path).suffix in suffixes:
+                names.setdefault(path, set()).update(
+                    name
+                    for key in (cs.KEY_ALIAS, cs.KEY_IMPORTED_NAME)
+                    if isinstance(name := row.get(key), str)
+                )
+        return {
+            path
+            for path, imported in names.items()
+            if path not in targets and self._holds_module_instance(path, imported)
+        }
+
+    def _holds_module_instance(self, key: str, imported: Collection[str]) -> bool:
+        path = self._member_file_on_disk(key)
+        language = get_language_for_extension(PurePosixPath(key).suffix)
+        queries = self.queries.get(language) if language is not None else None
+        parser = queries.get(cs.KEY_PARSER) if queries else None
+        if path is None or parser is None:
+            return False
+        try:
+            root = parser.parse(path.read_bytes()).root_node
+        except OSError:
+            return False
+        if language == cs.SupportedLanguage.DART:
+            # A Dart import brings in every name of the file, so none is
+            # written to compare with.
+            dart = self.factory.type_inference.dart_type_inference
+            return bool(dart.module_variable_types(root))
+        return js_module_holds_instance(root, imported)
+
     def _go_variable_waiters(
         self, changed: Iterable[tuple[str, bytes]], deleted: Iterable[str]
     ) -> set[str]:
@@ -11765,6 +11828,9 @@ class GraphUpdater:
             *self._julia_nested_scope_waiters(deleted_before_parse),
             *self._go_variable_waiters(
                 [*added_entries, *modified_entries], deleted_before_parse
+            ),
+            *self._module_instance_waiters(
+                {*present, *deleted_before_parse}.difference(held)
             ),
             # Dispatch dependents join the waiters, not the affected
             # callers: a new override or conformer rebinds callers the
@@ -16013,6 +16079,7 @@ class GraphUpdater:
             *self._lean_lakefile_waiters(keys),
             *self._julia_nested_scope_waiters(sorted(gone)),
             *self._go_variable_waiters([*created_entries, *modified_entries], gone),
+            *self._module_instance_waiters(set(keys).difference(stable or ())),
             # Dispatch dependents join the waiters, as on the batch
             # path: a new override or conformer rebinds callers the
             # caller query cannot see, and a waiter re-parses even when

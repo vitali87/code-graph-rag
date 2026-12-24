@@ -5,6 +5,7 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.tests.conftest import run_updater
+from codebase_rag.tests.test_go_engine_incremental import Synced
 
 TS_FILES = {
     "service.ts": """
@@ -251,3 +252,90 @@ def test_the_receiver_is_what_the_module_variable_holds(
     }
 
     assert exact == ({expected} if expected else set())
+
+
+_TS_CLASSES = "export class Logic { boot() {} }\nexport class Decoy { boot() {} }\n"
+_TS_HOLDER = 'import { Logic, Decoy } from "./k";\nexport const logic = new Logic();\n'
+_TS_CALLER = 'import { logic } from "./s";\nexport function run() { logic.boot(); }\n'
+_TS_FACTORY = (
+    'import { Logic, Decoy } from "./k";\n'
+    "export class Factory { static create() { return new Logic(); } }\n"
+)
+_DART_CLASSES = "class Logic { int boot() => 1; }\nclass Decoy { int boot() => 2; }\n"
+_DART_HOLDER = "import 'k.dart';\nfinal logic = Logic();\n"
+_DART_CALLER = "import 's.dart';\nint run() => logic.boot();\n"
+_DART_FACTORY = (
+    "import 'k.dart';\nclass Factory { static Logic create() => Logic(); }\n"
+)
+# {what the edit shows: (the files, what the edit writes)}; `run` in `c` calls
+# a method of the instance `s` holds, and only `c`'s callee may change.
+_EDITS: dict[str, tuple[dict[str, str], dict[str, str]]] = {
+    "ts_holds_another_class": (
+        {"k.ts": _TS_CLASSES, "s.ts": _TS_HOLDER, "c.ts": _TS_CALLER},
+        {"s.ts": _TS_HOLDER.replace("new Logic", "new Decoy")},
+    ),
+    "ts_class_gains_the_method": (
+        {
+            "k.ts": _TS_CLASSES.replace("Logic { boot() {} }", "Logic { }"),
+            "s.ts": _TS_HOLDER,
+            "c.ts": _TS_CALLER,
+        },
+        {"k.ts": _TS_CLASSES},
+    ),
+    "js_factory_builds_another_class": (
+        {
+            "k.js": _TS_CLASSES,
+            "f.js": _TS_FACTORY,
+            "s.js": 'import { Factory } from "./f";\n'
+            "export const logic = Factory.create();\n",
+            "c.js": _TS_CALLER,
+        },
+        {"f.js": _TS_FACTORY.replace("new Logic", "new Decoy")},
+    ),
+    "dart_holds_another_class": (
+        {"k.dart": _DART_CLASSES, "s.dart": _DART_HOLDER, "c.dart": _DART_CALLER},
+        {"s.dart": _DART_HOLDER.replace("= Logic", "= Decoy")},
+    ),
+    "dart_class_gains_the_method": (
+        {
+            "k.dart": _DART_CLASSES.replace("{ int boot() => 1; }", "{ }"),
+            "s.dart": _DART_HOLDER,
+            "c.dart": _DART_CALLER,
+        },
+        {"k.dart": _DART_CLASSES},
+    ),
+    "dart_factory_builds_another_class": (
+        {
+            "k.dart": _DART_CLASSES,
+            "f.dart": _DART_FACTORY,
+            "s.dart": "import 'f.dart';\nimport 'k.dart';\n"
+            "final logic = Factory.create();\n",
+            "c.dart": _DART_CALLER,
+        },
+        {"f.dart": _DART_FACTORY.replace("Logic", "Decoy")},
+    ),
+}
+
+
+@pytest.mark.parametrize("edit", sorted(_EDITS))
+def test_a_sync_moves_the_call_as_a_fresh_index_does(edit: str, tmp_path: Path) -> None:
+    files, after = _EDITS[edit]
+    repo = tmp_path / "repo"
+    for folder in (repo, tmp_path / "synced", tmp_path / "fresh"):
+        folder.mkdir()
+    for name, source in files.items():
+        (repo / name).write_text(source, encoding=cs.ENCODING_UTF8)
+    synced = Synced(repo, tmp_path / "synced", cs.IndexEngine.PYTHON)
+    before = set(synced.graph)
+    for name, source in after.items():
+        (repo / name).write_text(source, encoding=cs.ENCODING_UTF8)
+    synced.run()
+
+    fresh = Synced(repo, tmp_path / "fresh", cs.IndexEngine.PYTHON)
+
+    assert synced.graph == fresh.graph
+    assert {line for line in fresh.graph if _calls_boot(line)} - before
+
+
+def _calls_boot(line: str) -> bool:
+    return line.startswith("E\tCALLS") and ".c.run" in line and ".boot" in line
