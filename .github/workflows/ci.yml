@@ -639,9 +639,15 @@ jobs:
   # ships a breaking major inside our declared range fails here instead of in a
   # user's terminal a week later (#1096).
   wheel-fresh-resolution:
-    name: Wheel Smoke (unlocked resolution)
+    name: Wheel Smoke (py${{ matrix.python-version }}, unlocked resolution)
     runs-on: *linux-runner
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Exercise the newer interpreters with the installed wheels. The
+        # OS and shard matrix already covers 3.12 and 3.13 from the lock.
+        python-version: ["3.12", "3.14", "3.15"]
 
     steps:
       # This job installs freshly resolved third-party packages and then runs
@@ -658,7 +664,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
 
       # cargo (under the crate's wheel build) and pip trust the system store,
       # and the runner's ca-certificates may still carry distrusted eMudhra

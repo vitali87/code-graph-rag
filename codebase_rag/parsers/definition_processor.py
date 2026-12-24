@@ -59,6 +59,7 @@ from .module_docstring import extract_module_docstring
 from .notebook import is_notebook_path
 from .parameter_nodes import PendingParameterType
 from .php.namespaces import declared_namespace
+from .py.descriptors import property_decorator
 from .py.overloads import folded_overload_stubs
 from .sql_recovery import lost_sql_functions
 from .utils import (
@@ -243,7 +244,9 @@ class DefinitionProcessor(
         # lazily. Bare-name resolution uses this to honor C# scoping: a local
         # fn is callable only from inside its host, and shadows same-name
         # method overloads there (Polly's PredicateBuilder.HandleInner).
-        self.csharp_local_functions: dict[str, tuple[FunctionSpanKey, int]] = {}
+        self.csharp_local_functions: dict[
+            str, tuple[FunctionSpanKey, int, tuple[int, int]]
+        ] = {}
         # qns of C# methods declared WITH type parameters (`M<T>(X)`), so
         # bare-call resolution can prefer the overload whose genericness
         # matches the callee shape (`M<TResult>(x)` vs `M(x)`) when
@@ -486,6 +489,9 @@ class DefinitionProcessor(
         self.pending_endpoints: list[
             tuple[cs.NodeLabel, str, list[str], str | None]
         ] = []
+        self.pending_python_properties: list[
+            tuple[str, str, list[str], PropertyDict]
+        ] = []
         # Return/parameter annotations awaiting the full registry (#1527).
         self.pending_type_facts: list[PendingTypeFact] = []
         self.pending_parameter_types: list[PendingParameterType] = []
@@ -624,6 +630,27 @@ class DefinitionProcessor(
         return (
             f"{module_qn}{cs.SEPARATOR_DOT}{file_path.suffix.lstrip(cs.SEPARATOR_DOT)}"
         )
+
+    def resolve_python_properties(self) -> None:
+        # The descriptor class may be in a later file. Persist the decision
+        # too, so an unchanged getter survives registry rehydration.
+        for module, method, decorators, props in self.pending_python_properties:
+            if any(
+                property_decorator(
+                    d,
+                    module,
+                    self.import_processor,
+                    self.function_registry,
+                    self.class_inheritance,
+                )
+                for d in decorators
+            ):
+                self.function_registry.mark_property(method)
+                self.ingestor.ensure_node_batch(
+                    cs.NodeLabel.METHOD,
+                    {**props, cs.KEY_IS_PROPERTY: True},
+                )
+        self.pending_python_properties.clear()
 
     def emit_type_edges(
         self,

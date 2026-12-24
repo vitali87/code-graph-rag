@@ -725,14 +725,17 @@ class MCPToolsRegistry:
             T.DEFINITION: self._tool(
                 T.DEFINITION,
                 self.definition,
-                {P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME)},
+                {P.QUALIFIED_NAME: _prop(td.MCP_PARAM_UNIQUE_NAME)},
                 [P.QUALIFIED_NAME],
                 with_project=True,
             ),
             T.CALLERS: self._tool(
                 T.CALLERS,
                 self.callers,
-                depth_limit_props,
+                {
+                    **depth_limit_props,
+                    P.QUALIFIED_NAME: _prop(td.MCP_PARAM_UNIQUE_NAME),
+                },
                 [P.QUALIFIED_NAME],
                 with_project=True,
             ),
@@ -3093,14 +3096,9 @@ class MCPToolsRegistry:
                     return {cs.DICT_KEY_ERROR: refusal}
                 result = await _run_in_thread(run, project_name)
                 if target is not None and _found_nothing(result):
-                    if unknown := await _run_in_thread(
-                        self._unknown_target_error, project_name, target
-                    ):
-                        # A `found: false` row keeps its fields beside the
-                        # refusal, for a client that reads `found`.
-                        if isinstance(result, dict):
-                            return {**result, cs.DICT_KEY_ERROR: unknown}
-                        return {cs.DICT_KEY_ERROR: unknown}
+                    return await _run_in_thread(
+                        self._checked_target_result, project_name, target, result
+                    )
                 return result
         except Exception as e:
             logger.error(lg.MCP_GRAPH_QUERY_ERROR.format(tool=tool, error=e))
@@ -3199,13 +3197,101 @@ class MCPToolsRegistry:
         )
         return owner if owner != project_name else None
 
-    def _unknown_target_error(self, project_name: str, target: str) -> str | None:
+    def _unknown_target_error(
+        self,
+        project_name: str,
+        target: str,
+        *,
+        owner_check: graph_query.OwnerCheck | None = None,
+    ) -> str | None:
         fetch_all = self.ingestor.fetch_all
         if graph_query.node_exists(fetch_all, target):
             return None
-        close = graph_query.similar_targets(fetch_all, project_name, target)
+        close = graph_query.similar_targets(
+            fetch_all, project_name, target, owner_check=owner_check
+        )
         return cs.MCP_UNKNOWN_TARGET.format(qualified_name=target) + (
             graph_query.did_you_mean(close) if close else cs.MCP_UNKNOWN_TARGET_HINT
+        )
+
+    def _checked_target_result(
+        self,
+        project_name: str,
+        target: str,
+        result: object,
+        *,
+        owner_check: graph_query.OwnerCheck | None = None,
+    ) -> object:
+        if _found_nothing(result) and (
+            unknown := self._unknown_target_error(
+                project_name, target, owner_check=owner_check
+            )
+        ):
+            # Keep the `found: false` fields for clients that inspect them.
+            if isinstance(result, dict):
+                return {**result, cs.DICT_KEY_ERROR: unknown}
+            return {cs.DICT_KEY_ERROR: unknown}
+        return result
+
+    def _read_named_target(
+        self,
+        project_name: str,
+        target: str,
+        run: Callable[[str, graph_query.OwnerCheck | None], object],
+    ) -> object:
+        # Called inside _graph_query's scope, completeness check and lock.
+        # A project-prefixed name might also be a source suffix, e.g.
+        # app.handler in a project named app. Try the exact read first;
+        # the common nonempty canonical read needs no extra graph query.
+        if graph_query.parse_location(target) is not None:
+            return self._checked_target_result(project_name, target, run(target, None))
+        result = (
+            run(target, None)
+            if target.startswith(project_name + cs.SEPARATOR_DOT)
+            else None
+        )
+        if result is not None and not _found_nothing(result):
+            return result
+        # Preserve existing literal nodes, including external targets and
+        # known definitions with no callers, before attempting suffix lookup.
+        if graph_query.node_exists(self.ingestor.fetch_all, target):
+            return run(target, None) if result is None else result
+        # One verified owner view covers resolution, walk and missing-name
+        # suggestions. A second failed project-list read must not widen scope.
+        owner_check = graph_query.verified_owner_check(
+            self.ingestor.fetch_all, project_name
+        )
+        matches = graph_query.resolve_one(
+            self.ingestor.fetch_all,
+            project_name,
+            target,
+            strict_ownership=True,
+            owner_check=owner_check,
+        )
+        if not isinstance(matches, list):
+            return matches
+        if len(matches) > 1:
+            return {
+                cs.DICT_KEY_ERROR: cs.MCP_AMBIGUOUS_TARGET.format(
+                    target=target,
+                    count=len(matches),
+                    candidates=cs.SEPARATOR_COMMA_SPACE.join(
+                        matches[: cs.GRAPH_AMBIGUOUS_LIST_LIMIT]
+                    ),
+                )
+            }
+        if matches:
+            return self._checked_target_result(
+                project_name,
+                matches[0],
+                run(matches[0], owner_check),
+                owner_check=owner_check,
+            )
+        return self._checked_target_result(
+            project_name,
+            target,
+            run(target, owner_check) if result is None else result,
+            owner_check=owner_check,
         )
 
     @staticmethod
@@ -3597,14 +3683,17 @@ class MCPToolsRegistry:
         return await self._graph_query(
             cs.MCPToolName.DEFINITION,
             project,
-            lambda name: graph_query.definition(
-                self.ingestor.fetch_all,
+            lambda name: self._read_named_target(
                 name,
                 qualified_name,
-                self._source_root_for(name),
+                lambda target, owner_check: graph_query.definition(
+                    self.ingestor.fetch_all,
+                    name,
+                    target,
+                    self._source_root_for(name),
+                    owner_check=owner_check,
+                ),
             ),
-            # Refused as `callers` refuses an unknown name (issue #3244).
-            target=qualified_name,
         )
 
     async def endpoints(self, project: str | None = None) -> object:
@@ -3662,17 +3751,21 @@ class MCPToolsRegistry:
         return await self._graph_query(
             cs.MCPToolName.CALLERS,
             project,
-            lambda name: self._bounded(
-                graph_query.callers(
-                    self.ingestor.fetch_all,
-                    name,
-                    qualified_name,
-                    self._depth(depth),
-                    self._source_root_for(name),
+            lambda name: self._read_named_target(
+                name,
+                qualified_name,
+                lambda target, owner_check: self._bounded(
+                    graph_query.callers(
+                        self.ingestor.fetch_all,
+                        name,
+                        target,
+                        self._depth(depth),
+                        self._source_root_for(name),
+                        owner_check=owner_check,
+                    ),
+                    limit,
                 ),
-                limit,
             ),
-            target=qualified_name,
         )
 
     async def callees(

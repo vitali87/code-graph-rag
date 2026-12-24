@@ -701,13 +701,12 @@ class TestASyncIsPythons:
 
         _assert_engines_agree(python, rust)
 
-    @pytest.mark.xfail(strict=True, reason="no Go rule")
     def test_a_callback_changed_for_an_unchanged_holder_is_a_fresh_index(
         self, tmp_path: Path
     ) -> None:
-        # Go has no interface fingerprint, so nothing tells this edit from a
-        # comment, and Run's file keeps its old edge to Old where a fresh
-        # index writes one to New (test_incremental_flow_derivations.py,
+        # Go's call-site fingerprint (#3835) moves when the handed callback
+        # changes, pulling Run's file back in so its edge updates from Old to
+        # New and matches a fresh index (test_incremental_flow_derivations.py,
         # `test_a_go_call_site_edit_keeps_its_receivers_edges`).
         files, edit = _CALLBACK_CHANGED
         repo = _repo(tmp_path / "repo", files)

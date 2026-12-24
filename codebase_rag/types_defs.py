@@ -1133,6 +1133,27 @@ class GoDefinitionFile(NamedTuple):
     rows: Sequence[GoDefinitionRow]
 
 
+class JsTsClaim(NamedTuple):
+    """A JS/TS file the Rust engine reads (docs/reports/PHASE4_JSTS.md,
+    section 3, stage 4): its path from the root, the language it is read as
+    and the module name the run gave it."""
+
+    path: str
+    language: str
+    module_qn: str
+
+
+class JsTsDefinitionFile(NamedTuple):
+    """What the Rust engine reads of a JS/TS file: its path from the root,
+    the md5 of the bytes it read, as lowercase hex, and its node rows in
+    pass 2's order, the Module's first, each as `GoDefinitionRow` holds a Go
+    node's."""
+
+    path: str
+    digest: str
+    rows: Sequence[GoDefinitionRow]
+
+
 class GoDefinitionLink(NamedTuple):
     """A relationship row the Rust engine builds for a Go file: what
     contains its Module or one of its definitions, or declares one of its

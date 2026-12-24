@@ -87,7 +87,7 @@ def _write(repo: Path, files: dict[str, str]) -> None:
 
 def _run(
     repo: Path, files: dict[str, str]
-) -> tuple[dict[str, set[tuple[str, str]]], object]:
+) -> tuple[dict[str, set[tuple[str, str]]], GraphUpdater]:
     _write(repo, files)
     mock = MagicMock()
     updater = create_and_run_updater(repo, mock)
@@ -304,3 +304,125 @@ def test_an_explicit_extension_follows_once_the_file_exists(tmp_path: Path) -> N
         if edge[2] == cs.RelationshipType.CALLS.value
     }
     assert ("repo.js.a.viaExt", "repo.js.ops.trim", cs.EdgeResolution.EXACT) in calls
+
+
+@pytest.mark.parametrize("barrel", ["inner", "outer"])
+def test_missing_file_through_inner_barrels_never_reaches_index(
+    temp_repo: Path, barrel: str
+) -> None:
+    calls, _ = _run(
+        temp_repo / "missing_file",
+        {
+            "fmt/index.js": _JS_INDEX,
+            "inner.js": 'export * as tools from "./fmt.js";\n'
+            'export { trim as named } from "./fmt.js";\n'
+            'export * from "./fmt.js";\n'
+            'export * as valid from "./fmt";\n',
+            "outer.js": 'export * from "./inner";\n',
+            "app.js": f'import {{tools, valid, named, trim}} from "./{barrel}";\n'
+            "export function viaNs(x) { return tools.trim(x); }\n"
+            "export function viaName(x) { return named(x); }\n"
+            "export function viaStar(x) { return trim(x); }\n"
+            "export function viaDir(x) { return valid.trim(x); }\n",
+        },
+    )
+    exact = ("fmt.index.trim", cs.EdgeResolution.EXACT)
+    assert calls.get("app.viaDir") == {exact}
+    for caller in ("app.viaNs", "app.viaName", "app.viaStar"):
+        assert exact not in calls.get(caller, set()), (caller, calls)
+
+
+@pytest.mark.parametrize("export_first", [True, False])
+def test_namespace_export_has_its_own_import_site(
+    temp_repo: Path, export_first: bool
+) -> None:
+    local = 'import * as math from "./local";\n'
+    remote = 'export * as math from "./remote";\n'
+    repo = temp_repo / "sites"
+    _write(
+        repo,
+        {
+            "local.ts": _ADD,
+            "remote.ts": _ADD,
+            "barrel.ts": remote + local if export_first else local + remote,
+        },
+    )
+    mock = MagicMock()
+    create_and_run_updater(repo, mock)
+    sites = {
+        edge.args[2][2]: (edge.kwargs.get("properties") or edge.args[3])[cs.KEY_LINE]
+        for edge in mock.ensure_relationship_batch.call_args_list
+        if edge.args[1] == cs.RelationshipType.IMPORTS
+        and edge.args[0][2] == "sites.barrel"
+    }
+    assert sites == {
+        "sites.local": 2 if export_first else 1,
+        "sites.remote": 1 if export_first else 2,
+    }
+
+
+@pytest.mark.parametrize(
+    "source", ['* as math from "./ops"', '{ math } from "./barrel"']
+)
+def test_parameter_shadows_namespace_only_in_its_caller(
+    temp_repo: Path, source: str
+) -> None:
+    calls, _ = _run(
+        temp_repo / "param",
+        {
+            "ops.ts": _ADD,
+            "barrel.ts": 'export * as math from "./ops";\n',
+            "app.ts": f"import {source};\n"
+            "class Local { add() { return 42; } }\n"
+            "export function direct() { return math.add(1, 2); }\n"
+            "export function viaParam(math) { return math.add(1, 2); }\n"
+            "export function typed(math: Local) { return math.add(); }\n",
+        },
+    )
+    assert calls.get("app.direct") == {("ops.add", cs.EdgeResolution.EXACT)}
+    assert not calls.get("app.viaParam")
+    assert calls.get("app.typed") == {("app.Local.add", cs.EdgeResolution.EXACT)}
+
+
+def test_incremental_sync_restores_namespace_reexport_targets(temp_repo: Path) -> None:
+    # Greptile P1, PR #4047: syncing an edited importer with a fresh updater
+    # must follow `export * as math from "./ops"` from the restored barrel so
+    # `ops.ts`'s re-exports (`add as plus`) load and `math.plus()` stays exact.
+    repo = temp_repo / "sync_ns"
+    _write(
+        repo,
+        {
+            "impl.ts": _ADD,
+            "ops.ts": 'export { add as plus } from "./impl";\n',
+            "barrel.ts": 'export * as math from "./ops";\n',
+            "app.ts": (
+                'import { math } from "./barrel";\n'
+                "export function run(): number { return math.plus(1, 2); }\n"
+            ),
+        },
+    )
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+
+    def _new_updater() -> GraphUpdater:
+        return GraphUpdater(
+            ingestor=store,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            project_name=repo.name,
+        )
+
+    _new_updater().run(force=True)
+    (repo / "app.ts").write_text(
+        'import { math } from "./barrel";\n'
+        "export function run(): number { return math.plus(3, 4); }\n",
+        encoding="utf-8",
+    )
+    _new_updater().reingest(["app.ts"], deleted=[])
+    edges = {
+        (str(edge[4]), str(store.props_for(edge).get(cs.KEY_RESOLUTION)))
+        for edge in store.keyed_edges
+        if edge[1] == "sync_ns.app.run" and edge[2] == cs.RelationshipType.CALLS.value
+    }
+    assert edges == {("sync_ns.impl.add", cs.EdgeResolution.EXACT.value)}

@@ -319,6 +319,37 @@ def _class_bodies(root: Node) -> dict[str, Node]:
     return bodies
 
 
+def _using_declaration_bases(member: Node, name: str) -> list[str]:
+    bases: list[str] = []
+    for child in member.named_children:
+        if child.type != cs.TS_CPP_QUALIFIED_IDENTIFIER:
+            continue
+        text = safe_decode_text(child) or ""
+        base, _, imported = text.rpartition(cs.SEPARATOR_DOUBLE_COLON)
+        if base and imported.strip() == name:
+            parts = base.split(cs.SEPARATOR_DOUBLE_COLON)
+            bases.append(cs.SEPARATOR_DOT.join(part.strip() for part in parts if part))
+    return bases
+
+
+def using_base(root: Node, class_path: str, name: str) -> str | None:
+    """The one base whose `name` the class imports with `using Base::name`."""
+    body = _class_bodies(root).get(class_path)
+    if body is None:
+        return None
+    selected: set[str] = set()
+    stack = list(reversed(body.named_children))
+    while stack:
+        member = stack.pop()
+        if member.type == cs.TS_CPP_USING_DECLARATION:
+            if member.has_error:
+                return None
+            selected.update(_using_declaration_bases(member, name))
+        elif member.type in cs.CPP_PREPROC_CONDITIONAL_TYPES:
+            stack.extend(reversed(member.named_children))
+    return next(iter(selected)) if len(selected) == 1 else None
+
+
 def _class_path(type_node: Node) -> str | None:
     # `Outer.Inner` for `Inner` written in `Outer`'s body; None when it or a
     # class around it has no name.
