@@ -282,7 +282,7 @@ def test_receiver_own_member_and_package_calls_still_bind(graph: RecordedGraph) 
     for caller, callee, resolution in (
         ("util.php.viaBag", "Bag.Bag.count", "exact"),
         ("Bag.Bag.reset", "Bag.Bag.rewind", "exact"),
-        ("util.php.viaTally", "Bag.tally", "heuristic"),
+        ("util.php.viaTally", "Bag.tally", "exact"),
         ("util_js.viaNum", "stats_js.Num.parseInt", "exact"),
         ("util_js.viaClamp", "stats_js.clamp", "exact"),
         ("c.stat.h.Stat.own", "c.stat.h.Stat.max", "exact"),

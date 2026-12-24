@@ -42,6 +42,35 @@ TS_PHP_PRIMITIVE_TYPE = "primitive_type"
 PHP_THIS = "$this"
 
 
+class PhpNameKind(StrEnum):
+    FUNCTION = "function"
+    CLASS = "class"
+    METHOD = "method"
+    NEW = "new"
+    INSTANCEOF = "instanceof"
+    BASE = "base"
+
+
+PHP_LANGUAGE_CONSTRUCTS = frozenset(
+    {"empty", "isset", "unset", "eval", "exit", "die", "list"}
+)
+PHP_VENDOR = "vendor"
+PHP_AUTOLOAD = "autoload.php"
+PHP_PARSER_FACTORY = "nikic/php-parser/lib/PhpParser/ParserFactory.php"
+PHPSTAN_CLI = "bin/phpstan"
+PHPSTAN_OUTPUT = "CGR_PHPSTAN_OUTPUT"
+PHPSTAN_CONFIG = "cgr.neon"
+PHPSTAN_SERVICES = r"""
+services:
+    -
+        class: Cgr\PhpStan\Receivers
+        tags: [phpstan.collector]
+    -
+        class: Cgr\PhpStan\Export
+        tags: [phpstan.rules.rule]
+"""
+
+
 class PhpRelativeScope(StrEnum):
     SELF = "self"
     STATIC = "static"

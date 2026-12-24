@@ -5044,25 +5044,9 @@ class CallResolver:
         target = import_map.get(call_name)
         if not target:
             return False
-        # A PHP `use function A\B\c` target is a namespace path, which never
-        # matches cgr's file-path qualified name (a global helper declares
-        # `namespace Illuminate\Support` from Collections/functions.php). Treating
-        # it as external would suppress the simple-name trie fallback that a bare
-        # PHP call already relies on, dropping the call; leave it to the trie.
-        # NARROWED (#1185 stage 1): the `namespace` declaration IS now tracked,
-        # in `import_processor.php_module_namespaces`, and
-        # `_php_target_for_namespace_import` uses it to bind a `use function`
-        # import to the module declaring that namespace. So a first-party
-        # target whose namespace is declared somewhere in the repo resolves
-        # rather than deferring.
-        #
-        # What remains: a target whose namespace NO indexed module declares is
-        # still indistinguishable here from a first-party one the resolver
-        # could not place, and both defer to the trie exactly as a bare
-        # `helper()` call does. That is a smaller gap than the original
-        # comment described, and deferring stays the right behaviour for it --
-        # treating it as external would suppress the trie fallback and drop
-        # the call.
+        # Import-map values are declared namespace paths for PHP.
+        # A missing file-based registry key says nothing about whether the
+        # import is external. The PHP handler resolves the declared name.
         php_imports = self.import_processor.php_function_imports.get(module_qn)
         if php_imports and call_name in php_imports:
             return False

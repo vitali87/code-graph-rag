@@ -6321,6 +6321,10 @@ class CallProcessor:
         # The callee name a call's `function` field spells; None means no case
         # named it and the caller falls back to the call node's own shape.
         match func_child.type:
+            case cs.TS_PHP_QUALIFIED_NAME | cs.TS_PHP_RELATIVE_NAME if (
+                language == cs.SupportedLanguage.PHP
+            ):
+                return safe_decode_text(func_child)
             case cs.TS_SELECTOR_EXPRESSION if language == cs.SupportedLanguage.GO and (
                 asserted_call := _go_asserted_receiver_call_name(func_child)
             ):
@@ -9348,8 +9352,13 @@ class CallProcessor:
             ctx.language == cs.SupportedLanguage.PHP
             and call_node.type in cs.PHP_MEMBER_CALL_TYPES
             and callee_info
-            and ctx.class_context == callee_info[1].rpartition(cs.SEPARATOR_DOT)[0]
-            and not _calls_through_this(ctx.language, call_node)
+            and (
+                callee_info[0] != cs.NodeLabel.METHOD
+                or (
+                    ctx.class_context == callee_info[1].rpartition(cs.SEPARATOR_DOT)[0]
+                    and not _calls_through_this(ctx.language, call_node)
+                )
+            )
         ):
             return None
         if (
@@ -10431,8 +10440,29 @@ class CallProcessor:
     ) -> _PhpClassCallee:
         # A written class or declared receiver determines the owner even
         # if the method is outside the indexed project.
+        imports = self._resolver.import_processor
+        names = imports.php_paths(ctx.module_qn, call_node)
+        if call_node.type == cs.TS_PHP_FUNCTION_CALL_EXPRESSION:
+            if php_class_names.ascii_fold(call_name) in cs.PHP_LANGUAGE_CONSTRUCTS:
+                return _PhpClassCallee(True, None)
+            if paths := names or php_class_names.function_paths(call_node):
+                return _PhpClassCallee(True, self._resolve_php_function(ctx, paths))
         if call_node.type == cs.TS_PHP_OBJECT_CREATION_EXPRESSION:
-            return _PhpClassCallee(True, self._resolve_php_new_callee(ctx, call_node))
+            path = (
+                names[0]
+                if names
+                else php_class_names.new_expression_class_path(call_node)
+            )
+            return _PhpClassCallee(
+                True,
+                self._resolver.resolve_php_class_path(path, ctx.module_qn)
+                if path
+                else None,
+            )
+        if names:
+            return _PhpClassCallee(
+                True, self._resolver.resolve_declared_php_method(names[0], call_name)
+            )
         if ctx.php_properties is None:
             ctx.php_properties = {}
         if (written := php_declared_receiver(call_node, ctx.php_properties)) and (
@@ -10449,16 +10479,26 @@ class CallProcessor:
             return _PhpClassCallee(True, typed)
         return _PhpClassCallee(False, None)
 
-    def _resolve_php_new_callee(
-        self, ctx: _CallScanContext, call_node: Node
+    def _resolve_php_function(
+        self, ctx: _CallScanContext, paths: tuple[php_class_names.ClassPath, ...]
     ) -> tuple[str, str] | None:
-        # `new C(...)` names a class through PHP's namespace and `use` rules
-        # alone; the generic resolver would judge a `use`d namespace path
-        # external, or rebind the bare name to a function (issue #2466).
-        path = php_class_names.new_expression_class_path(call_node)
-        if not path:
+        functions = self._resolver.import_processor.php_functions
+        for path in paths:
+            name = cs.SEPARATOR_DOT.join(path)
+            candidates = functions.candidates(name)
+            if not candidates:
+                # A new local declaration can shadow a global fallback even
+                # when the caller has no edge to the file gaining it.
+                self._note_unresolved(ctx.module_qn, php_class_names.ascii_fold(name))
+                continue
+            if len(candidates) != 1:
+                return None
+            (qn,) = candidates
+            if self._resolver.function_registry.get(qn) == NodeType.FUNCTION:
+                self._resolver.last_bound_member = qn
+                return cs.NodeLabel.FUNCTION, qn
             return None
-        return self._resolver.resolve_php_class_path(path, ctx.module_qn)
+        return None
 
     def _resolve_php_typed_member(
         self, ctx: _CallScanContext, call_node: Node, call_name: str

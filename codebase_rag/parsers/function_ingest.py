@@ -64,6 +64,7 @@ from .parameter_nodes import (
     emit_declared_parameters,
 )
 from .php import utils as php_utils
+from .php.namespaces import enclosing_namespace as php_namespace
 from .positional_params import declared_positional_params
 from .rs import utils as rs_utils
 from .type_facts import extract_type_facts, queue_type_facts, type_facts_props
@@ -1830,6 +1831,16 @@ class FunctionIngestMixin:
         func_props = self._build_function_props(
             func_node, resolution, module_qn, lang_queries, language
         )
+        if (
+            language == cs.SupportedLanguage.PHP
+            and func_node.type == cs.TS_PHP_FUNCTION_DEFINITION
+        ):
+            namespace = php_namespace(func_node)
+            if namespace:
+                func_props[cs.KEY_NAMESPACE] = namespace
+            self.import_processor.php_functions.register(
+                module_qn, resolution.qualified_name, namespace, resolution.name
+            )
         if language in cs.JS_TS_LANGUAGES:
             self._mark_js_ts_name_scope(
                 func_node, resolution.qualified_name, func_props

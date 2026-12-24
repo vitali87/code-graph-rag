@@ -1550,6 +1550,18 @@ def _cache_lists_under(cache: Path, root: Path, checkout: Path) -> bool:
 
 def _offered_names(node: Node, language: cs.SupportedLanguage) -> set[str]:
     """The simple names a captured definition offers waiting modules."""
+    if (
+        language == cs.SupportedLanguage.PHP
+        and node.type == cs.TS_PHP_FUNCTION_DEFINITION
+    ):
+        from .parsers.php.class_names import ascii_fold
+        from .parsers.php.namespaces import enclosing_namespace
+
+        names = _definition_names(node)
+        namespace = enclosing_namespace(node)
+        return names | {
+            ascii_fold(f"{namespace}.{name}" if namespace else name) for name in names
+        }
     if language == cs.SupportedLanguage.SQL:
         # A SQL caller waits on the normalized name it wrote: `fee` (any
         # schema) or `billing.fee` (that schema only). The raw identifier
@@ -1716,6 +1728,8 @@ def _semantic_frontend_languages() -> frozenset[cs.SupportedLanguage]:
     languages: set[cs.SupportedLanguage] = set()
     if settings.PYTHON_FRONTEND != cs.PythonFrontend.HEURISTIC:
         languages.add(cs.SupportedLanguage.PYTHON)
+    if settings.PHP_FRONTEND != cs.PhpFrontend.TREESITTER:
+        languages.add(cs.SupportedLanguage.PHP)
     if settings.JAVA_FRONTEND != cs.JavaFrontend.HEURISTIC:
         languages.add(cs.SupportedLanguage.JAVA)
     return frozenset(languages)
@@ -2841,6 +2855,40 @@ class GraphUpdater:
             )
         )
 
+    def _run_php_frontend(self) -> None:
+        imports = self.factory.import_processor
+        imports.php_names.clear()
+        if settings.PHP_FRONTEND == cs.PhpFrontend.TREESITTER:
+            return
+        paths = {
+            path: module
+            for module, path in self.factory.definition_processor.module_qn_to_file_path.items()
+            if path.suffix in cs.PHP_EXTENSIONS
+        }
+        if not paths:
+            return
+        frontend = FRONTENDS.get(cs.SupportedLanguage.PHP)
+        if (
+            not frontend
+            or not frontend.applies(self.repo_path)
+            or not frontend.available()
+        ):
+            logger.warning("PHP frontend unavailable, using tree-sitter")
+            return
+        facts = frontend.run(self.repo_path, sorted(paths))
+        modules = {
+            cached_relative_path(path, self.repo_path).as_posix(): module
+            for path, module in paths.items()
+        }
+        for (key, line, col), names in facts.php_names.items():
+            if module := modules.get(key):
+                imports.php_names[module, line, col] = names
+        logger.info(
+            "PHP frontend resolved {sites} names across {files} files",
+            sites=len(imports.php_names),
+            files=len(facts.checked_files),
+        )
+
     def _run_call_sites_frontend(
         self,
         language: cs.SupportedLanguage,
@@ -3307,6 +3355,7 @@ class GraphUpdater:
         """
         # First: every module of the run is named now, and everything below
         # (inheritance, Pass 3) resolves through the import map.
+        self._run_php_frontend()
         self.factory.import_processor.point_imports_at_own_language_siblings(
             self.factory.definition_processor.module_qn_to_file_path
         )
@@ -6648,12 +6697,31 @@ class GraphUpdater:
         # class ingest would otherwise forget them and a re-parsed file's
         # `App\\Resolver::m` would miss (issue #3117). Freshly parsed classes
         # are already in the registry and never reach here.
-        if node_type not in (NodeType.CLASS, NodeType.INTERFACE, NodeType.ENUM):
+        if node_type not in (
+            NodeType.FUNCTION,
+            NodeType.CLASS,
+            NodeType.INTERFACE,
+            NodeType.ENUM,
+        ):
             return
         path = row.get(cs.KEY_PATH)
         if not isinstance(path, str) or not path.endswith(cs.EXT_PHP):
             return
         namespace = row.get(cs.KEY_NAMESPACE)
+        if node_type == NodeType.FUNCTION:
+            name = row.get(cs.KEY_NAME)
+            if (
+                isinstance(name, str)
+                and name
+                and not name.startswith(cs.PREFIX_ANONYMOUS)
+            ):
+                self.factory.import_processor.php_functions.register(
+                    self._recorded_module_qn(path),
+                    qn,
+                    namespace if isinstance(namespace, str) else None,
+                    name,
+                )
+            return
         simple = qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
         self.factory.import_processor.register_php_class(
             namespace if isinstance(namespace, str) else None,
@@ -9197,6 +9265,7 @@ class GraphUpdater:
         """Drop the import-side state a removed file's module qns recorded."""
         imports = self.factory.import_processor
         for prefix in module_qn_prefixes:
+            imports.php_functions.drop(prefix)
             imports.commonjs_direct_exports.pop(prefix, None)
             imports.esm_default_exports.pop(prefix, None)
         # A deleted file is no writer: its mod-scope registry entries must

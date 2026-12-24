@@ -35,9 +35,6 @@ _WRITTEN_CLASS_TYPES = frozenset(
     {cs.TS_PHP_NAME, cs.TS_PHP_QUALIFIED_NAME, cs.TS_PHP_RELATIVE_NAME}
 )
 _USE_TARGET_TYPES = frozenset({cs.TS_PHP_NAME, cs.TS_PHP_QUALIFIED_NAME})
-# A `use function` / `use const` import lives in another symbol table and
-# never names a class.
-_NON_CLASS_USE_KEYWORDS = frozenset({cs.TS_PHP_FUNCTION, cs.TS_PHP_CONST})
 # Bodies that open a variable scope of their own (or none, for a class).
 _VARIABLE_SCOPE_TYPES = frozenset(cs.FQN_PHP_FUNCTION_TYPES)
 _SCOPE_BARRIER_TYPES = _VARIABLE_SCOPE_TYPES | frozenset(cs.SPEC_PHP_CLASS_TYPES)
@@ -46,6 +43,26 @@ _SCOPE_BARRIER_TYPES = _VARIABLE_SCOPE_TYPES | frozenset(cs.SPEC_PHP_CLASS_TYPES
 def ascii_fold(name: str) -> str:
     """ASCII-lowercase `name` for PHP-style case-insensitive comparison."""
     return name.translate(_ASCII_FOLD)
+
+
+def name_token(node: Node) -> Node:
+    """The parser's join point for a call or type, including qualified names."""
+    if node.type == cs.TS_PHP_FUNCTION_CALL_EXPRESSION:
+        node = node.child_by_field_name(cs.FIELD_FUNCTION) or node
+    elif node.type == cs.TS_PHP_OBJECT_CREATION_EXPRESSION:
+        node = next(
+            (c for c in node.named_children if c.type in _WRITTEN_CLASS_TYPES), node
+        )
+    elif (
+        node.type in cs.PHP_MEMBER_CALL_TYPES
+        or node.type == cs.TS_PHP_SCOPED_CALL_EXPRESSION
+    ):
+        node = node.child_by_field_name(cs.FIELD_NAME) or node
+    if node.type in (cs.TS_PHP_QUALIFIED_NAME, cs.TS_PHP_RELATIVE_NAME):
+        return next(
+            (c for c in reversed(node.named_children) if c.type == cs.TS_PHP_NAME), node
+        )
+    return node
 
 
 def new_expression_class_path(creation: Node) -> ClassPath | None:
@@ -84,7 +101,7 @@ def written_class_path(written: Node) -> ClassPath | None:
         return None
     # Only the FIRST segment is looked up among the imports; a qualified
     # `Models\Box` extends whatever `Models` is bound to.
-    if (imported := _class_imports(uses).get(ascii_fold(segments[0]))) is not None:
+    if (imported := _imports(uses).get(ascii_fold(segments[0]))) is not None:
         return (*imported, *segments[1:])
     return (*namespace, *segments)
 
@@ -176,12 +193,47 @@ def _declared_namespace(definition: Node) -> ClassPath:
     return tuple(name.split(cs.PHP_NAMESPACE_SEPARATOR)) if name else ()
 
 
-def _class_imports(uses: list[Node]) -> dict[str, ClassPath]:
+def global_import(clause: Node) -> tuple[str, str] | None:
+    """An import without a module prefix may name a local declaration."""
+    target = next(
+        (c for c in clause.named_children if c.type in _USE_TARGET_TYPES), None
+    )
+    path = _path_of(target)
+    if len(path) != 1:
+        return None
+    alias = safe_decode_text(clause.child_by_field_name(cs.FIELD_ALIAS))
+    return path[0], alias or path[0]
+
+
+def function_paths(call: Node) -> tuple[ClassPath, ...]:
+    """Candidates in lookup order for a literal PHP function call."""
+    written = call.child_by_field_name(cs.FIELD_FUNCTION)
+    if written is None or written.type not in _WRITTEN_CLASS_TYPES:
+        return ()
+    if written.type != cs.TS_PHP_NAME:
+        # A qualified function uses the class/namespace imports for its
+        # first segment. An absolute or namespace-relative name is fixed.
+        path = written_class_path(written)
+        return (path,) if path else ()
+    name = safe_decode_text(written)
+    if not name:
+        return ()
+    namespace, uses = _namespace_scope(written)
+    imported = _imports(uses, functions=True).get(ascii_fold(name))
+    if imported:
+        return (imported,)
+    return ((*namespace, name), (name,)) if namespace else ((name,),)
+
+
+def _imports(uses: list[Node], *, functions: bool = False) -> dict[str, ClassPath]:
     # Folded local name -> imported path, for class imports only.
     imports: dict[str, ClassPath] = {}
     for declaration in uses:
-        if _imports_non_class(declaration):
+        if any(child.type == cs.TS_PHP_CONST for child in declaration.children):
             continue
+        function_group = any(
+            child.type == cs.TS_PHP_FUNCTION for child in declaration.children
+        )
         prefix: ClassPath = ()
         clauses_parent = declaration
         if (group := declaration.child_by_field_name(cs.FIELD_BODY)) is not None:
@@ -198,9 +250,14 @@ def _class_imports(uses: list[Node]) -> dict[str, ClassPath]:
             )
             clauses_parent = group
         for clause in clauses_parent.named_children:
-            if clause.type != cs.TS_PHP_NAMESPACE_USE_CLAUSE or _imports_non_class(
-                clause
-            ):
+            if clause.type != cs.TS_PHP_NAMESPACE_USE_CLAUSE:
+                continue
+            if any(child.type == cs.TS_PHP_CONST for child in clause.children):
+                continue
+            is_function = function_group or any(
+                child.type == cs.TS_PHP_FUNCTION for child in clause.children
+            )
+            if is_function != functions:
                 continue
             target = next(
                 (c for c in clause.named_children if c.type in _USE_TARGET_TYPES), None
@@ -211,10 +268,6 @@ def _class_imports(uses: list[Node]) -> dict[str, ClassPath]:
             alias = safe_decode_text(clause.child_by_field_name(cs.FIELD_ALIAS))
             imports[ascii_fold(alias or path[-1])] = path
     return imports
-
-
-def _imports_non_class(node: Node) -> bool:
-    return any(child.type in _NON_CLASS_USE_KEYWORDS for child in node.children)
 
 
 def _path_of(node: Node | None) -> ClassPath:

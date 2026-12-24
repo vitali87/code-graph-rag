@@ -308,6 +308,7 @@ def parse_capabilities() -> list[str]:
         csharp_frontend,
         go_frontend,
         java_frontend,
+        php_frontend,
         py_frontend,
     )
     from codebase_rag.parsers.ast_grep_tier import (
@@ -333,6 +334,7 @@ def parse_capabilities() -> list[str]:
         (cs.SETTING_CSHARP_FRONTEND, csharp_frontend.resolve_csharp_frontend),
         (cs.SETTING_GO_FRONTEND, go_frontend.resolve_go_frontend),
         (cs.SETTING_JAVA_FRONTEND, java_frontend.resolve_java_frontend),
+        (cs.SETTING_PHP_FRONTEND, php_frontend.resolve_php_frontend),
         (cs.SETTING_PYTHON_FRONTEND, py_frontend.resolve_python_frontend),
     )
     tiers.extend(

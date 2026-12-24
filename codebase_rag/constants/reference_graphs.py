@@ -35,6 +35,7 @@ REFERENCE_ENV = {
     "CSHARP_FRONTEND": "treesitter",
     "GO_FRONTEND": "treesitter",
     "JAVA_FRONTEND": "heuristic",
+    "PHP_FRONTEND": "treesitter",
     "PYTHON_FRONTEND": "heuristic",
 }
 REFERENCE_HOME_ENV = "CGR_HOME"

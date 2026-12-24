@@ -532,6 +532,7 @@ def _frontend_settings() -> list[str]:
     from .parsers.go_frontend import resolve_go_frontend
     from .parsers.java_frontend import resolve_java_frontend
     from .parsers.java_lombok import current_lombok_version
+    from .parsers.php_frontend import php_fingerprint
     from .parsers.py_frontend import resolve_python_frontend
 
     return [
@@ -540,6 +541,7 @@ def _frontend_settings() -> list[str]:
         f"GO_FRONTEND={resolve_go_frontend().value}",
         f"PYTHON_FRONTEND={resolve_python_frontend().value}",
         f"JAVA_FRONTEND={resolve_java_frontend().value}",
+        f"PHP_FRONTEND={php_fingerprint()}",
         f"LOMBOK={current_lombok_version() or 'absent'}",
         # Same reasoning for the ast-grep tier: without its extra, its
         # languages get only File nodes, and an unchanged repository synced

@@ -1229,7 +1229,14 @@ class ClassIngestMixin:
     def _resolve_php_base(self, entry: DeferredInherit) -> tuple[str, bool] | None:
         # A PHP namespace is independent of the file path. The namespace
         # index includes interfaces and traits and is restored on sync.
-        key = php_fold(entry.parent_qn)
+        name = entry.parent_qn
+        if entry.site and (
+            names := self.import_processor.php_names.get(
+                (entry.module_qn, entry.site[0], entry.site[1])
+            )
+        ):
+            name = names[0]
+        key = php_fold(name)
         candidates = [
             qn
             for qn in self.import_processor.php_class_index.get(key, ())
@@ -1244,7 +1251,7 @@ class ClassIngestMixin:
                 if self.import_processor.php_class_module.get(qn) == entry.module_qn
             ]
         if len(candidates) != 1:
-            return entry.parent_qn, True
+            return name, True
         (target,) = candidates
         return None if target == entry.child_qn else (target, False)
 

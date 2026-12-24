@@ -62,6 +62,9 @@ def ingest_php_call(host: _PhpEmitter, ctx: _CallView, call_node: Node) -> bool:
     """
     if ctx.language != cs.SupportedLanguage.PHP:
         return False
+    if call_node.type == cs.TS_BINARY_EXPRESSION:
+        _ingest_instanceof(host, ctx, call_node)
+        return True
     if call_node.type == cs.TS_PHP_OBJECT_CREATION_EXPRESSION:
         return _ingest_new(host, ctx, call_node)
     scoped = php_callables.relative_scoped_call(call_node)
@@ -100,6 +103,29 @@ def ingest_php_callable_values(
             if node.type == cs.TS_PHP_ARRAY_CREATION_EXPRESSION:
                 continue
         stack.extend(node.children)
+
+
+def _ingest_instanceof(host: _PhpEmitter, ctx: _CallView, node: Node) -> None:
+    written = node.child_by_field_name(cs.FIELD_RIGHT)
+    if written is None:
+        return
+    paths = host._resolver.import_processor.php_paths(ctx.module_qn, written)
+    path = paths[0] if paths else php_class_names.written_class_path(written)
+    if not path:
+        return
+    owners = host._resolver.import_processor.php_class_index.get(
+        _php_fold(cs.SEPARATOR_DOT.join(path))
+    )
+    if owners and len(owners) == 1:
+        owner = next(iter(owners))
+        kind = host._resolver.function_registry.get(owner)
+        if kind in _CLASS_LABELS:
+            host._site_node = written
+            host._emit_rel(
+                ctx.caller_spec,
+                cs.RelationshipType.REFERENCES,
+                (str(kind), cs.KEY_QUALIFIED_NAME, owner),
+            )
 
 
 def _ingest_new(host: _PhpEmitter, ctx: _CallView, call_node: Node) -> bool:

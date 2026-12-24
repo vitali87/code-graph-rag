@@ -96,6 +96,7 @@ from .lean.names import LeanNames
 from .lua import utils as lua_utils
 from .module_names import build_module_qn_map
 from .php.namespaces import declared_namespace
+from .php.symbols import PhpFunctions
 from .python_runtime_exports import (
     PythonRuntimeExports,
     eval_python_runtime_exports,
@@ -2248,6 +2249,9 @@ class ImportProcessor:
         "python_runtime_exports",
         "python_runtime_export_states",
         "_active_py_stmt_imports",
+        "php_functions",
+        "php_names",
+        "_php_edges",
         "php_function_imports",
         "php_const_imports",
         "php_module_namespaces",
@@ -2537,6 +2541,12 @@ class ImportProcessor:
         self._dart_packages: dict[str, str] | None = None
         # PHP function/const imports, declared dotted namespaces, and folded FQCN class index (#1185, #3117).
         self.php_function_imports: dict[str, set[str]] = {}
+        self.php_functions = PhpFunctions()
+        self.php_names: dict[tuple[str, int, int], tuple[str, ...]] = {}
+        self._php_edges: dict[str, list[DeferredImportEdge]] = {}
+        # Local names from `use const`. Constants share the import map with
+        # classes, but PHP keeps them in a different symbol table, so a
+        # class lookup must ignore these (issue #3117 review).
         self.php_const_imports: dict[str, set[str]] = {}
         self.php_module_namespaces: dict[str, str] = {}
         self.php_class_index: dict[str, set[str]] = {}
@@ -2831,6 +2841,7 @@ class ImportProcessor:
         # Reset per-module PHP use-function state too, so a re-index that drops a
         # `use function` import does not leave a stale exemption behind.
         self.php_function_imports.pop(module_qn, None)
+        self._php_edges.pop(module_qn, None)
         self.php_const_imports.pop(module_qn, None)
         # A re-index that removes or edits the `namespace` declaration must not
         # leave the old namespace bound to this module.
@@ -2904,6 +2915,11 @@ class ImportProcessor:
         # Hold the edges back: an internal target is only real if some file
         # yields that module qn, known only after every file is parsed
         # (flush_deferred_import_edges).
+        if language == cs.SupportedLanguage.PHP:
+            # Multiple namespace blocks can import the same alias. The
+            # module-wide simple-name map holds only the last occurrence.
+            self._deferred_import_edges.extend(self._php_edges.pop(module_qn, ()))
+            return
         sites = self._import_sites.get(module_qn, {})
         # A plain Python import loads its written path but binds only the
         # package. Its site already has an edge, even if another statement
@@ -2983,6 +2999,17 @@ class ImportProcessor:
                         site=site,
                     )
                 )
+
+    def php_paths(self, module: str, node: Node) -> tuple[tuple[str, ...], ...]:
+        if not self.php_names:
+            return ()
+        from .php.class_names import name_token
+
+        row, column = name_token(node).start_point
+        return tuple(
+            tuple(path.split(cs.SEPARATOR_DOT))
+            for path in self.php_names.get((module, row + 1, column), ())
+        )
 
     def register_php_class(
         self,
@@ -3114,6 +3141,8 @@ class ImportProcessor:
                 case cs.SupportedLanguage.LEAN:
                     self._parse_lean_imports(captures, module_qn)
                 case cs.SupportedLanguage.PHP:
+                    if defer_edges:
+                        self.php_functions.drop(module_qn)
                     self._parse_php_imports(captures, module_qn, root_node)
                 case cs.SupportedLanguage.CSHARP:
                     self._parse_csharp_imports(captures, module_qn)
@@ -3732,6 +3761,18 @@ class ImportProcessor:
         self.java_generated_roots = tuple(roots)
         self._java_source_root_prefix_cached.cache_clear()
 
+    def _php_import_owner(self, entry: DeferredImportEdge) -> str | None:
+        name = entry.full_name.lstrip(cs.SEPARATOR_DOT)
+        if entry.php_kind == cs.NodeLabel.FUNCTION:
+            return self.php_functions.module(name)
+        if entry.php_kind == cs.NodeLabel.CLASS:
+            from .php.class_names import ascii_fold
+
+            owners = self.php_class_index.get(ascii_fold(name))
+            if owners and len(owners) == 1:
+                return self.php_class_module.get(next(iter(owners)))
+        return None
+
     def flush_deferred_import_edges(self, known_module_paths: dict[str, str]) -> int:
         """Emit IMPORTS edges now that every file is parsed.
 
@@ -3769,6 +3810,23 @@ class ImportProcessor:
         self._emitted_py_runtime_edges = emitted_py_edges
         emitted = 0
         for entry in deferred:
+            if (
+                entry.language == cs.SupportedLanguage.PHP
+                and (owner := self._php_import_owner(entry))
+                and owner in known_module_qns
+            ):
+                if owner != entry.module_qn:
+                    self._emit_import_edge(entry, cs.NodeLabel.MODULE, owner)
+                    emitted += 1
+                continue
+            # A global builtin imported without a namespace (strlen,
+            # SplFileInfo) is not a module. Keep the alias for binding.
+            if (
+                entry.language == cs.SupportedLanguage.PHP
+                and entry.php_kind is not None
+                and cs.SEPARATOR_DOT not in entry.full_name
+            ):
+                continue
             # `from pkg.transport import TTransport` is ambiguous in
             # Python: TTransport may be an item OR a submodule. The stdlib
             # extractor strips it as an item, anchoring the edge at the
@@ -9131,16 +9189,37 @@ class ImportProcessor:
         is_function: bool,
         is_const: bool,
     ) -> None:
+        from .php.class_names import global_import
+
         binding = _php_use_clause_binding(clause, prefix)
+        if binding is None:
+            binding = global_import(clause)
         if binding is None:
             return
         imported_path, local_name = binding
-        self.import_mapping[module_qn][local_name] = imported_path
-        self._record_import_site(
+        imported_path = imported_path.lstrip(cs.SEPARATOR_DOT)
+        if cs.SEPARATOR_DOT in imported_path:
+            self.import_mapping[module_qn][local_name] = imported_path
+        elif is_const:
+            self.php_const_imports.setdefault(module_qn, set()).add(local_name)
+            return
+        site = self._record_import_site(
             module_qn,
             local_name,
             use_node,
             imported_path.split(cs.SEPARATOR_DOT)[-1],
+        )
+        kind = (
+            cs.NodeLabel.FUNCTION
+            if is_function
+            else None
+            if is_const
+            else cs.NodeLabel.CLASS
+        )
+        self._php_edges.setdefault(module_qn, []).append(
+            DeferredImportEdge(
+                module_qn, imported_path, cs.SupportedLanguage.PHP, site, kind
+            )
         )
         # Class aliases are read from the syntax tree, scoped to their
         # namespace block (`php/class_names.py`); only function and constant
@@ -9165,7 +9244,12 @@ class ImportProcessor:
                 parts = path_str.split(cs.SEPARATOR_DOT)
                 local_name = parts[-1] if parts else path_str
                 self.import_mapping[module_qn][local_name] = path_str
-                self._record_import_site(module_qn, local_name, node, path_str)
+                site = self._record_import_site(module_qn, local_name, node, path_str)
+                self._php_edges.setdefault(module_qn, []).append(
+                    DeferredImportEdge(
+                        module_qn, path_str, cs.SupportedLanguage.PHP, site
+                    )
+                )
                 return
 
     def _parse_generic_imports(self, captures: dict, lang_config: LanguageSpec) -> None:

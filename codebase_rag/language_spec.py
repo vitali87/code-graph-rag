@@ -971,6 +971,10 @@ LANGUAGE_SPECS: dict[cs.SupportedLanguage, LanguageSpec] = {
             function: (name) @name) @call
         (function_call_expression
             function: (qualified_name) @name) @call
+        (binary_expression "instanceof"
+            right: [(name) (qualified_name) (relative_name)]) @call
+        (function_call_expression
+            function: (relative_name) @name) @call
         (member_call_expression
             name: (name) @name) @call
         (scoped_call_expression

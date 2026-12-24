@@ -185,3 +185,12 @@ def test_a_module_keeps_the_names_it_could_not_resolve(tmp_path: Path) -> None:
     payloads = _index(repo, tmp_path / "idx")
     assert list(payloads["pkg.derived"].unresolved_references) == ["Base"]
     assert list(payloads["use"].unresolved_references) == ["inc/shape.h"]
+
+
+def test_php_function_keeps_its_declared_namespace(tmp_path: Path) -> None:
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    (repo / "lib.php").write_text(
+        r"<?php namespace Vendor\Tools; function render() {}", encoding="utf-8"
+    )
+    assert _index(repo, tmp_path / "idx")["lib.render"].namespace == "Vendor.Tools"
