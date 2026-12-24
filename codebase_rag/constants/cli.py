@@ -500,6 +500,7 @@ RENAME_PY_NORMALISED_NAME = (
 # How many unplanned locations the refusal message spells out; the full list
 # is the refusal's `unplanned` sites.
 RENAME_UNPLANNED_SHOWN = 10
+RENAME_CLI_ALLOW_UNIQUE_HEURISTIC = "--allow-unique-heuristic"
 RENAME_CLI_ALLOW_HEURISTIC = "--allow-heuristic"
 RENAME_CLI_ALLOW_EXTERNAL_OVERRIDE = "--allow-external-override"
 # The columns of CYPHER_RENAME_OVERRIDE_FACTS that are no node property.

@@ -76,13 +76,24 @@ by its syntax, however spaced: `module.exports = { pad }`, wrapped
 
 ## Refusal
 
-The graph tags each call edge with how it was resolved (issue #1526). A
-rename that would rewrite a `heuristic`, `overload` or `dynamic` site
-refuses by default and reports those sites, because a guessed site is as
-likely to belong to a different symbol with the same name. Dynamic
-(trace-only) edges without a location are listed as `unlocatable` and also
-refuse. Pass `--allow-heuristic` (`allow_heuristic: true`) to rewrite through
-them anyway.
+By default a rename stops at `heuristic`, `overload` and `dynamic` sites.
+Inspect the reported locations before accepting any guesses.
+
+```bash
+cgr rename app.models.Invoice.release publish --allow-unique-heuristic --dry-run
+```
+
+`--allow-unique-heuristic` (MCP `allow_heuristic: "unique_name"`) accepts
+a heuristic site only when the resolver recorded both `candidates: 1`
+and `heuristic_kind: "unique_name"`. Even a single project match can be
+wrong when the runtime receiver comes from a library. If the plan also
+has a ranked guess, the refusal lists the remaining uncertain sites.
+A wildcard import, a trace-only call, an overload or an unplanned
+occurrence still stops the rename. Rebuild older indexes to record the
+[choice at each site](graph-schema.md#edge-site-properties).
+
+`--allow-heuristic` (MCP `allow_heuristic: true`) accepts broader guesses.
+Sites without a rewrite location remain `unlocatable` and block either option.
 
 ![cgr rename refusing to rename Store.get because two heuristic sites are really dict .get calls in pkg/app.py and pkg/store.py](../assets/demos/rename-refusal.gif)
 
@@ -265,8 +276,9 @@ An applied rename is measured through the [structural
 delta](structural-delta.md) and held to its
 [contract](postcondition-contract.md): the symbol set and call/reference site count
 must be unchanged apart from the renamed hierarchy, no caller may be left
-dangling, no site resolved by guesswork may have been rewritten without
-`--allow-heuristic`, and no duplicate group or import cycle may appear.
+dangling, and no duplicate group or import cycle may appear. The contract
+checks each rewritten guess against the requested permission, including
+the candidate count and reason for the narrow option.
 The contract is measured only when the caller supplies `reingest` (the CLI and the MCP tool always do; a programmatic caller that omits it gets an applied rename with no verdict). A failing contract undoes this rename's own transaction (refusing if a later edit was recorded on top of it), re-ingests the restored files
 and reports the reasons in `message`; `verdict.affected_tests` lists the
 tests to run after a rename that passed.

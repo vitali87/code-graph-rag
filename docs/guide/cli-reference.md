@@ -264,7 +264,7 @@ cgr dead-code [OPTIONS]
 | `--format` | Report format: table or json. [default: table] |
 | `--output`, `-o` | Write the report to this file instead of stdout, creating its directory if missing. |
 | `--fail-on-found` | Exit with status 1 when any candidate is found. Useful in CI. |
-| `--min-resolution` | Ignore call edges below this confidence when deciding liveness: heuristic &lt; overload &lt; exact &lt; trace_confirmed (dynamic counts as confirmed). |
+| `--min-resolution` | Ignore weaker edges at every hop. In order of confidence, heuristic &lt; unique_name &lt; overload &lt; exact &lt; trace_confirmed (dynamic counts as confirmed). unique_name requires one recorded name match for a heuristic to pass. |
 | `--endpoint-roots` / `--no-endpoint-roots` | Treat a decorator-routed handler (FastAPI, Flask) as reachable by its route decorator alone (default). With --no-endpoint-roots, such a handler is live only if some indexed call site resolves to its endpoint (RESOLVES_TO into it, or a direct READS_FROM/WRITES_TO for RPC and dispatch resources), so an endpoint nobody calls is reported. A handler registered by a call (Go HandleFunc, Express app.get) stays live through that call. Endpoints are recorded only by the io capture group: index the project with --capture io first, or the command refuses. [default: endpoint-roots] |
 | `--public-roots` / `--no-public-roots` | Treat every public or exported symbol as a root (default), as suits a library whose API is called from outside the repository. With --no-public-roots, for an application or service, a symbol is a root only as an entry point, test, decorated handler or runtime hook, so unused public code is reported. Symbols in structural-tier languages stay roots, having no call graph. [default: public-roots] |
 <!-- /SECTION:cli_options_dead_code -->
@@ -421,6 +421,18 @@ exactly one definition: a bare name, a dotted suffix of a qualified name, or
 `path:line`, which names the innermost definition spanning that line. A dotted
 name has to end a qualified name: `util.helper` names `pkg.util.helper`, but
 `pkg.helper` does not, however unique `helper` is.
+
+`callers` and `callees` show `candidates` and `heuristic_kind` on name
+matches. A site with `{"resolution":"heuristic","candidates":3,"heuristic_kind":"ranked"}`
+chose one of three eligible definitions. To follow single matches and
+stronger edges, use `--min-resolution unique_name`. The filter runs before
+each hop, including on `tests-reaching`. The corresponding MCP tools take
+`min_resolution`.
+
+```bash
+cgr graph callers Store.get --depth 2 --min-resolution unique_name
+cgr graph tests-reaching Store.get --min-resolution exact
+```
 
 The project is `--project`, or else the one `--repo-path` (default `.`) was
 indexed as. The exit status tells an empty answer apart from a question the

@@ -102,6 +102,8 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "php-diff.src.Differ.Differ.diffToArray"
+    "through": "php-diff.src.Differ.Differ.diffToArray",
+    "candidates": 3,
+    "heuristic_kind": "ranked"
   }
 ]

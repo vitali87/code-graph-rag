@@ -7,11 +7,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::resolve::Resolution;
 use super::view::View;
-use super::walk::{FileFlow, SiteProperties, CALLS, INSTANTIATES, MODULE};
+use super::walk::{add_resolution, FileFlow, SiteProperties, CALLS, INSTANTIATES, MODULE};
 use super::{Property, Row};
 use crate::engine::merge::Label;
-
-const KEY_RESOLUTION: &str = "resolution";
 
 type Slot = (String, String);
 
@@ -222,7 +220,7 @@ fn row(
     mut properties: Vec<(&'static str, Property)>,
     resolution: Resolution,
 ) -> Row {
-    properties.push((KEY_RESOLUTION, Property::Text(resolution.name().to_owned())));
+    add_resolution(&mut properties, resolution);
     let rel_type = if end_label == Label::Class {
         INSTANTIATES
     } else {

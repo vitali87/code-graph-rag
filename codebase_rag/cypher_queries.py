@@ -1210,7 +1210,8 @@ WHERE {_any_label("a", _DEAD_CODE_NODE_LABELS)}
   AND a.qualified_name STARTS WITH $project_prefix
 RETURN labels(a)[0] AS from_label, a.qualified_name AS from_qn,
        type(r) AS rel_type, labels(b)[0] AS to_label,
-       b.qualified_name AS to_qn, r.resolution AS resolution"""
+       b.qualified_name AS to_qn, r.resolution AS resolution,
+       r.candidates AS candidates, r.heuristic_kind AS heuristic_kind"""
 
 
 # Duplicate-detection fetch. Grouping and overlap scoring run client-side in
@@ -1767,7 +1768,8 @@ RETURN {_GLOSS_ROW}"""
 _CALL_SITE_FIELDS = """caller.path AS path, callee.path AS callee_path,
        r.line AS line, r.col AS col, r.end_line AS end_line, r.end_col AS end_col,
        r.arg_count AS arg_count, r.kwarg_names AS kwarg_names,
-       r.resolution AS resolution"""
+       r.resolution AS resolution, r.candidates AS candidates,
+       r.heuristic_kind AS heuristic_kind"""
 _CALLER_ROW = (
     "labels(caller)[0] AS label, caller.qualified_name AS qualified_name,\n       "
     + _CALL_SITE_FIELDS
@@ -2020,6 +2022,7 @@ WHERE a.qualified_name STARTS WITH $project_prefix
   AND (a.path IN $paths OR b.path IN $paths)
 RETURN a.qualified_name AS from_qn, a.path AS from_path, type(r) AS rel_type,
        r.resolution AS resolution, r.spread_args AS spread_args,
+       r.candidates AS candidates, r.heuristic_kind AS heuristic_kind,
        r.call_qualifier AS call_qualifier,
        b.qualified_name AS to_qn, b.path AS to_path, r.line AS line, r.col AS col,
        r.arg_count AS arg_count, r.kwarg_names AS kwarg_names,
@@ -2051,7 +2054,7 @@ RETURN DISTINCT h.qualified_name AS handler, e.name AS endpoint,
 CYPHER_DELTA_CALLERS_OF = f"""UNWIND $qns AS qn
 MATCH (b {{qualified_name: qn}})
 WHERE {_any_label("b", _GRAPH_DEFINITION_LABELS)}
-MATCH (a)-[:CALLS|REFERENCES|INSTANTIATES]->(b)
+MATCH (a)-[r:CALLS|REFERENCES|INSTANTIATES]->(b)
 WHERE a.qualified_name STARTS WITH $project_prefix
   AND ALL(longer_project IN $longer_project_prefixes
           WHERE a.qualified_name <> longer_project
@@ -2060,7 +2063,9 @@ RETURN DISTINCT labels(a)[0] AS label, a.qualified_name AS qualified_name,
        a.name AS name, a.path AS path, a.start_line AS start_line,
        a.end_line AS end_line, a.decorated_start_line AS decorated_start_line,
        a.decorators AS decorators,
-       a.is_exported AS is_exported, b.qualified_name AS to_qn"""
+       a.is_exported AS is_exported, b.qualified_name AS to_qn,
+       r.resolution AS resolution, r.candidates AS candidates,
+       r.heuristic_kind AS heuristic_kind"""
 # Rust test classification inputs, fetched only when the walk reaches Rust.
 # An inline `mod checks { ... }` has a synthesised path, not its file's.
 CYPHER_DELTA_RUST_MODULES = f"""MATCH (m:Module)
@@ -2332,7 +2337,7 @@ def build_trace_confirm_calls_query(from_label: str, to_label: str) -> str:
         f"MATCH (a:{from_label} {{qualified_name: $from_qn}})"
         f"-[r:CALLS]->(b:{to_label} {{qualified_name: $to_qn}})\n"
         "WHERE coalesce(r.static_missed, false) = false\n"
-        f"SET {_TRACE_CONFIRM_ASSIGNMENTS}"
+        f"SET {_TRACE_CONFIRM_ASSIGNMENTS}, r.candidates = null, r.heuristic_kind = null"
     )
 
 
@@ -2358,6 +2363,7 @@ WHERE target.qualified_name = $qn AND $label IN labels(target)
 RETURN labels(src)[0] AS label, src.qualified_name AS qualified_name,
        src.path AS path, type(r) AS rel_type, r.line AS line, r.col AS col,
        r.end_line AS end_line, r.end_col AS end_col, r.resolution AS resolution,
+       r.candidates AS candidates, r.heuristic_kind AS heuristic_kind,
        r.via_param AS via_param"""
 # The CALLS sites where a function runs `$qn` after receiving it as an
 # argument (issue #2459). Each spells the parameter, not `$qn`'s name, so a

@@ -15,6 +15,7 @@ from fnmatch import fnmatch
 
 from . import constants as cs
 from . import cypher_queries as cq
+from . import edge_resolution
 from . import exceptions as ex
 from .path_filters import matches_test_path
 from .types_defs import (
@@ -26,6 +27,9 @@ from .types_defs import (
     ResultValue,
 )
 from .utils import qn_markers
+
+# Preserve the public helper at its original import path.
+resolution_at_least = edge_resolution.resolution_at_least
 
 _SUBSCRIBER = "subscriber_has_publisher"
 _BROKER_DECORATORS = frozenset(
@@ -53,32 +57,10 @@ _RelTuple = tuple[str, PropertyValue, str, str, PropertyValue]
 # IMPLEMENTS, OVERRIDES, DEFINES, DEFINES_METHOD) never do and must survive any
 # confidence floor, or the walk loses the paths that keep overrides, protocol
 # stubs and nested registered definitions alive (issue #1526).
-_RESOLUTION_LABELLED_RELS = frozenset(
-    {
-        cs.RelationshipType.CALLS.value,
-        cs.RelationshipType.REFERENCES.value,
-        cs.RelationshipType.INSTANTIATES.value,
-    }
-)
-
-
 def _passes_floor(row: ResultRow, minimum: str | None) -> bool:
-    if str(row.get(cs.KEY_REL_TYPE) or "") not in _RESOLUTION_LABELLED_RELS:
+    if str(row.get(cs.KEY_REL_TYPE) or "") not in cs.RESOLUTION_RELATIONSHIPS:
         return True
-    return resolution_at_least(row.get(cs.KEY_RESOLUTION), minimum)
-
-
-def resolution_at_least(resolution: ResultValue | None, minimum: str | None) -> bool:
-    """Whether an edge's confidence meets `--min-resolution` (issue #1526).
-
-    An edge without the label predates the label (or was emitted by a pass
-    that binds exactly) and ranks as exact; an unknown label never passes.
-    """
-    if minimum is None:
-        return True
-    floor = cs.RESOLUTION_RANK.get(minimum, 0)
-    label = str(resolution) if isinstance(resolution, str) else cs.EdgeResolution.EXACT
-    return cs.RESOLUTION_RANK.get(label, 0) >= floor
+    return edge_resolution.passes_resolution(row, minimum)
 
 
 def default_dead_code_config(

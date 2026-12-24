@@ -621,6 +621,8 @@ PY_RECEIVER_BUILTINS = frozenset(
     }
 )
 PY_CAST_MODULES = frozenset({"typing", "typing_extensions"})
+PY_TYPEVAR_FUNCTIONS = frozenset({"typing.TypeVar", "typing_extensions.TypeVar"})
+PY_TYPEVAR_BOUND = "bound"
 PY_CAST_NAME = "cast"
 PY_CAST_FUNCTIONS = frozenset(f"{module}.{PY_CAST_NAME}" for module in PY_CAST_MODULES)
 

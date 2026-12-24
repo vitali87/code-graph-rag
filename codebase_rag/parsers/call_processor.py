@@ -46,7 +46,13 @@ from ..utils import qn_markers
 from ..utils.fqn_resolver import scoped_name_parts
 from ..utils.path_utils import cached_relative_path
 from . import cpp_calls, generic_receivers, indexed_receivers
-from .call_resolver import PY_EXTERNAL_TARGET, CallResolver
+from .call_resolver import (
+    PY_EXTERNAL_TARGET,
+    CallResolver,
+    CallVerdict,
+    NameMatch,
+    resolution_label,
+)
 from .class_ingest.identity import build_nested_qualified_name_for_class
 from .cpp import local_types as cpp_local_types
 from .cpp import utils as cpp_utils
@@ -95,7 +101,7 @@ from .php import references as php_references
 from .php import utils as php_utils
 from .php.callables import declared_receiver as php_declared_receiver
 from .py import utils as py_utils
-from .py.ast_analyzer import class_method_at, scope_facts
+from .py.ast_analyzer import class_method_at, module_instance_class, scope_facts
 from .py.class_aliases import scan_class_body_aliases
 from .py.constructor_fields import constructor_fields
 from .py.flow_bindings import Binding, BindingKind, FlowBindings, call_base
@@ -173,7 +179,7 @@ class _PassedCallback(NamedTuple):
     param_name: str
     rel_type: str
     target_spec: tuple[str, str, str]
-    resolution: str
+    resolution: CallVerdict
 
 
 class _FieldInvocation(NamedTuple):
@@ -321,7 +327,7 @@ class _FlowTargets(NamedTuple):
     # call through a rebound local goes to, or one type view per type a
     # rebound receiver can hold there. Either is the whole answer. Each
     # callee carries the resolver's verdict on the binding that names it.
-    callees: tuple[tuple[str, str, str], ...]
+    callees: tuple[tuple[str, str, CallVerdict], ...]
     views: tuple[dict[str, str], ...]
     incomplete: bool = False
 
@@ -1792,15 +1798,6 @@ def _last_name(node: Node | None) -> str:
     return ""
 
 
-_RESOLVED_RELS = frozenset(
-    {
-        cs.RelationshipType.CALLS,
-        cs.RelationshipType.REFERENCES,
-        cs.RelationshipType.INSTANTIATES,
-    }
-)
-
-
 def _preserves_verdict[**P, R](
     fn: Callable[Concatenate[CallProcessor, P], R],
 ) -> Callable[Concatenate[CallProcessor, P], R]:
@@ -1810,12 +1807,12 @@ def _preserves_verdict[**P, R](
     # otherwise overwrite it before the edge reads it back (issue #1526).
     @wraps(fn)
     def wrapper(self: CallProcessor, *args: P.args, **kwargs: P.kwargs) -> R:
-        saved = self._resolver.last_resolution
+        saved = self._resolver.last_verdict
         saved_member = self._resolver.last_bound_member
         try:
             return fn(self, *args, **kwargs)
         finally:
-            self._resolver.last_resolution = saved
+            self._resolver.last_verdict = saved
             self._resolver.last_bound_member = saved_member
 
     return wrapper
@@ -3177,7 +3174,7 @@ class CallProcessor:
         self._site_node: Node | None = None
         # Confidence of the edges emitted next (issue #1526); the main call
         # loop sets it from the resolver, fan-outs mark overloads.
-        self._resolution: str = cs.EdgeResolution.EXACT
+        self._resolution: CallVerdict = cs.EdgeResolution.EXACT
         # Keyed by the node OBJECT, not Node.id: tree-sitter recycles ids
         # across trees, and holding the node keeps its id from being reused.
         self._site_cache: tuple[Node, PropertyDict] | None = None
@@ -3378,8 +3375,24 @@ class CallProcessor:
             and (from_spec[2], to_spec[2], line, col) in self._pointer_calls.dispatched
         ):
             return
-        if rel_type in _RESOLVED_RELS:
-            properties = {**(properties or {}), cs.KEY_RESOLUTION: self._resolution}
+        if rel_type in cs.RESOLUTION_RELATIONSHIPS:
+            label = resolution_label(self._resolution)
+            properties = {**(properties or {}), cs.KEY_RESOLUTION: label}
+            if label == cs.EdgeResolution.HEURISTIC:
+                match = self._resolution
+                if isinstance(match, NameMatch) and match.target == to_spec[2]:
+                    properties[cs.KEY_CANDIDATES] = match.candidates
+                    properties[cs.KEY_HEURISTIC_KIND] = (
+                        cs.HeuristicKind.UNIQUE_NAME
+                        if match.candidates == 1
+                        else cs.HeuristicKind.RANKED
+                    )
+                elif isinstance(match, NameMatch):
+                    properties[cs.KEY_HEURISTIC_KIND] = cs.HeuristicKind.REDIRECTED
+                elif isinstance(match, cs.HeuristicKind):
+                    properties[cs.KEY_HEURISTIC_KIND] = match
+                else:
+                    properties[cs.KEY_HEURISTIC_KIND] = cs.HeuristicKind.OTHER
         if properties:
             self.ingestor.ensure_relationship_batch(
                 from_spec, rel_type, to_spec, properties=properties
@@ -4202,6 +4215,8 @@ class CallProcessor:
                     else cs.EdgeResolution.HEURISTIC
                 ),
             }
+            if not callee.exact:
+                properties[cs.KEY_HEURISTIC_KIND] = cs.HeuristicKind.UNIMPORTED
             if callee.arg_count is not None:
                 properties[cs.KEY_ARG_COUNT] = callee.arg_count
                 properties[cs.KEY_KWARG_NAMES] = []
@@ -7911,7 +7926,7 @@ class CallProcessor:
                 )
             )
         ):
-            self._resolution = cs.EdgeResolution.HEURISTIC
+            self._resolution = cs.HeuristicKind.POINTER
             row, col = call_node.start_point
             for target in targets:
                 self._pointer_calls.dispatched.add(
@@ -8116,7 +8131,8 @@ class CallProcessor:
         if len({qn_markers.natural_qn(qn) for qn in targets}) > 1:
             # Several routines answer to the name: other schemas for an
             # unqualified one, other files defining a qualified one.
-            self._resolution = cs.EdgeResolution.HEURISTIC
+            self._resolution = cs.HeuristicKind.SCHEMA_FAN_OUT
+            site = {**(site or {}), cs.KEY_CANDIDATES: len(targets)}
         elif len(targets) > 1:
             # One routine with overloads the call site's types would choose.
             self._resolution = cs.EdgeResolution.OVERLOAD
@@ -8653,7 +8669,7 @@ class CallProcessor:
             for label, qn, verdict in flow.callees:
                 # The edge reads the verdict of whichever resolution ran
                 # last; give it the one on the binding that named this callee.
-                self._resolver.last_resolution = verdict
+                self._resolver.last_verdict = verdict
                 self._ingest_resolved_call(ctx, call_node, call_name, (label, qn))
             if flow.views:
                 self._ingest_python_multi_view_call(
@@ -8728,14 +8744,14 @@ class CallProcessor:
     ) -> None:
         """Resolve each receiver type, deferring field invocations until
         every constructor's arguments are known."""
-        resolved: dict[tuple[str, str], str] = {}
+        resolved: dict[tuple[str, str], CallVerdict] = {}
         missing: list[dict[str, str]] = []
         for var_types in views:
             callee = self._resolve_call_callee(ctx, call_node, call_name, var_types)
             if callee is None:
                 missing.append(var_types)
                 continue
-            verdict = self._resolver.last_resolution
+            verdict = self._resolver.last_verdict
             if callee not in resolved or verdict == cs.EdgeResolution.EXACT:
                 resolved[callee] = verdict
         if missing:
@@ -8747,7 +8763,7 @@ class CallProcessor:
             return
         ambiguous = incomplete or len(resolved) > 1 or bool(missing)
         for callee, verdict in resolved.items():
-            self._resolver.last_resolution = (
+            self._resolver.last_verdict = (
                 cs.EdgeResolution.OVERLOAD
                 if ambiguous and verdict == cs.EdgeResolution.EXACT
                 else verdict
@@ -9136,8 +9152,8 @@ class CallProcessor:
 
     def _flow_callees(
         self, ctx: _CallScanContext, bindings: frozenset[Binding], seen: set[int]
-    ) -> list[tuple[str, str, str]] | None:
-        callees: list[tuple[str, str, str]] = []
+    ) -> list[tuple[str, str, CallVerdict]] | None:
+        callees: list[tuple[str, str, CallVerdict]] = []
         for binding in sorted(bindings, key=lambda b: b.site):
             if binding.site in seen:
                 continue
@@ -9151,7 +9167,7 @@ class CallProcessor:
 
     def _flow_binding_callees(
         self, ctx: _CallScanContext, binding: Binding, seen: set[int]
-    ) -> list[tuple[str, str, str]] | None:
+    ) -> list[tuple[str, str, CallVerdict]] | None:
         if binding.kind == BindingKind.DEFINITION and binding.definition is not None:
             return self._flow_definition_callee(ctx, binding.definition)
         value = binding.value
@@ -9171,7 +9187,7 @@ class CallProcessor:
 
     def _flow_definition_callee(
         self, ctx: _CallScanContext, definition: Node
-    ) -> list[tuple[str, str, str]] | None:
+    ) -> list[tuple[str, str, CallVerdict]] | None:
         registry = self._resolver.function_registry
         name = safe_decode_text(definition.child_by_field_name(cs.FIELD_NAME))
         qn = f"{ctx.caller_qn}{cs.SEPARATOR_DOT}{name}"
@@ -9181,7 +9197,7 @@ class CallProcessor:
 
     def _flow_value_callee(
         self, ctx: _CallScanContext, value: Node
-    ) -> list[tuple[str, str, str]] | None:
+    ) -> list[tuple[str, str, CallVerdict]] | None:
         if value.type not in (cs.TS_PY_IDENTIFIER, cs.TS_PY_ATTRIBUTE):
             return None
         text = safe_decode_text(value)
@@ -9202,7 +9218,7 @@ class CallProcessor:
             return None
         # The verdict on this binding, which the edge carries: a name only a
         # wildcard import supplies stays heuristic through the alias.
-        return [(callee[0], callee[1], self._resolver.last_resolution)]
+        return [(callee[0], callee[1], self._resolver.last_verdict)]
 
     def _emit_cpp_template_dispatch(
         self,
@@ -10816,13 +10832,13 @@ class CallProcessor:
         # Bound by name alone, or on a receiver of no known type: a guess,
         # never an exact edge (PR 2814 review).
         if engine.csharp_call_guessed(call_node, ctx.module_qn, ctx.caller_qn):
-            resolution = cs.EdgeResolution.HEURISTIC
+            resolution = cs.HeuristicKind.OVERLOAD_FALLBACK
         elif family:
             resolution = cs.EdgeResolution.OVERLOAD
         else:
             return
         self._resolution = resolution
-        self._resolver.last_resolution = resolution
+        self._resolver.last_verdict = resolution
         for sibling_qn in family:
             for variant in self._resolver.function_registry.variants(sibling_qn):
                 ctx.ensure_rel(
@@ -11665,7 +11681,7 @@ class CallProcessor:
         self._resolution = (
             cs.EdgeResolution.OVERLOAD
             if len(owner_variants) > 1
-            else self._resolver.last_resolution
+            else self._resolver.last_verdict
         )
         for class_variant in owner_variants:
             ctx.ensure_rel(
@@ -11838,7 +11854,7 @@ class CallProcessor:
         self._resolution = (
             cs.EdgeResolution.OVERLOAD
             if len(edges) > 1
-            else self._resolver.last_resolution
+            else self._resolver.last_verdict
         )
         for conformer_type, target_qn in edges:
             ctx.ensure_rel(
@@ -11957,7 +11973,7 @@ class CallProcessor:
         self._resolution = (
             cs.EdgeResolution.OVERLOAD
             if len(class_variants) > 1
-            else self._resolver.last_resolution
+            else self._resolver.last_verdict
         )
         for class_variant in class_variants:
             # A duplicate-suffixed variant may be a DIFFERENT kind
@@ -12085,7 +12101,7 @@ class CallProcessor:
             self._resolution = (
                 cs.EdgeResolution.OVERLOAD
                 if len(fn_variants) > 1
-                else self._resolver.last_resolution
+                else self._resolver.last_verdict
             )
             for node_type, variant in sorted(fn_variants):
                 ctx.ensure_rel(
@@ -12105,7 +12121,7 @@ class CallProcessor:
         self._resolution = (
             cs.EdgeResolution.OVERLOAD
             if len(ctor_edges) > 1
-            else self._resolver.last_resolution
+            else self._resolver.last_verdict
         )
         for ctor_type, variant in ctor_edges:
             ctx.ensure_rel(
@@ -12207,7 +12223,7 @@ class CallProcessor:
         self._resolution = (
             cs.EdgeResolution.OVERLOAD
             if len(edges) > 1
-            else self._resolver.last_resolution
+            else self._resolver.last_verdict
         )
         for label, target_qn in edges:
             ctx.ensure_rel(
@@ -12335,7 +12351,7 @@ class CallProcessor:
             targets = [callee_qn]
         # The resolver's verdict on this callee, then one edge per
         # same-named candidate when the callee fans out (issue #1526).
-        self._resolution = self._resolver.last_resolution
+        self._resolution = self._resolver.last_verdict
         exact_in_every_build: dict[str, bool] = {}
         if ctx.language == cs.SupportedLanguage.GO:
             targets, exact_in_every_build = self._go_build_targets(
@@ -12348,7 +12364,7 @@ class CallProcessor:
             self._resolution = (
                 call_resolution
                 if exact_in_every_build.get(target_qn, True)
-                else cs.EdgeResolution.HEURISTIC
+                else cs.HeuristicKind.BUILD_VARIANT
             )
             self._emit_callee_target(ctx, callee_type, target_qn)
         self._resolution = call_resolution
@@ -12511,7 +12527,7 @@ class CallProcessor:
                 self._resolution = (
                     call_resolution
                     if self._resolver.go_reaches_everywhere(ctx.module_qn, (variant,))
-                    else cs.EdgeResolution.HEURISTIC
+                    else cs.HeuristicKind.BUILD_VARIANT
                 )
                 ctx.ensure_rel(
                     ctx.caller_spec,
@@ -12546,7 +12562,7 @@ class CallProcessor:
         # the receiver, so it is not fanned out (the #2931 rule). One that
         # only some of the caller's builds hold (`guessed`) is still the
         # receiver's, in those builds: its implementations are candidates.
-        if self._resolution == cs.EdgeResolution.HEURISTIC:
+        if resolution_label(self._resolution) == cs.EdgeResolution.HEURISTIC:
             return
         edges = self._go_dispatch_edges(callee_qn, ctx.module_qn)
         prev_resolution = self._resolution
@@ -12562,7 +12578,7 @@ class CallProcessor:
                 ):
                     continue
                 self._resolution = (
-                    cs.EdgeResolution.HEURISTIC if guessed or target_guessed else proven
+                    cs.HeuristicKind.DISPATCH if guessed or target_guessed else proven
                 )
                 ctx.ensure_rel(
                     ctx.caller_spec,
@@ -13742,7 +13758,7 @@ class CallProcessor:
         # The source location is the include directive, not a name that
         # an exact-only editor could rewrite in the including file.
         self._site_node = None
-        self._resolution = cs.EdgeResolution.HEURISTIC
+        self._resolution = cs.HeuristicKind.POINTER
         for site, names in unit.references:
             for name in names:
                 for target in self._c_function_value_targets(name, module)[0]:
@@ -13887,7 +13903,7 @@ class CallProcessor:
             and self._c_links_externally(qn, name, module_qn)
             for variant in registry.variants(qn)
         ]
-        return targets, cs.EdgeResolution.HEURISTIC
+        return targets, cs.HeuristicKind.EXTERNAL_LINKAGE
 
     def _included_variants(
         self, module: str, name: str, callee: str, targets: list[str]
@@ -15071,6 +15087,30 @@ class CallProcessor:
             return
         self._flow_bucket.returned_calls.setdefault(caller_qn, set()).add(resolved[1])
 
+    def _callback_receiver_types(
+        self,
+        node: Node,
+        module_qn: str,
+        language: cs.SupportedLanguage | None,
+        types: dict[str, str] | None,
+    ) -> dict[str, str] | None:
+        if language != cs.SupportedLanguage.PYTHON or node.type != cs.TS_PY_ATTRIBUTE:
+            return types
+        receiver = safe_decode_text(node.child_by_field_name(cs.FIELD_OBJECT))
+        if not receiver or not receiver.isidentifier() or (types and receiver in types):
+            return types
+        imports = self._resolver.import_processor.import_mapping.get(module_qn, {})
+        target = module_instance_class(node, receiver, module_qn, imports)
+        if (
+            target
+            and self._resolver.function_registry.get(
+                qn := self._resolver._follow_reexports(target)
+            )
+            == cs.NodeLabel.CLASS
+        ):
+            return {**(types or {}), receiver: qn}
+        return types
+
     def _callback_value_target(
         self,
         node: Node,
@@ -15313,7 +15353,7 @@ class CallProcessor:
         resolved = self._resolver.resolve_function_call(
             text,
             module_qn,
-            local_var_types,
+            self._callback_receiver_types(node, module_qn, language, local_var_types),
             class_context,
             caller_qn,
             language,
@@ -15525,7 +15565,9 @@ class CallProcessor:
         resolved = resolve_func(
             arg_text,
             module_qn,
-            local_var_types,
+            self._callback_receiver_types(
+                arg_node, module_qn, language, local_var_types
+            ),
             class_context,
             caller_qn,
             language,
@@ -15554,7 +15596,7 @@ class CallProcessor:
                 language == cs.SupportedLanguage.PYTHON
                 and self._python_class_argument_is_value(arg_node, module_qn, caller_qn)
             ):
-                self._resolution = self._resolver.last_resolution
+                self._resolution = self._resolver.last_verdict
                 ensure_rel(
                     source_spec,
                     cs.RelationshipType.REFERENCES,
@@ -15686,7 +15728,7 @@ class CallProcessor:
         self._resolution = (
             cs.EdgeResolution.OVERLOAD
             if len(getters) > 1
-            else self._resolver.last_resolution
+            else self._resolver.last_verdict
         )
         try:
             for variant in getters:
@@ -15872,7 +15914,7 @@ class CallProcessor:
         self._resolution = (
             cs.EdgeResolution.OVERLOAD
             if len(targets) > 1
-            else self._resolver.last_resolution
+            else self._resolver.last_verdict
         )
         try:
             for variant in targets:
@@ -16465,7 +16507,7 @@ class CallProcessor:
             cs.EdgeResolution.OVERLOAD if ambiguous else cs.EdgeResolution.EXACT
         )
         self._emit_bound_target_calls(call.caller, exact, (call.site,))
-        self._resolution = cs.EdgeResolution.HEURISTIC
+        self._resolution = cs.HeuristicKind.DISPATCH
         self._emit_bound_target_calls(call.caller, guesses - exact, (call.site,))
 
     @_preserves_verdict
@@ -16734,7 +16776,7 @@ class CallProcessor:
         if callee_info is None:
             return
         callee_qn = callee_info[1]
-        self._resolution = self._resolver.last_resolution
+        self._resolution = self._resolver.last_verdict
         for role in self._python_property_roles(node):
             target_qn = registry.python_property_target(callee_qn, role)
             if target_qn is not None and target_qn != caller_qn:

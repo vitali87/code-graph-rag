@@ -25,6 +25,7 @@ from typing import NamedTuple, Protocol
 from loguru import logger
 
 from .. import constants as cs
+from ..edge_resolution import unique_name
 from ..graph_query import QueryFn
 from ..structural_delta import StructuralDelta, TestReach, observe
 from ..types_defs import ReingestReport
@@ -37,6 +38,16 @@ from .transaction import (
 )
 
 Reingest = Callable[[list[str]], ReingestReport]
+
+
+class RewrittenSite(NamedTuple):
+    key: str
+    resolution: str | None
+    candidates: int | None = None
+    heuristic_kind: str | None = None
+
+
+type _Rewrite = tuple[str, str | None] | RewrittenSite
 
 
 class Expectation(NamedTuple):
@@ -70,6 +81,7 @@ class Expectation(NamedTuple):
     unmapped: tuple[str, ...] = ()
     # Whether sites resolved by guesswork may have been rewritten.
     heuristic_allowed: bool = False
+    unique_heuristic_allowed: bool = False
     # For `replace_symbol`: callers whose own `arity_findings` are checked
     # (the replaced definition and its nested functions), ignoring unrelated
     # pre-existing findings elsewhere in the file.
@@ -119,6 +131,7 @@ def rename_expectation(
     pairs: Iterable[tuple[str, str]],
     heuristic_allowed: bool,
     *,
+    unique_heuristic_allowed: bool = False,
     authorized_sig_owners: Iterable[str] | None = None,
     expected_namespaces: Mapping[str, str] | None = None,
 ) -> Expectation:
@@ -126,6 +139,7 @@ def rename_expectation(
         operation="rename",
         renames=tuple(sorted(set(pairs))),
         heuristic_allowed=heuristic_allowed,
+        unique_heuristic_allowed=unique_heuristic_allowed,
         authorized_sig_owners=(
             None if authorized_sig_owners is None else frozenset(authorized_sig_owners)
         ),
@@ -740,12 +754,22 @@ def _check_sites_mapped(
 
 
 def _check_rewrites(
-    expectation: Expectation, rewritten: Iterable[tuple[str, str | None]]
+    expectation: Expectation, rewritten: Iterable[RewrittenSite]
 ) -> list[str]:
     """No site resolved by guesswork was rewritten without leave."""
     if expectation.heuristic_allowed:
         return []
-    guessed = sorted({key for key, resolution in rewritten if resolution in _AMBIGUOUS})
+    guessed = sorted(
+        {
+            site.key
+            for site in rewritten
+            if site.resolution in _AMBIGUOUS
+            and not (
+                expectation.unique_heuristic_allowed
+                and unique_name(site.resolution, site.candidates, site.heuristic_kind)
+            )
+        }
+    )
     if guessed:
         return [cs.CONTRACT_HEURISTIC_REWRITTEN.format(sites=", ".join(guessed))]
     return []
@@ -796,26 +820,29 @@ def _check_structure(expectation: Expectation, delta: StructuralDelta) -> list[s
 def verify(
     expectation: Expectation,
     delta: StructuralDelta,
-    rewritten: Iterable[tuple[str, str | None]] = (),
+    rewritten: Iterable[_Rewrite] = (),
     parse_failures: Iterable[str] = (),
     *,
     verified_added: Iterable[str] = (),
 ) -> Verdict:
     """Pass or fail the delta against the expectation, with reasons.
 
-    `rewritten` lists the sites the operation rewrote as `(path:line,
+    `rewritten` lists the sites the operation rewrote as `RewrittenSite` (when
+    the resolver's candidate count matters), or `(path:line,
     resolution)`, or `(path:line:col, resolution)` for a signature change,
     whose per-site checks key on the column; `parse_failures` the files the
     transaction found not to
     parse (the transaction refuses those itself, so a caller normally
     passes none, but the contract states the rule in one place).
     """
-    rewritten = list(rewritten)
+    sites = [
+        s if isinstance(s, RewrittenSite) else RewrittenSite(*s) for s in rewritten
+    ]
     failures = [
         *_check_symbols(expectation, delta, verified_added),
         *_check_callers(expectation, delta),
-        *_check_sites_mapped(expectation, delta, {key for key, _r in rewritten}),
-        *_check_rewrites(expectation, rewritten),
+        *_check_sites_mapped(expectation, delta, {s.key for s in sites}),
+        *_check_rewrites(expectation, sites),
         *_check_structure(expectation, delta),
     ]
     broken = sorted(set(parse_failures))
@@ -950,7 +977,7 @@ class VerifyFn(Protocol):
         self,
         expectation: Expectation,
         delta: StructuralDelta,
-        rewritten: Iterable[tuple[str, str | None]] = (),
+        rewritten: Iterable[_Rewrite] = (),
         parse_failures: Iterable[str] = (),
         *,
         verified_added: Iterable[str] = (),
@@ -1013,7 +1040,7 @@ class PostconditionContext(NamedTuple):
     reingest: Reingest
     messages: PostconditionMessages
     expectation: Expectation | None = None
-    rewritten: Iterable[tuple[str, str | None]] = ()
+    rewritten: Iterable[_Rewrite] = ()
     declared_renames: Iterable[tuple[str, str]] = ()
     reshaped_renames: Iterable[tuple[str, str]] = ()
     strict: bool = True
@@ -1097,7 +1124,7 @@ def _run_verify(
     verify_fn: VerifyFn,
     expectation: Expectation,
     delta: StructuralDelta,
-    rewritten: Iterable[tuple[str, str | None]],
+    rewritten: Iterable[_Rewrite],
     verified_added: tuple[str, ...],
 ) -> Verdict:
     if verified_added:

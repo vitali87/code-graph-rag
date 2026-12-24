@@ -1151,11 +1151,12 @@
           "type": "choice",
           "nargs": 1,
           "choices": [
-            "exact",
-            "overload",
             "heuristic",
-            "trace_confirmed",
-            "dynamic"
+            "unique_name",
+            "overload",
+            "exact",
+            "dynamic",
+            "trace_confirmed"
           ],
           "bounds": null,
           "path": null,
@@ -2175,6 +2176,31 @@
           "envvar": []
         },
         {
+          "name": "min_resolution",
+          "kind": "option",
+          "flags": [
+            "--min-resolution"
+          ],
+          "type": "choice",
+          "nargs": 1,
+          "choices": [
+            "heuristic",
+            "unique_name",
+            "overload",
+            "exact",
+            "dynamic",
+            "trace_confirmed"
+          ],
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
           "name": "repo_path",
           "kind": "option",
           "flags": [
@@ -2265,6 +2291,31 @@
           "is_flag": false,
           "hidden": false,
           "default": 1,
+          "envvar": []
+        },
+        {
+          "name": "min_resolution",
+          "kind": "option",
+          "flags": [
+            "--min-resolution"
+          ],
+          "type": "choice",
+          "nargs": 1,
+          "choices": [
+            "heuristic",
+            "unique_name",
+            "overload",
+            "exact",
+            "dynamic",
+            "trace_confirmed"
+          ],
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
           "envvar": []
         },
         {
@@ -2741,6 +2792,31 @@
           "bounds": null,
           "path": null,
           "required": true,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "min_resolution",
+          "kind": "option",
+          "flags": [
+            "--min-resolution"
+          ],
+          "type": "choice",
+          "nargs": 1,
+          "choices": [
+            "heuristic",
+            "unique_name",
+            "overload",
+            "exact",
+            "dynamic",
+            "trace_confirmed"
+          ],
+          "bounds": null,
+          "path": null,
+          "required": false,
           "multiple": false,
           "is_flag": false,
           "hidden": false,
@@ -3826,6 +3902,24 @@
           "kind": "option",
           "flags": [
             "--allow-heuristic"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": false,
+          "envvar": []
+        },
+        {
+          "name": "allow_unique_heuristic",
+          "kind": "option",
+          "flags": [
+            "--allow-unique-heuristic"
           ],
           "type": "boolean",
           "nargs": 1,
@@ -6254,6 +6348,17 @@
           "limit": {
             "type": "integer"
           },
+          "min_resolution": {
+            "enum": [
+              "heuristic",
+              "unique_name",
+              "overload",
+              "exact",
+              "dynamic",
+              "trace_confirmed"
+            ],
+            "type": "string"
+          },
           "project": {
             "type": "string"
           },
@@ -6287,6 +6392,17 @@
           },
           "limit": {
             "type": "integer"
+          },
+          "min_resolution": {
+            "enum": [
+              "heuristic",
+              "unique_name",
+              "overload",
+              "exact",
+              "dynamic",
+              "trace_confirmed"
+            ],
+            "type": "string"
           },
           "project": {
             "type": "string"
@@ -6578,6 +6694,17 @@
           "limit": {
             "minimum": 1,
             "type": "integer"
+          },
+          "min_resolution": {
+            "enum": [
+              "heuristic",
+              "unique_name",
+              "overload",
+              "exact",
+              "dynamic",
+              "trace_confirmed"
+            ],
+            "type": "string"
           },
           "project": {
             "type": "string"
@@ -7572,7 +7699,11 @@
             "type": "boolean"
           },
           "allow_heuristic": {
-            "type": "boolean"
+            "enum": [
+              false,
+              true,
+              "unique_name"
+            ]
           },
           "dry_run": {
             "type": "boolean"
@@ -7944,6 +8075,17 @@
           },
           "max_depth": {
             "type": "integer"
+          },
+          "min_resolution": {
+            "enum": [
+              "heuristic",
+              "unique_name",
+              "overload",
+              "exact",
+              "dynamic",
+              "trace_confirmed"
+            ],
+            "type": "string"
           },
           "project": {
             "type": "string"

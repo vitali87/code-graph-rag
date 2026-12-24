@@ -3267,17 +3267,20 @@ class GraphUpdater:
             source = (caller.label, cs.KEY_QUALIFIED_NAME, caller.qualified_name)
             destination = (target.label, cs.KEY_QUALIFIED_NAME, target.qualified_name)
             if fact.site:
+                properties: PropertyDict = {
+                    cs.KEY_LINE: fact.site[0],
+                    cs.KEY_COL: fact.site[1],
+                    cs.KEY_END_LINE: fact.site[2],
+                    cs.KEY_END_COL: fact.site[3],
+                    cs.KEY_RESOLUTION: fact.resolution,
+                }
+                if fact.resolution == cs.EdgeResolution.HEURISTIC:
+                    properties[cs.KEY_HEURISTIC_KIND] = cs.HeuristicKind.IMPLICIT
                 self._sink.ensure_relationship_batch(
                     source,
                     cs.RelationshipType.CALLS,
                     destination,
-                    {
-                        cs.KEY_LINE: fact.site[0],
-                        cs.KEY_COL: fact.site[1],
-                        cs.KEY_END_LINE: fact.site[2],
-                        cs.KEY_END_COL: fact.site[3],
-                        cs.KEY_RESOLUTION: fact.resolution,
-                    },
+                    properties,
                 )
             else:
                 self._sink.ensure_relationship_batch(

@@ -17,7 +17,9 @@ isError: false
     "kwarg_names": null,
     "resolution": "heuristic",
     "depth": 1,
-    "through": "anyhow.src.error.Error.msg"
+    "through": "anyhow.src.error.Error.msg",
+    "candidates": 1,
+    "heuristic_kind": "unique_name"
   },
   {
     "label": "Method",
@@ -34,7 +36,9 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "anyhow.src.error.Error.msg"
+    "through": "anyhow.src.error.Error.msg",
+    "candidates": 1,
+    "heuristic_kind": "unique_name"
   },
   {
     "label": "Function",
@@ -51,7 +55,9 @@ isError: false
     "kwarg_names": null,
     "resolution": "heuristic",
     "depth": 1,
-    "through": "anyhow.src.error.Error.msg"
+    "through": "anyhow.src.error.Error.msg",
+    "candidates": 1,
+    "heuristic_kind": "unique_name"
   },
   {
     "label": "Function",
@@ -68,7 +74,9 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "anyhow.src.error.Error.msg"
+    "through": "anyhow.src.error.Error.msg",
+    "candidates": 1,
+    "heuristic_kind": "unique_name"
   },
   {
     "label": "Function",
@@ -85,7 +93,9 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "anyhow.src.error.Error.msg"
+    "through": "anyhow.src.error.Error.msg",
+    "candidates": 1,
+    "heuristic_kind": "unique_name"
   },
   {
     "label": "Function",
@@ -153,7 +163,9 @@ isError: false
     "kwarg_names": null,
     "resolution": "heuristic",
     "depth": 1,
-    "through": "anyhow.src.error.Error.msg"
+    "through": "anyhow.src.error.Error.msg",
+    "candidates": 1,
+    "heuristic_kind": "unique_name"
   },
   {
     "label": "Module",
@@ -170,7 +182,9 @@ isError: false
     "kwarg_names": null,
     "resolution": "heuristic",
     "depth": 1,
-    "through": "anyhow.src.error.Error.msg"
+    "through": "anyhow.src.error.Error.msg",
+    "candidates": 1,
+    "heuristic_kind": "unique_name"
   },
   {
     "label": "Function",
@@ -187,7 +201,9 @@ isError: false
     "kwarg_names": null,
     "resolution": "heuristic",
     "depth": 1,
-    "through": "anyhow.src.error.Error.msg"
+    "through": "anyhow.src.error.Error.msg",
+    "candidates": 1,
+    "heuristic_kind": "unique_name"
   },
   {
     "label": "Function",
@@ -204,6 +220,8 @@ isError: false
     "kwarg_names": null,
     "resolution": "heuristic",
     "depth": 1,
-    "through": "anyhow.src.error.Error.msg"
+    "through": "anyhow.src.error.Error.msg",
+    "candidates": 1,
+    "heuristic_kind": "unique_name"
   }
 ]

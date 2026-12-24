@@ -107,6 +107,8 @@ def test_a_guessed_site_of_a_changed_signature_is_unknown(indexed: Indexed) -> N
     (change,) = delta["signature_changes"]
     (site,) = change["sites"]
     assert site["resolution"] == cs.EdgeResolution.HEURISTIC.value
+    assert site["candidates"] == 1
+    assert site["heuristic_kind"] == cs.HeuristicKind.UNIQUE_NAME
     assert site["verdict"] == cs.DELTA_ARITY_UNKNOWN
     assert not has_findings(delta)
 

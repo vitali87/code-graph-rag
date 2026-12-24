@@ -9,7 +9,8 @@ The graph knows every site, so a rename is a graph operation:
    statement binding the symbol (issue #1522) and, for a method on a
    hierarchy, the same for each overriding and overridden method;
 2. refuse when a site is ambiguous (`heuristic`, `overload`, `dynamic`)
-   unless the caller accepts the risk with `allow_heuristic`; a graph-known
+   unless the caller accepts a single name match (`allow_unique_heuristic`)
+   or all guesses (`allow_heuristic`). A graph-known
    site with no rewrite location refuses regardless, it cannot be rewritten
    at all and applying would leave it under the old name. The index misses
    sites too, so the plan is cross-checked against the source: an
@@ -42,6 +43,7 @@ from .. import constants as cs
 from .. import cypher_queries as cq
 from .. import graph_query
 from ..config import load_ignore_patterns
+from ..edge_resolution import unique_name
 from ..function_registry import TYPE_SPACE_KINDS
 from ..language_spec import (
     LANGUAGE_SPECS,
@@ -76,6 +78,7 @@ from .contract import (
     PostconditionOutcome,
     PreparedMeasurement,
     Reingest,
+    RewrittenSite,
     Verdict,
     enforce_postcondition,
     has_signature_qn,
@@ -477,6 +480,12 @@ class RenameSite(NamedTuple):
     col: int
     owner: str  # the qualified name the site belongs to
     resolution: str | None
+    candidates: int | None = None
+    heuristic_kind: str | None = None
+
+    @property
+    def is_unique_name(self) -> bool:
+        return unique_name(self.resolution, self.candidates, self.heuristic_kind)
 
 
 class RenameRefused(ValueError):
@@ -1336,12 +1345,8 @@ def _jsx_closing_token(
 
 def _add_jsx_closing_site(
     sites: list[RenameSite],
-    kind: str,
-    path: str,
+    site: RenameSite,
     source: bytes,
-    token: tuple[int, int],
-    owner: str,
-    resolution: str | None,
 ) -> None:
     """Append the closing-tag twin of a JSX opening-tag site, once (#2811).
 
@@ -1349,13 +1354,15 @@ def _add_jsx_closing_site(
     cognitive complexity limit (S3776).
     """
     closing = _jsx_closing_token(
-        source, get_language_for_extension(Path(path).suffix), token
+        source,
+        get_language_for_extension(Path(site.path).suffix),
+        (site.line, site.col),
     )
     if closing is None:
         return
-    if any((s.path, s.line, s.col) == (path, *closing) for s in sites):
+    if any((s.path, s.line, s.col) == (site.path, *closing) for s in sites):
         return
-    sites.append(RenameSite(kind, path, closing[0], closing[1], owner, resolution))
+    sites.append(site._replace(line=closing[0], col=closing[1]))
 
 
 def _chain_link_sites(
@@ -1621,6 +1628,7 @@ class Renamer:
         heuristic_opt_in: str = cs.MCPParamName.ALLOW_HEURISTIC,
         allow_external_override: bool = False,
         external_override_opt_in: str = cs.MCPParamName.ALLOW_EXTERNAL_OVERRIDE,
+        allow_unique_heuristic: bool = False,
     ) -> None:
         self.repo_root = repo_root.resolve()
         self.fetch_all = fetch_all
@@ -1636,6 +1644,7 @@ class Renamer:
         self._callback_sites: dict[str, dict[tuple[str, int, int], str]] = {}
         # How the caller spells the opt-in the heuristic refusal tells the
         # user to pass: a CLI flag is not an MCP parameter (issue #2886).
+        self.allow_unique_heuristic = allow_unique_heuristic
         self.heuristic_opt_in = heuristic_opt_in
         self.allow_external_override = allow_external_override
         self.external_override_opt_in = external_override_opt_in
@@ -1957,7 +1966,13 @@ class Renamer:
                 starred.append(site._replace(resolution=cs.RENAME_SITE_STAR_REEXPORT))
                 barrels.add(barrel)
             elif site.path not in aliased:
-                kept.append(site._replace(resolution=cs.EdgeResolution.HEURISTIC.value))
+                kept.append(
+                    site._replace(
+                        resolution=cs.EdgeResolution.HEURISTIC.value,
+                        candidates=None,
+                        heuristic_kind=None,
+                    )
+                )
         if starred:
             raise RenameRefused(
                 "Cannot rename {qn}: {count} site(s) import it through an `export *` in {barrels}, which the rename cannot follow; their imports would keep naming what the barrel no longer exports".format(
@@ -2430,10 +2445,19 @@ class Renamer:
             and _is_inside_python_string(source, token[0], token[1], old_name)
         ):
             site_kind = cs.RENAME_SITE_KIND_STRING
-        sites.append(
-            RenameSite(site_kind, path, token[0], token[1], owner, resolution_text)
+        heuristic_kind = row.get(cs.KEY_HEURISTIC_KIND)
+        site = RenameSite(
+            site_kind,
+            path,
+            token[0],
+            token[1],
+            owner,
+            resolution_text,
+            _int_or_none(row.get(cs.KEY_CANDIDATES)),
+            heuristic_kind if isinstance(heuristic_kind, str) else None,
         )
-        _add_jsx_closing_site(sites, kind, path, source, token, owner, resolution_text)
+        sites.append(site)
+        _add_jsx_closing_site(sites, site, source)
         if kind == "call":
             sites.extend(
                 _chain_link_sites(kind, path, source, line, col, old_name, owner, token)
@@ -2604,7 +2628,10 @@ class Renamer:
         sites.extend(self._pyi_stub_sites(qn, members, old_name, new_name, sites))
         self._refuse_unrewritable_sites(qn, members, old_name, sites, unlocatable)
         ambiguous = [
-            s for s in sites if s.resolution in AMBIGUOUS or s.resolution == _CHAIN
+            s
+            for s in sites
+            if (s.resolution in AMBIGUOUS or s.resolution == _CHAIN)
+            and not (self.allow_unique_heuristic and s.is_unique_name)
         ]
         imports = [
             (site, module)
@@ -4359,6 +4386,7 @@ class Renamer:
                 expectation=rename_expectation(
                     pairs,
                     allow_heuristic,
+                    unique_heuristic_allowed=self.allow_unique_heuristic,
                     authorized_sig_owners=sig_owners,
                     expected_namespaces=expected_namespaces,
                 ),
@@ -4381,7 +4409,12 @@ class Renamer:
                     rollback_refused=cs.RENAME_ROLLBACK_REFUSED,
                 ),
                 rewritten=[
-                    (f"{site.path}:{site.line}", site.resolution)
+                    RewrittenSite(
+                        f"{site.path}:{site.line}",
+                        site.resolution,
+                        site.candidates,
+                        site.heuristic_kind,
+                    )
                     for site in report.sites
                     if site.kind != "unlocatable"
                 ],
@@ -4799,6 +4832,12 @@ def _refusal_message(
     # `option` is how the caller spells the opt-in: a CLI flag is not an MCP
     # parameter (issue #2886).
     if not unplanned:
+        if ambiguous and all(site.is_unique_name for site in ambiguous):
+            option = (
+                cs.RENAME_CLI_ALLOW_UNIQUE_HEURISTIC
+                if option == cs.RENAME_CLI_ALLOW_HEURISTIC
+                else 'allow_heuristic="unique_name"'
+            )
         return f"Refusing to rename {qn}: {len(ambiguous)} site(s) were resolved heuristically, by overload fan-out, or only by a trace; pass {option} to rewrite through them"
     message = f"Refusing to rename {qn}: {len(unplanned)} occurrence(s) of {old_name} in code have no site in the graph ({_locations(unplanned)}), so renaming only the sites it knows would leave them under the old name. The index may have missed them, or they may belong to a symbol it does not model; review them and pass {option} to rewrite them as guessed sites"
     if unknown:
@@ -4830,6 +4869,7 @@ def rename(
     heuristic_opt_in: str = cs.MCPParamName.ALLOW_HEURISTIC,
     allow_external_override: bool = False,
     external_override_opt_in: str = cs.MCPParamName.ALLOW_EXTERNAL_OVERRIDE,
+    allow_unique_heuristic: bool = False,
 ) -> RenameReport:
     """The op: plan (and refuse on ambiguity) or plan and apply.
 
@@ -4843,6 +4883,7 @@ def rename(
         verify=verify,
         after_apply=after_apply,
         reingest=reingest,
+        allow_unique_heuristic=allow_unique_heuristic,
         heuristic_opt_in=heuristic_opt_in,
         allow_external_override=allow_external_override,
         external_override_opt_in=external_override_opt_in,
@@ -4853,4 +4894,12 @@ def rename(
 
 
 def sites_for(sites: Iterable[RenameSite]) -> list[dict[str, object]]:
-    return [dict(site._asdict()) for site in sites]
+    return [
+        {
+            key: value
+            for key, value in site._asdict().items()
+            if value is not None
+            or key not in (cs.KEY_CANDIDATES, cs.KEY_HEURISTIC_KIND)
+        }
+        for site in sites
+    ]

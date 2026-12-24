@@ -111,6 +111,7 @@ KEY_LINE = "line"
 KEY_QN = "qn"
 # How a CALLS/REFERENCES/INSTANTIATES edge was resolved (issue #1526).
 KEY_RESOLUTION = "resolution"
+KEY_HEURISTIC_KIND = "heuristic_kind"
 KEY_IMPLICIT = "implicit"
 KEY_SPECIALIZATION = "specialization"
 KEY_UNLOCATABLE = "unlocatable"
@@ -168,6 +169,38 @@ class EdgeResolution(StrEnum):
     HEURISTIC = "heuristic"
     TRACE_CONFIRMED = "trace_confirmed"
     DYNAMIC = "dynamic"
+
+
+class HeuristicKind(StrEnum):
+    """Name choices count eligible targets. Other guesses have no such count."""
+
+    UNIQUE_NAME = "unique_name"
+    RANKED = "ranked"
+    UNIMPORTED = "unimported"
+    OVERLOAD_FALLBACK = "overload_fallback"
+    SCHEMA_FAN_OUT = "schema_fan_out"
+    WILDCARD_IMPORT = "wildcard_import"
+    RECEIVER_NAME = "receiver_name"
+    MODULE_MEMBER = "module_member"
+    MISSING_INCLUDE = "missing_include"
+    DISPATCH = "dispatch"
+    BUILD_VARIANT = "build_variant"
+    REDIRECTED = "redirected"
+    POINTER = "pointer"
+    EXTERNAL_LINKAGE = "external_linkage"
+    IMPLICIT = "implicit"
+    OTHER = "other"
+
+
+class ResolutionFloor(StrEnum):
+    """Query thresholds. A unique name remains a heuristic on the edge."""
+
+    HEURISTIC = EdgeResolution.HEURISTIC
+    UNIQUE_NAME = HeuristicKind.UNIQUE_NAME
+    OVERLOAD = EdgeResolution.OVERLOAD
+    EXACT = EdgeResolution.EXACT
+    DYNAMIC = EdgeResolution.DYNAMIC
+    TRACE_CONFIRMED = EdgeResolution.TRACE_CONFIRMED
 
 
 class GoImplementersUnknown(StrEnum):
@@ -2122,6 +2155,8 @@ ANCHOR_QUOTE_VERSION = "aq1:"
 ANCHOR_CONTEXT_LINES = 3
 KEY_WRITE_ID = "write_id"
 KEY_CANDIDATES = "candidates"
+RESOLUTION_EVIDENCE = (KEY_CANDIDATES, KEY_HEURISTIC_KIND)
+RESOLUTION_RELATIONSHIPS = CAPTURE_GROUP_RELS[CaptureGroup.CALLS]
 KEY_ORPHANED = "orphaned"
 GLOSS_ID_PREFIX = "gloss:"
 GLOSS_ID_HEX_LENGTH = 24
