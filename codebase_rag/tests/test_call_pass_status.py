@@ -55,6 +55,33 @@ def test_status_and_exit_code_for_failed_call_analysis(
             assert status.exit_code == 0
             assert "call analysis failed in 1 file" in status.output
             assert "work.cpp" in status.output
+    # If the next read fails, the earlier missing calls are still owed.
+    from codebase_rag import constants as cs
+    from codebase_rag import engine_frame
+
+    real_changes = engine_frame.frame_changes
+
+    def unreadable(
+        baseline: engine_frame.ChangeBaseline,
+        inputs: engine_frame.StateInputs,
+        single: tuple[Path, str | None] | None,
+        graph_paths: frozenset[str] | None,
+    ) -> engine_frame.FileChanges:
+        changes = real_changes(baseline, inputs, single, graph_paths)
+        assert changes is not None
+        return changes._replace(
+            hashes=(("work.cpp", cs.HASH_CACHE_UNREADABLE),),
+            unreadable=("work.cpp",),
+            current=changes.current - {"work.cpp"},
+            changed=(),
+        )
+
+    with patch.object(engine_frame, "frame_changes", unreadable):
+        skipped = runner.invoke(app, args)
+        assert skipped.exit_code == int(strict), skipped.output
+        assert "Call analysis failed in 1 file" in skipped.output
+        assert "work.cpp" in runner.invoke(app, ["status"]).output
+
     # No edit between runs. The very next sync must retry the missing calls.
     clean = runner.invoke(app, args)
     assert clean.exit_code == 0, clean.output

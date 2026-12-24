@@ -94,7 +94,8 @@ CYPHER_LIST_PROJECTS = (
 # read from disk only when that root IS the local repository, never on the
 # strength of a matching project name alone.
 CYPHER_PROJECT_ROOT_PATH = (
-    "MATCH (p:Project {name: $project_name}) RETURN p.root_path AS root_path"
+    "MATCH (p:Project {name: $project_name}) RETURN p.root_path AS root_path, "
+    "p.call_pass_failures AS call_pass_failures"
 )
 # What the project's last sync captured (issue #2521), with the root the
 # re-index hint names.
