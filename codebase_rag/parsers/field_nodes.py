@@ -862,7 +862,9 @@ _SCALA_FIELD_MEMBERS = frozenset(
 
 def scala_declared_fields(class_node: Node) -> list[DeclaredField]:
     out: list[DeclaredField] = _scala_constructor_fields(class_node)
-    body = next((c for c in class_node.children if c.type == "template_body"), None)
+    body = next(
+        (c for c in class_node.children if c.type == cs.TS_SCALA_TEMPLATE_BODY), None
+    )
     if body is None:
         return out
     for member in body.children:

@@ -154,10 +154,8 @@ _PY_SELF_RECEIVERS = frozenset({cs.PY_KEYWORD_SELF, cs.PY_KEYWORD_CLS})
 # reach the resolver as a bare name with the class as context, and whose
 # inherited members `_resolve_inherited_bare_call` finds (issue #3169). C/C++
 # calls reach it the same way, and C++ name lookup answers them in
-# `_resolve_c_family_inherited_member` (PR #2948). Scala's calls reach it the
-# same way too, but are left as on main: nothing reads which names a Scala
-# parameter or local binds where a call sits, so a call a parameter hides
-# would bind the inherited method exactly (PR #3240, #3663).
+# `_resolve_c_family_inherited_member` (PR #2948). Scala uses the bindings at the
+# call site in CallProcessor._scala_member_call.
 _INHERITED_BARE_CALL_LANGUAGES = frozenset(
     {cs.SupportedLanguage.DART, cs.SupportedLanguage.PHP}
 )
@@ -395,6 +393,7 @@ class CallResolver:
         "go_pair_builds",
         "go_builds",
         "_interface_impl_cache",
+        "_rust_traits_by_type",
         "_simple_resolution_cache",
         "last_resolution",
         "last_bound_member",
@@ -551,6 +550,7 @@ class CallResolver:
         )
         self.go_pair_builds: Mapping[tuple[str, str], Expr] = links.pair_builds
         self.go_builds = links.builds
+        self._rust_traits_by_type: dict[str, set[str]] | None = None
         self._interface_impl_cache: dict[str, str] | None = None
         # C++ typedef/using alias -> underlying bare type, consulted when a
         # receiver type name is mapped to a class (empty for other languages).
@@ -819,6 +819,7 @@ class CallResolver:
         # fresh full run would.
         self._simple_resolution_cache.clear()
         self._wildcard_cache.clear()
+        self._rust_traits_by_type = None
         self._interface_impl_cache = None
         self._protocol_impl_cache = None
         self._subclass_map_cache = None
@@ -4020,6 +4021,29 @@ class CallResolver:
         ):
             return None
         return type_qn
+
+    def _rust_trait_default(self, class_qn: str, method: str) -> tuple[str, str] | None:
+        # An explicit impl or an inherent method already won on the type.
+        # Multiple traits providing the same name need further qualification.
+        if self._rust_traits_by_type is None:
+            self._rust_traits_by_type = {}
+            for source in (
+                self.interface_implementers,
+                self.rehydrated_interface_implementers,
+            ):
+                for trait, implementers in source.items():
+                    for implementer in implementers:
+                        self._rust_traits_by_type.setdefault(implementer, set()).add(
+                            trait
+                        )
+        target = None
+        for trait in self._rust_traits_by_type.get(class_qn, set()):
+            candidate = f"{trait}{cs.SEPARATOR_DOT}{method}"
+            if self.function_registry.get(candidate) == NodeType.METHOD:
+                if target is not None:
+                    return None
+                target = candidate
+        return (cs.NodeLabel.METHOD, target) if target else None
 
     def _rust_owned_method(
         self,
@@ -8767,6 +8791,10 @@ class CallResolver:
                 language,
             ):
                 return result
+            if language == cs.SupportedLanguage.RUST and (
+                default := self._rust_trait_default(class_qn, method_name)
+            ):
+                return default
             if language == cs.SupportedLanguage.GO and (
                 found := self._go_build_copy_method(class_qn, method_name, module_qn)
             ):
@@ -9472,10 +9500,10 @@ class CallResolver:
         return self.scala_member(class_qn, member)
 
     def scala_member(self, class_qn: str, member: str) -> tuple[str, str] | None:
-        result = self._try_resolve_method(class_qn, member)
-        if result is None or result[0] != NodeType.METHOD:
-            return None
-        return result
+        qualified = f"{class_qn}{cs.SEPARATOR_DOT}{member}"
+        if self.function_registry.get(qualified) == NodeType.METHOD:
+            return cs.NodeLabel.METHOD, qualified
+        return self.scala_super_member(class_qn, member, None)
 
     def scala_super_member(
         self, class_qn: str | None, member: str, parent: str | None
@@ -9487,7 +9515,8 @@ class CallResolver:
         for base in reversed(self.class_inheritance.get(class_qn, [])):
             if parent and base.rpartition(cs.SEPARATOR_DOT)[2] != parent:
                 continue
-            if found := self.scala_member(base, member):
+            found = self._try_resolve_method(base, member)
+            if found and found[0] == NodeType.METHOD:
                 return found
         return None
 

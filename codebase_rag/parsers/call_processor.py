@@ -586,9 +586,7 @@ def _calls_through_this(language: cs.SupportedLanguage | None, call_node: Node) 
     resolver which ones may reach an inherited method. A Dart call's name
     keeps every receiver but `this` / `super`, so each one its name leaves
     bare is on the caller's own object, unless a parameter or local of the
-    name hides it. Scala is left as on main: nothing reads which names its
-    parameters and locals bind where a call sits, so a hidden bare call
-    cannot be told apart (PR #3240).
+    name hides it.
     """
     match language:
         case cs.SupportedLanguage.DART:
@@ -9390,12 +9388,39 @@ class CallProcessor:
             )
         )
 
+    def _scala_inherited_call(
+        self, ctx: _CallScanContext, node: Node, name: str
+    ) -> _ScalaCallee | None:
+        if not ctx.class_context or not (
+            inherited := self._resolver.scala_super_member(
+                ctx.class_context, name, None
+            )
+        ):
+            return None
+        if ctx.scala_bindings is None:
+            ctx.scala_bindings = scala_utils.scala_bindings(ctx.caller_node)
+        if scala_utils.scala_binding_at(ctx.scala_bindings, name, node.start_byte):
+            return _ScalaCallee(True, None)
+        local = f"{ctx.class_context}{cs.SEPARATOR_DOT}{name}"
+        kind = self._resolver.function_registry.get(local)
+        if kind == cs.NodeLabel.METHOD or (
+            kind == cs.NodeLabel.FUNCTION and scala_utils.scala_local_def(node, name)
+        ):
+            return None
+        return _ScalaCallee(True, inherited)
+
     def _scala_member_call(
         self, ctx: _CallScanContext, node: Node
     ) -> _ScalaCallee | None:
         function = node.child_by_field_name(cs.TS_FIELD_FUNCTION)
         if function is not None and function.type == cs.TS_SCALA_GENERIC_FUNCTION:
             function = function.child_by_field_name(cs.TS_FIELD_FUNCTION)
+        if (
+            function is not None
+            and function.type == cs.TS_SCALA_IDENTIFIER
+            and (name := safe_decode_text(function))
+        ):
+            return self._scala_inherited_call(ctx, node, name)
         if function is None or function.type != cs.TS_SCALA_FIELD_EXPRESSION:
             return None
         receiver = function.child_by_field_name(cs.FIELD_VALUE)
