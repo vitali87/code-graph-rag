@@ -1563,6 +1563,18 @@ class PythonAstAnalyzerMixin(_AstBase):
             return frozenset()
         return _locally_bound_names(caller, import_map) & frozenset(import_map)
 
+    def shadowed_local_names(self, caller: Node, module_qn: str) -> frozenset[str]:
+        """Every name bound locally in `caller` or any enclosing def, including
+        shadows of same-module classes and functions (not only imported names).
+        Body-level re-imports matching `import_map` stay out."""
+        scope: Node | None = caller
+        while scope is not None and scope.type != cs.TS_PY_FUNCTION_DEFINITION:
+            scope = scope.parent
+        if scope is None:
+            return frozenset()
+        import_map = self.import_processor.import_mapping.get(module_qn, {})
+        return _locally_bound_names(scope, import_map)
+
     queries: Mapping[cs.SupportedLanguage, LanguageQueries]
     module_qn_to_file_path: dict[str, Path]
     ast_cache: ASTCacheProtocol

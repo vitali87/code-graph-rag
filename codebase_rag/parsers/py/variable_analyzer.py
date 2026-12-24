@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Iterator, Mapping
+from enum import Enum, auto
 from typing import TYPE_CHECKING, NamedTuple
 
 from loguru import logger
@@ -17,6 +18,7 @@ from ...types_defs import (
     NodeType,
 )
 from .. import native_trees
+from .. import utils as parser_utils
 from ..class_ingest.utils import bfs_mro, c3_linearize
 from ..import_processor import ImportProcessor
 from ..utils import get_cached_query, safe_decode_text, sorted_captures
@@ -39,6 +41,7 @@ from .utils import (
 # SILENT: the caller runs inside a broad `except Exception` that would drop the
 # enclosing function's whole type map, which is the very defect #1868 fixes.
 _MAX_ALIAS_DEPTH = 32
+_UNKNOWN_CANDIDATE_TYPE = "<unknown>"
 
 
 class _Alias(NamedTuple):
@@ -60,6 +63,196 @@ class _Alias(NamedTuple):
 
 # Scopes whose assignments bind their own locals, not the enclosing body's.
 _ALIAS_BOUNDARIES = frozenset({cs.TS_PY_FUNCTION_DEFINITION, cs.TS_PY_CLASS_DEFINITION})
+_EXIT_SCOPE_BOUNDARIES = _ALIAS_BOUNDARIES | {cs.TS_PY_LAMBDA}
+_EXIT_STATEMENT_TYPES = frozenset(
+    {cs.TS_PY_RETURN_STATEMENT, cs.TS_PY_RAISE_STATEMENT, cs.TS_PY_YIELD}
+)
+# Sentinel marking a conflicting or untyped attribute write so neither sibling
+# methods nor base classes can re-introduce a stale type (Greptile P1s, #4128).
+_UNKNOWN_MEMBER_TYPE = ""
+
+
+_PY_LOOP_TYPES = frozenset({cs.TS_PY_FOR_STATEMENT, cs.TS_PY_WHILE_STATEMENT})
+_TARGET_WRAPPERS = frozenset(
+    {
+        "pattern_list",
+        "tuple_pattern",
+        "list_pattern",
+        "list_splat_pattern",
+        "as_pattern_target",
+    }
+)
+
+
+class _MethodWriteContext(NamedTuple):
+    parameters: dict[str, str]
+    param_rebinds: dict[str, list[tuple[int, frozenset[int]]]]
+    shadowed: frozenset[str]
+    enclosing_shadowed: frozenset[str]
+    enclosing_func: ASTNode | None
+    body: ASTNode
+    module_qn: str
+    rebound: set[str]
+    prefix: str
+    types: dict[str, set[str]]
+    pinned: set[str]
+
+
+def _enclosing_function(node: ASTNode) -> ASTNode | None:
+    parent = node.parent
+    while parent is not None:
+        if parent.type == cs.TS_PY_FUNCTION_DEFINITION:
+            return parent
+        parent = parent.parent
+    return None
+
+
+def _statement_may_exit(statement: ASTNode) -> bool:
+    """Whether `statement` contains a return, raise, or yield outside nested scopes."""
+    stack: list[ASTNode] = [statement]
+    while stack:
+        current = stack.pop()
+        if current.type in _EXIT_STATEMENT_TYPES:
+            return True
+        if current.type in _EXIT_SCOPE_BOUNDARIES:
+            continue
+        stack.extend(current.named_children)
+    return False
+
+
+def _body_statement_for(node: ASTNode, body: ASTNode) -> ASTNode | None:
+    current = node.parent
+    while current is not None and current.parent != body:
+        current = current.parent
+    return current
+
+
+class _TypeOrigin(Enum):
+    METHOD = auto()
+    ENCLOSING = auto()
+    EXTERNAL = auto()
+
+
+def _member_type_origin(assignment: ASTNode, type_name: str) -> _TypeOrigin:
+    if assignment.child_by_field_name(cs.TS_FIELD_TYPE) is not None:
+        return _TypeOrigin.ENCLOSING
+    value = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
+    if value is not None and value.type == cs.TS_PY_IDENTIFIER:
+        return _TypeOrigin.ENCLOSING
+    while value is not None and value.type == cs.TS_PY_LIST_COMPREHENSION:
+        value = value.child_by_field_name(cs.TS_FIELD_BODY)
+    if value is not None and value.type == cs.TS_PY_CALL:
+        func = value.child_by_field_name(cs.TS_FIELD_FUNCTION)
+        if func is not None and safe_decode_text(func) == type_name:
+            return _TypeOrigin.METHOD
+    return _TypeOrigin.EXTERNAL
+
+
+def _callee_is_shadowed(assignment: ASTNode, ctx: _MethodWriteContext) -> bool:
+    """Whether an unannotated assignment's call expression invokes a callee
+    bound locally in the method or an enclosing def (CodeRabbit Major, #4128)."""
+    if assignment.child_by_field_name(cs.TS_FIELD_TYPE) is not None:
+        return False
+    value = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
+    while value is not None and value.type == cs.TS_PY_LIST_COMPREHENSION:
+        value = value.child_by_field_name(cs.TS_FIELD_BODY)
+    if value is None or value.type != cs.TS_PY_CALL:
+        return False
+    func = value.child_by_field_name(cs.TS_FIELD_FUNCTION)
+    if func is None:
+        return False
+    if func.type == cs.TS_PY_IDENTIFIER:
+        return (safe_decode_text(func) or "") in ctx.shadowed
+    if func.type == cs.TS_PY_ATTRIBUTE:
+        head = (safe_decode_text(func) or "").partition(cs.SEPARATOR_DOT)[0]
+        receiver = ctx.prefix.rstrip(cs.SEPARATOR_DOT)
+        return bool(head) and head != receiver and head in ctx.shadowed
+    return False
+
+
+def _bound_target_names(node: ASTNode | None) -> Iterator[str]:
+    if node is None:
+        return
+    if node.type == cs.TS_PY_IDENTIFIER:
+        if text := safe_decode_text(node):
+            yield text
+        return
+    if node.type in _TARGET_WRAPPERS:
+        for child in node.named_children:
+            yield from _bound_target_names(child)
+
+
+def _binding_target_nodes(node: ASTNode) -> list[ASTNode]:
+    ntype = node.type
+    if ntype in (
+        cs.TS_PY_ASSIGNMENT,
+        cs.TS_PY_AUGMENTED_ASSIGNMENT,
+        cs.TS_PY_FOR_STATEMENT,
+    ):
+        target = node.child_by_field_name(cs.TS_FIELD_LEFT)
+        return [target] if target is not None else []
+    if ntype in (_ALIAS_BOUNDARIES | {"named_expression"}):
+        target = node.child_by_field_name(cs.FIELD_NAME)
+        return [target] if target is not None else []
+    if ntype == "as_pattern":
+        target = node.child_by_field_name(cs.FIELD_ALIAS)
+        return [target] if target is not None else []
+    if ntype == "delete_statement":
+        return list(node.named_children)
+    return []
+
+
+def _record_target_rebinds(
+    node: ASTNode,
+    params: Collection[str],
+    loop_ids: frozenset[int],
+    rebinds: dict[str, list[tuple[int, frozenset[int]]]],
+) -> None:
+    for target in _binding_target_nodes(node):
+        for name in _bound_target_names(target):
+            if name in params:
+                rebinds.setdefault(name, []).append((target.start_byte, loop_ids))
+
+
+def _collect_parameter_rebinds(
+    body: ASTNode, params: Collection[str]
+) -> dict[str, list[tuple[int, frozenset[int]]]]:
+    if not params:
+        return {}
+    rebinds: dict[str, list[tuple[int, frozenset[int]]]] = {}
+    stack: list[tuple[ASTNode, frozenset[int]]] = [(body, frozenset())]
+    while stack:
+        node, loop_ids = stack.pop()
+        _record_target_rebinds(node, params, loop_ids, rebinds)
+        if node.type in _EXIT_SCOPE_BOUNDARIES:
+            continue
+        next_loops = loop_ids | {node.id} if node.type in _PY_LOOP_TYPES else loop_ids
+        stack.extend((child, next_loops) for child in node.named_children)
+    return rebinds
+
+
+def _enclosing_loop_ids(node: ASTNode, body: ASTNode) -> frozenset[int]:
+    loops: set[int] = set()
+    current = node.parent
+    while current is not None and current != body:
+        if current.type in _PY_LOOP_TYPES:
+            loops.add(current.id)
+        current = current.parent
+    return frozenset(loops)
+
+
+def _live_parameters(assignment: ASTNode, ctx: _MethodWriteContext) -> dict[str, str]:
+    if not ctx.param_rebinds:
+        return ctx.parameters.copy()
+    assign_loops = _enclosing_loop_ids(assignment, ctx.body)
+    return {
+        name: param_type
+        for name, param_type in ctx.parameters.items()
+        if not any(
+            start < assignment.start_byte or (loops & assign_loops)
+            for start, loops in ctx.param_rebinds.get(name, ())
+        )
+    }
 
 
 def local_aliases(caller_node: ASTNode) -> dict[str, _Alias]:
@@ -237,6 +430,26 @@ if TYPE_CHECKING:
     # abstract, and this base sits ahead of the mixins that implement them in
     # the engine's MRO. It exists for the checker only.
     class _VariableAnalyzerDeps:
+        _self_assignment_cache: dict[tuple[ASTNode, str], dict[str, str] | None]
+
+        @classmethod
+        def _receiver_parameter_names(cls, caller_node: ASTNode) -> list[str]: ...
+
+        @classmethod
+        def receiver_is_the_class(cls, caller_node: ASTNode) -> bool: ...
+
+        def shadowed_import_names(
+            self, caller: ASTNode, module_qn: str
+        ) -> frozenset[str]: ...
+
+        def shadowed_local_names(
+            self, caller: ASTNode, module_qn: str
+        ) -> frozenset[str]: ...
+
+        def own_class_rebinds_import(
+            self, module_qn: str, name: str, scope: ASTNode | None = None
+        ) -> bool: ...
+
         def _infer_type_from_expression(
             self, node: ASTNode, module_qn: str, scope: ASTNode | None = None
         ) -> str | None: ...
@@ -752,6 +965,7 @@ class PythonVariableAnalyzerMixin(_VarBase):
         local_var_types: dict[str, str],
         module_qn: str,
         rebound: set[str] | None = None,
+        prefix: str = cs.PY_SELF_PREFIX,
     ) -> None:
         """`rebound`: the `self.` attributes some assignment among those read
         gives a value other than a literal, which a literal does not type."""
@@ -761,9 +975,7 @@ class PythonVariableAnalyzerMixin(_VarBase):
             left_node
             and left_node.type == cs.TS_PY_ATTRIBUTE
             and (left_text := left_node.text)
-            and (attr_name := left_text.decode(cs.ENCODING_UTF8)).startswith(
-                cs.PY_SELF_PREFIX
-            )
+            and (attr_name := left_text.decode(cs.ENCODING_UTF8)).startswith(prefix)
         ):
             return
         annotation_node = assignment.child_by_field_name(cs.TS_FIELD_TYPE)
@@ -849,6 +1061,11 @@ class PythonVariableAnalyzerMixin(_VarBase):
     def _analyze_self_assignments(
         self, node: ASTNode, local_var_types: dict[str, str], module_qn: str
     ) -> None:
+        self._infer_instance_variable_types_from_assignments(
+            self._assignment_nodes(node), local_var_types, module_qn
+        )
+
+    def _assignment_nodes(self, node: ASTNode) -> list[ASTNode]:
         py_lang_queries = self.queries.get(cs.SupportedLanguage.PYTHON)
         py_lang_obj = py_lang_queries["language"] if py_lang_queries else None
         if py_lang_obj is not None:
@@ -856,13 +1073,7 @@ class PythonVariableAnalyzerMixin(_VarBase):
                 q = get_cached_query(py_lang_obj, "(assignment) @assignment")
                 cursor = QueryCursor(q)
                 captures = sorted_captures(cursor, node)
-                assignments = captures.get("assignment", [])
-                rebound = _attributes_bound_to_non_literals(assignments)
-                for assign_node in assignments:
-                    self._process_self_assignment(
-                        assign_node, local_var_types, module_qn, rebound
-                    )
-                return
+                return captures.get("assignment", [])
             except Exception:  # noqa: S110 - a failed query falls back to the walk below
                 pass
         walked: list[ASTNode] = []
@@ -872,9 +1083,7 @@ class PythonVariableAnalyzerMixin(_VarBase):
             if current.type == cs.TS_PY_ASSIGNMENT:
                 walked.append(current)
             stack.extend(reversed(current.children))
-        rebound = _attributes_bound_to_non_literals(walked)
-        for current in walked:
-            self._process_self_assignment(current, local_var_types, module_qn, rebound)
+        return walked
 
     def _self_method_element_type(
         self, call_node: ASTNode, module_qn: str
@@ -918,54 +1127,216 @@ class PythonVariableAnalyzerMixin(_VarBase):
             current = current.parent
         return None
 
-    def _find_init_method_node(self, class_node: ASTNode) -> ASTNode | None:
-        body = class_node.child_by_field_name(cs.FIELD_BODY)
-        if body is None:
+    @staticmethod
+    def _direct_method_of_class(
+        assignment: ASTNode, class_node: ASTNode
+    ) -> ASTNode | None:
+        left = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
+        if left is None or left.type != cs.TS_PY_ATTRIBUTE:
             return None
-        for child in body.children:
-            if child.type == cs.TS_PY_DECORATED_DEFINITION:
-                func = next(
-                    (
-                        c
-                        for c in child.children
-                        if c.type == cs.TS_PY_FUNCTION_DEFINITION
-                    ),
-                    None,
-                )
-            elif child.type == cs.TS_PY_FUNCTION_DEFINITION:
-                func = child
-            else:
-                continue
-            if func is None:
-                continue
-            name_node = func.child_by_field_name(cs.FIELD_NAME)
-            if (
-                name_node
-                and (text := name_node.text)
-                and text.decode(cs.ENCODING_UTF8) == cs.PY_METHOD_INIT
-            ):
-                return func
-        return None
+        method = assignment.parent
+        while method is not None and method.type not in _ALIAS_BOUNDARIES:
+            method = method.parent
+        if method is None or method.type != cs.TS_PY_FUNCTION_DEFINITION:
+            return None
+        parent = method.parent
+        if parent is not None and parent.type == cs.TS_PY_DECORATED_DEFINITION:
+            parent = parent.parent
+        return method if parent is not None and parent.parent == class_node else None
 
-    def _infer_instance_attributes_from_init(
+    def _assigned_member_types(
+        self, class_node: ASTNode, module_qn: str
+    ) -> dict[str, str]:
+        # Group only writes in the direct methods of this class. An inner
+        # function, nested class or staticmethod can bind its own self.
+        key = (class_node, module_qn)
+        if key in self._self_assignment_cache:
+            return self._self_assignment_cache[key] or {}
+        self._self_assignment_cache[key] = None
+        writes: dict[ASTNode, list[ASTNode]] = {}
+        for assignment in self._assignment_nodes(class_node):
+            if (
+                method := self._direct_method_of_class(assignment, class_node)
+            ) is not None:
+                writes.setdefault(method, []).append(assignment)
+
+        types: dict[str, set[str]] = {}
+        for method, assignments in writes.items():
+            for member, values in self._method_member_types(
+                method, assignments, module_qn
+            ).items():
+                types.setdefault(member, set()).update(values)
+        # No invocation order is implied by the order of methods in the
+        # class. A local write in the caller still takes precedence. Keep
+        # rejected/untyped members under _UNKNOWN_MEMBER_TYPE so base classes
+        # cannot fill them back in (Greptile P1, #4128).
+        result = {
+            name: next(iter(values)) if len(values) == 1 else _UNKNOWN_MEMBER_TYPE
+            for name, values in types.items()
+        }
+        self._self_assignment_cache[key] = result
+        return result
+
+    def _method_member_types(
+        self, method: ASTNode, assignments: list[ASTNode], module_qn: str
+    ) -> dict[str, set[str]]:
+        receiver = self._receiver_parameter_names(method)
+        if not receiver:
+            return {}
+        if receiver[0] == cs.PY_KEYWORD_CLS and not self.receiver_is_the_class(method):
+            return {}
+        body = method.child_by_field_name(cs.FIELD_BODY)
+        if body is None:
+            return {}
+        parameters = self.annotated_parameter_types(method)
+        enclosing = _enclosing_function(method)
+        ctx = _MethodWriteContext(
+            parameters=parameters,
+            param_rebinds=_collect_parameter_rebinds(body, parameters),
+            shadowed=self.shadowed_local_names(method, module_qn),
+            enclosing_shadowed=(
+                self.shadowed_local_names(enclosing, module_qn)
+                if enclosing is not None
+                else frozenset()
+            ),
+            enclosing_func=enclosing,
+            body=body,
+            module_qn=module_qn,
+            rebound=_attributes_bound_to_non_literals(assignments),
+            prefix=receiver[0] + cs.SEPARATOR_DOT,
+            types={},
+            pinned=set(),
+        )
+        by_stmt: dict[int, list[ASTNode]] = {}
+        for assignment in assignments:
+            if (stmt := _body_statement_for(assignment, body)) is not None:
+                by_stmt.setdefault(stmt.id, []).append(assignment)
+        for stmt in body.named_children:
+            for assignment in by_stmt.get(stmt.id, ()):
+                self._record_method_assignment(assignment, stmt, ctx)
+            if ctx.types and _statement_may_exit(stmt):
+                ctx.pinned.update(ctx.types)
+        return ctx.types
+
+    def _record_method_assignment(
+        self, assignment: ASTNode, stmt: ASTNode, ctx: _MethodWriteContext
+    ) -> None:
+        resolved = self._assignment_member_type(assignment, ctx)
+        if resolved is None:
+            return
+        member, assigned = resolved
+        # A later top-level write replaces an earlier one only when no earlier
+        # statement after a write could have returned, raised, or yielded
+        # (Greptile P1, #4128).
+        if assignment.parent == stmt and member not in ctx.pinned:
+            ctx.types[member] = {assigned}
+        else:
+            ctx.types.setdefault(member, set()).add(assigned)
+
+    def _normalize_dotted_member_type(
+        self,
+        type_name: str,
+        head: str,
+        ctx: _MethodWriteContext,
+        scope: ASTNode | None,
+    ) -> str:
+        rebinds = self.own_class_rebinds_import(ctx.module_qn, head, scope)
+        resolved = resolve_dotted_class(
+            type_name,
+            ctx.module_qn,
+            self.import_processor,
+            self.function_registry,
+            rebinds,
+        )
+        if resolved is not None:
+            return resolved
+        if rebinds:
+            return _UNKNOWN_MEMBER_TYPE
+        return type_name
+
+    def _normalize_member_type(
+        self,
+        type_name: str,
+        ctx: _MethodWriteContext,
+        assignment: ASTNode,
+        local: dict[str, str],
+    ) -> str:
+        # Resolve equivalent spellings (`Store`, `models.Store`, alias imports)
+        # to one canonical class QN so sibling writes agree (Codex P2, #4128).
+        # Constructor names evaluated in the method body honor method-scoped
+        # shadows, while declared annotations ignore the method body itself
+        # but still honor enclosing function shadows (Greptile P1, #4128).
+        if not type_name or type_name in self.function_registry:
+            return type_name
+        head = type_name.partition(cs.SEPARATOR_DOT)[0]
+        origin = _member_type_origin(assignment, type_name)
+        if origin is _TypeOrigin.METHOD:
+            shadowed = ctx.shadowed
+            scope: ASTNode | None = assignment
+        elif origin is _TypeOrigin.ENCLOSING:
+            shadowed = ctx.enclosing_shadowed
+            scope = ctx.enclosing_func
+        else:
+            shadowed = frozenset()
+            scope = None
+        if head in shadowed or (
+            origin is _TypeOrigin.METHOD
+            and cs.SEPARATOR_DOT in type_name
+            and head in local
+        ):
+            return _UNKNOWN_MEMBER_TYPE
+        if cs.SEPARATOR_DOT in type_name:
+            return self._normalize_dotted_member_type(type_name, head, ctx, scope)
+        return (
+            resolve_class_name(
+                type_name,
+                ctx.module_qn,
+                self.import_processor,
+                self.function_registry,
+            )
+            or type_name
+        )
+
+    def _assignment_member_type(
+        self, assignment: ASTNode, ctx: _MethodWriteContext
+    ) -> tuple[str, str] | None:
+        left = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
+        if left is None or left.type != cs.TS_PY_ATTRIBUTE:
+            return None
+        attr_name = safe_decode_text(left)
+        if not attr_name or not attr_name.startswith(ctx.prefix):
+            return None
+        member = cs.PY_SELF_PREFIX + attr_name[len(ctx.prefix) :]
+        if _callee_is_shadowed(assignment, ctx):
+            return member, _UNKNOWN_MEMBER_TYPE
+        local = _live_parameters(assignment, ctx)
+        self._process_self_assignment(
+            assignment, local, ctx.module_qn, ctx.rebound, ctx.prefix
+        )
+        if attr_name in local:
+            return member, self._normalize_member_type(
+                local[attr_name], ctx, assignment, local
+            )
+        # Untyped writes (other than unannotated `self.x = None` placeholders)
+        # record an unknown sentinel so an earlier or sibling method's type
+        # cannot look certain (Greptile P1, #4128).
+        right = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
+        annotation = assignment.child_by_field_name(cs.TS_FIELD_TYPE)
+        if annotation is None and (right is None or right.type == cs.TS_PY_NONE):
+            return None
+        return member, _UNKNOWN_MEMBER_TYPE
+
+    def _infer_instance_attributes(
         self, caller_node: ASTNode, local_var_types: dict[str, str], module_qn: str
     ) -> None:
-        # Instance attributes are assigned in __init__ (self.x = T()), so a method
-        # that only reads self.x has no local assignment to infer from. Scan the
-        # enclosing class's __init__ and seed the attribute types, letting a
-        # reassignment in the calling method win (setdefault).
         if (class_node := self._enclosing_class_node(caller_node)) is None:
             return
-        init_node = self._find_init_method_node(class_node)
-        if init_node is None or init_node is caller_node:
+        if cs.PY_KEYWORD_SELF not in self._receiver_parameter_names(caller_node):
             return
-        init_types: dict[str, str] = {}
-        # Seed __init__ parameter types first so self.x = param flows the
-        # annotation onto the attribute.
-        self._infer_parameter_types(init_node, init_types, module_qn)
-        self._analyze_self_assignments(init_node, init_types, module_qn)
-        for attr, attr_type in init_types.items():
-            if attr.startswith(cs.PY_SELF_PREFIX):
+        for attr, attr_type in self._assigned_member_types(
+            class_node, module_qn
+        ).items():
+            if attr_type:
                 local_var_types.setdefault(attr, attr_type)
 
     def _has_property_decorator(self, decorated_node: ASTNode) -> bool:
@@ -1135,15 +1506,22 @@ class PythonVariableAnalyzerMixin(_VarBase):
         module_qn: str,
     ) -> str | None:
         found: dict[frozenset[str], str] = {}
+        has_unknown_call = False
         for node in candidates:
             if node.type == cs.TS_PY_CALL:
                 inferred = self._infer_type_from_expression(node, module_qn, node)
+                if inferred is None:
+                    has_unknown_call = True
             else:
                 inferred = local_var_types.get(safe_decode_text(node) or "")
             if inferred:
                 found.setdefault(_non_none_members(inferred), inferred)
         if not found:
             return None
+        if has_unknown_call:
+            found.setdefault(
+                frozenset({_UNKNOWN_CANDIDATE_TYPE}), _UNKNOWN_CANDIDATE_TYPE
+            )
         return f" {cs.PY_UNION_SEPARATOR} ".join(found.values())
 
     def _get_operator_result_type(
@@ -1162,99 +1540,77 @@ class PythonVariableAnalyzerMixin(_VarBase):
         reflected method, exactly as the interpreter would; if that answers
         nothing either the receiver stays untyped rather than guessing.
         """
+        right_methods = self._reflected_operator_methods(right, dunder, module_qn)
         results: dict[str, None] = {}
         left_members = _union_members(left) if left else []
-        right_classes = self._get_project_classes(right, module_qn)
-        # `"root" / builder`: a builtin's operator does not take a project
-        # class, so Python runs the right operand's reflected method, as for
-        # an untyped left operand (Greptile, PR #2912).
-        builtins = (
-            self._builtin_members(left_members, dunder, module_qn, right_classes)
-            if right_classes
-            else []
-        )
-        left_members = [member for member in left_members if member not in builtins]
-        forward_missing = not left_members or bool(builtins)
-        for member in left_members:
-            class_qn = self._get_project_class_qn(member, module_qn)
-            if class_qn is None:
-                results.setdefault(member, None)
-                continue
-            lookup, missing = self._get_forward_result(class_qn, right_classes, dunder)
-            forward_missing = forward_missing or missing
-            if lookup.returned:
-                results.setdefault(lookup.returned, None)
-        if forward_missing:
-            for returned in self._get_reflected_results(right_classes, dunder):
-                results.setdefault(returned, None)
-        if not results:
-            return None
-        return f" {cs.PY_UNION_SEPARATOR} ".join(results)
-
-    def _builtin_members(
-        self,
-        members: list[str],
-        dunder: str,
-        module_qn: str,
-        right_classes: list[str],
-    ) -> list[str]:
-        """The builtin value types (`str`, `list`) among `members` that no
-        project class of the name shadows and that leave `dunder` to the
-        right operand: `str` answers `%` itself, for any operand, unless the
-        right operand subclasses `str` and provides its own `__rmod__`."""
-        return [
-            member
-            for member in members
-            if member in cs.PY_BUILTIN_VALUE_TYPES
-            and (
-                dunder not in cs.PY_BUILTIN_TOTAL_OPERATORS.get(member, frozenset())
-                or self._subclass_reflects(member, right_classes, dunder)
+        if not left_members:
+            results.update(
+                dict.fromkeys(
+                    method.returned
+                    for method in right_methods.values()
+                    if method.returned
+                )
             )
-            and self._get_project_class_qn(member, module_qn) is None
-        ]
+        for member in left_members:
+            left_qn = self._get_project_class_qn(member, module_qn)
+            for right_qn, method in right_methods.items():
+                if returned := self._operator_pair_result(
+                    member, left_qn, dunder, right_qn, method
+                ):
+                    results.setdefault(returned, None)
+        return f" {cs.PY_UNION_SEPARATOR} ".join(results) or None
 
-    def _subclass_reflects(
-        self, builtin: str, right_classes: list[str], dunder: str
-    ) -> bool:
-        """Whether a right operand's class subclasses `builtin` and provides
-        the reflected method, which Python then runs before the builtin's own
-        operator: `"%s" % Template("x")` with `Template(str).__rmod__`
-        (Greptile, PR #2912). The builtin's own reflected method is no
-        project method, so any owner found is the subclass's."""
-        reflected = _reflected_dunder(dunder)
-        return any(
-            builtin in self._get_mro(right_qn)
-            and self._get_dunder_return_type(right_qn, reflected).owner is not None
-            for right_qn in right_classes
+    def _reflected_operator_methods(
+        self, right: str | None, dunder: str, module_qn: str
+    ) -> dict[str | None, _DunderLookup]:
+        # A non-project member still takes part in dispatch. In particular,
+        # `str % (Template | str)` has a str branch even when Template
+        # overrides __rmod__. All external right types share that lookup.
+        right_classes = dict.fromkeys(
+            self._get_project_class_qn(member, module_qn)
+            for member in (_union_members(right) if right else [])
         )
-
-    def _get_project_classes(self, union: str | None, module_qn: str) -> list[str]:
-        return [
-            qn
-            for member in (_union_members(union) if union else [])
-            if (qn := self._get_project_class_qn(member, module_qn)) is not None
-        ]
-
-    def _get_forward_result(
-        self, class_qn: str, right_classes: list[str], dunder: str
-    ) -> tuple[_DunderLookup, bool]:
-        """(the lookup that decides for this left class, is the forward method missing)."""
-        priority = self._get_subclass_reflected_type(class_qn, right_classes, dunder)
-        if priority is not None:
-            return priority, False
-        lookup = self._get_dunder_return_type(class_qn, dunder)
-        return lookup, lookup.owner is None
-
-    def _get_reflected_results(
-        self, right_classes: list[str], dunder: str
-    ) -> list[str]:
         reflected = _reflected_dunder(dunder)
-        results: list[str] = []
-        for right_qn in right_classes:
-            returned = self._get_dunder_return_type(right_qn, reflected).returned
-            if returned:
-                results.append(returned)
-        return results
+        return {
+            qn: self._get_dunder_return_type(qn, reflected)
+            if qn is not None
+            else _DunderLookup(None, None)
+            for qn in right_classes or [None]
+        }
+
+    def _operator_pair_result(
+        self,
+        member: str,
+        left_qn: str | None,
+        dunder: str,
+        right_qn: str | None,
+        reflected: _DunderLookup,
+    ) -> str | None:
+        if left_qn is None:
+            if member not in cs.PY_BUILTIN_VALUE_TYPES or right_qn is None:
+                return member
+            # A builtin generally leaves a project operand to its reflected
+            # method. A total operator like str.__mod__ only yields to a
+            # subclass that supplies an override.
+            if dunder in cs.PY_BUILTIN_TOTAL_OPERATORS.get(member, frozenset()) and (
+                reflected.owner is None or member not in self._get_mro(right_qn)
+            ):
+                return member
+            return reflected.returned
+
+        if (
+            right_qn is not None
+            and right_qn != left_qn
+            and reflected.owner is not None
+            and left_qn in self._get_mro(right_qn)
+            and reflected.owner
+            != self._get_dunder_return_type(left_qn, _reflected_dunder(dunder)).owner
+        ):
+            return reflected.returned
+        forward = self._get_dunder_return_type(left_qn, dunder)
+        if forward.owner is None:
+            return reflected.returned
+        return forward.returned
 
     def _get_project_class_qn(self, type_name: str, module_qn: str) -> str | None:
         """The registry qn of a class THIS project defines, else None.
@@ -1269,30 +1625,6 @@ class PythonVariableAnalyzerMixin(_VarBase):
         if not class_qn or self.function_registry.get(class_qn) != NodeType.CLASS:
             return None
         return class_qn
-
-    def _get_subclass_reflected_type(
-        self, left_qn: str, right_classes: list[str], dunder: str
-    ) -> _DunderLookup | None:
-        """The reflected method of a right operand that subclasses the left.
-
-        Python gives it priority only when the subclass PROVIDES the reflected
-        method -- a distinct implementation, not one inherited from the left's
-        own class. `Base` defining both `__truediv__ -> First` and
-        `__rtruediv__ -> Second` with `Derived(Base)` defining neither runs
-        the forward method for `base / derived` and yields First; the
-        inherited `__rtruediv__` is Base's, not Derived's. Returns None when
-        no right class qualifies, so the caller falls through to the forward
-        method.
-        """
-        reflected = _reflected_dunder(dunder)
-        left_owner = self._get_dunder_return_type(left_qn, reflected).owner
-        for right_qn in right_classes:
-            if right_qn == left_qn or left_qn not in self._get_mro(right_qn):
-                continue
-            lookup = self._get_dunder_return_type(right_qn, reflected)
-            if lookup.owner is not None and lookup.owner != left_owner:
-                return lookup
-        return None
 
     def _get_dunder_return_type(self, class_qn: str, dunder: str) -> _DunderLookup:
         """The first class up the bases that defines `dunder`, and its return type."""
@@ -1337,26 +1669,58 @@ class PythonVariableAnalyzerMixin(_VarBase):
         if class_qn in self._class_member_type_cache:
             return self._class_member_type_cache[class_qn]
         members: dict[str, str] = {}
+        self._class_member_type_cache[class_qn] = members
+        blocked: set[str] = set()
+        for owner in self._get_mro(class_qn):
+            self._merge_owner_member_types(owner, members, blocked)
+        return members
+
+    def _merge_owner_member_types(
+        self,
+        class_qn: str,
+        members: dict[str, str],
+        blocked: set[str],
+    ) -> None:
         class_node = self._find_class_node(class_qn)
         if class_node is not None:
-            class_module_qn = class_qn.rpartition(cs.SEPARATOR_DOT)[0]
+            # A nested class's enclosing function contributes to its name,
+            # but has no import map of its own.
+            class_module_qn = (
+                parser_utils.module_qn_for_entity(
+                    class_qn, self.import_processor.module_qn_to_file_path
+                )
+                or class_qn.rpartition(cs.SEPARATOR_DOT)[0]
+            )
             raw: dict[str, str] = {}
             self._collect_property_return_types(class_node, raw)
             self._collect_class_annotation_types(class_node, raw)
-            if (init_node := self._find_init_method_node(class_node)) is not None:
-                init_types: dict[str, str] = {}
-                self._infer_parameter_types(init_node, init_types, class_module_qn)
-                self._analyze_self_assignments(init_node, init_types, class_module_qn)
-                for attr, attr_type in init_types.items():
-                    raw.setdefault(attr, attr_type)
+            self._merge_assigned_member_types(class_node, class_module_qn, raw, blocked)
             for attr, attr_type in raw.items():
                 if not attr.startswith(cs.PY_SELF_PREFIX):
                     continue
                 member = attr[len(cs.PY_SELF_PREFIX) :]
+                if member in blocked:
+                    continue
                 resolved = self._class_qn_of_type(attr_type, class_module_qn)
-                members[member] = resolved or attr_type
-        self._class_member_type_cache[class_qn] = members
-        return members
+                members.setdefault(member, resolved or attr_type)
+
+    def _merge_assigned_member_types(
+        self,
+        class_node: ASTNode,
+        class_module_qn: str,
+        raw: dict[str, str],
+        blocked: set[str],
+    ) -> None:
+        for attr, attr_type in self._assigned_member_types(
+            class_node, class_module_qn
+        ).items():
+            if not attr.startswith(cs.PY_SELF_PREFIX):
+                continue
+            if not attr_type:
+                if attr not in raw:
+                    blocked.add(attr[len(cs.PY_SELF_PREFIX) :])
+            else:
+                raw.setdefault(attr, attr_type)
 
     def _infer_variable_element_type(
         self, var_name: str, local_var_types: dict[str, str], module_qn: str

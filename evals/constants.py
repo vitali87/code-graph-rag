@@ -841,9 +841,16 @@ PARITY_ORDER_BY_PATTERN = re.compile(r"\bORDER\s+BY\b", re.IGNORECASE)
 PARITY_LIMIT_PATTERN = re.compile(r"\bLIMIT\b", re.IGNORECASE)
 # Columns holding engine-assigned ids, which no two engines share.
 PARITY_ID_COLUMN_PATTERN = re.compile(r"(^|_)ids?$|^id\(|node_id|_id\b", re.IGNORECASE)
-# Read queries the audit formats from pieces, not runnable on their own.
+# Fragments and prompt text that mention RETURN but cannot run on their own.
 PARITY_FRAGMENTS = frozenset(
-    {"CYPHER_AUDIT_IS_NULL", "CYPHER_AUDIT_MISSING_REQUIRED", "CYPHER_AUDIT_OR"}
+    {
+        "CYPHER_AUDIT_IS_NULL",
+        "CYPHER_AUDIT_MISSING_REQUIRED",
+        "CYPHER_AUDIT_OR",
+        "CYPHER_RETURN_COUNT",
+        "CYPHER_RETURN_KEYWORD",
+        "CYPHER_SYSTEM_PROMPT",
+    }
 )
 PARITY_PARAM_FALLBACK = "x"
 PARITY_FLOAT_DIGITS = 6
@@ -854,6 +861,7 @@ PARITY_MS_PER_S = 1000
 
 
 class ParityEngine(StrEnum):
+    ARCADEDB = "arcadedb"
     MEMGRAPH = "memgraph"
     SQLITE = "sqlite"
 
