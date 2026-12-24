@@ -2199,7 +2199,7 @@ class _StatefulIngestor:
                     }
                     module_rows.append(module_row)
                 return module_rows
-            case cs.CYPHER_PROJECT_MODULE_PATHS:
+            case cs.CYPHER_PROJECT_MODULE_PATHS | cs.CYPHER_READ_CALLABLE_FIELD_FACTS:
                 project_name = (
                     _text(params.get(cs.KEY_PROJECT_NAME)) if params else None
                 )
@@ -2214,6 +2214,15 @@ class _StatefulIngestor:
                             {
                                 cs.KEY_PATH: _text(props.get(cs.KEY_PATH)),
                                 cs.KEY_QUALIFIED_NAME: qn,
+                                **(
+                                    {
+                                        cs.KEY_CALLABLE_FIELD_FACTS: _text(
+                                            props.get(cs.KEY_CALLABLE_FIELD_FACTS)
+                                        )
+                                    }
+                                    if query == cs.CYPHER_READ_CALLABLE_FIELD_FACTS
+                                    else {}
+                                ),
                             }
                         )
                 return project_rows
@@ -2562,6 +2571,12 @@ class _StatefulIngestor:
                     project[cs.KEY_LAST_SYNCED_AT] = params[cs.KEY_LAST_SYNCED_AT]
             case cq.CYPHER_RELEASE_PROJECT_CLAIM:
                 self._release_project_claim(params or {})
+            case cs.CYPHER_SET_CALLABLE_FIELD_FACTS if params:
+                qns, facts = params.get(cs.KEY_QNS), params.get("facts")
+                if isinstance(qns, list) and isinstance(facts, list):
+                    for qn, record in zip(qns, facts, strict=True):
+                        if (node := self.nodes.get((_MODULE_LABEL, qn))) is not None:
+                            node[cs.KEY_CALLABLE_FIELD_FACTS] = record
             case cs.CYPHER_CLEAR_UNRESOLVED_REFERENCES:
                 # Modules with nothing unresolved this parse (issue #1568).
                 raw_qns = params.get(cs.KEY_QNS) if params else None

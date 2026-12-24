@@ -606,27 +606,175 @@ def test_a_field_call_reaches_what_its_construction_sites_bind_now(
         _resync(tmp_path / key, _FIELD, after, "reused")
 
 
+@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
 @pytest.mark.parametrize(
-    ("after", "mode"),
+    "after",
     [
-        pytest.param(
-            {"fire.py": _FIRE + "# edited\n"},
-            "new",
-            id="field-call-alone-new",
-            marks=pytest.mark.xfail(strict=True, reason="no field-site rule"),
-        ),
-        pytest.param(
-            {"site.py": _SITE.replace("h1", "h2")},
-            "reingest",
-            id="site-alone-reingest",
-            marks=pytest.mark.xfail(strict=True, reason="no field-call rule"),
-        ),
+        pytest.param({"fire.py": _FIRE + "# edited\n"}, id="consumer-only"),
+        pytest.param({"site.py": _SITE.replace("h1", "h2")}, id="producer-only"),
     ],
 )
 def test_a_field_call_and_its_sites_resync_apart(
     temp_repo: Path, after: dict[str, str | None], mode: str
 ) -> None:
     _resync(temp_repo, _FIELD, after, mode)
+
+
+@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        pytest.param(_FIELD, {"site.py": None}, id="delete-last-producer"),
+        pytest.param(
+            {k: v for k, v in _FIELD.items() if k != "site.py"},
+            {"site.py": _SITE},
+            id="add-first-producer",
+        ),
+        pytest.param(
+            {**_FIELD, "site2.py": _SITE.replace("h1", "h2")},
+            {"site.py": None},
+            id="delete-one-of-two-producers",
+        ),
+        pytest.param(
+            {**_FIELD, "site.py": _SITE.replace("Spec(handler=h1)", "Spec(h1)")},
+            {
+                "site.py": _SITE.replace("Spec(handler=h1)", "Spec(h2)").replace(
+                    "import h1", "import h2"
+                )
+            },
+            id="positional-rebind",
+        ),
+        pytest.param(
+            {
+                **_FIELD,
+                "site.py": _SITE.replace("import Spec", "import Spec as Alias").replace(
+                    "Spec(handler=h1)", "Alias(handler=h1)"
+                ),
+            },
+            {"fire.py": _FIRE + "# comment\n"},
+            id="aliased-constructor-consumer",
+        ),
+        pytest.param(
+            _FIELD,
+            {"site.py": _SITE.replace("handler=h1", "handler=None")},
+            id="remove-binding",
+        ),
+        pytest.param(
+            _FIELD,
+            {"fire.py": None},
+            id="delete-consumer",
+        ),
+    ],
+)
+def test_callable_field_producer_consumer_parity(
+    temp_repo: Path, before: dict[str, str], after: dict[str, str | None], mode: str
+) -> None:
+    _resync(temp_repo, before, after, mode)
+
+
+@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
+def test_ctor_field_rename_reaches_untyped_reader(temp_repo: Path, mode: str) -> None:
+    before = {
+        **_FIELD,
+        "spec.py": _SPEC.replace("self.handler", "self.old"),
+        "fire.py": "def fire(obj):\n    return obj.new()\n",
+    }
+    _resync(
+        temp_repo,
+        before,
+        {"spec.py": _SPEC.replace("self.handler", "self.new")},
+        mode,
+    )
+
+
+@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
+def test_new_binding_invalidates_name_only_field_fallback(
+    temp_repo: Path, mode: str
+) -> None:
+    before = {
+        **_FIELD,
+        "other.py": _SPEC.replace("Spec", "Other"),
+        "other_site.py": "from other import Other\nfrom cbs import h2\ndef other_site():\n    return Other(handler=None)\n",
+        "fire.py": "def fire(obj):\n    return obj.handler()\n",
+    }
+    _resync(
+        temp_repo,
+        before,
+        {
+            "other_site.py": before["other_site.py"].replace(
+                "handler=None", "handler=h2"
+            )
+        },
+        mode,
+    )
+
+
+def test_positional_inherited_binding_survives_two_restarts(temp_repo: Path) -> None:
+    root = temp_repo / PROJECT
+    before = {
+        **_FIELD,
+        "spec.py": _SPEC.replace("self.handler", "self.cb"),
+        "sub.py": "from spec import Spec\nclass Sub(Spec):\n    pass\n",
+        "site.py": "from sub import Sub\nfrom cbs import h1\ndef build():\n    return Sub(h1)\n",
+        "fire.py": _FIRE.replace("spec.handler()", "spec.cb()"),
+    }
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+    for key in ("site.py", "fire.py"):
+        amended = {**before, key: before[key] + "# comment\n"}
+        _apply_files(root, before, amended)
+        report = _updater(store, root).reingest([root / key])
+        assert set(report.reparsed) | set(report.affected) == {key}
+        assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+        before = amended
+
+
+def test_field_fact_hydration_avoids_sibling_site_reparses(temp_repo: Path) -> None:
+    root = temp_repo / PROJECT
+    before = {
+        **_FIELD,
+        "site.py": _SITE.replace("import h1", "import h1, h2"),
+        **{
+            f"site_{i}.py": _SITE.replace("def build", f"def build_{i}")
+            for i in range(30)
+        },
+    }
+    _materialise(root, before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+    amended = {**before, "fire.py": _FIRE + "# comment\n"}
+    _apply_files(root, before, amended)
+    result = _updater(store, root).reingest([root / "fire.py"])
+    assert set(result.reparsed) | set(result.affected) == {"fire.py"}
+    assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+    final = {
+        **amended,
+        "site.py": amended["site.py"].replace("handler=h1", "handler=h2"),
+    }
+    _apply_files(root, amended, final)
+    result = _updater(store, root).reingest([root / "site.py"])
+    assert set(result.reparsed) | set(result.affected) == {"site.py", "fire.py"}
+    assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+
+
+@pytest.mark.parametrize("value", [None, "corrupt", '["unknown-version"]'])
+def test_missing_or_invalid_field_facts_rebuild_safely(
+    temp_repo: Path, value: str | None
+) -> None:
+    root = temp_repo / PROJECT
+    _materialise(root, _FIELD)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+    producer = store.nodes[(cs.NodeLabel.MODULE, f"{PROJECT}.site")]
+    if value is None:
+        producer.pop(cs.KEY_CALLABLE_FIELD_FACTS)
+    else:
+        producer[cs.KEY_CALLABLE_FIELD_FACTS] = value
+    amended = {**_FIELD, "fire.py": _FIRE + "# comment\n"}
+    _apply_files(root, _FIELD, amended)
+    _updater(store, root).reingest([root / "fire.py"])
+    assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
 
 
 _GO_WRAP = {

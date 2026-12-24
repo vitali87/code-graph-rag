@@ -166,6 +166,13 @@ from .parsers.notebook import (
 )
 from .parsers.parameter_nodes import PendingParameterType
 from .parsers.py.ast_analyzer import clear_scope_facts
+from .parsers.py.field_flow import (
+    FieldFacts,
+    FieldInputs,
+    affected_field_readers,
+    scan_field_inputs,
+    source_digest,
+)
 from .parsers.rs import utils as rs_utils
 from .parsers.string_call import load_string_call_specs
 from .parsers.structure_processor import StructureProcessor
@@ -2344,6 +2351,9 @@ class GraphUpdater:
         # The callable-flow closure's graph reads while it plans
         # (`_holds_flow_reads`).
         self._flow_reads: FlowReads | None = None
+        self._prior_field_facts: dict[str, FieldFacts | None] | None = None
+        self._planned_field_inputs: dict[str, tuple[bytes, FieldInputs | None]] = {}
+        self._field_gone: set[str] = set()
         # The trace-derived CALLS edges `run()` read before deleting the
         # re-parsed subtrees, re-applied once Pass 3 has rebuilt the static
         # edges (issue #2429), and the files the run deleted, whose edges must
@@ -4389,6 +4399,9 @@ class GraphUpdater:
         self._go_engine_files = None
         self._go_engine_index = None
         self._go_engine_calls = None
+        self._prior_field_facts = None
+        self._planned_field_inputs.clear()
+        self._field_gone.clear()
         self._forget_go_rows()
         self._unreadable_for_retry.clear()
         self._go_types_degraded = ()
@@ -11150,6 +11163,118 @@ class GraphUpdater:
             return reindexed_keys
         return _reindexed_keys(scan.changed_entries)
 
+    def _is_field_flow_path(self, filepath: Path) -> bool:
+        return self._tree_sitter_language(
+            filepath
+        ) == cs.SupportedLanguage.PYTHON or is_notebook_path(filepath)
+
+    def _read_callable_field_facts(self) -> dict[str, FieldFacts | None]:
+        if self._prior_field_facts is not None:
+            return self._prior_field_facts
+        facts: dict[str, FieldFacts | None] = {}
+        if isinstance(self.ingestor, QueryProtocol):
+            rows = self._graph_rows(
+                cs.CYPHER_READ_CALLABLE_FIELD_FACTS,
+                {
+                    cs.KEY_PROJECT_NAME: self.project_name,
+                    cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
+                },
+            )
+            self._registered_project_names()
+            if self._registry_unread:
+                raise RuntimeError(
+                    "Cannot establish project ownership of callable-field facts"
+                )
+            for row in rows:
+                key, qn = row.get(cs.KEY_PATH), row.get(cs.KEY_QUALIFIED_NAME)
+                if (
+                    not isinstance(key, str)
+                    or not isinstance(qn, str)
+                    or not self._owns(qn)
+                    or _is_inline_module_path(key)
+                ):
+                    continue
+                if Path(key).is_absolute() or ".." in Path(key).parts:
+                    continue
+                if not self._is_field_flow_path(self.repo_path / key):
+                    continue
+                record = FieldFacts.decode(row.get(cs.KEY_CALLABLE_FIELD_FACTS))
+                # Refuse facts that name a different project's definitions.
+                if record is not None and (
+                    any(
+                        not self._owns(cls) or not self._owns(target)
+                        for cls, _slot, target in record.sites
+                    )
+                    or any(
+                        not self._owns(cls) or not cls.startswith(qn + cs.SEPARATOR_DOT)
+                        for cls, _params, _attrs in record.ctors
+                    )
+                ):
+                    record = None
+                facts[key] = record
+        self._prior_field_facts = facts
+        return facts
+
+    def _scan_field_inputs(
+        self, path: Path, key: str, data: bytes
+    ) -> FieldInputs | None:
+        if (cached := self._planned_field_inputs.get(key)) is not None and cached[
+            0
+        ] == data:
+            return cached[1]
+        queries = self.queries.get(cs.SupportedLanguage.PYTHON)
+        parser = queries.get(cs.KEY_PARSER) if queries else None
+        source = None
+        if parser is not None:
+            if is_notebook_path(path):
+                notebook = read_notebook(data)
+                if not isinstance(notebook, NotebookSkipped):
+                    source = notebook.source
+            else:
+                source = grammar_bytes(data, cs.SupportedLanguage.PYTHON, path)
+        result = None
+        if source is not None and parser is not None:
+            prior = (self._prior_field_facts or {}).get(key)
+            if prior is not None and prior.inputs.source_digest == source_digest(
+                source
+            ):
+                result = prior.inputs
+            else:
+                result = scan_field_inputs(
+                    parse_with_preproc_recovery(
+                        parser, source, cs.SupportedLanguage.PYTHON
+                    ).root_node
+                )
+        self._planned_field_inputs[key] = (data, result)
+        return result
+
+    def _field_refresh_keys(
+        self, reparsed: list[tuple[Path, str, bytes]], moves: _FlowMoves | None
+    ) -> list[str]:
+        if not self.capture.rel_enabled(cs.RelationshipType.CALLS):
+            return []
+        python_files = [
+            (path, key, data)
+            for path, key, data in reparsed
+            if self._is_field_flow_path(path)
+        ]
+        gone = {
+            key
+            for key in (moves.gone if moves is not None else ())
+            if self._is_field_flow_path(self.repo_path / key)
+        }
+        if not python_files and not gone:
+            return []
+        self._field_gone.update(gone)
+        prior = self._read_callable_field_facts()
+        staged = {
+            key: self._scan_field_inputs(path, key, data)
+            for path, key, data in python_files
+        }
+        return sorted(
+            affected_field_readers(prior, staged, gone) - staged.keys() - gone
+        )
+
     @_holds_flow_reads
     def _expand_callable_flow(
         self,
@@ -11186,6 +11311,7 @@ class GraphUpdater:
         holds no edge into the call site, so the receivers its calls hand a
         name to, now or before, join too (`FlowCallees`).
         """
+        reparsed = list(reparsed)
         known = {} if flow_functions is None else flow_functions
         self._scan_flow_files(reparsed, known)
         files = {
@@ -11213,12 +11339,16 @@ class GraphUpdater:
             reached = self._flow_callee_keys(
                 callees, files, candidates, known, moves, read
             )
-            if not joined and not reached:
+            field_keys = self._field_refresh_keys(reparsed, moves)
+            if not joined and not reached and not field_keys:
                 return
             callers = self._flow_caller_keys(joined) if joined else []
-            self._queue_and_scan_flow(
-                sorted({*callers, *reached}), queue_callers, files, known
+            queued = self._queue_and_scan_flow(
+                sorted({*callers, *reached, *field_keys}), queue_callers, files, known
             )
+            if not queued and not joined and not reached:
+                return
+            reparsed.extend(queued)
 
     def _scan_flow_file(
         self,
@@ -11266,12 +11396,13 @@ class GraphUpdater:
         queue_callers: Callable[[list[str]], list[tuple[Path, str, bytes]]],
         files: dict[str, FileFlowFunctions],
         known: dict[str, tuple[bytes, FileFlowFunctions | None]],
-    ) -> None:
+    ) -> list[tuple[Path, str, bytes]]:
         queued = queue_callers(keys)
         self._scan_flow_files(queued, known)
         for path, key, data in queued:
             if (flow := self._scan_flow_file(path, key, data, known)) is not None:
                 files[key] = flow
+        return queued
 
     def _flow_changed_keys(
         self,
@@ -12461,6 +12592,41 @@ class GraphUpdater:
         self.factory._func_class_captures_cache.pop(file_path, None)
         return (root_node, cs.SupportedLanguage.PYTHON)
 
+    def _write_callable_field_facts(
+        self, files: Collection[tuple[Path, cs.SupportedLanguage]]
+    ) -> None:
+        if not isinstance(self.ingestor, QueryProtocol) or not self.capture.rel_enabled(
+            cs.RelationshipType.CALLS
+        ):
+            return
+        processor = self.factory.call_processor
+        # Match existing module nodes rather than MERGE partial rows (some
+        # stores CREATE during a fresh build). Flush first so those nodes
+        # already exist. A failed write must not commit the hash cache.
+        by_path = {
+            path: qn
+            for qn, path in self.factory.definition_processor.module_qn_to_file_path.items()
+        }
+        rows = [
+            (by_path[path], record.encode())
+            for path, language in files
+            if language == cs.SupportedLanguage.PYTHON
+            and path in by_path
+            and (record := processor.callable_field_facts(path)) is not None
+        ]
+        if not rows:
+            return
+        self.ingestor.flush_all()
+        for start in range(0, len(rows), cs.DELETE_MODULES_BATCH):
+            batch = rows[start : start + cs.DELETE_MODULES_BATCH]
+            self.ingestor.execute_write(
+                cs.CYPHER_SET_CALLABLE_FIELD_FACTS,
+                {
+                    cs.KEY_QNS: [qn for qn, _record in batch],
+                    "facts": [record for _qn, record in batch],
+                },
+            )
+
     def _process_function_calls(self, only: Collection[Path] | None = None) -> None:
         # `only` scopes the pass to a re-ingested subset (issue #1524); every
         # other file keeps the edges it already has.
@@ -12479,6 +12645,18 @@ class GraphUpdater:
             if only is None
             else [(fp, lang) for fp, lang in self._parsed_files if fp in only]
         )
+        # Rehydrate only unchanged contributions from the graph, not the
+        # updater's previous in-memory pass. Every re-walk replaces its own
+        # contribution; a removed module contributes nothing.
+        if self._prior_field_facts is not None:
+            excluded = self._reparsed_file_keys | self._field_gone
+            self.factory.call_processor.restore_callable_field_facts(
+                {
+                    self.repo_path / key: record
+                    for key, record in self._prior_field_facts.items()
+                    if record is not None and key not in excluded
+                }
+            )
         go_on_the_engine = self._go_calls_on_the_engine()
         for file_path, language in files:
             # Neither pre-pass reads Go, and a Go file whose calls the engine
@@ -12491,12 +12669,16 @@ class GraphUpdater:
             # These pre-passes resolve calls too, as their file's language
             # (issue #3954).
             with self.function_registry.in_language(language):
+                cached = self._planned_field_inputs.get(
+                    cached_relative_path(file_path, self.repo_path).as_posix()
+                )
                 self.factory.call_processor.collect_callable_field_bindings(
                     file_path,
                     root_node,
                     language,
                     self.queries,
                     func_class_captures_cache=captures_cache,
+                    planned_inputs=cached[1] if cached is not None else None,
                 )
                 self.factory.call_processor.collect_js_symbol_bindings(
                     file_path, root_node, language
@@ -12552,6 +12734,7 @@ class GraphUpdater:
         self.factory.call_processor.finalize_callable_param_flow()
         self.factory.call_processor.finalize_flow()
         self.factory.call_processor.finalize_dispatch()
+        self._write_callable_field_facts(files)
 
     # --- Scoped re-ingest (issue #1524) --------------------------------------
 

@@ -262,6 +262,7 @@ KEY_FLOW_COVERED = "flow_covered"
 # compares the stored value with the new source's, and leaves the callers'
 # edges as they are when the two agree.
 KEY_INTERFACE_FINGERPRINT = "interface_fingerprint"
+KEY_CALLABLE_FIELD_FACTS = "callable_field_facts"
 KEY_GENERATED = "generated"
 KEY_GENERATOR = "generator"
 KEY_EXTENSION = "extension"
@@ -1219,6 +1220,20 @@ CYPHER_PROJECT_MODULE_PATHS = (
     "MATCH (m:Module) WHERE m.qualified_name = $project_name "
     "OR m.qualified_name STARTS WITH $project_prefix "
     "RETURN m.path AS path, m.qualified_name AS qualified_name"
+)
+# Module-owned, versioned derivation facts. Subtree deletion retires the
+# producer's contribution atomically with the module; no separate graph
+# lifetime or checkout-side cache to reconcile.
+CYPHER_READ_CALLABLE_FIELD_FACTS = (
+    "MATCH (m:Module) WHERE m.qualified_name = $project_name "
+    "OR m.qualified_name STARTS WITH $project_prefix "
+    "RETURN m.path AS path, m.qualified_name AS qualified_name, "
+    "m.callable_field_facts AS callable_field_facts"
+)
+CYPHER_SET_CALLABLE_FIELD_FACTS = (
+    "UNWIND range(0, size($qns) - 1) AS i "
+    "MATCH (m:Module {qualified_name: $qns[i]}) "
+    "SET m.callable_field_facts = $facts[i]"
 )
 CYPHER_COUNT_PROJECT_MODULES = (
     "MATCH (m:Module) WHERE m.qualified_name = $project_name "

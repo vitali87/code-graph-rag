@@ -662,16 +662,38 @@ class CallResolver:
         # binding is recorded under THAT owner (where the field lives) so an
         # inherited self.handler(), typed to the base, still matches.
         for class_qn, key, func_qn in sites:
-            if isinstance(key, int):
-                owner_qn, params = self._ctor_params_owner(class_qn)
-                if key >= len(params):
-                    continue
-                param = params[key]
-            else:
-                param = key
-                owner_qn = self._ctor_param_owner(class_qn, param)
-            field = self._ctor_param_attrs.get((owner_qn, param), param)
-            self.record_callable_field_binding(owner_qn, field, func_qn)
+            if slot := self.callable_field_slot(class_qn, key):
+                owner_qn, field = slot
+                self.record_callable_field_binding(owner_qn, field, func_qn)
+
+    def callable_field_slot(
+        self, class_qn: str, key: int | str
+    ) -> tuple[str, str] | None:
+        if isinstance(key, int):
+            owner_qn, params = self._ctor_params_owner(class_qn)
+            if key >= len(params):
+                return None
+            param = params[key]
+        else:
+            param = key
+            owner_qn = self._ctor_param_owner(class_qn, param)
+        return owner_qn, self._ctor_param_attrs.get((owner_qn, param), param)
+
+    def clear_ctor_metadata(self) -> None:
+        self._ctor_params.clear()
+        self._ctor_param_attrs.clear()
+
+    def ctor_metadata(
+        self, class_qn: str
+    ) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
+        params = self._ctor_params.get(class_qn, ())
+        return params, tuple(
+            sorted(
+                (param, self._ctor_param_attrs[(class_qn, param)])
+                for param in params
+                if (class_qn, param) in self._ctor_param_attrs
+            )
+        )
 
     def _ctor_params_owner(self, class_qn: str) -> tuple[str, tuple[str, ...]]:
         # Nearest self-or-ancestor with a non-empty recorded ctor param list
