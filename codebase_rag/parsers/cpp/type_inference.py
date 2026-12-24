@@ -111,6 +111,45 @@ class CppTypeInferenceEngine:
             var_types[name] = type_name
         return var_types
 
+    def captured_object_types(self, node: Node) -> dict[str, str]:
+        """The enclosing callable's visible typed locals captured by a lambda."""
+        names: set[str] = set()
+        initialized: set[str] = set()
+        default = False
+        for group in node.named_children:
+            if group.type != cs.TS_CPP_LAMBDA_CAPTURE_SPECIFIER:
+                continue
+            for item in group.named_children:
+                if item.type == cs.TS_CPP_LAMBDA_DEFAULT_CAPTURE:
+                    default = True
+                elif item.type == cs.CppNodeType.IDENTIFIER and (
+                    name := safe_decode_text(item)
+                ):
+                    names.add(name)
+                elif item.type == "lambda_capture_initializer" and (
+                    name := safe_decode_text(item.named_child(0))
+                ):
+                    initialized.add(name)
+        if not names and not default:
+            return {}
+        owner = node.parent
+        while owner is not None and owner.type not in (
+            cs.TS_CPP_LAMBDA_EXPRESSION,
+            cs.CppNodeType.FUNCTION_DEFINITION,
+        ):
+            owner = owner.parent
+        if owner is None:
+            return {}
+        declared = self.build_local_variable_type_map(owner)
+        return {
+            name: declared[name]
+            for start, end, name, _ in self.declaration_scopes(owner, fields=False)
+            if start <= node.start_byte < end
+            and name in declared
+            and name not in initialized
+            and (default or name in names)
+        }
+
     def build_indirection_map(self, caller_node: Node) -> dict[str, int]:
         # The type map strips `*` and `[]` so `p->m()` dispatches on the
         # pointee, but an operator applied to `p` itself (`p == nullptr`,
@@ -439,6 +478,24 @@ class CppTypeInferenceEngine:
         if not lambdas:
             return {}
         windows = list(self._declared_names(declarations))
+        for node, end in declarations:
+            if node.type == cs.TS_CPP_FOR_RANGE_LOOP:
+                declarator = node.child_by_field_name(cs.FIELD_DECLARATOR)
+                body = node.child_by_field_name(cs.FIELD_BODY)
+                if declarator and body and (name := self._declarator_name(declarator)):
+                    windows.append((body.start_byte, body.end_byte, name, False))
+            elif node.type == cs.CppNodeType.STRUCTURED_BINDING_DECLARATOR:
+                for part in node.named_children:
+                    if part.type == cs.CppNodeType.IDENTIFIER and (
+                        name := safe_decode_text(part)
+                    ):
+                        windows.append((node.end_byte, end, name, False))
+            elif node.type == cs.TS_CPP_USING_DECLARATION:
+                for part in node.named_children:
+                    if name := safe_decode_text(
+                        part.child_by_field_name(cs.FIELD_NAME)
+                    ):
+                        windows.append((node.end_byte, end, name, False))
         result: dict[str, list[tuple[int, int, Node | None]]] = {
             name: [] for start, _, name, _ in windows if start in lambdas
         }

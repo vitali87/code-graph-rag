@@ -6722,9 +6722,13 @@ class CallProcessor:
             language == cs.SupportedLanguage.CPP
             and caller_node.type == cs.TS_CPP_LAMBDA_EXPRESSION
         ):
-            # The definition pass registers a lambda under the module.
-            # Only a capture can bring the enclosing method's object along.
-            owner = cpp_utils.lambda_this_owner(caller_node)
+            # The lexical class supplies static methods even for [].
+            # Instance fields still need a path to the enclosing object.
+            owner = caller_node.parent
+            while (
+                owner is not None and owner.type != cs.CppNodeType.FUNCTION_DEFINITION
+            ):
+                owner = owner.parent
             loc = self._recorded_caller(owner, module_qn) if owner is not None else None
             class_context = loc.container_qn if loc is not None else None
             # Capture initializers run where the lambda is created.
@@ -6936,12 +6940,25 @@ class CallProcessor:
         declaration windows."""
         if language not in _TYPED_LANGUAGES:
             return None, [], []
+        if (
+            language == cs.SupportedLanguage.CPP
+            and caller_node.type == cs.TS_CPP_LAMBDA_EXPRESSION
+            and cpp_utils.lambda_this_owner(caller_node) is None
+        ):
+            class_context = None
         try:
             local_var_types = (
                 self._resolver.type_inference.build_local_variable_type_map(
                     caller_node, module_qn, language, class_context
                 )
             )
+            if (
+                language == cs.SupportedLanguage.CPP
+                and caller_node.type == cs.TS_CPP_LAMBDA_EXPRESSION
+            ):
+                captured = CppTypeInferenceEngine().captured_object_types(caller_node)
+                for name, declared in captured.items():
+                    local_var_types.setdefault(name, declared)
             cpp_spans: list[tuple[int, int, str, str]] = []
             if language == cs.SupportedLanguage.CPP and local_var_types:
                 cpp_spans = self._bind_cpp_local_types(

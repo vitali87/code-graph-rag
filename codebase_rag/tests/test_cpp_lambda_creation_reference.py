@@ -281,3 +281,67 @@ struct D : B {
         (outer, inner),
         (inner, f"{PROJECT}.x.B.dispatch"),
     }
+
+
+def test_captured_callable_object_keeps_its_type(tmp_path: Path) -> None:
+    store = _index(
+        tmp_path,
+        {
+            "x.cpp": """
+struct W { void operator()() {} };
+struct Other { void operator()() {} };
+void run(W& w) { auto f = [&w] { w(); }; f(); }
+"""
+        },
+    )
+    assert any(
+        ".lambda_" in str(edge[1])
+        and str(edge[4]) == f"{PROJECT}.x.W.{cs.CPP_OPERATOR_CALL_NAME}"
+        and edge[2] == cs.RelationshipType.CALLS
+        for edge in store.keyed_edges
+    )
+
+
+def test_captureless_lambda_can_call_base_static_method(tmp_path: Path) -> None:
+    store = _index(
+        tmp_path,
+        {
+            "x.cpp": """
+struct Other { static void dispatch() {} };
+struct B { static void dispatch() {} };
+struct D : B { void run() { auto f = [] { dispatch(); }; f(); } };
+"""
+        },
+    )
+    assert any(
+        ".lambda_" in str(edge[1])
+        and str(edge[4]) == f"{PROJECT}.x.B.dispatch"
+        and edge[2] == cs.RelationshipType.CALLS
+        for edge in store.keyed_edges
+    )
+
+
+def test_range_structured_and_using_bindings_hide_outer_lambda(tmp_path: Path) -> None:
+    store = _index(
+        tmp_path,
+        {
+            "x.cpp": """namespace ns { void f() {} }
+struct Pair { int n; void (*callback)(); };
+void run(void (**items)(), Pair pair) {
+    auto f = [] {};
+    void (*values[1])() = {items[0]};
+    for (auto f : values) f();
+    { auto [a, f] = pair; f(); }
+    { using ns::f; f(); }
+    f();
+}
+"""
+        },
+    )
+    assert {
+        store.props_for(edge)[cs.KEY_LINE]
+        for edge in store.keyed_edges
+        if edge[2] == cs.RelationshipType.CALLS
+        and str(edge[1]).endswith(".run")
+        and ".lambda_" in str(edge[4])
+    } == {9}
