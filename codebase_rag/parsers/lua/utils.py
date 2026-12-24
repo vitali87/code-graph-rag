@@ -675,6 +675,24 @@ def _name_value_pairs(assignment: Node) -> list[tuple[Node, Node | None]]:
     ]
 
 
+def chunk_writes(chunk: Node) -> Iterator[tuple[int, str, Node | None]]:
+    """Top-level name assignments, visible after the statement's right side."""
+    for statement in chunk.named_children:
+        assignments = (
+            statement.named_children
+            if statement.type == cs.TS_LUA_VARIABLE_DECLARATION
+            else (statement,)
+        )
+        for assignment in assignments:
+            if assignment.type != cs.TS_LUA_ASSIGNMENT_STATEMENT:
+                continue
+            for target, value in _name_value_pairs(assignment):
+                if target.type == cs.TS_LUA_IDENTIFIER and (
+                    name := safe_decode_text(target)
+                ):
+                    yield statement.end_byte, name, unparenthesized(value)
+
+
 def _paired_names(assignment: Node, function_valued: bool) -> set[str]:
     return {
         text

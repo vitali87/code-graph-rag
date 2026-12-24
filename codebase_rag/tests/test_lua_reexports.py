@@ -108,3 +108,48 @@ return run
         "lua",
     )
     assert _callees(calls, "main.run") == {"core.show": "exact"}
+
+
+def test_saved_field_keeps_the_original_function(tmp_path: Path) -> None:
+    calls = _calls(
+        tmp_path,
+        {
+            "lib.lua": """local function first() end
+local function second() end
+local M = { run = first }
+M.saved = M.run
+M.run = second
+return M
+""",
+            "main.lua": """local lib = require("lib")
+local function run() lib.saved() end
+local function latest() lib.run() end
+""",
+        },
+        "lua",
+    )
+    assert _callees(calls, "main.run") == {"lib.first": "exact"}
+    assert _callees(calls, "main.latest") == {"lib.second": "exact"}
+
+
+def test_local_require_does_not_replace_a_chunk_import(tmp_path: Path) -> None:
+    calls = _calls(
+        tmp_path,
+        {
+            "a.lua": "local A = {}; function A.run() end; return A",
+            "b.lua": "local B = {}; function B.run() end; return B",
+            "lib.lua": """local dep = require("a")
+local M = { run = dep.run }
+local function nested()
+    local dep = require("b")
+    return dep.run()
+end
+return M
+""",
+            "main.lua": """local lib = require("lib")
+local function run() lib.run() end
+""",
+        },
+        "lua",
+    )
+    assert _callees(calls, "main.run") == {"a.A.run": "exact"}

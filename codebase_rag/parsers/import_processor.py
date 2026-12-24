@@ -9832,15 +9832,33 @@ class ImportProcessor:
         # The other module may sort later. Keep the source name and look
         # up the table it returns only after all files have been scanned.
         aliases: dict[str, LuaMemberAlias] = {}
+        # A require inside a function never redirects a chunk-level copy.
+        imports: dict[str, str] = {}
+        writes = lua_utils.chunk_writes(root)
+        pending = next(writes, None)
         for key, value in lua_utils.module_members(root):
-            if target := self._lua_alias_target(value, module_qn):
-                aliases[key] = target
+            while pending and pending[0] <= value.start_byte:
+                _, name, rhs = pending
+                if rhs is not None and (
+                    required := self.lua_require_module(rhs, module_qn)
+                ):
+                    imports[name] = required
+                else:
+                    imports.pop(name, None)
+                pending = next(writes, None)
+            if target := self._lua_alias_target(value, module_qn, imports):
+                # Field assignment copies the function currently stored there.
+                aliases[key] = (
+                    target if target.imported else aliases.get(target.name, target)
+                )
             else:
                 aliases.pop(key, None)
         if aliases:
             self.lua_member_aliases[module_qn] = aliases
 
-    def _lua_alias_target(self, value: Node, module_qn: str) -> LuaMemberAlias | None:
+    def _lua_alias_target(
+        self, value: Node, module_qn: str, imports: Mapping[str, str]
+    ) -> LuaMemberAlias | None:
         if value.type == cs.TS_LUA_IDENTIFIER and (name := safe_decode_text(value)):
             return LuaMemberAlias(module_qn, name, False)
         if value.type != cs.TS_DOT_INDEX_EXPRESSION:
@@ -9850,7 +9868,7 @@ class ImportProcessor:
         if table is None or not member:
             return None
         if table.type == cs.TS_LUA_IDENTIFIER and (owner := safe_decode_text(table)):
-            if imported := self.import_mapping[module_qn].get(owner):
+            if imported := imports.get(owner):
                 return LuaMemberAlias(imported, member, True)
             return LuaMemberAlias(
                 module_qn, f"{owner}{cs.SEPARATOR_DOT}{member}", False
