@@ -6,13 +6,13 @@ Scoped to: cjson
 ┏━━━━━━━━━━━━━┳━━━━━━━┓
 ┃ Node Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━╇━━━━━━━┩
-│ Function    │   558 │
+│ Function    │   463 │
 │ Section     │   399 │
 │ File        │   161 │
+│ Method      │   107 │
 │ Module      │    83 │
 │ Folder      │    23 │
 │ Class       │    22 │
-│ Method      │    12 │
 │ Package     │     3 │
 │ Enum        │     2 │
 │ Project     │     1 │
@@ -25,16 +25,16 @@ Scoped to: cjson
 ┃ Relationship Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
 │ CALLS               │ 1,687 │
-│ DEFINES             │   582 │
+│ DEFINES             │   487 │
 │ CONTAINS_SECTION    │   399 │
 │ IMPORTS             │   221 │
 │ REFERENCES          │   164 │
 │ CONTAINS_FILE       │   161 │
+│ DEFINES_METHOD      │   107 │
 │ CONTAINS_MODULE     │    83 │
 │ RETURNS             │    60 │
 │ LINKS_TO            │    31 │
 │ CONTAINS_FOLDER     │    23 │
-│ DEFINES_METHOD      │    12 │
 │ CONTAINS_PACKAGE    │     3 │
 │ INSTANTIATES        │     2 │
 ├─────────────────────┼───────┤

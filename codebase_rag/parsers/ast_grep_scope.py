@@ -63,6 +63,7 @@ class Declaration(NamedTuple):
     binding_path: tuple[str, ...] = ()
     arity: int | None = None
     implementation: tuple[str, str] | None = None
+    absolute: bool = False
 
     @property
     def local_name(self) -> str:
@@ -120,8 +121,21 @@ def _contains(outer: Declaration, inner: Declaration) -> bool:
 def _owner(
     decl: Declaration, open_scopes: list[tuple[Declaration, _Scope]], module_qn: str
 ) -> _Scope | None:
-    if open_scopes:
-        return open_scopes[-1][1]
+    if open_scopes and not decl.absolute:
+        enclosing, scope = open_scopes[-1]
+        # Ruby can open a named singleton inside a namespace. The
+        # receiver belongs to that namespace, e.g. Jobs.Worker.self.run.
+        if decl.receiver and decl.binding_path and decl.receiver != enclosing.name:
+            root = decl.receiver.partition(cs.SEPARATOR_DOT)[0]
+            for ancestor, parent in reversed(open_scopes):
+                if ancestor.name == root:
+                    suffix = decl.receiver[len(root) :]
+                    return _Scope(
+                        parent.qualified_name + suffix,
+                        parent.label if not suffix else None,
+                    )
+            return _Scope(_join(scope.qualified_name, decl.receiver), None)
+        return scope
     # Only a top-level receiver counts: a Kotlin member extension is callable
     # only inside its class, so it stays that class's member.
     if decl.kind == DeclKind.FUNCTION and decl.receiver:
@@ -186,7 +200,7 @@ def place_flat(
 
 
 def place_declarations(
-    declarations: Iterable[Declaration], module_qn: str
+    declarations: Iterable[Declaration], module_qn: str, *, ruby: bool = False
 ) -> list[PlacedDefinition]:
     """Name and parent every declaration of one file, in document order."""
     registry = FunctionRegistryTrie()
@@ -204,8 +218,17 @@ def place_declarations(
         owner = _owner(decl, open_scopes, module_qn)
         label = _label(decl, owner)
         base = owner.qualified_name if owner else module_qn
+        natural = cs.SEPARATOR_DOT.join((base, *decl.binding_path, decl.local_name))
+        # A later Ruby class body adds methods to the original class.
+        if (
+            ruby
+            and decl.kind == DeclKind.TYPE
+            and registry.get(natural) == NodeType.CLASS
+        ):
+            open_scopes.append((decl, _Scope(natural, cs.NodeLabel.CLASS)))
+            continue
         qualified_name = registry.register_unique_qn(
-            cs.SEPARATOR_DOT.join((base, *decl.binding_path, decl.local_name)),
+            natural,
             decl.start_line,
             decl.start_col,
         )
@@ -228,7 +251,9 @@ def place_declarations(
                 relationship,
             )
         )
-        open_scopes.append((decl, _Scope(qualified_name, label)))
+        # A def inside a Ruby method still defines a method of the class.
+        if not ruby or decl.kind == DeclKind.TYPE:
+            open_scopes.append((decl, _Scope(qualified_name, label)))
     return _settle_extension_members(placed, unsettled, module_qn)
 
 
