@@ -1412,6 +1412,10 @@ impl<'v, 'a> Resolver<'v, 'a> {
 
     /// Follow unambiguous package variables to their originating function.
     fn package_var_call(&self, call_name: &str, module_qn: &str) -> Option<Callee> {
+        let bindings = &self.view.index.go.package_bindings;
+        if bindings.is_empty() {
+            return None;
+        }
         let mut name = call_name;
         let mut module = module_qn;
         let mut seen = HashSet::new();
@@ -1424,7 +1428,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
                 None => (file_package(self.view, module), name),
             };
             let key = format!("{package}{DOT}{member}");
-            let (owner, rhs) = self.view.index.go.package_bindings.get(&key)?.as_ref()?;
+            let (owner, rhs) = bindings.get(&key)?.as_ref()?;
             if !seen.insert(key) {
                 return None;
             }

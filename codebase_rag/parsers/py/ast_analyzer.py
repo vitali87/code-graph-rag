@@ -162,14 +162,14 @@ def _match_pattern_class(pattern: Node) -> str | None:
     return None
 
 
-def _identifiers_in(target: Node) -> Iterator[Node]:
+def identifiers_in(target: Node) -> Iterator[Node]:
     """The local names a binding target binds: itself, or every one inside a
     pattern; nothing for an attribute or subscript target."""
     if target.type == cs.TS_PY_IDENTIFIER:
         yield target
     elif target.type in cs.PY_BINDING_PATTERN_TYPES:
         for child in target.named_children:
-            yield from _identifiers_in(child)
+            yield from identifiers_in(child)
 
 
 def _with_aliases(statement: Node) -> Iterator[Node]:
@@ -430,7 +430,7 @@ def _walrus_target_start(walrus: Node) -> int:
 def _alias_positions(case_clauses: list[Node]) -> dict[str, int]:
     """The latest byte at which each name is bound by a `case ... as t`
     alias in `case_clauses`, for the last-binding rule. Kept out of
-    `_binding_targets` on purpose: that census feeds `scope_facts`,
+    `binding_targets` on purpose: that census feeds `scope_facts`,
     which the native bridge must match, and the bridge does not count
     pattern aliases there; these maps are local to the type passes."""
     last: dict[str, int] = {}
@@ -451,7 +451,7 @@ def _alias_positions(case_clauses: list[Node]) -> dict[str, int]:
     return last
 
 
-def _binding_targets(node: Node) -> Iterator[Node]:
+def binding_targets(node: Node) -> Iterator[Node]:
     """The targets ONE statement or expression binds, without its body:
     assignment, augmented assignment, `for`, `with ... as`, walrus,
     `except ... as`, `import`, a `case` capture, a nested def or class.
@@ -517,8 +517,8 @@ def _bindings_in(scope: Node) -> Iterator[tuple[Node, Node]]:
     stack = list(scope.children)
     while stack:
         node = stack.pop()
-        for target in _binding_targets(node):
-            for identifier in _identifiers_in(target):
+        for target in binding_targets(node):
+            for identifier in identifiers_in(target):
                 yield node, identifier
         if node.type not in cs.PY_NESTED_SCOPE_TYPES:
             stack.extend(node.children)
@@ -936,7 +936,7 @@ def _inner_scope_bindings(scope: Node) -> set[str]:
         if (target := clause.child_by_field_name(cs.TS_FIELD_LEFT)) is not None:
             names.update(
                 name
-                for identifier in _identifiers_in(target)
+                for identifier in identifiers_in(target)
                 if (name := safe_decode_text(identifier))
             )
     return names
@@ -1037,8 +1037,8 @@ def names_bound_within(node: Node) -> frozenset[str]:
 
 
 def _names_bound_by(node: Node) -> Iterator[str]:
-    for target in _binding_targets(node):
-        for identifier in _identifiers_in(target):
+    for target in binding_targets(node):
+        for identifier in identifiers_in(target):
             if name := safe_decode_text(identifier):
                 yield name
     if node.type == cs.TS_PY_FUNCTION_DEFINITION:
@@ -1291,7 +1291,7 @@ def _rebinds_nonlocal(binding: Node, scope: Node) -> bool:
     if not (declared := _nonlocal_names(binding, scope)):
         return False
     return any(
-        safe_decode_text(identifier) in declared for identifier in _identifiers_in(left)
+        safe_decode_text(identifier) in declared for identifier in identifiers_in(left)
     )
 
 
@@ -1386,7 +1386,7 @@ def _comprehension_names(comprehension: Node) -> frozenset[str]:
         if clause.type != cs.TS_PY_FOR_IN_CLAUSE:
             continue
         left = clause.child_by_field_name(cs.TS_FIELD_LEFT)
-        for identifier in _identifiers_in(left) if left is not None else ():
+        for identifier in identifiers_in(left) if left is not None else ():
             if name := safe_decode_text(identifier):
                 names.add(name)
     return frozenset(names)
@@ -1541,13 +1541,13 @@ class PythonAstAnalyzerMixin(_AstBase):
 
     def binder_names(self, node: Node) -> list[str]:
         """The names ONE statement or expression binds itself, by every
-        binding form `_binding_targets` knows (`for`, `with ... as`,
+        binding form `binding_targets` knows (`for`, `with ... as`,
         unpacking, `except ... as`, `import`, a nested def or class, a
         `case` capture), for a census that must not miss a rebinding."""
         return [
             name
-            for target in _binding_targets(node)
-            for identifier in _identifiers_in(target)
+            for target in binding_targets(node)
+            for identifier in identifiers_in(target)
             if (name := safe_decode_text(identifier))
         ]
 

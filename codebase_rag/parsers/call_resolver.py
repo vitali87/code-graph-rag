@@ -43,6 +43,7 @@ from .go import utils as go_utils
 from .go.builds import ALWAYS, Expr, all_of, holds_wherever, possible
 from .go.interfaces import GoMethodSpec
 from .go.link_state import GoLinkState
+from .go.package_vars import package_functions
 from .import_processor import ImportProcessor
 from .js_ts import utils as js_ts_utils
 from .js_ts.commonjs_exports import is_js_binding_shadowed_at
@@ -66,6 +67,7 @@ from .py import (
     python_literal_text_type,
     resolve_class_name,
 )
+from .py.module_vars import Holds, ModuleName, module_names
 from .py.receiver_rebinding import instance_attribute_names
 from .rs import utils as rs_utils
 from .semantic_call_join import call_site_key, declared_location
@@ -307,6 +309,8 @@ def _rust_caller(
 
 
 PY_EXTERNAL_TARGET: tuple[str, str] = ("", "")
+# What a module-level name that holds one thing can be called as.
+_PY_HELD_TYPES = frozenset({NodeType.FUNCTION, NodeType.CLASS})
 
 
 def _module_level_assignments(root_node: Node) -> Iterator[Node]:
@@ -367,287 +371,6 @@ def _binds_identifier(target: Node, name: str) -> bool:
             return True
         stack.extend(node.named_children)
     return False
-
-
-_PY_SCOPE_BOUNDARY_TYPES = frozenset(
-    {
-        cs.TS_PY_FUNCTION_DEFINITION,
-        cs.TS_PY_CLASS_DEFINITION,
-        "lambda",
-        "list_comprehension",
-        "dictionary_comprehension",
-        "set_comprehension",
-        "generator_expression",
-    }
-)
-
-
-def _python_module_scope_assignments(root_node: Node) -> list[Node]:
-    """Yield all ``assignment`` nodes executing in Python module scope,
-    including inside module-level control flow (``if``/``try``/``with``/``for``/
-    ``while``/``match``) and chained assignments (``B = A = f``), while
-    skipping function, class, lambda, and comprehension scopes.
-    """
-    assignments: list[Node] = []
-    stack: list[Node] = list(reversed(root_node.named_children))
-    while stack:
-        node = stack.pop()
-        if node.type in _PY_SCOPE_BOUNDARY_TYPES:
-            continue
-        if node.type == cs.TS_PY_ASSIGNMENT:
-            assignments.append(node)
-            right = node.child_by_field_name(cs.TS_FIELD_RIGHT)
-            if right is not None and right.type == cs.TS_PY_ASSIGNMENT:
-                stack.append(right)
-            continue
-        stack.extend(reversed(node.named_children))
-    return assignments
-
-
-def _python_function_writes_global(func_node: Node, name: str) -> bool:
-    """Return True if ``func_node`` declares ``global <name>`` and assigns to
-    ``name`` within its own function body (excluding nested function/class
-    scopes).
-    """
-    body = func_node.child_by_field_name(cs.TS_FIELD_BODY)
-    if body is None:
-        return False
-    has_global = False
-    writes_name = False
-    stack: list[Node] = list(reversed(body.named_children))
-    while stack:
-        node = stack.pop()
-        if node.type in _PY_SCOPE_BOUNDARY_TYPES:
-            continue
-        if node.type == "global_statement":
-            for child in node.named_children:
-                if (
-                    child.type == cs.TS_PY_IDENTIFIER
-                    and safe_decode_text(child) == name
-                ):
-                    has_global = True
-            continue
-        if node.type == cs.TS_PY_ASSIGNMENT:
-            left = node.child_by_field_name(cs.TS_FIELD_LEFT)
-            if left is not None and _binds_identifier(left, name):
-                writes_name = True
-            right = node.child_by_field_name(cs.TS_FIELD_RIGHT)
-            if right is not None and right.type == cs.TS_PY_ASSIGNMENT:
-                stack.append(right)
-            continue
-        if node.type == "augmented_assignment":
-            left = node.child_by_field_name(cs.TS_FIELD_LEFT)
-            if left is not None and _binds_identifier(left, name):
-                writes_name = True
-            continue
-        stack.extend(reversed(node.named_children))
-    return has_global and writes_name
-
-
-def _python_has_global_rebind(root_node: Node, name: str) -> bool:
-    """Return True if any function in the module declares ``global <name>``
-    and writes to ``name``.
-    """
-    stack: list[Node] = list(reversed(root_node.named_children))
-    while stack:
-        node = stack.pop()
-        if node.type == cs.TS_PY_FUNCTION_DEFINITION and _python_function_writes_global(
-            node, name
-        ):
-            return True
-        stack.extend(reversed(node.named_children))
-    return False
-
-
-def _python_single_module_var_binding(
-    root_node: Node, name: str
-) -> tuple[str, str] | None:
-    """Return ``("ref", rhs)`` or ``("inst", callee)`` when Python module-level
-    ``name`` is bound exactly once at module scope, else ``None`` (issue #3931).
-
-    Multiple module-level bindings (including inside module-level control flow
-    such as ``if True: X = g`` or ``global`` rebinds inside functions) return
-    ``None`` so rebound variables keep their conservative no-edge behavior.
-    """
-    if _python_has_global_rebind(root_node, name):
-        return None
-    binding: tuple[str, str] | None = None
-    count = 0
-    for assignment in _python_module_scope_assignments(root_node):
-        left = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
-        if left is None:
-            continue
-        if left.type in cs.PY_UNPACKING_TARGET_TYPES:
-            if _binds_identifier(left, name):
-                count += 1
-                binding = None
-            continue
-        if left.type != cs.TS_PY_IDENTIFIER or safe_decode_text(left) != name:
-            continue
-        count += 1
-        if count > 1:
-            return None
-        right = _terminal_value(assignment.child_by_field_name(cs.TS_FIELD_RIGHT))
-        if right is None:
-            binding = None
-        elif right.type in (cs.TS_PY_IDENTIFIER, cs.TS_PY_ATTRIBUTE):
-            rhs_text = safe_decode_text(right)
-            binding = ("ref", rhs_text) if rhs_text else None
-        elif right.type == cs.TS_PY_CALL:
-            fn_node = right.child_by_field_name(cs.TS_FIELD_FUNCTION)
-            if fn_node is not None and fn_node.type in (
-                cs.TS_PY_IDENTIFIER,
-                cs.TS_PY_ATTRIBUTE,
-            ):
-                callee_text = safe_decode_text(fn_node)
-                binding = ("inst", callee_text) if callee_text else None
-            else:
-                binding = None
-        else:
-            binding = None
-    return binding if count == 1 else None
-
-
-def _go_collect_param_names(func_node: Node) -> set[str]:
-    names: set[str] = set()
-    for field in ("receiver", "parameters", "result"):
-        param_list = func_node.child_by_field_name(field)
-        if param_list is None or param_list.type != "parameter_list":
-            continue
-        for param in param_list.named_children:
-            if param.type in (
-                "parameter_declaration",
-                "variadic_parameter_declaration",
-            ):
-                for name_node in param.children_by_field_name(cs.FIELD_NAME):
-                    if text := safe_decode_text(name_node):
-                        names.add(text)
-    return names
-
-
-def _go_block_writes_package_var(
-    node: Node, name: str, shadowed: frozenset[str]
-) -> bool:
-    """Return True if ``node`` contains a write to package-level ``name`` that
-    is not shadowed by a local declaration or parameter.
-    """
-    local_shadow = set(shadowed)
-    for child in node.named_children:
-        ctype = child.type
-        if ctype in ("function_declaration", "method_declaration", "func_literal"):
-            nested_shadow = frozenset(local_shadow | _go_collect_param_names(child))
-            body = child.child_by_field_name("body")
-            if body is not None and _go_block_writes_package_var(
-                body, name, nested_shadow
-            ):
-                return True
-            continue
-        if ctype == "var_declaration":
-            for sub in child.named_children:
-                specs = (
-                    [sub]
-                    if sub.type == "var_spec"
-                    else [s for s in sub.named_children if s.type == "var_spec"]
-                    if sub.type == "var_spec_list"
-                    else []
-                )
-                for spec in specs:
-                    for n in spec.children_by_field_name(cs.FIELD_NAME):
-                        if text := safe_decode_text(n):
-                            local_shadow.add(text)
-            continue
-        if ctype == "short_var_declaration":
-            left = child.child_by_field_name("left")
-            if left is not None:
-                for lhs in left.named_children:
-                    if lhs.type == "identifier" and (text := safe_decode_text(lhs)):
-                        local_shadow.add(text)
-            continue
-        if ctype == "assignment_statement":
-            left = child.child_by_field_name("left")
-            if left is not None and name not in local_shadow:
-                for lhs in left.named_children:
-                    if lhs.type == "identifier" and safe_decode_text(lhs) == name:
-                        return True
-            right = child.child_by_field_name("right")
-            if right is not None and _go_block_writes_package_var(
-                right, name, frozenset(local_shadow)
-            ):
-                return True
-            continue
-        if ctype == "block":
-            if _go_block_writes_package_var(child, name, frozenset(local_shadow)):
-                return True
-            continue
-        if ctype in (
-            "if_statement",
-            "for_statement",
-            "expression_switch_statement",
-            "type_switch_statement",
-            "select_statement",
-            "communication_case",
-            "expression_case",
-            "default_case",
-            "type_case",
-        ):
-            if _go_block_writes_package_var(child, name, frozenset(local_shadow)):
-                return True
-            continue
-        if child.named_child_count > 0 and _go_block_writes_package_var(
-            child, name, frozenset(local_shadow)
-        ):
-            return True
-    return False
-
-
-def _go_has_package_var_write(root_node: Node, name: str) -> bool:
-    """Whether any function/method/init in ``root_node`` writes to package var ``name``."""
-    for child in root_node.named_children:
-        if child.type not in ("function_declaration", "method_declaration"):
-            continue
-        shadowed = frozenset(_go_collect_param_names(child))
-        body = child.child_by_field_name("body")
-        if body is not None and _go_block_writes_package_var(body, name, shadowed):
-            return True
-    return False
-
-
-def _go_var_spec_bindings(root_node: Node, name: str) -> tuple[int, str | None]:
-    """Count package-level Go ``var`` bindings for ``name`` in one file AST.
-
-    Returns ``(count, rhs_text)`` where ``rhs_text`` is non-None only when
-    ``count == 1`` and the initializer is a bare identifier or selector
-    expression (e.g. ``var ShowHelp = DefaultShowHelp`` or ``ioCopy = io.Copy``).
-    """
-    count = 0
-    rhs_text: str | None = None
-    for child in root_node.named_children:
-        if child.type != "var_declaration":
-            continue
-        specs: list[Node] = []
-        for sub in child.named_children:
-            if sub.type == "var_spec":
-                specs.append(sub)
-            elif sub.type == "var_spec_list":
-                specs.extend(s for s in sub.named_children if s.type == "var_spec")
-        for spec in specs:
-            names = spec.children_by_field_name(cs.FIELD_NAME)
-            val_list = spec.child_by_field_name("value")
-            values = list(val_list.named_children) if val_list is not None else []
-            for idx, name_node in enumerate(names):
-                if safe_decode_text(name_node) != name:
-                    continue
-                count += 1
-                if count > 1:
-                    return count, None
-                if idx < len(values) and values[idx].type in (
-                    "identifier",
-                    "selector_expression",
-                ):
-                    rhs_text = safe_decode_text(values[idx])
-                else:
-                    rhs_text = None
-    return count, rhs_text
 
 
 class CallResolver:
@@ -711,6 +434,9 @@ class CallResolver:
         "_js_return_class_cache",
         "_py_module_ast_cache",
         "_py_module_line_starts_cache",
+        "_py_module_names",
+        "_go_files_by_package",
+        "_go_package_functions",
         "_py_reexport_cache",
         "_py_may_bind_cache",
         "_py_module_cycle_cache",
@@ -745,6 +471,12 @@ class CallResolver:
         self._py_may_bind_cache: dict[tuple[str, str], bool] = {}
         self._py_module_cycle_cache: dict[str, bool] = {}
         self._py_local_import_names_cache: dict[str, frozenset[str]] = {}
+        # {module qn: what its module-level names hold}
+        self._py_module_names: dict[str, dict[str, ModuleName]] = {}
+        # {Go package qn: its files' modules}, and the functions its
+        # variables hold; the engine answers for Go unless it is off.
+        self._go_files_by_package: dict[str, list[str]] | None = None
+        self._go_package_functions: dict[str, dict[str, tuple[str, str]]] = {}
         self._py_possible_targets_cache: dict[str, tuple[frozenset[str], bool]] = {}
         # caller qn -> untyped parameters typed only by their name (#2608);
         # filled alongside python_shadowed_imports.
@@ -1197,6 +929,9 @@ class CallResolver:
         self._py_may_bind_cache.clear()
         self._py_module_cycle_cache.clear()
         self._py_local_import_names_cache.clear()
+        self._py_module_names.clear()
+        self._go_files_by_package = None
+        self._go_package_functions.clear()
         self._py_possible_targets_cache.clear()
         # The C# chained-receiver memo (issue #1800) is a resolution cache
         # like the rest and expires with them: it is keyed by byte span, and a
@@ -4231,212 +3966,152 @@ class CallResolver:
         ):
             return True, result
 
-        # Module/package-level single-binding variable calls (`X = f`, `app = Typer()`,
-        # `var ShowHelp = DefaultShowHelp`) in Python and Go (issue #3931).
-        if call.language == cs.SupportedLanguage.PYTHON and (
-            result := self._try_resolve_python_module_var_call(
-                call_name, module_qn, call.local_var_types
-            )
-        ):
-            self._remember_cacheable(cache_key, result)
-            return True, result
-
-        if call.language == cs.SupportedLanguage.GO and (
-            result := self._try_resolve_go_package_var_call(call_name, module_qn)
-        ):
-            self._remember_cacheable(cache_key, result)
-            return True, result
+        held = (
+            self._python_module_var_call(call)
+            if call.language == cs.SupportedLanguage.PYTHON
+            else self._go_package_var_call(call_name, module_qn)
+            if call.language == cs.SupportedLanguage.GO
+            else None
+        )
+        if held is not None:
+            self._remember_cacheable(cache_key, held)
+            return True, held
 
         return False, None
 
-    def _try_resolve_python_module_var_call(
-        self,
-        call_name: str,
-        module_qn: str,
-        local_var_types: dict[str, str] | None = None,
-        _seen: set[tuple[str, str]] | None = None,
-    ) -> tuple[str, str] | None:
-        if not call_name or not module_qn:
+    def _python_module_var_call(self, call: _CallSite) -> tuple[str, str] | None:
+        """What a call through a module-level name runs, when the name holds
+        one thing for good (issue #3931): the function or class `X = f`
+        copies, or the `__call__` of the class `app = App()` makes one of."""
+        head, dot, tail = call.call_name.partition(cs.SEPARATOR_DOT)
+        if head in (call.local_var_types or {}) or cs.SEPARATOR_DOT in tail:
             return None
-        seen = set() if _seen is None else _seen
-        parts = call_name.split(cs.SEPARATOR_DOT)
-        if len(parts) == 1:
-            var_name = parts[0]
-            if local_var_types and var_name in local_var_types:
-                return None
-            import_map = self.import_processor.import_mapping.get(module_qn) or {}
-            if (imported := import_map.get(var_name)) is not None:
-                owner_qn, _, alias_name = imported.rpartition(cs.SEPARATOR_DOT)
-                if owner_qn and alias_name:
-                    return self._resolve_python_module_var_in_owner(
-                        alias_name, owner_qn, seen
-                    )
-                return None
-            return self._resolve_python_module_var_in_owner(var_name, module_qn, seen)
+        imported = self.import_processor.import_mapping.get(call.module_qn, {}).get(
+            head
+        )
+        if imported is None:
+            return None if dot else self._python_held_callable(head, call.module_qn)
+        if dot:
+            return self._python_held_callable(tail, imported)
+        owner_qn, _, name = imported.rpartition(cs.SEPARATOR_DOT)
+        return self._python_held_callable(name, owner_qn)
 
-        if len(parts) == 2:
-            head, tail = parts
-            if local_var_types and head in local_var_types:
+    def _python_names_of(self, module_qn: str) -> dict[str, ModuleName]:
+        names = self._py_module_names.get(module_qn)
+        if names is None:
+            root = self._cached_module_root(module_qn)
+            python = self._module_language(module_qn) == cs.SupportedLanguage.PYTHON
+            names = module_names(root) if root is not None and python else {}
+            self._py_module_names[module_qn] = names
+        return names
+
+    def _python_held_callable(
+        self, name: str, module_qn: str, seen: frozenset[tuple[str, str]] = frozenset()
+    ) -> tuple[str, str] | None:
+        held = self._python_names_of(module_qn).get(name)
+        if held is None or (module_qn, name) in seen:
+            return None
+        seen |= {(module_qn, name)}
+        if held.holds is Holds.ALIAS:
+            # A package's aliases are the re-export walk's: it reads the star
+            # imports and the loops that may bind the name again.
+            if self.import_processor._is_package_qn(module_qn):
                 return None
-            import_map = self.import_processor.import_mapping.get(module_qn) or {}
-            if (imported := import_map.get(head)) is not None:
-                return self._resolve_python_module_var_in_owner(tail, imported, seen)
+            return self._python_named_callable(held.source, module_qn, seen)
+        if held.holds is Holds.INSTANCE:
+            made_by = self._python_named_callable(held.source, module_qn, seen)
+            if made_by is not None and made_by[0] == NodeType.CLASS:
+                return self._try_resolve_method(made_by[1], cs.PY_DUNDER_CALL)
         return None
 
-    def _resolve_python_module_var_in_owner(
-        self, name: str, owner_qn: str, seen: set[tuple[str, str]]
+    def _python_named_callable(
+        self, written: str, module_qn: str, seen: frozenset[tuple[str, str]]
     ) -> tuple[str, str] | None:
-        key = (owner_qn, name)
-        if key in seen:
+        """The function or class `written` (`f`, `mod.f`) names in a module."""
+        head, _, rest = written.partition(cs.SEPARATOR_DOT)
+        held = self._python_names_of(module_qn).get(head)
+        if held is None or held.holds is Holds.UNKNOWN:
             return None
-        seen.add(key)
-        root_node = self._cached_module_root(owner_qn)
-        if root_node is None:
-            return None
-        binding = _python_single_module_var_binding(root_node, name)
-        if binding is None:
-            return None
-        kind, rhs = binding
-        # Package aliases belong to the re-export walk. A flat import map
-        # cannot account for star imports or loop-carried rebinding, and
-        # attribute aliases need the selected Python frontend.
-        if kind == "ref" and self.import_processor._is_package_qn(owner_qn):
-            return None
-        target = self._resolve_python_binding_target(rhs, owner_qn, seen)
-        if target is None:
-            return None
-        target_type, target_qn = target
-        if kind == "ref":
-            if target_type in (NodeType.FUNCTION, NodeType.CLASS):
-                return target_type, target_qn
-            return None
-        if kind == "inst" and target_type == NodeType.CLASS:
-            return self._try_resolve_method(target_qn, cs.PY_DUNDER_CALL)
-        return None
-
-    def _resolve_python_binding_target(
-        self, rhs: str, owner_qn: str, seen: set[tuple[str, str]]
-    ) -> tuple[str, str] | None:
-        import_map = self.import_processor.import_mapping.get(owner_qn) or {}
-        if cs.SEPARATOR_DOT in rhs:
-            head, rest = rhs.split(cs.SEPARATOR_DOT, 1)
-            imported = import_map.get(head)
+        if held.holds is Holds.IMPORT:
+            imported = self.import_processor.import_mapping.get(module_qn, {}).get(head)
             if imported is None:
                 return None
-            candidate_qn = f"{imported}{cs.SEPARATOR_DOT}{rest}"
-            if candidate_qn in self.function_registry:
-                return self.function_registry[candidate_qn], candidate_qn
-            if cs.SEPARATOR_DOT not in rest:
-                return self._resolve_python_module_var_in_owner(rest, imported, seen)
+            target = f"{imported}{cs.SEPARATOR_DOT}{rest}" if rest else imported
+        elif rest:
             return None
-        if (imported := import_map.get(rhs)) is not None:
-            if imported in self.function_registry:
-                return self.function_registry[imported], imported
-            target_mod, _, target_sym = imported.rpartition(cs.SEPARATOR_DOT)
-            if target_mod and target_sym:
-                return self._resolve_python_module_var_in_owner(
-                    target_sym, target_mod, seen
-                )
-            return None
-        if result := self._try_resolve_same_module(rhs, owner_qn):
-            return result
-        return self._resolve_python_module_var_in_owner(rhs, owner_qn, seen)
+        elif held.holds is Holds.DEFINITION:
+            target = f"{module_qn}{cs.SEPARATOR_DOT}{head}"
+        else:
+            return self._python_held_callable(head, module_qn, seen)
+        if (kind := self.function_registry.get(target)) is not None:
+            return (kind, target) if kind in _PY_HELD_TYPES else None
+        owner_qn, _, name = target.rpartition(cs.SEPARATOR_DOT)
+        return self._python_held_callable(name, owner_qn, seen)
 
-    def _go_package_modules(self, package_qn: str) -> list[str]:
-        """All cached ``.go`` module QNs belonging to ``package_qn``, grouped by
-        parent directory so files with dotted stems (e.g. ``hook.gen.go``) stay
-        in the same Go package.
-        """
-        prefix = f"{package_qn}{cs.SEPARATOR_DOT}"
-        pkg_dir = None
-        for mod_qn, path in self.type_inference.module_qn_to_file_path.items():
-            if path.suffix != ".go" or not mod_qn.startswith(prefix):
-                continue
-            if cs.SEPARATOR_DOT not in mod_qn[len(prefix) :]:
-                pkg_dir = path.parent
-                break
-        if pkg_dir is None:
-            # Fallback when every file in the package has a dotted stem.
-            candidates = [
-                path.parent
-                for mod_qn, path in self.type_inference.module_qn_to_file_path.items()
-                if path.suffix == ".go" and mod_qn.startswith(prefix)
-            ]
-            if not candidates:
-                return []
-            pkg_dir = min(candidates, key=lambda p: len(p.parts))
-        return [
-            mod_qn
-            for mod_qn, path in self.type_inference.module_qn_to_file_path.items()
-            if path.suffix == ".go" and path.parent == pkg_dir
-        ]
+    def _go_functions_of(self, package_qn: str) -> dict[str, tuple[str, str]]:
+        """The functions the package's variables hold (`package_functions`)."""
+        if self._go_files_by_package is None:
+            files: dict[str, list[str]] = {}
+            for module_qn in self.go_package_names:
+                files.setdefault(
+                    self.type_inference._go_file_package(module_qn), []
+                ).append(module_qn)
+            self._go_files_by_package = files
+        held = self._go_package_functions.get(package_qn)
+        if held is None:
+            held = package_functions(
+                (module_qn, root)
+                for module_qn in self._go_files_by_package.get(package_qn, ())
+                if (root := self._cached_module_root(module_qn)) is not None
+            )
+            self._go_package_functions[package_qn] = held
+        return held
 
-    def _try_resolve_go_package_var_call(
-        self,
-        call_name: str,
-        module_qn: str,
-        _seen: set[tuple[str, str]] | None = None,
+    def _go_package_var_call(
+        self, call_name: str, module_qn: str
     ) -> tuple[str, str] | None:
-        if not call_name or not module_qn:
-            return None
-        seen = set() if _seen is None else _seen
-        parts = call_name.split(cs.SEPARATOR_DOT)
-        if len(parts) == 1:
-            pkg_qn, _, _ = module_qn.rpartition(cs.SEPARATOR_DOT)
-            if not pkg_qn:
+        """The function a call through a package variable runs, followed from
+        variable to variable (`package_var_call` in the Rust engine)."""
+        name, module = call_name, module_qn
+        seen: set[tuple[str, str]] = set()
+        while True:
+            package, name = self._go_member_package(name, module)
+            held = self._go_functions_of(package).get(name) if package else None
+            if held is None or (package, name) in seen:
                 return None
-            return self._resolve_go_var_in_package(parts[0], pkg_qn, seen)
-        if len(parts) == 2:
-            head, tail = parts
-            import_map = self.import_processor.import_mapping.get(module_qn) or {}
-            if (imported_pkg := import_map.get(head)) is not None:
-                return self._resolve_go_var_in_package(tail, imported_pkg, seen)
+            seen.add((package, name))
+            module, name = held
+            if cs.SEPARATOR_DOT in name:
+                found = self._go_imported_function(name, module)
+            else:
+                found = self._try_resolve_same_module(
+                    name, module
+                ) or self._try_resolve_go_same_package(name, module)
+            if found is not None:
+                return found if found[0] == NodeType.FUNCTION else None
+
+    def _go_member_package(self, written: str, module_qn: str) -> tuple[str, str]:
+        """The package a name is looked up in, and its name there; no package
+        for a longer path or a prefix no import binds."""
+        prefix, dot, member = written.partition(cs.SEPARATOR_DOT)
+        if not dot:
+            return self.type_inference._go_file_package(module_qn), written
+        if cs.SEPARATOR_DOT in member:
+            return "", member
+        imports = self.import_processor.import_mapping.get(module_qn, {})
+        return imports.get(prefix, ""), member
+
+    def _go_imported_function(
+        self, written: str, module_qn: str
+    ) -> tuple[str, str] | None:
+        package, name = self._go_member_package(written, module_qn)
+        if self._go_files_by_package is None or not package:
+            return None
+        for module in self._go_files_by_package.get(package, ()):
+            candidate = f"{module}{cs.SEPARATOR_DOT}{name}"
+            if self.function_registry.get(candidate) == NodeType.FUNCTION:
+                return NodeType.FUNCTION, candidate
         return None
-
-    def _resolve_go_var_in_package(
-        self, name: str, package_qn: str, seen: set[tuple[str, str]]
-    ) -> tuple[str, str] | None:
-        key = (package_qn, name)
-        if key in seen:
-            return None
-        seen.add(key)
-        total_count = 0
-        owner_mod: str | None = None
-        rhs_text: str | None = None
-        pkg_modules = self._go_package_modules(package_qn)
-        for mod_qn in pkg_modules:
-            root_node = self._cached_module_root(mod_qn)
-            if root_node is None:
-                continue
-            if _go_has_package_var_write(root_node, name):
-                return None
-            cnt, rhs = _go_var_spec_bindings(root_node, name)
-            total_count += cnt
-            if total_count > 1:
-                return None
-            if cnt == 1:
-                owner_mod = mod_qn
-                rhs_text = rhs
-        if total_count != 1 or owner_mod is None or not rhs_text:
-            return None
-        if cs.SEPARATOR_DOT not in rhs_text:
-            if hit := self._try_resolve_same_module(rhs_text, owner_mod):
-                return hit if hit[0] == NodeType.FUNCTION else None
-            if hit := self._try_resolve_go_same_package(rhs_text, owner_mod):
-                return hit if hit[0] == NodeType.FUNCTION else None
-            return self._try_resolve_go_package_var_call(rhs_text, owner_mod, seen)
-        head, _, tail = rhs_text.partition(cs.SEPARATOR_DOT)
-        if not head or not tail or cs.SEPARATOR_DOT in tail:
-            return None
-        import_map = self.import_processor.import_mapping.get(owner_mod) or {}
-        imported_pkg = import_map.get(head)
-        if imported_pkg is None:
-            return None
-        for mod_qn in self._go_package_modules(imported_pkg):
-            candidate_qn = f"{mod_qn}{cs.SEPARATOR_DOT}{tail}"
-            if self.function_registry.get(candidate_qn) == NodeType.FUNCTION:
-                return NodeType.FUNCTION, candidate_qn
-        return self._resolve_go_var_in_package(tail, imported_pkg, seen)
 
     def _try_resolve_java_same_package_type(
         self, call: _CallSite

@@ -111,6 +111,9 @@ TS_PY_IF_STATEMENT = "if_statement"
 PY_TYPE_CHECKING = "TYPE_CHECKING"
 TS_PY_TRY_STATEMENT = "try_statement"
 TS_PY_GLOBAL_STATEMENT = "global_statement"
+# What a source holds when it can hold one: cheaper than a walk to find none.
+PY_GLOBAL_BYTES = b"global"
+PY_WALRUS_BYTES = b":="
 # `del x` and `type X = ...`: both bind (or unbind) the name they hold.
 TS_PY_DELETE_STATEMENT = "delete_statement"
 TS_PY_TYPE_ALIAS_STATEMENT = "type_alias_statement"

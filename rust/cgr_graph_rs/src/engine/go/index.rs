@@ -86,7 +86,10 @@ struct Deferred {
 /// Go's own tables, and the receiver methods stage 6 places.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GoIndex {
-    /// Package variable to its sole declaring file and initializer, or None for ambiguity.
+    /// Each package variable that holds one function for good, by package and
+    /// name: the module that declares it and the function its initializer
+    /// names. None, until `place_receivers`, for one declared twice, started
+    /// as anything else or assigned to.
     pub package_bindings: BTreeMap<String, Option<(String, String)>>,
     /// Each definition's name token and start, and each receiver method's
     /// name token, by module and position, as the definition processor
@@ -381,6 +384,8 @@ impl Builds<'_> {
 /// file was walked, and registered with its file, as
 /// `resolve_deferred_go_methods` registers it.
 pub fn place_receivers(index: &mut ProjectIndex) {
+    // Every file is folded: a name is written in its package or it is not.
+    index.go.package_bindings.retain(|_, held| held.is_some());
     let deferred = std::mem::take(&mut index.go.deferred);
     let constraints = index.go.builds.clone();
     let mut builds = Builds {
