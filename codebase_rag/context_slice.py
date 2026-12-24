@@ -27,7 +27,9 @@ from typing import NamedTuple, NotRequired, TypedDict
 from . import constants as cs
 from . import context_lexical, graph_query
 from . import cypher_queries as cq
+from . import tool_errors as te
 from .graph_query import QueryFn, ReachIndex
+from .source_freshness import changed_since_sync
 from .types_defs import ResultRow, SemanticSearchResult
 from .utils.path_utils import cached_resolve_posix
 from .utils.source_extraction import read_source_lines, slice_source_lines
@@ -429,7 +431,7 @@ def _test_pieces(
     fetch_all: QueryFn, project: str, qn: str, repo_root: Path | None
 ) -> list[_Candidate]:
     out: list[_Candidate] = []
-    reach = ReachIndex.build(fetch_all, project)
+    reach = ReachIndex.build(fetch_all, project, qn)
     for row in reach.tests_reaching(qn):
         # The span is in the reach index already; the source is read only
         # if the test can still fit, never one graph query per test.
@@ -586,9 +588,40 @@ def _should_skip_empty(
     return not source and (not allow_empty_source or (is_target and trimmed))
 
 
+class _Freshness:
+    """Which files still hold the text the graph's lines were counted in.
+
+    Asked as a piece's source is used, not for every candidate: a central
+    symbol has callers and tests in hundreds of files, nearly all left out.
+    """
+
+    __slots__ = ("changed", "indexed_root", "repo_root")
+
+    def __init__(self, repo_root: Path | None, indexed_root: Path | None) -> None:
+        self.repo_root = repo_root
+        self.indexed_root = indexed_root
+        self.changed: set[str] = set()
+
+    def holds(self, path: str | None) -> bool:
+        if path is None or self.repo_root is None or self.indexed_root is None:
+            return True
+        if changed_since_sync(self.indexed_root, path, self.repo_root / path):
+            self.changed.add(path)
+            return False
+        return True
+
+    def warning(self) -> str | None:
+        if not self.changed:
+            return None
+        return te.CODE_CHANGED_SINCE_SYNC.format(
+            path=cs.SEPARATOR_COMMA_SPACE.join(sorted(self.changed))
+        )
+
+
 def _fit(
     candidates: Iterable[_Candidate],
     budget: int,
+    freshness: _Freshness,
     *,
     allow_empty_source: bool = False,
 ) -> _Fitted:
@@ -610,6 +643,7 @@ def _fit(
                 span,
                 budget - used,
                 is_target,
+                freshness,
                 allow_empty_source=allow_empty_source,
             )
         ) is None:
@@ -641,29 +675,45 @@ def _fit(
     return _Fitted(pieces, omitted.sample, omitted.count, used, truncated)
 
 
+def _candidate_source(candidate: _Candidate) -> str:
+    if candidate.source:
+        return candidate.source
+    return candidate.loader() if candidate.loader else ""
+
+
+def _empty_source_sized(
+    floor: int, room: int, is_target: bool, allow_empty_source: bool
+) -> tuple[str, int, bool] | None:
+    if not allow_empty_source:
+        return "", 0, False
+    if floor <= room:
+        return "", floor, False
+    return ("", 0, True) if is_target else None
+
+
 def _sized(
     candidate: _Candidate,
     span: list[int],
     room: int,
     is_target: bool,
+    freshness: _Freshness,
     *,
     allow_empty_source: bool = False,
 ) -> tuple[str, int, bool] | None:
     # (source, tokens, trimmed) of the candidate within `room` tokens, or
-    # None when it does not fit. Its fields alone are a floor on what it
-    # costs: past it, the source is never read.
+    # None when it does not fit or its file changed after the sync, which
+    # names it as omitted. Its fields alone are a floor on what it costs:
+    # past it, the source is never read.
     floor = _piece_tokens(
         candidate.qualified_name, candidate.file, span, candidate.why, ""
     )
     if floor > room and not is_target:
         return None
-    source = candidate.source or (candidate.loader() if candidate.loader else "")
+    source = _candidate_source(candidate)
+    if source and not freshness.holds(candidate.file):
+        return None
     if not source:
-        if allow_empty_source:
-            if floor <= room:
-                return "", floor, False
-            return ("", 0, True) if is_target else None
-        return "", 0, False
+        return _empty_source_sized(floor, room, is_target, allow_empty_source)
     tokens = _piece_tokens(
         candidate.qualified_name, candidate.file, span, candidate.why, source
     )
@@ -719,6 +769,77 @@ def _default_source_warning(
     return None
 
 
+def _unresolved_slice(
+    target: str,
+    budget: int,
+    res: _Resolution,
+    source_unavailable: bool,
+    warning: str | None,
+) -> ContextSlice:
+    empty = ContextSlice(
+        target=target,
+        resolved=None,
+        resolved_by=None,
+        reason=res.reason,
+        budget_tokens=budget,
+        used_tokens=0,
+        pieces=[],
+        omitted=[],
+        omitted_count=0,
+        truncated=False,
+        source_unavailable=source_unavailable,
+        warning=warning,
+    )
+    if res.candidates:
+        empty["candidates"] = res.candidates
+    return empty
+
+
+def _missing_definition_slice(
+    target: str,
+    budget: int,
+    qn: str,
+    resolved_by: str | None,
+    source_unavailable: bool,
+    warning: str | None,
+) -> ContextSlice:
+    return ContextSlice(
+        target=target,
+        resolved=qn,
+        resolved_by=resolved_by,
+        reason=cs.CONTEXT_REASON_NO_MATCH,
+        budget_tokens=budget,
+        used_tokens=0,
+        pieces=[],
+        omitted=[],
+        omitted_count=0,
+        truncated=False,
+        source_unavailable=source_unavailable,
+        warning=warning,
+    )
+
+
+def _apply_target_freshness(
+    target_piece: _Candidate,
+    missing_path: str,
+    project: str,
+    repo_root: Path | None,
+    freshness: _Freshness,
+    warning: str | None,
+) -> tuple[_Candidate, bool, str | None]:
+    if not freshness.holds(target_piece.file):
+        return target_piece._replace(source=""), True, warning
+    if repo_root is None:
+        return target_piece, True, warning
+    if not target_piece.source:
+        warning = (
+            warning
+            or f"source not read: {missing_path} is missing or unreadable under {repo_root.resolve()} for {project}"
+        )
+        return target_piece, True, warning
+    return target_piece, False, warning
+
+
 def context(
     fetch_all: QueryFn,
     project: str,
@@ -739,59 +860,30 @@ def context(
         else None
     )
     if res.qn is None:
-        empty = ContextSlice(
-            target=target,
-            resolved=None,
-            resolved_by=None,
-            reason=res.reason,
-            budget_tokens=budget,
-            used_tokens=0,
-            pieces=[],
-            omitted=[],
-            omitted_count=0,
-            truncated=False,
-            source_unavailable=source_unavailable,
-            warning=warning,
-        )
-        if res.candidates:
-            empty["candidates"] = res.candidates
-        return empty
+        return _unresolved_slice(target, budget, res, source_unavailable, warning)
     qn = res.qn
     definition = graph_query.definition(fetch_all, project, qn, repo_root)
     if not definition["found"]:
-        return ContextSlice(
-            target=target,
-            resolved=qn,
-            resolved_by=res.resolved_by,
-            reason=cs.CONTEXT_REASON_NO_MATCH,
-            budget_tokens=budget,
-            used_tokens=0,
-            pieces=[],
-            omitted=[],
-            omitted_count=0,
-            truncated=False,
-            source_unavailable=source_unavailable,
-            warning=warning,
+        return _missing_definition_slice(
+            target, budget, qn, res.resolved_by, source_unavailable, warning
         )
     hotness = _hotness(fetch_all, project, qn)
     name = definition["name"] or qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
-    target_piece = _target_piece(definition, repo_root)
-    if not source_unavailable and not target_piece.source:
-        source_unavailable = True
-        warning = (
-            warning
-            or "source not read: {path} is missing or unreadable under {repo_path} for {project}".format(
-                path=definition["path"] or qn,
-                repo_path=repo_root.resolve() if repo_root is not None else "",
-                project=project,
-            )
-        )
     stored_root = (
         graph_query.stored_root_for(fetch_all, project)
         if repo_root is not None
         else None
     )
     indexed_root = Path(stored_root) if stored_root else repo_root
+    freshness = _Freshness(repo_root, indexed_root)
+    target_piece, source_unavailable, warning = _apply_target_freshness(
+        _target_piece(definition, repo_root),
+        definition["path"] or qn,
+        project,
+        repo_root,
+        freshness,
+        warning,
+    )
     candidates = [
         target_piece,
         *_caller_pieces(fetch_all, project, qn, repo_root, hotness),
@@ -812,7 +904,7 @@ def context(
             c._replace(similarity=res.scores.get(c.qualified_name, 0.0))
             for c in candidates
         ]
-    fitted = _fit(candidates, budget, allow_empty_source=source_unavailable)
+    fitted = _fit(candidates, budget, freshness, allow_empty_source=source_unavailable)
     return ContextSlice(
         target=target,
         resolved=qn,
@@ -825,5 +917,5 @@ def context(
         omitted_count=fitted.omitted_count,
         truncated=fitted.truncated,
         source_unavailable=source_unavailable,
-        warning=warning,
+        warning=warning or freshness.warning(),
     )

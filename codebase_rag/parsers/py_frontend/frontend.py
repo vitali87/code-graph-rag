@@ -26,13 +26,16 @@ from __future__ import annotations
 import ast
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 from loguru import logger
 
 from ... import constants as cs
 from ...config import settings
+from ...utils.path_utils import should_skip_path
 from ..frontend_mode import resolve_frontend_mode
 from ..frontends.protocol import CallSiteKey, ResolvedCallSite, SemanticFacts
+from ..python_source_roots import python_import_paths
 
 # Generous enough for jedi's cold-start typeshed parse (the dominant cost,
 # amortized by its on-disk cache after the first file); a stuck module still
@@ -116,13 +119,20 @@ def _single_resolvable_target(names):
     return name
 
 
+class _SiteContext(NamedTuple):
+    repo_path: Path
+    local_names: frozenset[str] = frozenset()
+    exclude_paths: frozenset[str] | None = None
+    unignore_paths: frozenset[str] | None = None
+
+
 def _record_site(
     script,
     source_lines: list[str],
     rel_file: str,
     site: tuple[str, int, int],
-    repo_path: Path,
     facts: SemanticFacts,
+    ctx: _SiteContext,
 ) -> None:
     import jedi
 
@@ -157,10 +167,21 @@ def _record_site(
         return
     key: CallSiteKey = (rel_file, line, byte_col, simple_name)
     module_path = target.module_path
-    if module_path is None or not Path(module_path).is_relative_to(repo_path):
+    if module_path is None or not Path(module_path).is_relative_to(ctx.repo_path):
+        if (target.module_name or "").partition(cs.SEPARATOR_DOT)[0] in ctx.local_names:
+            return
         facts.external_sites.add(key)
         return
-    target_rel = Path(module_path).relative_to(repo_path).as_posix()
+    if should_skip_path(
+        Path(module_path),
+        ctx.repo_path,
+        ctx.exclude_paths,
+        ctx.unignore_paths,
+        is_file=True,
+    ):
+        facts.external_sites.add(key)
+        return
+    target_rel = Path(module_path).relative_to(ctx.repo_path).as_posix()
     try:
         target_lines = (
             Path(module_path).read_text(encoding=cs.ENCODING_UTF8).splitlines()
@@ -184,9 +205,9 @@ def _resolve_file(
     source_lines: list[str],
     rel_file: str,
     sites: list[tuple[str, int, int]],
-    repo_path: Path,
     facts: SemanticFacts,
     deadline: float,
+    ctx: _SiteContext,
 ) -> bool:
     # File-local collection makes degradation ATOMIC: a file that blows its
     # budget contributes nothing, instead of a half-resolved prefix. jedi has
@@ -197,7 +218,7 @@ def _resolve_file(
     for site in sites:
         if time.monotonic() > deadline:
             return False
-        _record_site(script, source_lines, rel_file, site, repo_path, file_facts)
+        _record_site(script, source_lines, rel_file, site, file_facts, ctx)
     if time.monotonic() > deadline:
         return False
     facts.resolved_call_sites.update(file_facts.resolved_call_sites)
@@ -205,14 +226,27 @@ def _resolve_file(
     return True
 
 
-def run_python_frontend(repo_path: Path, files: list[Path]) -> SemanticFacts:
+def run_python_frontend(
+    repo_path: Path,
+    files: list[Path],
+    exclude_paths: frozenset[str] | None = None,
+    unignore_paths: frozenset[str] | None = None,
+) -> SemanticFacts:
     facts = SemanticFacts()
     if not files:
         return facts
     import jedi
 
     repo_path = repo_path.resolve()
-    project = jedi.Project(str(repo_path))
+    roots, local_names = python_import_paths(
+        repo_path, exclude_paths=exclude_paths, unignore_paths=unignore_paths
+    )
+    ctx = _SiteContext(repo_path, local_names, exclude_paths, unignore_paths)
+    # Jedi appends added_sys_path *after* the environment. An installed
+    # copy there would still win over the project's own src package.
+    environment = jedi.get_default_environment()
+    search = [*roots, *(path for path in environment.get_sys_path() if path)]
+    project = jedi.Project(str(repo_path), sys_path=search)
     degraded = 0
     for file_path in files:
         try:
@@ -235,9 +269,9 @@ def run_python_frontend(repo_path: Path, files: list[Path]) -> SemanticFacts:
             source.splitlines(),
             rel_file,
             collector.sites,
-            repo_path,
             facts,
             deadline,
+            ctx,
         ):
             degraded += 1
     if degraded:

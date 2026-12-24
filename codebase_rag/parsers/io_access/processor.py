@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -52,6 +52,7 @@ from .extract import (
     mode_direction,
     positional_arg_node,
     python_globally_rebound_before,
+    python_lambda_local_names,
     python_locally_assigned_names,
     registry_match,
     scope_seed_nodes,
@@ -73,10 +74,12 @@ from .models import (
     UrlGrammar,
 )
 from .py_handles import (
-    inherited_python_handles,
+    HandleEnv,
+    inherited_python_handle_sets,
     inline_python_handle,
-    python_binding_from_node,
-    python_stream_target,
+    python_bindings_from_node,
+    python_stream_targets,
+    python_walrus_may_not_run,
     sql_direction,
 )
 from .registry import (
@@ -101,6 +104,15 @@ from .shared import (
 )
 from .url_folding import module_url_constants, url_target
 
+
+class _PyScopeCtx(NamedTuple):
+    caller_node: Node
+    caller_spec: tuple[str, str, str]
+    import_map: dict[str, str]
+    sink_by_name: dict[str, IOSink]
+    ctor_by_name: dict[str, HandleConstructor]
+
+
 _DIRECTION_REL = {
     IODirection.READ: cs.RelationshipType.READS_FROM,
     IODirection.WRITE: cs.RelationshipType.WRITES_TO,
@@ -112,6 +124,32 @@ _LEAN_ASSIGNMENT_TYPES = frozenset(
 _DART_BINDING_TYPES = frozenset(
     {cs.TS_DART_INITIALIZED_VARIABLE_DEFINITION, cs.TS_DART_ASSIGNMENT_EXPRESSION}
 )
+_PY_BINDING_NODES = frozenset(
+    {cs.TS_PY_ASSIGNMENT, cs.TS_PY_NAMED_EXPRESSION, cs.TS_PY_AS_PATTERN}
+)
+_PY_BRANCH_HEADER_FIELDS: dict[str, str] = {
+    cs.TS_PY_WHILE_STATEMENT: cs.TS_FIELD_CONDITION,
+    cs.TS_PY_FOR_STATEMENT: cs.TS_FIELD_RIGHT,
+    cs.TS_PY_MATCH_STATEMENT: cs.FIELD_SUBJECT,
+}
+_TS_PY_EXCEPT_GROUP_CLAUSE = "except_group_clause"
+_PY_EXCEPT_CLAUSES = frozenset({cs.TS_PY_EXCEPT_CLAUSE, _TS_PY_EXCEPT_GROUP_CLAUSE})
+_PY_BRANCHING_STMTS = frozenset(
+    {
+        cs.TS_PY_IF_STATEMENT,
+        cs.TS_PY_FOR_STATEMENT,
+        cs.TS_PY_WHILE_STATEMENT,
+        cs.TS_PY_TRY_STATEMENT,
+        cs.TS_PY_MATCH_STATEMENT,
+    }
+)
+
+
+def _is_py_except_group(node: Node) -> bool:
+    return node.type == _TS_PY_EXCEPT_GROUP_CLAUSE or any(
+        child.type == "*" for child in node.children
+    )
+
 
 # The call hop `dart_call_name` keeps in a receiver (`File().read`).
 _DART_CALL_HOP = "()"
@@ -392,32 +430,260 @@ class IOAccessProcessor:
         # Inherited plain names reassigned anywhere in this body are local to the
         # whole function in Python; drop them before DFS so only post-assignment
         # uses resolve. Attribute keys (`self.x`) are never locals.
-        handles = inherited_python_handles(caller_node, import_map, ctor_by_name)
+        handles = HandleEnv.from_sets(
+            inherited_python_handle_sets(caller_node, import_map, ctor_by_name)
+        )
         locally_assigned = self._locally_assigned_names(caller_node)
         for name in locally_assigned:
             if cs.SEPARATOR_DOT not in name:
-                handles.pop(name, None)
+                handles.pop(name)
+        ctx = _PyScopeCtx(
+            caller_node, caller_spec, import_map, sink_by_name, ctor_by_name
+        )
+        self._walk_py_nodes(
+            scope_seed_nodes(caller_node), ctx, handles, locally_assigned
+        )
+
+    def _walk_py_nodes(
+        self,
+        seeds: list[Node],
+        ctx: _PyScopeCtx,
+        handles: HandleEnv,
+        locally_assigned: set[str],
+        breaks: list[HandleEnv] | None = None,
+    ) -> None:
         # Forward source-order DFS over caller's own scope; nested defs contribute
-        # only their definition-time headers (defaults/annotations/bases/decorators).
-        stack = list(reversed(scope_seed_nodes(caller_node)))
+        # only their definition-time headers (defaults/annotations/bases/decorators),
+        # and lambdas walk their defaults in the enclosing scope and their body
+        # with an isolated handle map (Greptile P1, #4045). Bindings apply in
+        # post-order so `(p := Path(p.read_text()))` evaluates its RHS against
+        # the previous handle before replacing it (Codex P2, #4045).
+        stack: list[tuple[bool, Node]] = [(False, node) for node in reversed(seeds)]
         while stack:
-            node = stack.pop()
-            if node.type in PY_SCOPE_BOUNDARIES:
-                stack.extend(reversed(definition_header_nodes(node)))
-                continue
-            bound = python_binding_from_node(node, import_map, ctor_by_name, handles)
-            if bound is not None:
-                var, binding = bound
-                handles[var] = binding
-            elif node.type == cs.TS_PY_CALL:
-                self._emit_call(
-                    node, caller_spec, import_map, sink_by_name, handles, ctor_by_name
-                )
-            elif node.type == cs.TS_PY_SUBSCRIPT:
-                self._emit_py_env_subscript(
-                    node, caller_spec, import_map, caller_node, locally_assigned
-                )
-            stack.extend(reversed(node.children))
+            bind_after, node = stack.pop()
+            if bind_after:
+                self._apply_py_binding(node, ctx, handles)
+            else:
+                self._step_py_node(node, ctx, handles, locally_assigned, breaks, stack)
+
+    def _step_py_node(
+        self,
+        node: Node,
+        ctx: _PyScopeCtx,
+        handles: HandleEnv,
+        locally_assigned: set[str],
+        breaks: list[HandleEnv] | None,
+        stack: list[tuple[bool, Node]],
+    ) -> None:
+        if node.type in PY_SCOPE_BOUNDARIES:
+            stack.extend(
+                (False, child) for child in reversed(definition_header_nodes(node))
+            )
+            return
+        if node.type == cs.TS_PY_BREAK_STATEMENT:
+            if breaks is not None:
+                breaks.append(handles.fork())
+            return
+        if node.type == cs.TS_PY_LAMBDA:
+            self._walk_py_lambda(node, ctx, handles, locally_assigned, breaks)
+            return
+        if node.type in _PY_BRANCHING_STMTS:
+            self._walk_py_branch(node, ctx, handles, locally_assigned, breaks)
+            return
+        if node.type in _PY_BINDING_NODES:
+            stack.append((True, node))
+        elif node.type == cs.TS_PY_CALL:
+            self._emit_call(
+                node,
+                ctx.caller_spec,
+                ctx.import_map,
+                ctx.sink_by_name,
+                handles.mapping,
+                ctx.ctor_by_name,
+            )
+        elif node.type == cs.TS_PY_SUBSCRIPT:
+            self._emit_py_env_subscript(
+                node,
+                ctx.caller_spec,
+                ctx.import_map,
+                ctx.caller_node,
+                locally_assigned,
+            )
+        stack.extend((False, child) for child in reversed(node.children))
+
+    def _walk_py_if(
+        self,
+        if_node: Node,
+        ctx: _PyScopeCtx,
+        handles: HandleEnv,
+        locally_assigned: set[str],
+        breaks: list[HandleEnv] | None,
+    ) -> None:
+        if (cond := if_node.child_by_field_name(cs.TS_FIELD_CONDITION)) is not None:
+            self._walk_py_nodes([cond], ctx, handles, locally_assigned, breaks)
+        fallthrough = handles.fork()
+        arms: list[HandleEnv] = []
+        if (body := if_node.child_by_field_name(cs.TS_FIELD_CONSEQUENCE)) is not None:
+            arm = fallthrough.fork()
+            self._walk_py_nodes([body], ctx, arm, locally_assigned, breaks)
+            arms.append(arm)
+        has_else = False
+        for child in if_node.named_children:
+            if child.type == cs.TS_PY_ELIF_CLAUSE:
+                if (ec := child.child_by_field_name(cs.TS_FIELD_CONDITION)) is not None:
+                    self._walk_py_nodes(
+                        [ec], ctx, fallthrough, locally_assigned, breaks
+                    )
+                arm = fallthrough.fork()
+                if (
+                    eb := child.child_by_field_name(cs.TS_FIELD_CONSEQUENCE)
+                ) is not None:
+                    self._walk_py_nodes([eb], ctx, arm, locally_assigned, breaks)
+                arms.append(arm)
+            elif child.type == cs.TS_PY_ELSE_CLAUSE:
+                has_else = True
+                arm = fallthrough.fork()
+                self._walk_py_nodes([child], ctx, arm, locally_assigned, breaks)
+                arms.append(arm)
+        if not has_else:
+            arms.append(fallthrough)
+        handles.merge_from(arms)
+
+    def _walk_py_try(
+        self,
+        try_node: Node,
+        ctx: _PyScopeCtx,
+        handles: HandleEnv,
+        locally_assigned: set[str],
+        breaks: list[HandleEnv] | None,
+    ) -> None:
+        outer_journal = handles.journal
+        before = handles.fork()
+        except_entry = before.borrow()
+        try_end = before.fork()
+        try_end.set_journal(except_entry)
+        if (body := try_node.child_by_field_name(cs.FIELD_BODY)) is not None:
+            self._walk_py_nodes([body], ctx, try_end, locally_assigned, breaks)
+        if outer_journal is not None:
+            outer_journal.absorb(except_entry)
+        try_end.set_journal(outer_journal)
+        normal_exit = try_end.fork()
+        except_arms: list[HandleEnv] = []
+        finally_clause: Node | None = None
+        for child in try_node.named_children:
+            if child.type == cs.TS_PY_ELSE_CLAUSE:
+                self._walk_py_nodes([child], ctx, normal_exit, locally_assigned, breaks)
+            elif child.type in _PY_EXCEPT_CLAUSES:
+                arm = except_entry.borrow(outer_journal)
+                self._walk_py_nodes([child], ctx, arm, locally_assigned, breaks)
+                except_arms.append(arm)
+                if _is_py_except_group(child):
+                    except_entry.absorb(arm)
+            elif child.type == cs.TS_PY_FINALLY_CLAUSE:
+                finally_clause = child
+        handles.merge_from([normal_exit, *except_arms])
+        if finally_clause is not None:
+            self._walk_py_nodes(
+                [finally_clause], ctx, handles, locally_assigned, breaks
+            )
+
+    def _walk_py_loop(
+        self,
+        loop_node: Node,
+        ctx: _PyScopeCtx,
+        handles: HandleEnv,
+        locally_assigned: set[str],
+        breaks: list[HandleEnv] | None,
+    ) -> None:
+        header_field = _PY_BRANCH_HEADER_FIELDS.get(loop_node.type)
+        header = (
+            loop_node.child_by_field_name(header_field)
+            if header_field is not None
+            else None
+        )
+        if header is not None:
+            self._walk_py_nodes([header], ctx, handles, locally_assigned, breaks)
+        before = handles.fork()
+        body_end = before.fork()
+        loop_breaks: list[HandleEnv] = []
+        else_clause = next(
+            (c for c in loop_node.named_children if c.type == cs.TS_PY_ELSE_CLAUSE),
+            None,
+        )
+        excluded_ids = {c.id for c in (header, else_clause) if c is not None}
+        body_nodes = [c for c in loop_node.children if c.id not in excluded_ids]
+        self._walk_py_nodes(body_nodes, ctx, body_end, locally_assigned, loop_breaks)
+        if else_clause is None:
+            handles.merge_from([before, body_end, *loop_breaks])
+            return
+        else_handles = HandleEnv({}, journal=handles.journal)
+        else_handles.merge_from([before, body_end])
+        self._walk_py_nodes([else_clause], ctx, else_handles, locally_assigned, breaks)
+        handles.merge_from([else_handles, *loop_breaks])
+
+    def _walk_py_branch(
+        self,
+        node: Node,
+        ctx: _PyScopeCtx,
+        handles: HandleEnv,
+        locally_assigned: set[str],
+        breaks: list[HandleEnv] | None,
+    ) -> None:
+        if node.type == cs.TS_PY_IF_STATEMENT:
+            self._walk_py_if(node, ctx, handles, locally_assigned, breaks)
+            return
+        if node.type == cs.TS_PY_TRY_STATEMENT:
+            self._walk_py_try(node, ctx, handles, locally_assigned, breaks)
+            return
+        if node.type in (cs.TS_PY_FOR_STATEMENT, cs.TS_PY_WHILE_STATEMENT):
+            self._walk_py_loop(node, ctx, handles, locally_assigned, breaks)
+            return
+        header_field = _PY_BRANCH_HEADER_FIELDS.get(node.type)
+        header = (
+            node.child_by_field_name(header_field) if header_field is not None else None
+        )
+        if header is not None:
+            self._walk_py_nodes([header], ctx, handles, locally_assigned, breaks)
+        before = handles.fork()
+        arm = before.fork()
+        rest = [c for c in node.children if header is None or c.id != header.id]
+        self._walk_py_nodes(rest, ctx, arm, locally_assigned, breaks)
+        handles.merge_from([before, arm])
+
+    @staticmethod
+    def _apply_py_binding(
+        node: Node,
+        ctx: _PyScopeCtx,
+        handles: HandleEnv,
+    ) -> None:
+        bound = python_bindings_from_node(
+            node, ctx.import_map, ctx.ctor_by_name, handles.mapping
+        )
+        if bound is None:
+            return
+        var, bindings = bound
+        if node.type == cs.TS_PY_NAMED_EXPRESSION and python_walrus_may_not_run(node):
+            handles.add(var, bindings)
+        else:
+            handles.assign(var, bindings)
+
+    def _walk_py_lambda(
+        self,
+        lambda_node: Node,
+        ctx: _PyScopeCtx,
+        handles: HandleEnv,
+        locally_assigned: set[str],
+        breaks: list[HandleEnv] | None,
+    ) -> None:
+        if (params := lambda_node.child_by_field_name(cs.FIELD_PARAMETERS)) is not None:
+            self._walk_py_nodes([params], ctx, handles, locally_assigned, breaks)
+        if (body := lambda_node.child_by_field_name(cs.FIELD_BODY)) is None:
+            return
+        lambda_locals = python_lambda_local_names(lambda_node)
+        lambda_handles = handles.without(lambda_locals)
+        self._walk_py_nodes(
+            [body], ctx, lambda_handles, locally_assigned | lambda_locals
+        )
 
     def _locally_assigned_names(self, caller_node: Node) -> set[str]:
         return python_locally_assigned_names(caller_node)
@@ -1384,25 +1650,22 @@ class IOAccessProcessor:
         caller_spec: tuple[str, str, str],
         import_map: dict[str, str],
         sink_by_name: dict[str, IOSink],
-        handles: dict[str, HandleBinding],
+        handles: Mapping[str, Collection[HandleBinding]],
         ctor_by_name: dict[str, HandleConstructor],
     ) -> None:
         raw = call_name(node)
         if raw is None:
             return
-        binding = self._method_receiver_handle(
+        bindings = self._method_receiver_handles(
             node, raw, handles, import_map, ctor_by_name
         )
-        if binding is not None and self._emit_handle_method(
-            node, caller_spec, raw, binding
-        ):
+        if bindings and self._emit_handle_methods(node, caller_spec, raw, bindings):
             return
         sink = registry_match(sink_by_name, raw, import_map)
         if sink is None:
             return
         if sink.stream_kw is not None:
-            stream = python_stream_target(node, sink, import_map, ctor_by_name)
-            if stream is not None:
+            for stream in python_stream_targets(node, sink, import_map, ctor_by_name):
                 self._emit(caller_spec, sink.direction, *stream)
             return
         mode = (
@@ -1503,20 +1766,34 @@ class IOAccessProcessor:
         )
 
     @staticmethod
-    def _method_receiver_handle(
+    def _method_receiver_handles(
         call_node: Node,
         raw_name: str,
-        handles: dict[str, HandleBinding],
+        handles: Mapping[str, Collection[HandleBinding]],
         import_map: dict[str, str],
         ctor_by_name: dict[str, HandleConstructor],
-    ) -> HandleBinding | None:
+    ) -> Collection[HandleBinding]:
         receiver, sep, _method = raw_name.rpartition(cs.SEPARATOR_DOT)
         if not sep:
-            return None
+            return ()
         bound = handles.get(receiver)
-        if bound is not None:
+        if bound:
             return bound
-        return inline_python_handle(call_node, import_map, ctor_by_name)
+        inline = inline_python_handle(call_node, import_map, ctor_by_name)
+        return (inline,) if inline is not None else ()
+
+    def _emit_handle_methods(
+        self,
+        call_node: Node,
+        caller_spec: tuple[str, str, str],
+        raw_name: str,
+        bindings: Collection[HandleBinding],
+    ) -> bool:
+        emitted = False
+        for binding in bindings:
+            if self._emit_handle_method(call_node, caller_spec, raw_name, binding):
+                emitted = True
+        return emitted
 
     def _emit_handle_method(
         self,

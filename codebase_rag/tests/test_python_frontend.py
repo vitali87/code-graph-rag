@@ -134,6 +134,141 @@ def test_jedi_resolves_reexports_decorators_and_repo_local_shadow(
     assert ("proj.caller.use", "proj.os.getenv") in shadow_calls
 
 
+def test_src_package_beats_installed_click(tmp_path: Path) -> None:
+    files = {
+        "src/click/__init__.py": "from .utils import echo\n",
+        "src/click/utils.py": "def echo(message): return message\n",
+        "tests/test_echo.py": 'import click\n\ndef test_echo():\n    click.echo("hi")\n',
+    }
+    calls = _calls_edges_for(tmp_path, files, cs.PythonFrontend.JEDI)
+    assert ("proj.tests.test_echo.test_echo", "proj.src.click.utils.echo") in calls
+    repo = tmp_path / "proj"
+    # Only the edited caller may be submitted on a later incremental run.
+    facts = run_python_frontend(repo, [repo / "tests/test_echo.py"])
+    assert (
+        facts.resolved_call_sites[("tests/test_echo.py", 4, 10, "echo")].target_file
+        == "src/click/utils.py"
+    )
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        '[tool.setuptools.packages.find]\nwhere = ["python"]',
+        '[tool.setuptools.package-dir]\n"" = "python"',
+        '[tool.poetry]\npackages = [{ include = "click", from = "python" }]',
+        '[tool.hatch.build.targets.wheel]\npackages = ["python/click.py"]',
+    ],
+)
+def test_declared_source_root_beats_installed_module(
+    tmp_path: Path, config: str
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(config, encoding="utf-8")
+    (tmp_path / "python").mkdir()
+    (tmp_path / "python/click.py").write_text(
+        "def echo(s): return s\n", encoding="utf-8"
+    )
+    caller = tmp_path / "test_local.py"
+    caller.write_text('import click\nclick.echo("hi")\n', encoding="utf-8")
+    facts = run_python_frontend(tmp_path, [caller])
+    assert (
+        facts.resolved_call_sites[("test_local.py", 2, 6, "echo")].target_file
+        == "python/click.py"
+    )
+
+
+def test_an_installed_copy_cannot_disprove_a_remapped_import(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.setuptools.package-dir]\nclick = "impl"\n', encoding="utf-8"
+    )
+    (tmp_path / "impl").mkdir()
+    (tmp_path / "impl/__init__.py").write_text(
+        "def echo(s): return s\n", encoding="utf-8"
+    )
+    caller = tmp_path / "caller.py"
+    caller.write_text(
+        'import click, os\nclick.echo("hi")\nos.getenv("X")\n', encoding="utf-8"
+    )
+    facts = run_python_frontend(tmp_path, [caller])
+    assert ("caller.py", 2, 6, "echo") not in facts.external_sites
+    assert ("caller.py", 3, 3, "getenv") in facts.external_sites
+
+
+def test_only_python_sources_can_shadow_an_installed_name(tmp_path: Path) -> None:
+    (tmp_path / "click").mkdir()
+    (tmp_path / "click/manual.md").write_text("Docs", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_bytes(b"\xff")
+    caller = tmp_path / "caller.py"
+    caller.write_text('import click\nclick.echo("hi")\n', encoding="utf-8")
+    facts = run_python_frontend(tmp_path, [caller])
+    assert ("caller.py", 2, 6, "echo") in facts.external_sites
+
+
+def test_src_package_does_not_shadow_installed_module(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "src/click.py").write_text("def echo(s): return s\n", encoding="utf-8")
+    caller = tmp_path / "caller.py"
+    caller.write_text(
+        'import click\nimport src.click\nclick.echo("hi")\nsrc.click.echo("hi")\n',
+        encoding="utf-8",
+    )
+    facts = run_python_frontend(tmp_path, [caller])
+    assert ("caller.py", 3, 6, "echo") in facts.external_sites
+    assert ("caller.py", 3, 6, "echo") not in facts.resolved_call_sites
+    assert (
+        facts.resolved_call_sites[("caller.py", 4, 10, "echo")].target_file
+        == "src/click.py"
+    )
+
+
+def test_nested_src_inside_package_does_not_shadow_installed_module(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "pkg/src").mkdir(parents=True)
+    (tmp_path / "pkg/__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "pkg/src/click.py").write_text(
+        "def echo(s): return s\n", encoding="utf-8"
+    )
+    caller = tmp_path / "caller.py"
+    caller.write_text('import click\nclick.echo("hi")\n', encoding="utf-8")
+    facts = run_python_frontend(tmp_path, [caller])
+    assert ("caller.py", 2, 6, "echo") in facts.external_sites
+    assert ("caller.py", 2, 6, "echo") not in facts.resolved_call_sites
+
+
+def test_nested_package_under_package_ancestor_does_not_become_root(
+    tmp_path: Path,
+) -> None:
+    # Codex P2, PR #4102: `pkg/__init__.py` + `pkg/src/json/__init__.py` must
+    # not promote `pkg/src` into an implicit search root that shadows stdlib `json`.
+    (tmp_path / "pkg/src/json").mkdir(parents=True)
+    (tmp_path / "pkg/__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "pkg/src/json/__init__.py").write_text(
+        "def loads(s): return s\n", encoding="utf-8"
+    )
+    caller = tmp_path / "caller.py"
+    caller.write_text('import json\njson.loads("{}")\n', encoding="utf-8")
+    facts = run_python_frontend(tmp_path, [caller])
+    assert ("caller.py", 2, 5, "loads") in facts.external_sites
+    assert ("caller.py", 2, 5, "loads") not in facts.resolved_call_sites
+
+
+def test_namespace_fragment_preserves_external_stdlib_fact(tmp_path: Path) -> None:
+    # Codex P2, PR #4102: `json/example.py` without `json/__init__.py` is a
+    # namespace fragment that cannot shadow stdlib `json`, so Jedi's external
+    # fact for `json.loads` must be preserved.
+    (tmp_path / "json").mkdir()
+    (tmp_path / "json/example.py").write_text(
+        "def loads(s): return s\n", encoding="utf-8"
+    )
+    caller = tmp_path / "caller.py"
+    caller.write_text('import json\njson.loads("{}")\n', encoding="utf-8")
+    facts = run_python_frontend(tmp_path, [caller])
+    assert ("caller.py", 2, 5, "loads") in facts.external_sites
+    assert ("caller.py", 2, 5, "loads") not in facts.resolved_call_sites
+
+
 def test_stdlib_call_is_proven_external(tmp_path: Path) -> None:
     repo = tmp_path / "proj"
     repo.mkdir()
@@ -261,3 +396,157 @@ def test_jedi_attribute_error_only_loses_the_failing_site(
         ("caller.py", 4, 5, "last"),
     }
     assert not facts.external_sites
+
+
+def test_excluded_declared_source_root_preserves_external_verdict(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.setuptools.packages.find]\nwhere = ["vendor_py"]\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "vendor_py").mkdir()
+    (tmp_path / "vendor_py/click.py").write_text(
+        "def echo(s): return s\n", encoding="utf-8"
+    )
+    caller = tmp_path / "caller.py"
+    caller.write_text('import click\nclick.echo("hi")\n', encoding="utf-8")
+
+    facts = run_python_frontend(
+        tmp_path, [caller], exclude_paths=frozenset({"vendor_py"})
+    )
+    assert ("caller.py", 2, 6, "echo") in facts.external_sites
+    assert ("caller.py", 2, 6, "echo") not in facts.resolved_call_sites
+
+
+def test_excluded_package_dir_remap_preserves_external_verdict(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.setuptools.package-dir]\nclick = "excluded_impl"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "excluded_impl").mkdir()
+    (tmp_path / "excluded_impl/__init__.py").write_text(
+        "def echo(s): return s\n", encoding="utf-8"
+    )
+    caller = tmp_path / "caller.py"
+    caller.write_text('import click\nclick.echo("hi")\n', encoding="utf-8")
+
+    facts = run_python_frontend(
+        tmp_path, [caller], exclude_paths=frozenset({"excluded_impl"})
+    )
+    assert ("caller.py", 2, 6, "echo") in facts.external_sites
+    assert ("caller.py", 2, 6, "echo") not in facts.resolved_call_sites
+
+
+def test_updater_passes_exclude_paths_to_python_frontend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from codebase_rag.parsers.frontends.registry import FRONTENDS
+
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text(
+        '[tool.setuptools.packages.find]\nwhere = ["vendor_py"]\n',
+        encoding="utf-8",
+    )
+    (repo / "vendor_py").mkdir()
+    (repo / "vendor_py/click.py").write_text(
+        "def echo(s): return s\n", encoding="utf-8"
+    )
+    (repo / "other.py").write_text("def echo(s): return s\n", encoding="utf-8")
+    (repo / "caller.py").write_text(
+        'import click\nclick.echo("hi")\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(settings, "PYTHON_FRONTEND", cs.PythonFrontend.JEDI)
+    frontend = FRONTENDS[cs.SupportedLanguage.PYTHON]
+    seen_excludes: list[frozenset[str] | None] = []
+    real_run = frontend.run
+
+    def spy_run(*args, **kwargs):
+        seen_excludes.append(kwargs.get("exclude_paths"))
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(frontend, "run", spy_run)
+    parsers, queries = load_parsers()
+    ingestor = MagicMock()
+    updater = GraphUpdater(
+        ingestor=ingestor,
+        repo_path=repo,
+        parsers=parsers,
+        queries=queries,
+        exclude_paths=frozenset({"vendor_py"}),
+    )
+    updater.run(force=True)
+    assert seen_excludes == [frozenset({"vendor_py"})]
+    assert (
+        "caller.py",
+        2,
+        6,
+        "echo",
+    ) in updater.factory.definition_processor.python_external_sites
+    calls = {
+        (c.args[0][2], c.args[2][2])
+        for c in ingestor.ensure_relationship_batch.call_args_list
+        if c.args[1] == cs.RelationshipType.CALLS
+    }
+    assert ("proj.caller", "proj.other.echo") not in calls
+
+
+def test_source_free_or_file_excluded_package_dir_remap_preserves_external_verdict(
+    tmp_path: Path,
+) -> None:
+    docs_repo = tmp_path / "docs_only"
+    docs_repo.mkdir()
+    (docs_repo / "pyproject.toml").write_text(
+        '[tool.setuptools.package-dir]\nclick = "impl"\n', encoding="utf-8"
+    )
+    (docs_repo / "impl").mkdir()
+    (docs_repo / "impl/README.md").write_text("Docs\n", encoding="utf-8")
+    docs_caller = docs_repo / "caller.py"
+    docs_caller.write_text('import click\nclick.echo("hi")\n', encoding="utf-8")
+    docs_facts = run_python_frontend(docs_repo, [docs_caller])
+    assert ("caller.py", 2, 6, "echo") in docs_facts.external_sites
+
+    filtered_repo = tmp_path / "filtered_files"
+    filtered_repo.mkdir()
+    (filtered_repo / "pyproject.toml").write_text(
+        '[tool.setuptools.package-dir]\nclick = "impl"\n', encoding="utf-8"
+    )
+    (filtered_repo / "impl").mkdir()
+    (filtered_repo / "impl/__init__.py").write_text(
+        "def echo(s): return s\n", encoding="utf-8"
+    )
+    filtered_caller = filtered_repo / "caller.py"
+    filtered_caller.write_text('import click\nclick.echo("hi")\n', encoding="utf-8")
+    filtered_facts = run_python_frontend(
+        filtered_repo, [filtered_caller], exclude_paths=frozenset({"impl/__init__.py"})
+    )
+    assert ("caller.py", 2, 6, "echo") in filtered_facts.external_sites
+
+
+def test_symlinked_pyproject_manifest_is_ignored_for_jedi_roots(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    (repo / "excluded").mkdir()
+    target_manifest = repo / "excluded/pyproject.toml"
+    target_manifest.write_text(
+        '[tool.setuptools.packages.find]\nwhere = ["vendor_py"]\n',
+        encoding="utf-8",
+    )
+    try:
+        (repo / "pyproject.toml").symlink_to(target_manifest)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    (repo / "vendor_py").mkdir()
+    (repo / "vendor_py/click.py").write_text(
+        "def echo(s): return s\n", encoding="utf-8"
+    )
+    caller = repo / "caller.py"
+    caller.write_text('import click\nclick.echo("hi")\n', encoding="utf-8")
+
+    facts = run_python_frontend(repo, [caller], exclude_paths=frozenset({"excluded"}))
+    assert ("caller.py", 2, 6, "echo") in facts.external_sites

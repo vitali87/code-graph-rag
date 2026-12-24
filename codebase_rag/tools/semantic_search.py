@@ -15,6 +15,7 @@ from ..cypher_queries import (
     CYPHER_LIST_PROJECTS,
     build_nodes_by_ids_query,
 )
+from ..source_freshness import changed_since_sync
 from ..taint import ReadContentRecord
 from ..types_defs import SemanticSearchResult
 from ..utils.dependencies import has_semantic_dependencies
@@ -169,6 +170,10 @@ def get_function_source_code(
         file_path_obj = located.path
 
         source = extract_source_lines(file_path_obj, start_line, end_line)
+        if located.root is not None and changed_since_sync(
+            located.root, file_path, file_path_obj
+        ):
+            return te.ToolFailure(te.CODE_CHANGED_SINCE_SYNC.format(path=file_path))
         if source is None:
             return None
         # The text `get_code_snippet` returns for the same span: it reads in
@@ -243,6 +248,8 @@ def create_get_function_source_tool(
             get_function_source_code, ingestor, node_id, roots_cache
         )
 
+        if isinstance(source_code, te.ToolFailure):
+            return source_code
         if source_code is None:
             # A ToolFailure, so the MCP server reports it with `isError:
             # true`; an agent reads the same text (issue #3677).

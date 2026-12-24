@@ -30,6 +30,7 @@ from typing import NamedTuple, NotRequired, TypedDict
 
 from . import constants as cs
 from . import cypher_queries as cq
+from . import tool_errors as te
 from .dead_code import (
     _as_str_list,
     _is_test_symbol,
@@ -38,12 +39,15 @@ from .dead_code import (
     _rust_test_fn_spans,
     _rust_test_modules_from_nodes,
 )
+from .source_freshness import changed_since_sync
 from .types_defs import PropertyDict, PropertyParams, ResultRow
+from .utils import qn_markers
 from .utils.char_columns import CharColumns
 from .utils.path_utils import portable_posix, project_roots_from_rows
 from .utils.source_extraction import extract_source_lines
 
 QueryFn = Callable[[str, PropertyParams | None], list[ResultRow]]
+OwnerCheck = Callable[[str], bool]
 
 _DEFINITION_LABELS = frozenset(
     {
@@ -55,13 +59,6 @@ _DEFINITION_LABELS = frozenset(
         cs.NodeLabel.TYPE.value,
         cs.NodeLabel.UNION.value,
         cs.NodeLabel.MODULE.value,
-    }
-)
-_REACH_RELS = frozenset(
-    {
-        cs.RelationshipType.CALLS.value,
-        cs.RelationshipType.REFERENCES.value,
-        cs.RelationshipType.INSTANTIATES.value,
     }
 )
 
@@ -89,6 +86,9 @@ class DefinitionRow(SymbolRow):
     docstring: str | None
     source: str | None
     found: bool
+    # Why `source` is left out, when the file changed after the sync that
+    # recorded these lines.
+    warning: NotRequired[str]
 
 
 class EndpointRow(TypedDict):
@@ -252,7 +252,9 @@ def _owner_check(fetch_all: QueryFn, project_name: str) -> Callable[[str], bool]
     return _build_owner_check(rows, project_name)
 
 
-def _strict_owner_check(fetch_all: QueryFn, project_name: str) -> Callable[[str], bool]:
+def verified_owner_check(
+    fetch_all: QueryFn, project_name: str
+) -> Callable[[str], bool]:
     """Like `_owner_check`, but propagates project-list read failures."""
     rows = fetch_all(cq.CYPHER_LIST_PROJECTS, None)
     return _build_owner_check(rows, project_name)
@@ -441,7 +443,13 @@ def _location_roots(fetch_all: QueryFn, project_name: str) -> list[str]:
 # --- resolve ------------------------------------------------------------------
 
 
-def resolve(fetch_all: QueryFn, project_name: str, target: str) -> list[SymbolRow]:
+def resolve(
+    fetch_all: QueryFn,
+    project_name: str,
+    target: str,
+    *,
+    owner_check: OwnerCheck | None = None,
+) -> list[SymbolRow]:
     """Definitions a name or `path:line` refers to, exact first, then suffix.
 
     `target` is a qualified name, a bare name (`helper`, `Store.get`), or
@@ -452,17 +460,24 @@ def resolve(fetch_all: QueryFn, project_name: str, target: str) -> list[SymbolRo
     nothing when `resolve_or_refuse` would refuse it.
     """
     if parse_location(target) is not None:
-        owns = _owner_check(fetch_all, project_name)
+        owns = owner_check or _owner_check(fetch_all, project_name)
         found = _resolve_location(fetch_all, project_name, target, owns)
         return found if isinstance(found, list) else []
     ordered: list[SymbolRow] = []
-    for bucket in _resolve_name_tiers(fetch_all, project_name, target):
+    for bucket in _resolve_name_tiers(
+        fetch_all, project_name, target, owner_check=owner_check
+    ):
         ordered.extend(sorted(bucket, key=_symbol_key))
     return ordered
 
 
 def resolve_one(
-    fetch_all: QueryFn, project_name: str, target: str
+    fetch_all: QueryFn,
+    project_name: str,
+    target: str,
+    *,
+    strict_ownership: bool = False,
+    owner_check: OwnerCheck | None = None,
 ) -> list[str] | TargetRefusal:
     """The qualified names `target` names most directly, for a query that
     takes one definition (issue #2861).
@@ -476,13 +491,23 @@ def resolve_one(
     mean the name is ambiguous.
     """
     if parse_location(target) is not None:
-        owns = _owner_check(fetch_all, project_name)
+        owns = owner_check or (
+            verified_owner_check(fetch_all, project_name)
+            if strict_ownership
+            else _owner_check(fetch_all, project_name)
+        )
         found = _resolve_location(fetch_all, project_name, target, owns)
         if not isinstance(found, list):
             return found
         tier = [s for s in found if _span_width(s) == _span_width(found[0])]
     else:
-        exact, suffix, by_name = _resolve_name_tiers(fetch_all, project_name, target)
+        exact, suffix, by_name = _resolve_name_tiers(
+            fetch_all,
+            project_name,
+            target,
+            strict_ownership=strict_ownership,
+            owner_check=owner_check,
+        )
         bare = cs.SEPARATOR_DOT not in target
         tier = exact or suffix or (by_name if bare else [])
     return sorted({s["qualified_name"] for s in tier})
@@ -508,15 +533,27 @@ def strip_param_list(qn: str) -> str:
     return qn
 
 
-def _matches_suffix(qn: str, target: str, natural: set[str]) -> bool:
+def _matches_suffix(
+    qn: str, target: str, natural: set[str], *, marker_aware: bool = False
+) -> bool:
     if qn == target:
         return False
     dot_target = f"{cs.SEPARATOR_DOT}{target}"
     if qn.endswith(dot_target) or qn in natural:
         return True
-    if cs.SEPARATOR_DOT not in target or "(" in target:
+    if cs.SEPARATOR_DOT not in target or (not marker_aware and "(" in target):
         return False
-    stripped = strip_param_list(qn)
+    # Strip index-generated duplicate/overload markers (`@line`) and parameter
+    # lists unless the caller supplied them explicitly, so dotted lookups see
+    # every overload on the same class instead of silently picking the first.
+    stripped = qn
+    if marker_aware:
+        if qn_markers.strip_all_markers(target) == target:
+            stripped = qn_markers.strip_all_markers(stripped)
+        elif qn_markers.strip_dup_marker(target) == target:
+            stripped = qn_markers.strip_dup_marker(stripped)
+    if "(" not in target:
+        stripped = strip_param_list(stripped)
     return stripped == target or stripped.endswith(dot_target)
 
 
@@ -528,12 +565,21 @@ def resolve_name_tiers(
 
 
 def _resolve_name_tiers(
-    fetch_all: QueryFn, project_name: str, target: str
+    fetch_all: QueryFn,
+    project_name: str,
+    target: str,
+    *,
+    strict_ownership: bool = False,
+    owner_check: OwnerCheck | None = None,
 ) -> tuple[list[SymbolRow], list[SymbolRow], list[SymbolRow]]:
     """The definitions a name matches: by qualified name, by dotted suffix,
     and by name alone."""
     prefix = _prefix(project_name)
-    owns = _owner_check(fetch_all, project_name)
+    owns = owner_check or (
+        verified_owner_check(fetch_all, project_name)
+        if strict_ownership
+        else _owner_check(fetch_all, project_name)
+    )
     rows = fetch_all(
         cq.CYPHER_GRAPH_RESOLVE_NAME,
         {
@@ -556,7 +602,11 @@ def _resolve_name_tiers(
     }
     exact = [s for s in symbols if s["qualified_name"] == target]
     suffix = [
-        s for s in symbols if _matches_suffix(s["qualified_name"], target, natural)
+        s
+        for s in symbols
+        if _matches_suffix(
+            s["qualified_name"], target, natural, marker_aware=strict_ownership
+        )
     ]
     by_name = [s for s in symbols if s not in exact and s not in suffix]
     return exact, suffix, by_name
@@ -803,19 +853,26 @@ def _decorated_start(
 
 
 def definition(
-    fetch_all: QueryFn, project_name: str, qualified_name: str, repo_root: Path | None
+    fetch_all: QueryFn,
+    project_name: str,
+    qualified_name: str,
+    repo_root: Path | None,
+    *,
+    owner_check: OwnerCheck | None = None,
 ) -> DefinitionRow:
     """File, span, decorators, docstring and source of one definition.
 
     The span and source include the decorators written above it (issue
     #2428). Source is read from `repo_root` when the node's repo-relative path
     stays inside it; a graph indexed elsewhere still answers with the span.
+    So does a file edited since the last sync, with a `warning`: its recorded
+    lines may hold another definition by now.
     """
     rows = fetch_all(
         cq.CYPHER_GRAPH_DEFINITION,
         {cs.KEY_PROJECT_PREFIX: _prefix(project_name), cs.KEY_QN: qualified_name},
     )
-    owns = _owner_check(fetch_all, project_name)
+    owns = owner_check or _owner_check(fetch_all, project_name)
     rows = [r for r in rows if owns(_text_qn(r))]
     if not rows:
         return DefinitionRow(
@@ -835,13 +892,15 @@ def definition(
     row = rows[0]
     symbol = _symbol_row(row)
     source: str | None = None
+    changed = False
     path, own_start, end = symbol["path"], symbol["start_line"], symbol["end_line"]
     start = _decorated_start(row, own_start)
     if repo_root is not None and path and start and end:
         candidate = (repo_root / path).resolve()
         if candidate.is_relative_to(repo_root.resolve()) and candidate.is_file():
             source = extract_source_lines(candidate, start, end)
-    return DefinitionRow(
+            changed = changed_since_sync(repo_root, path, candidate)
+    answer = DefinitionRow(
         label=symbol["label"],
         qualified_name=symbol["qualified_name"],
         path=path,
@@ -852,9 +911,12 @@ def definition(
         decorators=_as_str_list(row.get(cs.KEY_DECORATORS)),
         name=_opt_str(row.get(cs.KEY_NAME)),
         docstring=_opt_str(row.get(cs.KEY_DOCSTRING)),
-        source=source,
+        source=None if changed else source,
         found=True,
     )
+    if changed:
+        answer["warning"] = te.CODE_CHANGED_SINCE_SYNC.format(path=path)
+    return answer
 
 
 # --- callers / callees --------------------------------------------------------
@@ -916,6 +978,8 @@ def _walk_sites(
     start: str,
     depth: int,
     chars: CharColumns,
+    *,
+    owner_check: OwnerCheck | None = None,
 ) -> list[CallSiteRow]:
     # Breadth-first over endpoints, one query per LEVEL: one per frontier
     # node was 886 round trips for a depth-2 walk on django (issue #2597).
@@ -924,7 +988,7 @@ def _walk_sites(
     # reached and never again, so a cycle terminates and the output stays a
     # finite, ordered list.
     prefix = _prefix(project_name)
-    owns = _owner_check(fetch_all, project_name)
+    owns = owner_check or _owner_check(fetch_all, project_name)
     seen: set[str] = {start}
     frontier: list[str] = [start]
     out: list[CallSiteRow] = []
@@ -964,6 +1028,8 @@ def callers(
     qualified_name: str,
     depth: int = 1,
     repo_root: Path | None = None,
+    *,
+    owner_check: OwnerCheck | None = None,
 ) -> list[CallSiteRow]:
     """Call sites that reach `qualified_name`, one row per site.
 
@@ -979,6 +1045,7 @@ def callers(
         qualified_name,
         depth,
         CharColumns(repo_root),
+        owner_check=owner_check,
     )
 
 
@@ -1388,12 +1455,49 @@ def importers_through_reexports(
 # --- tests_reaching ------------------------------------------------------------
 
 
-class ReachIndex:
-    """The project's reverse call graph plus the test classifier's inputs.
+def _rust_test_inputs(
+    fetch_all: QueryFn,
+    project_name: str,
+    reached: dict[_NodeId, PropertyDict],
+    owns: Callable[[str], bool],
+) -> dict[_NodeId, PropertyDict]:
+    """The unreached nodes that say which Rust code is a test.
 
-    Built once from the dead-code fetch (one query each for nodes and edges)
-    and walked backwards from one symbol; the structural delta (issue #1525)
-    walks callers per hop instead and does not use it.
+    A Rust test is known by the module or the `#[test]` function around it,
+    which need not reach the symbol themselves. None are read without Rust.
+    """
+    paths = sorted(
+        {
+            path
+            for props in reached.values()
+            if (path := str(props.get(cs.KEY_PATH) or "")).endswith(cs.EXT_RS)
+        }
+    )
+    if not paths:
+        return {}
+    scope: PropertyDict = {
+        cs.KEY_PROJECT_PREFIX: _prefix(project_name),
+        cs.KEY_LONGER_PROJECT_PREFIXES: [],
+    }
+    rows = [
+        *fetch_all(cq.CYPHER_DELTA_RUST_MODULES, scope),
+        *fetch_all(
+            cq.CYPHER_DELTA_RUST_TEST_FNS, {**scope, cs.CYPHER_PARAM_PATHS: paths}
+        ),
+    ]
+    return {
+        key: _node_props(row)
+        for row in rows
+        if (key := (str(row.get(cs.KEY_LABEL, "")), _text_qn(row))) not in reached
+        and owns(key[1])
+    }
+
+
+class ReachIndex:
+    """The callers leading to one symbol plus the test classifier's inputs.
+
+    Read one hop at a time, so the cost follows what reaches the symbol and
+    not the size of the project.
     """
 
     def __init__(
@@ -1409,27 +1513,43 @@ class ReachIndex:
         self._rust_spans = _rust_test_fn_spans(nodes)
 
     @classmethod
-    def build(cls, fetch_all: QueryFn, project_name: str) -> ReachIndex:
-        params = {cs.KEY_PROJECT_PREFIX: _prefix(project_name)}
-        nodes: dict[_NodeId, PropertyDict] = {}
+    def build(
+        cls,
+        fetch_all: QueryFn,
+        project_name: str,
+        qualified_name: str,
+        max_depth: int | None = None,
+    ) -> ReachIndex:
         owns = _owner_check(fetch_all, project_name)
-        for row in fetch_all(cq.CYPHER_DEAD_CODE_NODES, params):
-            qn = str(row.get(cs.KEY_QUALIFIED_NAME) or "")
-            if not owns(qn):
-                continue
-            if qn:
-                nodes[(str(row.get(cs.KEY_LABEL, "")), qn)] = _node_props(row)
+        nodes: dict[_NodeId, PropertyDict] = {}
         reverse: dict[str, set[str]] = {}
-        for row in fetch_all(cq.CYPHER_DEAD_CODE_RELS, params):
-            if str(row.get(cs.KEY_REL_TYPE, "")) not in _REACH_RELS:
-                continue
-            src = str(row.get(cs.KEY_FROM_QN) or "")
-            dst = str(row.get(cs.KEY_TO_QN) or "")
-            # Both ends owned: a foreign caller must neither be reported
-            # nor be a hop the walk continues through (issue #1982).
-            if src and dst and owns(src) and owns(dst):
-                reverse.setdefault(dst, set()).add(src)
-        return cls(nodes, reverse)
+        seen = {qualified_name}
+        frontier = [qualified_name] if owns(qualified_name) else []
+        depth = 0
+        while frontier and (max_depth is None or depth < max_depth):
+            depth += 1
+            callers: set[str] = set()
+            for row in fetch_all(
+                cq.CYPHER_DELTA_CALLERS_OF,
+                {
+                    cs.KEY_PROJECT_PREFIX: _prefix(project_name),
+                    # `owns` below decides, by the project list already read.
+                    cs.KEY_LONGER_PROJECT_PREFIXES: [],
+                    cs.KEY_QNS: frontier,
+                },
+            ):
+                caller = _text_qn(row)
+                # A foreign caller must neither be reported nor be a hop the
+                # walk continues through (issue #1982).
+                if not caller or not owns(caller):
+                    continue
+                nodes[(str(row.get(cs.KEY_LABEL, "")), caller)] = _node_props(row)
+                reverse.setdefault(str(row.get(cs.KEY_TO_QN)), set()).add(caller)
+                callers.add(caller)
+            frontier = sorted(callers - seen)
+            seen |= callers
+        around = _rust_test_inputs(fetch_all, project_name, nodes, owns)
+        return cls({**around, **nodes}, reverse)
 
     def _walk(
         self, qualified_name: str, max_depth: int | None = None
@@ -1499,15 +1619,13 @@ def tests_reaching(
 ) -> list[TestReachRow]:
     """Test symbols from which `qualified_name` is reachable, with distance.
 
-    Walks CALLS / REFERENCES / INSTANTIATES backwards over the project's
-    edges (the dead-code fetch, one query each for nodes and edges) and keeps
-    the reached definitions the dead-code root classifier calls tests, so
-    Rust `#[cfg(test)]` modules count exactly as they do there. `max_depth`
+    Walks CALLS / REFERENCES / INSTANTIATES backwards, one query per hop, and
+    keeps the reached definitions the dead-code root classifier calls tests,
+    so Rust `#[cfg(test)]` modules count exactly as they do there. `max_depth`
     stops the walk that many hops out; None walks the whole closure.
     """
-    return ReachIndex.build(fetch_all, project_name).tests_reaching(
-        qualified_name, max_depth
-    )
+    index = ReachIndex.build(fetch_all, project_name, qualified_name, max_depth)
+    return index.tests_reaching(qualified_name, max_depth)
 
 
 # --- cross-service edges (issue #1603) ---------------------------------------
@@ -1761,13 +1879,17 @@ def node_exists(fetch_all: QueryFn, qualified_name: str) -> bool:
 
 
 def similar_targets(
-    fetch_all: QueryFn, project_name: str, qualified_name: str
+    fetch_all: QueryFn,
+    project_name: str,
+    qualified_name: str,
+    *,
+    owner_check: OwnerCheck | None = None,
 ) -> list[str]:
     """This project's definitions a missing `qualified_name` most likely
     means: close spellings of its last part under the same parent, then the
     definitions that carry that last part as their name, wherever they are.
     """
-    owns = _owner_check(fetch_all, project_name)
+    owns = owner_check or _owner_check(fetch_all, project_name)
     parent, _, leaf = qualified_name.rpartition(cs.SEPARATOR_DOT)
     close: list[str] = []
     # Under the project root itself the pool would be the whole project.
@@ -1789,7 +1911,10 @@ def similar_targets(
             )
         ]
     same_name = (
-        [s["qualified_name"] for s in resolve(fetch_all, project_name, leaf)]
+        [
+            s["qualified_name"]
+            for s in resolve(fetch_all, project_name, leaf, owner_check=owner_check)
+        ]
         if leaf
         else []
     )
@@ -1964,7 +2089,7 @@ def find_path(
         return _path_error(source, sink, rel_err or "")
 
     try:
-        owns = _strict_owner_check(fetch_all, project_name)
+        owns = verified_owner_check(fetch_all, project_name)
     except Exception as error:
         return _path_error(
             source,

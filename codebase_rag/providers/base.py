@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import difflib
-import importlib.util
 import os
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, ClassVar
@@ -402,6 +401,10 @@ class MiniMaxProvider(ApiKeyProvider):
         return OpenAIChatModel(model_id, provider=provider)
 
 
+# After the base classes, which it imports from here. Asking whether pydantic-ai
+# has LiteLLM support would import pydantic-ai, and every release cgr accepts has.
+from .litellm import LiteLLMProvider  # noqa: E402
+
 PROVIDER_REGISTRY: dict[str, type[ModelProvider]] = {
     cs.Provider.GOOGLE: GoogleProvider,
     cs.Provider.OPENAI: OpenAIProvider,
@@ -409,28 +412,8 @@ PROVIDER_REGISTRY: dict[str, type[ModelProvider]] = {
     cs.Provider.ANTHROPIC: AnthropicProvider,
     cs.Provider.AZURE: AzureOpenAIProvider,
     cs.Provider.MINIMAX: MiniMaxProvider,
+    cs.Provider.LITELLM_PROXY: LiteLLMProvider,
 }
-
-
-def _litellm_importable() -> bool:
-    # `LiteLLMProvider` imports pydantic-ai's LiteLLM support only when it
-    # builds a model, so importing it cannot tell whether that support exists.
-    # Ask the import system instead, without loading the module.
-    try:
-        return importlib.util.find_spec("pydantic_ai.providers.litellm") is not None
-    except ImportError:
-        return False
-
-
-# Import LiteLLM provider after base classes are defined to avoid circular import
-if _litellm_importable():
-    from .litellm import LiteLLMProvider
-
-    PROVIDER_REGISTRY[cs.Provider.LITELLM_PROXY] = LiteLLMProvider
-    _litellm_available = True
-else:
-    logger.debug("LiteLLM provider not available")
-    _litellm_available = False
 
 
 def unknown_provider_message(provider_name: str) -> str | None:
