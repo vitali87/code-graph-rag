@@ -1798,7 +1798,12 @@ class ClassIngestMixin:
         class_props: PropertyDict,
         module_qn: str,
     ) -> None:
-        if language == cs.SupportedLanguage.PHP:
+        if (
+            language == cs.SupportedLanguage.SCALA
+            and class_node.type == cs.TS_SCALA_OBJECT_DEFINITION
+        ):
+            class_props[cs.KEY_KIND] = cs.SCALA_OBJECT_KIND
+        elif language == cs.SupportedLanguage.PHP:
             self._record_php_namespace(
                 class_node, class_props, class_name, class_qn, module_qn
             )

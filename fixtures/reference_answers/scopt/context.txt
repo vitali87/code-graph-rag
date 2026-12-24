@@ -7,7 +7,7 @@ status: 0
   "resolved_by": "name",
   "reason": null,
   "budget_tokens": 1500,
-  "used_tokens": 919,
+  "used_tokens": 917,
   "pieces": [
     {
       "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.handleArgument",
@@ -19,6 +19,17 @@ status: 0
       "why_included": "target",
       "source": "def handleArgument(opt: OptionDef[_, C], arg: String): Unit = {\n      // version and help are dependent on runner results, so the actions are provided here\n      val runnerAction = opt.kind match {\n        case OptHelp    => Some(helpAction)\n        case OptVersion => Some(versionAction)\n        case _          => None\n      }\n      opt.applyArgument(arg, _config, runnerAction) match {\n        case Right(c) =>\n          _config = c\n          pushChildren(opt)\n        case Left(xs) =>\n          _error = true\n          xs foreach reportError\n      }\n    }",
       "tokens": 219
+    },
+    {
+      "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser.foreach",
+      "file": "shared/src/main/scala/scopt/OParser.scala",
+      "span": [
+        246,
+        246
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "def foreach(f: Unit => Unit): Unit = f(())",
+      "tokens": 98
     },
     {
       "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.handleShortOptions",
@@ -85,17 +96,6 @@ status: 0
       "why_included": "direct callee: its signature",
       "source": "private[scopt] def applyArgument(\n      arg: String,\n      config: C,\n      onOption: Option[C => C]\n  ): Either[CSeq[String], C] =",
       "tokens": 128
-    },
-    {
-      "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDef.foreach",
-      "file": "shared/src/main/scala/scopt/OptionDef.scala",
-      "span": [
-        115,
-        115
-      ],
-      "why_included": "direct callee: its signature",
-      "source": "def foreach(f: A => Unit): OptionDef[A, C] =",
-      "tokens": 100
     }
   ],
   "omitted": [],
