@@ -525,7 +525,10 @@ fn the_cache_is_keyed_by_the_helpers_floor() {
 #[cfg(unix)]
 fn fake_go(scratch: &Scratch, version: &str, build: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
-    let go = scratch.0.join("go");
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT_FAKE_GO: AtomicUsize = AtomicUsize::new(0);
+    let id = NEXT_FAKE_GO.fetch_add(1, Ordering::Relaxed);
+    let go = scratch.0.join(format!("go-{id}"));
     let script = format!(
         "#!/bin/sh\nif [ \"$1\" = env ]; then echo {version}; exit 0; fi\n\
          if [ \"$1\" = build ]; then out=\"$3\"; {build}; fi\nexit 1\n"
@@ -583,9 +586,12 @@ fn a_failed_build_is_remembered_and_not_retried() {
     let written = fs::read_to_string(&marker).unwrap();
     let cache = home.join("go_gotypes-1.27.2");
     let settings = build::go_settings(&build::host_build_env(&cache), &cache.join("src"));
-    assert!(written.starts_with(&format!(
-        r#"{{"go_version": "go1.27.2", "go_settings": "{settings}", "failed_at": "#
-    )));
+    assert!(
+        written.starts_with(&format!(
+            r#"{{"go_version": "go1.27.2", "go_settings": "{settings}", "failed_at": "#
+        )),
+        "unexpected marker: {written:?}"
+    );
     let mut again = Events::default();
     assert!(build::build_tool(&go, &helper, &home, &quick(), &mut again).is_none());
     assert_eq!(again.keys(), vec![events::BUILD_FAILED_EARLIER]);
@@ -1570,3 +1576,53 @@ fn an_anchor_under_a_dot_root_keeps_its_path() {
     );
     assert_eq!(posix_relative(Path::new("/r"), Path::new("/s")), None);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn spawning_a_script_retries_transient_etxtbsy_and_gives_up_when_held() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("etxtbsy");
+    let script = scratch.0.join("probe.sh");
+    fs::write(&script, "#!/bin/sh\necho ok\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // A writable descriptor held briefly (as a sibling thread's forked
+    // child holds one between fork and exec) clears before the retry
+    // budget runs out, so `process::run` still succeeds.
+    let held = fs::OpenOptions::new().write(true).open(&script).unwrap();
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(25));
+        drop(held);
+    });
+    let result = super::process::run(
+        &script,
+        &[],
+        None,
+        &Env::inherited(),
+        Duration::from_secs(5),
+    );
+    releaser.join().unwrap();
+    match result {
+        super::process::Finished::Exited { code, stdout, .. } => {
+            assert_eq!(code, 0);
+            assert_eq!(stdout, b"ok\n");
+        }
+        other => panic!("expected retry past transient ETXTBSY, got {other:?}"),
+    }
+
+    // A descriptor held past the deadline stops retrying and reports ETXTBSY.
+    let _still_open = fs::OpenOptions::new().write(true).open(&script).unwrap();
+    match super::process::run(
+        &script,
+        &[],
+        None,
+        &Env::inherited(),
+        Duration::from_millis(60),
+    ) {
+        super::process::Finished::NotStarted(error) => {
+            assert_eq!(error.raw_os_error(), Some(libc::ETXTBSY));
+        }
+        other => panic!("expected ETXTBSY while writable fd stays open, got {other:?}"),
+    }
+}
+
