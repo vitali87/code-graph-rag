@@ -32,6 +32,7 @@ from .models import (
 )
 from .url_folding import (
     axios_clients,
+    axios_request_base,
     client_url,
     imported_url_constants,
     module_url_constants,
@@ -50,7 +51,9 @@ class RequestUrls:
         # enough; holding the root keeps its tree alive, so a re-parsed
         # module can never be mistaken for it by a reused node id.
         self._url_constants: tuple[Node, dict[str, str]] | None = None
-        self._axios_clients: tuple[Node, dict[str, tuple[Node, Node]]] | None = None
+        self._axios_clients: tuple[Node, dict[str, tuple[Node, Node | None]]] | None = (
+            None
+        )
 
     def client_request(
         self,
@@ -118,6 +121,7 @@ class RequestUrls:
         if not (scope.start_byte <= node.start_byte < scope.end_byte):
             return None
         constants = self.constants(node, JS_TS_URL_GRAMMAR, import_map)
+        base = axios_request_base(node, verb, base)
         identity = client_url(
             target_arg_node(node, 0), base, JS_TS_URL_GRAMMAR, constants
         )
