@@ -21,6 +21,11 @@ from .markdown_documents import Document, Entry, corpus, parse, purpose_name
 if TYPE_CHECKING:
     from tree_sitter import Parser
 
+    from ..structural_delta import StructuralDelta
+
+# The status of a review whose edit is on disk.
+APPLIED = "applied"
+
 
 class _Candidate(TypedDict):
     path: str
@@ -46,6 +51,11 @@ class Review(TypedDict, total=False):
     diff: str
     preview_id: str
     transaction_id: str
+    # Whether the graph follows an applied edit, what it changed there, and
+    # why it does not follow. An `error` is a refused request instead.
+    graph_synced: bool
+    delta: StructuralDelta
+    graph_error: str
     error: str
 
 
@@ -350,8 +360,9 @@ def _stage_changes(
     target: Document,
     changes: dict[str, str],
     by_path: dict[str, Document],
+    project: str | None,
 ) -> tuple[EditTransaction, str]:
-    tx = EditTransaction(files.root)
+    tx = EditTransaction(files.root, project=project)
     digest = hashlib.sha256()
     digest.update(str(files.root).encode())
     digest.update(hashlib.sha256(target.raw).digest())
@@ -379,6 +390,7 @@ def _propose(
     files: ProjectFiles,
     parser: Parser,
     request: Request,
+    project: str | None,
 ) -> Review:
     docs = corpus(files, parser, request.directory)
     review, target, peers = _review(docs, request)
@@ -395,7 +407,7 @@ def _propose(
     by_path = {d.path: d for d in docs}
     _check_changes(parser, changes, by_path, target, request)
     files.verify_root_unchanged()
-    tx, preview_id = _stage_changes(files, target, changes, by_path)
+    tx, preview_id = _stage_changes(files, target, changes, by_path, project)
     diff = tx.diff()
     if len(diff.encode()) > md.MAX_PREVIEW_BYTES:
         raise ValueError(md.EDIT_LIMIT)
@@ -409,17 +421,18 @@ def _propose(
     outcome = tx.commit()
     if not outcome.applied:
         raise ValueError(md.NO_EDITS)
-    review.update(status="applied", transaction_id=outcome.transaction_id)
+    review.update(status=APPLIED, transaction_id=outcome.transaction_id)
     return review
 
 
-def author(files: ProjectFiles, request: Request) -> Review:
+def author(files: ProjectFiles, request: Request, project: str | None = None) -> Review:
+    """Review, preview or apply one edit, recorded for undo under `project`."""
     if (parser := _load_parser()) is None:
         return Review(error=md.NO_GRAMMAR)
     try:
         _validate(request)
         with repo_write_lock(files.root) if request.apply_preview else nullcontext():
-            return _propose(files, parser, request)
+            return _propose(files, parser, request, project)
     except OSError:
         return Review(error=md.READ_ERROR)
     except ValueError as error:

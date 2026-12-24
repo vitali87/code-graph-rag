@@ -36,6 +36,7 @@ names! {
         GENERIC_TYPE = "generic_type",
         IMPLEMENTS_CLAUSE = "implements_clause",
         IMPORT_ALIAS = "import_alias",
+        IMPORT_REQUIRE_CLAUSE = "import_require_clause",
         INSTANTIATION_EXPRESSION = "instantiation_expression",
         INTERFACE_BODY = "interface_body",
         INTERFACE_DECLARATION = "interface_declaration",

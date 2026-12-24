@@ -785,7 +785,16 @@ class CodeChangeEventHandler(FileSystemEventHandler):
             )
             timer.daemon = True
             self.timers[relative] = timer
-            timer.start()
+            try:
+                timer.start()
+            except RuntimeError as exc:
+                # No thread to be had. Raised here it would end the thread that
+                # hands every later change to this handler; the next sync
+                # still takes the file.
+                del self.pending_events[relative]
+                del self._retries[relative]
+                del self.timers[relative]
+                logger.error(f"Could not schedule the re-ingest of {key}: {exc}")
 
     def _drop_retry(self, key: str) -> None:
         """Cancel the retry still waiting for the file at `key`, which a

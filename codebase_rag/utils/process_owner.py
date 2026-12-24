@@ -121,8 +121,8 @@ def _macos_machine() -> str:
     if sys.platform != cs.PLATFORM_MACOS or _macos_is_virtual():
         return ""
     uuid = (ctypes.c_ubyte * cs.MACOS_HOST_UUID_BYTES)()
-    # A `struct timespec` of zeroes: do not wait for the id.
-    wait = (ctypes.c_long * 2)()
+    # A `struct timespec`. One of zeroes would wait for the id for ever.
+    wait = (ctypes.c_long * 2)(cs.MACOS_HOST_UUID_WAIT_SECONDS, 0)
     try:
         failed = ctypes.CDLL(None).gethostuuid(uuid, wait)
     except (OSError, AttributeError):

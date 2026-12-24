@@ -991,6 +991,56 @@ fn a_require_the_module_binds_loads_from_where_create_require_points() {
 }
 
 #[test]
+fn an_import_assignment_binds_what_the_module_assigns() {
+    let source = "import Box = require('./box');\nimport b from './box';\n";
+    let requires: Vec<bool> = steps(Grammar::TypeScript, source)
+        .iter()
+        .filter_map(super::imports::Step::request)
+        .map(|request| request.require)
+        .collect();
+    assert_eq!(requires, [true, false]);
+    let found = import_tables(Grammar::TypeScript, source);
+    let bound = |local: &str, target: &str| (local.to_owned(), target.to_owned());
+    assert_eq!(
+        found.mapping,
+        [bound("Box", "proj.box.="), bound("b", "proj.box.default")]
+    );
+    let imported: Vec<Option<&str>> = found
+        .sites
+        .iter()
+        .map(|(_, site)| site.imported.as_deref())
+        .collect();
+    assert_eq!(imported, [Some("="), Some("default")]);
+}
+
+#[test]
+fn a_declaration_binds_only_what_a_loader_requires() {
+    use super::imports::Step;
+    let specifiers = |source: &str| -> Vec<String> {
+        steps(Grammar::JavaScript, source)
+            .into_iter()
+            .filter_map(|step| match step {
+                Step::Require { request, .. } => Some(request.specifier),
+                _ => None,
+            })
+            .collect()
+    };
+    let parameter =
+        "function f(require) { const real = require('./real'); }\nconst own = require('./own');\n";
+    assert_eq!(specifiers(parameter), ["./own"]);
+    let helper =
+        "function g() {\n  function require(x) { return x; }\n  const made = require('./made');\n}\n";
+    assert_eq!(specifiers(helper), [""; 0]);
+    let made = concat!(
+        "import { createRequire } from 'node:module';\n",
+        "const require = createRequire(new URL('../plugins/entry.js', import.meta.url));\n",
+        "const setup = require('./setup');\n",
+        "const fs = require('fs');\n",
+    );
+    assert_eq!(specifiers(made), ["../plugins/./setup", "fs"]);
+}
+
+#[test]
 fn an_aliased_scheme_is_one_no_external_scheme_names() {
     use super::imports::has_aliased_scheme;
     assert!(has_aliased_scheme("ext:alias/x.ts"));

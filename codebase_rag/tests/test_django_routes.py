@@ -464,8 +464,8 @@ urlpatterns = api_patterns
     fanout_lines.append("urlpatterns = p19")
     fanout_lines.append("def leaf(r): pass")
     root = py_parser.parse("\n".join(fanout_lines).encode("utf-8")).root_node
-    _eps, complete = django_routes.collect_checked({"demo.urls": root}, frozenset())
-    assert complete is False
+    found = django_routes.collect_checked({"demo.urls": root}, frozenset())
+    assert found.complete is False
 
 
 def test_has_django_candidate_skips_disk_parse_and_preserves_unreadable_and_flask(
@@ -682,9 +682,8 @@ def test_edited_django_view_keeps_route_when_unrelated_file_unreadable_or_incomp
 
         def incomplete_collect(
             asts: dict[str, object], packages: frozenset[str]
-        ) -> tuple[list[django_routes.Endpoint], bool]:
-            eps, _ = real_collect(asts, packages)
-            return eps, False
+        ) -> django_routes.Collected:
+            return real_collect(asts, packages)._replace(complete=False)
 
         gu_incomplete = mk()
         monkeypatch.setattr(django_routes, "collect_checked", incomplete_collect)
@@ -693,6 +692,21 @@ def test_edited_django_view_keeps_route_when_unrelated_file_unreadable_or_incomp
         monkeypatch.undo()
         assert gu_incomplete._exposes_cleanup_skipped is True
         assert exposed() == expected
+
+        # Case 3: edit helper.py while urls.py is half written (CodeRabbit
+        # Major, PR #4295). Its routes stay; the edit that finishes it scans
+        # them again, so no other run owes a cleanup.
+        whole = (repo / "urls.py").read_text()
+        _write(repo, {"urls.py": f"{whole}urlpatterns +=\n"})
+        mk().reingest(["helper.py"])
+        assert exposed() == expected
+        unfinished = mk()
+        unfinished.reingest(["urls.py"])
+        assert unfinished._exposes_cleanup_skipped is False
+        assert exposed() == expected
+        _write(repo, {"urls.py": whole.replace('path("beta/", beta)', "")})
+        mk().reingest(["urls.py"])
+        assert exposed() == {("app.views_a.alpha", "ANY /alpha/")}
 
 
 def test_single_file_run_with_incomplete_inventory_preserves_django_routes(

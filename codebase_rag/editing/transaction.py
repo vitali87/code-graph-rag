@@ -872,12 +872,14 @@ def _undo_newest(
     interrupted = entry_interrupted(entry)
     reverse = EditTransaction(root, record=False)
     _validate_entry_modes(entry)
+    recorded: set[str] = set()
     for staged in entry_files(entry):
         key = reverse._relative(staged.path)
         if is_cgr_state_path(key):
             # The history is data on disk: an entry naming the lock or the
             # history itself must not replace their inodes.
             raise TransactionError(cs.EDIT_RESERVED_PATH.format(path=key))
+        recorded.add(key)
         safe_mode = _sanitise_mode(staged.mode)
         forward_mode = (
             _sanitise_mode(staged.after_mode)
@@ -897,10 +899,20 @@ def _undo_newest(
         applying=[*entries[:-1], _applying(entry)],
         applied=entries[:-1],
     )
+    already_restored = interrupted and not reverse.staged
     outcome = reverse.commit(_lock=False)
-    if interrupted and not outcome.applied and not reverse.staged:
-        # The stopped run left every file as it was: only its record is left.
+    if already_restored:
+        # Every file is back as it was: only the stopped run's record is left.
         _save_history(root, entries[:-1])
+    if already_restored or (interrupted and outcome.applied):
+        # The stopped run ended before anyone followed the files it put back,
+        # so they are reported with those this undo wrote: the graph may still
+        # hold any of them as edited (CodeRabbit, PR #4295).
+        outcome = outcome._replace(
+            applied=True,
+            files=tuple(sorted(recorded)),
+            message=cs.EDIT_RECOVERED.format(count=len(recorded)),
+        )
     return outcome._replace(
         transaction_id=newest,
         project=entry_project(entry),

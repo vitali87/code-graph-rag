@@ -536,8 +536,10 @@ def test_macos_sysctl_reads_value_and_handles_failures(
         def gethostuuid(
             self,
             uuid_buf: ctypes.Array[ctypes.c_ubyte],
-            _wait: object,
+            wait: ctypes.Array[ctypes.c_long],
         ) -> int:
+            # macOS waits for ever when it is given no time at all.
+            assert 0 < wait[0] <= 5
             rc, payload = host_uuid_result[0]
             if rc == 0:
                 ctypes.memmove(uuid_buf, payload, len(payload))

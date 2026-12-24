@@ -224,7 +224,8 @@ To check off the same task in a plan and a TODO, preview a sync.
 with `apply_preview` set to the returned `preview_id`. A changed edit requires
 a fresh preview. One `edits_undo` reverses the whole transaction, also when
 the server was stopped part way through writing it. As with `write_file`,
-update the index separately to refresh the graph.
+the applied edit refreshes the graph: `graph_synced` says whether it did, and
+`graph_error` why it could not.
 
 Use `directory` to narrow the search. Reviews cover up to 1,000 UTF-8 files
 (1 MiB each, 16 MiB total) and list up to 20 suggestions per category.

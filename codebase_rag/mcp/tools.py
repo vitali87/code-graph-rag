@@ -6016,6 +6016,12 @@ class MCPToolsRegistry:
             logger.error(lg.MCP_ERROR_WRITE.format(error=e))
             return te.failure(e)
 
+    def _edited_project(self, root: Path) -> str | None:
+        """The project an edit in `root` is recorded under, for its undo."""
+        if self.workspace is not None:
+            return self._workspace_default_project()
+        return self._resolve_delta_target(root, None)[0]
+
     def _record_external_write(
         self, canonical: Path, rel: str, bases: dict[str, bytes | None]
     ) -> None:
@@ -6032,11 +6038,7 @@ class MCPToolsRegistry:
         before = bases.get(rel)
         if before == after:
             return
-        recorded_project = (
-            self._workspace_default_project()
-            if self.workspace is not None
-            else self._resolve_delta_target(root, None)[0]
-        )
+        recorded_project = self._edited_project(root)
         try:
             self.project_files.verify_root_unchanged()
             record_file_mutation(
@@ -6055,10 +6057,27 @@ class MCPToolsRegistry:
         self, **options: Unpack[markdown_authoring.AuthorOptions]
     ) -> markdown_authoring.Review:
         request = markdown_authoring.build_request(options)
-        async with self._ingestor_lock:
-            return await _run_in_thread(
-                markdown_authoring.author, self.project_files, request
-            )
+        async with self._ingestor_lock, self._refuse_unrefreshed_on_cancel():
+            return await _run_in_thread(self._author_and_refresh, request)
+
+    def _author_and_refresh(
+        self, request: markdown_authoring.Request
+    ) -> markdown_authoring.Review:
+        """`author`, with the graph brought up to an edit that landed: its
+        links would otherwise be answered from the old text (CodeRabbit,
+        PR #4295)."""
+        review = markdown_authoring.author(
+            self.project_files, request, self._edited_project(self.project_files.root)
+        )
+        if review.get("status") != markdown_authoring.APPLIED:
+            return review
+        delta, error = self._observe_delta_sync(review["files"])
+        review["graph_synced"] = delta is not None
+        if delta is not None:
+            review["delta"] = delta
+        if error is not None:
+            review["graph_error"] = error
+        return review
 
     def _rooted_indexed_projects(self, projects: list[str], root: Path) -> list[str]:
         return [

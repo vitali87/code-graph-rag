@@ -127,6 +127,8 @@ MACOS_VIRTUAL_MACHINE_SYSCTL = "kern.hv_vmm_present"
 # Holds either value with room to spare; reading a longer one fails.
 MACOS_SYSCTL_MAX_BYTES = 128
 MACOS_HOST_UUID_BYTES = 16
+# At startup the hardware may not have been found yet; past this, go without.
+MACOS_HOST_UUID_WAIT_SECONDS = 1
 PROCESS_HOST_SEPARATOR = "|"
 PROCESS_HOST_PARTS = 3
 MACOS_HARDWARE_MARKER = "macos:hw"
@@ -460,6 +462,7 @@ PATCH_UNVERIFIED_DRIFT = (
 EDIT_RESERVED_PATH = "Path is cgr state, not part of the tree: {path}"
 EDIT_CONFLICT = "File changed since it was staged; transaction refused: {path}"
 EDIT_NOTHING_STAGED = "Nothing staged; the working tree is untouched"
+EDIT_RECOVERED = "Finished an interrupted change; {count} file(s) are as before it"
 EDIT_NOT_NEWEST = (
     "Transaction {transaction_id} is not the newest recorded edit ({newest}); "
     "undo the later edit first"

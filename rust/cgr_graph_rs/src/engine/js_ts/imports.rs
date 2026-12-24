@@ -41,6 +41,11 @@ const DOT: &str = ".";
 /// (`cs.IMPORT_DEFAULT_SUFFIX`, `cs.TS_EXPORT_DEFAULT`).
 const DEFAULT_SUFFIX: &str = ".default";
 const DEFAULT: &str = "default";
+/// The same for `import Box = require("./box")`, which binds what
+/// `export = ...` assigns (`cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX`,
+/// `cs.TS_EXPORT_ASSIGNMENT_TOKEN`).
+const ASSIGNED_SUFFIX: &str = ".=";
+const ASSIGNED: &str = "=";
 /// The imported name of a binding to the whole module
 /// (`cs.IMPORTED_NAME_WILDCARD`).
 const WILDCARD: &str = "*";
@@ -77,7 +82,12 @@ pub struct Target {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Clause {
     Default(String),
-    Named { local: String, imported: String },
+    /// TypeScript's `import Box = require("./box")`.
+    Assigned(String),
+    Named {
+        local: String,
+        imported: String,
+    },
     Namespace(String),
 }
 
@@ -194,11 +204,21 @@ fn destructured_names(pattern: Node<'_>, source: &[u8]) -> Vec<(String, String)>
     found
 }
 
-/// The first `string` among a statement's children (`_js_statement_source`).
-fn statement_source<'t>(statement: Node<'t>) -> Option<Node<'t>> {
-    children(statement)
-        .into_iter()
-        .find(|child| child.kind() == sx::STRING)
+/// The string naming a statement's source, and whether a `require` reads it
+/// (`_js_statement_source`): the first among its children, or the one in the
+/// `require("./x")` of an import assignment.
+fn statement_source<'t>(statement: Node<'t>) -> Option<(Node<'t>, bool)> {
+    children(statement).into_iter().find_map(|child| {
+        let require = child.kind() == sx::IMPORT_REQUIRE_CLAUSE;
+        let literal = if require {
+            child.child_by_field_name(sx::FIELD_SOURCE)
+        } else {
+            Some(child)
+        };
+        literal
+            .filter(|literal| literal.kind() == sx::STRING)
+            .map(|literal| (literal, require))
+    })
 }
 
 /// `_js_clause_binds`.
@@ -215,15 +235,15 @@ fn clause_binds(clause: Node<'_>) -> bool {
 
 /// `_parse_js_import_statement`.
 fn import_statement(statement: Node<'_>, source: &[u8]) -> Option<Step> {
-    let string = statement_source(statement)?;
+    let (string, require) = statement_source(statement)?;
     let request = Request {
         specifier: specifier_of(string, source),
-        require: false,
+        require,
     };
     let site = site(statement);
     let clause_nodes: Vec<Node<'_>> = children(statement)
         .into_iter()
-        .filter(|child| child.kind() == sx::IMPORT_CLAUSE)
+        .filter(|child| matches!(child.kind(), sx::IMPORT_CLAUSE | sx::IMPORT_REQUIRE_CLAUSE))
         .collect();
     if !clause_nodes.iter().any(|clause| clause_binds(*clause)) {
         return Some(Step::Import {
@@ -234,8 +254,10 @@ fn import_statement(statement: Node<'_>, source: &[u8]) -> Option<Step> {
     }
     let mut clauses = Vec::new();
     for clause in clause_nodes {
+        let assigned = clause.kind() == sx::IMPORT_REQUIRE_CLAUSE;
         for child in children(clause) {
             match child.kind() {
+                sx::IDENTIFIER if assigned => clauses.push(Clause::Assigned(text(child, source))),
                 sx::IDENTIFIER => clauses.push(Clause::Default(text(child, source))),
                 sx::NAMED_IMPORTS => {
                     for specifier in children(child)
@@ -271,8 +293,15 @@ fn import_statement(statement: Node<'_>, source: &[u8]) -> Option<Step> {
     })
 }
 
-/// `_parse_js_require`: each declarator binding a `require("...")`.
-fn requires(declaration: Node<'_>, source: &[u8], steps: &mut Vec<Step>) {
+/// `_parse_js_require`: each declarator binding a `require("...")` that
+/// loads a module, its specifier relative to the module's own directory.
+fn requires<'t>(
+    declaration: Node<'t>,
+    root: Node<'t>,
+    source: &'t [u8],
+    bindings: &mut Option<LocalBindings<'t>>,
+    steps: &mut Vec<Step>,
+) {
     for declarator in children(declaration)
         .into_iter()
         .filter(|child| child.kind() == sx::VARIABLE_DECLARATOR)
@@ -298,6 +327,10 @@ fn requires(declaration: Node<'_>, source: &[u8], steps: &mut Vec<Step>) {
         else {
             continue;
         };
+        let loader = bindings.get_or_insert_with(|| LocalBindings::new(root, source));
+        let Some(base) = loader.loader_base(function) else {
+            continue;
+        };
         let bound = match name.kind() {
             sx::IDENTIFIER => Required::Whole(text(name, source)),
             sx::OBJECT_PATTERN => Required::Names(destructured_names(name, source)),
@@ -305,7 +338,7 @@ fn requires(declaration: Node<'_>, source: &[u8], steps: &mut Vec<Step>) {
         };
         steps.push(Step::Require {
             request: Request {
-                specifier: specifier_of(string, source),
+                specifier: rebased(specifier_of(string, source), &base),
                 require: true,
             },
             site: site(declaration),
@@ -319,7 +352,7 @@ fn requires(declaration: Node<'_>, source: &[u8], steps: &mut Vec<Step>) {
 /// exports, and names no module.
 fn reexport(statement: Node<'_>, source: &[u8]) -> Option<Step> {
     statement.child_by_field_name(sx::FIELD_SOURCE)?;
-    let string = statement_source(statement)?;
+    let (string, require) = statement_source(statement)?;
     let mut parts = Vec::new();
     for child in children(statement) {
         match child.kind() {
@@ -353,7 +386,7 @@ fn reexport(statement: Node<'_>, source: &[u8]) -> Option<Step> {
     Some(Step::Reexport {
         request: Request {
             specifier: specifier_of(string, source),
-            require: false,
+            require,
         },
         site: site(statement),
         parts,
@@ -506,11 +539,12 @@ pub fn read(root: Node<'_>, grammar: Grammar, source: &[u8]) -> Vec<Step> {
     let mut steps = Vec::new();
     let captures = Captures::of(Pass::Imports, grammar, root, source);
     let mut declarations = Vec::new();
+    let mut bindings: Option<LocalBindings<'_>> = None;
     for statement in captures.get(IMPORT) {
         match statement.kind() {
             sx::IMPORT_STATEMENT => steps.extend(import_statement(*statement, source)),
             sx::LEXICAL_DECLARATION | sx::VARIABLE_DECLARATION => {
-                requires(*statement, source, &mut steps);
+                requires(*statement, root, source, &mut bindings, &mut steps);
                 declarations.push(*statement);
             }
             sx::EXPORT_STATEMENT => steps.extend(reexport(*statement, source)),
@@ -521,7 +555,6 @@ pub fn read(root: Node<'_>, grammar: Grammar, source: &[u8]) -> Vec<Step> {
         namespace_destructures(declaration, source, &mut steps);
     }
     let statements = Captures::of(Pass::CallStatement, grammar, root, source);
-    let mut bindings: Option<LocalBindings<'_>> = None;
     for statement in statements.get(STATEMENT) {
         let Some((specifier, require)) = side_effect_call(*statement, source) else {
             continue;
@@ -803,6 +836,11 @@ fn import(
                 local,
                 format!("{}{DEFAULT_SUFFIX}", target.module_qn),
                 DEFAULT,
+            ),
+            Clause::Assigned(local) => (
+                local,
+                format!("{}{ASSIGNED_SUFFIX}", target.module_qn),
+                ASSIGNED,
             ),
             Clause::Named { local, imported } => (
                 local,

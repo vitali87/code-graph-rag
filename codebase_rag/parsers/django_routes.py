@@ -146,11 +146,13 @@ class _Module:
         default_factory=lambda: defaultdict(list)
     )
 
-    def read(self, root: Node, package: bool) -> None:
+    def read(self, root: Node, package: bool) -> bool:
+        """Whether Python's own parser took the source: nothing is known of a
+        module it refuses."""
         try:
             tree = ast.parse(root.text or b"")
         except (SyntaxError, ValueError, RecursionError):
-            return
+            return False
         for item in root.named_children:
             self.imports.update(_import_targets(self.name, item, package))
         for statement in tree.body:
@@ -170,6 +172,7 @@ class _Module:
                     ) as call
                 ) if method == _REGISTER:
                     self.registrations[receiver].append(call)
+        return True
 
     def dotted(self, expr: ast.expr | None) -> str:
         parts = []
@@ -326,6 +329,7 @@ class _Registry:
         self._mro_cache: dict[str, list[tuple[_Module, ast.ClassDef]]] = {}
         self._visits = 0
         self._budget_exceeded = False
+        self.all_parsed = True
         for qn in roots:
             parts = qn.split(".")
             for i in range(len(parts)):
@@ -341,7 +345,8 @@ class _Registry:
             qn = next(iter(choices))
         if qn not in self.cache:
             module = _Module(qn)
-            module.read(self.roots[qn], qn in self.packages)
+            if not module.read(self.roots[qn], qn in self.packages):
+                self.all_parsed = False
             self.cache[qn] = module
         return self.cache[qn]
 
@@ -689,11 +694,18 @@ class _Registry:
         ]
 
 
-def collect_checked(
-    roots: Mapping[str, Node], packages: frozenset[str]
-) -> tuple[list[Endpoint], bool]:
+class Collected(NamedTuple):
+    endpoints: list[Endpoint]
+    # False when the walk stopped at its budget.
+    complete: bool
+    # False when a module it asked for does not parse, as one does in the
+    # middle of an edit: its routes are unknown, not gone.
+    parsed: bool = True
+
+
+def collect_checked(roots: Mapping[str, Node], packages: frozenset[str]) -> Collected:
     if not any(candidate(root) for root in roots.values()):
-        return [], True
+        return Collected([], True)
     registry = _Registry(roots, packages)
     endpoints = sorted(
         {
@@ -702,8 +714,8 @@ def collect_checked(
             for endpoint in registry.patterns(module, _PATTERNS, "/", frozenset(), 0)
         }
     )
-    return endpoints, not registry._budget_exceeded
+    return Collected(endpoints, not registry._budget_exceeded, registry.all_parsed)
 
 
 def collect(roots: Mapping[str, Node], packages: frozenset[str]) -> list[Endpoint]:
-    return collect_checked(roots, packages)[0]
+    return collect_checked(roots, packages).endpoints

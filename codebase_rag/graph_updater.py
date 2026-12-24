@@ -5408,7 +5408,7 @@ class GraphUpdater:
         ):
             return []
         asts, unreadable_sources = self._load_django_asts(known, loaded, only)
-        endpoints, complete = django_routes.collect_checked(
+        found = django_routes.collect_checked(
             {
                 qn: root
                 for qn, root in asts.items()
@@ -5416,12 +5416,14 @@ class GraphUpdater:
             },
             _package_modules(known),
         )
-        can_cleanup = complete and inventory_complete and not unreadable_sources
+        can_cleanup = found.complete and inventory_complete and not unreadable_sources
         if not can_cleanup:
             self._exposes_cleanup_skipped = True
-        if previous and can_cleanup:
+        # A module that does not parse keeps its routes too, but owes no run a
+        # cleanup: the edit that mends it scans them all again.
+        if previous and can_cleanup and found.parsed:
             self._drop_stale_exposes(django_routes.CYPHER_DROP, {"qns": previous})
-        return endpoints
+        return found.endpoints
 
     def _rel_key_for_path(self, path: Path) -> str | None:
         try:
