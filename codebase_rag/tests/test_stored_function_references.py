@@ -168,3 +168,62 @@ def test_cpp_qualified_handler_stays_in_its_own_program(
         """,
     )
     assert refs == Counter({("app.bind", "app.Win.run"): 1})
+
+
+def test_generic_receiver_keeps_the_method_name(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    refs = _references(
+        temp_repo,
+        mock_ingestor,
+        "Bind.cs",
+        """using System;
+class Handlers<T> { public static void Run() {} }
+class Bind { void Store() { Action cb = Handlers<int>.Run; } }
+""",
+    )
+    assert refs == Counter({("Bind.Bind.Store", "Bind.Handlers.Run"): 1})
+
+
+def test_rust_pattern_binding_is_local_only_in_the_body(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    refs = _references(
+        temp_repo,
+        mock_ingestor,
+        "src/lib.rs",
+        """fn handler() {}
+fn bind(xs: Vec<fn()>, opt: Option<fn()>) {
+    for handler in xs { let saved = handler; }
+    if let Some(handler) = opt { let saved = handler; }
+    while let Some(handler) = opt { let saved = handler; break; }
+    let saved = handler;
+}
+""",
+    )
+    assert refs == Counter({("src.lib.bind", "src.lib.handler"): 1})
+
+
+def test_cpp_stored_names_follow_the_lexical_or_global_namespace(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _write(temp_repo, "app.hpp", "struct Win { static void run() {} };")
+    refs = _references(
+        temp_repo,
+        mock_ingestor,
+        "bind.cpp",
+        """#include "app.hpp"
+void handler() {}
+namespace other {
+    struct Win { static void run() {} };
+    void handler() {}
+    void bind() { auto h = &::Win::run; auto f = handler; }
+}
+""",
+    )
+    assert refs == Counter(
+        {
+            ("bind.other.bind", "app.Win.run"): 1,
+            ("bind.other.bind", "bind.other.handler"): 1,
+        }
+    )
