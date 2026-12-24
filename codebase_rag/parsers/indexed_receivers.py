@@ -46,6 +46,7 @@ _CALLS = frozenset(
 class Access(NamedTuple):
     container: str
     member: str
+    is_slice: bool = False
 
 
 def dart_access(call: Node) -> Access | None:
@@ -85,7 +86,10 @@ def access(call: Node, language: cs.SupportedLanguage) -> Access | None:
         index = receiver.child_by_field_name(cs.TS_FIELD_INDEX)
         if not index or index.type in cs.TS_PROPERTY_NAME_INDEX_TYPES:
             return None
-    return Access(_text(receiver.named_child(0)), _text(member))
+    is_slice = language == cs.SupportedLanguage.PYTHON and any(
+        child.type == cs.TS_PY_SLICE for child in receiver.named_children
+    )
+    return Access(_text(receiver.named_child(0)), _text(member), is_slice)
 
 
 def _element(spelling: str, language: cs.SupportedLanguage) -> str | None:
@@ -156,7 +160,10 @@ class Elements:
         locals_: Mapping[str, str],
     ) -> str | None:
         # These frontends resolve pointer and indexer overloads on the original call.
-        if language in (cs.SupportedLanguage.CSHARP, cs.SupportedLanguage.CPP):
+        if selection.is_slice or language in (
+            cs.SupportedLanguage.CSHARP,
+            cs.SupportedLanguage.CPP,
+        ):
             return None
         match = ir.RECEIVER.fullmatch(selection.container)
         if not match:
