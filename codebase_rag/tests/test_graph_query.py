@@ -262,28 +262,14 @@ def fake_fetch_all(query: str, params: PropertyDict | None = None) -> list[Resul
                         cs.KEY_IMPORTED_NAME: name,
                     }
                 )
-    elif query == cq.CYPHER_DEAD_CODE_NODES:
+    elif query == cq.CYPHER_DELTA_CALLERS_OF:
+        frontier = p[cs.KEY_QNS]
+        assert isinstance(frontier, list)
         out = [
-            dict(
-                n,
-                is_exported=False,
-                overrides_external=False,
-                rust_cfg_test_mods=[],
-                rust_ungated_mods=[],
-            )
-            for n in NODES
+            dict(_by_qn(src), is_exported=False, to_qn=dst)
+            for src, dst, *_ in CALLS
+            if dst in frontier
         ]
-    elif query == cq.CYPHER_DEAD_CODE_RELS:
-        for src, dst, *_ in CALLS:
-            out.append(
-                {
-                    cs.KEY_FROM_LABEL: _by_qn(src)[cs.KEY_LABEL],
-                    cs.KEY_FROM_QN: src,
-                    cs.KEY_REL_TYPE: "CALLS",
-                    cs.KEY_TO_LABEL: _by_qn(dst)[cs.KEY_LABEL],
-                    cs.KEY_TO_QN: dst,
-                }
-            )
     else:
         raise AssertionError(f"unexpected query: {query[:60]}")
     # Deliberately unsorted: the tools must sort.
