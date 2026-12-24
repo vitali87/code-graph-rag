@@ -13,6 +13,7 @@ use super::infer::{
     span_bindings, text, type_identifier_text, unparenthesized, written_type_text, Bindings,
     DeclaredTypes, SpanBinding, ValueType, UNTYPED,
 };
+use super::io::{flow_call_name, flow_calls, parameter_slots, site_key, IoCaller};
 use super::resolve::{Callee, Locals, Resolution, Resolver};
 use super::view::{container_of_or_empty, last, View, DOT};
 use super::{Property, Row};
@@ -69,6 +70,8 @@ pub struct FileCalls {
     pub rows: Vec<Row>,
     pub unresolved: BTreeSet<String>,
     pub flow: FileFlow,
+    /// Each caller as the I/O group's walks read it, when they run (`io`).
+    pub callers: Vec<IoCaller>,
 }
 
 /// A call's argument that hands a callable to a callee's parameter
@@ -142,6 +145,8 @@ pub struct Walk<'r, 'v, 'a, 's> {
     out: FileCalls,
     /// The type declarations of the file by name (`_go_type_declarations_by_name`).
     type_declarations: Option<HashMap<String, DeclarationSpans>>,
+    /// Whether the I/O group's walks run, and so read each caller.
+    io: bool,
 }
 
 /// A site's edge properties, computed when the site is set.
@@ -342,7 +347,14 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             resolution: Resolution::Exact,
             out: FileCalls::default(),
             type_declarations: None,
+            io: false,
         }
+    }
+
+    /// The walk, listing each caller for the I/O group's walks too.
+    pub fn with_io(mut self, io: bool) -> Self {
+        self.io = io;
+        self
     }
 
     fn view(&self) -> &'v View<'a> {
@@ -560,6 +572,11 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 self.resolver.local_scopes.insert(caller.qn.clone(), scopes);
             }
         }
+        // Where Python runs the I/O group's walks on the caller.
+        if self.io {
+            let listed = self.io_caller(&caller, label);
+            self.out.callers.push(listed);
+        }
         let caller_label = label.unwrap_or(Label::Function);
         let spec_label = if is_module { None } else { Some(caller_label) };
         self.record_flow_params(&mut caller);
@@ -573,6 +590,38 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         }
         self.site = saved_site;
         self.resolution = saved_resolution;
+    }
+
+    /// The caller as the I/O group's walks read it (`io`): `label` is None
+    /// for the module-scope pass.
+    fn io_caller(&mut self, caller: &Caller<'_>, label: Option<Label>) -> IoCaller {
+        let module_qn = self.module_qn.clone();
+        let callees = flow_calls(caller.node)
+            .into_iter()
+            .filter_map(|call| {
+                let key = site_key(call, self.source)?;
+                let name = flow_call_name(call, self.source)?;
+                let (callee, verdict) = self.resolver.for_flow(
+                    &name,
+                    &module_qn,
+                    caller.locals.as_ref(),
+                    caller.class_context.as_deref(),
+                    caller.resolve_as.as_deref(),
+                );
+                Some((key, callee, verdict))
+            })
+            .collect();
+        IoCaller {
+            kind: caller.node.kind().to_owned(),
+            start_byte: caller.node.start_byte(),
+            end_byte: caller.node.end_byte(),
+            qualified_name: caller.qn.clone(),
+            label: label.map_or(MODULE, Label::name),
+            class_context: caller.class_context.clone(),
+            locals: caller.locals.clone().unwrap_or_default(),
+            slots: parameter_slots(caller.node, self.source),
+            callees,
+        }
     }
 
     /// `_caller_local_types`: the flat map and the span bindings.
@@ -2186,7 +2235,7 @@ fn asserted_receiver_call_name(selector: Node<'_>, source: &[u8]) -> Option<Stri
 }
 
 /// `_callee_name_node`: the callee's name token.
-fn callee_name_node(node: Option<Node<'_>>) -> Option<Node<'_>> {
+pub(super) fn callee_name_node(node: Option<Node<'_>>) -> Option<Node<'_>> {
     let node = node?;
     match node.kind() {
         IDENTIFIER => Some(node),
@@ -2265,8 +2314,23 @@ type DeclarationSpans = Vec<(usize, Option<ScopeSpan>)>;
 /// A call site's properties, in the order Python sets them.
 pub type SiteProperties = Vec<(&'static str, Property)>;
 
+/// Each source `type_declarations_by_name` walked, by its hash: the test
+/// holding a file to one walk counts its own among the other tests'.
+#[cfg(test)]
+pub(super) static WALKED_SOURCES: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(super) fn source_key(source: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    source.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// `_go_type_declarations_by_name`.
 fn type_declarations_by_name(root: Node<'_>, source: &[u8]) -> HashMap<String, DeclarationSpans> {
+    #[cfg(test)]
+    WALKED_SOURCES.lock().unwrap().push(source_key(source));
     let mut found: HashMap<String, DeclarationSpans> = HashMap::new();
     let mut stack: Vec<(Node<'_>, Option<(usize, usize)>)> = vec![(root, None)];
     while let Some((node, block_end)) = stack.pop() {

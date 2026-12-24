@@ -17,23 +17,23 @@ concurrency:
 
 jobs:
   sonarcloud:
-    name: SonarCloud Analysis
+    name: SonarCloud Coverage
     # The PR author, not github.actor: the actor is whoever triggered the run
     # (e.g. a maintainer pushing to a Dependabot PR), and the sonar-gate job in
     # ci.yml mirrors this condition, so both must key on the same field.
     if: github.event_name == 'push' || (github.event.pull_request.user.login != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-latest
-    # The coverage run of the full suite alone now takes 29-65 min depending on
-    # the runner (main's last 40 runs), setup 4 min and the scan 2-4 min more.
-    # 70 min cut the scan off on a slow runner and the Sonar gate never saw an
-    # analysis, as a 50 min cap did when the run took 26-47 (#3775).
+    runs-on: >-
+      ${{ vars.CI_LINUX_POOL == 'cgr-aci' && github.actor == github.repository_owner &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+          format('cgr-aci-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
+    # Leave room for the full suite even on a slow runner.
     timeout-minutes: 90
 
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Go
@@ -52,9 +52,10 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
+          save-cache: ${{ runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' }}
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
 
       - name: Set up Python
@@ -63,12 +64,33 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: uv sync --extra treesitter-full --extra test --extra semantic --extra milvus --group dev
+        shell: bash
+        run: |
+          install_dependencies() {
+            uv sync --extra treesitter-full --extra test --extra semantic --extra milvus --group dev
+          }
+          # Concurrent cold caches can see a transient 403 or early EOF fetching
+          # a pinned grammar. A second failure must still fail this job (#3668).
+          if ! install_dependencies; then
+            echo "::warning::Dependency install failed. Retrying once in 10 seconds."
+            sleep 10
+            install_dependencies
+          fi
 
       # This job runs the same unit suite as ci.yml, so it hits the same
-      # embedding-model download and the same 429s (issue #1092).
+      # embedding-model download and the same 429s (issue #1092). Only main
+      # writes the 934 MB cache entry; PRs restore from main without writing
+      # unshareable per-PR copies that evict main's cache past the 10 GB cap.
       - name: Cache HuggingFace hub
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/huggingface
+          key: hf-unixcoder-base-${{ runner.os }}-v1
+
+      - name: Restore HuggingFace hub cache
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/huggingface
           key: hf-unixcoder-base-${{ runner.os }}-v1
@@ -76,26 +98,72 @@ jobs:
       - name: Prefetch embedding model
         shell: bash
         run: |
-          for attempt in 1 2 3; do
+          if uv run --no-sync python -c "
+          import sys
+          from codebase_rag.utils.dependencies import has_local_embedding_weights
+          sys.exit(0 if has_local_embedding_weights() else 1)
+          "; then
+            echo "embedding model already cached locally"
+            exit 0
+          fi
+          for attempt in 1 2 3 4 5 6; do
             if uv run --no-sync python -c "
           from huggingface_hub import snapshot_download
           snapshot_download('microsoft/unixcoder-base')
           "; then
               exit 0
             fi
-            echo "prefetch attempt $attempt failed; retrying"
-            sleep $((attempt * 15))
+            delay=$((attempt * 15 + RANDOM % 15))
+            echo "prefetch attempt $attempt failed; retrying in ${delay}s"
+            sleep "$delay"
           done
-          echo "could not fetch the embedding model after 3 attempts"
+          echo "could not fetch the embedding model after 6 attempts"
           exit 1
 
       # PEP 669 sys.monitoring (Python 3.12+): records identical line coverage
       # to ctrace without per-line tracing overhead, keeping the full suite well
       # clear of the 90 min cap (runs were reaching 80-90 min under ctrace).
+      # --dist=load overrides pyproject's --dist=loadgroup to avoid xdist 3.8.0's
+      # LoadScopeScheduling worker-crash deadlock on unmarked unit tests.
       - name: Run tests with coverage
         env:
           COVERAGE_CORE: sysmon
-        run: uv run pytest -n auto -m "not integration" --tb=short --cov=codebase_rag --cov-report=xml
+        run: uv run --no-sync pytest -n auto -m "not integration" --dist=load --tb=short --cov=codebase_rag --cov-report=xml
+
+      - name: Make coverage paths relative to the checkout
+        run: sed -i "s|<source>$GITHUB_WORKSPACE/|<source>|g" coverage.xml
+
+      - name: Upload only the coverage report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sonar-coverage
+          path: coverage.xml
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  scan:
+    name: SonarCloud Analysis
+    needs: sonarcloud
+    # Importing XML needs no x64 build tools. A multi-hour x64 queue can
+    # otherwise exceed the CI gate timeout even after coverage succeeds.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download this run's coverage report outside the checkout
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sonar-coverage
+          path: ${{ runner.temp }}/sonar-coverage
+
+      - name: Restore the report for the scanner
+        run: cp "$RUNNER_TEMP/sonar-coverage/coverage.xml" coverage.xml
 
       - name: SonarCloud Scan
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1

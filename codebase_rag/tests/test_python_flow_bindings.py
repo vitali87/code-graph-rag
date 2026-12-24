@@ -58,49 +58,36 @@ def _reaching(source: str) -> dict[str, list[str]]:
 
 
 class TestReaching:
-    def test_a_later_binding_replaces_an_earlier_one_on_its_path(self) -> None:
-        got = _reaching("a = b = f1\nb()\na = b = f2\na()\n")
-        assert got == {"b()@2": ["assign@1"], "a()@4": ["assign@3"]}
-
-    def test_branches_merge_and_an_exhaustive_if_kills_the_entry_binding(
-        self,
-    ) -> None:
+    def test_sequential_branch_loop_return_try_unpacking_and_parameters(self) -> None:
+        assert _reaching("a = b = f1\nb()\na = b = f2\na()\n") == {
+            "b()@2": ["assign@1"],
+            "a()@4": ["assign@3"],
+        }
         both = "c = A()\nif x:\n    c = B()\nelse:\n    c = C()\nc.m()\n"
         one = "c = A()\nif x:\n    c = B()\nc.m()\n"
         assert _reaching(both)["c.m()@6"] == ["assign@3", "assign@5"]
         assert _reaching(one)["c.m()@4"] == ["assign@1", "assign@3"]
 
-    def test_a_loop_carries_its_body_back_to_its_head(self) -> None:
-        got = _reaching("a = f1\nfor i in xs:\n    a()\n    a = f2\na()\n")
-        assert got["a()@3"] == ["assign@1", "assign@4"]
-        assert got["a()@5"] == ["assign@1", "assign@4"]
+        loop = _reaching("a = f1\nfor i in xs:\n    a()\n    a = f2\na()\n")
+        assert loop["a()@3"] == ["assign@1", "assign@4"]
+        assert loop["a()@5"] == ["assign@1", "assign@4"]
 
-    def test_a_path_that_returns_contributes_nothing_after_it(self) -> None:
-        got = _reaching("a = f1\nif x:\n    a = f2\n    return\na()\n")
-        assert got["a()@5"] == ["assign@1"]
+        assert _reaching("a = f1\nif x:\n    a = f2\n    return\na()\n")["a()@5"] == [
+            "assign@1"
+        ]
+        assert _reaching("a = f1\ntry:\n    a = f2\n    g()\nexcept E:\n    a()\n")[
+            "a()@6"
+        ] == ["assign@1", "assign@3"]
 
-    def test_a_handler_sees_every_state_of_its_try(self) -> None:
-        source = "a = f1\ntry:\n    a = f2\n    g()\nexcept E:\n    a()\n"
-        assert _reaching(source)["a()@6"] == ["assign@1", "assign@3"]
+        unpacked = _reaching("a, *b, c = f1, f2, f3, f4\na()\nc()\nd, e = e, d\n")
+        assert unpacked["a()@2"] == ["assign@1"]
+        assert unpacked["c()@3"] == ["assign@1"]
 
-    def test_unpacking_pairs_targets_with_values_around_a_star(self) -> None:
-        got = _reaching("a, *b, c = f1, f2, f3, f4\na()\nc()\nd, e = e, d\n")
-        assert got["a()@2"] == ["assign@1"]
-        assert got["c()@3"] == ["assign@1"]
-
-    def test_a_walrus_binds_where_it_is_evaluated(self) -> None:
-        assert _reaching("a = f1\nif (a := f2):\n    a()\n")["a()@3"] == ["assign@2"]
-
-    def test_a_parameter_is_undecided_until_the_body_rebinds_it(self) -> None:
-        # Before the body binds `cb` the call sees the parameter, which this
-        # pass does not decide; after `cb = g` it sees that assignment, and
-        # past a branch that rebinds it on one arm only, both.
-        source = (
+        param_src = (
             "def f(cb):\n    cb()\n    cb = g\n    cb()\n"
             "def h(cb):\n    if x:\n        cb = g\n    cb()\n"
         )
-        root = _parse(source)
-        f, h = root.named_children
+        f, h = _parse(param_src).named_children
         f_calls = [n for n in _walk(f) if n.type == cs.TS_PY_CALL]
         flow = FlowBindings.of(f)
         assert flow.at(f_calls[0]) is None
@@ -111,44 +98,41 @@ class TestReaching:
             BindingKind.ASSIGN,
         }
 
-    def test_an_irrefutable_case_leaves_no_path_on_which_none_ran(self) -> None:
-        source = "a = f1\nmatch v:\n    case _:\n        a = f2\na()\n"
-        assert _reaching(source)["a()@5"] == ["assign@4"]
-        guarded = "a = f1\nmatch v:\n    case _ if c:\n        a = f2\na()\n"
-        assert _reaching(guarded)["a()@5"] == ["assign@1", "assign@4"]
+    def test_walrus_match_short_circuit_comprehension_finally_and_global(self) -> None:
+        assert _reaching("a = f1\nif (a := f2):\n    a()\n")["a()@3"] == ["assign@2"]
+        assert _reaching("a = f1\nmatch v:\n    case _:\n        a = f2\na()\n")[
+            "a()@5"
+        ] == ["assign@4"]
+        assert _reaching("a = f1\nmatch v:\n    case _ if c:\n        a = f2\na()\n")[
+            "a()@5"
+        ] == ["assign@1", "assign@4"]
+        assert _reaching("a = f1\nmatch v:\n    case _ if (a := f2):\n        a()\n")[
+            "a()@4"
+        ] == ["assign@3"]
 
-    def test_a_case_guard_runs_before_its_body(self) -> None:
-        source = "a = f1\nmatch v:\n    case _ if (a := f2):\n        a()\n"
-        assert _reaching(source)["a()@4"] == ["assign@3"]
+        for expr in (
+            "flag and (a := f2)",
+            "flag or (a := f2)",
+            "(a := f2) if flag else 0",
+        ):
+            assert _reaching(f"a = f1\n{expr}\na()\n")["a()@3"] == [
+                "assign@1",
+                "assign@2",
+            ], expr
 
-    @pytest.mark.parametrize(
-        "expression",
-        ["flag and (a := f2)", "flag or (a := f2)", "(a := f2) if flag else 0"],
-    )
-    def test_an_operand_that_may_not_run_joins_the_path_that_skips_it(
-        self, expression: str
-    ) -> None:
-        got = _reaching(f"a = f1\n{expression}\na()\n")
-        assert got["a()@3"] == ["assign@1", "assign@2"]
-
-    def test_a_walrus_in_a_comprehension_binds_the_enclosing_name(self) -> None:
-        # The comprehension may iterate zero times, so the earlier binding
-        # still reaches; its own target does not outlive it.
-        got = _reaching("a = f1\n[(a := f2) for a2 in xs]\na()\n")
-        assert got["a()@3"] == ["assign@1", "assign@2"]
-
-    def test_finally_runs_on_the_way_out_of_a_loop(self) -> None:
-        source = (
+        assert _reaching("a = f1\n[(a := f2) for a2 in xs]\na()\n")["a()@3"] == [
+            "assign@1",
+            "assign@2",
+        ]
+        assert _reaching(
             "a = f1\nfor i in xs:\n    try:\n        break\n"
             "    finally:\n        a = f2\na()\n"
-        )
-        assert _reaching(source)["a()@7"] == ["assign@1", "assign@6"]
+        )["a()@7"] == ["assign@1", "assign@6"]
 
-    def test_a_global_name_is_never_decided_here(self) -> None:
-        source = "def f():\n    global a\n    a = f1\n    a()\n"
-        root = _parse(source)
-        flow = FlowBindings.of(root.named_children[0])
-        assert "a" not in flow.tracked
+        global_flow = FlowBindings.of(
+            _parse("def f():\n    global a\n    a = f1\n    a()\n").named_children[0]
+        )
+        assert "a" not in global_flow.tracked
 
 
 def _walk(node: Node) -> list[Node]:
@@ -223,54 +207,50 @@ CLASSES = (
 
 
 class TestEdges:
-    def test_each_call_goes_to_the_function_bound_before_it(
+    def test_rebound_unpacked_and_branch_killed_calls_resolve(
         self, tmp_path: Path
     ) -> None:
-        source = (
-            "def f1():\n    pass\ndef f2():\n    pass\n"
-            "a = b = f1\nb()\na = b = f2\na()\n"
-        )
-        assert _calls(tmp_path, {"main.py": source})["main"] == {"main.f1", "main.f2"}
-
-    def test_a_receiver_rebound_on_every_arm_loses_its_first_class(
-        self, tmp_path: Path
-    ) -> None:
-        source = CLASSES + (
-            "def use(x):\n"
-            "    c = A()\n"
-            "    if x:\n        c = B()\n"
-            "    else:\n        c = C()\n"
-            "    c.m()\n"
-        )
-        calls = _calls(tmp_path, {"main.py": source})["main.use"]
-        assert {"main.B.m", "main.C.m"} <= calls
-        assert "main.A.m" not in calls
-
-    def test_unpacked_and_copied_callables_resolve(self, tmp_path: Path) -> None:
-        source = (
-            "def f1():\n    pass\ndef f2():\n    pass\n"
-            "a, b = f1, f2\na()\n"
-            "v1 = f1\nv2 = v1\nv1 = f2\nv2()\n"
-        )
-        assert _calls(tmp_path, {"main.py": source})["main"] == {"main.f1"}
-
-    def test_a_parameter_keeps_its_flat_resolution(self, tmp_path: Path) -> None:
-        source = "def g():\n    pass\ndef use(cb):\n    cb()\n    cb = g\n    cb()\n"
-        # The first call sees the parameter, which nothing here types; only
-        # the second is decided by its binding.
-        assert "main.g" in _calls(tmp_path, {"main.py": source}).get("main.use", set())
-
-    def test_a_lone_binding_resolves_as_the_flat_map_does(self, tmp_path: Path) -> None:
-        # One binding is what the flat map already holds, so the flow pass
-        # must not touch it: these are the edges cgr gave before it existed
-        # (the value's class, not the annotation's).
-        source = CLASSES + (
-            "def make():\n    return B()\ndef use():\n    c: A = make()\n    c.m()\n"
-        )
-        assert _calls(tmp_path, {"main.py": source})["main.use"] == {
-            "main.B.m",
-            "main.make",
+        files = {
+            "seq.py": (
+                "def f1():\n    pass\ndef f2():\n    pass\n"
+                "a = b = f1\nb()\na = b = f2\na()\n"
+            ),
+            "branch.py": CLASSES
+            + (
+                "def use(x):\n"
+                "    c = A()\n"
+                "    if x:\n        c = B()\n"
+                "    else:\n        c = C()\n"
+                "    c.m()\n"
+            ),
+            "unpack.py": (
+                "def f1():\n    pass\ndef f2():\n    pass\n"
+                "a, b = f1, f2\na()\n"
+                "v1 = f1\nv2 = v1\nv1 = f2\nv2()\n"
+            ),
         }
+        calls = _calls(tmp_path, files)
+        assert calls["seq"] == {"seq.f1", "seq.f2"}
+        assert {"branch.B.m", "branch.C.m"} <= calls["branch.use"]
+        assert "branch.A.m" not in calls["branch.use"]
+        assert calls["unpack"] == {"unpack.f1"}
+
+    def test_parameter_and_lone_binding_fall_back_to_flat_resolution(
+        self, tmp_path: Path
+    ) -> None:
+        files = {
+            "param.py": (
+                "def g():\n    pass\ndef use(cb):\n    cb()\n    cb = g\n    cb()\n"
+            ),
+            "lone.py": CLASSES
+            + (
+                "def make():\n    return B()\n"
+                "def use():\n    c: A = make()\n    c.m()\n"
+            ),
+        }
+        calls = _calls(tmp_path, files)
+        assert "param.g" in calls.get("param.use", set())
+        assert calls["lone.use"] == {"lone.B.m", "lone.make"}
 
 
 RESPONSES = (
@@ -282,50 +262,34 @@ RESPONSES = (
 
 
 class TestMemberReads:
-    # A property read is an attribute, not a call; the bindings that reach
-    # its receiver decide it all the same (django's
-    # test_conditional_content_removal reads `res.content` after each of
-    # several `res = HttpResponse(...)` / `res = StreamingHttpResponse(...)`).
-    def test_a_property_read_goes_to_the_class_bound_before_it(
-        self, tmp_path: Path
-    ) -> None:
-        source = RESPONSES + (
-            "def use():\n"
-            "    res = Response()\n    res.content\n"
-            "    res = Streaming()\n    res.content\n"
-        )
-        calls = _calls(tmp_path, {"main.py": source})["main.use"]
-        assert {"main.Response.content", "main.Streaming.content"} <= calls
-
-    def test_a_property_passed_as_an_argument_reads_the_same_way(
+    def test_flow_sensitive_property_reads_and_flat_fallback(
         self, tmp_path: Path
     ) -> None:
         source = RESPONSES + (
             "def check(value):\n    pass\n"
-            "def use():\n"
+            "def direct():\n"
+            "    res = Response()\n    res.content\n"
+            "    res = Streaming()\n    res.content\n"
+            "def as_arg():\n"
             "    res = Response()\n    check(res.content)\n"
             "    res = Streaming()\n    check(res.content)\n"
+            "def lone_bind(res: Response = None):\n"
+            "    res = Streaming()\n    res.content\n"
+            "def with_param(res: Response = None):\n"
+            "    if res is None:\n        res = Streaming()\n    res.content\n"
         )
-        calls = _calls(tmp_path, {"main.py": source})["main.use"]
-        assert {"main.Response.content", "main.Streaming.content"} <= calls
-
-    @pytest.mark.parametrize(
-        "body",
-        [
-            # One binding: the flat map's answer.
-            "    res = Streaming()\n    res.content\n",
-            # A parameter reaches the read, which nothing here types.
-            "    if res is None:\n        res = Streaming()\n    res.content\n",
-        ],
-    )
-    def test_a_read_this_cannot_decide_keeps_the_flat_answer(
-        self, tmp_path: Path, body: str
-    ) -> None:
-        source = RESPONSES + f"def use(res: Response = None):\n{body}"
-        calls = _calls(tmp_path, {"main.py": source}).get("main.use", set())
-        assert calls & {"main.Response.content", "main.Streaming.content"} == {
-            "main.Streaming.content"
-        }
+        calls = _calls(tmp_path, {"main.py": source})
+        assert {"main.Response.content", "main.Streaming.content"} <= calls[
+            "main.direct"
+        ]
+        assert {"main.Response.content", "main.Streaming.content"} <= calls[
+            "main.as_arg"
+        ]
+        for fn in ("main.lone_bind", "main.with_param"):
+            assert calls.get(fn, set()) & {
+                "main.Response.content",
+                "main.Streaming.content",
+            } == {"main.Streaming.content"}, fn
 
 
 MANAGERS = (
@@ -342,67 +306,53 @@ MANAGERS = (
 
 
 class TestWithProtocol:
-    def test_entering_calls_enter_and_exit_through_the_bases(
+    def test_sync_async_rebound_and_external_with_protocol_edges(
         self, tmp_path: Path
     ) -> None:
-        source = MANAGERS + "def use():\n    with Child() as c:\n        c.run()\n"
-        assert _calls(tmp_path, {"main.py": source})["main.use"] == {
+        source = (
+            "import contextlib\n"
+            + MANAGERS
+            + (
+                "def enter_child():\n    with Child() as c:\n        c.run()\n"
+                "def only_enter(lock: Child):\n    with lock:\n        pass\n"
+                "def rebound():\n    m = Child()\n    with m:\n        pass\n    m = Base()\n"
+                "async def enter_async():\n    async with Async():\n        pass\n"
+                "def external(lock):\n"
+                "    with open('f'):\n        pass\n"
+                "    with lock:\n        pass\n"
+                "    with contextlib.suppress(KeyError):\n        pass\n"
+            )
+        )
+        calls = _calls(tmp_path, {"main.py": source})
+        assert calls["main.enter_child"] == {
             "main.Child.__enter__",
             "main.Base.__exit__",
             "main.Child.run",
         }
-
-    def test_a_body_that_only_enters_a_manager_calls_its_dunders(
-        self, tmp_path: Path
-    ) -> None:
-        # No call anywhere in the file: the with statement is itself one of
-        # the body's call nodes, so the protocol pass still runs.
-        source = MANAGERS + "def use(lock: Child):\n    with lock:\n        pass\n"
-        assert _calls(tmp_path, {"main.py": source})["main.use"] == {
+        assert calls["main.only_enter"] == {
             "main.Child.__enter__",
             "main.Base.__exit__",
         }
-
-    def test_a_rebound_manager_is_the_one_bound_at_the_with(
-        self, tmp_path: Path
-    ) -> None:
-        source = MANAGERS + (
-            "def use():\n    m = Child()\n    with m:\n        pass\n    m = Base()\n"
+        assert "main.Child.__enter__" in calls["main.rebound"]
+        assert "main.Base.__enter__" not in calls["main.rebound"]
+        assert calls["main.enter_async"] == {
+            "main.Async.__aenter__",
+            "main.Async.__aexit__",
+        }
+        assert not any(
+            c.endswith(("__enter__", "__exit__"))
+            for c in calls.get("main.external", set())
         )
-        calls = _calls(tmp_path, {"main.py": source})["main.use"]
-        assert "main.Child.__enter__" in calls
-        assert "main.Base.__enter__" not in calls
 
     def test_a_protocol_edge_is_sited_at_its_with(self, tmp_path: Path) -> None:
         source = MANAGERS + (
             "def helper():\n    pass\n"
-            # The call after the with is the last call node the body's
-            # pass visits; the protocol edges must not take its site.
             "def use():\n    with Child():\n        pass\n    helper()\n"
         )
         with_line = source.splitlines().index("    with Child():") + 1
         sites = _sites(tmp_path, {"main.py": source})
         assert sites[("main.use", "main.Child.__enter__")] == {with_line}
         assert sites[("main.use", "main.Base.__exit__")] == {with_line}
-
-    def test_async_with_calls_the_async_pair(self, tmp_path: Path) -> None:
-        source = MANAGERS + "async def use():\n    async with Async():\n        pass\n"
-        assert _calls(tmp_path, {"main.py": source})["main.use"] == {
-            "main.Async.__aenter__",
-            "main.Async.__aexit__",
-        }
-
-    @pytest.mark.parametrize(
-        "manager", ["open('f')", "lock", "contextlib.suppress(KeyError)"]
-    )
-    def test_a_manager_the_project_does_not_define_adds_nothing(
-        self, tmp_path: Path, manager: str
-    ) -> None:
-        source = (
-            f"import contextlib\ndef use(lock):\n    with {manager}:\n        pass\n"
-        )
-        calls = _calls(tmp_path, {"main.py": source}).get("main.use", set())
-        assert not any(c.endswith(("__enter__", "__exit__")) for c in calls)
 
 
 class _ResolutionIngestor(_CapturingIngestor):
@@ -453,27 +403,13 @@ SHAPES = (
 class TestUnionAndMultiTargetResolution:
     """Issue #3639 / #2842: union-annotated parameters and non-exact multi-target edges."""
 
-    @pytest.mark.parametrize(
-        "annotation",
-        ["Circle | Square", "Union[Circle, Square]", "Circle | Square | None"],
-        ids=["pep604", "typing-union", "pep604-with-none"],
-    )
-    def test_union_annotated_parameter_emits_overload_edges_for_each_member(
-        self, tmp_path: Path, annotation: str
-    ) -> None:
-        source = SHAPES + f"def total(s: {annotation}):\n    return s.area()\n"
-        res = _call_resolutions(tmp_path, {"shapes.py": source})
-        assert res[("shapes.total", "shapes.Circle.area")] == {
-            cs.EdgeResolution.OVERLOAD.value
-        }
-        assert res[("shapes.total", "shapes.Square.area")] == {
-            cs.EdgeResolution.OVERLOAD.value
-        }
-
-    def test_rebound_receiver_and_unknown_factory_branch_are_overload_not_exact(
+    def test_union_annotations_branches_and_single_target_resolutions(
         self, tmp_path: Path
     ) -> None:
         source = SHAPES + (
+            "def pep604(s: Circle | Square):\n    return s.area()\n\n"
+            "def typing_union(s: Union[Circle, Square]):\n    return s.area()\n\n"
+            "def pep604_none(s: Circle | Square | None):\n    return s.area()\n\n"
             "def if_else(c: bool):\n"
             "    s = Circle() if c else Square()\n"
             "    return s.area()\n\n"
@@ -487,28 +423,30 @@ class TestUnionAndMultiTargetResolution:
             "def unknown_factory_then_branch(c: bool, factory):\n"
             "    s = factory()\n"
             "    if c:\n        s = Square()\n"
-            "    return s.area()\n"
-        )
-        res = _call_resolutions(tmp_path, {"shapes.py": source})
-        for fn in ("if_else", "branch_rebind", "param_rebind"):
-            assert res[(f"shapes.{fn}", "shapes.Circle.area")] == {
-                cs.EdgeResolution.OVERLOAD.value
-            }
-            assert res[(f"shapes.{fn}", "shapes.Square.area")] == {
-                cs.EdgeResolution.OVERLOAD.value
-            }
-        assert res[("shapes.unknown_factory_then_branch", "shapes.Square.area")] == {
-            cs.EdgeResolution.OVERLOAD.value
-        }
-
-    def test_single_effective_target_stays_exact(self, tmp_path: Path) -> None:
-        source = SHAPES + (
+            "    return s.area()\n\n"
             "def opt_param(s: Optional[Circle]):\n    return s.area()\n\n"
             "def pipe_none(s: Circle | None):\n    return s.area()\n\n"
             "def straight_line():\n    s = Circle()\n    s = Square()\n    return s.area()\n\n"
             "def shared_base(s: Circle | Square):\n    return s.common()\n"
         )
         res = _call_resolutions(tmp_path, {"shapes.py": source})
+        for fn in (
+            "pep604",
+            "typing_union",
+            "pep604_none",
+            "if_else",
+            "branch_rebind",
+            "param_rebind",
+        ):
+            assert res[(f"shapes.{fn}", "shapes.Circle.area")] == {
+                cs.EdgeResolution.OVERLOAD.value
+            }, fn
+            assert res[(f"shapes.{fn}", "shapes.Square.area")] == {
+                cs.EdgeResolution.OVERLOAD.value
+            }, fn
+        assert res[("shapes.unknown_factory_then_branch", "shapes.Square.area")] == {
+            cs.EdgeResolution.OVERLOAD.value
+        }
         assert res[("shapes.opt_param", "shapes.Circle.area")] == {
             cs.EdgeResolution.EXACT.value
         }
@@ -541,14 +479,13 @@ class TestUnionAndMultiTargetResolution:
         (repo / "shapes.py").write_text(source, encoding="utf-8")
         parsers, queries = load_parsers()
         store = _StatefulIngestor()
-        updater = GraphUpdater(
+        GraphUpdater(
             ingestor=store,
             repo_path=repo,
             parsers=parsers,
             queries=queries,
             project_name=PROJECT,
-        )
-        updater.run(force=True)
+        ).run(force=True)
         with pytest.raises(RenameRefused):
             rename(
                 repo,
@@ -560,10 +497,10 @@ class TestUnionAndMultiTargetResolution:
             )
         assert (repo / "shapes.py").read_text(encoding="utf-8") == source
 
-    def test_typed_self_union_attribute_and_loop_and_callable_fields(
+    def test_typed_self_union_attribute_loop_and_callable_field_fallbacks(
         self, tmp_path: Path
     ) -> None:
-        source = (
+        cases_src = (
             "class A:\n    def m(self) -> int:\n        return 1\n\n"
             "class B:\n    def m(self) -> int:\n        return 2\n\n"
             "class C:\n    def m(self) -> int:\n        return 3\n\n"
@@ -593,29 +530,7 @@ class TestUnionAndMultiTargetResolution:
             "        cfg = SecondCfg(on_second)\n"
             "    cfg.handler()\n"
         )
-        res = _call_resolutions(tmp_path, {"cases.py": source})
-        # Typed self with union attribute resolves both members as overload.
-        assert res[("cases.Runner.go", "cases.A.m")] == {
-            cs.EdgeResolution.OVERLOAD.value
-        }
-        assert res[("cases.Runner.go", "cases.B.m")] == {
-            cs.EdgeResolution.OVERLOAD.value
-        }
-        # Loop binding type from flat map survives alongside flow bindings.
-        for cls in ("A", "B", "C"):
-            assert res[("cases.with_loop", f"cases.{cls}.m")] == {
-                cs.EdgeResolution.OVERLOAD.value
-            }
-        # Rebound receivers invoking callable fields preserve both callbacks.
-        assert ("cases.with_callbacks", "cases.on_first") in res
-        assert res[("cases.with_callbacks", "cases.on_second")] == {
-            cs.EdgeResolution.OVERLOAD.value
-        }
-
-    def test_callable_field_fallback_for_unrelated_union_member_is_not_exact(
-        self, tmp_path: Path
-    ) -> None:
-        source = (
+        fallback_src = (
             "def on_first() -> None:\n    pass\n\n"
             "class FirstCfg:\n"
             "    def __init__(self, handler) -> None:\n"
@@ -627,7 +542,22 @@ class TestUnionAndMultiTargetResolution:
             "def run(cfg: FirstCfg | DynamicCfg) -> None:\n"
             "    cfg.handler()\n"
         )
-        res = _call_resolutions(tmp_path, {"fallback.py": source})
-        assert res[("fallback.run", "fallback.on_first")] == {
+        res = _call_resolutions(tmp_path / "cases", {"cases.py": cases_src})
+        assert res[("cases.Runner.go", "cases.A.m")] == {
+            cs.EdgeResolution.OVERLOAD.value
+        }
+        assert res[("cases.Runner.go", "cases.B.m")] == {
+            cs.EdgeResolution.OVERLOAD.value
+        }
+        for cls in ("A", "B", "C"):
+            assert res[("cases.with_loop", f"cases.{cls}.m")] == {
+                cs.EdgeResolution.OVERLOAD.value
+            }
+        assert ("cases.with_callbacks", "cases.on_first") in res
+        assert res[("cases.with_callbacks", "cases.on_second")] == {
+            cs.EdgeResolution.OVERLOAD.value
+        }
+        fb_res = _call_resolutions(tmp_path / "fallback", {"fallback.py": fallback_src})
+        assert fb_res[("fallback.run", "fallback.on_first")] == {
             cs.EdgeResolution.OVERLOAD.value
         }

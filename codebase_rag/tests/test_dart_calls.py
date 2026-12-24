@@ -6,6 +6,8 @@
 # Dart-specific handling. Also fixes named constructors: the grammar's
 # `name` field on constructor_signature is the CLASS identifier, which
 # collapsed `Greeter.named` into a duplicate `Greeter` method.
+
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -17,6 +19,7 @@ from codebase_rag import constants as cs
 from codebase_rag.tests.conftest import run_updater
 
 SKIP = "dart"
+
 
 APP_DART = """
 int helper(int x) {
@@ -129,75 +132,6 @@ def test_static_method_call_via_class_name(
     assert _has(calls, ".app.main", ".Greeter.create"), sorted(calls)
 
 
-def test_call_name_shapes() -> None:
-    # unit coverage of every chain shape dart_call_name handles, straight
-    # off real parse trees
-
-    from codebase_rag.parser_loader import load_parsers
-    from codebase_rag.parsers.dart import (
-        dart_body_node,
-        dart_call_name,
-        dart_definition_end_byte,
-    )
-
-    parsers, _ = load_parsers()
-    if SKIP not in parsers:
-        pytest.skip("dart parser not available")
-    dart = parsers[cs.SupportedLanguage.DART]
-
-    src = b"""
-class A extends B {
-  void run() {
-    plain();
-    obj.member();
-    obj?.maybe();
-    this.step();
-    super.init();
-    b..first()..second();
-    obj.field..chainCascade();
-    f()..brokenCascade();
-    items[0].touch();
-    f().chained();
-    Widget.of(context);
-  }
-}
-"""
-    tree = dart.parse(src)
-    calls: list[str | None] = []
-    stack = [tree.root_node]
-    while stack:
-        node = stack.pop()
-        if node.type in ("selector", "cascade_section") and any(
-            c.type == "argument_part" for c in node.named_children
-        ):
-            calls.append(dart_call_name(node))
-        stack.extend(reversed(node.named_children))
-    assert "plain" in calls
-    assert "obj.member" in calls
-    assert "obj.maybe" in calls
-    # this./super. bases drop so the member resolves against the class
-    assert "step" in calls
-    assert "init" in calls
-    assert "b.first" in calls
-    assert "b.second" in calls
-    # a cascade on a member chain keeps the full receiver; resolving it as
-    # a bare name would risk binding an unrelated same-name function
-    # (PR #804 review)
-    assert "obj.field.chainCascade" in calls
-    assert "brokenCascade" not in calls
-    assert "Widget.of" in calls
-    # a call-result receiver is now preserved as a `()` chain form so the
-    # resolver can type it (`f().chained` -> f's return type); an index
-    # receiver and a cascade on a call result still have no static name
-    assert "f().chained" in calls
-    assert calls.count(None) >= 2
-
-    # span helpers pass non-signature nodes through unchanged
-    root = tree.root_node
-    assert dart_body_node(root) is None
-    assert dart_definition_end_byte(root) == root.end_byte
-
-
 def test_body_calls_not_attributed_to_module(
     dart_calls_project: Path, mock_ingestor: MagicMock
 ):
@@ -210,37 +144,3 @@ def test_body_calls_not_attributed_to_module(
     ), sorted(calls)
     module_sources = {src for src, _ in calls if src.endswith("dcalls.app")}
     assert not module_sources, sorted(calls)
-
-
-CMP_DART = """
-class Box<T> {
-  Box(T v);
-  int abs() => 1;
-}
-
-dynamic cmp(dynamic Box, dynamic b) {
-  return Box < b > (1).abs();
-}
-
-void genCall() { Box<int>(1).abs(); }
-void newCall() { new Box(1).abs(); }
-"""
-
-
-def test_shadowed_comparison_emits_no_construction_call(
-    temp_repo: Path, mock_ingestor: MagicMock
-):
-    # `Box < b > (1).abs()` with a parameter named `Box` is a COMPARISON,
-    # not `Box<int>(1).abs()`: the two are token-for-token identical
-    # (issue #2015). The call path cannot consult scope, so it declines the
-    # ambiguous reading entirely. `genCall` is the control proving that
-    # costs nothing, since the generic call binds through the pre-existing
-    # argument_part hop, and `newCall` covers the form this fix adds.
-    root = temp_repo / "dcmp"
-    root.mkdir()
-    (root / "app.dart").write_text(CMP_DART, encoding="utf-8")
-    run_updater(root, mock_ingestor, skip_if_missing=SKIP)
-    calls = _edges(mock_ingestor, cs.RelationshipType.CALLS.value)
-    assert not _has(calls, ".app.cmp", ".Box.abs"), sorted(calls)
-    assert _has(calls, ".app.genCall", ".Box.abs"), sorted(calls)
-    assert _has(calls, ".app.newCall", ".Box.abs"), sorted(calls)

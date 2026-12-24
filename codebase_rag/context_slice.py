@@ -281,17 +281,6 @@ def _resolve_free_text(
     return _Resolution(None, {}, [], None, reason)
 
 
-def resolve_target(
-    fetch_all: QueryFn,
-    project: str,
-    target: str,
-    search: Searcher | None,
-) -> tuple[str | None, dict[str, float]]:
-    """(qualified name, similarity by qualified name for free text)."""
-    res = _resolve_target_detail(fetch_all, project, target, search)
-    return res.qn, res.scores
-
-
 # --- candidates -----------------------------------------------------------------
 
 
@@ -412,7 +401,7 @@ def _type_pieces(
         why = (
             cs.CONTEXT_WHY_RETURNS
             if rel == cs.RelationshipType.RETURNS.value
-            else cs.CONTEXT_WHY_ACCEPTS
+            else "type it accepts"
         )
         start_line = start if isinstance(start, int) else 0
         end_line = end if isinstance(end, int) else start_line
@@ -440,7 +429,7 @@ def _test_pieces(
     fetch_all: QueryFn, project: str, qn: str, repo_root: Path | None
 ) -> list[_Candidate]:
     out: list[_Candidate] = []
-    reach = ReachIndex.build(fetch_all, project)
+    reach = ReachIndex.build(fetch_all, project, qn)
     for row in reach.tests_reaching(qn):
         # The span is in the reach index already; the source is read only
         # if the test can still fit, never one graph query per test.
@@ -726,9 +715,7 @@ def _default_source_warning(
         return source_warning
     stored = graph_query.stored_root_for(fetch_all, project)
     if stored:
-        return cs.CONTEXT_SOURCE_UNAVAILABLE_NO_ROOT.format(
-            project=project, stored_root=stored
-        )
+        return f"source not read: no local repository root matched {project} ({stored})"
     return None
 
 
@@ -791,10 +778,13 @@ def context(
     target_piece = _target_piece(definition, repo_root)
     if not source_unavailable and not target_piece.source:
         source_unavailable = True
-        warning = warning or cs.CONTEXT_SOURCE_FILE_MISSING_WARNING.format(
-            path=definition["path"] or qn,
-            repo_path=repo_root.resolve() if repo_root is not None else "",
-            project=project,
+        warning = (
+            warning
+            or "source not read: {path} is missing or unreadable under {repo_path} for {project}".format(
+                path=definition["path"] or qn,
+                repo_path=repo_root.resolve() if repo_root is not None else "",
+                project=project,
+            )
         )
     stored_root = (
         graph_query.stored_root_for(fetch_all, project)

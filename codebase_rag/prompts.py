@@ -20,7 +20,12 @@ from .cypher_queries import (
     CYPHER_EXAMPLE_SECURITY_ISSUES,
     CYPHER_EXAMPLE_TASKS,
 )
-from .graph_dialects import DIALECT_MEMGRAPH, DIALECT_NEO4J, DIALECT_SQLITE
+from .graph_dialects import (
+    DIALECT_ARCADEDB,
+    DIALECT_MEMGRAPH,
+    DIALECT_NEO4J,
+    DIALECT_SQLITE,
+)
 from .schema_builder import GRAPH_SCHEMA_DEFINITION
 from .tools.tool_descriptions import AgenticToolName
 from .types_defs import ToolNames
@@ -147,6 +152,7 @@ Path variables (`MATCH p = ...`), `nodes(p)`, `relationships(p)` and `shortestPa
 If a question cannot be expressed as a bounded Cypher pattern or as a single procedure call (e.g., "longest call chain in a graph with cycles"), return your best bounded approximation rather than an unbounded path query -- for example a bounded `[:CALLS*1..10]` with `ORDER BY ... LIMIT 1` -- and let the orchestrator post-process."""
 
 _ENGINE_DISPLAY_NAMES = {
+    DIALECT_ARCADEDB: "ArcadeDB",
     DIALECT_MEMGRAPH: "Memgraph",
     DIALECT_NEO4J: "Neo4j",
     DIALECT_SQLITE: "SQLite",
@@ -176,11 +182,23 @@ This deployment is Neo4j. Answer algorithmic questions (paths, cycles, reachabil
 If a question cannot be expressed as a bounded Cypher pattern (e.g., "longest call chain in a graph with cycles"), return your best bounded approximation rather than an unbounded path query -- for example a bounded `[:CALLS*1..10]` with `ORDER BY ... LIMIT 1` -- and let the orchestrator post-process."""
 
 
+_ARCADEDB_SECTIONS = """
+**2b. Graph Algorithms**
+
+Use bounded OpenCypher patterns on ArcadeDB. For reachability, match a path
+such as `(a)-[:CALLS*1..5]->(b)` and limit the results. For ranking, aggregate
+over the matched edges with `count`. Scope both endpoints to the project.
+Do not use procedure calls or write clauses. Only queries with a recognized
+read-only execution plan can run."""
+
+
 def build_cypher_query_rules(backend: str | None = None) -> str:
     """Section 2 plus the algorithm guidance the configured backend supports."""
     chosen = settings.GRAPH_BACKEND if backend is None else backend
     if chosen == DIALECT_MEMGRAPH:
         reachability, sections = _MAGE_UNBOUNDED_REACHABILITY, _MAGE_SECTIONS
+    elif chosen == DIALECT_ARCADEDB:
+        reachability, sections = "", _ARCADEDB_SECTIONS
     elif chosen == DIALECT_SQLITE:
         reachability, sections = _EMBEDDED_UNBOUNDED_REACHABILITY, _EMBEDDED_SECTIONS
     else:
@@ -460,7 +478,6 @@ Provide only the Cypher query.
 
 
 # Backwards-compatible default (no project scope injected)
-CYPHER_SYSTEM_PROMPT = build_cypher_system_prompt()
 
 
 def build_cypher_repair_request(question: str, failed_query: str, error: str) -> str:
@@ -561,7 +578,6 @@ You are a Cypher query generator for the graph database described below. You ONL
 
 
 # Backwards-compatible default (no project scope injected)
-LOCAL_CYPHER_SYSTEM_PROMPT = build_local_cypher_system_prompt()
 
 
 OPTIMIZATION_PROMPT = """

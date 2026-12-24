@@ -70,7 +70,15 @@ fn a_payload_reads_into_every_section() {
     let (facts, events) = read(&format!("progress\n\n{FULL}\n\n"));
     let facts = facts.unwrap();
     assert!(events.0.is_empty());
-    assert_eq!(facts.call_sites[&site("a.go", 3, 2, "F")].file, "b.go");
+    assert_eq!(
+        facts.call_sites[&site("a.go", 3, 2, "F")],
+        payload::Callee {
+            name: "F".into(),
+            file: "b.go".into(),
+            line: 1,
+            col: 5
+        }
+    );
     assert!(facts
         .external_sites
         .contains(&site("a.go", 4, 1, "Println")));
@@ -89,8 +97,18 @@ fn a_payload_reads_into_every_section() {
             },
         }]
     );
-    assert_eq!(facts.checked_files.len(), 2);
-    assert_eq!(facts.compared_types.len(), 1);
+    assert_eq!(
+        facts.checked_files.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["a.go", "b.go"]
+    );
+    assert_eq!(
+        facts.compared_types.iter().collect::<Vec<_>>(),
+        [&Position {
+            file: "a.go".into(),
+            line: 7,
+            col: 5
+        }]
+    );
 }
 
 #[test]
@@ -111,12 +129,30 @@ fn every_failure_refuses_the_whole_answer_with_pythons_error() {
         r#"{"implements": [{"file": "a", "line": 1, "col": 1, "ifile": "b", "iline": 1, "icol": NaN}]}"#,
         r#"{"implements": [{"file": "a", "line": 1, "col": 1, "ifile": "b", "iline": 1, "icol": Infinity}]}"#,
         r#"{"calls": []} trailing"#,
+        "panic: boom\n",
+        r#"{"checked": ["a.go", 7]}"#,
+        r#"{"compared": [{"file": "a.go"}]}"#,
     ] {
         let (facts, events) = read(stdout);
         assert!(facts.is_none(), "{stdout:?} was read");
         assert_eq!(events.keys(), vec![events::PARSE_FAILED], "{stdout:?}");
         assert_eq!(events.0[0].level, events::Level::Error);
     }
+}
+
+#[test]
+fn a_payload_without_sections_is_empty_facts() {
+    // An older helper build (a stale cached binary) may write no section:
+    // each defaults to empty rather than failing, and no file listed is no
+    // file type-checked, so every pair keeps the name match.
+    let (facts, events) = read("{}");
+    let facts = facts.unwrap();
+    assert!(events.0.is_empty());
+    assert!(facts.call_sites.is_empty());
+    assert!(facts.external_sites.is_empty());
+    assert!(facts.implements.is_empty());
+    assert!(facts.checked_files.is_empty());
+    assert!(facts.compared_types.is_empty());
 }
 
 #[test]
@@ -489,7 +525,10 @@ fn the_cache_is_keyed_by_the_helpers_floor() {
 #[cfg(unix)]
 fn fake_go(scratch: &Scratch, version: &str, build: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
-    let go = scratch.0.join("go");
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT_FAKE_GO: AtomicUsize = AtomicUsize::new(0);
+    let id = NEXT_FAKE_GO.fetch_add(1, Ordering::Relaxed);
+    let go = scratch.0.join(format!("go-{id}"));
     let script = format!(
         "#!/bin/sh\nif [ \"$1\" = env ]; then echo {version}; exit 0; fi\n\
          if [ \"$1\" = build ]; then out=\"$3\"; {build}; fi\nexit 1\n"
@@ -547,9 +586,12 @@ fn a_failed_build_is_remembered_and_not_retried() {
     let written = fs::read_to_string(&marker).unwrap();
     let cache = home.join("go_gotypes-1.27.2");
     let settings = build::go_settings(&build::host_build_env(&cache), &cache.join("src"));
-    assert!(written.starts_with(&format!(
-        r#"{{"go_version": "go1.27.2", "go_settings": "{settings}", "failed_at": "#
-    )));
+    assert!(
+        written.starts_with(&format!(
+            r#"{{"go_version": "go1.27.2", "go_settings": "{settings}", "failed_at": "#
+        )),
+        "unexpected marker: {written:?}"
+    );
     let mut again = Events::default();
     assert!(build::build_tool(&go, &helper, &home, &quick(), &mut again).is_none());
     assert_eq!(again.keys(), vec![events::BUILD_FAILED_EARLIER]);
@@ -1534,3 +1576,53 @@ fn an_anchor_under_a_dot_root_keeps_its_path() {
     );
     assert_eq!(posix_relative(Path::new("/r"), Path::new("/s")), None);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn spawning_a_script_retries_transient_etxtbsy_and_gives_up_when_held() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("etxtbsy");
+    let script = scratch.0.join("probe.sh");
+    fs::write(&script, "#!/bin/sh\necho ok\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // A writable descriptor held briefly (as a sibling thread's forked
+    // child holds one between fork and exec) clears before the retry
+    // budget runs out, so `process::run` still succeeds.
+    let held = fs::OpenOptions::new().write(true).open(&script).unwrap();
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(25));
+        drop(held);
+    });
+    let result = super::process::run(
+        &script,
+        &[],
+        None,
+        &Env::inherited(),
+        Duration::from_secs(5),
+    );
+    releaser.join().unwrap();
+    match result {
+        super::process::Finished::Exited { code, stdout, .. } => {
+            assert_eq!(code, 0);
+            assert_eq!(stdout, b"ok\n");
+        }
+        other => panic!("expected retry past transient ETXTBSY, got {other:?}"),
+    }
+
+    // A descriptor held past the deadline stops retrying and reports ETXTBSY.
+    let _still_open = fs::OpenOptions::new().write(true).open(&script).unwrap();
+    match super::process::run(
+        &script,
+        &[],
+        None,
+        &Env::inherited(),
+        Duration::from_millis(60),
+    ) {
+        super::process::Finished::NotStarted(error) => {
+            assert_eq!(error.raw_os_error(), Some(libc::ETXTBSY));
+        }
+        other => panic!("expected ETXTBSY while writable fd stays open, got {other:?}"),
+    }
+}
+

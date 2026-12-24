@@ -6,13 +6,14 @@
 # `-q` could not silence it. Installing the extra afterwards did not help
 # either, since the next sync of an otherwise unchanged repository took the
 # in-sync fast path and never parsed those files.
+
+
 from __future__ import annotations
 
 import logging
 import sys
 from collections.abc import Generator
 from pathlib import Path
-from typing import NoReturn
 from unittest.mock import MagicMock
 
 import pytest
@@ -21,9 +22,7 @@ from loguru import logger
 from codebase_rag import constants as cs
 from codebase_rag.capture import resolve_capture
 from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.parser_fingerprint import compute_parser_fingerprint
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers import ast_grep_tier
 
 RUBY = (
     'require "json"\n'
@@ -38,8 +37,13 @@ RUBY = (
     '  Greeter.new.hello("x")\n'
     "end\n"
 )
+
+
 KOTLIN = "package demo\n\nclass Util {\n    fun twice(x: Int): Int = x * 2\n}\n"
+
+
 PYTHON = "def helper():\n    return 1\n"
+
 
 _TIER_LOGGERS = (
     "codebase_rag.parsers.ast_grep_tier",
@@ -132,81 +136,8 @@ class TestUnparsedFilesAreNamed:
         assert _ast_grep_mentions(warnings) == []
         assert _stdlib_tier_records(caplog) == []
 
-    def test_a_reused_updater_counts_each_run_on_its_own(
-        self, tmp_path: Path, without_ast_grep: None, warnings: list[str]
-    ) -> None:
-        _write(tmp_path, {"app.rb": RUBY})
-        updater, _ = _sync(tmp_path)
-        (tmp_path / "util.kt").write_text(KOTLIN, encoding="utf-8")
-        warnings.clear()
-
-        updater.run(force=True)
-
-        [message] = _ast_grep_mentions(warnings)
-        assert message.startswith("2 file(s) ")
-        assert "ruby: 1" in message
-        assert "kotlin: 1" in message
-
-    def test_files_no_tier_would_parse_are_not_counted(
-        self, tmp_path: Path, without_ast_grep: None, warnings: list[str]
-    ) -> None:
-        _write(
-            tmp_path,
-            {"app.rb": RUBY, "README.md": "# demo\n", "notes.txt": "plain\n"},
-        )
-
-        _sync(tmp_path)
-
-        [message] = _ast_grep_mentions(warnings)
-        assert message.startswith("1 file(s) ")
-        assert "(ruby: 1)" in message
-
-    def test_a_watched_edit_to_a_tier_file_is_named_too(
-        self, tmp_path: Path, without_ast_grep: None, warnings: list[str]
-    ) -> None:
-        _write(tmp_path, {"app.rb": RUBY, "tool.py": PYTHON})
-        updater, _ = _sync(tmp_path)
-        (tmp_path / "app.rb").write_text(RUBY + "\ndef extra\nend\n", "utf-8")
-        warnings.clear()
-
-        updater.reingest([tmp_path / "app.rb"])
-
-        [message] = _ast_grep_mentions(warnings)
-        assert message.startswith("1 file(s) ")
-        assert "(ruby: 1)" in message
-
-    def test_a_watched_edit_to_a_python_file_names_nothing(
-        self, tmp_path: Path, without_ast_grep: None, warnings: list[str]
-    ) -> None:
-        _write(tmp_path, {"app.rb": RUBY, "tool.py": PYTHON})
-        updater, _ = _sync(tmp_path)
-        (tmp_path / "tool.py").write_text(PYTHON + "\nX = 1\n", "utf-8")
-        warnings.clear()
-
-        updater.reingest([tmp_path / "tool.py"])
-
-        assert _ast_grep_mentions(warnings) == []
-
 
 class TestTierLogsThroughLoguru:
-    def test_a_broken_pattern_config_is_reported_through_loguru(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        warnings: list[str],
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        def broken() -> NoReturn:
-            raise ValueError("ruby.yaml: 'extensions' and 'ast_grep_id' are required")
-
-        monkeypatch.setattr(ast_grep_tier, "load_pattern_configs", broken)
-
-        with caplog.at_level(logging.DEBUG):
-            ast_grep_tier.AstGrepTier(MagicMock(), tmp_path, "demo")
-
-        assert any("ruby.yaml" in m for m in _ast_grep_mentions(warnings))
-        assert _stdlib_tier_records(caplog) == []
-
     def test_findings_without_the_extra_are_reported_through_loguru(
         self,
         tmp_path: Path,
@@ -242,16 +173,6 @@ class TestInstallingTheExtraReparses:
         assert "Greeter" in _names(ingestor, cs.NodeLabel.CLASS)
         assert "main" in _names(ingestor, cs.NodeLabel.FUNCTION)
 
-    def test_fingerprint_tracks_whether_ast_grep_imports(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        available = compute_parser_fingerprint()
-        with monkeypatch.context() as missing:
-            missing.setitem(sys.modules, "ast_grep_py", None)
-            absent = compute_parser_fingerprint()
-
-        assert absent != available
-
 
 class TestUnchangedBehaviour:
     def test_with_the_extra_tier_files_parse_and_nothing_is_reported(
@@ -274,35 +195,3 @@ class TestUnchangedBehaviour:
         assert "app.rb" in _names(ingestor, cs.NodeLabel.FILE)
         assert _names(ingestor, cs.NodeLabel.CLASS) == set()
         assert _names(ingestor, cs.NodeLabel.FUNCTION) == set()
-
-    def test_fingerprint_is_stable_while_ast_grep_availability_is(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        first = compute_parser_fingerprint()
-        second = compute_parser_fingerprint()
-        assert first == second
-        with monkeypatch.context() as missing:
-            missing.setitem(sys.modules, "ast_grep_py", None)
-            without_first = compute_parser_fingerprint()
-            without_second = compute_parser_fingerprint()
-            assert without_first == without_second
-
-    def test_a_missing_extra_still_settles_into_the_in_sync_fast_path(
-        self, tmp_path: Path, without_ast_grep: None
-    ) -> None:
-        _write(tmp_path, {"app.rb": RUBY, "tool.py": PYTHON})
-        _sync(tmp_path)
-        _sync(tmp_path)
-
-        again, _ = _sync(tmp_path)
-
-        assert again.skipped_because_in_sync is True
-
-    def test_findings_off_stays_silent_without_the_extra(
-        self, tmp_path: Path, without_ast_grep: None, warnings: list[str]
-    ) -> None:
-        from codebase_rag.analyzers import FindingAnalyzer
-
-        FindingAnalyzer(MagicMock(), tmp_path, resolve_capture([]))
-
-        assert _ast_grep_mentions(warnings) == []

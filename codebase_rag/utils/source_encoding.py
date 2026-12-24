@@ -26,7 +26,6 @@ from typing import NamedTuple
 from loguru import logger
 
 from .. import constants as cs
-from .. import logs as ls
 
 _CODING_COOKIE = re.compile(cs.PY_CODING_COOKIE_PATTERN)
 _BLANK_OR_COMMENT_LINE = re.compile(cs.PY_CODING_BLANK_LINE_PATTERN)
@@ -94,7 +93,9 @@ def _declared_codec(source: bytes, path: Path) -> str | None:
         # after a BOM are UTF-8 whatever the comment says.
         cookie = _coding_cookie(source[len(codecs.BOM_UTF8) :])
         if cookie is not None and not _is_utf8(cookie):
-            logger.warning(ls.PY_ENCODING_BOM_CONFLICT.format(path=path, codec=cookie))
+            logger.warning(
+                f"{path}: a UTF-8 byte-order mark overrides the declared encoding {cookie!r}; reading it as UTF-8"
+            )
         return cs.ENCODING_UTF8_SIG
     if (cookie := _coding_cookie(source)) is None:
         return None
@@ -102,7 +103,9 @@ def _declared_codec(source: bytes, path: Path) -> str | None:
     try:
         codecs.lookup(normalized)
     except LookupError:
-        logger.warning(ls.PY_ENCODING_UNKNOWN.format(path=path, codec=cookie))
+        logger.warning(
+            f"{path}: the source declares the encoding {cookie!r}, which Python does not know; reading it as UTF-8"
+        )
         return None
     # A codec that is not a text encoding raises LookupError on `bytes.decode`
     # even though `codecs.lookup` knows it.
@@ -111,7 +114,9 @@ def _declared_codec(source: bytes, path: Path) -> str | None:
     except (LookupError, UnicodeError):
         ascii_compatible = False
     if not ascii_compatible:
-        logger.warning(ls.PY_ENCODING_UNSUPPORTED.format(path=path, codec=cookie))
+        logger.warning(
+            f"{path}: the declared encoding {cookie!r} is not an ASCII-compatible text encoding, as PEP 263 requires; reading it as UTF-8"
+        )
         return None
     return normalized
 
@@ -121,7 +126,7 @@ def _decode(source: bytes, codec: str, path: Path) -> str | None:
         return source.decode(codec)
     except UnicodeError as exc:
         logger.warning(
-            ls.PY_ENCODING_UNDECODABLE.format(path=path, codec=codec, error=exc)
+            f"{path}: the source does not decode as its declared encoding {codec!r} ({exc}); reading it as UTF-8"
         )
         return None
 
@@ -130,10 +135,10 @@ def _decode(source: bytes, codec: str, path: Path) -> str | None:
 # Each mark with the codec of the text after it and the BOM-aware codec a
 # reader opens the whole file with.
 _WIDE_BOMS = (
-    (codecs.BOM_UTF32_LE, cs.ENCODING_UTF32_LE, cs.ENCODING_UTF32),
-    (codecs.BOM_UTF32_BE, cs.ENCODING_UTF32_BE, cs.ENCODING_UTF32),
-    (codecs.BOM_UTF16_LE, cs.ENCODING_UTF16_LE, cs.ENCODING_UTF16),
-    (codecs.BOM_UTF16_BE, cs.ENCODING_UTF16_BE, cs.ENCODING_UTF16),
+    (codecs.BOM_UTF32_LE, "utf-32-le", cs.ENCODING_UTF32),
+    (codecs.BOM_UTF32_BE, "utf-32-be", cs.ENCODING_UTF32),
+    (codecs.BOM_UTF16_LE, "utf-16-le", cs.ENCODING_UTF16),
+    (codecs.BOM_UTF16_BE, "utf-16-be", cs.ENCODING_UTF16),
 )
 _WIDE_BOM_MAX = max(len(bom) for bom, _, _ in _WIDE_BOMS)
 
@@ -195,7 +200,7 @@ def _validate_python_codec(cookie: str, display: str) -> str:
         raise SourceEncodingError(
             display,
             cookie,
-            cs.SOURCE_ENCODING_UNKNOWN.format(path=display, codec=cookie),
+            f"{display} declares unknown encoding {cookie!r}, so it cannot be edited safely",
         ) from exc
     try:
         ascii_compatible = cs.ASCII_BYTES.decode(normalized) == _ASCII_TEXT
@@ -205,7 +210,7 @@ def _validate_python_codec(cookie: str, display: str) -> str:
         raise SourceEncodingError(
             display,
             cookie,
-            cs.SOURCE_ENCODING_UNSUPPORTED.format(path=display, codec=cookie),
+            f"{display} declares encoding {cookie!r}, which is not an ASCII-compatible text encoding as PEP 263 requires",
         )
     return normalized
 
@@ -240,7 +245,7 @@ def _decode_strict(source: bytes, codec: str, display: str) -> str:
         raise SourceEncodingError(
             display,
             codec,
-            cs.SOURCE_ENCODING_UNDECODABLE.format(path=display, codec=codec, error=exc),
+            f"{display} could not be decoded as {codec!r}: {exc}",
         ) from exc
 
 
@@ -252,7 +257,7 @@ def _decode_python_strict(source: bytes, display: str) -> tuple[str, str]:
             raise SourceEncodingError(
                 display,
                 cookie,
-                cs.SOURCE_ENCODING_BOM_CONFLICT.format(path=display, codec=cookie),
+                f"{display} has a UTF-8 byte-order mark that conflicts with its declared encoding {cookie!r}",
             )
         return _decode_strict(
             source, cs.ENCODING_UTF8_SIG, display
@@ -454,7 +459,7 @@ def reconstruct_legacy_bytes(
         )
         for line in raw_lines
     ]
-    new_lines = io.StringIO(new_text, newline=cs.NEWLINE_UNTRANSLATED).readlines()
+    new_lines = io.StringIO(new_text, newline="").readlines()
     new_keys = [_LINE_BREAK_STR.sub(cs.LINE_FEED, line) for line in new_lines]
     raw_by_key: dict[str, set[bytes]] = {}
     for key, raw_line in zip(old_keys, raw_lines, strict=True):

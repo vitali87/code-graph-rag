@@ -160,7 +160,7 @@ class _ClassBodyScan:
         for child in node.named_children:
             if child.type == cs.TS_PY_BLOCK:
                 self.block(child, conditional=True)
-            elif child.type.endswith(cs.TS_PY_CLAUSE_SUFFIX):
+            elif child.type.endswith("_clause"):
                 self._compound(child)
 
     def _define(

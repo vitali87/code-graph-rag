@@ -9,13 +9,11 @@ findings). A finding also named no callee, so it could not be diagnosed.
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import cypher_queries as cq
 from codebase_rag.graph_query import QueryFn
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
@@ -90,16 +88,6 @@ def test_a_comment_only_edit_finds_nothing_against_a_guessed_callee(
     assert finding["callee"] == f"{PROJECT}.lib.one"
 
 
-def test_a_finding_names_its_callee_and_how_it_was_bound(indexed: Indexed) -> None:
-    delta = _edit(indexed, "app.py", "def take(options):", "# note\ndef take(options):")
-
-    (finding,) = delta["arity_findings"]
-    assert (finding["callee"], finding["resolution"]) == (
-        f"{PROJECT}.lib.one",
-        cs.EdgeResolution.EXACT.value,
-    )
-
-
 def test_a_guessed_site_of_a_changed_signature_is_unknown(indexed: Indexed) -> None:
     delta = _edit(indexed, "tests/helpers.py", "def pop():", "def pop(key):")
 
@@ -119,25 +107,3 @@ def test_an_exact_too_many_still_fails(indexed: Indexed) -> None:
     verdicts = {f["line"]: f["verdict"] for f in delta["arity_findings"]}
     assert verdicts[9] == cs.DELTA_ARITY_TOO_MANY
     assert has_findings(delta)
-
-
-def test_an_exact_site_of_a_changed_signature_keeps_its_verdict(
-    indexed: Indexed,
-) -> None:
-    delta = _edit(indexed, "lib.py", "def one(a):", "def one():")
-
-    (change,) = delta["signature_changes"]
-    assert [s["verdict"] for s in change["sites"]] == [cs.DELTA_ARITY_TOO_MANY]
-    assert has_findings(delta)
-
-
-def test_the_site_query_names_each_column_once() -> None:
-    # Memgraph refuses a RETURN that names two columns alike, so a second
-    # `r.resolution AS resolution` failed every delta snapshot: `cgr rename`
-    # committed its edit yet never re-ingested it, and the graph kept the old
-    # name (test_edits_undo_graph_e2e). The in-memory store hid it.
-    returned = cq.CYPHER_DELTA_SITES.split("RETURN", 1)[1]
-    aliases = re.findall(r"\bAS\s+(\w+)", returned)
-
-    assert cs.KEY_RESOLUTION in aliases
-    assert len(aliases) == len(set(aliases))

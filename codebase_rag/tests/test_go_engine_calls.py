@@ -16,8 +16,8 @@ names a method, chains, literals, closures, ranges, shadowing, build
 variants, interface dispatch, factories, callable parameters and functions
 passed by name), the type checker's facts on and off, and every Go snippet
 the Go tests write. The rows are the same on one thread, two and every core,
-at another path and under another hash seed; without a preview, and with
-the I/O group on, no run asks for them.
+at another path and under another hash seed; without a preview no run asks
+for them.
 """
 
 from __future__ import annotations
@@ -41,8 +41,8 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.call_processor import CallProcessor
-from codebase_rag.parsers.go_frontend import go_frontend_available
 from codebase_rag.parsers.string_call import CONFIG_FILENAME as STRING_CALL_CONFIG
+from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 from codebase_rag.tests.test_engine_go import _go_snippets
 from codebase_rag.tests.test_go_engine_index import _embedded_graph, _write
 from codebase_rag.tests.test_go_engine_interfaces import (
@@ -357,11 +357,6 @@ def _without_the_type_checker(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
 
 
-@pytest.fixture
-def go_previewed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(index_engine, "PREVIEW", frozenset({L.GO}))
-
-
 class Calls:
     """Each call pass a test's runs took from the engine, by the run's
     unresolved-references map: a run that never asked would compare Python
@@ -484,11 +479,6 @@ class TestTheEnginesCallsArePythons:
         _assert_same(python, rust)
 
 
-def _go_types_or_skip() -> None:
-    if shutil.which("go") is None or not go_frontend_available():
-        pytest.skip("go toolchain not available")
-
-
 @pytest.mark.usefixtures("go_previewed")
 class TestWithTheTypeChecker:
     @pytest.mark.parametrize(
@@ -501,7 +491,7 @@ class TestWithTheTypeChecker:
         called: Calls,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        _go_types_or_skip()
+        needs_go_type_checker()
         monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
         # Without the module the type checker would have to fetch.
         files = {
@@ -582,6 +572,8 @@ class TestTheRunTakesTheEnginesCalls:
         assert any("\tCALLS\t" in line and "New" in line for line in rust.graph)
         assert not any("\tCALLS\t" in line and "Helper" in line for line in rust.graph)
 
+    # On a build that lists no language: Go's own lists it since step 10.
+    @pytest.mark.usefixtures("engine_lists_nothing")
     def test_without_a_preview_no_run_asks_the_engine(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, called: Calls
     ) -> None:
@@ -592,18 +584,20 @@ class TestTheRunTakesTheEnginesCalls:
 
         assert called.made == []
 
-    def test_with_the_io_group_on_pythons_pass_runs(
+    def test_with_the_io_group_on_the_engine_walks_them_too(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, called: Calls
     ) -> None:
-        # The I/O group's walks read Go's trees in Python until step 9.
+        # Since step 9 the I/O group's walks read Go's callers from the
+        # engine (test_go_engine_io_view.py), so its call pass runs with them.
         monkeypatch.setattr(
             "codebase_rag.graph_updater.default_capture", lambda: ALL_ENABLED
         )
         repo = _write(tmp_path / "repo", CALL_CORNERS["dispatch"])
 
-        Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
+        rust = Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
 
-        assert called.made == []
+        (found,) = called.of(rust)
+        assert all(file.callers for file in found.files)
 
     def test_a_declared_string_dispatch_keeps_pythons_pass(
         self, tmp_path: Path, called: Calls

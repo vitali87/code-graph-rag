@@ -19,9 +19,6 @@
   <a href="https://sonarcloud.io/summary/overall?id=vitali87_code-graph-rag">
     <img src="https://sonarcloud.io/api/project_badges/measure?project=vitali87_code-graph-rag&metric=alert_status" alt="Quality Gate Status" />
   </a>
-  <a href="https://code-graph-rag.com">
-    <img src="https://img.shields.io/badge/Enterprise-Support%20%26%20Services-6366f1" alt="Enterprise Support" />
-  </a>
   <a href="https://pypi.org/project/code-graph-rag/">
     <img src="https://img.shields.io/pypi/v/code-graph-rag" alt="PyPI Version" />
   </a>
@@ -61,10 +58,8 @@ Code-Graph-RAG parses a multi-language codebase with Tree-sitter, sharpened by c
 ## Latest News 🔥
 
 <!-- SECTION:latest_news -->
-- **Code Editor Enhancements**: The code editor now includes support for TypeScript, TSX, Go, and Rust dialects for change signatures, along with improvements to handling rename operations, project recording on edits, and resolving various code constructs.
-- **MCP Improvements**: The code analysis tool (MCP) has gained new features such as file lifecycle management, transactional undo, and enhanced scoping of graph statistics.
-- **Security Hardening**: Several security measures have been implemented, including hardening edit history paths, restricting tool access in CI workflows, and tightening authentication scopes.
-- **Delta Improvements**: The delta processing component now reports newly introduced unresolved references and uses more efficient lookup methods.
+- **Rust Engine**: Index Go on the Rust engine by default, improving performance.
+- **Feature additions**: Added support for indexing structs, enums, value types, events and errors in Solidity and the ability to index self-hosted ArcadeDB over Bolt.
 <!-- /SECTION:latest_news -->
 
 See [NEWS.md](NEWS.md) for the full history.
@@ -212,16 +207,7 @@ Code-Graph-RAG runs as an [MCP](https://modelcontextprotocol.io) server so Claud
 - [Building Binaries](docs/advanced/building-binaries.md)
 - [Troubleshooting](docs/advanced/troubleshooting.md)
 
-## Enterprise Services
-
-Code-Graph-RAG is open source and free to use. For organisations that need more, we offer **fully managed cloud-hosted solutions** and **on-premise deployments**:
-
-- **Cloud-Hosted Deployment**: Managed cloud infrastructure for both the graph database and the AI agent connection. Zero infrastructure overhead, so we handle scaling, updates, and availability while your team focuses on building.
-- **On-Premise & Air-Gapped Deployment**: Deploy Code-Graph-RAG entirely within your own environment, including air-gapped networks. Full data sovereignty for regulated industries and security-sensitive organisations.
-
-We also offer custom development, integration consulting, technical support contracts, and team training.
-
-**[View plans & pricing at code-graph-rag.com](https://code-graph-rag.com/enterprise)**
+**[Enterprise Services](https://code-graph-rag.com/enterprise)**
 
 ## Contributing
 

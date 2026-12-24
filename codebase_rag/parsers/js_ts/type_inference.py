@@ -409,7 +409,7 @@ class JsTypeInferenceEngine:
         self._seed_for_of_variables(caller_node, local_var_types, module_qn)
 
         logger.debug(
-            ls.JS_VAR_TYPE_MAP_BUILT,
+            "Built JS variable type map with {count} variables (found {declarator_count} declarators total)",
             count=len(local_var_types),
             declarator_count=declarator_count,
         )
@@ -708,18 +708,6 @@ class JsTypeInferenceEngine:
         )
         return name, node.start_byte, value_type
 
-    def _js_plain_write(
-        self,
-        node: ASTNode,
-        module_qn: str,
-        language: cs.SupportedLanguage | None,
-    ) -> _PlainWrite | None:
-        # `r = v` or `r ??= v`: the name written, where, and v's type.
-        name = self._js_plain_write_target(node)
-        if name is None:
-            return None
-        return self._js_plain_write_from_target(name, node, module_qn, language)
-
     def _seed_interface_parameters(
         self, caller_node: ASTNode, local_var_types: dict[str, str], module_qn: str
     ) -> None:
@@ -889,18 +877,18 @@ class JsTypeInferenceEngine:
         if node.type == cs.TS_VARIABLE_DECLARATOR and (
             (target := node.child_by_field_name(cs.FIELD_NAME)) is not None
         ):
-            names = self._js_binding_names(target)
+            names = sorted(ut.js_ts_pattern_names(target))
             span = (node.end_byte, self._js_declarator_span(node, owner)[1])
         elif node.type == cs.TS_JS_FOR_IN_STATEMENT and (
             (left := node.child_by_field_name(cs.FIELD_LEFT)) is not None
             and (loop := self._js_loop_span(node, owner)) is not None
         ):
-            names = self._js_binding_names(left)
+            names = sorted(ut.js_ts_pattern_names(left))
             span = (left.end_byte, loop[1])
         elif node.type == cs.TS_JS_CATCH_CLAUSE and (
             (param := node.child_by_field_name(cs.FIELD_PARAMETER)) is not None
         ):
-            names = self._js_binding_names(param)
+            names = sorted(ut.js_ts_pattern_names(param))
             span = (param.end_byte, node.end_byte)
         if span is None:
             return
@@ -986,12 +974,18 @@ class JsTypeInferenceEngine:
         var_name = safe_decode_text(name_node)
         if var_name is None:
             return
-        logger.debug(ls.JS_VAR_DECLARATOR_FOUND, var_name=var_name, module_qn=module_qn)
+        logger.debug(
+            "Found variable declarator: {var_name} in {module_qn}",
+            var_name=var_name,
+            module_qn=module_qn,
+        )
         if var_type := self._declarator_type(declarator, module_qn, language):
             local_var_types[var_name] = var_type
             logger.debug(ls.JS_VAR_INFERRED, var_name=var_name, var_type=var_type)
         else:
-            logger.debug(ls.JS_VAR_INFER_FAILED, var_name=var_name)
+            logger.debug(
+                "Could not infer type for variable: {var_name}", var_name=var_name
+            )
 
     def _declarator_type(
         self,
@@ -1077,7 +1071,7 @@ class JsTypeInferenceEngine:
         # Nested containers (`User[][]`) have no scalar element to iterate to.
         if element is None or element.startswith(cs.JS_LIST_TYPE_PREFIX):
             return None
-        return cs.JS_LIST_TYPE_FORMAT.format(element=element)
+        return f"list[{element}]"
 
     def _seed_for_of_variables(
         self, caller_node: ASTNode, local_var_types: dict[str, str], module_qn: str
@@ -1320,7 +1314,7 @@ class JsTypeInferenceEngine:
     def _chain_type_of(
         self, declared: ASTNode, this_value: str | None, module_qn: str
     ) -> str | None:
-        if declared.type == cs.TS_THIS_TYPE:
+        if declared.type == "this_type":
             # The `this` type names an instance; TS allows it in no static.
             return this_value if this_value == cs.JS_RECEIVER_INSTANCE else None
         if declared.type == cs.TS_UNION_TYPE:
@@ -1411,14 +1405,20 @@ class JsTypeInferenceEngine:
         module_qn: str,
         language: cs.SupportedLanguage | None = None,
     ) -> str | None:
-        logger.debug(ls.JS_INFER_VALUE_NODE, node_type=value_node.type)
+        logger.debug(
+            "Inferring type from value node type: {node_type}",
+            node_type=value_node.type,
+        )
 
         if value_node.type == cs.TS_NEW_EXPRESSION:
             if class_name := ut.extract_constructor_name(value_node):
                 if self._js_bound_by_enclosing_callable(
                     value_node, class_name, language
                 ):
-                    logger.debug(ls.JS_CTOR_LOCALLY_BOUND, class_name=class_name)
+                    logger.debug(
+                        "Construction of {class_name} reads a binding of the enclosing callable, not the module class; left untyped",
+                        class_name=class_name,
+                    )
                     return None
                 class_qn = self._resolve_js_class_name(class_name, module_qn)
                 return class_qn or class_name
@@ -1428,7 +1428,10 @@ class JsTypeInferenceEngine:
         ):
             return call_type
 
-        logger.debug(ls.JS_NO_PATTERN_MATCHED, node_type=value_node.type)
+        logger.debug(
+            "No type inference pattern matched for value node type: {node_type}",
+            node_type=value_node.type,
+        )
         return None
 
     def _infer_js_call_value_type(
@@ -1437,8 +1440,8 @@ class JsTypeInferenceEngine:
         # `obj.method()` takes the method's inferred return type; a bare
         # `factory()` is typed by the callee's own name.
         func_node = value_node.child_by_field_name("function")
-        func_type = func_node.type if func_node else cs.STR_NONE
-        logger.debug(ls.JS_CALL_EXPR_FUNC_NODE, func_type=func_type)
+        func_type = func_node.type if func_node else "None"
+        logger.debug("Call expression func_node type: {func_type}", func_type=func_type)
         if func_node is None:
             return None
         if func_node.type == cs.TS_MEMBER_EXPRESSION:
@@ -1451,19 +1454,24 @@ class JsTypeInferenceEngine:
         self, func_node: ASTNode, module_qn: str
     ) -> str | None:
         method_call_text = ut.extract_method_call(func_node)
-        logger.debug(ls.JS_EXTRACTED_METHOD_CALL, method_call=method_call_text)
+        logger.debug(
+            "Extracted method call: {method_call}", method_call=method_call_text
+        )
         if not method_call_text:
             return None
         if inferred_type := self._infer_js_method_return_type(
             method_call_text, module_qn
         ):
             logger.debug(
-                ls.JS_TYPE_INFERRED,
+                "JS type inference: {method_call}() returns {inferred_type}",
                 method_call=method_call_text,
                 inferred_type=inferred_type,
             )
             return inferred_type
-        logger.debug(ls.JS_RETURN_TYPE_INFER_FAILED, method_call=method_call_text)
+        logger.debug(
+            "Could not infer return type for {method_call}()",
+            method_call=method_call_text,
+        )
         return None
 
     def _infer_js_method_return_type(
@@ -1471,7 +1479,10 @@ class JsTypeInferenceEngine:
     ) -> str | None:
         parts = method_call.split(cs.SEPARATOR_DOT)
         if len(parts) != 2:
-            logger.debug(ls.JS_METHOD_CALL_INVALID, method_call=method_call)
+            logger.debug(
+                "Method call {method_call} doesn't have 2 parts",
+                method_call=method_call,
+            )
             return None
 
         class_name, method_name = parts
@@ -1479,18 +1490,28 @@ class JsTypeInferenceEngine:
         class_qn = self._resolve_js_class_name(class_name, module_qn)
         if not class_qn:
             logger.debug(
-                ls.JS_CLASS_RESOLVE_FAILED, class_name=class_name, module_qn=module_qn
+                "Could not resolve class name {class_name} in module {module_qn}",
+                class_name=class_name,
+                module_qn=module_qn,
             )
             return None
 
-        logger.debug(ls.JS_CLASS_RESOLVED, class_name=class_name, class_qn=class_qn)
+        logger.debug(
+            "Resolved {class_name} to {class_qn}",
+            class_name=class_name,
+            class_qn=class_qn,
+        )
 
         method_qn = f"{class_qn}{cs.SEPARATOR_DOT}{method_name}"
-        logger.debug(ls.JS_LOOKING_FOR_METHOD, method_qn=method_qn)
+        logger.debug(
+            "Looking for method {method_qn} in function registry", method_qn=method_qn
+        )
 
         method_node = self._find_method_ast_node(method_qn)
         if not method_node:
-            logger.debug(ls.JS_METHOD_AST_NOT_FOUND, method_qn=method_qn)
+            logger.debug(
+                "Could not find AST node for method {method_qn}", method_qn=method_qn
+            )
             return None
 
         # A declared return annotation is the cheapest, most reliable source;
@@ -1499,7 +1520,9 @@ class JsTypeInferenceEngine:
             method_node, module_qn
         ) or self._analyze_return_statements(method_node, method_qn)
         logger.debug(
-            ls.JS_RETURN_ANALYZED, method_qn=method_qn, return_type=return_type
+            "Analyzed return statements for {method_qn}, got type: {return_type}",
+            method_qn=method_qn,
+            return_type=return_type,
         )
         return return_type
 
@@ -1575,7 +1598,7 @@ class JsTypeInferenceEngine:
         ctor_index: Callable[[], _CtorBindingIndex],
     ) -> str | None:
         for child in return_node.children:
-            if child.type == cs.TS_RETURN:
+            if child.type == "return":
                 continue
 
             if inferred_type := ut.analyze_return_expression(child, method_qn):
@@ -1756,7 +1779,7 @@ class JsTypeInferenceEngine:
         # A destructuring pattern introduces its names with an unknowable
         # value (the construction cannot be attributed to one of them).
         single = target.type == cs.TS_IDENTIFIER
-        for bound_name in self._js_binding_names(target):
+        for bound_name in sorted(ut.js_ts_pattern_names(target)):
             decls.setdefault(bound_name, []).append(
                 (span[0], span[1], ctor_value if single else None)
             )
@@ -1791,50 +1814,17 @@ class JsTypeInferenceEngine:
             if kind.type == cs.TS_JS_VAR_KIND
             else (node.start_byte, node.end_byte)
         )
-        for bound_name in self._js_binding_names(left):
+        for bound_name in sorted(ut.js_ts_pattern_names(left)):
             decls.setdefault(bound_name, []).append((span[0], span[1], None))
 
     def _index_ctor_catch_binding(self, node: ASTNode, decls: _CtorDecls) -> None:
         param = node.child_by_field_name(cs.FIELD_PARAMETER)
         if param is None:
             return
-        for bound_name in self._js_binding_names(param):
+        for bound_name in sorted(ut.js_ts_pattern_names(param)):
             decls.setdefault(bound_name, []).append(
                 (node.start_byte, node.end_byte, None)
             )
-
-    @staticmethod
-    def _js_binding_names(target: ASTNode) -> list[str]:
-        # Only BINDING positions introduce names: a pattern default's right
-        # side, a computed key's expression, and a pair's key are READS of
-        # the enclosing scope and must not shadow it.
-        names: list[str] = []
-        stack: list[ASTNode] = [target]
-        while stack:
-            node = stack.pop()
-            node_type = node.type
-            if node_type in (
-                cs.TS_IDENTIFIER,
-                cs.TS_SHORTHAND_PROPERTY_IDENTIFIER_PATTERN,
-            ):
-                if name := safe_decode_text(node):
-                    names.append(name)
-            elif node_type in (
-                cs.TS_ASSIGNMENT_PATTERN,
-                cs.TS_OBJECT_ASSIGNMENT_PATTERN,
-            ):
-                if (left := node.child_by_field_name(cs.FIELD_LEFT)) is not None:
-                    stack.append(left)
-            elif node_type == cs.TS_PAIR_PATTERN:
-                if (value := node.child_by_field_name(cs.FIELD_VALUE)) is not None:
-                    stack.append(value)
-            elif node_type in (
-                cs.TS_OBJECT_PATTERN,
-                cs.TS_ARRAY_PATTERN,
-                cs.TS_REST_PATTERN,
-            ):
-                stack.extend(node.named_children)
-        return names
 
     def _js_bound_by_enclosing_callable(
         self,
@@ -1948,17 +1938,22 @@ class JsTypeInferenceEngine:
         if node_type == cs.TS_VARIABLE_DECLARATOR and (
             (target := node.child_by_field_name(cs.FIELD_NAME)) is not None
         ):
-            return self._js_binding_names(target), self._js_declarator_span(
+            return sorted(ut.js_ts_pattern_names(target)), self._js_declarator_span(
                 node, callable_node
             )
         if node_type == cs.TS_JS_FOR_IN_STATEMENT and (
             (left := node.child_by_field_name(cs.FIELD_LEFT)) is not None
         ):
-            return self._js_binding_names(left), self._js_loop_span(node, callable_node)
+            return sorted(ut.js_ts_pattern_names(left)), self._js_loop_span(
+                node, callable_node
+            )
         if node_type == cs.TS_JS_CATCH_CLAUSE and (
             (param := node.child_by_field_name(cs.FIELD_PARAMETER)) is not None
         ):
-            return self._js_binding_names(param), (node.start_byte, node.end_byte)
+            return sorted(ut.js_ts_pattern_names(param)), (
+                node.start_byte,
+                node.end_byte,
+            )
         return [], None
 
     def _js_function_declaration_span(
@@ -2015,7 +2010,7 @@ class JsTypeInferenceEngine:
             if literal is None or literal.type != cs.TS_STRING:
                 return False
             text = safe_decode_text(literal)
-            if text is not None and text[1:-1] == cs.JS_USE_STRICT_DIRECTIVE:
+            if text is not None and text[1:-1] == "use strict":
                 return True
         return False
 
@@ -2024,20 +2019,8 @@ class JsTypeInferenceEngine:
         # binds, the default value is a read of the enclosing scope.
         names: list[str] = []
         for field in (cs.FIELD_PARAMETERS, cs.FIELD_PARAMETER):
-            params = callable_node.child_by_field_name(field)
-            if params is None:
-                continue
-            entries = (
-                params.named_children
-                if params.type == cs.TS_JS_FORMAL_PARAMETERS
-                else [params]
-            )
-            for entry in entries:
-                pattern: ASTNode | None = entry
-                if entry.type in (cs.TS_REQUIRED_PARAMETER, cs.TS_OPTIONAL_PARAMETER):
-                    pattern = entry.child_by_field_name(cs.TS_FIELD_PATTERN)
-                if pattern is not None:
-                    names.extend(self._js_binding_names(pattern))
+            if (params := callable_node.child_by_field_name(field)) is not None:
+                names.extend(sorted(ut.js_ts_pattern_names(params)))
         return names
 
     def _js_declarator_span(

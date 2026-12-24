@@ -11,13 +11,12 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 
 # Follow-up to issue #2535: a JSX member tag whose head is bound to a bare
-# package specifier (`import * as React from "react"`) was judged first-party
-# whenever the package name matched the project's own name or a local module's
-# stem, so `<React.Fragment />` fell back to an unrelated local `Fragment`.
+# package specifier must not bind a local symbol even when the package name
+# matches the project name or a local module stem.
 
 REFERENCES = cs.RelationshipType.REFERENCES.value
-
 LOCAL_FRAGMENT = "export function Fragment() {\n  return null;\n}\n"
+BASE_URL_DOT = '{"compilerOptions":{"baseUrl":"."}}'
 
 
 class _Edge(NamedTuple):
@@ -61,244 +60,182 @@ def _view(import_line: str, tag: str) -> str:
     return f"{import_line}\nexport function View() {{\n  return <{tag} />;\n}}\n"
 
 
-@pytest.mark.parametrize(
-    ("view_file", "import_line", "tag", "lang_key"),
-    [
-        ("src/View.tsx", 'import * as React from "react";', "React.Fragment", "tsx"),
-        (
-            "src/View.tsx",
-            'import * as Runtime from "react/jsx-runtime";',
-            "Runtime.Fragment",
-            "tsx",
-        ),
-        ("src/View.tsx", 'import React from "react";', "React.Fragment", "tsx"),
-        (
-            "src/View.jsx",
-            'const React = require("react");',
-            "React.Fragment",
-            "javascript",
-        ),
-    ],
-    ids=["namespace-import", "subpath-import", "default-import", "require"],
-)
-def test_package_named_like_the_project_binds_no_local_symbol(
-    tmp_path: Path, view_file: str, import_line: str, tag: str, lang_key: str
+def test_external_package_matching_project_or_local_module_binds_nothing(
+    tmp_path: Path,
 ) -> None:
-    # The project directory is `react`, so every first-party qn starts with
-    # `react.`; the package `react` is still node_modules code, not the project.
-    files = {
-        view_file: _view(import_line, tag),
-        "src/frag.tsx": LOCAL_FRAGMENT,
-    }
-    refs = _refs_from(tmp_path, "react", files, lang_key, "react.src.View.View")
-    assert refs == [], f"<{tag}> bound a local symbol in a project named react: {refs}"
-
-
-@pytest.mark.parametrize(
-    ("import_line", "tag"),
-    [
-        ('import * as React from "react";', "React.Fragment"),
-        ('import { Fragment as F } from "react";', "F.Fragment"),
-    ],
-    ids=["namespace-import", "named-import"],
-)
-def test_package_named_like_a_local_module_binds_no_local_symbol(
-    tmp_path: Path, import_line: str, tag: str
-) -> None:
-    # A repo-root `react.tsx` registers as `proj.react`, the same path a bare
-    # `react` specifier spells once project-prefixed; the bare specifier still
-    # names the npm package, never that file.
-    files = {
-        "src/View.tsx": _view(import_line, tag),
-        "react.tsx": LOCAL_FRAGMENT,
-    }
-    refs = _refs_from(tmp_path, "proj", files, "tsx", "proj.src.View.View")
-    assert refs == [], f"<{tag}> bound the local react.tsx module: {refs}"
-
-
-# Negative tests: specifiers the import processor maps to project files keep
-# linking, whatever their name collides with.
-
-
-@pytest.mark.parametrize(
-    ("project", "files", "source", "expected"),
-    [
+    for idx, (view_file, import_line, tag, lang_key) in enumerate(
         (
+            (
+                "src/View.tsx",
+                'import * as React from "react";',
+                "React.Fragment",
+                "tsx",
+            ),
+            (
+                "src/View.tsx",
+                'import * as Runtime from "react/jsx-runtime";',
+                "Runtime.Fragment",
+                "tsx",
+            ),
+            ("src/View.tsx", 'import React from "react";', "React.Fragment", "tsx"),
+            (
+                "src/View.jsx",
+                'const React = require("react");',
+                "React.Fragment",
+                "javascript",
+            ),
+        )
+    ):
+        refs = _refs_from(
+            tmp_path / f"proj_{idx}",
             "react",
-            {
-                "src/View.tsx": _view('import * as R from "./react";', "R.Fragment"),
-                "src/react.tsx": LOCAL_FRAGMENT,
-            },
+            {view_file: _view(import_line, tag), "src/frag.tsx": LOCAL_FRAGMENT},
+            lang_key,
             "react.src.View.View",
-            "react.src.react.Fragment",
-        ),
+        )
+        assert refs == [], (view_file, tag, refs)
+
+    for idx, (import_line, tag) in enumerate(
         (
+            ('import * as React from "react";', "React.Fragment"),
+            ('import { Fragment as F } from "react";', "F.Fragment"),
+        )
+    ):
+        refs = _refs_from(
+            tmp_path / f"mod_{idx}",
+            "proj",
+            {"src/View.tsx": _view(import_line, tag), "react.tsx": LOCAL_FRAGMENT},
+            "tsx",
+            "proj.src.View.View",
+        )
+        assert refs == [], (tag, refs)
+
+
+def test_relative_workspace_and_tsconfig_alias_imports_still_link(
+    tmp_path: Path,
+) -> None:
+    for idx, (project, files, source, expected) in enumerate(
+        (
+            (
+                "react",
+                {
+                    "src/View.tsx": _view(
+                        'import * as R from "./react";', "R.Fragment"
+                    ),
+                    "src/react.tsx": LOCAL_FRAGMENT,
+                },
+                "react.src.View.View",
+                "react.src.react.Fragment",
+            ),
+            (
+                "proj",
+                {
+                    "View.tsx": _view('import * as R from "./react";', "R.Fragment"),
+                    "react.tsx": LOCAL_FRAGMENT,
+                },
+                "proj.View.View",
+                "proj.react.Fragment",
+            ),
+        )
+    ):
+        refs = _refs_from(tmp_path / f"rel_{idx}", project, files, "tsx", source)
+        assert [(e.target, e.resolution) for e in refs] == [
+            (expected, cs.EdgeResolution.EXACT.value)
+        ]
+
+    ws_refs = _refs_from(
+        tmp_path / "ws",
+        "proj",
+        {
+            "packages/react/package.json": '{"name": "react"}',
+            "packages/react/src/index.tsx": LOCAL_FRAGMENT,
+            "src/View.tsx": _view('import * as React from "react";', "React.Fragment"),
+        },
+        "tsx",
+        "proj.src.View.View",
+    )
+    assert [e.target for e in ws_refs] == ["proj.packages.react.src.index.Fragment"]
+
+    alias_refs = _refs_from(
+        tmp_path / "alias",
+        "react",
+        {
+            "tsconfig.json": '{"compilerOptions":{"paths":{"react/*":["src/lib/*"]}}}',
+            "src/lib/ui.tsx": LOCAL_FRAGMENT,
+            "src/View.tsx": _view('import * as UI from "react/ui";', "UI.Fragment"),
+        },
+        "tsx",
+        "react.src.View.View",
+    )
+    assert [e.target for e in alias_refs] == ["react.src.lib.ui.Fragment"]
+
+
+def test_base_url_resolution_and_tsconfig_scoping(tmp_path: Path) -> None:
+    # `baseUrl` resolves project files (even shadowing package names), and keeps missing files external.
+    for idx, (files, import_line, tag, expected) in enumerate(
+        (
+            (
+                {"widgets.tsx": "export function Card() {\n  return <b />;\n}\n"},
+                'import * as Widgets from "widgets";',
+                "Widgets.Card",
+                ["proj.widgets.Card"],
+            ),
+            (
+                {"react.tsx": LOCAL_FRAGMENT},
+                'import * as React from "react";',
+                "React.Fragment",
+                ["proj.react.Fragment"],
+            ),
+        )
+    ):
+        refs = _refs_from(
+            tmp_path / f"base_{idx}",
             "proj",
             {
-                "View.tsx": _view('import * as R from "./react";', "R.Fragment"),
-                "react.tsx": LOCAL_FRAGMENT,
+                "tsconfig.json": BASE_URL_DOT,
+                "src/View.tsx": _view(import_line, tag),
+                **files,
             },
-            "proj.View.View",
-            "proj.react.Fragment",
-        ),
-    ],
-    ids=["project-named-react", "root-react-module"],
-)
-def test_relative_import_of_same_named_module_still_links(
-    tmp_path: Path,
-    project: str,
-    files: dict[str, str],
-    source: str,
-    expected: str,
-) -> None:
-    refs = _refs_from(tmp_path, project, files, "tsx", source)
-    assert [(e.target, e.resolution) for e in refs] == [
-        (expected, cs.EdgeResolution.EXACT.value)
-    ], refs
+            "tsx",
+            "proj.src.View.View",
+        )
+        assert [e.target for e in refs] == expected
 
-
-def test_workspace_package_import_still_links(tmp_path: Path) -> None:
-    # A first-party workspace package may even be NAMED `react`: the import
-    # processor maps the specifier to its source, so it is project code.
-    files = {
-        "packages/react/package.json": '{"name": "react"}',
-        "packages/react/src/index.tsx": LOCAL_FRAGMENT,
-        "src/View.tsx": _view('import * as React from "react";', "React.Fragment"),
-    }
-    refs = _refs_from(tmp_path, "proj", files, "tsx", "proj.src.View.View")
-    assert [e.target for e in refs] == ["proj.packages.react.src.index.Fragment"], refs
-
-
-def test_tsconfig_alias_named_like_the_project_still_links(tmp_path: Path) -> None:
-    # A `react/*` tsconfig alias in a project named `react` resolves to a real
-    # project file, so its members stay first-party.
-    files = {
-        "tsconfig.json": '{"compilerOptions":{"paths":{"react/*":["src/lib/*"]}}}',
-        "src/lib/ui.tsx": LOCAL_FRAGMENT,
-        "src/View.tsx": _view('import * as UI from "react/ui";', "UI.Fragment"),
-    }
-    refs = _refs_from(tmp_path, "react", files, "tsx", "react.src.View.View")
-    assert [e.target for e in refs] == ["react.src.lib.ui.Fragment"], refs
-
-
-# Review follow-ups: a bare specifier TypeScript resolves through `baseUrl`
-# alone (no `paths` entry) names a project file, and a name rebound to a
-# project module is that module's, whatever an earlier binding said.
-
-
-@pytest.mark.parametrize(
-    ("tsconfig", "files", "import_line", "tag", "expected"),
-    [
+    for idx, (tsconfig, project) in enumerate(
         (
-            '{"compilerOptions":{"baseUrl":"."}}',
-            {"widgets.tsx": "export function Card() {\n  return <b />;\n}\n"},
-            'import * as Widgets from "widgets";',
-            "Widgets.Card",
-            "proj.widgets.Card",
-        ),
+            (BASE_URL_DOT, "react"),
+            ('{"compilerOptions":{"baseUrl":"src"}}', "proj"),
+        )
+    ):
+        refs = _refs_from(
+            tmp_path / f"miss_{idx}",
+            project,
+            {
+                "tsconfig.json": tsconfig,
+                "src/View.tsx": _view(
+                    'import * as React from "react";', "React.Fragment"
+                ),
+                "src/frag.tsx": LOCAL_FRAGMENT,
+            },
+            "tsx",
+            f"{project}.src.View.View",
+        )
+        assert refs == []
+
+    # Scoping: sibling app isolation, file under config, nearest config wins, inherited via extends.
+    scoping_cases = [
         (
-            '{"compilerOptions":{"baseUrl":"."}}',
-            {"react.tsx": LOCAL_FRAGMENT},
-            'import * as React from "react";',
-            "React.Fragment",
-            "proj.react.Fragment",
+            {
+                "apps/a/src/View.tsx": _view(
+                    'import * as React from "react";', "React.Fragment"
+                ),
+                "apps/a/src/frag.tsx": LOCAL_FRAGMENT,
+                "apps/b/tsconfig.json": BASE_URL_DOT,
+                "apps/b/react.tsx": LOCAL_FRAGMENT,
+            },
+            "proj.apps.a.src.View.View",
+            [],
         ),
-    ],
-    ids=["local-module", "shadows-package-name"],
-)
-def test_base_url_import_of_a_project_file_still_links(
-    tmp_path: Path,
-    tsconfig: str,
-    files: dict[str, str],
-    import_line: str,
-    tag: str,
-    expected: str,
-) -> None:
-    # With `baseUrl` set, TypeScript resolves a bare specifier against it
-    # before node_modules, so a file there IS what the import names, even
-    # when it shares a package's name.
-    repo_files = {
-        "tsconfig.json": tsconfig,
-        "src/View.tsx": _view(import_line, tag),
-        **files,
-    }
-    refs = _refs_from(tmp_path, "proj", repo_files, "tsx", "proj.src.View.View")
-    assert [e.target for e in refs] == [expected], refs
-
-
-def test_name_rebound_to_a_project_module_links(tmp_path: Path) -> None:
-    # The second `require` replaces the package binding, as it replaces the
-    # import target: the last binding wins.
-    files = {
-        "src/View.jsx": _view(
-            'var UI = require("external-ui");\nvar UI = require("./widgets");',
-            "UI.Card",
-        ),
-        "src/widgets.jsx": "export function Card() {\n  return <b />;\n}\n",
-    }
-    refs = _refs_from(tmp_path, "proj", files, "javascript", "proj.src.View.View")
-    assert [e.target for e in refs] == ["proj.src.widgets.Card"], refs
-
-
-@pytest.mark.parametrize(
-    ("tsconfig", "project"),
-    [
-        ('{"compilerOptions":{"baseUrl":"."}}', "react"),
-        ('{"compilerOptions":{"baseUrl":"src"}}', "proj"),
-    ],
-    ids=["project-named-react", "base-url-without-the-file"],
-)
-def test_base_url_that_names_no_file_keeps_the_package_external(
-    tmp_path: Path, tsconfig: str, project: str
-) -> None:
-    # `baseUrl` only claims a specifier it resolves to a file: no
-    # `<baseUrl>/react.*` exists, so `react` is still the npm package.
-    files = {
-        "tsconfig.json": tsconfig,
-        "src/View.tsx": _view('import * as React from "react";', "React.Fragment"),
-        "src/frag.tsx": LOCAL_FRAGMENT,
-    }
-    refs = _refs_from(tmp_path, project, files, "tsx", f"{project}.src.View.View")
-    assert refs == [], refs
-
-
-def test_name_rebound_to_a_package_stays_external(tmp_path: Path) -> None:
-    files = {
-        "src/View.jsx": _view(
-            'var UI = require("./widgets");\nvar UI = require("external-ui");',
-            "UI.Card",
-        ),
-        "src/widgets.jsx": "export function Card() {\n  return <b />;\n}\n",
-    }
-    refs = _refs_from(tmp_path, "proj", files, "javascript", "proj.src.View.View")
-    assert refs == [], refs
-
-
-# A `baseUrl` applies only to the files its tsconfig governs: those under the
-# config's directory, the nearest enclosing config winning, with a `baseUrl`
-# it inherits through `extends` counting as its own.
-
-BASE_URL_DOT = '{"compilerOptions":{"baseUrl":"."}}'
-
-
-def test_sibling_app_base_url_keeps_the_package_external(tmp_path: Path) -> None:
-    # App B's `baseUrl` and its `react.tsx` say nothing about app A's imports:
-    # in A, `react` is still the npm package.
-    files = {
-        "apps/a/src/View.tsx": _view(
-            'import * as React from "react";', "React.Fragment"
-        ),
-        "apps/a/src/frag.tsx": LOCAL_FRAGMENT,
-        "apps/b/tsconfig.json": BASE_URL_DOT,
-        "apps/b/react.tsx": LOCAL_FRAGMENT,
-    }
-    refs = _refs_from(tmp_path, "proj", files, "tsx", "proj.apps.a.src.View.View")
-    assert refs == [], refs
-
-
-@pytest.mark.parametrize(
-    ("files", "source", "expected"),
-    [
         (
             {
                 "apps/b/tsconfig.json": BASE_URL_DOT,
@@ -334,11 +271,40 @@ def test_sibling_app_base_url_keeps_the_package_external(tmp_path: Path) -> None
             "proj.apps.b.src.View.View",
             ["proj.widgets.Card"],
         ),
-    ],
-    ids=["file-under-the-config", "nearest-config-wins", "inherited-through-extends"],
-)
-def test_base_url_applies_to_the_files_its_config_governs(
-    tmp_path: Path, files: dict[str, str], source: str, expected: list[str]
-) -> None:
-    refs = _refs_from(tmp_path, "proj", files, "tsx", source)
-    assert [e.target for e in refs] == expected, refs
+    ]
+    for idx, (files, source, expected) in enumerate(scoping_cases):
+        refs = _refs_from(tmp_path / f"scope_{idx}", "proj", files, "tsx", source)
+        assert [e.target for e in refs] == expected, idx
+
+
+def test_require_rebinding_last_binding_wins(tmp_path: Path) -> None:
+    widgets = "export function Card() {\n  return <b />;\n}\n"
+    to_local = _refs_from(
+        tmp_path / "to_local",
+        "proj",
+        {
+            "src/View.jsx": _view(
+                'var UI = require("external-ui");\nvar UI = require("./widgets");',
+                "UI.Card",
+            ),
+            "src/widgets.jsx": widgets,
+        },
+        "javascript",
+        "proj.src.View.View",
+    )
+    assert [e.target for e in to_local] == ["proj.src.widgets.Card"]
+
+    to_pkg = _refs_from(
+        tmp_path / "to_pkg",
+        "proj",
+        {
+            "src/View.jsx": _view(
+                'var UI = require("./widgets");\nvar UI = require("external-ui");',
+                "UI.Card",
+            ),
+            "src/widgets.jsx": widgets,
+        },
+        "javascript",
+        "proj.src.View.View",
+    )
+    assert to_pkg == []

@@ -763,27 +763,13 @@ impl<'a> Linker<'a> {
             .collect()
     }
 
-    /// `GoBuilds.variants(candidates, rel_path)`: of same-named
-    /// declarations, the ones a build compiling `rel_path` may hold,
-    /// sorted; None when two of them may build with it together.
+    /// `GoBuilds.variants(candidates, rel_path)` over the link's files.
     fn build_variants<'q>(
         &mut self,
         candidates: Vec<(&'q String, &str)>,
         rel_path: &str,
     ) -> Option<Vec<&'q String>> {
-        let mut usable: Vec<(&String, &str)> = candidates
-            .into_iter()
-            .filter(|(_, path)| !self.apart(&[rel_path, path]))
-            .collect();
-        usable.sort();
-        for (at, (_, first)) in usable.iter().enumerate() {
-            for (_, second) in &usable[at + 1..] {
-                if !self.apart(&[rel_path, first, second]) {
-                    return None;
-                }
-            }
-        }
-        Some(usable.into_iter().map(|(qn, _)| qn).collect())
+        super::builds::build_variants(candidates, rel_path, |paths| self.apart(paths))
     }
 
     /// Whether one build certainly compiles every file of `rel_paths`

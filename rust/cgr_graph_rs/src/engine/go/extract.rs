@@ -22,10 +22,19 @@
 //!
 //! A Go qualified name has no scope parts: a type declared in a function
 //! body is the module's too, as Python names it.
+//!
+//! Read with the tree walks' rules (`extract_with`), the summary also holds
+//! the properties pass 2 writes on each definition's node and the file's
+//! documentation (`props`), while the tree is still at hand; and what pass 2
+//! holds of each for after stage 6, its type facts and each import's site,
+//! with the parameters and fields the capture groups ask for (`facts`,
+//! `extract_members`).
 
 use tree_sitter::Node;
 
 use super::builds::Expr;
+use super::facts::{self, Groups, Members};
+use super::props::{self, DefinitionProps, Enclosing, FileProps, Properties};
 use super::syntax::{
     ARRAY_TYPE, CALL_EXPRESSION, CHANNEL_TYPE, DOT, FIELD_BODY, FIELD_DECLARATION,
     FIELD_DECLARATION_LIST, FIELD_FUNCTION, FIELD_IDENTIFIER, FIELD_NAME, FIELD_PACKAGE,
@@ -39,6 +48,7 @@ use super::syntax::{
 };
 use crate::engine::ignore::python_str::strip;
 use crate::engine::merge::{Definition, Label, Parents, TypeLocation};
+use crate::trees::Rules;
 
 /// What `str.strip('"')` takes off an import path's literal.
 const QUOTE: char = '"';
@@ -58,7 +68,7 @@ const CONTAINER_TYPES: [&str; 5] = [
 /// The name Python gives a declaration with none (`cs.PREFIX_ANONYMOUS`,
 /// `cs.PREFIX_IIFE`, `cs.PREFIX_FUNC`, `cs.PREFIX_IIFE_DIRECT`): a parse
 /// recovered from an error can leave a `func` its name.
-const ANONYMOUS: &str = "anonymous_";
+pub(crate) const ANONYMOUS: &str = "anonymous_";
 const IIFE_FUNC: &str = "iife_func_";
 const IIFE_DIRECT: &str = "iife_direct_";
 /// The fields a nameless declaration's name is looked for in besides
@@ -94,13 +104,22 @@ pub struct Receiver {
     /// The parameters its body calls, with their places
     /// (`callable_parameter_indices`).
     pub callable_params: Vec<(String, usize)>,
+    /// Its node's properties (`ingest_method`), when the file was read for
+    /// them and it has a name.
+    pub props: Option<Properties>,
 }
 
-/// An import as written: its local name and its path.
+/// Where a node is, as an edge's site records it (`node_site_properties`):
+/// its start line from 1 and byte column from 0, then its end's.
+pub type Site = (usize, usize, usize, usize);
+
+/// An import as written: its local name, its path, and its spec's site,
+/// which its IMPORTS edge carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WrittenImport {
     pub local: String,
     pub path: String,
+    pub site: Site,
 }
 
 /// Go's own facts of a file, which its summary carries beside the
@@ -130,6 +149,9 @@ pub struct GoFile {
     /// Each free function's parameters its body calls, with their places
     /// (`callable_parameter_indices`).
     pub callable_params: Vec<(usize, Vec<(String, usize)>)>,
+    /// The file's documentation and each definition's node properties,
+    /// when the file was read for them (`extract_with`).
+    pub props: Option<FileProps>,
 }
 
 /// What one Go file declares, before its module is named: with its types'
@@ -146,6 +168,29 @@ pub struct Extracted {
 /// The file's definitions, imports and Go facts, read from its tree as
 /// pass 2 reads them; `constraint` is its build constraint, read apart.
 pub fn extract(root: Node<'_>, source: &[u8], constraint: Expr) -> Extracted {
+    extract_with(root, source, constraint, None)
+}
+
+/// `extract`, and with the tree walks' `rules` the properties pass 2 writes
+/// on each definition's node and the module's documentation too.
+pub fn extract_with(
+    root: Node<'_>,
+    source: &[u8],
+    constraint: Expr,
+    rules: Option<&Rules>,
+) -> Extracted {
+    extract_members(root, source, constraint, rules, Groups::default())
+}
+
+/// `extract_with`, and with the rules each definition's parameters and
+/// fields too, where `groups` asks for them.
+pub fn extract_members(
+    root: Node<'_>,
+    source: &[u8],
+    constraint: Expr,
+    rules: Option<&Rules>,
+    groups: Groups,
+) -> Extracted {
     let found = Found::walk(root);
     let mut extracted = Extracted {
         definitions: Vec::new(),
@@ -169,14 +214,19 @@ pub fn extract(root: Node<'_>, source: &[u8], constraint: Expr) -> Extracted {
             chain_returns: Vec::new(),
             fields: Vec::new(),
             callable_params: Vec::new(),
+            props: rules.map(|_| FileProps {
+                docstring: super::docs::module_docstring(root, source),
+                ..FileProps::default()
+            }),
         },
     };
     let has_types = !found.types.is_empty();
+    let reader = rules.map(|rules| props::Reader::with_groups(rules, groups));
     for function in &found.functions {
-        extracted.function(*function, source, has_types);
+        extracted.function(*function, source, has_types, reader.as_ref());
     }
     for type_node in &found.types {
-        extracted.type_declaration(*type_node, source);
+        extracted.type_declaration(*type_node, source, reader.as_ref());
     }
     extracted
 }
@@ -217,17 +267,35 @@ impl Extracted {
     /// A function or method declaration, as `_ingest_all_functions` takes
     /// it: a method with a receiver type waits; the rest register as
     /// functions, with their first result.
-    fn function(&mut self, node: Node<'_>, source: &[u8], has_types: bool) {
+    fn function<'t>(
+        &mut self,
+        node: Node<'t>,
+        source: &[u8],
+        has_types: bool,
+        rules: Option<&props::Reader<'_, 't>>,
+    ) {
         if has_types && inside_a_type(node) {
             return;
         }
         let (line, column) = start(node);
         if node.kind() == METHOD_DECLARATION && node.child_by_field_name(FIELD_RECEIVER).is_some() {
             if let Some(receiver_type) = receiver_type_name(node, source) {
+                let name = node
+                    .child_by_field_name(FIELD_NAME)
+                    .map(|name| text(name, source));
+                let props = rules
+                    .zip(name.as_deref())
+                    .map(|(rules, name)| props::method(node, name, source, rules));
+                if let (Some(rules), Some(read), true) =
+                    (rules, self.go.props.as_mut(), props.is_some())
+                {
+                    let members = callable_members(node, source, rules);
+                    if !members.is_empty() {
+                        read.receivers.push((self.go.receivers.len(), members));
+                    }
+                }
                 self.go.receivers.push(Receiver {
-                    name: node
-                        .child_by_field_name(FIELD_NAME)
-                        .map(|name| text(name, source)),
+                    name,
                     receiver_type,
                     line,
                     column,
@@ -235,12 +303,20 @@ impl Extracted {
                     name_position: node.child_by_field_name(FIELD_NAME).map(start),
                     chain_return: chain_return(node, source),
                     callable_params: callable_params(node, source),
+                    props,
                 });
                 return;
             }
         }
         let (scope, name) = function_name(node, source);
         let index = self.definitions.len();
+        if let (Some(rules), Some(read)) = (rules, self.go.props.as_mut()) {
+            read.definitions
+                .push((index, props::function(node, &name, source, rules)));
+            read.enclosed
+                .extend(enclosing(node, source).map(|found| (index, found)));
+            read.add_members(index, callable_members(node, source, rules));
+        }
         self.definitions.push(Definition {
             name,
             scope,
@@ -267,7 +343,12 @@ impl Extracted {
 
     /// A `type_spec` or `type_alias`, as `_process_class_node` takes it,
     /// with its interface's method specs after it.
-    fn type_declaration(&mut self, node: Node<'_>, source: &[u8]) {
+    fn type_declaration<'t>(
+        &mut self,
+        node: Node<'t>,
+        source: &[u8],
+        rules: Option<&props::Reader<'_, 't>>,
+    ) {
         let Some(name) = node
             .child_by_field_name(FIELD_NAME)
             .filter(|name| !name.byte_range().is_empty())
@@ -282,8 +363,28 @@ impl Extracted {
         };
         let index = self.definitions.len();
         let (line, column) = start(node);
+        let name = text(name, source);
+        let interface = underlying.filter(|node| node.kind() == INTERFACE_TYPE);
+        let embeds = interface.map(|interface| embedded_types(interface, source));
+        if let (Some(rules), Some(read)) = (rules, self.go.props.as_mut()) {
+            let read_props =
+                props::type_declaration(node, &name, label, embeds.as_deref(), source, rules);
+            read.definitions.push((index, read_props));
+            read.enclosed
+                .extend(enclosing(node, source).map(|found| (index, found)));
+            if rules.groups.fields {
+                let fields = facts::declared_fields(node, source, &rules.siblings);
+                read.add_members(
+                    index,
+                    Members {
+                        fields,
+                        ..Members::default()
+                    },
+                );
+            }
+        }
         self.definitions.push(Definition {
-            name: text(name, source),
+            name,
             scope: Vec::new(),
             label,
             line,
@@ -310,12 +411,10 @@ impl Extracted {
             line,
             column,
         });
-        let Some(interface) = underlying.filter(|node| node.kind() == INTERFACE_TYPE) else {
+        let (Some(interface), Some(embeds)) = (interface, embeds) else {
             return;
         };
-        self.go
-            .interfaces
-            .push((index, embedded_types(interface, source)));
+        self.go.interfaces.push((index, embeds));
         for method in named_children(interface) {
             if method.kind() != METHOD_ELEM {
                 continue;
@@ -332,8 +431,23 @@ impl Extracted {
                 index,
                 start(method_name),
             ));
+            let method_name = text(method_name, source);
+            if let (Some(rules), Some(read)) = (rules, self.go.props.as_mut()) {
+                let properties = props::method(method, &method_name, source, rules);
+                read.definitions.push((
+                    self.definitions.len(),
+                    DefinitionProps {
+                        label: Label::Method,
+                        properties,
+                    },
+                ));
+                read.add_members(
+                    self.definitions.len(),
+                    callable_members(method, source, rules),
+                );
+            }
             self.definitions.push(Definition {
-                name: text(method_name, source),
+                name: method_name,
                 scope: Vec::new(),
                 label: Label::Method,
                 line,
@@ -342,6 +456,20 @@ impl Extracted {
                 per_file: true,
             });
         }
+    }
+}
+
+/// What a function or method holds beyond its node: its type facts, and
+/// its parameters when their group is on.
+fn callable_members<'t>(node: Node<'t>, source: &[u8], rules: &props::Reader<'_, 't>) -> Members {
+    Members {
+        facts: facts::type_facts(node, source, &rules.lists),
+        parameters: if rules.groups.parameters {
+            facts::declared_parameters(node, source)
+        } else {
+            Vec::new()
+        },
+        fields: Vec::new(),
     }
 }
 
@@ -358,7 +486,7 @@ fn embedded_types(interface: Node<'_>, source: &[u8]) -> Vec<String> {
 }
 
 /// A node's start: its line from 1 and its byte column from 0.
-fn start(node: Node<'_>) -> (usize, usize) {
+pub(crate) fn start(node: Node<'_>) -> (usize, usize) {
     let point = node.start_position();
     (point.row + 1, point.column)
 }
@@ -375,12 +503,12 @@ fn stripped(node: Option<Node<'_>>, source: &[u8]) -> String {
         .unwrap_or_default()
 }
 
-fn children(node: Node<'_>) -> Vec<Node<'_>> {
+pub(crate) fn children(node: Node<'_>) -> Vec<Node<'_>> {
     let mut cursor = node.walk();
     node.children(&mut cursor).collect()
 }
 
-fn named_children(node: Node<'_>) -> Vec<Node<'_>> {
+pub(crate) fn named_children(node: Node<'_>) -> Vec<Node<'_>> {
     let mut cursor = node.walk();
     node.named_children(&mut cursor).collect()
 }
@@ -447,14 +575,19 @@ fn written_import(spec: Node<'_>, source: &[u8]) -> Option<WrittenImport> {
     } else {
         package
     };
-    Some(WrittenImport { local, path })
+    let (begin, end) = (spec.start_position(), spec.end_position());
+    Some(WrittenImport {
+        local,
+        path,
+        site: (begin.row + 1, begin.column, end.row + 1, end.column),
+    })
 }
 
 /// Between a qualified type's package and name, and before the key a dot
 /// import binds its package under, a name no identifier can be.
 const DOT_KEY: char = '.';
 /// Between the line and column an anonymous function's name spells.
-const POSITION_SEPARATOR: char = '_';
+pub(crate) const POSITION_SEPARATOR: char = '_';
 
 /// A function declaration's name and the scope parts between its module
 /// and it: its `name` field's text and none, or, where a recovered parse
@@ -493,6 +626,41 @@ fn inside_a_type(node: Node<'_>) -> bool {
         current = ancestor.parent();
     }
     false
+}
+
+/// The declaration `node` is declared in, as `_determine_function_parent`
+/// climbs from it: the first function or method above it short of the
+/// file, named as `_enclosing_function_parent` names it. None for one at
+/// the file's level, which its module contains.
+fn enclosing(node: Node<'_>, source: &[u8]) -> Option<Enclosing> {
+    let mut current = node.parent();
+    while let Some(ancestor) = current.filter(|ancestor| ancestor.kind() != SOURCE_FILE) {
+        if matches!(ancestor.kind(), FUNCTION_DECLARATION | METHOD_DECLARATION) {
+            return Some(declared_in(ancestor, source));
+        }
+        current = ancestor.parent();
+    }
+    None
+}
+
+/// A function or method declaration as the definitions inside it name it:
+/// a method with a name and a receiver type by its start, since it is
+/// named under its type only at stage 6; any other by the name it asks
+/// for.
+fn declared_in(declaration: Node<'_>, source: &[u8]) -> Enclosing {
+    let named = declaration
+        .child_by_field_name(FIELD_NAME)
+        .is_some_and(|name| !name.byte_range().is_empty());
+    if declaration.kind() == METHOD_DECLARATION
+        && declaration.child_by_field_name(FIELD_RECEIVER).is_some()
+        && named
+        && receiver_type_name(declaration, source).is_some()
+    {
+        let (line, column) = start(declaration);
+        return Enclosing::Receiver(line, column);
+    }
+    let (scope, name) = function_name(declaration, source);
+    Enclosing::Declaration { scope, name }
 }
 
 /// `_generate_anonymous_function_name`.
@@ -585,7 +753,7 @@ fn type_identifier_text(type_node: Node<'_>, source: &[u8]) -> Option<String> {
 /// A declaration's first result type's name, for typing `v, err := f()`
 /// (`extract_first_return_type_name`): a qualified `pkg.T` keeps its
 /// qualifier, and a container type names nothing.
-fn first_result(node: Node<'_>, source: &[u8]) -> Option<String> {
+pub(crate) fn first_result(node: Node<'_>, source: &[u8]) -> Option<String> {
     let result = node.child_by_field_name(FIELD_RESULT)?;
     if result.kind() != PARAMETER_LIST {
         return first_return_identifier(result, source);
@@ -650,7 +818,7 @@ fn qualified_type_text(node: Node<'_>, source: &[u8]) -> Option<String> {
 /// A struct's named fields and their types (`build_field_type_map`): the
 /// type spec's struct child's field list, each named field typed by the
 /// first type identifier in its type; a later field of the same name wins.
-fn field_types(node: Node<'_>, source: &[u8]) -> Vec<(String, String)> {
+pub(crate) fn field_types(node: Node<'_>, source: &[u8]) -> Vec<(String, String)> {
     let mut fields: Vec<(String, String)> = Vec::new();
     let Some(structure) = children(node)
         .into_iter()

@@ -126,7 +126,36 @@ impl Engine {
         I: Fn() -> S + Sync + Send,
         F: Fn(&mut S, &T) -> R + Sync + Send,
     {
-        if items.len() < self.pooled_from {
+        self.map_init_weighted(items, |_| 0, init, work)
+    }
+
+    /// A small sync can still have hundreds of functions to resolve.
+    /// Cap the contribution of any one file because it cannot be split.
+    /// Counting is lazy so a full index never pays for estimating the work.
+    fn map_init_weighted<T, S, R, I, F>(
+        &self,
+        items: &[T],
+        weight: impl Fn(&T) -> usize,
+        init: I,
+        work: F,
+    ) -> Vec<R>
+    where
+        T: Sync,
+        R: Send,
+        I: Fn() -> S + Sync + Send,
+        F: Fn(&mut S, &T) -> R + Sync + Send,
+    {
+        const MIN_DEFINITIONS: usize = 128;
+        let heavy = || {
+            items.len() > 1
+                && self.threads() > 1
+                && items
+                    .iter()
+                    .map(|item| weight(item).min(MIN_DEFINITIONS / 2))
+                    .sum::<usize>()
+                    >= MIN_DEFINITIONS
+        };
+        if items.len() < self.pooled_from && !heavy() {
             let mut state = init();
             return items.iter().map(|item| work(&mut state, item)).collect();
         }
@@ -151,6 +180,11 @@ impl Engine {
     pub fn md5_files<P: AsRef<Path> + Sync>(&self, paths: &[P]) -> Vec<Option<String>> {
         self.map_ordered(paths, |path| md5_file(path.as_ref()))
     }
+}
+
+/// `bytes`' md5 as lowercase hex, as `md5_file` gives a file's.
+pub(crate) fn md5_bytes(bytes: &[u8]) -> String {
+    hex(&Md5::digest(bytes))
 }
 
 /// `path`'s md5 as lowercase hex, or `None` when it cannot be read whole.

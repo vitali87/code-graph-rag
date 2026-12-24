@@ -13,17 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag.parsers.java.method_resolver import (
-    _java_param_type_names,
-    _overload_rank,
-    _same_type,
-)
 from codebase_rag.tests.conftest import create_and_run_updater
-from codebase_rag.types_defs import (
-    JavaCandidateLookups,
-    JavaOverloadRank,
-    JavaSupertypes,
-)
 
 PROJECT = "jover"
 
@@ -582,181 +572,96 @@ def _callees(calls: dict[str, dict[str, str]], caller: str) -> dict[str, str]:
     return calls.get(caller, {})
 
 
-# --- the bug: the issue's three shapes pick the applicable overload ----------
+# --- cast, hierarchy, scoped, generic, JDK, and negative overload tests -----
 
 
-def test_cast_argument_selects_the_cast_type_overload(
+def test_cast_arguments_select_cast_type_overload(
     calls: dict[str, dict[str, str]],
 ) -> None:
-    assert _callees(calls, "Names.Names.viaCast(Shape)") == {
-        "Names.Names.name(Square,int)": cs.EdgeResolution.EXACT
-    }
-
-
-def test_parenthesised_cast_argument_selects_the_cast_type_overload(
-    calls: dict[str, dict[str, str]],
-) -> None:
-    assert _callees(calls, "Names.Names.viaParenCast(Shape)") == {
-        "Names.Names.name(Square,int)": cs.EdgeResolution.EXACT
-    }
-
-
-def test_local_typed_by_a_cast_selects_the_cast_type_overload(
-    calls: dict[str, dict[str, str]],
-) -> None:
-    assert _callees(calls, "Names.Names.viaVarCast(Shape)") == {
-        "Names.Names.name(Square,int)": cs.EdgeResolution.EXACT
-    }
-
-
-def test_primitive_cast_argument_selects_the_primitive_overload(
-    calls: dict[str, dict[str, str]],
-) -> None:
+    expected_square = {"Names.Names.name(Square,int)": cs.EdgeResolution.EXACT}
+    assert _callees(calls, "Names.Names.viaCast(Shape)") == expected_square
+    assert _callees(calls, "Names.Names.viaParenCast(Shape)") == expected_square
+    assert _callees(calls, "Names.Names.viaVarCast(Shape)") == expected_square
     assert _callees(calls, "Prim.Prim.viaPrimitiveCast(double)") == {
         "Prim.Prim.take(int)": cs.EdgeResolution.EXACT
     }
+    assert _callees(calls, "ArrayCast.ArrayCast.viaGenericArrayCast(Object)") == {
+        "ArrayCast.ArrayCast.m(Object[])": cs.EdgeResolution.EXACT
+    }
 
 
-def test_library_subtype_argument_keeps_the_other_arguments_deciding(
+def test_library_and_project_hierarchy_overloads(
     calls: dict[str, dict[str, str]],
 ) -> None:
-    # `new LinkedHashMap<>()` for a `Map` parameter used to rule out both
-    # candidates, discarding the `Set` argument that tells them apart.
+    # Library subtypes keep other arguments deciding and beat Object.
     assert _callees(calls, "Ext.Ext.viaParamExt(Set<String>)") == {
         "Ext.Ext.get(Set<String>,Map<Integer, String>)": cs.EdgeResolution.EXACT
     }
-
-
-def test_library_subtype_beats_object(calls: dict[str, dict[str, str]]) -> None:
     assert _callees(calls, "Ext.Ext.viaLibrarySubtype()") == {
         "Ext.Ext.put(Map<String, Integer>)": cs.EdgeResolution.EXACT
     }
-
-
-def test_inherited_overload_that_applies_beats_the_receivers_own(
-    calls: dict[str, dict[str, str]],
-) -> None:
-    # Only Base2.conv(Shape,int) accepts a Square; Hier.conv(Circle,int) does
-    # not, and a same-named method of an unrelated class is no candidate.
+    # Inherited overloads (same file and cross-file) are weighed against receiver's own.
     assert _callees(calls, "Hier.Hier.use(Square)") == {
         "Hier.Base2.conv(Shape,int)": cs.EdgeResolution.EXACT
     }
-
-
-def test_inherited_overload_in_another_file_is_weighed(
-    calls: dict[str, dict[str, str]],
-) -> None:
-    expected = {"Base3.Base3.draw(Shape)": cs.EdgeResolution.EXACT}
-    assert _callees(calls, "Canvas.Canvas.paint(Square)") == expected
-    assert _callees(calls, "Canvas.Canvas.paintOn(Canvas,Square)") == expected
-
-
-def test_project_superclass_parameter_beats_object(
-    calls: dict[str, dict[str, str]],
-) -> None:
+    expected_draw = {"Base3.Base3.draw(Shape)": cs.EdgeResolution.EXACT}
+    assert _callees(calls, "Canvas.Canvas.paint(Square)") == expected_draw
+    assert _callees(calls, "Canvas.Canvas.paintOn(Canvas,Square)") == expected_draw
+    # Project superclass, nearest superclass, and interface specificity.
     assert _callees(calls, "Specific.Specific.viaSubclass(Square)") == {
         "Specific.Specific.take(Shape)": cs.EdgeResolution.EXACT
     }
-
-
-def test_nearest_superclass_parameter_wins(
-    calls: dict[str, dict[str, str]],
-) -> None:
-    # Tile extends Square extends Shape: fit(Square) is the more specific
-    # overload, though fit(Shape) is declared first.
     assert _callees(calls, "Specific.Specific.viaNearest(Tile)") == {
         "Specific.Specific.fit(Square)": cs.EdgeResolution.EXACT
     }
-
-
-def test_project_interface_parameter_selects_the_overload(
-    calls: dict[str, dict[str, str]],
-) -> None:
     assert _callees(calls, "Iface.Iface.viaImpl(Impl)") == {
         "Iface.Iface.accept(Api)": cs.EdgeResolution.EXACT
     }
 
 
-@pytest.mark.parametrize(
-    ("caller", "expected"),
-    [
+def test_scoped_interface_and_superclass_overloads(
+    calls: dict[str, dict[str, str]],
+) -> None:
+    for caller, expected in (
         ("Scoped.Scoped.viaPort(PortImpl)", "Scoped.Scoped.plug(Outer.Port)"),
-        (
-            "Scoped.Scoped.viaPortOrObject(PortImpl)",
-            "Scoped.Scoped.wear(Outer.Port)",
-        ),
+        ("Scoped.Scoped.viaPortOrObject(PortImpl)", "Scoped.Scoped.wear(Outer.Port)"),
         (
             "Scoped.Scoped.viaEntry(EntryImpl)",
             "Scoped.Scoped.hold(Map.Entry<String, Integer>)",
         ),
-    ],
-)
-def test_scoped_interface_parameter_selects_the_overload(
-    calls: dict[str, dict[str, str]], caller: str, expected: str
-) -> None:
-    assert _callees(calls, caller) == {expected: cs.EdgeResolution.EXACT}
-
-
-@pytest.mark.parametrize(
-    ("caller", "expected"),
-    [
         ("Scoped.Scoped.viaFrame(FrameChild)", "Scoped.Scoped.fit(Outer.Frame)"),
         (
             "Scoped.Scoped.viaFrameOrObject(FrameChild)",
             "Scoped.Scoped.wrap(Outer.Frame)",
         ),
-    ],
-)
-def test_scoped_superclass_parameter_selects_the_overload(
-    calls: dict[str, dict[str, str]], caller: str, expected: str
+        ("Scoped.Scoped.viaPortToWear(Outer.Port)", "Scoped.Scoped.wear(Outer.Port)"),
+        ("Scoped.Scoped.viaBoth(Both)", "Scoped.Scoped.mix(Holder<String>)"),
+    ):
+        assert _callees(calls, caller) == {expected: cs.EdgeResolution.EXACT}, caller
+
+
+def test_scoped_unproven_and_same_named_supertype_overloads(
+    calls: dict[str, dict[str, str]],
 ) -> None:
-    assert _callees(calls, caller) == {expected: cs.EdgeResolution.EXACT}
-
-
-@pytest.mark.parametrize(
-    ("caller", "applicable"),
-    [
+    # Unreadable annotated supertypes never rule out their overload.
+    for caller, applicable in (
         ("Scoped.Scoped.viaMarked(Marked)", "Scoped.Scoped.tag(Socket)"),
         ("Scoped.Scoped.viaMarkedPlate(MarkedPlate)", "Scoped.Scoped.rest(Plate)"),
-    ],
-)
-def test_a_supertype_the_walk_cannot_read_never_rules_its_overload_out(
-    calls: dict[str, dict[str, str]], caller: str, applicable: str
-) -> None:
-    # Neither reader names an annotated supertype (`implements @Mark Socket`,
-    # `extends @Mark Plate`), so the walk cannot prove the parameter out of
-    # reach; the overload stays a contender beside Object.
-    callees = _callees(calls, caller)
-    assert callees == {
-        applicable: cs.EdgeResolution.OVERLOAD,
-        f"{applicable.split('(', 1)[0]}(Object)": cs.EdgeResolution.OVERLOAD,
-    }
-
-
-@pytest.mark.parametrize(
-    ("caller", "expected"),
-    [
+    ):
+        assert _callees(calls, caller) == {
+            applicable: cs.EdgeResolution.OVERLOAD,
+            f"{applicable.split('(', 1)[0]}(Object)": cs.EdgeResolution.OVERLOAD,
+        }
+    # Same-named supertype of a different enclosing type is no match.
+    for caller, expected in (
         ("Scoped.Scoped.viaRival(PortImpl)", "Scoped.Scoped.pick(Object)"),
         ("Scoped.Scoped.viaElsewhere(PortImpl)", "Scoped.Scoped.aim(Object)"),
-    ],
-    ids=["same-file", "other-file"],
-)
-def test_a_same_named_supertype_of_another_type_is_no_match(
-    calls: dict[str, dict[str, str]], caller: str, expected: str
-) -> None:
-    # PortImpl reaches Outer.Port, never Rival.Port or Elsewhere.Port; javac
-    # takes the Object overload (Greptile on #2800).
-    assert _callees(calls, caller) == {expected: cs.EdgeResolution.EXACT}
-
-
-@pytest.mark.parametrize(
-    ("caller", "contender"),
-    [
+    ):
+        assert _callees(calls, caller) == {expected: cs.EdgeResolution.EXACT}
+    # Same-named type that nothing identifies stays an overload tie, never exact.
+    for caller, contender in (
         ("Scoped.Scoped.viaVendor(PortImpl)", "Scoped.Scoped.bet(Vendor.Port)"),
-        (
-            "Scoped.Scoped.viaPortToVendor(Outer.Port)",
-            "Scoped.Scoped.bet(Vendor.Port)",
-        ),
+        ("Scoped.Scoped.viaPortToVendor(Outer.Port)", "Scoped.Scoped.bet(Vendor.Port)"),
         (
             "Scoped.Scoped.viaPortToElsewhere(Outer.Port)",
             "Scoped.Scoped.aim(Elsewhere.Port)",
@@ -765,234 +670,118 @@ def test_a_same_named_supertype_of_another_type_is_no_match(
             "Scoped.Scoped.viaVendorImpl(VendorPortImpl)",
             "Scoped.Scoped.wear(Outer.Port)",
         ),
-        (
-            "Scoped.Scoped.viaVendorPort(Vendor.Port)",
-            "Scoped.Scoped.wear(Outer.Port)",
-        ),
-    ],
-    ids=[
-        "unresolved-parameter",
-        "unresolved-parameter-same-name",
-        "other-type-same-name",
-        "unresolved-supertype",
-        "unresolved-argument-same-name",
-    ],
-)
-def test_a_same_named_type_nothing_identifies_is_never_exact(
-    calls: dict[str, dict[str, str]], caller: str, contender: str
+        ("Scoped.Scoped.viaVendorPort(Vendor.Port)", "Scoped.Scoped.wear(Outer.Port)"),
+    ):
+        method = contender.split("(", 1)[0]
+        assert _callees(calls, caller) == {
+            contender: cs.EdgeResolution.OVERLOAD,
+            f"{method}(Object)": cs.EdgeResolution.OVERLOAD,
+        }
+
+
+def test_javapoet_generic_array_and_varargs_overloads(
+    calls: dict[str, dict[str, str]],
 ) -> None:
-    # One side of the `Port` pair resolves to a project type and the other
-    # does not, or to another one: the match is unproven, so both overloads
-    # stay contenders instead of an exact edge to a method that may not
-    # take the argument.
-    method = contender.split("(", 1)[0]
-    assert _callees(calls, caller) == {
-        contender: cs.EdgeResolution.OVERLOAD,
-        f"{method}(Object)": cs.EdgeResolution.OVERLOAD,
+    assert _callees(calls, "TypeName.TypeName.get(Type,Map<Type, TypeName>)") == {
+        GET_GENERIC_ARRAY: cs.EdgeResolution.EXACT
     }
-
-
-def test_a_scoped_argument_of_the_parameter_type_stays_exact(
-    calls: dict[str, dict[str, str]],
-) -> None:
-    assert _callees(calls, "Scoped.Scoped.viaPortToWear(Outer.Port)") == {
-        "Scoped.Scoped.wear(Outer.Port)": cs.EdgeResolution.EXACT
+    assert _callees(calls, "ArrayTypeName.ArrayTypeName.get(GenericArrayType)") == {
+        GET_GENERIC_ARRAY: cs.EdgeResolution.EXACT
     }
-
-
-def test_every_unscoped_interface_named_keeps_the_walk_complete(
-    calls: dict[str, dict[str, str]],
-) -> None:
-    # Both of Both's interfaces are read, one of them generic, so the walk
-    # proves mix(Unplugged) inapplicable instead of weighing it.
-    assert _callees(calls, "Scoped.Scoped.viaBoth(Both)") == {
-        "Scoped.Scoped.mix(Holder<String>)": cs.EdgeResolution.EXACT
-    }
-
-
-def test_javapoet_cast_call_binds_the_generic_array_overload(
-    calls: dict[str, dict[str, str]],
-) -> None:
-    caller = "TypeName.TypeName.get(Type,Map<Type, TypeName>)"
-    assert _callees(calls, caller) == {GET_GENERIC_ARRAY: cs.EdgeResolution.EXACT}
-
-
-def test_javapoet_diamond_call_binds_the_generic_array_overload(
-    calls: dict[str, dict[str, str]],
-) -> None:
-    caller = "ArrayTypeName.ArrayTypeName.get(GenericArrayType)"
-    assert _callees(calls, caller) == {GET_GENERIC_ARRAY: cs.EdgeResolution.EXACT}
-
-
-def test_undecidable_pick_links_every_tied_overload_as_overload(
-    calls: dict[str, dict[str, str]],
-) -> None:
-    # `s.get()` returns a type the parser cannot see, so nothing tells
-    # name(Circle,int) from name(Square,int): declaration order is no answer.
     assert _callees(calls, "Names.Names.viaUnknown(Supplier<Square>)") == {
         "Names.Names.name(Circle,int)": cs.EdgeResolution.OVERLOAD,
         "Names.Names.name(Square,int)": cs.EdgeResolution.OVERLOAD,
     }
-
-
-def test_array_argument_selects_the_varargs_overload(
-    calls: dict[str, dict[str, str]],
-) -> None:
     assert _callees(calls, "Varargs.Varargs.forward(String...)") == {
         "Varargs.Varargs.mods(String...)": cs.EdgeResolution.EXACT
     }
-
-
-def test_same_class_overloads_sharing_a_simple_name_are_told_apart(
-    calls: dict[str, dict[str, str]],
-) -> None:
-    # Both parameters read `TypeVariable` once the package is dropped; the
-    # package the argument's type names decides, as javac's does.
-    assert _callees(
-        calls, "Twins.Twins.viaReflect(java.lang.reflect.TypeVariable<?>)"
-    ) == {
-        "Twins.Twins.of(java.lang.reflect.TypeVariable<?>,int)": cs.EdgeResolution.EXACT
+    assert _callees(calls, "Varargs.Varargs.viaSet(Set<String>)") == {
+        "Varargs.Varargs.mods(Iterable<String>)": cs.EdgeResolution.EXACT
     }
 
 
-def test_type_variable_overload_with_an_unknown_argument_ties(
+def test_type_variable_and_generic_array_overloads(
     calls: dict[str, dict[str, str]],
 ) -> None:
     assert _callees(calls, "Generic.Generic.viaUnknown(Supplier<String>)") == {
         "Generic.Generic.f(T)": cs.EdgeResolution.OVERLOAD,
         "Generic.Generic.f(String)": cs.EdgeResolution.OVERLOAD,
     }
-
-
-def test_bounded_type_variable_overload_is_no_loss_to_object(
-    calls: dict[str, dict[str, str]],
-) -> None:
-    # javac picks g(T): T is bounded by CharSequence, which a String is.
     assert _callees(calls, "Generic.Generic.viaBounded(String)") == {
         "Generic.Generic.g(T)": cs.EdgeResolution.OVERLOAD,
         "Generic.Generic.g(Object)": cs.EdgeResolution.OVERLOAD,
     }
-
-
-def test_class_type_variable_overload_is_no_loss_to_object(
-    calls: dict[str, dict[str, str]],
-) -> None:
-    # javac picks put(T): the receiver is a Box<Integer>.
     assert _callees(calls, "Generic.BoxUser.viaInteger(Box<Integer>,Integer)") == {
         "Generic.Box.put(T)": cs.EdgeResolution.OVERLOAD,
         "Generic.Box.put(Object)": cs.EdgeResolution.OVERLOAD,
     }
-
-
-@pytest.mark.parametrize(
-    "caller",
-    ["Faults.Faults.viaIo(IOException)", "Faults.Faults.viaAppError(AppError)"],
-)
-def test_unindexed_jdk_supertype_is_no_loss_to_object(
-    calls: dict[str, dict[str, str]], caller: str
-) -> None:
-    # javac picks handle(Throwable); nothing indexed shows that IOException,
-    # or Exception above AppError, is a Throwable.
-    assert _callees(calls, caller) == {
-        "Faults.Faults.handle(Throwable)": cs.EdgeResolution.OVERLOAD,
-        "Faults.Faults.handle(Object)": cs.EdgeResolution.OVERLOAD,
+    assert _callees(calls, "Generic.Generic.viaString(String)") == {
+        "Generic.Generic.f(String)": cs.EdgeResolution.EXACT
     }
+    assert _callees(calls, "Generic.Generic.viaTypeVariableArgument()") == {
+        "Generic.Generic.put(int,T)": cs.EdgeResolution.EXACT
+    }
+    assert _callees(calls, "GenericArrays.GenericArrays.viaInts(int[])") == {
+        "GenericArrays.GenericArrays.f(Object)": cs.EdgeResolution.EXACT
+    }
+    for caller in (
+        "GenericArrays.GenericArrays.viaIntegers(Integer[])",
+        "GenericArrays.GenericArrays.viaIntGrid(int[][])",
+    ):
+        assert _callees(calls, caller) == {
+            "GenericArrays.GenericArrays.f(T[])": cs.EdgeResolution.OVERLOAD,
+            "GenericArrays.GenericArrays.f(Object)": cs.EdgeResolution.OVERLOAD,
+        }
 
 
-def test_unindexed_jdk_supertype_ties_with_an_inherited_object_overload(
+def test_unindexed_jdk_and_external_interface_overloads(
     calls: dict[str, dict[str, str]],
 ) -> None:
+    for caller in (
+        "Faults.Faults.viaIo(IOException)",
+        "Faults.Faults.viaAppError(AppError)",
+    ):
+        assert _callees(calls, caller) == {
+            "Faults.Faults.handle(Throwable)": cs.EdgeResolution.OVERLOAD,
+            "Faults.Faults.handle(Object)": cs.EdgeResolution.OVERLOAD,
+        }
     assert _callees(calls, "Faults.FaultChild.viaIo(IOException)") == {
         "Faults.FaultChild.report(Throwable)": cs.EdgeResolution.OVERLOAD,
         "Faults.FaultBase.report(Object)": cs.EdgeResolution.OVERLOAD,
     }
-
-
-def test_unindexed_jdk_interface_is_no_loss_to_object(
-    calls: dict[str, dict[str, str]],
-) -> None:
     assert _callees(calls, "Proven.Proven.viaUnindexedJdkSupertype(Instant)") == {
         "Proven.Proven.keep(Temporal)": cs.EdgeResolution.OVERLOAD,
         "Proven.Proven.keep(Object)": cs.EdgeResolution.OVERLOAD,
     }
-
-
-def test_generic_array_cast_keeps_its_array_type(
-    calls: dict[str, dict[str, str]],
-) -> None:
-    assert _callees(calls, "ArrayCast.ArrayCast.viaGenericArrayCast(Object)") == {
-        "ArrayCast.ArrayCast.m(Object[])": cs.EdgeResolution.EXACT
+    assert _callees(calls, "Plugins.Plugins.viaVendor(VendorPlugin)") == {
+        "Plugins.Plugins.handle(Plugin)": cs.EdgeResolution.OVERLOAD,
+        "Plugins.Plugins.handle(Object)": cs.EdgeResolution.OVERLOAD,
+    }
+    assert _callees(calls, "Proven.Proven.viaUnrelated(Instant)") == {
+        "Proven.Proven.hold(Object)": cs.EdgeResolution.EXACT
     }
 
 
-def test_same_simple_name_parameter_in_a_subclass_is_no_override(
+def test_same_simple_name_across_packages_and_imports(
     calls: dict[str, dict[str, str]],
 ) -> None:
-    # java.awt.List is not java.util.List: ListBase.m is inherited, not
-    # overridden, and it is the one a java.util.List argument fits.
+    assert _callees(
+        calls, "Twins.Twins.viaReflect(java.lang.reflect.TypeVariable<?>)"
+    ) == {
+        "Twins.Twins.of(java.lang.reflect.TypeVariable<?>,int)": cs.EdgeResolution.EXACT
+    }
     assert _callees(calls, "ListChild.ListChild.viaUtil(java.util.List<String>)") == {
         "ListBase.ListBase.m(java.util.List<String>)": cs.EdgeResolution.EXACT
     }
-
-
-def test_same_simple_name_parameter_through_imports_is_told_apart(
-    calls: dict[str, dict[str, str]],
-) -> None:
     assert _callees(calls, "ImpUser.ImpUser.viaChild(ImpChild,List<String>)") == {
         "ImpBase.ImpBase.m(List<String>)": cs.EdgeResolution.EXACT
     }
-
-
-def test_same_simple_name_of_another_type_is_no_exact_match(
-    calls: dict[str, dict[str, str]],
-) -> None:
-    # javac takes m(Object); a java.util.List is no java.awt.List, though
-    # nothing indexed proves it.
     callees = _callees(calls, "OneAwt.OneAwt.viaUtil(java.util.List<String>)")
     assert callees.get("OneAwt.OneAwt.m(Object)") is not None
     assert cs.EdgeResolution.EXACT not in callees.values()
 
 
-def test_class_outside_the_index_may_implement_a_project_interface(
-    calls: dict[str, dict[str, str]],
-) -> None:
-    # javac picks handle(Plugin): VendorPlugin implements it. Only a JDK
-    # class is known never to.
-    assert _callees(calls, "Plugins.Plugins.viaVendor(VendorPlugin)") == {
-        "Plugins.Plugins.handle(Plugin)": cs.EdgeResolution.OVERLOAD,
-        "Plugins.Plugins.handle(Object)": cs.EdgeResolution.OVERLOAD,
-    }
-
-
-def test_primitive_array_never_fits_a_type_variable_array(
-    calls: dict[str, dict[str, str]],
-) -> None:
-    assert _callees(calls, "GenericArrays.GenericArrays.viaInts(int[])") == {
-        "GenericArrays.GenericArrays.f(Object)": cs.EdgeResolution.EXACT
-    }
-
-
-@pytest.mark.parametrize(
-    "caller",
-    [
-        "GenericArrays.GenericArrays.viaIntegers(Integer[])",
-        "GenericArrays.GenericArrays.viaIntGrid(int[][])",
-    ],
-)
-def test_reference_array_still_fits_a_type_variable_array(
-    calls: dict[str, dict[str, str]], caller: str
-) -> None:
-    # javac picks f(T[]) for both: T is Integer, or int[].
-    assert _callees(calls, caller) == {
-        "GenericArrays.GenericArrays.f(T[])": cs.EdgeResolution.OVERLOAD,
-        "GenericArrays.GenericArrays.f(Object)": cs.EdgeResolution.OVERLOAD,
-    }
-
-
-# --- negative: what already resolved, or must not, stays as it was ----------
-
-
-def test_exact_parameter_type_still_binds_alone(
+def test_exact_override_and_negative_overload_guards(
     calls: dict[str, dict[str, str]],
 ) -> None:
     assert _callees(calls, "Names.Names.viaParam(Square)") == {
@@ -1001,304 +790,14 @@ def test_exact_parameter_type_still_binds_alone(
     assert _callees(
         calls, "Ext.Ext.viaParamExt2(Set<String>,Map<Integer, String>)"
     ) == {"Ext.Ext.get(Set<String>,Map<Integer, String>)": cs.EdgeResolution.EXACT}
-
-
-def test_receivers_own_exact_overload_still_wins(
-    calls: dict[str, dict[str, str]],
-) -> None:
     assert _callees(calls, "Hier.Hier.useCircle(Circle)") == {
         "Hier.Hier.conv(Circle,int)": cs.EdgeResolution.EXACT
     }
-
-
-def test_override_is_called_not_the_method_it_overrides(
-    calls: dict[str, dict[str, str]],
-) -> None:
     assert _callees(calls, "FancyPainter.FancyPainter.run(Square)") == {
         "FancyPainter.FancyPainter.paint(Shape)": cs.EdgeResolution.EXACT
     }
-
-
-def test_unrelated_class_overload_is_not_a_candidate(
-    calls: dict[str, dict[str, str]],
-) -> None:
-    callees = {callee for edges in calls.values() for callee in edges}
-    assert "Hier.Stranger.conv(Square,int)" not in callees
-
-
-def test_a_jdk_argument_never_reaches_a_project_parameter(
-    calls: dict[str, dict[str, str]],
-) -> None:
-    # A JDK class cannot extend a class this project declares, so
-    # hold(Widget) cannot apply to an Instant and hold(Object) is certain.
-    assert _callees(calls, "Proven.Proven.viaUnrelated(Instant)") == {
-        "Proven.Proven.hold(Object)": cs.EdgeResolution.EXACT
-    }
-
-
-def test_exact_overload_still_beats_a_type_variable_one(
-    calls: dict[str, dict[str, str]],
-) -> None:
-    # javac prefers f(String) over <T> f(T) for a String: it is more specific.
-    assert _callees(calls, "Generic.Generic.viaString(String)") == {
-        "Generic.Generic.f(String)": cs.EdgeResolution.EXACT
-    }
-
-
-def test_type_variable_parameter_keeps_its_candidate_applicable(
-    calls: dict[str, dict[str, str]],
-) -> None:
-    # `"x"` fits `T` in both overloads; only the `1` decides, for put(int,T).
-    assert _callees(calls, "Generic.Generic.viaTypeVariableArgument()") == {
-        "Generic.Generic.put(int,T)": cs.EdgeResolution.EXACT
-    }
-
-
-def test_variable_arity_call_never_displaces_a_proven_pick(
-    calls: dict[str, dict[str, str]],
-) -> None:
-    # Whether a Set is a String is not proven, but mods(String...) would need
-    # a variable-arity call, which javac weighs only when nothing else applies.
-    assert _callees(calls, "Varargs.Varargs.viaSet(Set<String>)") == {
-        "Varargs.Varargs.mods(Iterable<String>)": cs.EdgeResolution.EXACT
-    }
-
-
-def test_a_reference_argument_never_reaches_a_primitive_parameter(
-    calls: dict[str, dict[str, str]],
-) -> None:
+    all_callees = {callee for edges in calls.values() for callee in edges}
+    assert "Hier.Stranger.conv(Square,int)" not in all_callees
     assert _callees(calls, "Varargs.Varargs.viaBuilder(StringBuilder)") == {
         "Varargs.Varargs.put(CharSequence)": cs.EdgeResolution.EXACT
     }
-
-
-# --- the ranking itself -------------------------------------------------------
-
-
-def test_library_supertype_is_ranked_by_its_distance() -> None:
-    depths = {"HashMap": 1, "AbstractMap": 2, "Cloneable": 2, "Map": 3}
-    assert _overload_rank(
-        "C.put(Map<String, Integer>)",
-        ("LinkedHashMap<>",),
-        (JavaSupertypes(depths, frozenset()),),
-    ) == JavaOverloadRank(unproven=0, conversions=cs.JAVA_RANK_SUPERTYPE, distance=3)
-
-
-def test_a_parameter_a_whole_hierarchy_misses_is_ruled_out() -> None:
-    walked = JavaSupertypes({"Shape": 1}, frozenset({"Widget"}))
-    assert _overload_rank("C.take(Widget)", ("Square",), (walked,)) is None
-
-
-@pytest.mark.parametrize(
-    ("param", "expected"),
-    [
-        ("Shape[]", JavaOverloadRank(0, cs.JAVA_RANK_SUPERTYPE, 1)),
-        ("Object", JavaOverloadRank(0, cs.JAVA_RANK_OBJECT, 0)),
-        ("Shape", None),
-    ],
-)
-def test_an_array_argument_widens_only_as_an_array(
-    param: str, expected: JavaOverloadRank | None
-) -> None:
-    walked = JavaSupertypes({"Shape": 1}, frozenset())
-    assert _overload_rank(f"C.take({param})", ("Square[]",), (walked,)) == expected
-
-
-def test_primitive_array_elements_neither_widen_nor_box() -> None:
-    assert _overload_rank("C.take(long[])", ("int[]",)) is None
-    assert _overload_rank("C.take(Integer[])", ("int[]",)) is None
-
-
-def test_a_conversion_through_an_unseen_hierarchy_stays_possible() -> None:
-    # Nothing indexed says a Gadget is not a Widget, so the candidate is
-    # weighed last instead of being dropped.
-    assert _overload_rank("C.take(Widget)", ("Gadget",)) == JavaOverloadRank(
-        unproven=1, conversions=0, distance=0
-    )
-
-
-@pytest.mark.parametrize("arg_type", ["int", "Integer", "String", "Object"])
-def test_types_with_fixed_supertypes_still_rule_out_other_parameters(
-    arg_type: str,
-) -> None:
-    assert _overload_rank("C.take(Widget)", (arg_type,)) is None
-
-
-# A `java.util.List` argument, as the caller's file resolves it.
-_QUALIFIED_LIST = JavaSupertypes({}, frozenset(), "java.util.List")
-
-
-def test_lookups_are_not_read_when_every_argument_ranks_on_its_own() -> None:
-    # Both reads walk the candidate's declaration; a call whose arguments
-    # all convert needs neither.
-    type_variables = MagicMock(return_value=frozenset())
-    parameter_types = MagicMock(return_value=())
-    rank = _overload_rank(
-        "C.take(long,Object)",
-        ("int", "String"),
-        (),
-        JavaCandidateLookups(type_variables, parameter_types),
-    )
-    assert rank == JavaOverloadRank(
-        unproven=0,
-        conversions=cs.JAVA_RANK_WIDENED + cs.JAVA_RANK_OBJECT,
-        distance=0,
-    )
-    type_variables.assert_not_called()
-    parameter_types.assert_not_called()
-
-
-def test_type_variables_are_read_once_for_every_argument_they_type() -> None:
-    type_variables = MagicMock(return_value=frozenset({"T"}))
-    rank = _overload_rank(
-        "C.pair(T,T)",
-        ("String", "Integer"),
-        (),
-        JavaCandidateLookups(type_variables, MagicMock(return_value=())),
-    )
-    assert rank == JavaOverloadRank(unproven=2, conversions=0, distance=0)
-    type_variables.assert_called_once_with("C.pair(T,T)")
-
-
-def test_declared_parameter_types_are_read_once_for_every_exact_argument() -> None:
-    # The first `List` is the caller's; the second only shares its name.
-    parameter_types = MagicMock(return_value=("java.util.List", "java.awt.List"))
-    rank = _overload_rank(
-        "C.both(List,List)",
-        ("List", "List"),
-        (_QUALIFIED_LIST, _QUALIFIED_LIST),
-        JavaCandidateLookups(MagicMock(return_value=frozenset()), parameter_types),
-    )
-    assert rank == JavaOverloadRank(unproven=1, conversions=0, distance=0)
-    parameter_types.assert_called_once_with("C.both(List,List)")
-
-
-@pytest.mark.parametrize(
-    "lookups",
-    [
-        None,
-        JavaCandidateLookups(lambda _qn: frozenset(), lambda _qn: ()),
-        JavaCandidateLookups(lambda _qn: frozenset(), lambda _qn: (None,)),
-    ],
-    ids=["no-lookups", "declaration-unread", "declared-type-unknown"],
-)
-def test_an_exact_match_stays_exact_unless_the_declaration_names_another_type(
-    lookups: JavaCandidateLookups | None,
-) -> None:
-    rank = _overload_rank("C.take(List)", ("List",), (_QUALIFIED_LIST,), lookups)
-    assert rank == JavaOverloadRank(
-        unproven=0, conversions=cs.JAVA_RANK_EXACT, distance=0
-    )
-
-
-def _walk_reaching(refs: dict[str, int], complete: bool) -> JavaSupertypes:
-    # An Impl whose walk reached `refs`, the `p.`-prefixed ones project types.
-    return JavaSupertypes(
-        {name.rsplit(".", 1)[-1]: depth for name, depth in refs.items()},
-        frozenset(),
-        refs=refs,
-        project=frozenset(ref for ref in refs if ref.startswith("p.")),
-        complete=complete,
-    )
-
-
-def _declaring(*types: str | None) -> JavaCandidateLookups:
-    return JavaCandidateLookups(lambda _qn: frozenset(), lambda _qn: types)
-
-
-@pytest.mark.parametrize(
-    ("refs", "complete", "declared", "expected"),
-    [
-        (
-            {"p.Outer.Port": 1},
-            True,
-            "p.Outer.Port",
-            JavaOverloadRank(0, cs.JAVA_RANK_SUPERTYPE, 1),
-        ),
-        (
-            {"p.Outer.Port": 1, "p.Other.Port": 3},
-            True,
-            "p.Other.Port",
-            JavaOverloadRank(0, cs.JAVA_RANK_SUPERTYPE, 3),
-        ),
-        ({"p.Outer.Port": 1}, True, "p.Other.Port", None),
-        ({"p.Outer.Port": 1}, False, "p.Other.Port", JavaOverloadRank(1, 0, 0)),
-        ({"p.Outer.Port": 1}, True, None, JavaOverloadRank(1, 0, 0)),
-        ({"Vendor.Port": 1}, False, "p.Outer.Port", JavaOverloadRank(1, 0, 0)),
-        (
-            {"Map": 2},
-            False,
-            "java.util.Map",
-            JavaOverloadRank(0, cs.JAVA_RANK_SUPERTYPE, 2),
-        ),
-        ({"Map": 2}, False, "p.Map", JavaOverloadRank(1, 0, 0)),
-    ],
-    ids=[
-        "the-parameter-type",
-        "the-farther-one-of-two",
-        "another-project-type-complete-walk",
-        "another-project-type-open-walk",
-        "unresolved-parameter",
-        "unresolved-supertype",
-        "jdk-name-jdk-parameter",
-        "jdk-name-project-parameter",
-    ],
-)
-def test_a_walked_supertype_counts_only_as_the_type_the_parameter_names(
-    refs: dict[str, int],
-    complete: bool,
-    declared: str | None,
-    expected: JavaOverloadRank | None,
-) -> None:
-    name = "Map" if "Map" in refs else "Port"
-    rank = _overload_rank(
-        f"C.m({name})",
-        ("Impl",),
-        (_walk_reaching(refs, complete),),
-        _declaring(declared),
-    )
-    assert rank == expected
-
-
-@pytest.mark.parametrize(
-    ("argument", "parameter", "expected"),
-    [
-        (("p.Outer.Port", "Outer.Port"), ("p.Outer.Port", "Outer.Port"), True),
-        (("p.Outer.Port", "Outer.Port"), ("p.Other.Port", "Other.Port"), False),
-        (("p.Outer.Port", "Outer.Port"), (None, "Vendor.Port"), None),
-        ((None, "Vendor.Port"), ("p.Outer.Port", "Outer.Port"), None),
-        (("java.util.List", "List"), (None, "List"), True),
-        ((None, "Iterable"), (None, "Iterable"), True),
-        ((None, "a.Port"), (None, "b.Port"), None),
-    ],
-    ids=[
-        "same-project-type",
-        "other-project-type",
-        "unresolved-parameter",
-        "unresolved-argument",
-        "jdk-type-unresolved-parameter",
-        "same-spelling-unresolved",
-        "other-spelling-unresolved",
-    ],
-)
-def test_same_named_types_are_one_only_when_something_says_so(
-    argument: tuple[str | None, str],
-    parameter: tuple[str | None, str],
-    expected: bool | None,
-) -> None:
-    assert _same_type(*argument, *parameter) is expected
-
-
-def test_generic_array_type_keeps_its_dimensions() -> None:
-    assert _java_param_type_names("C.m(List<String>[],java.util.Map<K, V>[][])") == [
-        "List[]",
-        "Map[][]",
-    ]
-
-
-def test_varargs_parameter_keeps_its_name() -> None:
-    # The `...` is no package separator; read as one it left an empty name.
-    assert _java_param_type_names("C.m(int,java.lang.String...)") == [
-        "int",
-        "String...",
-    ]

@@ -180,13 +180,15 @@ async def count_anthropic_context(
     if system_prompt:
         payload["system"] = system_prompt
     headers = {
-        cs.ANTHROPIC_HEADER_API_KEY: api_key,
-        cs.ANTHROPIC_HEADER_VERSION: cs.ANTHROPIC_API_VERSION,
-        cs.HEADER_CONTENT_TYPE: cs.CONTENT_TYPE_JSON,
+        "x-api-key": api_key,
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
     }
     async with httpx.AsyncClient(timeout=cs.ANTHROPIC_COUNT_TIMEOUT_S) as client:
         resp = await client.post(
-            cs.ANTHROPIC_COUNT_TOKENS_URL, json=payload, headers=headers
+            "https://api.anthropic.com/v1/messages/count_tokens",
+            json=payload,
+            headers=headers,
         )
         if resp.status_code in cs.HTTP_AUTH_FAILURE_STATUSES:
             # The actionable part leads. The status is kept for diagnosis,

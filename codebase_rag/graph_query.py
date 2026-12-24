@@ -57,13 +57,6 @@ _DEFINITION_LABELS = frozenset(
         cs.NodeLabel.MODULE.value,
     }
 )
-_REACH_RELS = frozenset(
-    {
-        cs.RelationshipType.CALLS.value,
-        cs.RelationshipType.REFERENCES.value,
-        cs.RelationshipType.INSTANTIATES.value,
-    }
-)
 
 
 class SymbolRow(TypedDict):
@@ -644,14 +637,7 @@ def _resolve_location(
                 for r in holding
             )
             return TargetRefusal(
-                error=cs.GRAPH_LOCATION_AMBIGUOUS.format(
-                    target=target,
-                    project=project_name,
-                    path=first.path,
-                    line=first.line,
-                    other_path=second.path,
-                    other_line=second.line,
-                )
+                error=f"{target!r} is line {first.line} of {first.path!r} or line {second.line} of {second.path!r}, and project {project_name!r} holds both files. Write '{first.path}:{first.line}' for the first or '{second.path}:{second.line}:1' for the second."
             )
         spelled = {r: spelled[r] for r in holding}
     # The spellings of one reading are of one file: the first that names
@@ -669,9 +655,7 @@ def _resolve_location(
     if held:
         return []
     return TargetRefusal(
-        error=cs.GRAPH_LOCATION_UNKNOWN_FILE.format(
-            path=every_path[0], project=project_name
-        )
+        error=f"No source file {every_path[0]!r} in project {project_name!r}. A path:line target takes the file's path relative to the root the project was indexed from, or an absolute path inside that root."
     )
 
 
@@ -714,7 +698,7 @@ def _git_repo_identity(
             encoding=cs.ENCODING_UTF8,
             errors=cs.DECODE_ERRORS_REPLACE,
             check=False,
-            timeout=5,
+            timeout=cs.GIT_LS_FILES_TIMEOUT_S,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -741,7 +725,7 @@ def _git_clean_worktree(directory: Path, env: dict[str, str]) -> bool:
             encoding=cs.ENCODING_UTF8,
             errors=cs.DECODE_ERRORS_REPLACE,
             check=False,
-            timeout=5,
+            timeout=cs.GIT_LS_FILES_TIMEOUT_S,
         )
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -1397,12 +1381,49 @@ def importers_through_reexports(
 # --- tests_reaching ------------------------------------------------------------
 
 
-class ReachIndex:
-    """The project's reverse call graph plus the test classifier's inputs.
+def _rust_test_inputs(
+    fetch_all: QueryFn,
+    project_name: str,
+    reached: dict[_NodeId, PropertyDict],
+    owns: Callable[[str], bool],
+) -> dict[_NodeId, PropertyDict]:
+    """The unreached nodes that say which Rust code is a test.
 
-    Built once from the dead-code fetch (one query each for nodes and edges)
-    and walked backwards from one symbol; the structural delta (issue #1525)
-    walks callers per hop instead and does not use it.
+    A Rust test is known by the module or the `#[test]` function around it,
+    which need not reach the symbol themselves. None are read without Rust.
+    """
+    paths = sorted(
+        {
+            path
+            for props in reached.values()
+            if (path := str(props.get(cs.KEY_PATH) or "")).endswith(cs.EXT_RS)
+        }
+    )
+    if not paths:
+        return {}
+    scope: PropertyDict = {
+        cs.KEY_PROJECT_PREFIX: _prefix(project_name),
+        cs.KEY_LONGER_PROJECT_PREFIXES: [],
+    }
+    rows = [
+        *fetch_all(cq.CYPHER_DELTA_RUST_MODULES, scope),
+        *fetch_all(
+            cq.CYPHER_DELTA_RUST_TEST_FNS, {**scope, cs.CYPHER_PARAM_PATHS: paths}
+        ),
+    ]
+    return {
+        key: _node_props(row)
+        for row in rows
+        if (key := (str(row.get(cs.KEY_LABEL, "")), _text_qn(row))) not in reached
+        and owns(key[1])
+    }
+
+
+class ReachIndex:
+    """The callers leading to one symbol plus the test classifier's inputs.
+
+    Read one hop at a time, so the cost follows what reaches the symbol and
+    not the size of the project.
     """
 
     def __init__(
@@ -1418,27 +1439,43 @@ class ReachIndex:
         self._rust_spans = _rust_test_fn_spans(nodes)
 
     @classmethod
-    def build(cls, fetch_all: QueryFn, project_name: str) -> ReachIndex:
-        params = {cs.KEY_PROJECT_PREFIX: _prefix(project_name)}
-        nodes: dict[_NodeId, PropertyDict] = {}
+    def build(
+        cls,
+        fetch_all: QueryFn,
+        project_name: str,
+        qualified_name: str,
+        max_depth: int | None = None,
+    ) -> ReachIndex:
         owns = _owner_check(fetch_all, project_name)
-        for row in fetch_all(cq.CYPHER_DEAD_CODE_NODES, params):
-            qn = str(row.get(cs.KEY_QUALIFIED_NAME) or "")
-            if not owns(qn):
-                continue
-            if qn:
-                nodes[(str(row.get(cs.KEY_LABEL, "")), qn)] = _node_props(row)
+        nodes: dict[_NodeId, PropertyDict] = {}
         reverse: dict[str, set[str]] = {}
-        for row in fetch_all(cq.CYPHER_DEAD_CODE_RELS, params):
-            if str(row.get(cs.KEY_REL_TYPE, "")) not in _REACH_RELS:
-                continue
-            src = str(row.get(cs.KEY_FROM_QN) or "")
-            dst = str(row.get(cs.KEY_TO_QN) or "")
-            # Both ends owned: a foreign caller must neither be reported
-            # nor be a hop the walk continues through (issue #1982).
-            if src and dst and owns(src) and owns(dst):
-                reverse.setdefault(dst, set()).add(src)
-        return cls(nodes, reverse)
+        seen = {qualified_name}
+        frontier = [qualified_name] if owns(qualified_name) else []
+        depth = 0
+        while frontier and (max_depth is None or depth < max_depth):
+            depth += 1
+            callers: set[str] = set()
+            for row in fetch_all(
+                cq.CYPHER_DELTA_CALLERS_OF,
+                {
+                    cs.KEY_PROJECT_PREFIX: _prefix(project_name),
+                    # `owns` below decides, by the project list already read.
+                    cs.KEY_LONGER_PROJECT_PREFIXES: [],
+                    cs.KEY_QNS: frontier,
+                },
+            ):
+                caller = _text_qn(row)
+                # A foreign caller must neither be reported nor be a hop the
+                # walk continues through (issue #1982).
+                if not caller or not owns(caller):
+                    continue
+                nodes[(str(row.get(cs.KEY_LABEL, "")), caller)] = _node_props(row)
+                reverse.setdefault(str(row.get(cs.KEY_TO_QN)), set()).add(caller)
+                callers.add(caller)
+            frontier = sorted(callers - seen)
+            seen |= callers
+        around = _rust_test_inputs(fetch_all, project_name, nodes, owns)
+        return cls({**around, **nodes}, reverse)
 
     def _walk(
         self, qualified_name: str, max_depth: int | None = None
@@ -1508,15 +1545,13 @@ def tests_reaching(
 ) -> list[TestReachRow]:
     """Test symbols from which `qualified_name` is reachable, with distance.
 
-    Walks CALLS / REFERENCES / INSTANTIATES backwards over the project's
-    edges (the dead-code fetch, one query each for nodes and edges) and keeps
-    the reached definitions the dead-code root classifier calls tests, so
-    Rust `#[cfg(test)]` modules count exactly as they do there. `max_depth`
+    Walks CALLS / REFERENCES / INSTANTIATES backwards, one query per hop, and
+    keeps the reached definitions the dead-code root classifier calls tests,
+    so Rust `#[cfg(test)]` modules count exactly as they do there. `max_depth`
     stops the walk that many hops out; None walks the whole closure.
     """
-    return ReachIndex.build(fetch_all, project_name).tests_reaching(
-        qualified_name, max_depth
-    )
+    index = ReachIndex.build(fetch_all, project_name, qualified_name, max_depth)
+    return index.tests_reaching(qualified_name, max_depth)
 
 
 # --- cross-service edges (issue #1603) ---------------------------------------
@@ -1810,7 +1845,7 @@ def did_you_mean(names: Sequence[str]) -> str:
     """The " Did you mean: ...?" tail of a refusal, or nothing."""
     if not names:
         return ""
-    return cs.GRAPH_DID_YOU_MEAN.format(names=cs.SEPARATOR_COMMA_SPACE.join(names))
+    return f" Did you mean: {cs.SEPARATOR_COMMA_SPACE.join(names)}?"
 
 
 _FIND_PATH_REL_TYPES = frozenset(
@@ -1902,9 +1937,12 @@ def _parse_path_rels(
     requested = {r.upper() for r in rel_types if r}
     invalid = sorted(requested - _FIND_PATH_REL_TYPES)
     if invalid:
-        return None, cs.FIND_PATH_BAD_RELS.format(
-            invalid=", ".join(invalid),
-            allowed=", ".join(sorted(_FIND_PATH_REL_TYPES)),
+        return (
+            None,
+            "Unsupported relationship type(s): {invalid}. Allowed: {allowed}.".format(
+                invalid=", ".join(invalid),
+                allowed=", ".join(sorted(_FIND_PATH_REL_TYPES)),
+            ),
         )
     return (frozenset(requested) if requested else _FIND_PATH_REL_TYPES), None
 
@@ -1975,7 +2013,7 @@ def find_path(
         return _path_error(
             source,
             sink,
-            cs.FIND_PATH_PROJECT_LIST_FAILED.format(project=project_name, error=error),
+            f"Could not verify project ownership for {project_name!r}: {error}",
         )
 
     source_qn, src_err = _resolve_path_endpoint(fetch_all, project_name, source)
