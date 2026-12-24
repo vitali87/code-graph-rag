@@ -7744,29 +7744,230 @@ class CallResolver:
         # call, owned by the class-resolution paths.
         if self._resolve_class_name(head, module_qn):
             return None, False
-        import_mapping = self.import_processor.import_mapping
+        if (
+            fn_glob_head := self._rust_fn_glob_module_head(head, module_qn, caller_qn)
+        ) is not None:
+            return self._decide_rust_local_head(fn_glob_head, object_path[1:], item)
         for scope in self._rust_enclosing_scopes(module_qn, caller_qn):
-            base = cs.SEPARATOR_DOT.join([scope, *object_path])
-            target = f"{base}{cs.SEPARATOR_DOT}{item}"
-            if (hit := self.function_registry.get(target)) is not None:
-                return (hit, target), True
-            if base in import_mapping:
-                # The scope's own child module holds the item only via
-                # re-exports; it still shadows every outer same-named
-                # module, so the decision is made HERE.
-                return self._decide_rust_base(base, item)
-            if mapped := import_mapping.get(scope, {}).get(head):
-                return self._decide_rust_module_item(
-                    mapped, object_path[1:], item, scope
+            if (
+                decided := self._decide_rust_enclosing_scope(
+                    scope, head, object_path, item
                 )
-        if mapped := import_mapping.get(module_qn, {}).get(head):
+            ) is not None:
+                return decided
+        if mapped := self.import_processor.import_mapping.get(module_qn, {}).get(head):
             return self._decide_rust_module_item(
                 mapped, object_path[1:], item, module_qn
             )
+        return self._decide_rust_relative_or_library(
+            head, object_path, item, module_qn, caller_qn
+        )
+
+    def _decide_rust_enclosing_scope(
+        self,
+        scope: str,
+        head: str,
+        object_path: list[str],
+        item: str,
+    ) -> tuple[tuple[str, str] | None, bool] | None:
+        import_mapping = self.import_processor.import_mapping
+        base = cs.SEPARATOR_DOT.join([scope, *object_path])
+        target = f"{base}{cs.SEPARATOR_DOT}{item}"
+        if (hit := self.function_registry.get(target)) is not None:
+            return (hit, target), True
+        if base in import_mapping:
+            # The scope's own child module holds the item only via
+            # re-exports; it still shadows every outer same-named
+            # module, so the decision is made HERE.
+            return self._decide_rust_base(base, item)
+        if mapped := import_mapping.get(scope, {}).get(head):
+            return self._decide_rust_module_item(mapped, object_path[1:], item, scope)
+        child_head = f"{scope}{cs.SEPARATOR_DOT}{head}"
+        if self._rust_is_known_module(child_head):
+            return self._decide_rust_local_head(child_head, object_path[1:], item)
+        if (scope_map := import_mapping.get(scope)) and (
+            glob_head := self._rust_glob_module_in_map(
+                scope_map, scope, head, set(), frozenset({scope})
+            )
+        ) is not None:
+            return self._decide_rust_local_head(glob_head, object_path[1:], item)
+        return None
+
+    def _decide_rust_relative_or_library(
+        self,
+        head: str,
+        object_path: list[str],
+        item: str,
+        module_qn: str,
+        caller_qn: str | None,
+    ) -> tuple[tuple[str, str] | None, bool]:
         base = self.import_processor._rust_resolve_relative(
             module_qn, list(object_path), module_qn
         )
-        return self._decide_rust_base(base, item)
+        result, decided = self._decide_rust_base(base, item)
+        if decided:
+            return result, True
+        # A local module claiming the head shadows any Cargo library with the
+        # same name, even when an intermediate alias leaves the direct path
+        # undecided (CodeRabbit, PR #4094). Walk intermediate module aliases
+        # inside that local head rather than falling back to the Cargo library.
+        if (
+            local_head := self._rust_local_module_head(head, module_qn, caller_qn)
+            or self._rust_module_glob_head(head, module_qn)
+        ) is not None:
+            return self._decide_rust_local_head(local_head, object_path[1:], item)
+        # Only after the local module and use probes can the head name
+        # a Cargo library. Apply the same dependency and lib-name rules
+        # as a use path, including a package's own tests and examples.
+        path = cs.SEPARATOR_DOUBLE_COLON.join(object_path)
+        library = self.import_processor._rewrite_rust_local_use_path(path, module_qn)
+        if library != path:
+            return self._decide_rust_base(library, item)
+        return None, False
+
+    def _rust_is_known_module(self, qn: str) -> bool:
+        return (
+            qn in self.declared_module_qns
+            or qn in self.type_inference.module_qn_to_file_path
+            or qn in self.import_processor.import_mapping
+        )
+
+    def _rust_local_module_head(
+        self, head: str, module_qn: str, caller_qn: str | None
+    ) -> str | None:
+        for scope in self._rust_enclosing_scopes(module_qn, caller_qn):
+            candidate = f"{scope}{cs.SEPARATOR_DOT}{head}"
+            if self._rust_is_known_module(candidate):
+                return candidate
+        head_qn = self.import_processor._rust_resolve_relative(
+            module_qn, [head], module_qn
+        )
+        if head_qn == cs.RUST_UNRESOLVABLE_QN or self._rust_is_known_module(head_qn):
+            return head_qn
+        return None
+
+    def _rust_fn_effective_scope(self, module_qn: str, caller_qn: str | None) -> str:
+        if caller_qn and (recorded := self.rust_function_modules.get(caller_qn)):
+            return recorded
+        enclosing = self._rust_enclosing_mod_scopes(module_qn, caller_qn)
+        return enclosing[0] if enclosing else module_qn
+
+    def _rust_fn_glob_module_head(
+        self, head: str, module_qn: str, caller_qn: str | None
+    ) -> str | None:
+        fn_map = (
+            self.import_processor.rust_fn_scope_imports.get(caller_qn)
+            if caller_qn
+            else None
+        )
+        if not fn_map or head in fn_map:
+            return None
+        fn_scope = self._rust_fn_effective_scope(module_qn, caller_qn)
+        return self._rust_glob_module_in_map(
+            fn_map, fn_scope, head, set(), frozenset({fn_scope})
+        )
+
+    def _rust_module_glob_head(self, head: str, module_qn: str) -> str | None:
+        scope_map = self.import_processor.import_mapping.get(module_qn)
+        if not scope_map:
+            return None
+        return self._rust_glob_module_in_map(
+            scope_map, module_qn, head, set(), frozenset({module_qn})
+        )
+
+    def _rust_glob_module_in_map(
+        self,
+        scope_map: dict[str, str],
+        scope: str,
+        head: str,
+        seen: set[tuple[str, frozenset[str]]],
+        importers: frozenset[str],
+    ) -> str | None:
+        hidden_in_scope = self._rust_glob_hidden_names(scope, importers)
+        next_importers = importers | {scope}
+        for key, value in scope_map.items():
+            if not key.startswith(cs.RS_WILDCARD_PREFIX) or key in hidden_in_scope:
+                continue
+            base = self._rust_local_qn(value, scope)
+            if base is None or base in next_importers:
+                continue
+            visit = (base, next_importers)
+            if visit in seen:
+                continue
+            seen.add(visit)
+            if (
+                found := self._rust_glob_module_from_base(
+                    base, head, seen, next_importers
+                )
+            ) is not None:
+                return found
+        return None
+
+    def _rust_direct_child_module(self, base: str, head: str) -> str | None:
+        child = f"{base}{cs.SEPARATOR_DOT}{head}"
+        if self._rust_is_known_module(child):
+            return child
+        relative = self.import_processor._rust_resolve_relative(base, [head], base)
+        if relative != cs.RUST_UNRESOLVABLE_QN and self._rust_is_known_module(relative):
+            return relative
+        return None
+
+    def _rust_mod_visible_to_glob(
+        self, base: str, head: str, importers: frozenset[str]
+    ) -> bool:
+        restricted = self.import_processor.rust_restricted_mod_names.get(base)
+        if not restricted or (root := restricted.get(head)) is None:
+            return True
+        return all(self._rust_module_sees(imp, root) for imp in importers)
+
+    def _rust_glob_hidden_names(
+        self, owner: str, importers: frozenset[str]
+    ) -> Collection[str]:
+        restricted = self.import_processor.rust_restricted_use_names.get(owner)
+        if not restricted:
+            return frozenset()
+        other_importers = [imp for imp in importers if imp != owner]
+        if not other_importers:
+            return frozenset()
+        return frozenset(
+            name
+            for name, root in restricted.items()
+            if any(not self._rust_module_sees(imp, root) for imp in other_importers)
+        )
+
+    def _rust_glob_module_from_base(
+        self,
+        base: str,
+        head: str,
+        seen: set[tuple[str, frozenset[str]]],
+        importers: frozenset[str],
+    ) -> str | None:
+        if (child := self._rust_direct_child_module(base, head)) is not None:
+            if self._rust_mod_visible_to_glob(base, head, importers):
+                return child
+            return None
+        if head in self._rust_glob_hidden_names(base, importers):
+            return None
+        if (found := self._rust_scope_module(base, head)) is not None:
+            return found
+        nested_map = self.import_processor.import_mapping.get(base)
+        if not nested_map:
+            return None
+        return self._rust_glob_module_in_map(nested_map, base, head, seen, importers)
+
+    def _decide_rust_local_head(
+        self, head_qn: str, rest: list[str], item: str
+    ) -> tuple[tuple[str, str] | None, bool]:
+        if head_qn == cs.RUST_UNRESOLVABLE_QN:
+            return None, True
+        current: str | None = head_qn
+        for segment in rest:
+            if current is None:
+                return None, False
+            current = self._rust_scope_module(current, segment)
+        if current is None:
+            return None, False
+        return self._decide_rust_base(current, item)
 
     def _rust_self_module_head(
         self, head: str, module_qn: str, caller_qn: str | None

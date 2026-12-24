@@ -2386,6 +2386,8 @@ class ImportProcessor:
         "rust_self_module_imports",
         "rust_restricted_use_names",
         "_rust_restricted_use_keys",
+        "rust_restricted_mod_names",
+        "_rust_restricted_mod_keys",
         "_rust_fn_scope_keys",
         "_rust_pending_mod_scope_uses",
         "_rust_mod_scope_registry",
@@ -2562,6 +2564,9 @@ class ImportProcessor:
         # Non-`pub` Rust module uses -> visible subtree root (blocks wider glob re-exports, #2542).
         self.rust_restricted_use_names: dict[str, dict[str, str]] = {}
         self._rust_restricted_use_keys: dict[str, set[str]] = {}
+        # Non-`pub` Rust `mod` declarations -> visible subtree root (blocks wider glob imports).
+        self.rust_restricted_mod_names: dict[str, dict[str, str]] = {}
+        self._rust_restricted_mod_keys: dict[str, set[str]] = {}
         # Rust inline-mod arbitration state: pending, live registry (for watch mode), and pre-commit shadows.
         self._rust_pending_mod_scope_uses: dict[
             str, list[tuple[str, bool, dict[str, str]]]
@@ -3142,7 +3147,7 @@ class ImportProcessor:
                 case cs.SupportedLanguage.JAVA:
                     self._parse_java_imports(captures, module_qn)
                 case cs.SupportedLanguage.RUST:
-                    self._parse_rust_imports(captures, module_qn)
+                    self._parse_rust_imports(captures, module_qn, root_node)
                 case cs.SupportedLanguage.GO:
                     self._parse_go_imports(captures, module_qn)
                 # C shares the include grammar and the resolver: without its
@@ -8190,6 +8195,8 @@ class ImportProcessor:
         self.rust_self_module_imports.pop(module_qn, None)
         for key in self._rust_restricted_use_keys.pop(module_qn, ()):
             self.rust_restricted_use_names.pop(key, None)
+        for key in self._rust_restricted_mod_keys.pop(module_qn, ()):
+            self.rust_restricted_mod_names.pop(key, None)
         for key in self._rust_fn_scope_keys.pop(module_qn, ()):
             self.rust_fn_scope_imports.pop(key, None)
             self.rust_fn_scope_mod_imports.pop(key, None)
@@ -8204,8 +8211,41 @@ class ImportProcessor:
         self.rust_impl_self_paths.setdefault(impl_qn, set()).add(written_path)
         self._rust_impl_self_path_keys.setdefault(module_qn, set()).add(impl_qn)
 
-    def _parse_rust_imports(self, captures: dict, module_qn: str) -> None:
+    def record_rust_mod_visibility(
+        self, module_qn: str, parent_qn: str, mod_name: str, mod_node: Node
+    ) -> None:
+        root = self._rust_use_visibility_root(mod_node, parent_qn)
+        if root is None:
+            if names := self.rust_restricted_mod_names.get(parent_qn):
+                names.pop(mod_name, None)
+            return
+        self.rust_restricted_mod_names.setdefault(parent_qn, {})[mod_name] = root
+        self._rust_restricted_mod_keys.setdefault(module_qn, set()).add(parent_qn)
+
+    def _collect_rust_mod_visibilities(
+        self, container: Node, module_qn: str, parent_qn: str
+    ) -> None:
+        for child in container.children:
+            if child.type != cs.TS_RS_MOD_ITEM:
+                continue
+            name_node = child.child_by_field_name(cs.FIELD_NAME)
+            mod_name = safe_decode_text(name_node) if name_node is not None else None
+            if not mod_name:
+                continue
+            self.record_rust_mod_visibility(module_qn, parent_qn, mod_name, child)
+            if (body := child.child_by_field_name(cs.FIELD_BODY)) is not None:
+                self._collect_rust_mod_visibilities(
+                    body,
+                    module_qn,
+                    f"{parent_qn}{cs.SEPARATOR_DOT}{mod_name}",
+                )
+
+    def _parse_rust_imports(
+        self, captures: dict, module_qn: str, root_node: Node | None = None
+    ) -> None:
         self.drop_rust_module_import_state(module_qn)
+        if root_node is not None:
+            self._collect_rust_mod_visibilities(root_node, module_qn, module_qn)
         for import_node in captures.get(cs.CAPTURE_IMPORT, []):
             if import_node.type == cs.TS_USE_DECLARATION:
                 self._parse_rust_use_declaration(import_node, module_qn)
