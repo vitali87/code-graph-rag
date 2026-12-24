@@ -129,6 +129,25 @@ def _tree_root(node: ASTNode) -> ASTNode:
     return node
 
 
+@lru_cache(maxsize=1)
+def _declared_types(root: ASTNode) -> frozenset[str]:
+    # A file can declare its own Array<T>. Check the module once, even if
+    # many functions iterate parameters with the same annotation.
+    result: set[str] = set()
+    for statement in root.named_children:
+        if statement.type == cs.TS_EXPORT_STATEMENT:
+            statement = statement.child_by_field_name(cs.FIELD_DECLARATION) or statement
+        if statement.type in (
+            cs.TS_TYPE_ALIAS_DECLARATION,
+            cs.TS_CLASS_DECLARATION,
+            cs.TS_INTERFACE_DECLARATION,
+        ):
+            name = statement.child_by_field_name(cs.FIELD_NAME)
+            if name and (text := safe_decode_text(name)):
+                result.add(text)
+    return frozenset(result)
+
+
 def _find_function_declaration(root: ASTNode, name: str) -> ASTNode | None:
     """The single same-file free function by name, else ``None``.
 
@@ -666,6 +685,18 @@ class JsTypeInferenceEngine:
         # annotation keeps the untyped fallback it had, since a typed receiver
         # the resolver cannot place is treated as external and dropped.
         local_var_types.update(self._interface_parameter_types(caller_node, module_qn))
+        params = caller_node.child_by_field_name(cs.FIELD_PARAMETERS)
+        if not params:
+            return
+        for param in params.named_children:
+            pattern = param.child_by_field_name(cs.TS_FIELD_PATTERN)
+            annotation = param.child_by_field_name(cs.FIELD_TYPE)
+            if not pattern or pattern.type != cs.TS_IDENTIFIER or not annotation:
+                continue
+            name = safe_decode_text(pattern)
+            marker = self._annotation_type(annotation, module_qn)
+            if name and marker and _container_element(marker):
+                local_var_types[name] = marker
 
     def _interface_parameter_types(
         self, callable_node: ASTNode, module_qn: str
@@ -1001,6 +1032,11 @@ class JsTypeInferenceEngine:
             name_node is None
             or (safe_decode_text(name_node) or "") not in cs.TS_ARRAY_GENERIC_NAMES
         ):
+            return None
+        name = safe_decode_text(name_node)
+        if name in self.import_processor.import_mapping.get(
+            module_qn, {}
+        ) or name in _declared_types(_tree_root(node)):
             return None
         arguments = next(
             (child for child in node.named_children if child != name_node), None
@@ -1357,6 +1393,10 @@ class JsTypeInferenceEngine:
             "Inferring type from value node type: {node_type}",
             node_type=value_node.type,
         )
+        if value_node.type == cs.TS_ARRAY:
+            return self._element_marker(
+                self._array_literal_element_type(value_node, module_qn)
+            )
 
         if value_node.type == cs.TS_NEW_EXPRESSION:
             if class_name := ut.extract_constructor_name(value_node):
