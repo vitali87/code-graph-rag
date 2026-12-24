@@ -321,14 +321,20 @@ def _holds_only_type_arguments(selector: Node) -> bool:
     )
 
 
-def _skip_type_argument_selectors(node: Node | None) -> Node | None:
+def _skip_transparent_selectors(node: Node | None) -> Node | None:
     # `Box<int>.of(1);` in statement position is `Box` + selector(<int>) +
     # selector(.of) + selector((1)): a selector holding only type arguments
-    # is not a hop (local review).
+    # is not a hop. Nor is the postfix ! in a!.b!.m() (#3092).
     while (
         node is not None
         and node.type == cs.TS_DART_SELECTOR
-        and _holds_only_type_arguments(node)
+        and (
+            _holds_only_type_arguments(node)
+            or (
+                node.child_count == 1
+                and node.children[0].type == cs.TS_DART_NULL_ASSERTION
+            )
+        )
     ):
         node = node.prev_named_sibling
     return node
@@ -500,11 +506,11 @@ def _walk_chain(
     # type or constructor class; without it (cascade path) a call-result
     # receiver stays unresolvable.
     parts_rev: list[str] = []
-    node = _skip_type_argument_selectors(node)
+    node = _skip_transparent_selectors(node)
     while node is not None:
         if allow_calls and _selector_has_argument_part(node):
             parts_rev.append(_CALL_HOP)
-            node = _skip_type_argument_selectors(node.prev_named_sibling)
+            node = _skip_transparent_selectors(node.prev_named_sibling)
             continue
         if allow_calls and (
             class_name := _construction_receiver_class(node, allow_ambiguous)
@@ -522,7 +528,7 @@ def _walk_chain(
         parts_rev.append(part)
         if node.type in (cs.TS_DART_IDENTIFIER, cs.TS_DART_SUPER):
             break
-        node = _skip_type_argument_selectors(node.prev_named_sibling)
+        node = _skip_transparent_selectors(node.prev_named_sibling)
     return list(reversed(parts_rev))
 
 
@@ -625,7 +631,7 @@ def dart_call_site_start(call_node: Node) -> Node:
     sites of their own instead of merging into one (bot review on PR
     #2782). Any other callee (`(f)(1)`) starts at the chain's first node.
     """
-    prev = call_node.prev_named_sibling
+    prev = _skip_transparent_selectors(call_node.prev_named_sibling)
     if prev is not None and prev.type == cs.TS_DART_IDENTIFIER:
         return prev
     if prev is not None and prev.type == cs.TS_DART_SELECTOR:
