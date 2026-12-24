@@ -768,17 +768,25 @@ def _extract_from_extends_clause_with_sites(
     import_processor: ImportProcessor,
     resolve_to_qn: Callable[[str, str], str],
 ) -> list[tuple[str, SiteSpan | None]]:
+    # TypeScript wraps the expression JavaScript's class_heritage holds in an
+    # extends_clause: its first name, or the classes among its first mixin
+    # call's arguments (`extends Timestamped(Base)`), as JavaScript reads it.
     for grandchild in extends_clause.children:
-        if grandchild.type in cs.JS_TS_PARENT_REF_TYPES:
-            if parent_name := safe_decode_text(grandchild):
-                return [
-                    (
-                        resolve_js_ts_parent_class(
-                            parent_name, module_qn, import_processor, resolve_to_qn
-                        ),
-                        _node_site(grandchild),
-                    )
-                ]
+        if grandchild.type == cs.TS_CALL_EXPRESSION:
+            return _extract_mixin_parent_classes_with_sites(
+                grandchild, module_qn, import_processor, resolve_to_qn
+            )
+        if grandchild.type in cs.JS_TS_PARENT_REF_TYPES and (
+            parent_name := safe_decode_text(grandchild)
+        ):
+            return [
+                (
+                    resolve_js_ts_parent_class(
+                        parent_name, module_qn, import_processor, resolve_to_qn
+                    ),
+                    _node_site(grandchild),
+                )
+            ]
     return []
 
 

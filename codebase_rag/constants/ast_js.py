@@ -193,7 +193,6 @@ JS_PROTOTYPE_INHERITANCE_QUERY = """
         property: (property_identifier) @parent_prototype (#eq? @parent_prototype "prototype")))))
 """
 
-
 # JS/TS control-flow node types + fields for the path-sensitive taint walk
 # (issue #714 follow-up). Each if/else, loop, and try branch is evaluated against
 # a COPY of the incoming taint state and unioned at the merge, so taint surviving

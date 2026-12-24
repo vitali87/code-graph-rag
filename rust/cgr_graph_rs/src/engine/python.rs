@@ -50,7 +50,10 @@ use super::go::link::{self, Property};
 use super::go::props::{self as go_props, NodeRow, Value};
 use super::go::rows::{self as go_rows, Endpoint, Relationship, RowInputs};
 use super::go::{calls, changes, interfaces, syntax, GoRead, GO_LANGUAGE};
-use super::js_ts::{props as js_ts_props, syntax as js_ts_syntax, Claim, Grammar, WalkRules};
+use super::js_ts::{
+    imports as js_ts_imports, parents as js_ts_parents, props as js_ts_props, queries as js_ts_queries,
+    syntax as js_ts_syntax, Claim, Grammar, JsTsFile, WalkRules,
+};
 use super::ignore::{self, PatternError};
 use super::merge::{self, FileSummary, Held, NamingInputs};
 use super::rows::{self, ContainedRow, NodeId};
@@ -730,6 +733,16 @@ impl PyEngine {
         )
     }
 
+    /// The queries the JS/TS engine runs, each as `(name of the constant
+    /// in codebase_rag/constants/ast_js.py, text)`
+    /// (`engine::js_ts::queries::TEXTS`); `imports` is the parser loader's
+    /// imports query.
+    #[classattr]
+    #[pyo3(name = "JS_TS_QUERIES")]
+    fn js_ts_queries() -> Vec<(&'static str, &'static str)> {
+        js_ts_queries::TEXTS.to_vec()
+    }
+
     /// Stage 4 for the JS/TS files of a run (`engine::js_ts`): each of
     /// `claims`, `(path from the root, language, module name)`, read whole
     /// under `root` once on the pool and summarised as pass 2 registers it
@@ -739,12 +752,14 @@ impl PyEngine {
     /// `(label, qualified name, properties)`, the Module's first; None for a
     /// file it could not read or parse. The interpreter lock is released
     /// meanwhile.
+    #[pyo3(signature = (root, claims, rules, resolve=None))]
     fn js_ts_read<'py>(
         &self,
         py: Python<'py>,
         root: PathBuf,
         claims: Vec<(String, String, String)>,
         rules: &Bound<'py, PyDict>,
+        resolve: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Vec<Option<JsTsFileTuple<'py>>>> {
         let trees = rules_from(rules)?;
         let (interface, scopes) = interface_rules_of(rules)?;
@@ -761,15 +776,25 @@ impl PyEngine {
             interface: Some((&interface, &scopes)),
         };
         let read = py.detach(|| self.engine.js_ts_read(&root, &claims, &walk_rules));
-        read.into_iter()
-            .map(|file| {
+        let targets = match resolve {
+            Some(resolve) => Some(js_ts_targets(&claims, &read, resolve)?),
+            None => None,
+        };
+        claims
+            .iter()
+            .zip(read)
+            .map(|(claim, file)| {
                 file.map(|file| {
-                    let rows = file
-                        .rows
-                        .iter()
-                        .map(|row| node_row(py, row))
-                        .collect::<PyResult<Vec<_>>>()?;
-                    Ok((file.path, file.digest, rows))
+                    let mut file = file;
+                    let imports = targets.as_ref().map(|targets| {
+                        js_ts_imports::build(&claim.module_qn, &file.imports, |request| {
+                            &targets[&(claim.module_qn.clone(), request.clone())]
+                        })
+                    });
+                    if let Some(imports) = &imports {
+                        js_ts_parents::resolve(&mut file.classes, &imports.mapping);
+                    }
+                    js_ts_file_tuple(py, file, imports)
                 })
                 .transpose()
             })
@@ -2025,8 +2050,173 @@ type HeldNames = Vec<(String, String, usize, usize, Option<String>)>;
 type JsTsDefinitionNames = (Vec<(&'static str, &'static str)>, Vec<(&'static str, String)>);
 
 /// One JS/TS file the engine read, as it crosses to Python (see
-/// `js_ts_read`): its path, the md5 of the bytes read and its rows.
-type JsTsFileTuple<'py> = (String, String, Vec<NodeRowTuple<'py>>);
+/// `js_ts_read`): its path, the md5 of the bytes read, its rows, the module
+/// extras' tables and each class's parents.
+type JsTsFileTuple<'py> = (
+    String,
+    String,
+    Vec<NodeRowTuple<'py>>,
+    JsTsExtrasTuple,
+    Vec<JsTsClassTuple>,
+    Option<JsTsImportsTuple>,
+);
+
+/// Where a node is written: start line, column, end line, column.
+type SiteTuple = (usize, usize, usize, usize);
+
+/// The module extras' tables (see `js_ts::extras::Extras`): the direct
+/// export, what an invoked one calls at load, the ESM default export, and
+/// the prototype links `(child, parent, site)`.
+type JsTsExtrasTuple = (
+    Option<String>,
+    Vec<(&'static str, String)>,
+    Option<String>,
+    Vec<(String, String, SiteTuple)>,
+);
+
+/// One class's parents (see `js_ts::parents::ClassParents`): its name and
+/// label, whether its `extends` append, and its `extends` and `implements`
+/// as `(written, site, what the module's imports bind it to)`.
+type JsTsClassTuple = (
+    String,
+    &'static str,
+    bool,
+    Vec<(String, SiteTuple, Option<String>)>,
+    Vec<(String, SiteTuple, Option<String>)>,
+);
+
+/// Each request the read JS/TS files make, by module, resolved by
+/// `resolve`: the bridge to Python's import processor, handed every
+/// `(module, specifier, require)` once, in the order the files make them,
+/// and answering each with `(module or external name, is a workspace
+/// package, names no file)`.
+fn js_ts_targets(
+    claims: &[Claim],
+    read: &[Option<JsTsFile>],
+    resolve: &Bound<'_, PyAny>,
+) -> PyResult<HashMap<(String, js_ts_imports::Request), js_ts_imports::Target>> {
+    let mut asked: Vec<(String, js_ts_imports::Request)> = Vec::new();
+    let mut seen = HashSet::new();
+    for (claim, file) in claims.iter().zip(read) {
+        let Some(file) = file else {
+            continue;
+        };
+        for request in file.imports.iter().filter_map(js_ts_imports::Step::request) {
+            let key = (claim.module_qn.clone(), request.clone());
+            if seen.insert(key.clone()) {
+                asked.push(key);
+            }
+        }
+    }
+    let requests: Vec<(&str, &str, bool)> = asked
+        .iter()
+        .map(|(module_qn, request)| (module_qn.as_str(), request.specifier.as_str(), request.require))
+        .collect();
+    let answers: Vec<(String, bool, bool)> = resolve.call1((requests,))?.extract()?;
+    if answers.len() != asked.len() {
+        return Err(PyValueError::new_err(
+            "the JS/TS resolver answered a different number of requests than it was asked",
+        ));
+    }
+    Ok(asked
+        .into_iter()
+        .zip(answers)
+        .map(|(key, (module_qn, is_package, unresolved))| {
+            (
+                key,
+                js_ts_imports::Target {
+                    module_qn,
+                    is_package,
+                    unresolved,
+                },
+            )
+        })
+        .collect())
+}
+
+/// A module's import tables as they cross to Python (see
+/// `js_ts::imports::Imports`): the map, each binding's site `(local,
+/// site, alias, imported)`, the bare and package imports, the imports that
+/// bind no local name `(target, site, alias, imported)`, the unresolved
+/// specifiers and the edges the missing patterns defer.
+type JsTsImportsTuple = (
+    Vec<(String, String)>,
+    Vec<(String, SiteTuple, Option<String>, Option<String>)>,
+    Vec<String>,
+    Vec<String>,
+    Vec<(String, SiteTuple, Option<String>, Option<String>)>,
+    Vec<String>,
+    Vec<String>,
+);
+
+fn js_ts_imports_tuple(imports: js_ts_imports::Imports) -> JsTsImportsTuple {
+    let named = |sites: Vec<(String, js_ts_imports::ImportSite)>| {
+        sites
+            .into_iter()
+            .map(|(name, site)| (name, site.site, site.alias, site.imported))
+            .collect()
+    };
+    (
+        imports.mapping,
+        named(imports.sites),
+        imports.bare,
+        imports.package,
+        named(imports.unbound),
+        imports.unresolved,
+        imports.missing,
+    )
+}
+
+/// A JS/TS file the engine read, as it crosses to Python.
+fn js_ts_file_tuple(
+    py: Python<'_>,
+    file: JsTsFile,
+    imports: Option<js_ts_imports::Imports>,
+) -> PyResult<JsTsFileTuple<'_>> {
+    let rows = file
+        .rows
+        .iter()
+        .map(|row| node_row(py, row))
+        .collect::<PyResult<Vec<_>>>()?;
+    let extras = file.extras;
+    let links = extras
+        .prototype_links
+        .into_iter()
+        .map(|link| (link.child, link.parent, link.site))
+        .collect();
+    let references = |parents: Vec<js_ts_parents::ParentRef>| {
+        parents
+            .into_iter()
+            .map(|parent| (parent.written, parent.site, parent.imported))
+            .collect()
+    };
+    let classes = file
+        .classes
+        .into_iter()
+        .map(|class| {
+            (
+                class.qualified_name,
+                class.label,
+                class.append,
+                references(class.extends),
+                references(class.implements),
+            )
+        })
+        .collect();
+    Ok((
+        file.path,
+        file.digest,
+        rows,
+        (
+            extras.direct_export,
+            extras.load_calls,
+            extras.default_export,
+            links,
+        ),
+        classes,
+        imports.map(js_ts_imports_tuple),
+    ))
+}
 
 /// One node row as it crosses to Python: its label, its qualified name and
 /// its properties.

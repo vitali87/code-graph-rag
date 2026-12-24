@@ -5,16 +5,29 @@
 //! two on every JS/TS source the tests write.
 
 use std::fs;
+use std::time::{Duration, Instant};
 
-use tree_sitter::Tree;
+use tree_sitter::{Node, Tree};
 
-use super::extract::{extract, Captures, Kind, Names};
+use super::extract::{
+    body_captures, extract, name_scope, Captures, Extracted, FileWrites, Kind, Names,
+};
+use super::extras::{mark_exported, natural_qn, PrototypeLink};
+use super::loader::LocalBindings;
+use super::parents::ParentRef;
 use super::*;
-use crate::engine::go::props::{Value, IS_EXPORTED, NAME};
+use crate::engine::go::extract::named_children;
+use crate::engine::go::props::{Properties, Value, IS_EXPORTED, NAME};
 use crate::engine::tests::Scratch;
 use crate::trees::tests::rules;
 
 const MODULE_QN: &str = "proj.m";
+/// How many members, classes or statements a large generated file holds.
+const MANY: usize = 50_000;
+/// What reading one part of such a file may take on a debug build: far past
+/// what it takes, and far short of a scan of the whole file per member,
+/// class or statement, which takes half a minute or more.
+const LARGE_FILE_BUDGET: Duration = Duration::from_secs(10);
 
 fn parse(grammar: Grammar, source: &str) -> Tree {
     Parsers::default()
@@ -24,8 +37,8 @@ fn parse(grammar: Grammar, source: &str) -> Tree {
         .unwrap()
 }
 
-/// Each row's label and qualified name, the Module's first.
-fn read(grammar: Grammar, source: &str) -> Vec<NodeRow> {
+/// Everything the extraction reads of `source`.
+fn extracted(grammar: Grammar, source: &str) -> Extracted {
     let tree = parse(grammar, source);
     let trees = rules();
     let walk = WalkRules {
@@ -40,6 +53,11 @@ fn read(grammar: Grammar, source: &str) -> Vec<NodeRow> {
         MODULE_QN,
         &walk,
     )
+}
+
+/// Each row's label and qualified name, the Module's first.
+fn read(grammar: Grammar, source: &str) -> Vec<NodeRow> {
+    extracted(grammar, source).rows
 }
 
 fn names(grammar: Grammar, source: &str) -> Vec<(String, String)> {
@@ -279,8 +297,20 @@ fn functions_register_before_classes_and_members_after_their_class() {
 
 #[test]
 fn a_function_with_no_name_waits_for_the_later_passes() {
-    let source = "setTimeout(() => 1);\nexport default function () {}\n(function () {})();\n";
-    assert_eq!(names(Grammar::JavaScript, source), named(&[]));
+    // Registered at the end of the file, by its position, once no named
+    // pass claimed it. With no semicolon the default export is the callee
+    // of the call on the next line.
+    let source = "setTimeout(() => 1);\nexport default function () {}\n(function () {})();\nexports.f = () => 2;\n(() => 3)();\n";
+    assert_eq!(
+        names(Grammar::JavaScript, source),
+        named(&[
+            ("Function", "f"),
+            ("Function", "anonymous_0_11"),
+            ("Function", "iife_direct_1_15"),
+            ("Function", "anonymous_2_1"),
+            ("Function", "iife_arrow_4_1"),
+        ])
+    );
 }
 
 #[test]
@@ -411,6 +441,28 @@ fn an_object_member_and_a_body_scoped_name_are_marked() {
 }
 
 #[test]
+fn an_object_member_a_later_key_spread_or_computed_key_may_replace_has_no_binding() {
+    let source = concat!(
+        "const a = { a1() {}, a2() {}, a1: 1, a3() {} };\n",
+        "const b = { b1() {}, ...rest, b2() {} };\n",
+        "const c = { c1() {}, [k]: 1, c2() {} };\n",
+        "const d = { d1() {}, d2() {}, 'd1': 2 };\n",
+    );
+    let rows = read(Grammar::JavaScript, source);
+    let binding = |qn: &str| property(&rows, qn, props::OBJECT_BINDING).cloned();
+    let held = |object: &str| Some(Value::Text(format!("{MODULE_QN}.{object}")));
+    assert_eq!(binding("a1"), None);
+    assert_eq!(binding("a2"), held("a"));
+    assert_eq!(binding("a3"), held("a"));
+    assert_eq!(binding("b1"), None);
+    assert_eq!(binding("b2"), held("b"));
+    assert_eq!(binding("c1"), None);
+    assert_eq!(binding("c2"), held("c"));
+    assert_eq!(binding("d1"), None);
+    assert_eq!(binding("d2"), held("d"));
+}
+
+#[test]
 fn a_definition_is_exported_by_each_of_the_export_forms() {
     let source = concat!(
         "export function a() {}\nfunction b() {}\nfunction c() {}\n",
@@ -498,4 +550,453 @@ fn the_captures_are_the_queries_in_start_and_end_order() {
     let captures = Captures::of(javascript.root_node(), Grammar::JavaScript);
     let kinds: Vec<&str> = captures.functions.iter().map(|node| node.kind()).collect();
     assert_eq!(kinds, ["method_definition", "arrow_function"]);
+}
+
+// ------------------------------------------------------- the module extras
+
+#[test]
+fn the_module_extras_register_after_the_classes_in_pythons_order() {
+    let source = concat!(
+        "class A {}\n",
+        "const api = { get: function () {}, put: () => 1 };\n",
+        "exports.run = function () {};\n",
+        "obj.handler = () => 1;\n",
+        "Ctor.prototype.go = function () {};\n",
+        "setTimeout(() => 1);\n",
+    );
+    assert_eq!(
+        names(Grammar::JavaScript, source),
+        named(&[
+            ("Class", "A"),
+            ("Function", "get"),
+            ("Function", "run"),
+            ("Function", "put"),
+            ("Function", "handler"),
+            ("Function", "Ctor.go"),
+            ("Function", "anonymous_5_11"),
+        ])
+    );
+    let rows = read(Grammar::JavaScript, source);
+    assert_eq!(
+        property(&rows, "get", props::OBJECT_BINDING),
+        Some(&Value::Text(format!("{MODULE_QN}.api")))
+    );
+    assert_eq!(
+        property(&rows, "run", IS_EXPORTED),
+        Some(&Value::Bool(true))
+    );
+    assert_eq!(property(&rows, "handler", props::IS_OBJECT_MEMBER), None);
+}
+
+#[test]
+fn a_direct_export_marks_its_function_exported_and_an_invoked_one_runs_at_load() {
+    let exported = extracted(Grammar::JavaScript, "module.exports = function f() {};\n");
+    assert_eq!(
+        property(&exported.rows, "f", IS_EXPORTED),
+        Some(&Value::Bool(true))
+    );
+    assert_eq!(
+        exported.extras.direct_export,
+        Some(format!("{MODULE_QN}.f"))
+    );
+    let invoked = extracted(
+        Grammar::JavaScript,
+        "module.exports = (function () { return 1; })();\n",
+    );
+    assert_eq!(invoked.extras.direct_export, None);
+    assert_eq!(
+        invoked.extras.load_calls,
+        vec![("Function", format!("{MODULE_QN}.iife_func_0_18"))]
+    );
+}
+
+#[test]
+fn the_default_export_names_what_it_exports_when_that_is_registered() {
+    let default_of = |source: &str| extracted(Grammar::TypeScript, source).extras.default_export;
+    assert_eq!(
+        default_of("export default function () {}\n"),
+        Some(format!("{MODULE_QN}.anonymous_0_15"))
+    );
+    assert_eq!(
+        default_of("function helper() {}\nexport { helper as default };\n"),
+        Some(format!("{MODULE_QN}.helper"))
+    );
+    assert_eq!(
+        default_of("export default (helper as Fn);\nfunction helper() {}\n"),
+        Some(format!("{MODULE_QN}.helper"))
+    );
+    assert_eq!(default_of("export default missing;\n"), None);
+    assert_eq!(default_of("export { x as default } from './x';\n"), None);
+}
+
+#[test]
+fn a_prototype_link_names_both_constructors_in_the_module() {
+    let source = "function A() {}\nfunction B() {}\nB.prototype = Object.create(A.prototype);\n";
+    assert_eq!(
+        extracted(Grammar::JavaScript, source)
+            .extras
+            .prototype_links,
+        vec![PrototypeLink {
+            child: format!("{MODULE_QN}.B"),
+            parent: format!("{MODULE_QN}.A"),
+            site: (3, 28, 3, 29),
+        }]
+    );
+}
+
+#[test]
+fn a_class_reads_its_parents_as_written_and_a_twin_appends() {
+    let source = concat!(
+        "interface Box extends Base<T>, ns.Other {}\n",
+        "class Box extends Mixed(One, Two(Three)) implements I, J<K> {}\n",
+    );
+    let classes = extracted(Grammar::TypeScript, source).classes;
+    let written = |parents: &[ParentRef]| {
+        parents
+            .iter()
+            .map(|parent| parent.written.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(classes.len(), 2);
+    assert!(!classes[0].append);
+    assert_eq!(written(&classes[0].extends), ["Base", "ns.Other"]);
+    // TypeScript's extends clause reads a mixin call's arguments as
+    // JavaScript's extends does.
+    assert!(classes[1].append);
+    assert_eq!(written(&classes[1].extends), ["One", "Three"]);
+    assert_eq!(written(&classes[1].implements), ["I", "J"]);
+    let javascript = extracted(
+        Grammar::JavaScript,
+        "class C extends mix(One, two(Three)) {}\n",
+    )
+    .classes;
+    assert_eq!(written(&javascript[0].extends), ["One", "Three"]);
+}
+
+#[test]
+fn natural_qn_strips_only_a_trailing_marker() {
+    assert_eq!(natural_qn("p.m.f@12"), "p.m.f");
+    assert_eq!(natural_qn("p.m.f@12_4"), "p.m.f");
+    assert_eq!(natural_qn("p.m@3.f"), "p.m@3.f");
+    assert_eq!(natural_qn("p.m.f_4"), "p.m.f_4");
+    assert_eq!(natural_qn("p.m.@event"), "p.m.@event");
+    assert_eq!(natural_qn("p.m.@event@7"), "p.m.@event");
+    assert_eq!(natural_qn("f@1@2"), "f@1");
+}
+
+#[test]
+fn a_statement_matched_by_one_alternative_is_captured_once() {
+    // The cursor's capture walk yields `require(...)` once per alternative
+    // of the query; Python reads the matches, which hold it once.
+    let source = "require('./setup');\nawait import('./lazy');\nfoo();\n";
+    let tree = parse(Grammar::JavaScript, source);
+    let captures = super::queries::Captures::of(
+        super::queries::Pass::CallStatement,
+        Grammar::JavaScript,
+        tree.root_node(),
+        source.as_bytes(),
+    );
+    let rows: Vec<usize> = captures
+        .get("statement")
+        .iter()
+        .map(|node| node.start_position().row)
+        .collect();
+    assert_eq!(rows, [0, 1, 2]);
+}
+
+// ------------------------------------------------------------- large files
+
+/// `read`'s answer, which must come within `LARGE_FILE_BUDGET`.
+fn timed<R>(read: impl FnOnce() -> R) -> R {
+    let started = Instant::now();
+    let found = read();
+    let elapsed = started.elapsed();
+    assert!(elapsed < LARGE_FILE_BUDGET, "{elapsed:?}");
+    found
+}
+
+/// `node` and its named descendants of `kind`, in preorder.
+fn of_kind<'t>(node: Node<'t>, kind: &str) -> Vec<Node<'t>> {
+    let mut found = Vec::new();
+    let mut pending = vec![node];
+    while let Some(here) = pending.pop() {
+        if here.kind() == kind {
+            found.push(here);
+        }
+        let mut next = named_children(here);
+        next.reverse();
+        pending.extend(next);
+    }
+    found
+}
+
+#[test]
+fn an_object_of_many_members_is_read_once_for_what_overrides_them() {
+    let members: String = (0..MANY).map(|k| format!("  m{k}() {{}},\n")).collect();
+    let source = format!("const api = {{\n{members}}};\n");
+    let tree = parse(Grammar::JavaScript, &source);
+    let methods = of_kind(tree.root_node(), syntax::METHOD_DEFINITION);
+    let mut writes = FileWrites::new(tree.root_node());
+
+    let marks: Vec<Properties> = timed(|| {
+        methods
+            .iter()
+            .enumerate()
+            .map(|(k, method)| {
+                let mut properties = Properties::new();
+                name_scope(
+                    *method,
+                    &format!("{MODULE_QN}.m{k}"),
+                    source.as_bytes(),
+                    &mut writes,
+                    &mut properties,
+                );
+                properties
+            })
+            .collect()
+    });
+
+    let binding = Value::Text(format!("{MODULE_QN}.api"));
+    assert_eq!(marks.len(), MANY);
+    assert!(marks
+        .iter()
+        .all(|marks| marks.contains(&(props::OBJECT_BINDING, binding.clone()))));
+}
+
+#[test]
+fn each_of_many_classes_reads_only_the_captures_in_its_body() {
+    let source: String = (0..MANY)
+        .map(|k| format!("class C{k} {{ m() {{}} }}\n"))
+        .collect();
+    let tree = parse(Grammar::TypeScript, &source);
+    let captures = Captures::of(tree.root_node(), Grammar::TypeScript);
+    let bodies: Vec<Node<'_>> = captures
+        .classes
+        .iter()
+        .filter_map(|class| class.child_by_field_name(syntax::FIELD_BODY))
+        .collect();
+
+    let members: Vec<Vec<usize>> = timed(|| {
+        bodies
+            .iter()
+            .map(|body| {
+                body_captures(*body, &captures.functions)
+                    .map(|member| member.start_position().row)
+                    .collect()
+            })
+            .collect()
+    });
+
+    assert_eq!(members.len(), MANY);
+    assert!(members
+        .iter()
+        .enumerate()
+        .all(|(row, found)| found == &[row]));
+}
+
+#[test]
+fn many_direct_exports_find_their_rows_in_one_pass() {
+    let mut rows: Vec<NodeRow> = (0..MANY)
+        .map(|k| NodeRow::new("Function", &format!("{MODULE_QN}.f{k}"), Properties::new()))
+        .collect();
+    rows.push(NodeRow::new(
+        "Function",
+        &format!("{MODULE_QN}.f0"),
+        Properties::new(),
+    ));
+    let exported: Vec<(&'static str, String)> = (0..MANY)
+        .rev()
+        .map(|k| ("Function", format!("{MODULE_QN}.f{k}")))
+        .collect();
+
+    timed(|| mark_exported(&mut rows, &exported));
+
+    let marked = |row: &NodeRow| row.properties.contains(&(IS_EXPORTED, Value::Bool(true)));
+    assert!(!marked(&rows[0]));
+    assert!(rows[1..].iter().all(marked));
+}
+
+/// Where each statement-level call to a loader named `loader` loads from,
+/// timed.
+fn loader_bases(source: &str, loader: impl Fn(&str) -> bool) -> Vec<Option<String>> {
+    let tree = parse(Grammar::JavaScript, source);
+    let callees: Vec<Node<'_>> = named_children(tree.root_node())
+        .into_iter()
+        .filter(|statement| statement.kind() == syntax::EXPRESSION_STATEMENT)
+        .filter_map(|statement| statement.named_child(0))
+        .filter_map(|call| call.child_by_field_name(syntax::FIELD_FUNCTION))
+        .filter(|callee| callee.utf8_text(source.as_bytes()).is_ok_and(&loader))
+        .collect();
+    let mut bindings = LocalBindings::new(tree.root_node(), source.as_bytes());
+    timed(|| {
+        callees
+            .iter()
+            .map(|callee| bindings.loader_base(*callee))
+            .collect()
+    })
+}
+
+#[test]
+fn many_requires_of_one_loader_read_its_declaration_once() {
+    let header = concat!(
+        "import { createRequire } from 'node:module';\n",
+        "const require = createRequire(new URL('../lib/a.js', import.meta.url));\n",
+    );
+    let source = format!("{header}{}", "require('./x');\n".repeat(MANY));
+
+    let bases = loader_bases(&source, |callee| callee == "require");
+
+    assert_eq!(bases.len(), MANY);
+    assert!(bases.iter().all(|base| base.as_deref() == Some("../lib")));
+}
+
+#[test]
+fn many_loaders_read_the_modules_declarations_once() {
+    // A quarter as many: the walks the first loader makes of the whole
+    // module, twice as long per loader, are timed too.
+    let many = MANY / 4;
+    let loaders: String = (0..many)
+        .map(|k| format!("const r{k} = createRequire(import.meta.dirname);\nr{k}('./x');\n"))
+        .collect();
+    let source = format!("import {{ createRequire }} from 'node:module';\n{loaders}");
+
+    let bases = loader_bases(&source, |callee| callee.starts_with('r'));
+
+    assert_eq!(bases.len(), many);
+    assert!(bases.iter().all(|base| base.as_deref() == Some("..")));
+}
+
+// ------------------------------------------------------------- the imports
+
+fn steps(grammar: Grammar, source: &str) -> Vec<super::imports::Step> {
+    let tree = parse(grammar, source);
+    super::imports::read(tree.root_node(), grammar, source.as_bytes())
+}
+
+/// The tables a file's steps build when each specifier resolves to
+/// `proj.<specifier without ./>`, a package when it has no `./`.
+fn import_tables(grammar: Grammar, source: &str) -> super::imports::Imports {
+    use super::imports::{build, Request, Target};
+    let read = steps(grammar, source);
+    let targets: std::collections::HashMap<Request, Target> = read
+        .iter()
+        .filter_map(super::imports::Step::request)
+        .map(|request| {
+            let relative = request.specifier.starts_with("./");
+            let target = Target {
+                module_qn: format!("proj.{}", request.specifier.trim_start_matches("./")),
+                is_package: !relative,
+                unresolved: relative && request.specifier.contains("missing"),
+            };
+            (request.clone(), target)
+        })
+        .collect();
+    build(MODULE_QN, &read, |request| &targets[request])
+}
+
+#[test]
+fn every_import_form_binds_what_the_import_processor_binds() {
+    let source = concat!(
+        "import d, { a, b as c } from './m';\n",
+        "import * as ns from 'pkg';\n",
+        "import './side';\n",
+        "const fs = require('fs');\n",
+        "const { x, y: z } = require('./r');\n",
+        "export * from './all';\n",
+        "export { p as q } from './p';\n",
+        "export * as math from './math';\n",
+        "const { pad } = ns;\n",
+        "import gone from './missing';\n",
+        "export default './missing-value';\n",
+    );
+    let found = import_tables(Grammar::TypeScript, source);
+    let mapping: Vec<(&str, &str)> = found
+        .mapping
+        .iter()
+        .map(|(local, target)| (local.as_str(), target.as_str()))
+        .collect();
+    assert_eq!(
+        mapping,
+        [
+            ("d", "proj.m.default"),
+            ("a", "proj.m.a"),
+            ("c", "proj.m.b"),
+            ("ns", "proj.pkg"),
+            ("fs", "proj.fs"),
+            ("x", "proj.r.x"),
+            ("z", "proj.r.y"),
+            ("*proj.all", "proj.all"),
+            ("q", "proj.p.p"),
+            ("gone", "proj.missing.default"),
+            ("pad", "proj.pkg.pad"),
+        ]
+    );
+    let named = |name: &str| Some(name.to_owned());
+    let unbound = |site, alias, imported| super::imports::ImportSite {
+        site,
+        alias,
+        imported,
+    };
+    assert_eq!(
+        found.unbound,
+        [
+            ("proj.side".to_owned(), unbound((3, 0, 3, 16), None, None)),
+            (
+                "proj.math".to_owned(),
+                unbound((8, 0, 8, 31), named("math"), named("*"))
+            ),
+        ]
+    );
+    assert_eq!(found.package, ["fs", "ns", "pad"]);
+    assert_eq!(found.unresolved, ["./missing"]);
+    let star = found
+        .sites
+        .iter()
+        .find(|(local, _)| local == "*proj.all")
+        .map(|(_, site)| site.clone());
+    assert_eq!(
+        star,
+        Some(super::imports::ImportSite {
+            site: (6, 0, 6, 22),
+            alias: None,
+            imported: Some("*".to_owned()),
+        })
+    );
+}
+
+#[test]
+fn a_require_the_module_binds_loads_from_where_create_require_points() {
+    use super::imports::Step;
+    let specifiers = |source: &str| -> Vec<String> {
+        steps(Grammar::JavaScript, source)
+            .into_iter()
+            .filter_map(|step| match step {
+                Step::SideEffect { request, .. } => Some(request.specifier),
+                _ => None,
+            })
+            .collect()
+    };
+    let made = concat!(
+        "import { createRequire } from 'node:module';\n",
+        "const require = createRequire(new URL('../plugins/entry.js', import.meta.url));\n",
+        "require('./setup');\n",
+    );
+    assert_eq!(specifiers(made), ["../plugins/./setup"]);
+    let own = "const { createRequire: make } = require('module');\nconst load = make(__filename);\nload('./a');\nrequire('./b');\n";
+    assert_eq!(specifiers(own), ["./b"]);
+    let parameter = "function run(require) { require('./c'); }\nrequire('./d');\n";
+    assert_eq!(specifiers(parameter), ["./d"]);
+    let dirname = "import m from 'module';\nconst require = m.createRequire(import.meta.dirname);\nrequire('./e');\n";
+    assert_eq!(specifiers(dirname), [".././e"]);
+}
+
+#[test]
+fn an_aliased_scheme_is_one_no_external_scheme_names() {
+    use super::imports::has_aliased_scheme;
+    assert!(has_aliased_scheme("ext:alias/x.ts"));
+    assert!(!has_aliased_scheme("node:fs"));
+    assert!(!has_aliased_scheme("HTTPS://x"));
+    assert!(!has_aliased_scheme("@scope/pkg"));
+    assert!(!has_aliased_scheme("./a:b"));
+    assert!(!has_aliased_scheme("1x:y"));
 }

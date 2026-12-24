@@ -3759,7 +3759,9 @@ class GraphUpdater:
             for key in (cached_relative_path(path, self.repo_path).as_posix(),)
             if scope is None or key in scope
         ]
-        self.js_ts_engine_files = js_ts_engine.js_ts_read(self.repo_path, claims)
+        self.js_ts_engine_files = js_ts_engine.js_ts_read(
+            self.repo_path, claims, self.factory.import_processor
+        )
 
     def _write_go_definition_rows(self) -> None:
         """Write the Rust engine's rows for the Go files pass 2 re-parsed:

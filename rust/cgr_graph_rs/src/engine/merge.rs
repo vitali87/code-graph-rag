@@ -95,11 +95,14 @@ pub struct Definition {
 }
 
 /// A class's parents, in declaration order, by the class's place in the
-/// file's definitions.
+/// file's definitions. `append` marks a TypeScript class or interface that
+/// shares its name with the other (issue #2520): its parents add to what
+/// the name already held, where any other declaration's replace them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parents {
     pub definition: usize,
     pub parents: Vec<String>,
+    pub append: bool,
 }
 
 /// A type a file defines, by its place in the file's definitions, and the
@@ -140,8 +143,8 @@ pub struct FileSummary {
     /// last-wins. (TypeScript's type-and-value twins join with TypeScript.)
     pub definitions: Vec<Definition>,
     /// Each class's parents, in declaration order: the last assignment
-    /// wins. (A TypeScript class and interface of one name, whose parents
-    /// append, join with TypeScript.)
+    /// wins, but for a TypeScript class and interface of one name, whose
+    /// parents append (`Parents::append`).
     pub parents: Vec<Parents>,
     /// The file's imports, by local name: last-wins per module and local
     /// name. The Scala and Rust cross-file passes are their languages' own.
@@ -228,7 +231,11 @@ impl ProjectIndex {
         }
         for parents in summary.parents {
             if let Some(class_qn) = names.get(parents.definition) {
-                self.parents.insert(class_qn.clone(), parents.parents);
+                let held = self.parents.entry(class_qn.clone()).or_default();
+                if !parents.append {
+                    held.clear();
+                }
+                held.extend(parents.parents);
             }
         }
         for location in summary.type_locations {
