@@ -76,7 +76,11 @@ from .java import utils as java_utils
 from .java.method_resolver import java_signature_accepts
 from .js_ts import dynamic_imports, prototypes
 from .js_ts import utils as js_ts_utils
-from .js_ts.type_inference import module_factory_constants, returned_local_function
+from .js_ts.type_inference import (
+    _own_return_values,
+    module_factory_constants,
+    returned_local_function,
+)
 from .julia import utils as julia_utils
 from .lean import calls as lean_calls
 from .lean import utils as lean_utils
@@ -2765,6 +2769,7 @@ _JsIntroduction = tuple[int, int, str, Node | None]
 # use at once are the current file's nesting chain plus the factory modules
 # it reads; bounded because every entry keeps its parse tree alive.
 _JS_SCOPE_INDEX_CACHE_SIZE = 64
+_JS_BINDING_SCOPES = (*cs.JS_TS_FUNCTION_NODES, cs.TS_CLASS_STATIC_BLOCK)
 # Trees whose named functions stay indexed: the file being processed and the
 # few modules its factories live in.
 _JS_FUNCTION_INDEX_CACHE_SIZE = 8
@@ -2774,7 +2779,7 @@ _JS_FUNCTION_INDEX_CACHE_SIZE = 8
 def _js_scope_introductions(
     scope: Node,
 ) -> Mapping[str, tuple[_JsIntroduction, ...]]:
-    """Every introduction owned by this callable (or module root), by name.
+    """Declarations owned by this function, static block or module, by name.
 
     Each with the byte span of the scope it governs; nested callables own
     their locals and are skipped. Built once per scope: answering one name
@@ -2791,7 +2796,7 @@ def _js_scope_introductions(
     stack: list[Node] = list(scope.children)
     while stack:
         node = stack.pop()
-        if node.type in cs.JS_TS_FUNCTION_NODES:
+        if node.type in _JS_BINDING_SCOPES:
             continue
         if node.type == cs.TS_VARIABLE_DECLARATOR:
             _js_declarator_introduction(node, scope, intros)
@@ -2812,7 +2817,7 @@ def _js_enclosing_introductions(caller_node: Node) -> js_ts_utils.JsLocalIntros:
     found: defaultdict[str, list[js_ts_utils.JsLocalIntro]] = defaultdict(list)
     scope: Node | None = caller_node
     while scope is not None:
-        if scope.type in cs.JS_TS_FUNCTION_NODES:
+        if scope.type in _JS_BINDING_SCOPES:
             for name, intros in _js_scope_introductions(scope).items():
                 found[name].extend(
                     js_ts_utils.JsLocalIntro(
@@ -9184,11 +9189,10 @@ class CallProcessor:
         # The resolver binds `recv.m()` on a receiver it could not type to the
         # one visible class defining `m`, and calls that a heuristic (issue
         # #2609); with several visible, or none, it binds nothing. What the
-        # receiver is declared as here decides further: a first-party type
-        # owning `m` (itself or a base) makes the binding the one the type
-        # implies, so it is exact; a type the project does not define (`Map`,
-        # a library class, `any`) cannot be that class, so there is no edge,
-        # as for a local `new Map()`. Anything else stays the heuristic it is.
+        # receiver is declared as here can settle the call. A concrete
+        # first-party class selects its own instance method, even with
+        # several visible candidates (#3050). A library or built-in type
+        # cannot be the first-party class a name lookup picked.
         func = call_node.child_by_field_name(cs.FIELD_FUNCTION)
         if func is not None and func.type in cs.TS_JS_PREFIXED_CALLEES:
             # `await recv.m<T>(x)`: the receiver sits under the operator.
@@ -9205,7 +9209,8 @@ class CallProcessor:
         class_qn = self._resolver._follow_reexports(declared.qn)
         if callee_info is None or not self._js_class_owns(class_qn, callee_info):
             if (
-                self._resolver.function_registry.get(class_qn) == NodeType.FUNCTION
+                self._resolver.function_registry.get(class_qn)
+                in (NodeType.CLASS, NodeType.FUNCTION)
                 and (prop := func.child_by_field_name(cs.FIELD_PROPERTY))
                 and (method := safe_decode_text(prop))
                 and (target := self._resolver._js_instance_member(class_qn, method))
@@ -9309,7 +9314,7 @@ class CallProcessor:
         name = safe_decode_text(ident)
         if not name:
             return None
-        intro = self._js_innermost_introduction(ident, name)
+        intro = self._js_innermost_introduction(ident, name, ctx)
         if intro is None:
             return None
         kind, value = intro
@@ -18444,7 +18449,8 @@ class CallProcessor:
             return self._js_value_type_class_qn(inner, module_qn, depth)
         if node_type == cs.TS_NEW_EXPRESSION:
             ctor = js_ts_utils.extract_constructor_name(value)
-            if not ctor:
+            js = self._resolver.type_inference.js_type_inference
+            if not ctor or js._js_bound_by_enclosing_callable(value, ctor, None):
                 return None
             return self._js_registered_class(
                 ctor, module_qn, allow_constructor_function=True
@@ -18592,7 +18598,10 @@ class CallProcessor:
         return self._js_introduction_class_qn(kind, value, name, module_qn, depth)
 
     def _js_innermost_introduction(
-        self, ident: Node, name: str
+        self,
+        ident: Node,
+        name: str,
+        ctx: _CallScanContext | None = None,
     ) -> tuple[str, Node | None] | None:
         # The (kind, value) of the introduction of `name` that `ident` reads.
         # Scopes are visited innermost first and the first one introducing
@@ -18602,10 +18611,22 @@ class CallProcessor:
         pos = ident.start_byte
         scope = ident.parent
         while scope is not None:
-            if scope.type in cs.JS_TS_FUNCTION_NODES or scope.parent is None:
+            if scope.type in _JS_BINDING_SCOPES or scope.parent is None:
                 intros = _js_scope_introductions(scope).get(name, ())
                 decided, intro = _js_innermost_enclosing(intros, pos)
                 if decided:
+                    # For a captured local, the type map has already ruled
+                    # out hidden names and writes by the caller or a sibling.
+                    # An outer initializer must not resurrect that binding.
+                    if (
+                        isinstance(ctx, _CallScanContext)
+                        and scope.type in cs.JS_TS_FUNCTION_NODES
+                        and scope.start_byte < ctx.caller_node.start_byte
+                        and name not in (ctx.local_var_types or {})
+                        and intro is not None
+                        and intro[0] == _JS_DECL_PLAIN
+                    ):
+                        return None
                     return intro
             scope = scope.parent
         return None
@@ -18824,8 +18845,19 @@ class CallProcessor:
     def _js_function_return_class(
         self, fn_node: Node, fn_qn: str, factory_module: str
     ) -> str | None:
-        if ctor := self._js_direct_return_ctor(fn_node):
-            return self._js_registered_class(ctor, factory_module)
+        values = _own_return_values(fn_node)
+        # A single `return new A()` among other possible results does not
+        # prove the receiver is an A. Only dispatch on an agreed constructor.
+        constructions = [
+            value
+            for value in values
+            if value is not None and value.type == cs.TS_NEW_EXPRESSION
+        ]
+        if constructions or len(values) > 1:
+            if len(constructions) != len(values):
+                return None
+            agreed = self._js_agreed_class(constructions, factory_module)
+            return agreed.qn if agreed else None
         js = self._resolver.type_inference.js_type_inference
         returned = js._analyze_return_statements(fn_node, fn_qn)
         if returned is None:
@@ -18904,21 +18936,6 @@ class CallProcessor:
                         objects.append(child)
             stack.extend(node.children)
         return objects
-
-    @staticmethod
-    def _js_direct_return_ctor(fn_node: Node) -> str | None:
-        stack: list[Node] = list(fn_node.children)
-        while stack:
-            node = stack.pop()
-            if node.type in cs.JS_TS_FUNCTION_NODES:
-                # A nested callable's returns are its own.
-                continue
-            if node.type == cs.TS_RETURN_STATEMENT:
-                for child in node.named_children:
-                    if child.type == cs.TS_NEW_EXPRESSION:
-                        return js_ts_utils.extract_constructor_name(child)
-            stack.extend(node.children)
-        return None
 
     def _js_function_node_by_qn(self, fn_qn: str) -> Node | None:
         # Locate a top-level FUNCTION's definition node from its qn (the
