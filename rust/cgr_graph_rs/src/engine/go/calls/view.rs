@@ -237,6 +237,17 @@ impl<'a> View<'a> {
             .chain(self.other_named.get(name).into_iter().flatten())
     }
 
+    /// A scheduling hint only. Under a module, names with its dotted
+    /// prefix form one contiguous range in the sorted registry.
+    pub(super) fn call_weight(&self, path: &str) -> usize {
+        let Some(module) = self.path_to_module.get(path) else {
+            return 0;
+        };
+        let prefix = format!("{module}{DOT}");
+        let start = self.sorted_names.partition_point(|name| name < &prefix);
+        self.sorted_names[start..].partition_point(|name| name.starts_with(&prefix))
+    }
+
     /// `find_with_prefix`: the names at or under `prefix`, part by part.
     pub fn with_prefix(&self, prefix: &str) -> Vec<String> {
         if prefix.is_empty() {

@@ -9856,18 +9856,36 @@ class ImportProcessor:
             return _lua_relative_module(import_path, current_module)
         dotted = import_path.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
 
+        relative = dotted.replace(cs.SEPARATOR_DOT, cs.SEPARATOR_SLASH)
         try:
-            relative_file = (
-                dotted.replace(cs.SEPARATOR_DOT, cs.SEPARATOR_SLASH) + cs.EXT_LUA
-            )
-            if (self.repo_path / relative_file).is_file():
-                return f"{self.project_name}{cs.SEPARATOR_DOT}{dotted}"
-            if (self.repo_path / f"{dotted}{cs.EXT_LUA}").is_file():
-                return f"{self.project_name}{cs.SEPARATOR_DOT}{dotted}"
+            if target := self._lua_module_at(self.repo_path, relative, dotted):
+                return f"{self.project_name}.{target}"
+
+            # Without a package.path, don't guess between competing roots.
+            matches = [
+                f"{self.project_name}.{root}.{target}"
+                for root in cs.LUA_MODULE_ROOTS
+                if (
+                    target := self._lua_module_at(
+                        self.repo_path / root, relative, dotted
+                    )
+                )
+            ]
+            if len(matches) == 1:
+                return matches[0]
         except OSError:
             pass
-
         return dotted
+
+    @staticmethod
+    def _lua_module_at(root: Path, relative: str, dotted: str) -> str | None:
+        if (root / f"{relative}{cs.EXT_LUA}").is_file() or (
+            relative != dotted and (root / f"{dotted}{cs.EXT_LUA}").is_file()
+        ):
+            return dotted
+        if (root / relative / f"{cs.INDEX_LUA_INIT}{cs.EXT_LUA}").is_file():
+            return f"{dotted}.{cs.INDEX_LUA_INIT}"
+        return None
 
     def _lua_is_stdlib_call(self, call_node: Node) -> bool:
         if not call_node.children:
