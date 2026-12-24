@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from .. import constants as cs
+from ..graph_query import _longer_project_prefixes
 
 if TYPE_CHECKING:
     from . import QueryProtocol
@@ -51,11 +52,14 @@ if TYPE_CHECKING:
 # project just deleted go with it. Keyed on the recorded `project`, not a
 # qn prefix, because project names may contain dots: deleting `foo` must not
 # sweep `foo.bar`'s notes. A note written before `project` was recorded has
-# only its qn to go on and takes the prefix.
+# only its qn to go on: the longest registered project prefixing it owns it, as
+# `gloss_repair` assigns it, so the surviving nested projects keep theirs.
 CYPHER_DELETE_ORPHANED_GLOSSES = (
     f"MATCH (g:{cs.NodeLabel.GLOSS.value}) "
     "WHERE (g.project = $project_name "
-    "OR (g.project IS NULL AND g.target_qn STARTS WITH $project_prefix)) "
+    "OR (g.project IS NULL AND g.target_qn STARTS WITH $project_prefix "
+    "AND ALL(longer_project IN $longer_project_prefixes "
+    "WHERE NOT g.target_qn STARTS WITH (longer_project + '.')))) "
     f"OPTIONAL MATCH (g)-[:{cs.RelationshipType.ANNOTATES.value}]->(subject) "
     "WITH g, count(subject) AS subjects "
     "WHERE subjects = 0 "
@@ -73,6 +77,10 @@ def prune_orphaned_glosses(ingestor: QueryProtocol, project_name: str) -> bool:
     so the orphans would survive indefinitely (raised by CodeRabbit on
     #1856).
 
+    The project list is read first, to leave the notes of projects nested
+    under this name (`foo.bar` under `foo`) alone; when it cannot be read,
+    nothing is swept.
+
     Returns whether the sweep reached the store, so a caller that can
     schedule a retry may, and the log records it either way. Leaving the
     orphans is the mild outcome: they are unreachable rather than wrong, and
@@ -85,6 +93,9 @@ def prune_orphaned_glosses(ingestor: QueryProtocol, project_name: str) -> bool:
             {
                 cs.KEY_PROJECT_NAME: project_name,
                 cs.KEY_PROJECT_PREFIX: f"{project_name}{cs.SEPARATOR_DOT}",
+                cs.KEY_LONGER_PROJECT_PREFIXES: list(
+                    _longer_project_prefixes(ingestor.fetch_all, project_name)
+                ),
             },
         )
     except Exception as error:  # noqa: BLE001 -- see docstring

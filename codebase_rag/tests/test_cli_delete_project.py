@@ -25,7 +25,11 @@ def _strip_ansi(text: str) -> str:
 def _gloss_sweep(project_name: str) -> object:
     return call.execute_write(
         CYPHER_DELETE_ORPHANED_GLOSSES,
-        {cs.KEY_PROJECT_NAME: project_name, cs.KEY_PROJECT_PREFIX: f"{project_name}."},
+        {
+            cs.KEY_PROJECT_NAME: project_name,
+            cs.KEY_PROJECT_PREFIX: f"{project_name}.",
+            cs.KEY_LONGER_PROJECT_PREFIXES: [],
+        },
     )
 
 
