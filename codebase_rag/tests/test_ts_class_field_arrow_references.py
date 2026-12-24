@@ -60,6 +60,7 @@ def indexed(tmp_path: Path) -> Iterator[tuple[MemgraphIngestor, CallProcessor]]:
             repo_path=root,
             parsers=parsers,
             queries=queries,
+            skip_embeddings=True,
             project_name=_PROJECT,
         )
         updater.run(force=True)

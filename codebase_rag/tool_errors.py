@@ -79,6 +79,11 @@ CODE_STALE_PROJECT_ROOT = (
     "Project '{project}' was indexed at '{root}', which no longer exists; "
     "re-index the project to read its source."
 )
+CODE_CHANGED_SINCE_SYNC = (
+    "source left out: {path} has changed since the graph was last synced, so "
+    "the recorded lines may hold other code. Re-ingest the file or update the "
+    "repository, or read the file itself."
+)
 CODE_SOURCE_FILE_MISSING = (
     "Source file not found on disk for '{path}' "
     "(checked the stored absolute path and the current project root)."
