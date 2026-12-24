@@ -129,6 +129,8 @@ class _ScopedNames:
 
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from ...types_defs import LanguageQueries
     from ..import_processor import ImportProcessor
 
@@ -356,6 +358,7 @@ class JsTypeInferenceEngine:
         "_find_method_ast_node",
         "_callable_result",
         "_queries",
+        "_module_qn_to_file_path",
         "_binding_root",
         "_binding_module_strict",
         "_binding_indexes",
@@ -370,6 +373,7 @@ class JsTypeInferenceEngine:
         find_method_ast_node_func: Callable[[str], ASTNode | None],
         queries: Mapping[cs.SupportedLanguage, LanguageQueries] | None = None,
         callable_result: Callable[[str, bool], str | None] | None = None,
+        module_qn_to_file_path: Mapping[str, Path] | None = None,
     ):
         self.import_processor = import_processor
         self.function_registry = function_registry
@@ -377,6 +381,7 @@ class JsTypeInferenceEngine:
         self._find_method_ast_node = find_method_ast_node_func
         self._callable_result = callable_result
         self._queries = queries
+        self._module_qn_to_file_path = module_qn_to_file_path
         # Binding indexes of the callables in ONE parsed file. Holding that
         # file's root keeps its tree alive, so a node id can never be
         # recycled into a newer parse that the stale indexes would answer.
@@ -1748,17 +1753,48 @@ class JsTypeInferenceEngine:
             return None
 
         # A declared return annotation is the cheapest, most reliable source;
-        # body analysis is the fallback (issue #1303).
-        factory_module = class_qn.rpartition(cs.SEPARATOR_DOT)[0]
+        # body analysis is the fallback (issue #1303). Resolve annotations in
+        # the method's declaring module so an imported factory's `Result` does
+        # not bind to an unrelated `Result` in the caller's module.
+        declaring_module = self._module_of_qn(class_qn) or module_qn
         return_type = self._annotated_return_type_of(
-            method_node, factory_module
-        ) or self._analyze_return_statements(method_node, method_qn, factory_module)
+            method_node, declaring_module
+        ) or self._analyze_return_statements(method_node, method_qn, declaring_module)
+        if return_type and declaring_module != module_qn:
+            return_type = self._qualify_cross_module_return(
+                return_type, declaring_module
+            )
         logger.debug(
             "Analyzed return statements for {method_qn}, got type: {return_type}",
             method_qn=method_qn,
             return_type=return_type,
         )
         return return_type
+
+    def _module_of_qn(self, qn: str) -> str | None:
+        if self._module_qn_to_file_path is not None:
+            candidate = qn
+            while cs.SEPARATOR_DOT in candidate:
+                candidate = candidate.rpartition(cs.SEPARATOR_DOT)[0]
+                if candidate in self._module_qn_to_file_path:
+                    return candidate
+        prefix, sep, _ = qn.rpartition(cs.SEPARATOR_DOT)
+        return prefix if sep else None
+
+    def _qualify_cross_module_return(
+        self, return_type: str, declaring_module: str
+    ) -> str | None:
+        if (element := _container_element(return_type)) is not None:
+            if cs.SEPARATOR_DOT in element:
+                return return_type
+            candidate = f"{declaring_module}{cs.SEPARATOR_DOT}{element}"
+            if candidate in self.function_registry:
+                return self._element_marker(candidate)
+            return None
+        if cs.SEPARATOR_DOT in return_type:
+            return return_type
+        candidate = f"{declaring_module}{cs.SEPARATOR_DOT}{return_type}"
+        return candidate if candidate in self.function_registry else None
 
     def _resolve_js_class_name(self, class_name: str, module_qn: str) -> str | None:
         if module_qn in self.import_processor.import_mapping:
@@ -1773,6 +1809,17 @@ class JsTypeInferenceEngine:
                 ):
                     return full_class_qn
 
+                if self._module_qn_to_file_path is not None and not (
+                    self.import_processor.binds_js_whole_module(module_qn, class_name)
+                ):
+                    return self.import_processor.follow_js_reexports(
+                        imported_qn,
+                        self._module_qn_to_file_path,
+                        self.function_registry,
+                        member=self.import_processor.is_js_member_import(
+                            module_qn, class_name
+                        ),
+                    )
                 return imported_qn
 
         local_class_qn = f"{module_qn}{cs.SEPARATOR_DOT}{class_name}"

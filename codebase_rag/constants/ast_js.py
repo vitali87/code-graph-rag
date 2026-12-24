@@ -37,6 +37,10 @@ JS_NEW_KEYWORD = "new"
 JS_THIS_CALL_PREFIX = "this."
 
 JS_TS_PARENT_REF_TYPES = (TS_IDENTIFIER, TS_MEMBER_EXPRESSION)
+# TypeScript's CommonJS export (`export = value`) is an export_statement whose
+# token after `export` is `=`.
+TS_EXPORT_ASSIGNMENT_TOKEN = "="
+IMPORT_EXPORT_ASSIGNMENT_SUFFIX = ".="
 # A type-only export (`export type { T }`, `export interface I`) is erased at
 # runtime, so it says nothing about the module's value exports.
 TS_TYPE_ONLY_TOKEN = "type"

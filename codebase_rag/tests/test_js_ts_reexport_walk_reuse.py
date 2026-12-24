@@ -145,6 +145,16 @@ class TestCutWalkStorage:
         assert peak < 32 * 2**20
 
 
+def test_namespace_member_and_named_export_enter_the_same_cycle() -> None:
+    exports: dict[str, dict[str, JsExport]] = {
+        "p.index": {"ns": JsNamespaceExport("p.a", local=False)},
+        "p.a": {"X": JsExport("p.b.X", local=False)},
+        "p.b": {"X": JsExport("p.a.X", local=False)},
+    }
+    assert _follow("p.index.ns.X", {}, (), exports) == "p.a.X"
+    assert _follow("p.a.X", {}, (), exports) == "p.a.X"
+
+
 class TestCutWalkReuse:
     # Each case gives a different answer when the walk takes a cut walk again
     # without the check it names.
