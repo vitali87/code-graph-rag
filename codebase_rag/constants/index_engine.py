@@ -32,7 +32,7 @@ INDEX_ENGINE_DEFAULTS: dict[frozenset[SupportedLanguage], IndexEngine] = {
     frozenset({SupportedLanguage.PYTHON}): IndexEngine.PYTHON,
     JS_TS_LANGUAGES: IndexEngine.PYTHON,
     frozenset({SupportedLanguage.RUST}): IndexEngine.PYTHON,
-    frozenset({SupportedLanguage.GO}): IndexEngine.PYTHON,
+    frozenset({SupportedLanguage.GO}): IndexEngine.RUST,
     frozenset({SupportedLanguage.SCALA}): IndexEngine.PYTHON,
     frozenset({SupportedLanguage.JAVA}): IndexEngine.PYTHON,
     C_FAMILY_LANGUAGES: IndexEngine.PYTHON,
