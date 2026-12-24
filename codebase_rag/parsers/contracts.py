@@ -50,6 +50,8 @@ def discover_contract_operations(
     repo_path: Path,
     exclude_paths: frozenset[str] | None = None,
     unignore_paths: frozenset[str] | None = None,
+    *,
+    proto_only: bool = False,
 ) -> list[ContractOperation]:
     # The same path filters the file walk applies, so a user exclusion is
     # never read from disk and an un-ignored tree (a checked-in generated
@@ -84,7 +86,7 @@ def discover_contract_operations(
             suffix = path.suffix.lower()
             if suffix == ".proto":
                 operations.extend(_proto_operations(path))
-            elif suffix in cs.CONTRACT_SPEC_EXTENSIONS:
+            elif not proto_only and suffix in cs.CONTRACT_SPEC_EXTENSIONS:
                 operations.extend(_openapi_operations(path, repo_path))
     # Sorted by an explicit key: the tuple's own order would compare a
     # method string against an rpc's None the moment two identities collide.

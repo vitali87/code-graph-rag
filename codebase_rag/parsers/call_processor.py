@@ -88,7 +88,7 @@ from .py.receiver_rebinding import (
 )
 from .py.type_inference import PythonTypeInferenceEngine
 from .py.variable_analyzer import python_union_members
-from .rpc_exposure import GoRpcExposureProcessor
+from .rpc_exposure import RpcProcessor
 from .rs import utils as rs_utils
 from .scala import utils as scala_utils
 from .sql_ddl import ddl_routine_references
@@ -3234,7 +3234,7 @@ class CallProcessor:
             selection=selection,
             function_registry=function_registry,
         )
-        self._rpc_exposure = GoRpcExposureProcessor(
+        self._rpc_exposure = RpcProcessor(
             ingestor=ingestor,
             import_processor=import_processor,
             selection=selection,
@@ -3859,6 +3859,7 @@ class CallProcessor:
 
     def reset_resolution_caches(self) -> None:
         self._resolver.reset_resolution_caches()
+        self._rpc_exposure.reset()
         self._resolver.type_inference.reset_semantic_join_memos()
         # Both indexes are derived from module_qn_to_file_path and rebuilt
         # lazily: the package index only when the map's SIZE changes, the
@@ -3965,6 +3966,9 @@ class CallProcessor:
                 language == cs.SupportedLanguage.PYTHON
                 and bool(self._resolver.function_registry.property_names())
             )
+            has_grpc_subclass = self._rpc_exposure.may_expose_subclass(
+                root_node, module_qn, language
+            )
             if (
                 not all_call_nodes
                 and language
@@ -3976,6 +3980,7 @@ class CallProcessor:
                 )
                 and language not in _JS_TS_LANGUAGES
                 and not has_python_property_reads
+                and not has_grpc_subclass
             ):
                 # A file with no call expressions has nothing further to
                 # process, except in C#, where a class can still READ
@@ -4087,7 +4092,9 @@ class CallProcessor:
         self._io_processor.process_io_for_caller(
             caller_node, caller_spec, module_qn, language, has_own_pass=has_own_pass
         )
-        self._rpc_exposure.process_caller(caller_node, module_qn, language)
+        self._rpc_exposure.process_caller(
+            caller_node, module_qn, language, caller_spec, has_own_pass
+        )
         self._resolver.go_engine_callees = caller.callees
         try:
             self._flow_processor.process_flow_for_caller(
@@ -6741,7 +6748,9 @@ class CallProcessor:
         self._io_processor.process_io_for_caller(
             caller_node, caller_spec, module_qn, language, has_own_pass=has_own_pass
         )
-        self._rpc_exposure.process_caller(caller_node, module_qn, language)
+        self._rpc_exposure.process_caller(
+            caller_node, module_qn, language, caller_spec, has_own_pass
+        )
         self._flow_processor.process_flow_for_caller(
             caller_node,
             caller_spec,
