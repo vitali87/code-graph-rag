@@ -15,6 +15,13 @@ use std::time::{Duration, Instant};
 
 /// How often to look whether the child has exited once its output is read.
 const EXIT_POLL: Duration = Duration::from_millis(2);
+/// Retry budget for Unix `ETXTBSY` ("Text file busy"): in a multithreaded
+/// process, a sibling thread's `fork()` while a new executable is open for
+/// writing inherits that descriptor until the child calls `execve()`.
+#[cfg(unix)]
+const ETXTBSY_RETRIES: usize = 100;
+#[cfg(unix)]
+const ETXTBSY_RETRY_SLEEP: Duration = Duration::from_millis(5);
 
 /// The environment a child runs with, whole: `subprocess` is handed
 /// `{**os.environ, ...}`, never the caller's environment plus changes.
@@ -78,6 +85,51 @@ pub enum Finished {
     NotStarted(io::Error),
 }
 
+#[cfg(unix)]
+fn is_etxtbsy(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(libc::ETXTBSY)
+}
+
+#[cfg(unix)]
+fn retry_sleep(deadline: Option<Instant>) -> Option<Duration> {
+    match deadline {
+        Some(deadline) => {
+            let remaining = deadline.checked_duration_since(Instant::now())?;
+            if remaining.is_zero() {
+                return None;
+            }
+            Some(remaining.min(ETXTBSY_RETRY_SLEEP))
+        }
+        None => Some(ETXTBSY_RETRY_SLEEP),
+    }
+}
+
+/// Spawns `command`, retrying transient Unix `ETXTBSY` errors until a sibling
+/// thread's forked child closes the inherited writable descriptor on `exec`.
+fn spawn_command(command: &mut Command, deadline: Option<Instant>) -> io::Result<Child> {
+    #[cfg(unix)]
+    {
+        for _ in 0..ETXTBSY_RETRIES {
+            match command.spawn() {
+                Ok(child) => return Ok(child),
+                Err(error) if is_etxtbsy(&error) => {
+                    let Some(sleep) = retry_sleep(deadline) else {
+                        return Err(error);
+                    };
+                    thread::sleep(sleep);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        command.spawn()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = deadline;
+        command.spawn()
+    }
+}
+
 /// `program args` in `cwd` (this process's own when `None`) with exactly
 /// `env`, stopped after `timeout`. Its input is closed: neither `go` nor
 /// the helper reads one, and cgr's own may be an MCP stream.
@@ -100,7 +152,7 @@ pub fn run(
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    let mut child = match command.spawn() {
+    let mut child = match spawn_command(&mut command, deadline) {
         Ok(child) => child,
         Err(error) => return Finished::NotStarted(error),
     };
