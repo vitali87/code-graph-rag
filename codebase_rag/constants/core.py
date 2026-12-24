@@ -261,6 +261,10 @@ EMBEDDINGS_STORE_PROJECT_TEMPLATE = ".cgr-embeddings-store-{digest}"
 # that live under graph-excluded directories, so edits to them trigger a JS/TS
 # refresh without indexing the excluded config itself.
 JS_CONFIG_STATE_FILENAME = ".cgr-js-config-hashes.json"
+# Per-project callable-flow closure state (callable-field sites/calls/ctors and
+# Go/C++ call-site fingerprints, issue #3835); one file per project in
+# state_dir, never written into the working tree.
+FLOW_STATE_PROJECT_TEMPLATE = ".cgr-flow-state-{digest}.json"
 # The marker an earlier build shared between every project of a checkout: a
 # JSON list of the projects owing a pass, or an empty file. Read so that each
 # still retries once, then split into the per-project files above.
