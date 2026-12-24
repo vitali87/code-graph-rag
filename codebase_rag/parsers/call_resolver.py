@@ -5469,6 +5469,42 @@ class CallResolver:
             return True, self._resolve_python_direct_target(scoped_target, call_name)
         return scope_kind != "fallback", None
 
+    def _lookup_direct_import_binding(
+        self,
+        call_name: str,
+        import_map: dict[str, str],
+        language: cs.SupportedLanguage | None,
+    ) -> tuple[str, str] | None:
+        if call_name in import_map:
+            return call_name, import_map[call_name]
+        if (
+            language == cs.SupportedLanguage.PHP
+            and (folded_key := self._php_import_key(call_name, import_map)) is not None
+        ):
+            # PHP records `import_map` under the DECLARATION spelling, so a
+            # call written `FORMAT()` against `use function App\Text\format`
+            # misses this lookup entirely and never reaches the folded
+            # binding-kind gate below. Reported on #1484 after an earlier fix
+            # addressed only the gate: the exact-case map lookup in FRONT of
+            # it is where the miss actually happens.
+            return folded_key, import_map[folded_key]
+        return None
+
+    def _resolve_rust_named_reexport(
+        self, imported_qn: str, module_qn: str | None
+    ) -> tuple[str, str] | None:
+        if cs.SEPARATOR_DOT not in imported_qn:
+            return None
+        published = self._follow_rust_scope_item(
+            imported_qn,
+            {imported_qn},
+            via_glob_from=module_qn,
+            glob_viewers=(module_qn,) if module_qn is not None else (),
+        )[0]
+        if published and published[0] == cs.NodeLabel.FUNCTION:
+            return published
+        return None
+
     def _try_resolve_direct_import(
         self,
         call_name: str,
@@ -5483,22 +5519,10 @@ class CallResolver:
         )
         if handled:
             return resolved
-        if call_name in import_map:
-            imported_qn = import_map[call_name]
-        elif (
-            language == cs.SupportedLanguage.PHP
-            and (folded_key := self._php_import_key(call_name, import_map)) is not None
-        ):
-            # PHP records `import_map` under the DECLARATION spelling, so a
-            # call written `FORMAT()` against `use function App\Text\format`
-            # misses this lookup entirely and never reaches the folded
-            # binding-kind gate below. Reported on #1484 after an earlier fix
-            # addressed only the gate: the exact-case map lookup in FRONT of
-            # it is where the miss actually happens.
-            imported_qn = import_map[folded_key]
-            call_name = folded_key
-        else:
+        binding = self._lookup_direct_import_binding(call_name, import_map, language)
+        if binding is None:
             return None
+        call_name, imported_qn = binding
         # Gated on the CALLER's language AND on the import being a
         # `use function` binding.
         #
@@ -5532,6 +5556,13 @@ class CallResolver:
         ):
             logger.debug(ls.CALL_DIRECT_IMPORT, call_name=call_name, qn=imported_qn)
             return self.function_registry[imported_qn], imported_qn
+        # A named use can import a function the source publishes through
+        # further named or glob re-exports. Follow the same scope chain
+        # as a qualified call before falling back to the name alone.
+        if language == cs.SupportedLanguage.RUST and (
+            published := self._resolve_rust_named_reexport(imported_qn, module_qn)
+        ):
+            return published
         for target in self._module_import_targets(
             imported_qn, call_name, language, module_qn, caller_qn
         ):
@@ -8221,11 +8252,25 @@ class CallResolver:
             return self.import_processor._rust_resolve_relative(owner, segments, owner)
         return None
 
+    def _rust_fn_visible_to(self, target_type: str, qn: str, viewer: str) -> bool:
+        if target_type != NodeType.FUNCTION:
+            return True
+        if (path := self.function_registry.rust_visibility(qn)) is None:
+            return True
+        root = self.import_processor.rust_visibility_root(
+            path, qn.rpartition(cs.SEPARATOR_DOT)[0]
+        )
+        return root is None or self._rust_module_sees(viewer, root)
+
     def _follow_rust_scope_target(self, target: str) -> tuple[str, str] | None:
         return self._follow_rust_scope_item(target, {target})[0]
 
     def _follow_rust_scope_item(
-        self, target: str, seen: set[str], via_glob_from: str | None = None
+        self,
+        target: str,
+        seen: set[str],
+        via_glob_from: str | None = None,
+        glob_viewers: tuple[str, ...] = (),
     ) -> tuple[tuple[str, str] | None, bool]:
         """Chase a candidate qn through re-export hops to a registered fn.
 
@@ -8243,27 +8288,91 @@ class CallResolver:
         the modules below it alone, and shadows the base's own globs for
         that name, so a glob written anywhere else gets nothing under it.
         """
+        result, unknown, _ctx_dep = self._follow_rust_scope_walk(
+            target, seen, via_glob_from, glob_viewers, {}
+        )
+        return result, unknown
+
+    @staticmethod
+    def _finish_rust_miss(
+        dead: dict[str, bool],
+        chain: list[str],
+        unknown: bool,
+        context_dependent: bool,
+    ) -> tuple[tuple[str, str] | None, bool, bool]:
+        if not context_dependent:
+            for qn in chain:
+                dead[qn] = unknown
+        return None, unknown, context_dependent
+
+    def _check_rust_target_visibility(
+        self, target_type: str, target: str, glob_viewers: tuple[str, ...]
+    ) -> tuple[tuple[str, str] | None, bool, bool]:
+        if any(
+            not self._rust_fn_visible_to(target_type, target, viewer)
+            for viewer in glob_viewers
+        ):
+            return None, False, True
+        return (target_type, target), False, False
+
+    def _rust_named_hop_target(
+        self,
+        owner: str,
+        item: str,
+        hop: str,
+        hidden: Collection[str],
+        branch_seen: set[str],
+    ) -> tuple[str | None, bool]:
+        if item in hidden:
+            return None, True
+        resolved = self._rust_local_qn(hop, owner)
+        if resolved is None:
+            return None, False
+        if resolved in branch_seen:
+            return None, True
+        return resolved, False
+
+    def _follow_rust_scope_walk(
+        self,
+        target: str,
+        seen: set[str],
+        via_glob_from: str | None,
+        glob_viewers: tuple[str, ...],
+        dead: dict[str, bool],
+    ) -> tuple[tuple[str, str] | None, bool, bool]:
+        branch_seen = set(seen)
+        chain: list[str] = []
         while True:
+            if target in dead:
+                return self._finish_rust_miss(dead, chain, dead[target], False)
             if (target_type := self.function_registry.get(target)) is not None:
-                return (target_type, target), False
+                return self._check_rust_target_visibility(
+                    target_type, target, glob_viewers
+                )
+            chain.append(target)
             owner, _, item = target.rpartition(cs.SEPARATOR_DOT)
             owner_map = self.import_processor.import_mapping.get(owner)
             if not owner_map:
-                return None, False
+                return self._finish_rust_miss(dead, chain, False, False)
             hidden = self._rust_names_hidden_from_glob(owner, via_glob_from)
             if (hop := owner_map.get(item)) is not None:
-                if item in hidden:
-                    return None, False
-                resolved = self._rust_local_qn(hop, owner)
-                if resolved is None or resolved in seen:
-                    return None, False
-                seen.add(resolved)
+                resolved, ctx_dep = self._rust_named_hop_target(
+                    owner, item, hop, hidden, branch_seen
+                )
+                if resolved is None:
+                    return self._finish_rust_miss(dead, chain, False, ctx_dep)
+                branch_seen.add(resolved)
                 target = resolved
                 # A named `use` is a path the source spells out, which rustc
                 # already checked is visible where it is written.
                 via_glob_from = None
                 continue
-            return self._expand_rust_glob_hops(owner_map, owner, item, seen, hidden)
+            result, unknown, ctx_dep = self._expand_rust_glob_hops(
+                (owner, item), branch_seen, hidden, glob_viewers, dead
+            )
+            if result is not None:
+                return result, False, False
+            return self._finish_rust_miss(dead, chain, unknown, ctx_dep)
 
     def _rust_names_hidden_from_glob(
         self, owner: str, via_glob_from: str | None
@@ -8300,15 +8409,22 @@ class CallResolver:
 
     def _expand_rust_glob_hops(
         self,
-        owner_map: dict[str, str],
-        owner: str,
-        item: str,
+        owner_item: tuple[str, str],
         seen: set[str],
-        hidden: Collection[str] = frozenset(),
-    ) -> tuple[tuple[str, str] | None, bool]:
+        hidden: Collection[str],
+        glob_viewers: tuple[str, ...],
+        dead: dict[str, bool],
+    ) -> tuple[tuple[str, str] | None, bool, bool]:
+        owner, item = owner_item
+        owner_map = self.import_processor.import_mapping[owner]
         unknown = False
+        context_dependent = False
+        next_viewers = (*glob_viewers, owner)
         for key, value in owner_map.items():
-            if not key.startswith(cs.RS_WILDCARD_PREFIX) or key in hidden:
+            if not key.startswith(cs.RS_WILDCARD_PREFIX):
+                continue
+            if key in hidden:
+                context_dependent = True
                 continue
             resolved = self._rust_local_qn(value, owner)
             if resolved is None:
@@ -8316,15 +8432,20 @@ class CallResolver:
                 continue
             candidate = f"{resolved}{cs.SEPARATOR_DOT}{item}"
             if candidate in seen:
+                context_dependent = True
                 continue
-            seen.add(candidate)
-            result, sub_unknown = self._follow_rust_scope_item(
-                candidate, seen, via_glob_from=owner
+            result, sub_unknown, sub_ctx = self._follow_rust_scope_walk(
+                candidate,
+                seen | {candidate},
+                owner,
+                next_viewers,
+                dead,
             )
             if result is not None:
-                return result, False
+                return result, False, False
             unknown = unknown or sub_unknown
-        return None, unknown
+            context_dependent = context_dependent or sub_ctx
+        return None, unknown, context_dependent
 
     def _rust_block_import_at(
         self, module_qn: str, name: str, call_point: int | None
