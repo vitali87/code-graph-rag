@@ -51,7 +51,7 @@ pub struct TrackedRescue {
 
 /// `_tracked_source_dirs(root)`, with the folders it logs.
 pub fn tracked_source_rescue(root: &Path) -> TrackedRescue {
-    git_ls_files(root).map_or_else(TrackedRescue::default, |listing| rescue(&listing))
+    git_output(root, &LS_FILES).map_or_else(TrackedRescue::default, |listing| rescue(&listing))
 }
 
 /// The rescue for `git ls-files -z`'s output, as Python's text.
@@ -79,13 +79,13 @@ pub(crate) fn rescue(listing: &str) -> TrackedRescue {
     found
 }
 
-/// What `subprocess.run(["git", "ls-files", "-z"], cwd=root,
+/// What `subprocess.run(["git", *args], cwd=root,
 /// capture_output=True, encoding="utf-8", errors="replace", timeout=30)`
-/// gives as `stdout`, or `None` where Python rescues nothing: git missing,
+/// gives as `stdout`, or `None` where Python gets no answer: git missing,
 /// failing or too slow.
-fn git_ls_files(root: &Path) -> Option<String> {
+pub(super) fn git_output(root: &Path, args: &[&str]) -> Option<String> {
     let mut child = Command::new(GIT)
-        .args(LS_FILES)
+        .args(args)
         .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

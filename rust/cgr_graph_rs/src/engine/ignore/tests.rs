@@ -509,10 +509,10 @@ fn a_line_pathspec_refuses_is_left_out_alone() {
     assert_eq!(
         found.refused_lines,
         [
-            (CGRIGNORE_FILENAME, 2),
-            (CGRIGNORE_FILENAME, 3),
-            (CGRIGNORE_FILENAME, 4),
-            (CGRIGNORE_FILENAME, 5)
+            (CGRIGNORE_FILENAME.to_owned(), 2),
+            (CGRIGNORE_FILENAME.to_owned(), 3),
+            (CGRIGNORE_FILENAME.to_owned(), 4),
+            (CGRIGNORE_FILENAME.to_owned(), 5)
         ]
     );
     // Not UTF-8: the whole file is skipped.
@@ -594,4 +594,38 @@ fn symlink_ignore_files_are_skipped() {
     assert!(found.exclude.is_empty());
     assert!(found.unignore.is_empty());
     assert!(found.unreadable.is_empty());
+}
+
+#[test]
+fn nested_rules_are_relative_and_never_reach_a_sibling() {
+    let root = ignore_root("scoped", b"manual.js\n", b"*.gen.js\n!keep.js\n");
+    let web = root.join("pkg[1]");
+    std::fs::create_dir_all(&web).unwrap();
+    std::fs::create_dir_all(root.join(".git/info")).unwrap();
+    std::fs::write(root.join(".git/info/exclude"), "scratch.js\nkeep.js\n").unwrap();
+    std::fs::write(
+        web.join(GITIGNORE_FILENAME),
+        "generated/\n!reviewed.gen.js\n/manual.ts\n!manual.js\n",
+    )
+    .unwrap();
+    let found = load_ignore_patterns(&root);
+    let _ = std::fs::remove_dir_all(&root);
+    let rules = IgnoreRules::new(found.exclude, found.unignore);
+    for file in [
+        "scratch.js",
+        "pkg[1]/nested/generated/api.js",
+        "pkg[1]/manual.ts",
+        "pkg[1]/manual.js",
+        "pkg1/reviewed.gen.js",
+    ] {
+        assert!(rules.matches_exclude(file).unwrap(), "{file}");
+    }
+    for file in [
+        "keep.js",
+        "pkg1/generated/api.js",
+        "pkg[1]/nested/manual.ts",
+        "pkg[1]/nested/reviewed.gen.js",
+    ] {
+        assert!(!rules.matches_exclude(file).unwrap(), "{file}");
+    }
 }

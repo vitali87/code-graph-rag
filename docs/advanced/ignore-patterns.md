@@ -22,10 +22,10 @@ fixtures/**
 
 - Patterns follow [gitignore](https://git-scm.com/docs/gitignore) syntax: `*` matches within a path segment, `**` crosses segments, `?` matches a single character
 - A bare name (`vendor`) matches a file or directory with that name at any depth
-- A pattern containing a slash (`docs/*.md`, `/generated`) is anchored to the repository root
+- A slash at the start or in the middle of a pattern (`docs/*.md`, `/generated`) anchors it to the directory containing the ignore file
 - A trailing slash (`build/`) matches directories only
 - Lines starting with `!` un-ignore matching paths that a **default** exclusion would skip (explicit excludes always win; the name-ending rule under [Default Exclusions](#default-exclusions) is un-ignorable only for `.min.js` and `.min.css`, and only by a `!` line naming the file)
-- In the repository's `.gitignore`, a `!` line also re-includes what an earlier line of that file excluded, as git does: the last matching line wins, and a file whose parent directory is excluded stays excluded. So `src/gen/*.py` followed by `!src/gen/handwritten.py` keeps `handwritten.py` in the graph. A `.gitignore` `!` line never undoes a `.cgrignore` exclude
+- In Git ignore files the last matching rule wins. For example, `src/gen/*.py` followed by `!src/gen/handwritten.py` keeps the handwritten file. A file stays excluded if its parent directory is excluded. A Git negation cannot undo a `.cgrignore` exclude.
 - Lines starting with `#` are comments; blank lines are ignored
 - Patterns from `.cgrignore` are merged with `--exclude` flags (which use the same syntax) and auto-detected directories
 
@@ -33,11 +33,11 @@ fixtures/**
 
 The exclusion set is part of what an index is built against, so changing it is
 treated as a change to the repository. Passing a different set of `--exclude`
-flags, editing the patterns in `.cgrignore` or `.gitignore` (including `!`
-negations), or changing the unignore choices made in interactive setup all
-re-run the sync even when no file on disk has changed: newly excluded files
-have their `Module`, `Class` and `Method` nodes removed from the graph, and
-newly included ones are indexed.
+flags, editing `.cgrignore`, an active `.gitignore` or `.git/info/exclude`,
+or changing the unignore choices made in interactive setup all trigger
+a sync even when source files are unchanged. The sync removes `Module`,
+`Class` and `Method` nodes for newly excluded files and indexes newly
+included files.
 
 The set each index was built under is recorded in `.cgr-exclusion-state.json`
 alongside the hash cache, in the checkout's state directory (see
@@ -232,7 +232,25 @@ directory-level intent the default is protecting.
 
 ## Scope
 
-Only the **repository root's** `.cgrignore` and `.gitignore` are read. Ignore files in subdirectories are not, and that includes a Git submodule's own `.gitignore` -- its files are indexed as part of the parent project unless the parent excludes them. See [Git Submodules](git-submodules.md).
+CGR reads `.cgrignore` at the project root. It reads Git rules in this order,
+with later matches taking precedence.
+
+1. The checkout's `.git/info/exclude`, shared by linked worktrees.
+2. The root `.gitignore`.
+3. Each `.gitignore` on the way to the file, including those inside checked-out submodules.
+
+For example, `generated/` in `packages/web/.gitignore` skips generated
+directories anywhere under `packages/web`. It leaves
+`packages/api/generated/client.ts` alone. Use `/generated/` to skip only
+the directory directly under `packages/web`.
+
+To keep those generated files in the index, cancel the corresponding
+project-relative rule in the root `.cgrignore`. Use
+`!packages/web/**/generated/` for the first example or
+`!packages/web/generated/` for the second. Other explicit exclusions still apply.
+
+Watch mode reloads file edits, and the next sync reconciles existing graphs.
+Git's per-user global excludes file does not participate.
 
 ## Symbolic Links
 

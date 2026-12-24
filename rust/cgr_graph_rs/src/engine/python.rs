@@ -1216,7 +1216,7 @@ impl PyEngine {
         (facts, events_list(py, &events.0)?).into_pyobject(py)
     }
 
-    /// `load_ignore_patterns(root)` as the frame reads the two ignore files
+    /// `load_ignore_patterns(root)` as the frame reads the ignore files
     /// and runs the tracked-source rescue: `(exclude, unignore,
     /// refused_lines, unreadable, tracked_dirs)`, the sets sorted,
     /// `refused_lines` each `(file name, line number)` Python warns of,
