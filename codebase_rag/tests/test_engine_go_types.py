@@ -79,6 +79,7 @@ from codebase_rag.tests.fake_go_toolchain import (
     BUILD_FAILS,
     BUILD_FAILS_NOT_UTF8,
     BUILD_HANGS,
+    BUILD_OK,
     BUILD_OK_NOT_UTF8,
     FLOOR,
     NOT_SET,
@@ -645,6 +646,75 @@ def test_each_way_a_run_ends_gives_the_same_events(
         assert expected[0].call_sites
         failed = expected[0].degraded_modules == (".",)
         assert failed == (case not in {"an answer", "an empty answer with diagnostics"})
+
+
+@needs_posix
+@pytest.mark.parametrize("selection", [None, "local", "auto", "path"])
+def test_only_the_build_forces_the_local_toolchain(
+    fake_go: FakeGo,
+    tmp_path: Path,
+    engine: engine_frame.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    selection: str | None,
+) -> None:
+    repo = _two_modules(tmp_path)
+    if selection is None:
+        monkeypatch.delenv("GOTOOLCHAIN", raising=False)
+    else:
+        monkeypatch.setenv("GOTOOLCHAIN", selection)
+    monkeypatch.setenv("CGO_ENABLED", "1")
+    fake_go.set(
+        build='[ "$GOTOOLCHAIN:$CGO_ENABLED" = local:0 ] || exit 1\n' + BUILD_OK,
+        helper=(
+            f'[ "${{GOTOOLCHAIN-unset}}:$CGO_ENABLED" = "{selection or "unset"}:0" ] || exit 1\n'
+            f"echo '{_SUB_ANSWER}'"
+        ),
+    )
+    # Build on each engine, so a cache hit cannot hide a changed build.
+    monkeypatch.setattr(settings, "CGR_HOME", _home(tmp_path, "py"))
+    expected = python_run(repo)
+    actual = rust_run(repo, engine, cgr_home=_home(tmp_path, "rs"))
+    assert actual == expected
+    assert expected[0].analysed_modules == (".", "sub")
+    assert expected[0].call_sites
+
+
+@needs_posix
+def test_a_newer_module_reports_both_versions_in_one_warning(
+    fake_go: FakeGo,
+    tmp_path: Path,
+    engine: engine_frame.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _two_modules(tmp_path)
+    monkeypatch.setattr(settings, "CGR_HOME", _home(tmp_path, "home"))
+    reason = "go: go.mod requires go >= 1.98.0 (running go 1.27.2; GOTOOLCHAIN=local)"
+    fake_go.set(
+        helper=(
+            f"case \"$1\" in\n*/sub) echo '{_SUB_ANSWER}' ;;\n"
+            f"*) printf 'packages.Load: exit status 1\\n\\t{reason}\\n' >&2; exit 1 ;;\nesac\n"
+        )
+    )
+    expected = python_run(repo)
+    actual = rust_run(repo, engine)
+    assert actual == expected
+    facts, messages = expected
+    assert facts.degraded_modules == (".",)
+    assert facts.analysed_modules == ("sub",)
+    assert facts.call_sites
+    assert (
+        len(
+            [
+                text
+                for level, text in messages
+                if level == "WARNING"
+                and reason in text
+                and str(repo) in text
+                and "\n" not in text
+            ]
+        )
+        == 1
+    )
 
 
 def _lock() -> Path:

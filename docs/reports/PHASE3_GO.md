@@ -145,8 +145,10 @@ changes, except that the helper's time now overlaps the extraction.
   path; the Go Frontend job keeps building it with `go build ./...`.
 - **The protocol.** `gotypes <module root>`, with `CGR_IGNORE_DIRS` (the
   ignored directory names minus the tracked-source rescue's, sorted and
-  comma-joined), `CGR_GO_OVERLAY` when there is an overlay, `GOTOOLCHAIN=local`
-  and `CGO_ENABLED=0` over the caller's environment. The answer is the last
+  comma-joined), `CGR_GO_OVERLAY` when there is an overlay and `CGO_ENABLED=0`
+  over the caller's environment. The module and the queries locating its
+  inputs use the caller's `GOTOOLCHAIN` selection. A failed run reports the
+  module, exit code and a bounded line of stderr (#3027). The answer is the last
   non-blank line of standard output, one JSON object: `calls`, `externals`,
   `implements`, `checked`, `compared`. A non-zero exit, no output, a line
   that is not JSON, JSON that is not an object, or an entry with a missing

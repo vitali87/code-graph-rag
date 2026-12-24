@@ -21,7 +21,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::build::go_env;
+use super::analysis_env;
 use super::events::{self, text, Events, Field};
 use super::go_env::go_setting;
 use super::goflags::modfile_flag;
@@ -374,7 +374,7 @@ fn go_output(
     limits: &Limits,
     events: &mut Events,
 ) -> Option<String> {
-    let mut env = go_env();
+    let mut env = analysis_env();
     if let Some(folder) = folder {
         env.set(PWD, folder.as_os_str());
     }

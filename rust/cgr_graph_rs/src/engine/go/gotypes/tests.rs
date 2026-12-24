@@ -849,7 +849,7 @@ fn a_failed_anchor_degrades_only_itself() {
     assert_eq!(
         errors,
         vec![
-            Field::Text("exit 2".into()),
+            Field::Text("exit 2: boom".into()),
             Field::Text(format!(
                 "Command '['{binary}', '{}']' timed out after 0.3 seconds",
                 repo.join("slow").display()
@@ -1625,4 +1625,3 @@ fn spawning_a_script_retries_transient_etxtbsy_and_gives_up_when_held() {
         other => panic!("expected ETXTBSY while writable fd stays open, got {other:?}"),
     }
 }
-

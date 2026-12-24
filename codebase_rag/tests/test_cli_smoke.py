@@ -1,4 +1,5 @@
 import ast
+import os
 import re
 import subprocess
 import sys
@@ -40,20 +41,24 @@ def _normalized_help(stdout: str) -> str:
     return " ".join(plain.split())
 
 
-def test_help_command_works() -> None:
-    repo_root = Path(__file__).parent.parent.parent
-
-    result = subprocess.run(
-        [sys.executable, "-m", "codebase_rag.cli", "--help"],
+def run_cli_process(
+    *args: str, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Keep every live CLI invocation under the same deadline check."""
+    return subprocess.run(
+        [sys.executable, "-m", "codebase_rag.cli", *args],
         check=False,
-        cwd=repo_root,
+        cwd=Path(__file__).parent.parent.parent,
         capture_output=True,
         text=True,
         encoding=cs.ENCODING_UTF8,
         timeout=_CLI_TIMEOUT_SECONDS,
-        env={**__import__("os").environ, "NO_COLOR": "1"},
+        env=env,
     )
 
+
+def test_help_command_works() -> None:
+    result = run_cli_process("--help", env={**os.environ, "NO_COLOR": "1"})
     assert result.returncode == 0, f"Help command failed with: {result.stderr}"
 
     plain_stdout = _ANSI_RE.sub("", result.stdout)
@@ -68,19 +73,8 @@ def test_import_cli_module() -> None:
 
 
 def test_version_flag() -> None:
-    repo_root = Path(__file__).parent.parent.parent
-
     for flag in ["--version", "-v"]:
-        result = subprocess.run(
-            [sys.executable, "-m", "codebase_rag.cli", flag],
-            check=False,
-            cwd=repo_root,
-            capture_output=True,
-            text=True,
-            encoding=cs.ENCODING_UTF8,
-            timeout=_CLI_TIMEOUT_SECONDS,
-        )
-
+        result = run_cli_process(flag)
         assert result.returncode == 0, (
             f"{flag} exited with code {result.returncode}: {result.stderr}"
         )
@@ -385,8 +379,16 @@ def test_the_spawn_detector_separates_spawns_from_imports() -> None:
     assert _cli_spawn_lines(ast.parse("_RUNNER.invoke(app, ['help'])")) == []
     # A subprocess that is not the CLI must not be swept in.
     assert _cli_spawn_lines(ast.parse("subprocess.run(['git', 'status'])")) == []
-    # This file is the one place that really does spawn it.
-    assert len(_cli_spawn_lines(ast.parse(Path(__file__).read_text("utf-8")))) == 2
+    # Help, version and the Go sync checks all go through run_cli_process.
+    tree = ast.parse(Path(__file__).read_text("utf-8"))
+    launcher = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "run_cli_process"
+    )
+    spawns = _cli_spawn_lines(tree)
+    assert len(spawns) == 1
+    assert spawns == _cli_spawn_lines(launcher)
 
 
 def test_the_detector_recognises_compliant_and_offending_deadlines() -> None:

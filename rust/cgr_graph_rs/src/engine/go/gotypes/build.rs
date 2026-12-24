@@ -32,7 +32,7 @@ use super::pytext::{
     backslashed_text, backslashed_utf8, code_points, lossy_text, os_error_text, os_text,
     path_error_text, seconds_text, spawn_error_text,
 };
-use super::{Limits, GO_ENV};
+use super::{analysis_env, Limits};
 use crate::engine::go::read_head;
 use crate::engine::ignore::python_str::strip;
 use crate::engine::state::json::{self, float_repr, Value};
@@ -143,11 +143,9 @@ fn now() -> f64 {
 }
 
 /// `{**os.environ, **_GO_ENV}`.
-pub fn go_env() -> Env {
-    let mut env = Env::inherited();
-    for (name, value) in GO_ENV {
-        env.set(name, value);
-    }
+fn go_env() -> Env {
+    let mut env = analysis_env();
+    env.set("GOTOOLCHAIN", "local");
     env
 }
 

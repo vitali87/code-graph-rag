@@ -95,7 +95,12 @@ and important external-tool paths include:
   downgrade is logged at INFO, since falling back is what `auto` promises.
   Watching only for WARNING will therefore miss an `auto` downgrade.
 - **Go:** `GO_FRONTEND=auto` enables the Go semantic frontend when its toolchain
-  is available. `GO_FRONTEND=treesitter` disables it.
+  is available. `GO_FRONTEND=treesitter` disables it. The helper builds with
+  the installed Go. Module analysis follows your `GOTOOLCHAIN` setting. With
+  `auto`, Go may download a toolchain requested by a module or workspace.
+  Set `GOTOOLCHAIN=local` to prevent toolchain downloads. If the installed Go
+  is too old, the sync summary names affected modules. With
+  `GO_FRONTEND=gotypes`, the reason also reaches stderr under `--quiet`.
 - **Java:** `JAVA_FRONTEND=heuristic` is the default; `javac` enables compiler
   analysis. Separately, Lombok preprocessing can run when Java, a Lombok JAR and
   a matching project are found; heuristic mode is not a promise of no subprocesses.
