@@ -9948,8 +9948,11 @@ class CallResolver:
                 # A builder that returns its own type keeps its defining
                 # crate even beside another crate's identical API.
                 owner = self._chain_class_qn(current_type, module_qn, caller_qn)
-                if returned == owner.rpartition(cs.SEPARATOR_DOT)[2]:
+                scope, _, leaf = owner.rpartition(cs.SEPARATOR_DOT)
+                if returned == leaf:
                     returned = owner
+                elif scope and cs.SEPARATOR_DOUBLE_COLON in returned:
+                    returned = self._rust_module_path_type(returned, scope) or returned
             current_type = returned
         return current_type
 
@@ -10664,6 +10667,14 @@ class CallResolver:
             # cannot see uniquely (a package's, or two libraries') is no
             # same-named class found anywhere else in the project.
             return self._dart_visible_type(field_type, owner_module) or ""
+        if language == cs.SupportedLanguage.RUST and field_type.partition(
+            cs.SEPARATOR_DOUBLE_COLON
+        )[0] in (cs.KEYWORD_SELF, cs.KEYWORD_SUPER):
+            # A relative path starts in the inline module that owns the
+            # struct, which can be several levels below its source file.
+            scope = owner_qn.rpartition(cs.SEPARATOR_DOT)[0]
+            if scope:
+                return self._rust_module_path_type(field_type, scope) or field_type
         # A Rust struct inside an inline `mod` reads that mod's `use` before
         # the file's, so the owner stands where a caller would.
         return self._chain_class_qn(

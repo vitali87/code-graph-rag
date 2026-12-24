@@ -264,7 +264,7 @@ def extract_return_type_name(func_node: Node, impl_target: str | None) -> str | 
     # Bare name of a Rust fn's return type, for chained-call and `let x =
     # Type::assoc()` resolution: `Self` -> the impl target, `Result<T>`/`Option<T>`
     # -> their inner `T` (what a `?`/`.unwrap()` yields), a scoped type -> its last
-    # segment. Returns None when no return type.
+    # segment unless that would confuse a conversion with a return of Self.
     return_type = func_node.child_by_field_name(cs.FIELD_RETURN_TYPE)
     if return_type is None:
         return None
@@ -307,8 +307,10 @@ def _rust_return_type_name(node: Node, impl_target: str | None) -> str | None:
         case cs.TS_GENERIC_TYPE:
             return _rust_generic_type_name(node, impl_target)
         case cs.TS_RS_SCOPED_TYPE_IDENTIFIER:
-            name_node = node.child_by_field_name(cs.FIELD_NAME)
-            return safe_decode_text(name_node) if name_node else None
+            name = safe_decode_text(node.child_by_field_name(cs.FIELD_NAME))
+            if impl_target and name == impl_target:
+                return safe_decode_text(node)
+            return name
         case cs.TS_RS_TUPLE_TYPE:
             inner = tuple_group_inner(node)
             return _rust_return_type_name(inner, impl_target) if inner else None

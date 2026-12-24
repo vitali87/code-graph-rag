@@ -8237,7 +8237,13 @@ class ImportProcessor:
             else module_qn
         )
         sub_scope = scope_node is not None or scope_parts != []
-        local_mods = rs_utils.enclosing_mod_names(use_node)
+        # An extern crate declaration explicitly names a dependency.
+        # Only a use path can start at a same-named local module.
+        local_mods = (
+            frozenset()
+            if use_node.type == cs.TS_RS_EXTERN_CRATE_DECLARATION
+            else rs_utils.enclosing_mod_names(use_node)
+        )
         resolved_imports: dict[str, str] = {}
         for imported_name, full_path in imports.items():
             resolved = self._rewrite_rust_local_use_path(

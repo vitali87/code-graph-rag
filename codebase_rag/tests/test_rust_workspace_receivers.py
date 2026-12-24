@@ -6,7 +6,9 @@ from unittest.mock import MagicMock
 from codebase_rag.tests.test_rename_op import _index, _write
 
 
-def _workspace(root: Path, app: str) -> set[tuple[str, str, str]]:
+def _workspace(
+    root: Path, app: str, *, facade_prefix: str = ""
+) -> set[tuple[str, str, str]]:
     _write(root, "Cargo.toml", '[workspace]\nmembers = ["*"]\nresolver = "2"\n')
     for folder, name, deps in (
         ("real", "lib-walk", ""),
@@ -42,7 +44,7 @@ impl Entry {
     _write(
         root,
         "facade/src/lib.rs",
-        "pub extern crate lib_walk as walk;\npub extern crate other;\n",
+        facade_prefix + "pub extern crate lib_walk as walk;\npub extern crate other;\n",
     )
     _write(root, "app/src/lib.rs", app)
     return {
@@ -106,3 +108,55 @@ fn test_helper() { let _ = TestOnly::new(); }
 """,
     )
     assert not any(resolution == "exact" for _, _, resolution in calls)
+
+
+def test_return_path_distinguishes_conversion_from_builder(tmp_path: Path) -> None:
+    calls = _workspace(
+        tmp_path / "ws",
+        """pub struct Entry;
+impl Entry { pub fn path(&self) {} }
+mod a {
+    pub struct Entry;
+    impl Entry {
+        pub fn path(&self) {}
+        pub fn convert(&self) -> crate::Entry { crate::Entry }
+    }
+}
+pub fn check(x: &crate::a::Entry) { x.convert().path(); }
+""",
+    )
+    assert ("check", "app.src.lib.Entry.path", "exact") in calls
+    assert ("check", "app.src.lib.a.Entry.path", "exact") not in calls
+
+
+def test_relative_field_path_starts_in_declaring_module(tmp_path: Path) -> None:
+    calls = _workspace(
+        tmp_path / "ws",
+        """pub struct Entry;
+impl Entry { pub fn path(&self) {} }
+mod a {
+    pub struct Entry;
+    impl Entry { pub fn path(&self) {} }
+    pub struct Holder { pub item: self::Entry }
+}
+pub fn check(x: &crate::a::Holder) { x.item.path(); }
+""",
+    )
+    assert ("check", "app.src.lib.a.Entry.path", "exact") in calls
+    assert ("check", "app.src.lib.Entry.path", "exact") not in calls
+
+
+def test_extern_crate_alias_ignores_a_local_module(tmp_path: Path) -> None:
+    calls = _workspace(
+        tmp_path / "ws",
+        "pub fn check() { let x = facade::walk::Entry::new(); x.path(); }",
+        facade_prefix="""mod lib_walk {
+    pub struct Entry;
+    impl Entry { pub fn new() -> Self { Entry } pub fn path(&self) {} }
+}
+""",
+    )
+    assert calls == {
+        ("check", "real.src.walk.Entry.new", "exact"),
+        ("check", "real.src.walk.Entry.path", "exact"),
+    }
