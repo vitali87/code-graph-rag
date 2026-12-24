@@ -471,6 +471,8 @@ if TYPE_CHECKING:
             local_var_types: dict[str, str] | None = None,
         ) -> str | None: ...
 
+        def enum_class(self, owner: ASTNode, module_qn: str) -> str | None: ...
+
         def _get_method_return_type_from_ast(self, method_qn: str) -> str | None: ...
 
         def name_typed_parameters(
@@ -908,6 +910,8 @@ class PythonVariableAnalyzerMixin(_VarBase):
             or (var_name := safe_decode_text(iterable_node)) is None
         ):
             return None
+        if enum := self.enum_class(iterable_node, module_qn):
+            return enum
         return self._infer_variable_element_type(var_name, local_var_types, module_qn)
 
     def _infer_list_element_type(self, list_node: ASTNode) -> str | None:

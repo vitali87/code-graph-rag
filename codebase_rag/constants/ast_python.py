@@ -412,6 +412,12 @@ PY_ENUM_BASE_QNS: frozenset[str] = frozenset(
         "enum.Flag",
         "enum.IntFlag",
         "enum.ReprEnum",
+        "django.db.models.Choices",
+        "django.db.models.TextChoices",
+        "django.db.models.IntegerChoices",
+        "django.db.models.enums.Choices",
+        "django.db.models.enums.TextChoices",
+        "django.db.models.enums.IntegerChoices",
     }
 )
 # Callables whose result is a descriptor or an explicit non-member, so an
