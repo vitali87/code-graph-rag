@@ -31,10 +31,12 @@ DEAD_RUN = "mcp-dead"
 def _identified_process_table() -> Iterator[None]:
     """A host whose name tells its process table apart, as Linux's does.
 
-    On macOS and Windows the name is the hostname alone, so nothing is
+    On Windows the name is the hostname alone, so nothing is
     stranded there; these tests are about what follows once a run is.
     """
-    with patch("codebase_rag.sync_guard.process_table_identified", return_value=True):
+    with patch(
+        "codebase_rag.utils.process_owner.process_table_identified", return_value=True
+    ):
         yield
 
 
@@ -207,7 +209,9 @@ def test_stranded_runs_and_retire_helpers() -> None:
     ]
     assert store.reads == [{cs.KEY_PROJECT_NAME: "proj", cs.KEY_RUN_ID: "own"}]
 
-    with patch("codebase_rag.sync_guard.process_table_identified", return_value=False):
+    with patch(
+        "codebase_rag.utils.process_owner.process_table_identified", return_value=False
+    ):
         assert (
             stranded_runs(Store([_marker(DEAD_RUN, dead)]).ingestor, "proj", "own")
             == []
