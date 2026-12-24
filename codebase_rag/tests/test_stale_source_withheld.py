@@ -276,6 +276,19 @@ async def test_an_edit_under_other_line_endings_is_still_seen(
     assert PRICE_PATH in (slice_["warning"] or "")
 
 
+async def test_line_endings_converted_twice_are_an_edit(
+    repo: Path, tmp_path: Path
+) -> None:
+    # CR CR LF is two line breaks, so every line below the first moves. Its
+    # second half is the indexed CR LF, which must not read as the same text.
+    slice_ = _slice_from_other_checkout(
+        repo, tmp_path / "other", b"\r\n", b"\r\r\n", edited=False
+    )
+
+    assert slice_["source_unavailable"] is True
+    assert PRICE_PATH in (slice_["warning"] or "")
+
+
 async def test_a_reingest_brings_the_source_back(repo: Path) -> None:
     _edit(repo / PRICE_PATH)
 

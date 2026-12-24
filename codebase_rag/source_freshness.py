@@ -31,6 +31,7 @@ _CACHED_STATES = 8
 _CACHED_DIGESTS = 512
 _CRLF = b"\r\n"
 _LF = b"\n"
+_CR = b"\r"
 
 
 class _Stamp(NamedTuple):
@@ -69,6 +70,10 @@ def _holds_recorded(path: Path, stamp: _Stamp, recorded: str) -> bool:
     if _digest(text) == recorded:
         return True
     unix = text.replace(_CRLF, _LF)
+    if _CR in unix:
+        # A CR of its own ends a line too, as in the CR CR LF an ending
+        # converted twice leaves, so the lines may have moved.
+        return False
     return recorded in (_digest(unix), _digest(unix.replace(_LF, _CRLF)))
 
 
