@@ -12614,7 +12614,7 @@ class CallProcessor:
                 ):
                     continue
                 targets, resolution = self._cpp_stored_targets(
-                    ident, name, module_qn, class_context
+                    ident, name, module_qn, class_context, caller_spec[2]
                 )
                 if targets:
                     self._emit_stored_function_targets(
@@ -12654,7 +12654,12 @@ class CallProcessor:
                 )
 
     def _cpp_stored_targets(
-        self, site: Node, name: str, module_qn: str, class_context: str | None
+        self,
+        site: Node,
+        name: str,
+        module_qn: str,
+        class_context: str | None,
+        caller_qn: str,
     ) -> tuple[list[str], str]:
         registry = self._resolver.function_registry
         qualified = site.type == cs.TS_CPP_QUALIFIED_IDENTIFIER
@@ -12667,10 +12672,16 @@ class CallProcessor:
         scope = cpp_utils.extract_namespace_path(site)
         if qualified or scope:
             written = "".join(name.split())
-            if written.startswith(cs.SEPARATOR_DOUBLE_COLON):
+            absolute = written.startswith(cs.SEPARATOR_DOUBLE_COLON)
+            if absolute:
                 scope = []
                 written = written.removeprefix(cs.SEPARATOR_DOUBLE_COLON)
             suffix = written.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
+            if qualified and not absolute:
+                # A local class is nested under the enclosing function.
+                local = f"{caller_qn}{cs.SEPARATOR_DOT}{suffix}"
+                if registry.get(local) == NodeType.METHOD:
+                    return self._cpp_stored_variants(local, module_qn)
             for depth in range(len(scope), -1, -1):
                 path = cs.SEPARATOR_DOT.join((*scope[:depth], suffix))
                 if target := self._resolver.cpp_stored_target(path, module_qn):
