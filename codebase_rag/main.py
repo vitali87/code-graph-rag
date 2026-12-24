@@ -1812,9 +1812,6 @@ def _write_graph_json(
     export never leaves half of one behind. What is no regular file (a pipe,
     `/dev/stdout`) cannot be replaced and is written straight to.
     """
-    # The file a symbolic link names is what an export writes, not the link.
-    output_path = output_path.resolve()
-    output_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         target = output_path.stat().st_mode
     except FileNotFoundError:
@@ -1823,9 +1820,14 @@ def _write_graph_json(
         target_mode = 0o666 & ~umask
     else:
         if not stat.S_ISREG(target):
+            # By the path as given: `/dev/stdout` leads to a pipe that has no
+            # path of its own to resolve to.
             with open(output_path, "w", encoding=cs.ENCODING_UTF8) as f:
                 return _write_graph_rows(f, ingestor, project_names)
         target_mode = stat.S_IMODE(target)
+    # The file a symbolic link names is what an export writes, not the link.
+    output_path = output_path.resolve()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
         dir=output_path.parent,
         prefix=".cgr-export-",
