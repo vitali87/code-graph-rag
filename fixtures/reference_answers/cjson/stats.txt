@@ -11,13 +11,13 @@ Scoped to: cjson
 │ File        │   161 │
 │ Method      │   107 │
 │ Module      │    83 │
+│ Class       │    25 │
 │ Folder      │    23 │
-│ Class       │    22 │
+│ Enum        │     5 │
 │ Package     │     3 │
-│ Enum        │     2 │
 │ Project     │     1 │
 ├─────────────┼───────┤
-│ Total Nodes │ 1,264 │
+│ Total Nodes │ 1,270 │
 └─────────────┴───────┘
 
     Relationship Statistics    
@@ -25,20 +25,20 @@ Scoped to: cjson
 ┃ Relationship Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
 │ CALLS               │ 1,687 │
-│ DEFINES             │   487 │
+│ DEFINES             │   493 │
 │ CONTAINS_SECTION    │   399 │
 │ IMPORTS             │   221 │
 │ REFERENCES          │   164 │
 │ CONTAINS_FILE       │   161 │
 │ DEFINES_METHOD      │   107 │
 │ CONTAINS_MODULE     │    83 │
-│ RETURNS             │    60 │
+│ RETURNS             │    62 │
 │ LINKS_TO            │    31 │
 │ CONTAINS_FOLDER     │    23 │
 │ CONTAINS_PACKAGE    │     3 │
 │ INSTANTIATES        │     2 │
 ├─────────────────────┼───────┤
-│ Total Relationships │ 3,428 │
+│ Total Relationships │ 3,436 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

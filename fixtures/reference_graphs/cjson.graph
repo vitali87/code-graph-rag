@@ -2354,7 +2354,10 @@ E	CONTAINS_SECTION	Section	"cjson.tests.unity.docs.UnityHelperScriptsGuide_md.Un
 E	CONTAINS_SECTION	Section	"cjson.tests.unity.docs.UnityHelperScriptsGuide_md.Unity Helper Scripts.With a Little Help From Our Friends.`generate_test_runner_rb`.Options accepted by generate_test_runner_rb:"	Section	"cjson.tests.unity.docs.UnityHelperScriptsGuide_md.Unity Helper Scripts.With a Little Help From Our Friends.`generate_test_runner_rb`.Options accepted by generate_test_runner_rb:.`:plugins`"	{}
 E	CONTAINS_SECTION	Section	"cjson.tests.unity.docs.UnityHelperScriptsGuide_md.Unity Helper Scripts.With a Little Help From Our Friends.`generate_test_runner_rb`.Options accepted by generate_test_runner_rb:"	Section	"cjson.tests.unity.docs.UnityHelperScriptsGuide_md.Unity Helper Scripts.With a Little Help From Our Friends.`generate_test_runner_rb`.Options accepted by generate_test_runner_rb:.`:suite_setup`"	{}
 E	CONTAINS_SECTION	Section	"cjson.tests.unity.docs.UnityHelperScriptsGuide_md.Unity Helper Scripts.With a Little Help From Our Friends.`generate_test_runner_rb`.Options accepted by generate_test_runner_rb:"	Section	"cjson.tests.unity.docs.UnityHelperScriptsGuide_md.Unity Helper Scripts.With a Little Help From Our Friends.`generate_test_runner_rb`.Options accepted by generate_test_runner_rb:.`:suite_teardown`"	{}
+E	DEFINES	Module	"cjson.cJSON"	Class	"cjson.cJSON.error"	{}
 E	DEFINES	Module	"cjson.cJSON"	Class	"cjson.cJSON.internal_hooks"	{}
+E	DEFINES	Module	"cjson.cJSON"	Class	"cjson.cJSON.parse_buffer"	{}
+E	DEFINES	Module	"cjson.cJSON"	Class	"cjson.cJSON.printbuffer"	{}
 E	DEFINES	Module	"cjson.cJSON"	Function	"cjson.cJSON.add_item_to_array"	{}
 E	DEFINES	Module	"cjson.cJSON"	Function	"cjson.cJSON.add_item_to_object"	{}
 E	DEFINES	Module	"cjson.cJSON"	Function	"cjson.cJSON.buffer_skip_whitespace"	{}
@@ -2838,6 +2841,9 @@ E	DEFINES	Module	"cjson.tests.unity.src.unity.h"	Function	"cjson.tests.unity.src
 E	DEFINES	Module	"cjson.tests.unity.src.unity.h"	Function	"cjson.tests.unity.src.unity.h.tearDown"	{}
 E	DEFINES	Module	"cjson.tests.unity.src.unity.h"	Function	"cjson.tests.unity.src.unity.h.tearDown@47"	{}
 E	DEFINES	Module	"cjson.tests.unity.src.unity_internals"	Class	"cjson.tests.unity.src.unity_internals.UNITY_STORAGE_T"	{}
+E	DEFINES	Module	"cjson.tests.unity.src.unity_internals"	Enum	"cjson.tests.unity.src.unity_internals.UNITY_COMPARISON_T"	{}
+E	DEFINES	Module	"cjson.tests.unity.src.unity_internals"	Enum	"cjson.tests.unity.src.unity_internals.UNITY_DISPLAY_STYLE_T"	{}
+E	DEFINES	Module	"cjson.tests.unity.src.unity_internals"	Enum	"cjson.tests.unity.src.unity_internals.UNITY_FLAGS_T"	{}
 E	DEFINES	Module	"cjson.tests.unity.src.unity_internals"	Enum	"cjson.tests.unity.src.unity_internals.UNITY_FLOAT_TRAIT"	{}
 E	DEFINES	Module	"cjson.tests.unity_setup"	Function	"cjson.tests.unity_setup.setUp"	{}
 E	DEFINES	Module	"cjson.tests.unity_setup"	Function	"cjson.tests.unity_setup.tearDown"	{}
@@ -3366,6 +3372,7 @@ E	REFERENCES	Module	"cjson.cJSON"	Function	"cjson.cJSON.internal_malloc"	{"col":
 E	REFERENCES	Module	"cjson.cJSON"	Function	"cjson.cJSON.internal_realloc"	{"col":71,"end_col":87,"end_line":186,"line":186,"resolution":"exact"}
 E	REFERENCES	Module	"cjson.tests.cjson_add"	Function	"cjson.tests.cjson_add.failing_malloc"	{"col":4,"end_col":18,"end_line":44,"line":44,"resolution":"exact"}
 E	REFERENCES	Module	"cjson.tests.cjson_add"	Function	"cjson.tests.cjson_add.normal_free"	{"col":4,"end_col":15,"end_line":45,"line":45,"resolution":"exact"}
+E	RETURNS	Function	"cjson.cJSON.buffer_skip_whitespace"	Class	"cjson.cJSON.parse_buffer"	{"col":7,"end_col":19,"end_line":1047,"line":1047}
 E	RETURNS	Function	"cjson.cJSON.cJSON_AddArrayToObject"	Class	"cjson.cJSON.h.cJSON"	{"col":13,"end_col":18,"end_line":2193,"line":2193}
 E	RETURNS	Function	"cjson.cJSON.cJSON_AddBoolToObject"	Class	"cjson.cJSON.h.cJSON"	{"col":13,"end_col":18,"end_line":2133,"line":2133}
 E	RETURNS	Function	"cjson.cJSON.cJSON_AddFalseToObject"	Class	"cjson.cJSON.h.cJSON"	{"col":13,"end_col":18,"end_line":2121,"line":2121}
@@ -3407,6 +3414,7 @@ E	RETURNS	Function	"cjson.cJSON.cJSON_ParseWithOpts"	Class	"cjson.cJSON.h.cJSON"
 E	RETURNS	Function	"cjson.cJSON.create_reference"	Class	"cjson.cJSON.h.cJSON"	{"col":7,"end_col":12,"end_line":1953,"line":1953}
 E	RETURNS	Function	"cjson.cJSON.get_array_item"	Class	"cjson.cJSON.h.cJSON"	{"col":7,"end_col":12,"end_line":1869,"line":1869}
 E	RETURNS	Function	"cjson.cJSON.get_object_item"	Class	"cjson.cJSON.h.cJSON"	{"col":7,"end_col":12,"end_line":1898,"line":1898}
+E	RETURNS	Function	"cjson.cJSON.skip_utf8_bom"	Class	"cjson.cJSON.parse_buffer"	{"col":7,"end_col":19,"end_line":1073,"line":1073}
 E	RETURNS	Function	"cjson.cJSON_Utils.cJSONUtils_GenerateMergePatch"	Class	"cjson.cJSON.h.cJSON"	{"col":13,"end_col":18,"end_line":1473,"line":1473}
 E	RETURNS	Function	"cjson.cJSON_Utils.cJSONUtils_GenerateMergePatchCaseSensitive"	Class	"cjson.cJSON.h.cJSON"	{"col":13,"end_col":18,"end_line":1478,"line":1478}
 E	RETURNS	Function	"cjson.cJSON_Utils.cJSONUtils_GeneratePatches"	Class	"cjson.cJSON.h.cJSON"	{"col":13,"end_col":18,"end_line":1281,"line":1281}
@@ -3426,9 +3434,12 @@ E	RETURNS	Function	"cjson.cJSON_Utils.merge_patch"	Class	"cjson.cJSON.h.cJSON"	{
 E	RETURNS	Function	"cjson.cJSON_Utils.sort_list"	Class	"cjson.cJSON.h.cJSON"	{"col":7,"end_col":12,"end_line":484,"line":484}
 E	RETURNS	Function	"cjson.tests.json_patch_tests.parse_test_file"	Class	"cjson.cJSON.h.cJSON"	{"col":7,"end_col":12,"end_line":32,"line":32}
 E	RETURNS	Function	"cjson.tests.parse_examples.parse_file"	Class	"cjson.cJSON.h.cJSON"	{"col":7,"end_col":12,"end_line":31,"line":31}
+N	Class	"cjson.cJSON.error"	{"absolute_path":"<root>/cJSON.c","anchor_hash":"ah1:460032632334e244bf84f837669e8189381de4583710b590b4209984200e4d48","decorators":[],"end_line":91,"is_exported":false,"modifiers":[],"name":"error","path":"cJSON.c","start_col":8,"start_line":88}
 N	Class	"cjson.cJSON.h.cJSON"	{"absolute_path":"<root>/cJSON.h","anchor_hash":"ah1:025c4615d0d922daf2702f02f7700c3ff5509f2dfcc75de00446ef87aebaa52e","decorators":[],"end_line":123,"is_exported":false,"modifiers":[],"name":"cJSON","path":"cJSON.h","start_col":8,"start_line":103}
 N	Class	"cjson.cJSON.h.cJSON_Hooks"	{"absolute_path":"<root>/cJSON.h","anchor_hash":"ah1:0c292dfca4cd8df1663f145c7b5a1a71985606ec8f7a392e14d642dc20f2ccf6","decorators":[],"end_line":130,"is_exported":false,"modifiers":[],"name":"cJSON_Hooks","path":"cJSON.h","start_col":8,"start_line":125}
 N	Class	"cjson.cJSON.internal_hooks"	{"absolute_path":"<root>/cJSON.c","anchor_hash":"ah1:135763265ae6158cc6b3ad4589e3b477180bfac96ce5aa1234a6f9969898c3da","decorators":[],"end_line":161,"is_exported":false,"modifiers":[],"name":"internal_hooks","path":"cJSON.c","start_col":8,"start_line":156}
+N	Class	"cjson.cJSON.parse_buffer"	{"absolute_path":"<root>/cJSON.c","anchor_hash":"ah1:564d639cbb444336a350cb3886d3b17bb96a323b33d0e35a2d71e4b1e45b6851","decorators":[],"end_line":296,"is_exported":false,"modifiers":[],"name":"parse_buffer","path":"cJSON.c","start_col":8,"start_line":289}
+N	Class	"cjson.cJSON.printbuffer"	{"absolute_path":"<root>/cJSON.c","anchor_hash":"ah1:bfa2236793c659deaa5cb2ec53265428dcf1c7ba97d4dcb6976a0878569334fe","decorators":[],"end_line":444,"is_exported":false,"modifiers":[],"name":"printbuffer","path":"cJSON.c","start_col":8,"start_line":435}
 N	Class	"cjson.test.record"	{"absolute_path":"<root>/test.c","anchor_hash":"ah1:bed08cbf1cecb597fbfb603b644f37d8b18b6141a2d4924b48f334ae47c5bdf2","decorators":[],"end_line":39,"is_exported":false,"modifiers":[],"name":"record","path":"test.c","start_col":0,"start_line":29}
 N	Class	"cjson.tests.unity.auto.colour_prompt_rb.ColourCommandLine"	{"absolute_path":"<root>/tests/unity/auto/colour_prompt.rb","decorators":[],"end_line":110,"is_exported":true,"modifiers":[],"name":"ColourCommandLine","path":"tests/unity/auto/colour_prompt.rb","start_line":22}
 N	Class	"cjson.tests.unity.auto.generate_module_rb.UnityModuleGenerator"	{"absolute_path":"<root>/tests/unity/auto/generate_module.rb","decorators":[],"end_line":246,"is_exported":true,"modifiers":[],"name":"UnityModuleGenerator","path":"tests/unity/auto/generate_module.rb","start_line":45}
@@ -3449,6 +3460,9 @@ N	Class	"cjson.tests.unity.extras.fixture.src.unity_fixture.PointerPair"	{"absol
 N	Class	"cjson.tests.unity.extras.fixture.src.unity_fixture_internals.UNITY_FIXTURE_T"	{"absolute_path":"<root>/tests/unity/extras/fixture/src/unity_fixture_internals.h","anchor_hash":"ah1:ded9dfef470286302d48ecc97a01fc32ec267ba0141478ad91ceed8d76049183","decorators":[],"end_line":22,"is_exported":false,"modifiers":[],"name":"UNITY_FIXTURE_T","path":"tests/unity/extras/fixture/src/unity_fixture_internals.h","start_col":0,"start_line":16}
 N	Class	"cjson.tests.unity.src.unity_internals.UNITY_STORAGE_T"	{"absolute_path":"<root>/tests/unity/src/unity_internals.h","anchor_hash":"ah1:ce0da650fc7fbf8ec686f6d6f85538ac0d81ac40bc7c57d37ae7605552bf768e","decorators":[],"end_line":400,"field_types":["AbortFrame\tjmp_buf","CurrentTestFailed\tUNITY_COUNTER_TYPE","CurrentTestIgnored\tUNITY_COUNTER_TYPE","CurrentTestLineNumber\tUNITY_LINE_TYPE","NumberOfTests\tUNITY_COUNTER_TYPE","TestFailures\tUNITY_COUNTER_TYPE","TestIgnores\tUNITY_COUNTER_TYPE"],"is_exported":false,"modifiers":[],"name":"UNITY_STORAGE_T","path":"tests/unity/src/unity_internals.h","start_col":0,"start_line":383}
 N	Enum	"cjson.cJSON_Utils.patch_operation"	{"absolute_path":"<root>/cJSON_Utils.c","anchor_hash":"ah1:2c200cb55aa0f04f820c7ba73cabf595ecf946d27f294a126edaa929edb0a3ba","decorators":[],"end_line":740,"is_exported":false,"modifiers":[],"name":"patch_operation","path":"cJSON_Utils.c","start_col":0,"start_line":740}
+N	Enum	"cjson.tests.unity.src.unity_internals.UNITY_COMPARISON_T"	{"absolute_path":"<root>/tests/unity/src/unity_internals.h","anchor_hash":"ah1:cf834a01ca86a4f3623cfa8123b92f94e77baf45905148f1ec238943d78b4bd5","decorators":[],"end_line":360,"is_exported":false,"modifiers":[],"name":"UNITY_COMPARISON_T","path":"tests/unity/src/unity_internals.h","start_col":8,"start_line":353}
+N	Enum	"cjson.tests.unity.src.unity_internals.UNITY_DISPLAY_STYLE_T"	{"absolute_path":"<root>/tests/unity/src/unity_internals.h","anchor_hash":"ah1:ddee71f6e310157bc9d5a0c62d5cd63e991fb45aa959d66b8511cf490f01a2a3","decorators":[],"end_line":351,"is_exported":false,"modifiers":[],"name":"UNITY_DISPLAY_STYLE_T","path":"tests/unity/src/unity_internals.h","start_col":8,"start_line":325}
+N	Enum	"cjson.tests.unity.src.unity_internals.UNITY_FLAGS_T"	{"absolute_path":"<root>/tests/unity/src/unity_internals.h","anchor_hash":"ah1:12dacd3e2b0f9505f2999678c88c83adfee34a88312857879f242ea28201e39e","decorators":[],"end_line":381,"is_exported":false,"modifiers":[],"name":"UNITY_FLAGS_T","path":"tests/unity/src/unity_internals.h","start_col":8,"start_line":377}
 N	Enum	"cjson.tests.unity.src.unity_internals.UNITY_FLOAT_TRAIT"	{"absolute_path":"<root>/tests/unity/src/unity_internals.h","anchor_hash":"ah1:3d1400faf72ac2326c223a49624f4f8dd68340d5f48b89ac0b07d5abd7bfd909","decorators":[],"end_line":374,"is_exported":false,"modifiers":[],"name":"UNITY_FLOAT_TRAIT","path":"tests/unity/src/unity_internals.h","start_col":8,"start_line":363}
 N	ExternalModule	"#{File.expand_path(File.dirname(__FILE__))}/colour_prompt"	{"name":"#{File.expand_path(File.dirname(__FILE__))}/colour_prompt","path":"#{File.expand_path(File.dirname(__FILE__))}/colour_prompt"}
 N	ExternalModule	"#{File.expand_path(File.dirname(__FILE__))}/type_sanitizer"	{"name":"#{File.expand_path(File.dirname(__FILE__))}/type_sanitizer","path":"#{File.expand_path(File.dirname(__FILE__))}/type_sanitizer"}
