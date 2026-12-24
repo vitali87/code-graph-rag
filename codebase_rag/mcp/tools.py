@@ -7,11 +7,21 @@ import re
 import shlex
 import sys
 import uuid
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Collection,
+    Mapping,
+    Sequence,
+)
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Unpack
 
+import anyio
+from anyio.lowlevel import checkpoint_if_cancelled
 from loguru import logger
 from mcp.types import ToolAnnotations
 from pydantic_ai import Agent, DeferredToolRequests, Tool
@@ -307,6 +317,45 @@ _CAPTURE_READ_BY: dict[cs.MCPToolName, frozenset[cs.RelationshipType]] = {
 }
 
 
+async def _finish_shielded[T](work: asyncio.Future[T]) -> None:
+    try:
+        await asyncio.wait((work,))
+    except asyncio.CancelledError:
+        if not work.done():
+            await _finish_shielded(work)
+        raise
+
+
+async def _await_to_completion[T](awaitable: Awaitable[T]) -> T:
+    """Await `awaitable` in its own task so a cancelled request cannot outrun it.
+
+    What is delivered once `work` finishes has to be the cancellation that
+    arrived, never a new one. The server cancels a request through that
+    request's anyio scope, which catches only its own cancellation: any other
+    passed it, ended the session's task group, and shut the server down for
+    every later call.
+    """
+    work = asyncio.ensure_future(awaitable)
+    # anyio cancels a task again on every pass of the event loop until it
+    # leaves the scope, which kept the loop spinning for as long as the work
+    # ran. Shielded, the scope's cancellation waits for the checkpoint below;
+    # `_finish_shielded` drains a plain `Task.cancel()`, which no shield holds
+    # back, and re-raises it once `work` finishes.
+    try:
+        with anyio.CancelScope(shield=True):
+            await _finish_shielded(work)
+        await checkpoint_if_cancelled()
+    except asyncio.CancelledError as exc:
+        # The caller of a cancelled request gets its cancellation, not the
+        # failure of work it no longer waits for (bot review on PR #2987);
+        # that failure stays attached as the cancellation's cause.
+        failure = None if work.cancelled() else work.exception()
+        if failure is not None:
+            raise exc from failure
+        raise
+    return work.result()
+
+
 async def _run_in_thread[**P, T](
     fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
 ) -> T:
@@ -321,27 +370,17 @@ async def _run_in_thread[**P, T](
     thread has ended, so a lock taken around this call is held as long as
     the work it guards runs.
     """
-    work = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
-    cancelled = False
-    while True:
-        try:
-            result = await asyncio.shield(work)
-        except asyncio.CancelledError:
-            if work.cancelled():
-                raise
-            cancelled = True
-            continue
-        except Exception as exc:
-            if cancelled:
-                # The caller was cancelled and gets its cancellation, not the
-                # failure of work it no longer waits for (bot review on PR
-                # #2987); the failure stays attached as its cause.
-                raise asyncio.CancelledError from exc
-            raise
-        break
-    if cancelled:
-        raise asyncio.CancelledError
-    return result
+    return await _await_to_completion(asyncio.to_thread(fn, *args, **kwargs))
+
+
+@asynccontextmanager
+async def _on_cancel(action: Callable[[], None]) -> AsyncGenerator[None]:
+    """Run `action` before a cancellation leaves the body."""
+    try:
+        yield
+    except asyncio.CancelledError:
+        action()
+        raise
 
 
 def _plain_function(tool: Tool) -> ToolFuncPlain[...]:
@@ -598,6 +637,9 @@ class MCPToolsRegistry:
         self._incomplete_project: str | None = None
         self._incomplete_projects: set[str] = set()
         self._incomplete_unbounded: bool = False
+        # The projects whose refresh stopped before its first graph write
+        # during the current edit (`_refuse_unrefreshed_on_cancel`).
+        self._unrefreshed_projects: set[str] = set()
 
         self.parsers, self.queries = load_parsers()
 
@@ -616,6 +658,7 @@ class MCPToolsRegistry:
         )
         self._code_tool = create_code_retrieval_tool(code_retriever=self.code_retriever)
         self._last_surgical_bases: dict[str, bytes | None] | None = None
+        self._last_surgical_committed = False
         self._file_editor_tool = self._build_file_editor_tool()
         self._file_reader_tool = create_file_reader_tool(file_reader=self.file_reader)
         self._file_writer_tool = create_file_writer_tool(file_writer=self.file_writer)
@@ -1782,10 +1825,12 @@ class MCPToolsRegistry:
                 self._flag_from_failed_clear = None
                 # A wipe spans EVERY project and writes no marker, so its
                 # damage is attributable to none of them and no single
-                # project's clear may settle it (issue #1774). The success
-                # path below clears the flag itself; the failure path widens
-                # it to unbounded.
+                # project's clear may settle it (issue #1774). Mark it
+                # unbounded before starting so cancelling after graph
+                # deletion leaves the guard intact; only the success path
+                # below clears it once both stores are wiped.
                 self._incomplete_project = None
+                self._incomplete_unbounded = True
                 await _run_in_thread(self.ingestor.clean_database)
                 await _run_in_thread(clear_all_embeddings)
                 self._graph_incomplete = False
@@ -2894,11 +2939,23 @@ class MCPToolsRegistry:
     ) -> str:
         # The write and the re-ingest that follows it share the lock, so a
         # rebuild cannot land between the two (issue #1525).
-        async with self._ingestor_lock:
+        async with self._ingestor_lock, self._refuse_unrefreshed_on_cancel():
             self._structural_written = []
-            result = await _plain_function(self._structural_editor_tool)(
-                pattern=pattern, rewrite=rewrite, language=language, dry_run=dry_run
-            )
+            try:
+                result = await _await_to_completion(
+                    _plain_function(self._structural_editor_tool)(
+                        pattern=pattern,
+                        rewrite=rewrite,
+                        language=language,
+                        dry_run=dry_run,
+                    )
+                )
+            except asyncio.CancelledError:
+                if not dry_run and self._structural_written:
+                    written = list(self._structural_written)
+                    with anyio.CancelScope(shield=True):
+                        await _run_in_thread(self._delta_after_write, written)
+                raise
             written = list(self._structural_written)
             if isinstance(result, te.ToolFailure):
                 return result
@@ -2932,6 +2989,30 @@ class MCPToolsRegistry:
             except OSError:
                 bases[rel] = None
         return bases
+
+    def _refuse_unrefreshed_on_cancel(self) -> AbstractAsyncContextManager[None]:
+        """Entered with the lock by a tool that edits files and refreshes them.
+
+        A refresh that aborts before its first write leaves the old graph up
+        and says so in the tool's result. A cancelled caller never receives
+        that result while its edit stays on disk, so the graph's reads refuse
+        instead of answering from the old definitions (#4268 review).
+        """
+        unrefreshed: set[str] = set()
+        self._unrefreshed_projects = unrefreshed
+
+        def refuse() -> None:
+            for project in sorted(unrefreshed):
+                # A retained updater refreshes only what it is given, so the
+                # next edit would clear the mark with this one still missing.
+                # Without it, scoped refreshes refuse until a whole update.
+                self._live_updater = None
+                self._invalidate_graph_for(project)
+                # The aborted refresh took its durable marker off, so a server
+                # started after this one would answer from the old definitions.
+                self._persist_incomplete(project, True)
+
+        return _on_cancel(refuse)
 
     def _delta_after_write(self, paths: list[str]) -> str:
         """The structural delta of a write, as text to append to its result."""
@@ -3016,6 +3097,7 @@ class MCPToolsRegistry:
             logger.warning(lg.MCP_DELTA_FAILED.format(error=e))
             if marked_here is not None:
                 self._abandon_before_writing(marked_here)
+                self._unrefreshed_projects.add(marked_here)
             return None, cs.MCP_DELTA_ERROR.format(error=e)
         except Exception as e:
             logger.warning(lg.MCP_DELTA_FAILED.format(error=e))
@@ -5776,6 +5858,8 @@ class MCPToolsRegistry:
                 )
             if target is not None:
                 self._record_external_write(target[0], target[1], bases)
+            self._last_surgical_bases = bases
+            self._last_surgical_committed = True
             return bases, cs.MSG_SURGICAL_SUCCESS.format(path=file_path)
 
     def _build_file_editor_tool(self) -> Tool:
@@ -5812,8 +5896,9 @@ class MCPToolsRegistry:
         if refused := self._sensitive_write_refused(file_path):
             return refused
         try:
-            async with self._ingestor_lock:
+            async with self._ingestor_lock, self._refuse_unrefreshed_on_cancel():
                 self._last_surgical_bases = None
+                self._last_surgical_committed = False
                 try:
                     outcome = await _plain_function(self._file_editor_tool)(
                         file_path=file_path,
@@ -5821,8 +5906,16 @@ class MCPToolsRegistry:
                         replacement_code=replacement_code,
                     )
                     bases = self._take_last_surgical_bases()
+                except asyncio.CancelledError:
+                    if self._last_surgical_committed:
+                        bases = self._take_last_surgical_bases()
+                        delta_paths = list(bases) if bases else [file_path]
+                        with anyio.CancelScope(shield=True):
+                            await _run_in_thread(self._write_delta, delta_paths, bases)
+                    raise
                 finally:
                     self._last_surgical_bases = None
+                    self._last_surgical_committed = False
                 if isinstance(outcome, te.ToolFailure):
                     return outcome
                 delta_paths = list(bases) if bases else [file_path]
@@ -5902,22 +5995,23 @@ class MCPToolsRegistry:
                 self._record_external_write(target[0], target[1], bases)
             return bases, None
 
+    def _write_file_and_delta(self, file_path: str, content: str) -> str:
+        bases, err = self._write_file_and_record(file_path, content)
+        if err is not None:
+            return err
+        delta_paths = list(bases) if bases else [file_path]
+        lead, delta = self._write_delta(delta_paths, bases)
+        return lead + cs.MCP_WRITE_SUCCESS.format(path=file_path) + delta
+
     async def write_file(self, file_path: str, content: str) -> str:
         logger.info(lg.MCP_WRITE_FILE.format(path=file_path))
         if refused := self._sensitive_write_refused(file_path):
             return refused
         try:
-            async with self._ingestor_lock:
-                bases, err = await _run_in_thread(
-                    self._write_file_and_record, file_path, content
+            async with self._ingestor_lock, self._refuse_unrefreshed_on_cancel():
+                return await _run_in_thread(
+                    self._write_file_and_delta, file_path, content
                 )
-                if err is not None:
-                    return err
-                delta_paths = list(bases) if bases else [file_path]
-                lead, delta = await _run_in_thread(
-                    self._write_delta, delta_paths, bases
-                )
-                return lead + cs.MCP_WRITE_SUCCESS.format(path=file_path) + delta
         except Exception as e:
             logger.error(lg.MCP_ERROR_WRITE.format(error=e))
             return te.failure(e)
@@ -6114,7 +6208,7 @@ class MCPToolsRegistry:
         dry_run: bool = False,
         project: str | None = None,
     ) -> object:
-        async with self._ingestor_lock:
+        async with self._ingestor_lock, self._refuse_unrefreshed_on_cancel():
             return await _run_in_thread(
                 self._delete_file_sync, file_path, force, dry_run, project
             )
@@ -6179,7 +6273,7 @@ class MCPToolsRegistry:
         dry_run: bool = False,
         project: str | None = None,
     ) -> object:
-        async with self._ingestor_lock:
+        async with self._ingestor_lock, self._refuse_unrefreshed_on_cancel():
             return await _run_in_thread(
                 self._move_file_sync,
                 source_path,
@@ -6250,7 +6344,7 @@ class MCPToolsRegistry:
     async def edits_undo(self, count: int = 1, project: str | None = None) -> object:
         if count < 1:
             return {cs.DICT_KEY_ERROR: cs.MCP_EDITS_COUNT_INVALID.format(count=count)}
-        async with self._ingestor_lock:
+        async with self._ingestor_lock, self._refuse_unrefreshed_on_cancel():
             return await _run_in_thread(self._edits_undo_sync, count, project)
 
     def _validate_undo_graph_target(
