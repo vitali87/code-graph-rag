@@ -30,6 +30,7 @@ from typing import NamedTuple, NotRequired, TypedDict
 
 from . import constants as cs
 from . import cypher_queries as cq
+from . import tool_errors as te
 from .dead_code import (
     _as_str_list,
     _is_test_symbol,
@@ -38,6 +39,7 @@ from .dead_code import (
     _rust_test_fn_spans,
     _rust_test_modules_from_nodes,
 )
+from .source_freshness import changed_since_sync
 from .types_defs import PropertyDict, PropertyParams, ResultRow
 from .utils.char_columns import CharColumns
 from .utils.path_utils import portable_posix, project_roots_from_rows
@@ -82,6 +84,9 @@ class DefinitionRow(SymbolRow):
     docstring: str | None
     source: str | None
     found: bool
+    # Why `source` is left out, when the file changed after the sync that
+    # recorded these lines.
+    warning: NotRequired[str]
 
 
 class EndpointRow(TypedDict):
@@ -803,6 +808,8 @@ def definition(
     The span and source include the decorators written above it (issue
     #2428). Source is read from `repo_root` when the node's repo-relative path
     stays inside it; a graph indexed elsewhere still answers with the span.
+    So does a file edited since the last sync, with a `warning`: its recorded
+    lines may hold another definition by now.
     """
     rows = fetch_all(
         cq.CYPHER_GRAPH_DEFINITION,
@@ -828,13 +835,15 @@ def definition(
     row = rows[0]
     symbol = _symbol_row(row)
     source: str | None = None
+    changed = False
     path, own_start, end = symbol["path"], symbol["start_line"], symbol["end_line"]
     start = _decorated_start(row, own_start)
     if repo_root is not None and path and start and end:
         candidate = (repo_root / path).resolve()
         if candidate.is_relative_to(repo_root.resolve()) and candidate.is_file():
             source = extract_source_lines(candidate, start, end)
-    return DefinitionRow(
+            changed = changed_since_sync(repo_root, path, candidate)
+    answer = DefinitionRow(
         label=symbol["label"],
         qualified_name=symbol["qualified_name"],
         path=path,
@@ -845,9 +854,12 @@ def definition(
         decorators=_as_str_list(row.get(cs.KEY_DECORATORS)),
         name=_opt_str(row.get(cs.KEY_NAME)),
         docstring=_opt_str(row.get(cs.KEY_DOCSTRING)),
-        source=source,
+        source=None if changed else source,
         found=True,
     )
+    if changed:
+        answer["warning"] = te.CODE_CHANGED_SINCE_SYNC.format(path=path)
+    return answer
 
 
 # --- callers / callees --------------------------------------------------------
