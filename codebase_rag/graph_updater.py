@@ -144,7 +144,13 @@ from .parsers.frontends import (
     SemanticFacts,
 )
 from .parsers.frontends.go import GoFrontend
-from .parsers.frontends.protocol import CallSiteKey, QueryCall, ResolvedCallSite
+from .parsers.frontends.protocol import (
+    CallSiteKey,
+    LanguageFrontend,
+    QueryCall,
+    ResolvedCallSite,
+)
+from .parsers.frontends.python import PythonJediFrontend
 from .parsers.go import interfaces as go_ifaces
 from .parsers.go import read_package_clause
 from .parsers.go import utils as go_utils
@@ -2912,6 +2918,32 @@ class GraphUpdater:
             )
         )
 
+    def _invoke_call_sites_frontend(
+        self,
+        frontend: LanguageFrontend,
+        files: list[Path] | None,
+    ) -> SemanticFacts:
+        if isinstance(frontend, PythonJediFrontend):
+            exclude_paths = (
+                self.exclude_paths
+                if isinstance(self.exclude_paths, frozenset)
+                else None
+            )
+            unignore_paths = (
+                self.unignore_paths
+                if isinstance(self.unignore_paths, frozenset)
+                else None
+            )
+            return frontend.run(
+                self.repo_path,
+                files or (),
+                exclude_paths=exclude_paths,
+                unignore_paths=unignore_paths,
+            )
+        if files is not None:
+            return frontend.run(self.repo_path, files)
+        return frontend.run(self.repo_path, (), rescued_files=self._rescued_files())
+
     def _run_call_sites_frontend(
         self,
         language: cs.SupportedLanguage,
@@ -2941,13 +2973,7 @@ class GraphUpdater:
         if start_log is not None:
             logger.info(start_log)
         try:
-            facts = (
-                frontend.run(self.repo_path, files)
-                if files is not None
-                else frontend.run(
-                    self.repo_path, (), rescued_files=self._rescued_files()
-                )
-            )
+            facts = GraphUpdater._invoke_call_sites_frontend(self, frontend, files)
         except Exception as error:
             if fail_log is None:
                 raise
