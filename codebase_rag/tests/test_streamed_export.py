@@ -15,6 +15,9 @@ needed for the memory-bounding behaviour.
 from __future__ import annotations
 
 import json
+import os
+import stat
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -281,13 +284,45 @@ class TestStreamedExport:
         out = tmp_path / "graph.json"
         out.write_text('{"original": true}', encoding="utf-8")
         out.chmod(0o600)
+        # Windows keeps only the read-only bit of a mode.
+        mode = out.stat().st_mode & 0o777
 
         _write(FakeIngestor(), out)
 
-        assert out.stat().st_mode & 0o777 == 0o600
+        assert out.stat().st_mode & 0o777 == mode
         assert (
             json.loads(out.read_text(encoding="utf-8"))["metadata"]["total_nodes"] == 4
         )
+
+    def test_export_through_a_symlink_keeps_the_link(self, tmp_path):
+        target = tmp_path / "kept" / "graph.json"
+        link = tmp_path / "latest.json"
+        try:
+            link.symlink_to(target)
+        except OSError:
+            pytest.skip("symbolic links need a privilege here")
+
+        _write(FakeIngestor(), link)
+
+        assert link.is_symlink()
+        assert (
+            json.loads(target.read_text(encoding="utf-8"))["metadata"]["total_nodes"]
+            == 4
+        )
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+    def test_export_writes_straight_into_a_pipe(self, tmp_path):
+        # `-o /dev/stdout` names something that cannot be replaced.
+        pipe = tmp_path / "graph.pipe"
+        os.mkfifo(pipe)
+        with ThreadPoolExecutor(1) as reader:
+            text = reader.submit(pipe.read_text, encoding="utf-8")
+            _write_graph_json(FakeIngestor(), pipe, ())
+            written = json.loads(text.result(timeout=30))
+
+        assert written["metadata"]["total_nodes"] == 4
+        assert [p.name for p in tmp_path.iterdir()] == [pipe.name]
+        assert stat.S_ISFIFO(pipe.stat().st_mode)
 
 
 class TestIterIdPaged:
