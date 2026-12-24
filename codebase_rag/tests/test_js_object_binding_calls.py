@@ -109,6 +109,25 @@ _FILES = {
         "  }\n"
         "}\n"
     ),
+    "mutate.ts": (
+        "export const api = { run() {}, keep() {}, reset() {}, remove() {} };\n"
+        "api.run = replacement;\n"
+        'api["reset"] = replacement;\n'
+        "delete api.remove;\n"
+        "export function use() { api.run(); api.keep(); api.reset(); api.remove(); }\n"
+        "function shadow(api: any) { api.keep = replacement; }\n"
+        "function nested() { const api = { keep() {} }; api.keep = replacement; api.keep(); }\n"
+        "function local() { { const api = {}; api[key] = replacement; } api.keep(); }\n"
+    ),
+    "mutateuse.ts": (
+        'import { api } from "./mutate";\n'
+        "export function viaImport() { api.run(); api.keep(); }\n"
+    ),
+    "computedwrite.mjs": (
+        "const api = { run() {}, keep() {} };\n"
+        "function replace(key) { api[key] = replacement; }\n"
+        "export function use() { api.run(); api.keep(); }\n"
+    ),
     "fnshadow.mjs": (
         "const api = { run() { return 1; } };\n"
         "export function viaDeclaration() {\n"
@@ -188,7 +207,16 @@ _FILES = {
     ),
     "letkept.mjs": (
         "let api = { run() { return 1; } };\n"
+        "function shadow(api) { api = {}; }\n"
         "export function use() { return api.run(); }\n"
+    ),
+    "referenceinner.mjs": (
+        "function externalRun() {}\n"
+        "export function outer() {\n"
+        "  const api = { run() {} };\n"
+        "  function inner() { const api = { run: externalRun }; api.run(); }\n"
+        "  return [inner, api.run()];\n"
+        "}\n"
     ),
     "rewritteninner.mjs": (
         "export function outer() {\n"
@@ -209,6 +237,28 @@ _FILES = {
         "    return api.run();\n"
         "  }\n"
         "  return inner;\n"
+        "}\n"
+    ),
+    "hoistedvar.mjs": (
+        "if (true) {\n"
+        "  var api = { run() { return 1; } };\n"
+        "}\n"
+        "api = other;\n"
+        "export function use() { return api.run(); }\n"
+    ),
+    "destructure.mjs": (
+        "const api = {\n"
+        "  run() { return 1; },\n"
+        "  keep() { return 2; },\n"
+        "  written() { return 3; },\n"
+        "  arrWritten() { return 4; },\n"
+        "};\n"
+        "export function reads(options) {\n"
+        "  ({ callback = api.run } = options);\n"
+        "  ([first = api.keep] = options);\n"
+        "  ({ k: api.written = fallback } = options);\n"
+        "  ([api.arrWritten = fallback] = options);\n"
+        "  return api.run() + api.keep() + api.written() + api.arrWritten();\n"
         "}\n"
     ),
 }
@@ -248,6 +298,7 @@ def test_bound_object_member_calls_resolve_exact(
         ("cjs_use.viaCjs", "cjs_obj.go2"),
         ("defuse.viaDefault", "defapi.run"),
         ("letkept.use", "letkept.run"),
+        ("referenceinner.outer", "referenceinner.outer.run"),
         ("rewritteninner.outer", "rewritteninner.outer.run"),
     ):
         assert calls.get((caller, callee)) == cs.EdgeResolution.EXACT, (
@@ -321,7 +372,7 @@ def test_shadowing_overwritten_keys_and_reassigned_bindings(
         )
     for caller in ("reassigned.use", "reassigneduse.viaImport"):
         assert _targets(calls, caller).get("reassigned.run") != cs.EdgeResolution.EXACT
-    for module in ("rewritteninner", "spreadinner"):
+    for module in ("referenceinner", "rewritteninner", "spreadinner"):
         assert (
             _targets(calls, f"{module}.outer.inner").get(f"{module}.outer.run")
             != cs.EdgeResolution.EXACT
@@ -377,3 +428,95 @@ def test_a_member_marked_under_a_new_binding_leaves_the_old_one() -> None:
 
     assert registry.object_binding_member("m.api", "run") is None
     assert registry.object_binding_member("m.service", "run") == "m.run"
+
+
+def test_member_writes_invalidate_only_the_written_keys_and_binding(
+    calls: dict[tuple[str, str], str],
+) -> None:
+    for caller in ("mutate.use", "mutate.local", "mutateuse.viaImport"):
+        exact = {
+            target
+            for target, verdict in _targets(calls, caller).items()
+            if verdict == cs.EdgeResolution.EXACT
+        }
+        assert exact == {"mutate.keep"}, caller
+    assert (
+        _targets(calls, "mutate.nested").get("mutate.nested.keep")
+        != cs.EdgeResolution.EXACT
+    )
+
+
+def test_computed_member_write_from_a_closure_can_replace_any_key(
+    calls: dict[tuple[str, str], str],
+) -> None:
+    assert cs.EdgeResolution.EXACT not in _targets(calls, "computedwrite.use").values()
+
+
+def test_hoisted_module_var_reassignment_invalidates_members(
+    calls: dict[tuple[str, str], str],
+) -> None:
+    assert (
+        _targets(calls, "hoistedvar.use").get("hoistedvar.run")
+        != cs.EdgeResolution.EXACT
+    )
+
+
+def test_destructuring_defaults_stay_exact_while_targets_invalidate(
+    calls: dict[tuple[str, str], str],
+) -> None:
+    exact = {
+        target
+        for target, verdict in _targets(calls, "destructure.reads").items()
+        if verdict == cs.EdgeResolution.EXACT
+    }
+    assert exact == {"destructure.run", "destructure.keep"}
+
+
+def test_namespace_ambient_and_static_block_var_scopes_stay_isolated() -> None:
+    from codebase_rag.parsers.js_ts.commonjs_exports import LocalBindings
+
+    parsers, _ = load_parsers()
+    if "typescript" not in parsers:
+        pytest.skip("typescript parser not available")
+    parser = parsers["typescript"]
+
+    def require_bases(source: str) -> dict[str, str | None]:
+        tree = parser.parse(source.encode("utf-8"))
+        bindings = LocalBindings(tree.root_node)
+        found: dict[str, str | None] = {}
+        pending = [tree.root_node]
+        while pending:
+            node = pending.pop()
+            if node.type == cs.TS_CALL_EXPRESSION:
+                callee = node.child_by_field_name(cs.FIELD_FUNCTION)
+                args = node.child_by_field_name(cs.FIELD_ARGUMENTS)
+                if (
+                    callee is not None
+                    and callee.text == b"require"
+                    and args is not None
+                    and args.named_children
+                ):
+                    spec = (
+                        (args.named_children[0].text or b"")
+                        .decode("utf-8")
+                        .strip("\"'")
+                    )
+                    found[spec] = bindings.loader_base(callee)
+            pending.extend(node.named_children)
+        return found
+
+    ns_bases = require_bases(
+        'namespace N { var require = customLoader; require("./inner"); }\n'
+        "module M { var require = customLoader; }\n"
+        "declare var require: any;\n"
+        'require("./outer");\n'
+    )
+    assert ns_bases == {"./inner": None, "./outer": cs.PATH_CURRENT_DIR}
+
+    static_bases = require_bases(
+        "function outer() {\n"
+        '  class C { static { var require = fake; require("./inner"); } }\n'
+        '  require("./outer");\n'
+        "}\n"
+    )
+    assert static_bases == {"./inner": None, "./outer": cs.PATH_CURRENT_DIR}
