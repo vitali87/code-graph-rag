@@ -65,6 +65,7 @@ class Declaration(NamedTuple):
     implementation: tuple[str, str] | None = None
     absolute: bool = False
     function_only: bool = False
+    package_sub: bool = False
 
     @property
     def local_name(self) -> str:
@@ -122,6 +123,14 @@ def _contains(outer: Declaration, inner: Declaration) -> bool:
 def _owner(
     decl: Declaration, open_scopes: list[tuple[Declaration, _Scope]], module_qn: str
 ) -> _Scope | None:
+    if decl.package_sub:
+        # Ordinary Perl subs install into the active package, even when
+        # their declaration is inside another function.
+        if not decl.absolute:
+            for enclosing, scope in reversed(open_scopes):
+                if enclosing.kind == DeclKind.TYPE:
+                    return scope
+        return _Scope(module_qn, cs.NodeLabel.MODULE)
     if open_scopes and not decl.absolute:
         enclosing, scope = open_scopes[-1]
         # Ruby can open a named singleton inside a namespace. The

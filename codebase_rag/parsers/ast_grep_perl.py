@@ -99,6 +99,8 @@ def scoped(decl: Declaration, node: SgNode) -> Declaration:
         binding_path=tuple(part or "main" for part in parts[:-1]),
         absolute=decl.kind == DeclKind.TYPE or len(parts) > 1,
         function_only=node.kind() == _SUB,
+        package_sub=node.kind() == _SUB
+        and not any(child.kind() in ("my", "state") for child in node.children()),
     )
 
 
