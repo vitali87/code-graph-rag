@@ -20,6 +20,7 @@ DEP_KEY_DEPENDENCIES = "dependencies"
 
 
 DEP_FILE_PACKAGE_JSON = "package.json"
+PACKAGE_JSON_DEP_KEYS = (DEP_KEY_DEPENDENCIES, "devDependencies", "peerDependencies")
 DEP_FILE_GOMOD = "go.mod"
 GO_PACKAGE_MAIN = "main"
 GO_MOD_COMMENT_PREFIX = "//"

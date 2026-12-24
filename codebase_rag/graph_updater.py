@@ -129,6 +129,7 @@ from .parsers.field_nodes import (
     add_callable_fields,
     drop_callable_fields,
 )
+from .parsers.file_routes import FileRoutes, is_route_config
 from .parsers.flow_access import PriorResourceFlow
 from .parsers.frontends import (
     EMITTING_FRONTENDS,
@@ -5183,6 +5184,11 @@ class GraphUpdater:
             # Kept in the cleanup above, skipped for emission (#910).
             if not self._is_test_module(path)
         }
+        file_routes = FileRoutes(self.repo_path, self.parsers)
+        for module_qn, routes in registrations.items():
+            root, language, path = modules[module_qn]
+            if language in cs.JS_TS_LANGUAGES:
+                routes.extend(file_routes.registrations(path, root))
         inline = self._inline_route_handlers(registrations)
         for module_qn, module_registrations in registrations.items():
             for registration in module_registrations:
@@ -5321,6 +5327,7 @@ class GraphUpdater:
         else:
             files = {qn: p for qn, p in files.items() if qn in only}
         engine_read = self._go_route_digests(files.values())
+        languages = ROUTE_CALL_LANGUAGES | cs.JS_TS_LANGUAGES
         out: dict[str, tuple[Node, cs.SupportedLanguage, Path]] = {}
         apart: list[str] = []
         for qn, path in files.items():
@@ -5334,7 +5341,7 @@ class GraphUpdater:
                 # its endpoints stay as they were, and the next run reads it.
                 apart.append(key)
                 continue
-            if entry is not None and entry[1] in ROUTE_CALL_LANGUAGES:
+            if entry is not None and entry[1] in languages:
                 out[qn] = (entry[0], entry[1], path)
         self._mark_unreadable_for_retry(sorted(apart))
         return out
@@ -13808,7 +13815,11 @@ class GraphUpdater:
         return parsed
 
     def _reingest_resolve(
-        self, reparse: dict[str, Path], captured: list[ResultRow]
+        self,
+        reparse: dict[str, Path],
+        captured: list[ResultRow],
+        *,
+        config_changed: bool = False,
     ) -> None:
         # The deferred definition-level stages run() applies after Pass 2
         # (C/C++ macros and includes, containment, forward declarations,
@@ -13844,7 +13855,11 @@ class GraphUpdater:
             if module_path in reparsed_paths
         }
         self._emit_pending_endpoints(only=touched_modules)
-        self._emit_route_call_endpoints(only=touched_modules)
+        # A config or dependency change can add, move or drop endpoints
+        # on unchanged files. Include deletions in the invalidation.
+        self._emit_route_call_endpoints(
+            only=None if config_changed else touched_modules
+        )
         self._record_exposes_cleanup(cleared_by_this_run=False)
         self._restore_inbound_edges(captured)
         self._emit_deferred_type_edges()
@@ -14220,7 +14235,11 @@ class GraphUpdater:
             # ever parsed and the map would never shrink on the retained
             # updater this fix exists for.
             self._prune_stale_seeded_module_qns(set(reparse.values()))
-            self._reingest_resolve(reparse, captured)
+            self._reingest_resolve(
+                reparse,
+                captured,
+                config_changed=any(is_route_config(Path(key)) for key in all_keys),
+            )
         finally:
             self._reingest_rows_then_trace_edges(captured_trace, gone.keys())
         # AFTER the re-parse, never before: the surviving node of the correct
