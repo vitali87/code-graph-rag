@@ -2930,6 +2930,10 @@ class MCPToolsRegistry:
 
         def refuse() -> None:
             for project in sorted(unrefreshed):
+                # A retained updater refreshes only what it is given, so the
+                # next edit would clear the mark with this one still missing.
+                # Without it, scoped refreshes refuse until a whole update.
+                self._live_updater = None
                 self._invalidate_graph_for(project)
 
         return _on_cancel(refuse)

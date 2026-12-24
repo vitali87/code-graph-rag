@@ -356,6 +356,44 @@ async def test_a_cancelled_edit_whose_refresh_aborts_refuses_later_reads(
         assert refusal is None
 
 
+async def test_an_edit_of_another_file_does_not_reopen_the_graph(
+    repo: Path, gate: _Gate
+) -> None:
+    # The next edit refreshes its own file only, so it must not settle the
+    # mark a cancelled one left (#4268 review).
+    ingestor = MagicMock()
+    project = derive_project_name(repo)
+    ingestor.list_projects.return_value = [project]
+    ingestor.fetch_all.return_value = []
+    registry = MCPToolsRegistry(
+        project_root=str(repo), ingestor=ingestor, cypher_gen=MagicMock()
+    )
+    registry._live_updater = MagicMock(repo_path=repo, project_name=project)
+
+    def aborted_observe(*_args: object, **_kwargs: object) -> None:
+        gate()
+        raise ReingestAborted("lib.py could not be read")
+
+    with patch("codebase_rag.mcp.tools.sd.observe", side_effect=aborted_observe):
+        with anyio.CancelScope() as scope:
+            async with anyio.create_task_group() as tasks:
+
+                async def cancel_mid_refresh() -> None:
+                    await gate.wait_started()
+                    scope.cancel()
+                    gate.release.set()
+
+                tasks.start_soon(cancel_mid_refresh)
+                await registry.write_file("lib.py", "def helper():\n    return 2\n")
+    assert scope.cancelled_caught
+
+    with patch("codebase_rag.mcp.tools.sd.observe", return_value={}) as observe:
+        await registry.write_file("other.py", "X = 1\n")
+
+    observe.assert_not_called()
+    assert registry._incomplete_refusal(project, cs.MCPToolName.QUERY_CODE_GRAPH)
+
+
 @pytest.mark.asyncio
 async def test_cancelling_structural_replace_waits_for_worker_and_refreshes_graph(
     repo: Path, gate: _Gate
