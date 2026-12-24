@@ -104,6 +104,16 @@ def _exports(target: str) -> str:
 
 
 _CHANGES = {
+    "vite-alias-edited": _ConfigChange(
+        {
+            "site/App.vue": '<script setup>import Tile from "@/Card"</script><template><Tile/></template>',
+            "site/one/Card.vue": "<template>one</template>",
+            "site/two/Card.vue": "<template>two</template>",
+        },
+        "site/vite.config.ts",
+        "export default { resolve: { alias: { '@': path.resolve(__dirname, './one') } } }",
+        "export default { resolve: { alias: { '@': path.resolve(__dirname, './two') } } }",
+    ),
     "tsconfig-paths-edited": _ConfigChange(
         _ALIASED, "tsconfig.json", _alias_to("one"), _alias_to("two")
     ),

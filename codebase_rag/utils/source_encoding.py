@@ -773,7 +773,7 @@ def python_source_view(
     The graph's byte columns address this view (issue #2901), so an editor
     patches it and re-encodes only the result.
     """
-    view = grammar_bytes(source, language, path)
+    view = encoded_source(source, language, path)
     if view is source:
         return source, None
     if language != cs.SupportedLanguage.PYTHON and (wide := _wide_bom(source)):
@@ -784,7 +784,19 @@ def python_source_view(
 def grammar_bytes(
     source: bytes, language: cs.SupportedLanguage | None, path: Path
 ) -> bytes:
-    """The bytes to hand tree-sitter for `source`.
+    """The parser view. Editors patch the full, unmasked encoded source."""
+    encoded = encoded_source(source, language, path)
+    if path.suffix in cs.COMPONENT_EXTENSIONS and language == cs.SupportedLanguage.TSX:
+        from .component_source import component_source
+
+        return component_source(encoded, path.suffix)
+    return encoded
+
+
+def encoded_source(
+    source: bytes, language: cs.SupportedLanguage | None, path: Path
+) -> bytes:
+    """The UTF-8 view of the file, including all its markup.
 
     A UTF-16 or UTF-32 source with a BOM in any language but Python, and a
     Python source declaring a non-UTF-8 encoding, come back re-encoded as

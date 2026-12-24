@@ -32,6 +32,10 @@ EXT_TS = ".ts"
 EXT_MTS = ".mts"
 EXT_CTS = ".cts"
 EXT_TSX = ".tsx"
+EXT_VUE = ".vue"
+EXT_SVELTE = ".svelte"
+EXT_ASTRO = ".astro"
+COMPONENT_EXTENSIONS = (EXT_VUE, EXT_SVELTE, EXT_ASTRO)
 EXT_RS = ".rs"
 EXT_GO = ".go"
 EXT_SCALA = ".scala"
@@ -63,7 +67,7 @@ EXT_JSON = ".json"
 PY_EXTENSIONS = (EXT_PY, EXT_PYI)
 JS_EXTENSIONS = (EXT_JS, EXT_JSX, EXT_MJS, EXT_CJS)
 TS_EXTENSIONS = (EXT_TS, EXT_MTS, EXT_CTS)
-TSX_EXTENSIONS = (EXT_TSX,)
+TSX_EXTENSIONS = (EXT_TSX, *COMPONENT_EXTENSIONS)
 JS_TS_ALL_EXTENSIONS = (
     EXT_JS,
     EXT_JSX,
@@ -72,7 +76,7 @@ JS_TS_ALL_EXTENSIONS = (
     EXT_TS,
     EXT_MTS,
     EXT_CTS,
-    EXT_TSX,
+    *TSX_EXTENSIONS,
 )
 RS_EXTENSIONS = (EXT_RS,)
 GO_EXTENSIONS = (EXT_GO,)
@@ -297,6 +301,8 @@ JS_REQUIRE_CONDITIONS: frozenset[str] = frozenset({"require", "default"})
 # (`./dist/src/a.js` -> `src/a.ts`).
 JS_BUILD_OUTPUT_DIRS: frozenset[str] = frozenset({"dist", "build", "out", "lib"})
 JS_SOURCE_DIR = "src"
+SVELTE_LIB_PREFIX = "$lib/"
+SVELTE_LIB_DIRECTORY = "lib/"
 TS_COMPILER_OPTIONS_KEY = "compilerOptions"
 TS_EXTENDS_KEY = "extends"
 TS_PATHS_KEY = "paths"
@@ -438,7 +444,7 @@ LANGUAGE_METADATA: dict[SupportedLanguage, LanguageMetadata] = {
     ),
     SupportedLanguage.TSX: LanguageMetadata(
         LanguageStatus.FULL,
-        "All TypeScript features plus JSX elements and components",
+        "JSX elements, component scripts and template expressions",
         "TypeScript (TSX)",
     ),
     SupportedLanguage.C: LanguageMetadata(
@@ -702,3 +708,15 @@ GITIGNORE_DIRS_INSIDE_SUFFIX = "/**/"
 # JDK binaries the Java frontend probes and runs (issue #1181).
 JAVAC_BIN = "javac"
 JAVA_BIN = "java"
+
+VITE_CONFIG_FILENAMES = tuple(
+    f"vite.config{suffix}" for suffix in (*TS_EXTENSIONS, EXT_JS, EXT_MJS, EXT_CJS)
+)
+JS_RESOLUTION_CONFIGS = (*TSCONFIG_FILENAMES, *VITE_CONFIG_FILENAMES)
+VITE_DEFINE_CONFIG = "defineConfig"
+VITE_RESOLVE = "resolve"
+VITE_ALIAS = "alias"
+JS_FILE_URL_TO_PATH = "fileURLToPath"
+JS_URL_CONSTRUCTOR = "URL"
+JS_IMPORT_META_URL = "import.meta.url"
+JS_PATH_RESOLVE = frozenset({"path.resolve", "resolve", "path.join", "join"})

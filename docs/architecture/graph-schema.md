@@ -85,7 +85,7 @@ Every relationship type belongs to exactly one [capture group](#capture-groups).
 | Project | DEPENDS_ON_EXTERNAL | ExternalPackage |
 | Module, Section | LINKS_TO | File, Section |
 | Module, Function, Method, Class | CALLS | Function, Method, Enum, Type |
-| Module, Function, Method, Class | REFERENCES | Function, Method, Class |
+| Module, Function, Method, Class | REFERENCES | Function, Method, Class, Module |
 | Module, Function, Method, Class | INSTANTIATES | Class |
 | Module, Function, Method | READS_FROM (opt-in: [`io`](#capture-groups)) | Resource |
 | Module, Function, Method | WRITES_TO (opt-in: [`io`](#capture-groups)) | Resource |
@@ -104,7 +104,7 @@ Every relationship type belongs to exactly one [capture group](#capture-groups).
 | Parameter, Field, Constant | OF_TYPE (opt-in: [`parameters`](#capture-groups)) | Class, Interface, Enum, Type, Union |
 <!-- /SECTION:relationship_schemas -->
 
-`REFERENCES` records a non-call mention of a callable or class (a function passed as a value, a callback stored in a dict, a Java method reference such as `Acc::add`). `INSTANTIATES` records a class being constructed; a Java constructor reference (`Acc::new`) instantiates its class and references each declared constructor. Both belong to the default `calls` capture group. The findings relationships (`IMPLEMENTS_PATTERN`, `HAS_SMELL`, `HAS_VULNERABILITY`) are opt-in with the `findings` capture group.
+`REFERENCES` records a non-call mention of a callable or class (a function passed as a value, a callback stored in a dict, a Java method reference such as `Acc::add`). A template tag such as `<ArticleMeta />` can also reference an imported component module in [Vue, Svelte or Astro](language-support.md#vue-svelte-and-astro-components). `INSTANTIATES` records a class being constructed; a Java constructor reference (`Acc::new`) instantiates its class and references each declared constructor. Both belong to the default `calls` capture group. The findings relationships (`IMPLEMENTS_PATTERN`, `HAS_SMELL`, `HAS_VULNERABILITY`) are opt-in with the `findings` capture group.
 
 ### JVM build dependencies
 

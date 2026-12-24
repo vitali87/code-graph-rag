@@ -68,7 +68,7 @@ from ..utils.path_utils import (
     python_stub_implementations,
     walk_eligible_files,
 )
-from ..utils.source_encoding import python_source_view
+from ..utils.source_encoding import grammar_bytes, python_source_view
 from .contract import (
     PostconditionContext,
     PostconditionHooks,
@@ -1552,6 +1552,24 @@ def _last_identifier(
     return byte_to_line_col(source, offset)
 
 
+def _js_default_export(root: Node | None, name: str) -> Node | None:
+    """The local reference in a standalone `export default name`."""
+    if root is None:
+        return None
+    for statement in root.named_children:
+        if statement.type != cs.TS_EXPORT_STATEMENT:
+            continue
+        value = statement.child_by_field_name(cs.FIELD_VALUE)
+        if (
+            value is not None
+            and value.type == cs.TS_IDENTIFIER
+            and _node_text(value) == name
+            and any(child.type == cs.TS_EXPORT_DEFAULT for child in statement.children)
+        ):
+            return value
+    return None
+
+
 def _overload_stub_sites(definition: RenameSite, patcher: Patcher) -> list[RenameSite]:
     """The name tokens of the overload declarations a definition owns.
 
@@ -1839,7 +1857,25 @@ class Renamer:
             self._definition_site(qn, definition, path, old_name, patcher)
         ]
         sites.extend(_overload_stub_sites(sites[0], patcher))
-        if get_language_for_extension(Path(path).suffix) == cs.SupportedLanguage.PYTHON:
+        language = get_language_for_extension(Path(path).suffix)
+        if language in cs.JS_TS_LANGUAGES:
+            module = base_module_qn(Path(path), self.project)
+            if qn == f"{module}{cs.SEPARATOR_DOT}{old_name}":
+                source = grammar_bytes(patcher.source(path), language, Path(path))
+                value = _js_default_export(self._parsed(source, language), old_name)
+                if value is not None:
+                    row, col = value.start_point
+                    sites.append(
+                        RenameSite(
+                            "reference",
+                            path,
+                            row + 1,
+                            col,
+                            module,
+                            cs.EdgeResolution.EXACT,
+                        )
+                    )
+        if language == cs.SupportedLanguage.PYTHON:
             sites.extend(
                 RenameSite("decorator", path, line, col, qn, cs.EdgeResolution.EXACT)
                 for line, col in _accessor_tokens(
@@ -2870,7 +2906,7 @@ class Renamer:
             source = (self.repo_root / path).read_bytes()
         except OSError:
             source = b""
-        root = parser.parse(source).root_node
+        root = parser.parse(grammar_bytes(source, language, Path(path))).root_node
         suffix = Path(path).suffix
         package_type = (
             self._package_type(path) if suffix not in _JS_SCRIPT_SUFFIXES else None
@@ -4117,7 +4153,10 @@ class Renamer:
                 except OSError:
                     parsed_files[path] = None
                 else:
-                    parsed_files[path] = (parser.parse(raw).root_node, lang)
+                    parsed_files[path] = (
+                        parser.parse(grammar_bytes(raw, lang, Path(path))).root_node,
+                        lang,
+                    )
         return parsed_files[path]
 
     @staticmethod

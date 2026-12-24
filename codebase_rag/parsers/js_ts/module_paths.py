@@ -13,6 +13,7 @@ from ...types_defs import JsonValue
 from ...utils import tsconfig as tc
 from ...utils.json_io import loads_json
 from ...utils.path_utils import is_regular_file, is_utf8_name, walk_tree
+from .vite import vite_aliases
 
 
 class _ManifestTargets(NamedTuple):
@@ -117,7 +118,7 @@ def workspace_tsconfig_index(
                 yield from _package_config_bases(directory, subpath, repo_path)
                 return
 
-    return tc.TsconfigIndex(repo_path, files, package_bases)
+    return tc.TsconfigIndex(repo_path, files, package_bases, vite_aliases)
 
 
 def resolve_js_workspace_import(

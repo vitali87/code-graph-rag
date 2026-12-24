@@ -1253,6 +1253,7 @@ def _other_family_extensions(
             for ext in {*_EXTENSION_TO_SPEC, *cs.JS_TS_MODULE_EXTENSIONS}
             if (other := get_language_for_extension(PurePosixPath(f"_{ext}").suffix))
             and other not in family
+            and ext not in cs.COMPONENT_EXTENSIONS
         )
     )
 
@@ -1282,7 +1283,11 @@ def has_other_language_sibling(
     # `__init__.py`, `__init__.pyi` and `mod.rs` are named after their
     # directory, not their stem, so they share no name with a file of the
     # same stem.
-    if language is None or path.name in _PACKAGE_NAMED_FILES:
+    if (
+        language is None
+        or path.name in _PACKAGE_NAMED_FILES
+        or path.suffix in cs.COMPONENT_EXTENSIONS
+    ):
         return False
     parent = os.fspath(path.parent)
     try:

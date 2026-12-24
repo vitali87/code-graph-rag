@@ -13052,6 +13052,7 @@ class CallProcessor:
             ensure_rel,
             language,
         )
+        component = module_qn.endswith(cs.COMPONENT_EXTENSIONS)
         stack: list[Node] = list(caller_node.children)
         while stack:
             node = self._site_node = stack.pop()
@@ -13064,6 +13065,16 @@ class CallProcessor:
                 node, module_qn
             ):
                 continue
+            if (
+                component
+                and node.type == cs.TS_EXPRESSION_STATEMENT
+                and node.named_child_count == 1
+            ):
+                # The component view exposes each template tag as a bare
+                # expression at the original name's byte offset.
+                operand = node.named_children[0]
+                if operand.type == cs.TS_IDENTIFIER:
+                    self._emit_jsx_element_ref(operand, scope)
             if node.type in _JSX_NAMED_ELEMENT_TYPES:
                 self._emit_jsx_element_ref(node, scope)
             elif node.type == "jsx_expression":
@@ -13081,12 +13092,46 @@ class CallProcessor:
                 self._emit_jsx_expression_refs(node, scope)
             stack.extend(node.children)
 
+    @_site_scoped
     def _emit_jsx_element_ref(self, node: Node, scope: _RefEmitScope) -> None:
         registry = self._resolver.function_registry
-        name_node = node.child_by_field_name(cs.FIELD_NAME)
-        name_text = safe_decode_text(name_node) if name_node else None
-        if not name_text or not name_text[0].isupper():
+        projected = node.type == cs.TS_IDENTIFIER
+        name_node = node if projected else node.child_by_field_name(cs.FIELD_NAME)
+        if name_node is None or not (name_text := safe_decode_text(name_node)):
             return
+        if not projected and not name_text[0].isupper():
+            return
+        imports = self._resolver.import_processor.import_mapping.get(
+            scope.module_qn, {}
+        )
+        binding = imports.get(name_text)
+        if projected:
+            # A bare template name must be bound in this component. An
+            # unknown tag must not revive a same-named function elsewhere.
+            if (
+                not binding
+                and f"{scope.module_qn}{cs.SEPARATOR_DOT}{name_text}" not in registry
+            ):
+                return
+            self._site_node = name_node
+            if not name_text[0].isupper():
+                self._emit_scope_ref(scope, name_node)
+                return
+        if binding:
+            module = binding.removesuffix(
+                f"{cs.SEPARATOR_DOT}{cs.JS_DEFAULT_EXPORT_NAME}"
+            )
+            if (
+                module.endswith(cs.COMPONENT_EXTENSIONS)
+                and module in self.module_qn_to_file_path
+            ):
+                self._site_node = name_node
+                scope.ensure_rel(
+                    scope.caller_spec,
+                    cs.RelationshipType.REFERENCES,
+                    (cs.NodeLabel.MODULE, cs.KEY_QUALIFIED_NAME, module),
+                )
+                return
         # `<Prim.Item>` resolves `Prim` first: a package namespace renders the
         # package's own member. The resolver is called without a language
         # here, so the JS/TS member-call gate never sees the dotted tag and
