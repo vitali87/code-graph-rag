@@ -225,6 +225,16 @@ _NOTEBOOK_GO_EDITED = {"analysis.ipynb.go": _NOTEBOOK_GO + "\n// edited\n"}
 # edge, only which pass walks Go's calls.
 _STRING_CALLS = '[[string_calls]]\ncallee = "callProc"\narg_index = 0\n'
 
+_HOOKS = {
+    "go.mod": "module example.com/m\n",
+    "p/hook.go": "package p\n\nfunc f() {}\n\nfunc g() {}\n\nvar Hook = f\n",
+    "p/run.go": "package p\n\nfunc Run() { Hook() }\n",
+    "q/r.go": (
+        'package q\n\nimport "example.com/m/p"\n\nvar Again = p.Hook\n\n'
+        "func R() {\n\tp.Hook()\n\tAgain()\n}\n"
+    ),
+}
+
 SYNC_CORNERS: dict[str, Corner] = {
     "method_beside_its_type": (
         _PACKAGE,
@@ -241,6 +251,26 @@ SYNC_CORNERS: dict[str, Corner] = {
         {"p/t.go": _TYPE + "\ntype U struct{ T }\n\nfunc (u U) M() int { return 0 }\n"},
     ),
     "deleted_file": (_PACKAGE, {"p/m.go": None}),
+    # A package variable's function is an edge to it, until another file of
+    # the package assigns to the variable (issue #3931).
+    "package_var_assigned": (
+        _HOOKS,
+        {
+            "p/run.go": "package p\n\nfunc Run() { Hook() }\n\nfunc init() { Hook = g }\n"
+        },
+    ),
+    "package_var_assigned_in_a_new_file": (
+        {rel: text for rel, text in _HOOKS.items() if rel != "q/r.go"},
+        {"p/init.go": "package p\n\nfunc init() { Hook = g }\n"},
+    ),
+    "package_var_retargeted": (
+        _HOOKS,
+        {"p/hook.go": _HOOKS["p/hook.go"].replace("Hook = f", "Hook = g")},
+    ),
+    "package_var_no_longer_assigned": (
+        {**_HOOKS, "p/init.go": "package p\n\nfunc init() { Hook = g }\n"},
+        {"p/init.go": None},
+    ),
     "new_file": (
         _PACKAGE,
         {

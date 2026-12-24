@@ -165,6 +165,7 @@ from .parsers.go import (
 )
 from .parsers.go import utils as go_utils
 from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec, GoSignature
+from .parsers.go.package_vars import exported_functions
 from .parsers.go_frontend import find_go_module, go_module_roots
 from .parsers.import_processor import ImportProcessor
 from .parsers.interface_fingerprint import INTERFACE_LANGUAGES, interface_fingerprint
@@ -8800,6 +8801,51 @@ class GraphUpdater:
             and PurePosixPath(path).suffix in cs.JS_TS_ALL_EXTENSIONS
         }
 
+    def _go_variable_waiters(
+        self, changed: Iterable[tuple[str, bytes]], deleted: Iterable[str]
+    ) -> set[str]:
+        """Files whose calls through a variable of another Go package a change
+        may move (issue #3931).
+
+        `p.Hook()` runs the function `var Hook = f` names, until any file of
+        the package assigns to it. The call's edge ends at the function, so
+        none leads from the caller to the file that names or assigns it."""
+        sources = {key: data for key, data in changed if key.endswith(cs.EXT_GO)}
+        queries = self.queries.get(cs.SupportedLanguage.GO)
+        parser = queries.get(cs.KEY_PARSER) if queries else None
+        if self._is_full_build or parser is None:
+            return set()
+        names: set[str] = set()
+        moved: list[str] = []
+        for folder in _go_package_dirs({*sources, *deleted}):
+            here = {
+                key: data
+                for key, data in sources.items()
+                if PurePosixPath(key).parent.as_posix() == folder
+            }
+            beside = self._go_sources_beside(folder, sources)
+            held, touched = exported_functions(
+                here, beside, lambda source: parser.parse(source).root_node
+            )
+            names |= held
+            if touched:
+                moved += [*here, *beside]
+        return {*self._waiters_of(names), *self._affected_caller_keys(sorted(moved))}
+
+    def _go_sources_beside(
+        self, folder: str, known: Collection[str]
+    ) -> dict[str, bytes]:
+        """The Go files on disk in `folder` but those of `known`; one that
+        cannot be read is left out, as the parse leaves it out."""
+        sources: dict[str, bytes] = {}
+        for path in sorted((self.repo_path / folder).glob(f"*{cs.EXT_GO}")):
+            key = cached_relative_path(path, self.repo_path).as_posix()
+            if key in known or self._member_file_on_disk(key) is None:
+                continue
+            with suppress(OSError):
+                sources[key] = path.read_bytes()
+        return sources
+
     def _julia_nested_scope_waiters(self, deleted_keys: Collection[str]) -> set[str]:
         """Julia files holding a nested `module` whose scope key a deleted file
         owned (issue #3837).
@@ -11717,6 +11763,9 @@ class GraphUpdater:
             *self._dart_package_waiters({*present, *deleted_before_parse}),
             *self._lean_lakefile_waiters({*present, *deleted_before_parse}),
             *self._julia_nested_scope_waiters(deleted_before_parse),
+            *self._go_variable_waiters(
+                [*added_entries, *modified_entries], deleted_before_parse
+            ),
             # Dispatch dependents join the waiters, not the affected
             # callers: a new override or conformer rebinds callers the
             # caller query cannot see, and a waiter re-parses even when
@@ -15963,6 +16012,7 @@ class GraphUpdater:
             *self._dart_package_waiters(keys),
             *self._lean_lakefile_waiters(keys),
             *self._julia_nested_scope_waiters(sorted(gone)),
+            *self._go_variable_waiters([*created_entries, *modified_entries], gone),
             # Dispatch dependents join the waiters, as on the batch
             # path: a new override or conformer rebinds callers the
             # caller query cannot see, and a waiter re-parses even when

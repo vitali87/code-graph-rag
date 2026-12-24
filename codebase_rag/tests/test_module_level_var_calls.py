@@ -4,9 +4,21 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+from tree_sitter import Node
+
 from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers import call_resolver
+from codebase_rag.parsers.go.package_vars import exported_functions
+from codebase_rag.parsers.py.module_vars import ModuleName
+from codebase_rag.tests.test_go_engine_incremental import (
+    Synced,
+    _assert_fresh,
+    _repo,
+    _write,
+)
 from evals.cgr_graph import _StatefulIngestor
 
 
@@ -270,3 +282,170 @@ def test_go_dotted_filename_counts_second_package_var_binding(tmp_path: Path) ->
     assert "demo.app.hook.gen.second" not in calls.get("demo.app.hook.Run", set()), (
         calls
     )
+
+
+_TWO = "def f():\n    pass\n\n\ndef g():\n    pass\n\n\n"
+# {what binds the name again: the module, whose `run` calls `X`}. No edge to
+# `f` in any: `X` holds, or may hold, something else.
+_NOT_F = {
+    "a_def_bound_again": _TWO + "f = g\nX = f\n",
+    "an_import_star_after_it": _TWO + "X = f\nfrom other import *\n",
+    "a_walrus": _TWO + "X = f\nif (X := g):\n    pass\n",
+    "a_loop": _TWO + "X = f\nfor X in (g,):\n    pass\n",
+    "a_with": _TWO + "X = f\nwith g() as X:\n    pass\n",
+    "an_unpacking": _TWO + "X, Y = f, g\n",
+    "an_augmented_assignment": _TWO + "X = f\nX += g\n",
+    "a_def": _TWO + "X = f\n\n\ndef X():\n    pass\n",
+    "an_import": _TWO + "X = f\nfrom other import X\n",
+    "itself": _TWO + "X = X\n",
+}
+
+
+@pytest.mark.parametrize("bound", sorted(_NOT_F))
+def test_a_name_that_may_hold_another_value_gets_no_edge(
+    bound: str, tmp_path: Path
+) -> None:
+    root = tmp_path / "demo"
+    root.mkdir()
+    (root / "other.py").write_text("def h():\n    pass\n", encoding="utf-8")
+    (root / "mod.py").write_text(
+        _NOT_F[bound] + "\n\ndef run():\n    X()\n", encoding="utf-8"
+    )
+
+    calls = _edges_by_caller(root, cs.RelationshipType.CALLS.value)
+
+    assert "demo.mod.f" not in calls.get("demo.mod.run", set()), calls
+
+
+@pytest.mark.parametrize(
+    "caller",
+    [
+        "def run(X):\n    X()\n",
+        "def run():\n    X = other()\n    X()\n",
+        "def run():\n    for X in other():\n        X()\n",
+        "def run():\n    with other() as X:\n        X()\n",
+        "def run():\n    return [X() for X in other()]\n",
+        "def run():\n    def X():\n        pass\n    X()\n",
+        "def run(X):\n    def inner():\n        X()\n    inner()\n",
+    ],
+)
+def test_a_local_name_is_not_the_modules(caller: str, tmp_path: Path) -> None:
+    root = tmp_path / "demo"
+    root.mkdir()
+    (root / "mod.py").write_text(
+        f"from outside import other\n\n\n{_TWO}X = f\n\n\n{caller}", encoding="utf-8"
+    )
+
+    calls = _edges_by_caller(root, cs.RelationshipType.CALLS.value)
+
+    assert not {c for c, to in calls.items() if "demo.mod.f" in to}, calls
+
+
+def test_names_that_hold_one_function_are_followed(tmp_path: Path) -> None:
+    root = tmp_path / "demo"
+    root.mkdir()
+    (root / "mod.py").write_text(
+        _TWO + "A = B = f\nC = B\nif A:\n    D = g\nE: object = g\n\n\n"
+        "def run():\n    A()\n    C()\n\n\ndef runs():\n    D()\n    E()\n",
+        encoding="utf-8",
+    )
+
+    calls = _edges_by_caller(root, cs.RelationshipType.CALLS.value)
+
+    assert calls["demo.mod.run"] == {"demo.mod.f"}
+    assert calls["demo.mod.runs"] == {"demo.mod.g"}
+
+
+def test_a_module_is_read_once_however_many_calls_miss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each call that named no variable walked the module again.
+    root = tmp_path / "demo"
+    root.mkdir()
+    body = "".join(f"    missing_{i}()\n    mod.gone_{i}()\n" for i in range(50))
+    (root / "mod.py").write_text("X = 1\n", encoding="utf-8")
+    (root / "use.py").write_text(f"import mod\n\n\ndef run():\n{body}", "utf-8")
+    read: list[int] = []
+    real = call_resolver.module_names
+
+    def counted(node: Node) -> dict[str, ModuleName]:
+        read.append(node.id)
+        return real(node)
+
+    monkeypatch.setattr(call_resolver, "module_names", counted)
+    _edges_by_caller(root, cs.RelationshipType.CALLS.value)
+
+    assert len(read) <= 2
+
+
+_M = (
+    _TWO + "class K:\n    def __call__(self):\n        pass\n\n\n"
+    "class L:\n    def __call__(self):\n        pass\n"
+)
+_A = "from pkg.m import K, L, f, g\n\nX = f\napp = K()\n"
+_RUN = "from pkg.{} import X, app\n\n\ndef run():\n    X()\n    app()\n"
+_PKG = {
+    "pkg/__init__.py": "",
+    "pkg/m.py": _M,
+    "pkg/a.py": _A,
+    "pkg/run.py": _RUN.format("a"),
+}
+_MOVED = {"pkg/a.py": _A.replace("X = f", "X = g").replace("K()", "L()")}
+# {what a sync finds changed: (the files, the edit)}
+_SYNCS: dict[str, tuple[dict[str, str], dict[str, str]]] = {
+    "another_value": (_PKG, _MOVED),
+    "bound_twice": (_PKG, {"pkg/a.py": f"{_A}X = g\napp = L()\n"}),
+    "through_another_module": (
+        {
+            **_PKG,
+            "pkg/b.py": "from pkg import a\n\nX = a.X\napp = a.app\n",
+            "pkg/run.py": _RUN.format("b"),
+        },
+        _MOVED,
+    ),
+    "written_by_a_function": (
+        {**_PKG, "pkg/a.py": f"{_A}\n\ndef swap():\n    return 1\n"},
+        {"pkg/a.py": f"{_A}\n\ndef swap():\n    global X\n    X = g\n    return 1\n"},
+    ),
+    "a_class_gains_its_call": (
+        {**_PKG, "pkg/m.py": f"{_TWO}class K:\n    pass\n\n\nclass L:\n    pass\n"},
+        {"pkg/m.py": _M},
+    ),
+}
+
+
+@pytest.mark.parametrize("change", sorted(_SYNCS))
+def test_a_sync_moves_the_edges_as_a_fresh_index_does(
+    change: str, tmp_path: Path
+) -> None:
+    files, edit = _SYNCS[change]
+    repo = _repo(tmp_path / "repo", files)
+    synced = Synced(repo, tmp_path / "synced", cs.SupportedLanguage.PYTHON)
+
+    _write(repo, edit)
+    synced.run()
+
+    _assert_fresh(synced, tmp_path / "fresh")
+
+
+def test_go_variables_are_looked_for_only_where_one_can_start() -> None:
+    parsers, _ = load_parsers()
+    parsed: list[bytes] = []
+
+    def parse(source: bytes) -> Node:
+        parsed.append(source)
+        return parsers[cs.SupportedLanguage.GO].parse(source).root_node
+
+    declares = b"package p\n\nvar (\n\tHook = f\n\tlow = f\n\tMade = f()\n)\n"
+    plain = b"package p\n\nfunc F() int {\n\tx := 1\n\treturn x\n}\n"
+    assigns = b"package p\n\nfunc init() { Hook = g }\n"
+
+    held = exported_functions({"p/a.go": plain}, {"p/b.go": declares}, parse)
+    assert held == ({"Hook"}, False)
+    assert exported_functions({"p/a.go": assigns}, {"p/b.go": declares}, parse) == (
+        {"Hook"},
+        True,
+    )
+    parsed.clear()
+    assert exported_functions({}, {"p/a.go": plain}, parse) == (set(), False)
+    assert parsed == []

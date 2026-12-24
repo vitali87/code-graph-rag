@@ -3991,11 +3991,17 @@ class CallResolver:
             head
         )
         if imported is None:
-            return None if dot else self._python_held_callable(head, call.module_qn)
-        if dot:
-            return self._python_held_callable(tail, imported)
-        owner_qn, _, name = imported.rpartition(cs.SEPARATOR_DOT)
-        return self._python_held_callable(name, owner_qn)
+            owner_qn, name = call.module_qn, "" if dot else head
+        elif dot:
+            owner_qn, name = imported, tail
+        else:
+            owner_qn, _, name = imported.rpartition(cs.SEPARATOR_DOT)
+        found = self._python_held_callable(name, owner_qn)
+        held = self._python_names_of(owner_qn).get(name)
+        if found is None and held is not None and held.holds is Holds.INSTANCE:
+            # The class may gain it, and its file has no edge to this one.
+            self.import_processor.note_unresolved(call.module_qn, cs.PY_DUNDER_CALL)
+        return found
 
     def _python_names_of(self, module_qn: str) -> dict[str, ModuleName]:
         names = self._py_module_names.get(module_qn)

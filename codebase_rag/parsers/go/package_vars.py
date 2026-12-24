@@ -6,7 +6,8 @@ the two answer alike.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import re
+from collections.abc import Callable, Iterable, Mapping
 
 from tree_sitter import Node
 
@@ -14,6 +15,12 @@ from ... import constants as cs
 from ..utils import safe_decode_text
 
 _FUNCTION_NAMES = frozenset({cs.TS_GO_IDENTIFIER, cs.TS_GO_SELECTOR_EXPRESSION})
+# A line that can start an exported variable as a name: `var Hook = f`, alone
+# or in a group. The rest of a package is not parsed to look for one.
+_STARTS_AS_A_NAME = re.compile(
+    rb"^[ \t]*(?:var[ \t]+)?[A-Z][^=:\n]*=[ \t]*[A-Za-z_][\w., \t]*(?://.*)?\r?$",
+    re.MULTILINE,
+)
 
 
 def package_functions(files: Iterable[tuple[str, Node]]) -> dict[str, tuple[str, str]]:
@@ -26,18 +33,20 @@ def package_functions(files: Iterable[tuple[str, Node]]) -> dict[str, tuple[str,
     held: dict[str, tuple[str, str] | None] = {}
     for module_qn, root in files:
         roots.append(root)
-        for name, function in _declared(root):
+        for name, function in declared_variables(root):
             held[name] = (
                 (module_qn, function) if function and name not in held else None
             )
     functions = {name: value for name, value in held.items() if value is not None}
     for root in roots if functions else ():
-        for name in _assigned(root):
+        for name in assigned_names(root):
             functions.pop(name, None)
     return functions
 
 
-def _declared(root: Node) -> Iterable[tuple[str, str | None]]:
+def declared_variables(root: Node) -> Iterable[tuple[str, str | None]]:
+    """Each name a package-level `var` declares, with the function name its
+    initializer is (`f`, `pkg.F`) or None."""
     stack = [c for c in root.named_children if c.type == cs.TS_GO_VAR_DECLARATION]
     while stack:
         node = stack.pop()
@@ -56,7 +65,8 @@ def _declared(root: Node) -> Iterable[tuple[str, str | None]]:
             )
 
 
-def _assigned(root: Node) -> Iterable[str]:
+def assigned_names(root: Node) -> Iterable[str]:
+    """Each bare name a file assigns to with `=`, wherever it stands."""
     stack = [root]
     while stack:
         node = stack.pop()
@@ -69,3 +79,29 @@ def _assigned(root: Node) -> Iterable[str]:
                 name := safe_decode_text(target)
             ):
                 yield name
+
+
+def exported_functions(
+    changed: Mapping[str, bytes],
+    unchanged: Mapping[str, bytes],
+    parse: Callable[[bytes], Node],
+) -> tuple[set[str], bool]:
+    """The exported variables of one package that start as a function, and
+    whether a changed file declares or assigns to one of them. Another package
+    calls `p.Hook()`, and the edge ends at the function, so a sync asks here
+    whether such a call may run another function now."""
+    held: set[str] = set()
+    touched: set[str] = set()
+    for sources, is_changed in ((changed, True), (unchanged, False)):
+        for source in sources.values():
+            starts = _STARTS_AS_A_NAME.search(source) is not None
+            if not (is_changed or starts):
+                continue
+            root = parse(source)
+            for name, function in declared_variables(root):
+                if name[:1].isupper():
+                    held.update((name,) if function else ())
+                    touched.update((name,) if is_changed else ())
+            if is_changed:
+                touched.update(assigned_names(root))
+    return held, not held.isdisjoint(touched)
