@@ -500,7 +500,7 @@ def _walk_chain(
     # Backward walk over a selector chain, shared by plain and cascade calls:
     # None means the chain is broken (index selector, arbitrary expression)
     # and has no static name; an empty list means it bottomed out at
-    # `this`/`super`. With allow_calls, a call hop in the receiver
+    # `this`. With allow_calls, a call hop in the receiver
     # (`Base(args).m()`, `factory().m()`) contributes a `()` marker so the
     # resolver's chained path can type the receiver from the callee's return
     # type or constructor class; without it (cascade path) a call-result
@@ -526,7 +526,7 @@ def _walk_chain(
         if part == _CHAIN_STOP:
             break
         parts_rev.append(part)
-        if node.type == cs.TS_DART_IDENTIFIER:
+        if node.type in (cs.TS_DART_IDENTIFIER, cs.TS_DART_SUPER):
             break
         node = _skip_transparent_selectors(node.prev_named_sibling)
     return list(reversed(parts_rev))
@@ -574,10 +574,8 @@ _CHAIN_STOP = ""
 
 def _chain_part(node: Node) -> str | None:
     # One backward step over the selector chain: a member selector or the
-    # base identifier contributes a name segment; `this`/`super` yield the
-    # empty STOP marker (their member resolves against the caller's
-    # class); anything else (index selector, a call result, an arbitrary
-    # expression base) has no static name.
+    # base identifier contributes a name segment. Only `this` resolves
+    # against the caller's class. Keep `super` to skip its overrides.
     match node.type:
         case cs.TS_DART_SELECTOR:
             return _selector_member_name(node)
@@ -589,7 +587,9 @@ def _chain_part(node: Node) -> str | None:
             if node.text is None:
                 return None
             return decode_node_text(node.text)
-        case cs.TS_DART_THIS | cs.TS_DART_SUPER:
+        case cs.TS_DART_SUPER:
+            return cs.KEYWORD_SUPER
+        case cs.TS_DART_THIS:
             return _CHAIN_STOP
         case _:
             return None
@@ -605,7 +605,7 @@ def dart_call_name(call_node: Node) -> str | None:
     rebuild the target; a call hop in the receiver (`Base(args).m()`,
     `factory().m()`) is preserved as `()` so the resolver's chained path can
     type it, while a chain broken by an index (`xs[0].f()`) still has no
-    static name and returns None. A `this`/`super` base is dropped so the
+    static name and returns None. A `this` base is dropped so the
     bare member name resolves against the caller's class.
     """
     if call_node.type == cs.TS_DART_CASCADE_SECTION:
