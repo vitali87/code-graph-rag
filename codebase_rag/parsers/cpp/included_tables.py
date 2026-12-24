@@ -69,6 +69,8 @@ def define_macro(node: Node, macros: MacroSlots, aliases: dict[str, str]) -> Non
     value = safe_decode_text(node.child_by_field_name(cs.FIELD_VALUE))
     if not name or not value:
         return
+    # A preprocessor body can include the carriage return on CRLF files.
+    value = value.replace("\r\n", "\n").rstrip("\r")
     params = node.child_by_field_name(cs.FIELD_PARAMETERS)
     if params is None:
         if value.isidentifier() and name != value:

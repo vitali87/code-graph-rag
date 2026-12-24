@@ -61,10 +61,12 @@ def _sites(store: MagicMock, source: str, kind: str) -> set[tuple[str, int]]:
     }
 
 
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
 def test_included_and_inline_commands_reach_the_same_dispatcher(
-    temp_repo: Path, mock_ingestor: MagicMock
+    temp_repo: Path, mock_ingestor: MagicMock, newline: str
 ) -> None:
-    _write(temp_repo, TABLE)
+    for name, content in TABLE.items():
+        (temp_repo / name).write_text(content, encoding="utf-8", newline=newline)
     run_updater(temp_repo, mock_ingestor)
     assert _sites(mock_ingestor, "commands", cs.RelationshipType.REFERENCES) == {
         ("handlers.get", 4),
