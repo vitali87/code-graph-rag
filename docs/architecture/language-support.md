@@ -218,6 +218,17 @@ in the same file.
 The other languages here keep flat `<module>.<name>` names. The structural tier requires the `ast-grep`
 extra (`pip install 'code-graph-rag[ast-grep]'`).
 
+When an import identifies an indexed file, `IMPORTS` points to its
+`Module`. Ruby uses `require_relative` and the `lib` load path, plus the
+local `spec` or `test` root inside tests. Bash, Solidity and Nix resolve
+relative paths from the importing file. A Nix directory names `default.nix`.
+
+Haskell and Elixir use declared module names. Kotlin uses package and
+declaration names, including overloads and wildcard imports. Swift targets
+the files under `Sources/<Module>`. Missing and ambiguous targets stay
+external. Use `cgr graph importers` with the target file's qualified name
+to see each statement and its location.
+
 A module's qualified name carries its extension: `app.rb` becomes
 `<project>.app_rb`. Several of these languages accept two extensions, and a
 `Module` is identified by its qualified name, so dropping the suffix would
