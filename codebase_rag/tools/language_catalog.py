@@ -38,6 +38,7 @@ from ..parsers.ast_grep_tier import (
     structural_tier_languages,
 )
 from ..parsers.document_tier import DOCUMENT_EXTENSIONS, document_tier_available
+from ..parsers.legacy.model import NAMES as LEGACY_READERS
 from ..utils.dependencies import has_ast_grep
 
 
@@ -102,7 +103,7 @@ def _ast_grep_entry(
 ) -> LanguageEntry:
     return LanguageEntry(
         # configs spell the name in lower case (`language: ruby`)
-        name=name[:1].upper() + name[1:],
+        name=LEGACY_READERS.get(name, name[:1].upper() + name[1:]),
         extensions=extensions,
         tier=cs.LanguageTier.AST_GREP,
         support=cs.LanguageSupport.STRUCTURAL,
@@ -290,7 +291,7 @@ def languages_table(entries: list[LanguageEntry], width: int) -> Table:
 
     table = _new_table(
         "Supported Languages",
-        "full: definitions, calls and types. structural: modules, functions, classes and imports, no call graph. headings: Markdown sections and links.",
+        "full: definitions, calls and types. structural: modules, functions, classes and imports with limited call coverage. headings: Markdown sections and links.",
     )
     table.add_column(
         cs.LANG_TABLE_COL_LANGUAGE,

@@ -163,6 +163,7 @@ test = [
     "libclang>=18.1.1",
     "filelock>=3.12",
     "ast-grep-py>=0.51.3",
+    "tree-sitter-fortran==0.6.0",
     "tree-sitter-perl==2.1.4",
     "pyyaml>=6.0",
     # The suite exercises the Memgraph backend with a mocked server, but
@@ -251,6 +252,7 @@ sqlite-vec = [
 
 ast-grep = [
     "ast-grep-py>=0.51.3",
+    "tree-sitter-fortran==0.6.0",
     "tree-sitter-perl==2.1.4",
     "pyyaml>=6.0",
 ]

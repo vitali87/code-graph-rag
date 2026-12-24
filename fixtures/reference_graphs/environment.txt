@@ -1,9 +1,13 @@
 ast-grep	bash
+ast-grep	cobol
 ast-grep	elixir
+ast-grep	fortran
 ast-grep	haskell
 ast-grep	kotlin
 ast-grep	nix
 ast-grep	perl
+ast-grep	pli
+ast-grep	rpg
 ast-grep	ruby
 ast-grep	solidity
 ast-grep	swift

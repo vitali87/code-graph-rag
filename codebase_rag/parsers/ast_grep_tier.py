@@ -2,9 +2,8 @@
 # tree-sitter LanguageSpec, this extracts Module/Function/Class nodes and
 # DEFINES/IMPORTS edges from per-language YAML pattern configs, so adding a
 # new language is a config file rather than a hand-written tree-sitter
-# traversal. It is a BASIC structural tier: there is no call-graph
-# resolution, and names are flat unless a config opts into `scoped_names`
-# (members under their type, overloads kept apart; see ast_grep_scope).
+# traversal. Legacy readers use the same placement and import stages
+# and also report a subset of statically named calls.
 from __future__ import annotations
 
 import re
@@ -33,6 +32,11 @@ from .ast_grep_scope import (
     type_path,
 )
 from .flat_module import emit_flat_module
+from .legacy import fortran
+from .legacy.index import Project as LegacyProject
+from .legacy.index import read_file as read_legacy_file
+from .legacy.model import FORTRAN
+from .legacy.model import NAMES as LEGACY_READERS
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -258,7 +262,7 @@ def structural_tier_extensions() -> frozenset[str]:
     """File extensions handled by this tier, for consumers that must skip them.
 
     Analyses built on the call graph (dead code) cannot say anything about a
-    language parsed here, since the tier emits no CALLS edges. Reading the
+    language parsed here, since this tier has no complete call graph. Reading the
     shipped configs keeps those consumers correct as languages are added.
     Returns empty if the [ast-grep] extra is absent, matching the disabled tier.
     """
@@ -285,6 +289,8 @@ def ast_grep_importable() -> bool:
 
 def grammar_available(language: str) -> bool:
     """Check a non-bundled grammar after checking the ast-grep dependency."""
+    if language == FORTRAN:
+        return fortran.language() is not None
     return language != ast_grep_perl.LANGUAGE or ast_grep_perl.available()
 
 
@@ -403,6 +409,7 @@ class AstGrepTier:
         "_configs",
         "_languages_without_extra",
         "_unparsed",
+        "_legacy",
         "_sources",
         "_pending_imports",
         "module_qn_to_file_path",
@@ -412,6 +419,7 @@ class AstGrepTier:
         self, ingestor: IngestorProtocol, repo_path: Path, project_name: str
     ) -> None:
         self._ingestor = ingestor
+        self._legacy = LegacyProject()
         self._sources: dict[str, imports.Source] = {}
         self._pending_imports: list[str] = []
         self._repo_path = repo_path
@@ -463,6 +471,7 @@ class AstGrepTier:
             self._unparsed[language] += 1
 
     def reset_unparsed(self) -> None:
+        self._legacy = LegacyProject()
         self._unparsed.clear()
         self._sources.clear()
         self._pending_imports.clear()
@@ -491,6 +500,9 @@ class AstGrepTier:
         if config is None:
             return
         if not grammar_available(config.ast_grep_id):
+            return
+        if config.ast_grep_id in LEGACY_READERS:
+            self._process_legacy(file_path, structural_elements, config.ast_grep_id)
             return
         try:
             source = file_path.read_text(encoding="utf-8")
@@ -526,6 +538,29 @@ class AstGrepTier:
         instances.emit_implementations(self._ingestor, placed, declarations, module_qn)
         self._sources[relative_path] = self._source(root, config, file_path, source)
         self._pending_imports.append(relative_path)
+
+    def _process_legacy(
+        self,
+        path: Path,
+        structural_elements: dict[Path, str | None],
+        language: str,
+    ) -> None:
+        try:
+            unit = read_legacy_file(language, path)
+        except (OSError, UnicodeDecodeError):
+            return
+        if unit is None:
+            return
+        module = self._emit_module(path, structural_elements)
+        self.module_qn_to_file_path[module] = path
+        relative = cached_relative_path(path, self._repo_path).as_posix()
+        absolute = cached_resolve_posix(path)
+        placed, self._sources[relative] = self._legacy.register(
+            language, relative, module, unit
+        )
+        for definition in placed:
+            self._emit_definition(definition, relative, absolute)
+        self._pending_imports.append(relative)
 
     def _collect_declarations(
         self, root: SgNode, config: _LangConfig, file_path: Path
@@ -779,6 +814,8 @@ class AstGrepTier:
             imports.Index(self._project_name, self._sources).emit(
                 self._ingestor, self._pending_imports
             )
+        self._legacy.emit(self._ingestor)
+        self._legacy = LegacyProject()
         self._pending_imports.clear()
         self._sources.clear()
 
@@ -793,6 +830,18 @@ class AstGrepTier:
         }
         if not languages:
             return set()
+        # A procedure can be called by name without an import. A new
+        # provider can make an old call ambiguous, even without a prior edge.
+        waiters: set[str] = set()
+        if readers := languages.intersection(LEGACY_READERS):
+            suffixes = tuple(
+                ext for ext, cfg in self._configs.items() if cfg.ast_grep_id in readers
+            )
+            keys = tuple(keys)
+            waiters.update(key for key in keys if key.endswith(suffixes))
+            languages -= readers
+            if not languages:
+                return waiters
         extensions = [
             suffix
             for suffix, config in self._configs.items()
@@ -818,7 +867,9 @@ class AstGrepTier:
                 continue
             if (facts := self._read_source(file_path, config)) is not None:
                 self._sources[key] = facts
-        return imports.Index(self._project_name, self._sources).moved(previous)
+        return waiters | imports.Index(self._project_name, self._sources).moved(
+            previous
+        )
 
     def _read_source(
         self, file_path: Path, config: _LangConfig

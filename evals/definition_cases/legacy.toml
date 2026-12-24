@@ -1,0 +1,44 @@
+[Fortran]
+file = "scale.f90"
+source = """
+module units
+contains
+  subroutine convert()
+  end subroutine
+end module
+"""
+expected = [["Class", "units", 1], ["Method", "convert", 3]]
+
+[COBOL]
+file = "report.cbl"
+source = """
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. REPORTER.
+       PROCEDURE DIVISION.
+       PRINT-RESULT.
+           GOBACK.
+"""
+expected = [["Function", "REPORTER", 2], ["Function", "PRINT-RESULT", 4]]
+
+["PL/I"]
+file = "orders.pli"
+source = """
+Submit: PROC;
+  Ship: PROC;
+  END Ship;
+END Submit;
+"""
+expected = [["Function", "Submit", 1], ["Function", "Ship", 2]]
+
+[RPG]
+file = "stock.rpgle"
+source = """
+**free
+dcl-ds Item qualified;
+  count int(10);
+end-ds;
+dcl-proc Reorder;
+  Item.count += 1;
+end-proc;
+"""
+expected = [["Class", "Item", 2], ["Function", "Reorder", 5]]

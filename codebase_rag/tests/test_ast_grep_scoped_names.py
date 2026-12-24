@@ -374,6 +374,10 @@ def test_only_the_three_named_languages_opt_in() -> None:
         "haskell",
         "elixir",
         "ruby",
+        "cobol",
+        "fortran",
+        "pli",
+        "rpg",
         "perl",
     }
 

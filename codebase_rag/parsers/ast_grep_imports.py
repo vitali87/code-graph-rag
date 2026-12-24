@@ -17,6 +17,7 @@ from ..services import QueryProtocol
 from ..utils.path_utils import is_regular_file
 from . import ast_grep_perl
 from .flat_module import flat_module_qn
+from .legacy.model import NAMES as LEGACY_READERS
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping
@@ -300,6 +301,10 @@ class Index:
     def _resolve(self, key: str, ref: Import) -> set[str]:
         lang = self.sources[key].language
         target = ref.load_path or ref.target
+        if lang in LEGACY_READERS and ref.relative:
+            local = _path_target(key.casefold(), target)
+            if candidates := self.providers.get((lang, local)):
+                return candidates
         if lang == RUBY:
             if not target.endswith(_RUBY_EXT):
                 target += _RUBY_EXT

@@ -50,7 +50,7 @@ the command prints how many symbols were skipped:
 ```text
 No unreachable functions or methods found.
 (public symbols treated as roots; use --no-public-roots for application code)
-12 symbol(s) in structural-tier languages were not analyzed (no call graph for these languages).
+12 symbol(s) in structural-tier languages were not analyzed (call coverage is incomplete).
 ```
 
 PHP has no module privacy, so every function declared at file level and every
@@ -152,8 +152,8 @@ Without public roots, the roots are:
   named only in annotations.
 - **Every `--entry-point`.**
 
-Symbols in structural-tier languages stay roots in both modes, since they have
-no call graph that could reach them.
+Symbols in structural-tier languages stay roots in both modes because call
+coverage is incomplete.
 
 A clean report names the rule that produced it, so an empty report on an
 application is not mistaken for a clean one:

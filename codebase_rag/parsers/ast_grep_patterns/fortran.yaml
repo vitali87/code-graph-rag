@@ -1,0 +1,23 @@
+# Routed to the structural reader in legacy/fortran.py.
+language: fortran
+ast_grep_id: fortran
+scoped_names: true
+extensions:
+  - ".f"
+  - ".F"
+  - ".for"
+  - ".FOR"
+  - ".ftn"
+  - ".FTN"
+  - ".f77"
+  - ".F77"
+  - ".f90"
+  - ".F90"
+  - ".f95"
+  - ".F95"
+  - ".f03"
+  - ".F03"
+  - ".f08"
+  - ".F08"
+  - ".f18"
+  - ".F18"
