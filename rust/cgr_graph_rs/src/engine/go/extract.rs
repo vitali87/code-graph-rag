@@ -130,6 +130,7 @@ pub struct WrittenImport {
 /// the file's build constraint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GoFile {
+    pub package_bindings: Vec<(String, Option<String>)>,
     pub package: Option<String>,
     pub signatures: Vec<(usize, Signature)>,
     pub first_results: Vec<(usize, String)>,
@@ -203,6 +204,7 @@ pub fn extract_members(
             .collect(),
         type_locations: Vec::new(),
         go: GoFile {
+            package_bindings: package_bindings(root, source),
             package: package_clause(root, source),
             signatures: Vec::new(),
             first_results: Vec::new(),
@@ -229,6 +231,106 @@ pub fn extract_members(
         extracted.type_declaration(*type_node, source, reader.as_ref());
     }
     extracted
+}
+
+// A declaration without a simple initializer or a later write rules out
+// an exact target even when another file declares a candidate.
+fn package_bindings(root: Node<'_>, source: &[u8]) -> Vec<(String, Option<String>)> {
+    use super::syntax::{
+        ASSIGNMENT_STATEMENT, FIELD_LEFT, FIELD_VALUE, SELECTOR_EXPRESSION, SHORT_VAR_DECLARATION,
+        VAR_SPEC, VAR_SPEC_LIST,
+    };
+    let mut bindings = Vec::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if node.kind() == VAR_SPEC {
+            let mut decl = node.parent();
+            if decl.is_some_and(|d| d.kind() == VAR_SPEC_LIST) {
+                decl = decl.and_then(|d| d.parent());
+            }
+            if decl.and_then(|d| d.parent()) == Some(root) {
+                let values = node.child_by_field_name(FIELD_VALUE);
+                for (i, name) in node
+                    .children_by_field_name(FIELD_NAME, &mut node.walk())
+                    .enumerate()
+                {
+                    let value = values
+                        .and_then(|v| v.named_child(u32::try_from(i).ok()?))
+                        .filter(|v| matches!(v.kind(), IDENTIFIER | SELECTOR_EXPRESSION))
+                        .map(|v| text(v, source));
+                    bindings.push((text(name, source), value));
+                }
+            }
+        } else if node.kind() == ASSIGNMENT_STATEMENT {
+            if let Some(left) = node.child_by_field_name(FIELD_LEFT) {
+                for name in left
+                    .named_children(&mut left.walk())
+                    .filter(|n| n.kind() == IDENTIFIER)
+                {
+                    let name = text(name, source);
+                    if name == "_" {
+                        continue;
+                    }
+                    let mut child = node;
+                    let mut hidden = false;
+                    while let Some(scope) = child.parent() {
+                        if matches!(
+                            scope.kind(),
+                            FUNCTION_DECLARATION | METHOD_DECLARATION | FUNC_LITERAL
+                        ) {
+                            for field in [FIELD_RECEIVER, FIELD_PARAMETERS, FIELD_RESULT] {
+                                if let Some(params) = scope.child_by_field_name(field) {
+                                    for param in params.named_children(&mut params.walk()) {
+                                        hidden |= param
+                                            .children_by_field_name(FIELD_NAME, &mut param.walk())
+                                            .any(|id| text(id, source) == name);
+                                    }
+                                }
+                            }
+                        }
+                        if scope == root || hidden {
+                            break;
+                        }
+                        for prior in scope
+                            .named_children(&mut scope.walk())
+                            .take_while(|p| p.start_byte() < child.start_byte())
+                        {
+                            if prior.kind() == SHORT_VAR_DECLARATION {
+                                if let Some(ids) = prior.child_by_field_name(FIELD_LEFT) {
+                                    hidden |= ids
+                                        .named_children(&mut ids.walk())
+                                        .any(|id| text(id, source) == name);
+                                }
+                            } else if prior.kind() == super::syntax::VAR_DECLARATION {
+                                let mut specs = vec![prior];
+                                while let Some(spec) = specs.pop() {
+                                    if spec.kind() == VAR_SPEC {
+                                        hidden |= spec
+                                            .children_by_field_name(FIELD_NAME, &mut spec.walk())
+                                            .any(|id| text(id, source) == name);
+                                    } else {
+                                        specs.extend(spec.named_children(&mut spec.walk()));
+                                    }
+                                }
+                            }
+                        }
+                        if hidden {
+                            break;
+                        }
+                        child = scope;
+                    }
+                    if !hidden {
+                        bindings.push((name, None));
+                    }
+                }
+            }
+        }
+        stack.extend(
+            node.named_children(&mut node.walk())
+                .filter(|n| n.named_child_count() != 0),
+        );
+    }
+    bindings
 }
 
 /// The nodes a file's query captures, each kind sorted by start and end

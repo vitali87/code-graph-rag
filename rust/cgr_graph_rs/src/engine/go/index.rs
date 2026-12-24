@@ -86,6 +86,8 @@ struct Deferred {
 /// Go's own tables, and the receiver methods stage 6 places.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GoIndex {
+    /// Package variable to its sole declaring file and initializer, or None for ambiguity.
+    pub package_bindings: BTreeMap<String, Option<(String, String)>>,
     /// Each definition's name token and start, and each receiver method's
     /// name token, by module and position, as the definition processor
     /// records them (`function_locations`): what a call site's caller and
@@ -141,6 +143,14 @@ impl GoIndex {
         (names, naturals, positions): (&[String], &[String], &[(usize, usize)]),
         go: GoFile,
     ) {
+        let stem = super::calls::view::file_stem(path);
+        let package = module_qn.strip_suffix(stem).unwrap_or(module_qn);
+        for (name, value) in go.package_bindings {
+            self.package_bindings
+                .entry(format!("{package}{name}"))
+                .and_modify(|binding| *binding = None)
+                .or_insert_with(|| value.map(|v| (module_qn.to_owned(), v)));
+        }
         if let Some(clause) = &go.package {
             self.packages.insert(module_qn.to_owned(), clause.clone());
         }
