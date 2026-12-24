@@ -30,7 +30,12 @@ concurrency:
 jobs:
   build:
     name: Build fuzzers (python, ${{ matrix.sanitizer }})
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ vars.CI_DOCKER_POOL == 'cgr-aci-docker' && github.actor == github.repository_owner &&
+          github.ref_type != 'tag' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+          format('cgr-aci-{0}-d{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false

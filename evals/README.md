@@ -1094,26 +1094,49 @@ against a first-party `Add`), plus call sites in projects outside the target's
 solution file (`samples/`, `bench/`), which the frontend deliberately degrades
 to heuristics for.
 
-## Semantic search — query to function relevance
+## Semantic search and graph proximity
 
-cgr's semantic search embeds each function's source and retrieves by cosine
-similarity to a query embedding. This grades that relevance directly: for
-controlled fixtures whose natural-language query maps unambiguously to one
-function, does cgr's embedder rank that function in the top `k`?
+The reference comparison asks 84 questions about seven pinned projects, with
+one expected function or method per question. Each project contributes 12
+queries. [The labels](semantic_cases.json) are independent of the rankings.
+The first run fetches any missing [reference checkouts](../fixtures/reference_graphs/repos.json)
+and the UniXcoder weights. Use a clean reference cache.
 
-It uses cgr's own embedder over function source extracted from the captured graph
-(the same text cgr embeds), computes the ranking, and scores recall@k against
-curated `query -> function` cases (e.g. "read and parse a json file" should
-retrieve `load_json_file`, not `send_email` or `compute_sales_tax`). This tests
-the embedding-and-ranking pipeline that decides relevance; the Qdrant ANN layer
-only approximates the same cosine ranking, so it is out of the loop here.
+```bash
+GO_FRONTEND=treesitter CGR_EMBEDDING_PROVIDER=unixcoder CGR_EMBEDDING_DEVICE=cpu \
+  uv run --extra treesitter-full --extra semantic python -m evals.semantic_reference --ranks ranks.csv
+```
 
-Requires the `semantic` extra (embedding model); the eval is skipped when it is
-absent. Pinned by `codebase_rag/tests/test_semantic_search_eval.py`, where cgr
-reaches recall@3 = 1.0 on the fixture. The relevance set is curated and
-deliberately clear-cut: this is a regression guard that the pipeline retrieves
-obviously-relevant code, not a broad relevance benchmark (which would need a large
-human-judged dataset).
+To inspect one project, add `--project uuid`. A blank CSV rank means the
+answer was outside the nine retained candidates. A missing answer in the
+index stops the run. The narrower `python -m evals.semantic_search` command
+still runs the original local comparison with positional scores.
+
+### What the comparison measures
+
+Rank every indexed function and method in the project by exact cosine
+similarity, including tests. Reuse the top nine for all conditions. The
+prototype adds 0.25 times the normalized degree among those nine. Each
+neighbor counts once per distinct relationship type. The positional control
+replaces cosine values with evenly spaced scores from one to zero.
+
+The table counts answers in the first three. Mean reciprocal rank (MRR)
+awards one, one half or one third for those positions and zero otherwise.
+Reordered counts queries where any of the nine candidates moved.
+
+| Condition | Top three | Recall@3 | MRR@3 | Reordered |
+|---|---:|---:|---:|---:|
+| Cosine | 53/84 | 0.6310 | 0.5139 | 0 |
+| Cosine + graph | 52/84 | 0.6190 | 0.4901 | 59 |
+| Position + graph | 55/84 | 0.6548 | 0.5198 | 49 |
+
+The CPU run on 2,615 definitions used `microsoft/unixcoder-base` with a
+512-token limit. The cosine blend improved 14 reciprocal ranks and hurt 16.
+For example, the JSON syntax error helper in body-parser rose from fourth to
+first while its shared options normalizer fell from first to fifth. **Keep
+cosine ordering in search.** The small gain with positional scores did not
+carry over to actual similarities. This comparison covers single-answer
+queries, with no approximate vector index or end-to-end agent in the loop.
 
 ## L1 (Go) — structure against a native `go/ast` oracle
 
