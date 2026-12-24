@@ -97,6 +97,19 @@ def test_delete_project_core_embeddings_cache_and_validation(
     assert not cache_path.exists()
 
 
+@pytest.mark.parametrize("deleted", [True, False])
+def test_delete_project_says_when_vectors_are_left(
+    mock_memgraph_connect: MagicMock, deleted: bool
+) -> None:
+    with patch("codebase_rag.cli.delete_project_embeddings", return_value=deleted):
+        res = runner.invoke(app, ["delete-project", "--name", "platform"])
+
+    assert res.exit_code == 0, res.output
+    _ingestor(mock_memgraph_connect).delete_project.assert_called_once_with("platform")
+    output = " ".join(_strip_ansi(res.output).split())
+    assert ("Vectors of 'platform' could not be deleted" in output) is not deleted
+
+
 def test_delete_project_gloss_sweep_ordering_and_failure_modes(
     mock_memgraph_connect: MagicMock,
 ) -> None:
