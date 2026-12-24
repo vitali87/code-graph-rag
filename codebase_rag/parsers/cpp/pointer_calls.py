@@ -12,8 +12,16 @@ from typing import NamedTuple
 from tree_sitter import Node
 
 from ... import constants as cs
-from ..utils import safe_decode_text
-from .function_values import designated_identifiers
+from ...types_defs import PropertyDict
+from ..utils import node_site_properties, safe_decode_text
+from .function_values import c_function_value_identifiers, designated_identifiers
+from .included_tables import (
+    MacroSlots,
+    TableReader,
+    define_macro,
+    include_literal,
+    initializer_declaration,
+)
 from .utils import extract_function_name
 
 _FUNCTION = cs.TS_CPP_FUNCTION_DECLARATOR
@@ -103,7 +111,12 @@ class _Unit:
     arguments: list[tuple[str, int, _Value]] = field(default_factory=list)
     calls: dict[tuple[int, int], _Place] = field(default_factory=dict)
 
-    def scan(self, root: Node) -> None:
+    spellings: dict[str, str] = field(default_factory=dict)
+    macros: MacroSlots = field(default_factory=dict)
+    fragments: set[str] = field(default_factory=set)
+    references: list[tuple[PropertyDict, list[str]]] = field(default_factory=list)
+
+    def scan(self, root: Node, reader: TableReader | None = None) -> None:
         stack: list[tuple[Node, _Scope]] = [(root, {})]
         range_bodies: dict[Node, Node] = {}
         while stack:
@@ -113,6 +126,9 @@ class _Unit:
             if range_bodies and (loop := range_bodies.pop(node, None)) is not None:
                 self._declaration(loop, scope)
             match node.type:
+                case cs.TS_PREPROC_INCLUDE | cs.TS_ERROR:
+                    if reader and (literal := include_literal(node)):
+                        self._include(literal, reader)
                 case cs.TS_CPP_FUNCTION_DEFINITION:
                     scope = scope.copy()
                     self._parameters(node, scope)
@@ -148,7 +164,40 @@ class _Unit:
                         self._store(left, right, scope)
                 case cs.TS_CPP_CALL_EXPRESSION:
                     self._call(node, scope)
+                case kind if kind in cs.CPP_PREPROC_DEFINE_TYPES:
+                    define_macro(node, self.macros, self.spellings)
             stack.extend((child, scope) for child in reversed(node.named_children))
+
+    def _include(self, literal: Node, reader: TableReader) -> None:
+        key = reader.key(literal)
+        if not key:
+            return
+        # Remember missing tables too, so creation and restoration count.
+        self.fragments.add(key)
+        decl = initializer_declaration(literal)
+        owner = self.types.get(decl.start_byte) if decl else None
+        fragment = reader.parse(key, owner)
+        if fragment is None:
+            return
+        names = {
+            name
+            for ident in c_function_value_identifiers(
+                fragment, frozenset({cs.TS_CPP_FUNCTION_DEFINITION})
+            )
+            if (name := safe_decode_text(ident))
+        }
+        self.references.append((node_site_properties(literal), sorted(names)))
+        # The fragment's offsets and locals are private to this parse.
+        # Carry only file-scope stores back into the including unit.
+        table = _Unit(macros=self.macros.copy(), spellings=self.spellings.copy())
+        table.scan(fragment)
+        for dest, source, _ in table.stores:
+            if not isinstance(source, str):
+                continue
+            if isinstance(dest, _Member):
+                self.stores.append((dest, source, 0))
+            elif decl and owner:
+                self.stores.append((decl.start_byte, source, 0))
 
     def _record(self, name: str, spec: Node, scope: _Scope) -> None:
         body = spec.child_by_field_name(cs.FIELD_BODY)
@@ -243,6 +292,7 @@ class _Unit:
 
     def _declaration(self, node: Node, scope: _Scope) -> None:
         declared = _declared_type(node)
+        declared = self.spellings.get(declared, declared)
         for part in node.children_by_field_name(cs.FIELD_DECLARATOR):
             if entry := _declarator(part, declared):
                 scope[entry[0]] = part.start_byte
@@ -313,6 +363,18 @@ class _Unit:
         elif callee.type == cs.TS_CPP_IDENTIFIER and (name := safe_decode_text(callee)):
             args = node.child_by_field_name(cs.FIELD_ARGUMENTS)
             if args:
+                if (slots := self.macros.get(name)) and (
+                    decl := initializer_declaration(node)
+                ):
+                    values = list(_elements(args))
+                    if owner := self.types.get(decl.start_byte):
+                        for ordinal, index in slots:
+                            if index < len(values):
+                                self._store(
+                                    _Member(owner, (), ordinal), values[index], scope
+                                )
+                                if len(slots) == 1 and ordinal == 0:
+                                    self._store(decl.start_byte, values[index], scope)
                 for index, arg in enumerate(_elements(args)):
                     for source in _values(arg, scope):
                         self.arguments.append((name, index, source))
@@ -344,9 +406,13 @@ class PointerCalls:
         self.targets: dict[tuple[str, int, int], list[str]] = {}
         self.dispatched: set[tuple[str, str, int, int]] = set()
 
-    def collect(self, module: str, root: Node) -> None:
+    def collect(
+        self, module: str, root: Node, reader: TableReader | None = None
+    ) -> None:
         unit = _Unit()
-        unit.scan(root)
+        unit.scan(root, reader)
+        if unit.fragments:
+            self.participants.add(module)
         self.units[module] = unit
 
     def _definition(self, module: str, name: str) -> tuple[str, str]:

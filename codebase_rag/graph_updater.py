@@ -90,6 +90,7 @@ from .parsers.callable_flow_scope import (
 )
 from .parsers.constant_nodes import PendingConstantType
 from .parsers.contract_linking import link_contracts
+from .parsers.cpp.included_tables import TableReader
 from .parsers.cpp.preproc_recovery import parse_with_preproc_recovery
 from .parsers.cpp_frontend import (
     cpp_frontend_available,
@@ -8258,7 +8259,7 @@ class GraphUpdater:
             )
         )
 
-    def _pointer_partners(self, eligible: Collection[str]) -> set[str]:
+    def _pointer_files(self) -> dict[str, str] | None:
         # A function pointer store and its dispatcher need not import
         # one another. Keep their paths, never parsed nodes or targets.
         # Missing or corrupt hints cost a fresh C-family pass.
@@ -8268,22 +8269,18 @@ class GraphUpdater:
                     encoding=cs.ENCODING_UTF8
                 )
             )
-            if isinstance(keys, dict) and all(
-                isinstance(v, str) for v in keys.values()
-            ):
-                return {
-                    k
-                    for k in keys
-                    if k in eligible and k.endswith(cs.C_EXTENSIONS + cs.CPP_EXTENSIONS)
+            if isinstance(keys, dict):
+                paths = {
+                    key: value for key, value in keys.items() if isinstance(value, str)
                 }
+                if len(paths) == len(keys):
+                    return paths
         except (ValueError, OSError):
             pass
-        return {
-            key for key in eligible if key.endswith(cs.C_EXTENSIONS + cs.CPP_EXTENSIONS)
-        }
+        return None
 
     def _save_pointer_partners(self) -> None:
-        scanned, participants = self.factory.call_processor.pointer_modules()
+        scanned, participants, fragments = self.factory.call_processor.pointer_modules()
         if not scanned or self._single_file is not None:
             return
         paths = self.factory.definition_processor.module_qn_to_file_path
@@ -8293,13 +8290,19 @@ class GraphUpdater:
             if path.is_relative_to(self.repo_path)
             and path.name.endswith(cs.C_EXTENSIONS + cs.CPP_EXTENSIONS)
         }
-        selected = {key for key, module in keys.items() if module in participants}
+        selected = {
+            key: module for key, module in keys.items() if module in participants
+        }
         if not self._is_full_build:
+            previous = self._pointer_files()
             selected.update(
-                key for key in self._pointer_partners(keys) if keys[key] not in scanned
+                (key, module)
+                for key, module in (keys if previous is None else previous).items()
+                if module not in scanned and module in paths
             )
+        selected.update(fragments)
         cache = self.state_dir / cs.C_POINTER_FILES_FILENAME
-        if not _publish_hash_cache(cache, {k: keys[k] for k in sorted(selected)}, None):
+        if not _publish_hash_cache(cache, dict(sorted(selected.items())), None):
             with suppress(OSError):
                 cache.unlink(missing_ok=True)
 
@@ -8324,8 +8327,18 @@ class GraphUpdater:
         changed = {key: (path, data) for path, key, _new, data in entries}
         reparsed = set(partners.touched)
         sources: set[str] = set(partners.touched)
-        if any(key.endswith(cs.C_EXTENSIONS + cs.CPP_EXTENSIONS) for key in sources):
-            sources.update(self._pointer_partners(eligible_by_key))
+        pointers = self._pointer_files()
+        if any(
+            key.endswith(cs.C_EXTENSIONS + cs.CPP_EXTENSIONS)
+            or (pointers is not None and key in pointers)
+            for key in sources
+        ):
+            sources.update(
+                key
+                for key in (eligible_by_key if pointers is None else pointers)
+                if key in eligible_by_key
+                and key.endswith(cs.C_EXTENSIONS + cs.CPP_EXTENSIONS)
+            )
             reparsed.update(sources)
         while sources:
             joined = partners.partners(sources, reparsed)
@@ -12545,6 +12558,17 @@ class GraphUpdater:
                     language,
                     self.queries,
                     func_class_captures_cache=captures_cache,
+                    table_reader=(
+                        TableReader(
+                            self.repo_path,
+                            file_path,
+                            self.parsers[language],
+                            self._reingest_ignored,
+                        )
+                        if language
+                        in (cs.SupportedLanguage.C, cs.SupportedLanguage.CPP)
+                        else None
+                    ),
                 )
                 self.factory.call_processor.collect_js_symbol_bindings(
                     file_path, root_node, language
