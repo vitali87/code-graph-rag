@@ -2900,7 +2900,7 @@ status: 0
       ]
     }
   ],
-  "skipped_symbols": 0,
+  "skipped_symbols": 46,
   "truncated": false
 }
 --- stderr

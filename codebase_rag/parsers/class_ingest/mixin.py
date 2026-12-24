@@ -2518,7 +2518,15 @@ class ClassIngestMixin:
         module_qn: str | None = None,
         container_label: cs.NodeLabel = cs.NodeLabel.CLASS,
     ) -> None:
-        body_node = class_node.child_by_field_name("body")
+        named_type = (
+            language in cs.JS_TS_LANGUAGES
+            and class_node.type in cs.TS_TYPE_ONLY_EXPORT_DECLARATIONS
+        )
+        body_node = class_node.child_by_field_name(
+            cs.FIELD_VALUE
+            if named_type and class_node.type == cs.TS_TYPE_ALIAS_DECLARATION
+            else cs.FIELD_BODY
+        )
         if body_node is None and class_node.type == cs.TS_DART_MIXIN_DECLARATION:
             # mixin_declaration is the one Dart type declaration whose
             # class_body is a positional child, not a `body` field; without
@@ -2530,8 +2538,12 @@ class ClassIngestMixin:
         lang_config: LanguageSpec = lang_queries[cs.QUERY_CONFIG]
         member_aliases = _python_member_aliases(body_node, language)
 
-        method_nodes = _impl_body_method_nodes(
-            body_node, lang_queries, sorted_func_nodes, func_node_starts
+        method_nodes = (
+            js_ts_utils.named_type_methods(body_node)
+            if named_type
+            else _impl_body_method_nodes(
+                body_node, lang_queries, sorted_func_nodes, func_node_starts
+            )
         )
         if method_nodes is None:
             return

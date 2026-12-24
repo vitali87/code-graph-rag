@@ -368,7 +368,7 @@ class TestOwnerShapesFromReview:
         iface = _fields(
             parsers,
             Lang.TS,
-            "interface I {\n  a: string;\n  b?: number;\n}\n",
+            "interface I {\n  a: string;\n  b?: number;\n  callback: () => void;\n}\n",
             "interface_declaration",
         )
         assert _rows(iface) == [("a", "string", (), False), ("b", "number", (), False)]
