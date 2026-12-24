@@ -502,14 +502,17 @@ class _Registry:
             path = _route(prefix, _arg(registration, "prefix", 0)).rstrip("/") + "/"
             source, view = self.symbol(module, _arg(registration, "viewset", 1))
             if source and isinstance(cls := source.definitions.get(view), ast.ClassDef):
-                mro = self._c3_mro(source, cls)
-                allowed = _allowed_http_methods(mro)
-                for method in self._methods_from_mro(mro).values():
-                    for verb, route in _action_routes(method, path, trailing_slash):
-                        if verb in allowed:
-                            yield Endpoint(
-                                cs.NodeLabel.METHOD, method.qn, f"{verb} {route}"
-                            )
+                yield from self._viewset_routes(source, cls, path, trailing_slash)
+
+    def _viewset_routes(
+        self, source: _Module, cls: ast.ClassDef, path: str, trailing_slash: bool
+    ) -> Iterator[Endpoint]:
+        mro = self._c3_mro(source, cls)
+        allowed = _allowed_http_methods(mro)
+        for method in self._methods_from_mro(mro).values():
+            for verb, route in _action_routes(method, path, trailing_slash):
+                if verb in allowed:
+                    yield Endpoint(cs.NodeLabel.METHOD, method.qn, f"{verb} {route}")
 
     def included(self, owner: _Module, expr: ast.expr) -> _Module | None:
         target = _unwrap_include(expr)

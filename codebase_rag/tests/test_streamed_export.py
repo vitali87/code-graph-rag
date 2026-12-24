@@ -324,6 +324,24 @@ class TestStreamedExport:
         assert [p.name for p in tmp_path.iterdir()] == [pipe.name]
         assert stat.S_ISFIFO(pipe.stat().st_mode)
 
+    @pytest.mark.skipif(not os.path.isdir("/dev/fd"), reason="needs /dev/fd")
+    def test_export_reaches_a_pipe_that_is_only_an_open_descriptor(self):
+        # `cgr export -o /dev/stdout | jq`: the link leads to `pipe:[123]`,
+        # which no path opens.
+        read_end, write_end = os.pipe()
+        with (
+            ThreadPoolExecutor(1) as reader,
+            open(read_end, encoding="utf-8") as piped,
+        ):
+            text = reader.submit(piped.read)
+            try:
+                _write_graph_json(FakeIngestor(), Path(f"/dev/fd/{write_end}"), ())
+            finally:
+                os.close(write_end)
+            written = json.loads(text.result(timeout=30))
+
+        assert written["metadata"]["total_nodes"] == 4
+
 
 class TestIterIdPaged:
     def test_windows_cover_every_id_exactly_once_with_gaps(self):
