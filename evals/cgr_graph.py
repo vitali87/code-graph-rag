@@ -1598,6 +1598,20 @@ class _StatefulIngestor:
                 return self._path_rows(_FILE_LABEL)
             case cs.CYPHER_MODULE_RESOURCE_FLOWS:
                 return self._module_resource_flow_rows(params or {})
+            case cs.CYPHER_MODULE_RESOURCE_FLOWS_BY_PATH:
+                return self._module_resource_flow_rows(params or {}, by_path=True)
+            case cs.CYPHER_PROJECT_CAPTURED_RELATIONSHIPS:
+                name = (params or {}).get(cs.KEY_PROJECT_NAME)
+                props = self.nodes.get((cs.NodeLabel.PROJECT.value, name))
+                if props is None:
+                    return []
+                return [
+                    {
+                        cs.KEY_CAPTURED_RELATIONSHIPS: _result(
+                            props.get(cs.KEY_CAPTURED_RELATIONSHIPS)
+                        )
+                    }
+                ]
             case (
                 cq.CYPHER_DELTA_DEFINITIONS
                 | cq.CYPHER_DELTA_DEFINITIONS_BY_QN
@@ -1757,6 +1771,8 @@ class _StatefulIngestor:
                 return self._check_scope_edges(params or {})
             case cs.CYPHER_INBOUND_EDGES:
                 return self._inbound_edge_rows(params or {})
+            case cs.CYPHER_INBOUND_EDGES_BY_PATH:
+                return self._inbound_edge_rows(params or {}, by_path=True)
             case cq.CYPHER_TRACE_EDGES_AT_PATHS:
                 # Trace-derived CALLS edges touching the re-parsed files, in
                 # both directions (issue #2429). Only an edge a test wrote
@@ -1832,19 +1848,23 @@ class _StatefulIngestor:
                 return self._flow_callable_name_rows(
                     _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
                 )
-            case cs.CYPHER_MEMBER_OWNER_PATHS:
+            case cs.CYPHER_MEMBER_OWNER_PATHS | cs.CYPHER_MEMBER_OWNER_PATHS_BY_PATH:
                 raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
                 return self._member_owner_rows(
                     set(raw_paths) if isinstance(raw_paths, list) else set(),
                     _text(params.get(cs.KEY_PROJECT_NAME)) if params else None,
                     _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None,
+                    by_path=query == cs.CYPHER_MEMBER_OWNER_PATHS_BY_PATH,
                 )
-            case cs.CYPHER_FOREIGN_MEMBER_PATHS:
+            case (
+                cs.CYPHER_FOREIGN_MEMBER_PATHS | cs.CYPHER_FOREIGN_MEMBER_PATHS_BY_PATH
+            ):
                 raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
                 return self._foreign_member_rows(
                     set(raw_paths) if isinstance(raw_paths, list) else set(),
                     _text(params.get(cs.KEY_PROJECT_NAME)) if params else None,
                     _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None,
+                    by_path=query == cs.CYPHER_FOREIGN_MEMBER_PATHS_BY_PATH,
                 )
             case cs.CYPHER_PROJECT_DEFINITION_QNS:
                 return self._project_definition_qns(
@@ -2583,6 +2603,14 @@ class _StatefulIngestor:
                     _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None,
                     params.get(cs.KEY_NESTED_PROJECTS) if params else None,
                 )
+            case cs.CYPHER_DELETE_FILE_DEFINITIONS:
+                self._delete_module_subtree(
+                    path,
+                    _text(params.get(cs.KEY_PROJECT_NAME)) if params else None,
+                    _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None,
+                    params.get(cs.KEY_NESTED_PROJECTS) if params else None,
+                    by_path=True,
+                )
             case cs.CYPHER_DELETE_MODULES:
                 self._delete_module_subtrees(params or {})
             case cs.CYPHER_DELETE_FILE:
@@ -2988,13 +3016,15 @@ class _StatefulIngestor:
                     return True
         return False
 
-    def _inbound_edge_rows(self, params: PropertyDict) -> list[ResultRow]:
+    def _inbound_edge_rows(
+        self, params: PropertyDict, *, by_path: bool = False
+    ) -> list[ResultRow]:
         raw_paths = params.get(cs.CYPHER_PARAM_PATHS)
         changed: set[str] = set(raw_paths) if isinstance(raw_paths, list) else set()
         # Mirrors the real query: the edges into what the module delete is
         # about to take, this project's modules at those paths and their
         # subtrees, not every node at a path (#2918).
-        targets = self._module_subtrees(params)
+        targets = self._module_subtrees(params, by_path=by_path)
         inbound: list[ResultRow] = []
         for edge in (e for t in targets for e in self._in.get(t, ())):
             from_label, from_val, rel_type, to_label, to_val, _site = edge
@@ -3501,23 +3531,42 @@ class _StatefulIngestor:
         paths: set[str],
         project_name: str | None,
         project_prefix: str | None,
+        *,
+        by_path: bool = False,
     ) -> list[ResultRow]:
-        # Mirrors CYPHER_FOREIGN_MEMBER_PATHS: the subtree the re-parse delete
-        # walks from each of the project's modules at `paths`, read for nodes
-        # another file declares (issue #3271).
+        # Mirrors CYPHER_FOREIGN_MEMBER_PATHS[_BY_PATH]: the subtree the
+        # re-parse delete walks from each of the project's modules (or
+        # file-owned nodes when structure edges are off) at `paths`, read for
+        # nodes another file declares (issue #3271, #3839).
+        allowed = (
+            {label.value for label in cs.FILE_OWNED_NODE_LABELS}
+            if by_path
+            else {_MODULE_LABEL}
+        )
         found: set[str] = set()
-        for modules in self._modules_at_paths(paths).values():
-            for module in modules:
-                qn = _text(self.nodes[module].get(cs.KEY_QUALIFIED_NAME))
-                if qn is None or not (
-                    qn == project_name
-                    or (project_prefix is not None and qn.startswith(project_prefix))
-                ):
-                    continue
-                for child in self._reachable(module, _MODULE_SUBTREE_RELS):
-                    child_path = _text(self.nodes.get(child, {}).get(cs.KEY_PATH))
-                    if child_path is not None and child_path not in paths:
-                        found.add(child_path)
+        if by_path:
+            roots: Iterable[_NodeId] = (
+                node
+                for node, props in self.nodes.items()
+                if node[0] in allowed and props.get(cs.KEY_PATH) in paths
+            )
+        else:
+            roots = (
+                module
+                for modules in self._modules_at_paths(paths).values()
+                for module in modules
+            )
+        for root in roots:
+            qn = _text(self.nodes[root].get(cs.KEY_QUALIFIED_NAME))
+            if qn is None or not (
+                qn == project_name
+                or (project_prefix is not None and qn.startswith(project_prefix))
+            ):
+                continue
+            for child in self._reachable(root, _MODULE_SUBTREE_RELS):
+                child_path = _text(self.nodes.get(child, {}).get(cs.KEY_PATH))
+                if child_path is not None and child_path not in paths:
+                    found.add(child_path)
         return [{cs.KEY_PATH: path} for path in sorted(found)]
 
     def _member_owner_rows(
@@ -3525,16 +3574,23 @@ class _StatefulIngestor:
         paths: set[str],
         project_name: str | None,
         project_prefix: str | None,
+        *,
+        by_path: bool = False,
     ) -> list[ResultRow]:
-        # Mirrors CYPHER_MEMBER_OWNER_PATHS: the project's modules elsewhere
-        # whose subtree holds a node declared at one of `paths`, each with
-        # the file that declares it.
+        # Mirrors CYPHER_MEMBER_OWNER_PATHS[_BY_PATH]: the project's modules
+        # (or file-owned nodes) elsewhere whose subtree holds a node declared
+        # at one of `paths`, each with the file that declares it.
+        allowed = (
+            {label.value for label in cs.FILE_OWNED_NODE_LABELS}
+            if by_path
+            else {_MODULE_LABEL}
+        )
         found: set[tuple[str, str]] = set()
         for (label, uid), props in self.nodes.items():
             module_path = _text(props.get(cs.KEY_PATH))
             qn = _text(props.get(cs.KEY_QUALIFIED_NAME))
             if (
-                label != _MODULE_LABEL
+                label not in allowed
                 or module_path is None
                 or module_path in paths
                 or qn is None
@@ -3559,9 +3615,13 @@ class _StatefulIngestor:
         project_name: str | None,
         project_prefix: str | None,
         nested_projects: PropertyValue = None,
+        *,
+        by_path: bool = False,
     ) -> None:
         self._delete_owned(
-            self._module_subtree(path, project_name, project_prefix, nested_projects)
+            self._module_subtree(
+                path, project_name, project_prefix, nested_projects, by_path=by_path
+            )
         )
 
     def _set_unresolved_references(self, params: PropertyDict) -> None:
@@ -3584,7 +3644,9 @@ class _StatefulIngestor:
         # each of the paths, taken together.
         self._delete_owned(self._module_subtrees(params))
 
-    def _module_subtrees(self, params: PropertyDict) -> set[_NodeId]:
+    def _module_subtrees(
+        self, params: PropertyDict, *, by_path: bool = False
+    ) -> set[_NodeId]:
         # `_module_subtree` at each of `$paths`, together: the modules are
         # found in one pass over the nodes, and the project's scope read
         # once, not once a path.
@@ -3599,14 +3661,20 @@ class _StatefulIngestor:
             _text(params.get(cs.KEY_PROJECT_PREFIX)),
             params.get(cs.KEY_NESTED_PROJECTS),
         )
-        return self._scoped_subtree(
-            (
+        if by_path:
+            owned_labels = {label.value for label in cs.FILE_OWNED_NODE_LABELS}
+            roots: Iterable[_NodeId] = (
+                (node_label, uid)
+                for (node_label, uid), props in self.nodes.items()
+                if node_label in owned_labels and props.get(cs.KEY_PATH) in paths
+            )
+        else:
+            roots = (
                 module
                 for modules in self._modules_at_paths(paths).values()
                 for module in modules
-            ),
-            in_scope,
-        )
+            )
+        return self._scoped_subtree(roots, in_scope)
 
     def _delete_owned(self, doomed: set[_NodeId]) -> None:
         # Mirrors CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS: the flows between
@@ -3647,12 +3715,15 @@ class _StatefulIngestor:
             key=repr,
         )
 
-    def _module_resource_flow_rows(self, params: PropertyDict) -> list[ResultRow]:
+    def _module_resource_flow_rows(
+        self, params: PropertyDict, *, by_path: bool = False
+    ) -> list[ResultRow]:
         doomed = self._module_subtree(
             params.get(cs.KEY_PATH),
             _text(params.get(cs.KEY_PROJECT_NAME)),
             _text(params.get(cs.KEY_PROJECT_PREFIX)),
             params.get(cs.KEY_NESTED_PROJECTS),
+            by_path=by_path,
         )
         rows: list[ResultRow] = []
         for edge in self._scoped_resource_flows(doomed):
@@ -3682,6 +3753,8 @@ class _StatefulIngestor:
         project_name: str | None,
         project_prefix: str | None,
         nested_projects: PropertyValue = None,
+        *,
+        by_path: bool = False,
     ) -> set[_NodeId]:
         # Scoped like the real query: another project in the shared graph can
         # hold the same relative path, and only a module whose qn is the
@@ -3690,8 +3763,17 @@ class _StatefulIngestor:
         # project whose name extends this one (`svc.v2` under `svc`) matches
         # that prefix too, and its modules are excluded like the real query's
         # `$nested_projects` clause does (issue #1985).
+        if by_path:
+            owned_labels = {label.value for label in cs.FILE_OWNED_NODE_LABELS}
+            roots: Iterable[_NodeId] = (
+                (node_label, uid)
+                for (node_label, uid), props in self.nodes.items()
+                if node_label in owned_labels and props.get(cs.KEY_PATH) == path
+            )
+        else:
+            roots = self._nodes_at_path(_MODULE_LABEL, path)
         return self._scoped_subtree(
-            self._nodes_at_path(_MODULE_LABEL, path),
+            roots,
             self._module_scope(project_name, project_prefix, nested_projects),
         )
 

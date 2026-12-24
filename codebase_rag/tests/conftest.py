@@ -209,7 +209,10 @@ def module_delete_paths(write_calls: Iterable[Any]) -> list[str]:
         if not write.args:
             continue
         query, params = write.args[0], write.args[1] if len(write.args) > 1 else {}
-        if query == rag_cs.CYPHER_DELETE_MODULE:
+        if query in (
+            rag_cs.CYPHER_DELETE_MODULE,
+            rag_cs.CYPHER_DELETE_FILE_DEFINITIONS,
+        ):
             paths.append(params[rag_cs.KEY_PATH])
         elif query == rag_cs.CYPHER_DELETE_MODULES:
             paths.extend(params[rag_cs.CYPHER_PARAM_PATHS])
@@ -218,7 +221,11 @@ def module_delete_paths(write_calls: Iterable[Any]) -> list[str]:
 
 def is_module_delete(query: str) -> bool:
     """Whether `query` deletes module subtrees, one or a batch."""
-    return query in (rag_cs.CYPHER_DELETE_MODULE, rag_cs.CYPHER_DELETE_MODULES)
+    return query in (
+        rag_cs.CYPHER_DELETE_MODULE,
+        rag_cs.CYPHER_DELETE_MODULES,
+        rag_cs.CYPHER_DELETE_FILE_DEFINITIONS,
+    )
 
 
 def _toggle_native_walk(
