@@ -51,6 +51,7 @@ from .cpp.function_values import (
     c_function_value_identifiers,
     local_enumerator_names,
 )
+from .cpp.pointer_calls import PointerCalls
 from .cpp.type_inference import CppTypeInferenceEngine
 from .csharp import type_inference as csharp_ti
 from .csharp import utils as csharp_utils
@@ -3072,6 +3073,7 @@ class CallProcessor:
         "js_symbol_member_types",
         "_js_proto_evidence_cache",
         "_overload_arities",
+        "_pointer_calls",
         "_c_file_scopes",
         "_c_include_closures",
         "_js_factory_classes",
@@ -3176,6 +3178,7 @@ class CallProcessor:
         # What each C/C++ source declares at file scope, read when a bare
         # function name in C resolves outside its own file (issue #2529).
         self._c_file_scopes: dict[str, CFileScope] = {}
+        self._pointer_calls = PointerCalls(self._c_include_closure)
         # The repo headers each C/C++ file includes, directly or through
         # another header (#2593 review).
         self._c_include_closures: dict[str, frozenset[str]] = {}
@@ -3281,6 +3284,16 @@ class CallProcessor:
                 cached = (site, call_site_properties(site))
                 self._site_cache = cached
             properties = {**cached[1], **properties} if properties else dict(cached[1])
+        # The generic callback pass can also find a C++ std::function
+        # argument. Keep the pointer site's non-exact verdict there.
+        if (
+            properties
+            and cs.KEY_VIA_PARAM in properties
+            and isinstance(line := properties.get(cs.KEY_LINE), int)
+            and isinstance(col := properties.get(cs.KEY_COL), int)
+            and (from_spec[2], to_spec[2], line, col) in self._pointer_calls.dispatched
+        ):
+            return
         if rel_type in _RESOLVED_RELS:
             properties = {**(properties or {}), cs.KEY_RESOLUTION: self._resolution}
         if properties:
@@ -3644,13 +3657,19 @@ class CallProcessor:
         # name or positional index and resolved by
         # finalize_callable_field_bindings after every file's ctor metadata
         # (param order + param->attribute renames) is collected.
-        if language != cs.SupportedLanguage.PYTHON:
+        if (
+            language != cs.SupportedLanguage.PYTHON
+            and language not in _C_FAMILY_LANGUAGES
+        ):
             return
-        sites = self._field_sites[file_path] = []
         try:
             module_qn = self._module_qn(
                 file_path, cached_relative_path(file_path, self.repo_path)
             )
+            if language in _C_FAMILY_LANGUAGES:
+                self._pointer_calls.collect(module_qn, root_node)
+                return
+            sites = self._field_sites[file_path] = []
             self._collect_ctor_field_metadata(root_node, module_qn)
             call_nodes = (
                 func_class_captures_cache[file_path].get(cs.CAPTURE_CALL)
@@ -3698,9 +3717,13 @@ class CallProcessor:
                 sites.append((callee[1], key, bound[1]))
 
     def finalize_callable_field_bindings(self) -> None:
+        self._pointer_calls.bind(self._c_function_value_targets)
         self._resolver.rebuild_field_bindings(
             site for sites in self._field_sites.values() for site in sites
         )
+
+    def pointer_modules(self) -> tuple[set[str], set[str]]:
+        return set(self._pointer_calls.units), self._pointer_calls.participants
 
     def _collect_ctor_field_metadata(self, root_node: Node, module_qn: str) -> None:
         # For every class in this file, record the ordered ctor param names
@@ -7593,6 +7616,27 @@ class CallProcessor:
         # label the previous call node left behind (issue #1526).
         self._resolver.last_resolution = cs.EdgeResolution.EXACT
         self._resolver.last_bound_member = None
+        if (
+            ctx.language in _C_FAMILY_LANGUAGES
+            and call_node.type == cs.TS_CPP_CALL_EXPRESSION
+            and (
+                targets := self._pointer_calls.targets.get(
+                    (ctx.module_qn, call_node.start_byte, call_node.end_byte)
+                )
+            )
+        ):
+            self._resolution = cs.EdgeResolution.HEURISTIC
+            row, col = call_node.start_point
+            for target in targets:
+                self._pointer_calls.dispatched.add(
+                    (ctx.caller_qn, target, row + 1, col)
+                )
+                self._emit_rel(
+                    ctx.caller_spec,
+                    cs.RelationshipType.CALLS,
+                    (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, target),
+                )
+            return
         if self._ingest_nameless_call(ctx, call_node):
             return
         call_name = self._scan_call_name(ctx, call_node)
@@ -17484,6 +17528,7 @@ class CallProcessor:
         # state: the receiver-binding index, the symbol index, and the
         # prototype-evidence memo. A reused updater's next pass re-parses
         # files and must rebuild each from the fresh trees.
+        self._pointer_calls = PointerCalls(self._c_include_closure)
         self._js_file_receiver_bindings.clear()
         self.js_symbol_constants.clear()
         self._js_symbol_assignments.clear()

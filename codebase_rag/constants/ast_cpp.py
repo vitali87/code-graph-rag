@@ -262,6 +262,7 @@ CPP_NAMESPACE_SCOPE_TYPES = frozenset(
     {TS_CPP_TRANSLATION_UNIT, TS_CPP_DECLARATION_LIST, TS_CPP_LINKAGE_SPECIFICATION}
 )
 TS_CPP_CALL_EXPRESSION = "call_expression"
+TS_CPP_ASSIGNMENT_EXPRESSION = "assignment_expression"
 TS_CPP_FIELD_EXPRESSION = "field_expression"
 TS_CPP_SUBSCRIPT_EXPRESSION = "subscript_expression"
 TS_CPP_NEW_EXPRESSION = "new_expression"
@@ -355,6 +356,7 @@ CPP_FREE_FUNCTION_DECLARATION_TYPES = frozenset(
 )
 # `return {args};` -- a braced construction of the declared return type.
 TS_CPP_INITIALIZER_LIST = "initializer_list"
+TS_CPP_INITIALIZER_PAIR = "initializer_pair"
 TS_CPP_FOR_RANGE_LOOP = "for_range_loop"
 TS_CPP_FOR_STATEMENT = "for_statement"
 TS_CPP_IF_STATEMENT = "if_statement"
