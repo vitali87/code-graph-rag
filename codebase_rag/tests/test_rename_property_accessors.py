@@ -301,3 +301,216 @@ def test_the_reindexed_names_keep_a_method_signature() -> None:
     assert reindexed_names(["p.Bank.balance(Map.Entry)@10"]) == [
         ("p.Bank.balance(Map.Entry)@10", "p.Bank.balance(Map.Entry)")
     ]
+
+
+DESCRIPTORS = """class reify:
+    def __init__(self, fn):
+        self.fn = fn
+
+    def __get__(self, obj, cls=None):
+        return self.fn(obj)
+
+
+class classproperty:
+    def __init__(self, fn):
+        self.fn = fn
+
+    def __get__(self, obj, cls=None):
+        return self.fn(cls)
+"""
+CART = """import functools
+from functools import cached_property as cached
+from descr import classproperty, reify
+
+
+class Cart:
+    @property
+    def a(self):
+        return 1
+
+    @functools.cached_property
+    def b(self):
+        return 2
+
+    @cached
+    def c(self):
+        return 3
+
+    @reify
+    def d(self):
+        return 4
+
+    @classproperty
+    def e(cls):
+        return 5
+"""
+SHOP = """from cart import Cart
+
+
+def total():
+    c = Cart()
+    return c.a + c.b + c.c + c.d + Cart.e
+"""
+
+
+def test_rename_descriptor_updates_the_read_across_modules(tmp_path: Path) -> None:
+    store, updater = _indexed(
+        tmp_path, {"cart.py": CART, "descr.py": DESCRIPTORS, "shop.py": SHOP}
+    )
+    assert {
+        target
+        for _, caller, edge, _, target, _ in store.keyed_edges
+        if caller == f"{PROJECT}.shop.total" and edge == cs.RelationshipType.CALLS
+    } == {f"{PROJECT}.cart.Cart.{member}" for member in "abcde"}
+    report = rename(
+        tmp_path,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.cart.Cart.d",
+        "dd",
+        reingest=updater.reingest,
+    )
+    assert report.applied, report.message
+    assert (tmp_path / "shop.py").read_text() == SHOP.replace("c.d", "c.dd")
+    assert (tmp_path / "cart.py").read_text() == CART.replace("def d(", "def dd(")
+    for name in ("a", "b", "c", "dd", "e"):
+        qn = f"{PROJECT}.cart.Cart.{name}"
+        assert store.nodes[cs.NodeLabel.METHOD, qn][cs.KEY_IS_PROPERTY]
+        assert updater.function_registry.is_property(qn)
+
+
+def test_decorator_definition_wins_over_spelling(tmp_path: Path) -> None:
+    source = """from enum import property as ep
+from types import DynamicClassAttribute as dyn
+from sqlalchemy.util import memoized_property as memo
+from exported import exported_descriptor as alias
+
+class cached_property:
+    def __get__(self, instance, owner): pass
+    def __call__(self): pass
+
+class A:
+    @ep
+    def label(self): pass
+    @dyn
+    def dynamic(self): pass
+    @memo
+    def sql(self): pass
+    @alias
+    def custom(self): pass
+    @cached_property
+    def method(self): pass
+"""
+    _, updater = _indexed(
+        tmp_path,
+        {
+            "m.py": source,
+            "exported.py": "from z import renamed as exported_descriptor\n",
+            "z.py": DESCRIPTORS.replace("reify", "renamed"),
+        },
+    )
+    assert {
+        name
+        for name in ("label", "dynamic", "sql", "custom", "method")
+        if updater.function_registry.is_property(f"{PROJECT}.m.A.{name}")
+    } == {"label", "dynamic", "sql", "custom"}
+
+
+def test_descriptor_return_type_selects_the_method_on_its_result(
+    tmp_path: Path,
+) -> None:
+    source = """from functools import cached_property as cached
+
+class Item:
+    def cost(self): return 1
+
+class Other:
+    def cost(self): return 2
+
+class Cart:
+    @cached
+    def item(self) -> Item: return Item()
+
+    def total(self): return self.item.cost()
+"""
+    store, _ = _indexed(tmp_path, {"cart.py": source})
+    assert {
+        target
+        for _, caller, edge, _, target, _ in store.keyed_edges
+        if caller == f"{PROJECT}.cart.Cart.total" and edge == cs.RelationshipType.CALLS
+    } == {f"{PROJECT}.cart.Cart.item", f"{PROJECT}.cart.Item.cost"}
+
+
+def test_descriptor_subclassing_external_property_base(tmp_path: Path) -> None:
+    # Greptile P1, PR #4087: a project class inheriting from an external
+    # descriptor base (e.g., `functools.cached_property` or `property`, even
+    # through an alias or re-export) must still mark decorated getters as
+    # properties unless it defines `__call__`.
+    source = """from functools import cached_property as Base
+from compat import CompatBase
+
+class cached_property(Base):
+    pass
+
+class CustomProp(property):
+    pass
+
+class DeepProp(CustomProp):
+    pass
+
+class ReexportedProp(CompatBase):
+    pass
+
+class CallableSub(Base):
+    def __call__(self):
+        pass
+
+class Plain:
+    pass
+
+class PlainSub(Plain):
+    pass
+
+class Item:
+    def cost(self): return 1
+
+class Cart:
+    @cached_property
+    def a(self) -> Item: return Item()
+
+    @DeepProp
+    def b(self) -> Item: return Item()
+
+    @ReexportedProp
+    def c(self) -> Item: return Item()
+
+    @CallableSub
+    def not_prop_callable(self): return 1
+
+    @PlainSub
+    def not_prop_plain(self): return 2
+
+    def total(self): return self.a.cost() + self.b.cost() + self.c.cost()
+"""
+    store, updater = _indexed(
+        tmp_path,
+        {
+            "compat.py": "from functools import cached_property as CompatBase\n",
+            "cart.py": source,
+        },
+    )
+    assert {
+        name
+        for name in ("a", "b", "c", "not_prop_callable", "not_prop_plain")
+        if updater.function_registry.is_property(f"{PROJECT}.cart.Cart.{name}")
+    } == {"a", "b", "c"}
+    assert {
+        target
+        for _, caller, edge, _, target, _ in store.keyed_edges
+        if caller == f"{PROJECT}.cart.Cart.total" and edge == cs.RelationshipType.CALLS
+    } == {
+        f"{PROJECT}.cart.Cart.a",
+        f"{PROJECT}.cart.Cart.b",
+        f"{PROJECT}.cart.Cart.c",
+        f"{PROJECT}.cart.Item.cost",
+    }

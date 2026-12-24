@@ -2486,30 +2486,32 @@ fn js_ts_index_tuple<'py>(
 
 /// A module's import tables as they cross to Python (see
 /// `js_ts::imports::Imports`): the map, each binding's site `(local,
-/// site, alias, imported)`, the bare and package imports, the side-effect
-/// imports `(target, site)`, the unresolved specifiers and the edges the
-/// missing patterns defer.
+/// site, alias, imported)`, the bare and package imports, the imports that
+/// bind no local name `(target, site, alias, imported)`, the unresolved
+/// specifiers and the edges the missing patterns defer.
 type JsTsImportsTuple = (
     Vec<(String, String)>,
     Vec<(String, SiteTuple, Option<String>, Option<String>)>,
     Vec<String>,
     Vec<String>,
-    Vec<(String, SiteTuple)>,
+    Vec<(String, SiteTuple, Option<String>, Option<String>)>,
     Vec<String>,
     Vec<String>,
 );
 
 fn js_ts_imports_tuple(imports: js_ts_imports::Imports) -> JsTsImportsTuple {
+    let named = |sites: Vec<(String, js_ts_imports::ImportSite)>| {
+        sites
+            .into_iter()
+            .map(|(name, site)| (name, site.site, site.alias, site.imported))
+            .collect()
+    };
     (
         imports.mapping,
-        imports
-            .sites
-            .into_iter()
-            .map(|(local, site)| (local, site.site, site.alias, site.imported))
-            .collect(),
+        named(imports.sites),
         imports.bare,
         imports.package,
-        imports.side_effects,
+        named(imports.unbound),
         imports.unresolved,
         imports.missing,
     )

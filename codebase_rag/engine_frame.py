@@ -442,14 +442,15 @@ type RawJsTsExtras = tuple[
 type RawJsTsParent = tuple[str, RawSite, str | None]
 type RawJsTsClass = tuple[str, str, bool, list[RawJsTsParent], list[RawJsTsParent]]
 # A module's import tables: the map, each binding's site `(local, site,
-# alias, imported)`, the bare and package imports, the side-effect imports
-# `(target, site)`, the unresolved specifiers and the missing patterns' edges.
+# alias, imported)`, the bare and package imports, the imports that bind no
+# local name `(target, site, alias, imported)`, the unresolved specifiers and
+# the missing patterns' edges.
 type RawJsTsImports = tuple[
     list[tuple[str, str]],
     list[tuple[str, RawSite, str | None, str | None]],
     list[str],
     list[str],
-    list[tuple[str, RawSite]],
+    list[tuple[str, RawSite, str | None, str | None]],
     list[str],
     list[str],
 ]

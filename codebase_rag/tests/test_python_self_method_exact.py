@@ -19,10 +19,24 @@ from codebase_rag import constants as cs
 from codebase_rag.editing.rename import QueryFn, rename
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.py.receiver_rebinding import receiver_annotation
+from codebase_rag.parsers.py.utils import class_object_target
 from codebase_rag.tests.test_rename_op import RecordedGraph, _index, _write
 from codebase_rag.types_defs import PropertyParams, ResultRow
 
 FILES = {
+    "class_object.py": (
+        "import typing\n"
+        "class BaseObject:\n"
+        "    @classmethod\n"
+        "    def make_object(cls): pass\n"
+        "    @classmethod\n"
+        '    def run(cls: type["BaseObject"]): return cls.make_object()\n'
+        "    @classmethod\n"
+        "    def create(cls: typing.Type[BaseObject]): return cls.make_object()\n"
+        "class ChildObject(BaseObject):\n"
+        "    @classmethod\n"
+        "    def make_object(cls): pass\n"
+    ),
     # Python resolves `self.m()` in D along D's C3 MRO, D, B, A, C: A.m,
     # though a breadth-first walk of the bases meets C first (Greptile, PR
     # #2908).
@@ -346,3 +360,114 @@ def test_annotated_and_static_receivers_bind_and_dispatch(
         )
         assert call is not None
         assert receiver_annotation(call, "cls") == named, annotation
+
+
+def test_class_object_annotations_keep_override_dispatch(graph: RecordedGraph) -> None:
+    for method in ("run", "create"):
+        assert _calls(graph, f"class_object.BaseObject.{method}") == {
+            "class_object.BaseObject.make_object": "exact",
+            "class_object.ChildObject.make_object": "exact",
+        }
+
+
+def test_class_object_targets_respect_imports_and_reject_other_wrappers() -> None:
+    assert class_object_target("t.Type[pkg.A]", {"t": "typing"}) == "pkg.A"
+    assert class_object_target("ClassOf[A]", {"ClassOf": "typing.Type"}) == "A"
+    assert class_object_target("Type[A]", {"Type": "custom.Type"}) is None
+    assert class_object_target("Type[A]", {}) is None
+    assert class_object_target("Type[A]", {"*typing": "typing"}) == "A"
+    assert (
+        class_object_target(
+            "Type[A]", {"*typing": "typing"}, is_defined=lambda name: name == "Type"
+        )
+        is None
+    )
+    assert (
+        class_object_target("type[A]", {}, is_defined=lambda name: name == "type")
+        is None
+    )
+    assert class_object_target("type[A, B]", {}) is None
+    assert class_object_target("list[A]", {}) is None
+
+
+def test_class_object_call_does_not_hit_instance_dunder_call(tmp_path: Path) -> None:
+    # Greptile P1, PR #4033: calling `factory()` on `factory: type[A]` constructs
+    # `A`, not `A.__call__`; an instance parameter still calls `A.__call__`.
+    root = tmp_path / "factory_call"
+    _write(
+        root,
+        "mod.py",
+        "class A:\n"
+        "    def __call__(self): return 1\n"
+        "def build(factory: type[A]):\n"
+        "    return factory()\n"
+        "def invoke(inst: A):\n"
+        "    return inst()\n",
+    )
+    recorded = _index(root, MagicMock())
+    assert "mod.A.__call__" not in _calls(recorded, "mod.build")
+    assert _calls(recorded, "mod.invoke").get("mod.A.__call__") == "exact"
+
+
+def test_shadowed_type_wrapper_does_not_target_inner_class(tmp_path: Path) -> None:
+    # Greptile P1, PR #4033: a module-defined `class Type(Generic[T])` must not
+    # be unwrapped to its type argument `A` when resolving `x.send()`.
+    root = tmp_path / "custom_wrapper"
+    _write(
+        root,
+        "mod.py",
+        "from typing import Generic, TypeVar\n"
+        "T = TypeVar('T')\n"
+        "class Type(Generic[T]):\n"
+        "    def send(self): return 1\n"
+        "class A:\n"
+        "    def send(self): return 2\n"
+        "def run(x: Type[A]):\n"
+        "    return x.send()\n",
+    )
+    recorded = _index(root, MagicMock())
+    assert "mod.A.send" not in _calls(recorded, "mod.run")
+
+
+def test_class_object_property_read_does_not_call_getter(tmp_path: Path) -> None:
+    # Codex P2, PR #4033: reading `cls.value` on `cls: type[A]` returns the
+    # property descriptor object without executing the getter; reading on an
+    # instance still resolves the getter.
+    root = tmp_path / "class_prop"
+    _write(
+        root,
+        "mod.py",
+        "class A:\n"
+        "    @property\n"
+        "    def value(self): return 1\n"
+        "def read_cls(cls: type[A]):\n"
+        "    return cls.value\n"
+        "def read_inst(inst: A):\n"
+        "    return inst.value\n",
+    )
+    recorded = _index(root, MagicMock())
+    assert "mod.A.value" not in _calls(recorded, "mod.read_cls")
+    assert _calls(recorded, "mod.read_inst").get("mod.A.value") == "exact"
+
+
+def test_star_imported_type_rebound_by_assignment_does_not_unwrap(
+    tmp_path: Path,
+) -> None:
+    # CodeRabbit Minor, PR #4033: `from typing import *; Type = MyGeneric`
+    # rebinds `Type` at module level, so `x: Type[A]` must not unwrap to `A`.
+    root = tmp_path / "rebound_star"
+    _write(
+        root,
+        "mod.py",
+        "from typing import *\n"
+        "T = TypeVar('T')\n"
+        "class MyGeneric(Generic[T]):\n"
+        "    def send(self): return 1\n"
+        "Type = MyGeneric\n"
+        "class A:\n"
+        "    def send(self): return 2\n"
+        "def run(x: Type[A]):\n"
+        "    return x.send()\n",
+    )
+    recorded = _index(root, MagicMock())
+    assert "mod.A.send" not in _calls(recorded, "mod.run")
