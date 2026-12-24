@@ -12,7 +12,12 @@ from ...types_defs import FunctionRegistryTrieProtocol, NodeType, SimpleNameLook
 from ...utils import qn_markers
 from ..import_processor import ImportProcessor
 from ..utils import follow_reexports, safe_decode_text
-from .utils import resolve_class_name, resolve_dotted_class
+from .utils import (
+    class_object_target,
+    module_assigns_name,
+    resolve_class_name,
+    resolve_dotted_class,
+)
 
 # An inline receiver is handed to the expression rules only when its text can
 # be one: an operator, `or`/`and`, or a conditional. Everything else keeps the
@@ -63,6 +68,10 @@ if TYPE_CHECKING:
         def _find_function_ast_node(self, fn_qn: str) -> Node | None: ...
 
         def shadowed_import_names(
+            self, caller: Node, module_qn: str
+        ) -> frozenset[str]: ...
+
+        def shadowed_local_names(
             self, caller: Node, module_qn: str
         ) -> frozenset[str]: ...
 
@@ -119,6 +128,10 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
             and func_node.text is not None
             and (callee := safe_decode_text(func_node))
         ):
+            if scope is not None and callee in self.shadowed_local_names(
+                scope, module_qn
+            ):
+                return None
             if self._names_a_lone_class(callee, module_qn):
                 return callee
             # A lowercase callee is a free-function factory: type from its
@@ -650,9 +663,28 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
         method_name = parts[-1]
         return self._resolve_class_method(potential_class, method_name, module_qn)
 
+    def _is_defined_in_module(self, name: str, module_qn: str) -> bool:
+        if f"{module_qn}{cs.SEPARATOR_DOT}{name}" in self.function_registry:
+            return True
+        file_path = self.module_qn_to_file_path.get(module_qn)
+        if not file_path or not (entry := self.ast_cache.load(file_path)):
+            return False
+        root_node, language = entry
+        return language == cs.SupportedLanguage.PYTHON and module_assigns_name(
+            root_node, name
+        )
+
     def _resolve_class_method(
         self, class_name: str, method_name: str, module_qn: str
     ) -> str | None:
+        if "[" in class_name:
+            imports = self.import_processor.import_mapping.get(module_qn, {})
+            if target := class_object_target(
+                class_name,
+                imports,
+                is_defined=lambda name: self._is_defined_in_module(name, module_qn),
+            ):
+                class_name = target
         # A receiver typed with a full class qn (`self`, seeded from the
         # enclosing class, issue #1901) is looked up as it is; a bare name
         # goes through the module, the imports and the simple-name index.

@@ -31,10 +31,17 @@ class PythonJediFrontend:
         repo_path: Path,
         files: Sequence[Path],
         rescued_files: frozenset[str] = frozenset(),
+        exclude_paths: frozenset[str] | None = None,
+        unignore_paths: frozenset[str] | None = None,
     ) -> SemanticFacts:
         # Handed the files the walk parsed, rescued ones included.
         del rescued_files
-        return run_python_frontend(repo_path, list(files))
+        return run_python_frontend(
+            repo_path,
+            list(files),
+            exclude_paths=exclude_paths,
+            unignore_paths=unignore_paths,
+        )
 
 
 register_frontend(PythonJediFrontend())
