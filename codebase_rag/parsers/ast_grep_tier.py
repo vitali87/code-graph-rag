@@ -490,7 +490,11 @@ class AstGrepTier:
         if config.ast_grep_id == instances.HASKELL:
             instances.include_signatures(root, declarations)
         placed = (
-            place_declarations(declarations, module_qn)
+            place_declarations(
+                declarations,
+                module_qn,
+                ruby=config.ast_grep_id == ast_grep_ruby.LANGUAGE,
+            )
             if config.scoped_names
             else place_flat(declarations, module_qn)
         )
