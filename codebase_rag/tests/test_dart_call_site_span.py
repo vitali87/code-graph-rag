@@ -146,3 +146,67 @@ def test_the_dart_definition_is_still_in_the_plan(
     )
 
     assert [s for s in report.sites if s.kind == "definition" and s.line == 1]
+
+
+def test_dart_null_assertions_keep_the_receiver_and_site(tmp_path: Path) -> None:
+    root = tmp_path / "assertions"
+    source = """class Repo { String load() => 'user'; }
+class Other { String load() => 'other'; }
+class Holder {
+  Repo? repo;
+  String viaField() => repo!.load();
+}
+class Widget { Holder? holder; }
+Repo? provide() => Repo();
+String local() { Repo? r = provide(); return r!.load(); }
+String param(Repo? r) => r!.load();
+String field(Holder widget) => widget.repo!.load();
+String chain(Holder? h) => h!.repo!.load();
+String nested(Widget? w) => w!.holder!.repo!.load();
+String result() => provide()!.load();
+String aware(Repo? r) => r?.load() ?? '';
+String other(Other? r) => r!.load();
+String index(List<Repo?> rs) => rs[0]!.load();
+"""
+    _write(root, "app.dart", source)
+    graph = _index(root, MagicMock())
+    assert {
+        (src.rsplit(".", 1)[1], dst, props["resolution"])
+        for src, rel, dst, props in graph.edges
+        if rel == "CALLS" and dst.endswith(".load")
+    } == {
+        *(
+            (name, "assertions.app.Repo.load", "exact")
+            for name in (
+                "viaField",
+                "local",
+                "param",
+                "field",
+                "chain",
+                "nested",
+                "result",
+                "aware",
+            )
+        ),
+        ("other", "assertions.app.Other.load", "exact"),
+    }
+    for line, start, end in _call_sites(graph, ".Repo.load"):
+        assert source.splitlines()[line - 1][start:end] == "load()"
+
+
+def test_dart_rename_preserves_null_assertions(tmp_path: Path) -> None:
+    root = tmp_path / "assertions"
+    _write(
+        root,
+        "app.dart",
+        """class Repo { String load() => 'user'; }
+class Holder { Repo? repo; }
+String call(Holder? holder) => holder!.repo!.load();
+""",
+    )
+    graph = _index(root, MagicMock())
+    report = rename(
+        root, _fetch(graph), graph.project, "assertions.app.Repo.load", "fetch"
+    )
+    assert report.applied, report.message
+    assert "holder!.repo!.fetch()" in (root / "app.dart").read_text()
