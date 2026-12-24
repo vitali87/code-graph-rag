@@ -45,6 +45,7 @@ from codebase_rag.parsers.field_nodes import PendingFieldType
 from codebase_rag.parsers.import_processor import ImportProcessor
 from codebase_rag.parsers.parameter_nodes import PendingParameterType
 from codebase_rag.parsers.string_call import CONFIG_FILENAME as STRING_CALL_CONFIG
+from codebase_rag.parsers.type_facts import TypeFacts
 from codebase_rag.tests.go_engine_corpus import generated_definition_sources
 from codebase_rag.tests.test_engine_go import _go_snippets
 from codebase_rag.tests.test_go_engine_definition_props import PROPS_CORNERS
@@ -213,7 +214,8 @@ def recorder(monkeypatch: pytest.MonkeyPatch) -> Recorder:
     def emit(
         self: DefinitionProcessor,
         restore_imports: Callable[[str], None] | None = None,
-        recover_facts: Callable[[PendingTypeFact], object] | None = None,
+        recover_facts: Callable[[PendingTypeFact], TypeFacts | None] | None = None,
+        resolve_java_type: Callable[[str, str], str | None] | None = None,
     ) -> int:
         made.facts.append(
             (
@@ -226,7 +228,7 @@ def recorder(monkeypatch: pytest.MonkeyPatch) -> Recorder:
                 ),
             )
         )
-        return real_emit(self, restore_imports, recover_facts)
+        return real_emit(self, restore_imports, recover_facts, resolve_java_type)
 
     def flush(self: ImportProcessor, known_module_paths: dict[str, str]) -> int:
         made.imports.append((self, list(self.deferred_import_edges)))

@@ -3469,6 +3469,7 @@ class GraphUpdater:
         typed = self.factory.definition_processor.emit_type_edges(
             self._restore_requeued_imports,
             self._recover_requeued_type_facts,
+            resolve_java_type=self.factory.type_inference.resolve_java_qualified_type,
         )
         if typed:
             logger.info(
