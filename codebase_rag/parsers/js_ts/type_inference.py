@@ -1308,6 +1308,8 @@ class JsTypeInferenceEngine:
         module_qn: str,
         language: cs.SupportedLanguage,
         static: bool,
+        *,
+        awaited: bool = False,
     ) -> str | None:
         """`path`: the callable's qn segments below its module, a method's
         last one following its class's path, a function's alone. `static`:
@@ -1320,13 +1322,17 @@ class JsTypeInferenceEngine:
             callable_node = _method_in_body(body, path[-1], static) if body else None
         if callable_node is None:
             return None
-        return self._chain_return_type(callable_node, module_qn, language)
+        return self._chain_return_type(
+            callable_node, module_qn, language, awaited=awaited
+        )
 
     def _chain_return_type(
         self,
         callable_node: ASTNode,
         module_qn: str,
         language: cs.SupportedLanguage,
+        *,
+        awaited: bool = False,
     ) -> str | None:
         """The class a call to this callable evaluates to, read in its own
         module, so the next hop of a fluent chain can bind (issue #2468).
@@ -1339,6 +1345,7 @@ class JsTypeInferenceEngine:
         """
         if any(
             child.type in cs.TS_CHAIN_OPAQUE_CALLABLE_KEYWORDS
+            and not (awaited and child.type == cs.TS_JS_ASYNC_KEYWORD)
             for child in callable_node.children
         ):
             return None
@@ -1347,7 +1354,9 @@ class JsTypeInferenceEngine:
             # A caller sees only the overloads, never the implementation's
             # own signature; `pick(1)` may be a B where the body builds an A.
             declared = {
-                self._declared_chain_type(annotation, this_value, module_qn)
+                self._declared_chain_type(
+                    annotation, this_value, module_qn, awaited=awaited
+                )
                 if (annotation := sig.child_by_field_name(cs.FIELD_RETURN_TYPE))
                 else None
                 for sig in signatures
@@ -1355,23 +1364,35 @@ class JsTypeInferenceEngine:
             return declared.pop() if len(declared) == 1 else None
         annotation = callable_node.child_by_field_name(cs.FIELD_RETURN_TYPE)
         if annotation is not None:
-            return self._declared_chain_type(annotation, this_value, module_qn)
+            return self._declared_chain_type(
+                annotation, this_value, module_qn, awaited=awaited
+            )
         return self._evident_return_class(
             callable_node, this_value, module_qn, language
         )
 
     def _declared_chain_type(
-        self, annotation: ASTNode, this_value: str | None, module_qn: str
+        self,
+        annotation: ASTNode,
+        this_value: str | None,
+        module_qn: str,
+        *,
+        awaited: bool = False,
     ) -> str | None:
         declared = next(iter(annotation.named_children), None)
         return (
-            self._chain_type_of(declared, this_value, module_qn)
+            self._chain_type_of(declared, this_value, module_qn, awaited=awaited)
             if declared is not None
             else None
         )
 
     def _chain_type_of(
-        self, declared: ASTNode, this_value: str | None, module_qn: str
+        self,
+        declared: ASTNode,
+        this_value: str | None,
+        module_qn: str,
+        *,
+        awaited: bool = False,
     ) -> str | None:
         if declared.type == "this_type":
             # The `this` type names an instance; TS allows it in no static.
@@ -1380,7 +1401,7 @@ class JsTypeInferenceEngine:
             # `Product | undefined` names its one class.
             member = _single_non_nullish_member(declared)
             return (
-                self._chain_type_of(member, this_value, module_qn)
+                self._chain_type_of(member, this_value, module_qn, awaited=awaited)
                 if member is not None
                 else None
             )
@@ -1394,6 +1415,19 @@ class JsTypeInferenceEngine:
         # `Builder<T>` is a Builder; an array-shaped generic is a container,
         # and `Promise<T>` names no first-party class.
         name = safe_decode_text(name_node)
+        if (
+            awaited
+            and name == "Promise"
+            and declared.type == cs.TS_GENERIC_TYPE
+            and ut.enclosing_type_declaration(name_node, name) is None
+            and not self._resolve_js_class_name(name, module_qn)
+        ):
+            args = declared.child_by_field_name(cs.TS_FIELD_TYPE_ARGUMENTS)
+            if not args or args.named_child_count != 1:
+                return None
+            return self._chain_type_of(
+                args.named_children[0], this_value, module_qn, awaited=True
+            )
         if not name or name in cs.TS_ARRAY_GENERIC_NAMES:
             return None
         return self._scoped_class(name_node, name, module_qn)

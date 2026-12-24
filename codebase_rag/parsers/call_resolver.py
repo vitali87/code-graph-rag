@@ -621,7 +621,7 @@ class CallResolver:
         self._php_fqcn_bases_cache: dict[str, list[str]] | None = None
         # {JS/TS callable qn: the class a call to it returns}, read off its
         # declaration on first use (issue #2468).
-        self._js_return_class_cache: dict[tuple[str, bool], str | None] = {}
+        self._js_return_class_cache: dict[tuple[str, bool, bool], str | None] = {}
         # {definition qn: recorded file path} for definitions an incremental
         # run rehydrated from the graph instead of re-parsing (shared ref).
         self.rehydrated_definition_paths = (
@@ -10703,14 +10703,18 @@ class CallResolver:
             return None
         return self._hop_return_type(callee_qn, language)
 
-    def _js_return_class(self, callable_qn: str, static: bool) -> str | None:
+    def _js_return_class(
+        self, callable_qn: str, static: bool, *, awaited: bool = False
+    ) -> str | None:
         # Only a class registered under the qn the declaring module resolved
         # counts: a name that module could not place is not looked up again
         # from the caller, where a same-named class may answer.
-        key = (callable_qn, static)
+        key = (callable_qn, static, awaited)
         if key in self._js_return_class_cache:
             return self._js_return_class_cache[key]
-        returned = self.type_inference.js_callable_return_type(callable_qn, static)
+        returned = self.type_inference.js_callable_return_type(
+            callable_qn, static, awaited=awaited
+        )
         if returned in _JS_RECEIVER_MARKERS:
             self._js_return_class_cache[key] = returned
             return returned

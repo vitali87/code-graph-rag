@@ -9182,6 +9182,19 @@ class CallProcessor:
             return None
         if (
             ctx.is_js_ts
+            and (member := call_node.child_by_field_name(cs.FIELD_FUNCTION))
+            and member.type == cs.TS_MEMBER_EXPRESSION
+            and (
+                obj := js_ts_utils.receiver_operand(
+                    member.child_by_field_name(cs.FIELD_OBJECT)
+                )
+            )
+            and obj.type == cs.TS_AWAIT_EXPRESSION
+        ):
+            owner = self._js_awaited_class(ctx, obj)
+            return self._js_declared_instance_member(owner, member) if owner else None
+        if (
+            ctx.is_js_ts
             and call_name.count(cs.SEPARATOR_DOT) == 1
             and self._js_hidden_class_receiver(
                 ctx, call_node, call_name, callee_info[1] if callee_info else None
@@ -9398,6 +9411,53 @@ class CallProcessor:
             return target
         return None
 
+    def _js_awaited_class(self, ctx: _CallScanContext, expression: Node) -> str | None:
+        """Read the fulfilled type of an awaited call in its factory's module."""
+        inner = next(
+            (n for n in expression.named_children if n.type != cs.TS_COMMENT), None
+        )
+        call = js_ts_utils.receiver_operand(inner)
+        if not call or call.type != cs.TS_CALL_EXPRESSION:
+            return None
+        func = js_ts_utils.receiver_operand(call.child_by_field_name(cs.FIELD_FUNCTION))
+        if not func or func.type not in (cs.TS_IDENTIFIER, cs.TS_MEMBER_EXPRESSION):
+            return None
+        name = (
+            js_ts_utils.extract_method_call(func)
+            if func.type == cs.TS_MEMBER_EXPRESSION
+            else safe_decode_text(func)
+        )
+        if not name:
+            return None
+        head, _, method = name.partition(cs.SEPARATOR_DOT)
+        js = self._resolver.type_inference.js_type_inference
+        if js._js_bound_by_enclosing_callable(func, head, ctx.language):
+            return None
+        target = self._js_module_binding(ctx.module_qn, head)
+        if target is None:
+            # A namespace import binds the module itself, so the awaited
+            # call is a free function reached through its exports.
+            modules = self._resolver.import_processor.import_mapping
+            namespace = modules.get(ctx.module_qn, {}).get(head)
+            if not namespace or not method:
+                return None
+            exported = self._resolver._try_resolve_js_namespace_member(
+                namespace, method, ctx.language
+            )
+            if not exported or exported[0] != NodeType.FUNCTION:
+                return None
+            return self._resolver._js_return_class(
+                exported[1], static=False, awaited=True
+            )
+        if method:
+            found = self._resolver._js_static_member_target(target, method)
+            if not found:
+                return None
+            target = found[1]
+        return self._resolver._js_return_class(
+            target, static=bool(method), awaited=True
+        )
+
     def _js_receiver_declaration(
         self, ctx: _CallScanContext | _JsValueContext, receiver: Node | None
     ) -> _ReceiverDeclaration | None:
@@ -9491,6 +9551,10 @@ class CallProcessor:
                 == cs.UNTYPED_SPAN_BINDING
             ):
                 return None
+            operand = js_ts_utils.receiver_operand(value)
+            if operand and operand.type == cs.TS_AWAIT_EXPRESSION:
+                if owner := self._js_awaited_class(ctx, operand):
+                    return _ReceiverDeclaration(owner, foreign=False)
             # A local assigned new Child().fluent() takes the same result
             # as an inline chain through that instance (#3099).
             if (
