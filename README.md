@@ -58,9 +58,7 @@ Code-Graph-RAG parses a multi-language codebase with Tree-sitter, sharpened by c
 ## Latest News 🔥
 
 <!-- SECTION:latest_news -->
-- **Rust Engine Enhancements**: Index Go on the Rust engine by default and read JS/TS definitions on the engine.
-- **Code Quality & Stability**: Eliminate main build flakes, resolve import issues, and address various test and CI race conditions.
-- **Feature Development**: Index structs, enums, and value types in Solidity, and support self-hosted ArcadeDB over Bolt.
+- **CodeQL Action**: Bump the codeql-action group across multiple directories with several updates.
 <!-- /SECTION:latest_news -->
 
 See [NEWS.md](NEWS.md) for the full history.
