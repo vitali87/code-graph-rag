@@ -461,8 +461,9 @@ class PythonWithBindingMixin(_WithBase):
         import_map = self.import_processor.import_mapping.get(module_qn, {})
         if len(parts) < 2 or parts[0] not in import_map:
             return None
+        pkg_roots = self.import_processor.python_dotted_package_roots.get(module_qn)
         rest = cs.SEPARATOR_DOT.join(parts[1:])
-        for base in dotted_head_bases(parts[0], module_qn, import_map):
+        for base in dotted_head_bases(parts[0], module_qn, import_map, pkg_roots):
             qn = follow_reexports(
                 f"{base}{cs.SEPARATOR_DOT}{rest}",
                 self.import_processor.import_mapping,

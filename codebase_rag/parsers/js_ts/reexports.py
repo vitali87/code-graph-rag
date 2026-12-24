@@ -11,7 +11,7 @@ followed: a barrel may import `foo` for its own use and export another `foo`.
 from __future__ import annotations
 
 from bisect import bisect_left
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -41,6 +41,7 @@ def follow_js_reexports(
     exports: Mapping[str, Mapping[str, JsExport]],
     module_paths: Mapping[str, Path],
     function_registry: FunctionRegistryTrieProtocol,
+    missing_files: Collection[str] = (),
 ) -> str:
     """Where the import of `qn` (`<module>.<name>`) leads through barrels.
 
@@ -50,7 +51,7 @@ def follow_js_reexports(
     known by no name.
     """
     return _ReexportWalk(
-        import_mapping, exports, module_paths, function_registry
+        import_mapping, exports, module_paths, function_registry, missing_files
     ).follow(qn)[0]
 
 
@@ -188,6 +189,7 @@ class _ReexportWalk:
         "_imports",
         "_exports",
         "_modules",
+        "_missing_files",
         "_registry",
         "_path",
         "_trail",
@@ -202,10 +204,12 @@ class _ReexportWalk:
         exports: Mapping[str, Mapping[str, JsExport]],
         module_paths: Mapping[str, Path],
         function_registry: FunctionRegistryTrieProtocol,
+        missing_files: Collection[str],
     ) -> None:
         self._imports = import_mapping
         self._exports = exports
         self._modules = module_paths
+        self._missing_files = missing_files
         self._registry = function_registry
         self._path: set[_Step] = set()
         # The steps entered, in order, and in place of a cut walk taken again
@@ -331,7 +335,11 @@ class _ReexportWalk:
 
     def _export(self, qn: str) -> tuple[_Step | None, _Walked]:
         module_qn, separator, name = qn.rpartition(cs.SEPARATOR_DOT)
-        if not separator:
+        # An explicit file specifier cannot name a directory index, even
+        # when a namespace, named export or star led us to it (#3661).
+        if not separator or (
+            module_qn in self._missing_files and module_qn not in self._modules
+        ):
             return None, _UNCUT
         barrel = js_ts_module_qn(module_qn, self._modules)
         if barrel is None:

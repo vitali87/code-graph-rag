@@ -2293,10 +2293,13 @@ class ImportProcessor:
         "csharp_global_static_imports",
         "csharp_global_usings",
         "java_static_imports",
+        "lua_returned_tables",
+        "lua_factory_delegates",
         "commonjs_direct_exports",
         "esm_default_exports",
         "conditional_imports",
         "python_import_rebinds",
+        "python_dotted_package_roots",
         "python_module_all",
         "python_binding_order",
         "python_runtime_exports",
@@ -2350,7 +2353,7 @@ class ImportProcessor:
         "_python_deferred_modules",
         "_emitted_py_runtime_edges",
         "_cpp_shadowed_include_sites",
-        "_js_side_effect_imports",
+        "_js_unbound_imports",
         "_dart_packages",
         "_rust_dir_listing",
         "_rust_entry_mod_decls",
@@ -2383,6 +2386,8 @@ class ImportProcessor:
         "rust_self_module_imports",
         "rust_restricted_use_names",
         "_rust_restricted_use_keys",
+        "rust_restricted_mod_names",
+        "_rust_restricted_mod_keys",
         "_rust_fn_scope_keys",
         "_rust_pending_mod_scope_uses",
         "_rust_mod_scope_registry",
@@ -2417,6 +2422,8 @@ class ImportProcessor:
         self.module_qn_to_file_path: dict[str, Path] = (
             module_qn_to_file_path if module_qn_to_file_path is not None else {}
         )
+        self.lua_returned_tables: dict[str, str] = {}
+        self.lua_factory_delegates: dict[str, tuple[str, str]] = {}
         self.import_mapping: dict[str, dict[str, str]] = {}
         # C# `using static N.T;` per module: {(enclosing_ns, type_path)}, "" for file-level (#2005).
         self.csharp_static_imports: dict[str, set[tuple[str, str]]] = {}
@@ -2432,6 +2439,7 @@ class ImportProcessor:
         self.conditional_imports: dict[str, set[str]] = {}
         # All targets for rebound Python names across try/if branches (#2360).
         self.python_import_rebinds: dict[str, dict[str, set[str]]] = {}
+        self.python_dotted_package_roots: dict[str, dict[str, str]] = {}
         # Literal Python `__all__` per module; absent when omitted or dynamic (#2928).
         self.python_module_all: dict[str, frozenset[str]] = {}
         # Python import-map keys in last-bound order when different from `import_mapping` insertion order.
@@ -2556,6 +2564,9 @@ class ImportProcessor:
         # Non-`pub` Rust module uses -> visible subtree root (blocks wider glob re-exports, #2542).
         self.rust_restricted_use_names: dict[str, dict[str, str]] = {}
         self._rust_restricted_use_keys: dict[str, set[str]] = {}
+        # Non-`pub` Rust `mod` declarations -> visible subtree root (blocks wider glob imports).
+        self.rust_restricted_mod_names: dict[str, dict[str, str]] = {}
+        self._rust_restricted_mod_keys: dict[str, set[str]] = {}
         # Rust inline-mod arbitration state: pending, live registry (for watch mode), and pre-commit shadows.
         self._rust_pending_mod_scope_uses: dict[
             str, list[tuple[str, bool, dict[str, str]]]
@@ -2579,8 +2590,9 @@ class ImportProcessor:
             dict[str, set[tuple[str, str | None, str | None]]] | None
         ) = None
         self._cpp_shadowed_include_sites: dict[tuple[str, str], list[PropertyDict]] = {}
-        # JS/TS side-effect-only imports (`import "./x"`, `require("./x")`) with statement sites (#3267).
-        self._js_side_effect_imports: dict[str, list[tuple[str, PropertyDict]]] = {}
+        # JS/TS side-effect imports and namespace re-exports have a site
+        # but no local binding, so the import map cannot carry them.
+        self._js_unbound_imports: dict[str, list[tuple[str, PropertyDict]]] = {}
         # Lazy Dart pubspec `name:` -> `lib/` qn map (#3278).
         self._dart_packages: dict[str, str] | None = None
         # PHP function/const imports, declared dotted namespaces, and folded FQCN class index (#1185, #3117).
@@ -2741,7 +2753,7 @@ class ImportProcessor:
         nothing the edited file no longer says.
         """
         self.import_mapping[module_qn] = {}
-        self._js_side_effect_imports.pop(module_qn, None)
+        self._js_unbound_imports.pop(module_qn, None)
         self._lean_private_imports.pop(module_qn, None)
         # Re-recorded once the Scala parse completes; a parse that fails
         # midway must not leave the previous imports to be restored.
@@ -2873,6 +2885,10 @@ class ImportProcessor:
         self._inferred_module_imports.pop(module_qn, None)
         # A re-parsed module that no longer directly exports one function
         # must not leave the stale whole-module alias mapping behind.
+        self.lua_returned_tables.pop(module_qn, None)
+        prefix = f"{module_qn}{cs.SEPARATOR_DOT}"
+        for key in [k for k in self.lua_factory_delegates if k.startswith(prefix)]:
+            del self.lua_factory_delegates[key]
         self.commonjs_direct_exports.pop(module_qn, None)
         self.esm_default_exports.pop(module_qn, None)
         # Reset per-module PHP use-function state too, so a re-index that drops a
@@ -2891,6 +2907,7 @@ class ImportProcessor:
         # A re-parse that drops a fallback import must not leave the binding
         # it removed standing beside the one that remains.
         self.python_import_rebinds.pop(module_qn, None)
+        self.python_dotted_package_roots.pop(module_qn, None)
         self.python_module_all.pop(module_qn, None)
         self.python_binding_order.pop(module_qn, None)
         self.python_runtime_exports.pop(module_qn, None)
@@ -2983,8 +3000,8 @@ class ImportProcessor:
                     site=site,
                 )
             )
-        # Side-effect imports bind no name, so the map above never lists them.
-        for target, site in self._js_side_effect_imports.get(module_qn, ()):
+        # The map above only carries imports with a local binding.
+        for target, site in self._js_unbound_imports.get(module_qn, ()):
             self._deferred_import_edges.append(
                 DeferredImportEdge(
                     module_qn=module_qn,
@@ -3130,7 +3147,7 @@ class ImportProcessor:
                 case cs.SupportedLanguage.JAVA:
                     self._parse_java_imports(captures, module_qn)
                 case cs.SupportedLanguage.RUST:
-                    self._parse_rust_imports(captures, module_qn)
+                    self._parse_rust_imports(captures, module_qn, root_node)
                 case cs.SupportedLanguage.GO:
                     self._parse_go_imports(captures, module_qn)
                 # C shares the include grammar and the resolver: without its
@@ -3141,6 +3158,8 @@ class ImportProcessor:
                     self._parse_cpp_imports(captures, module_qn)
                 case cs.SupportedLanguage.LUA:
                     self._parse_lua_imports(captures, module_qn)
+                    if table := lua_utils.returned_table_name(root_node):
+                        self.lua_returned_tables[module_qn] = table
                 case cs.SupportedLanguage.JULIA:
                     self._parse_julia_imports(captures, module_qn)
                 case cs.SupportedLanguage.LEAN:
@@ -4309,6 +4328,12 @@ class ImportProcessor:
             if language in cs.JS_TS_LANGUAGES
             else (full_name, None)
         )
+        if (
+            language in cs.JS_TS_LANGUAGES
+            and source in self._js_missing_file_modules
+            and source not in module_paths
+        ):
+            return full_name
         if member is None:
             return self._own_language_target(full_name, family, module_paths, siblings)
         # The site says where the source module ends, so a member is
@@ -4716,6 +4741,12 @@ class ImportProcessor:
         def reachable(qn: str) -> bool:
             return self._reachable_module(known_module_paths.get(qn, ""), family)
 
+        if (
+            language in cs.JS_TS_LANGUAGES
+            and module_path in self._js_missing_file_modules
+            and module_path not in known_module_paths
+        ):
+            return None
         module_path = self._own_language_target(
             module_path, family, known_module_paths, siblings or {}, names_module=True
         )
@@ -4959,6 +4990,15 @@ class ImportProcessor:
         local_name = module_name.split(cs.SEPARATOR_DOT)[0]
         full_name = self._resolve_import_full_name(module_name, local_name)
         self.import_mapping[module_qn][local_name] = full_name
+        suffix = module_name[len(local_name) :]
+        pkg_root = (
+            full_name[: -len(suffix)]
+            if suffix and full_name.endswith(suffix)
+            else full_name
+        )
+        self.python_dotted_package_roots.setdefault(module_qn, {})[local_name] = (
+            pkg_root
+        )
         if self._active_py_stmt_imports is not None:
             self._active_py_stmt_imports.append((local_name, full_name))
         self._record_import_site(module_qn, local_name, child.parent)
@@ -4978,6 +5018,8 @@ class ImportProcessor:
         top_level = module_name.split(cs.SEPARATOR_DOT)[0]
         full_name = self._resolve_import_full_name(module_name, top_level)
         self.import_mapping[module_qn][alias] = full_name
+        if roots := self.python_dotted_package_roots.get(module_qn):
+            roots.pop(alias, None)
         if self._active_py_stmt_imports is not None:
             self._active_py_stmt_imports.append((alias, full_name))
         self._record_import_site(module_qn, alias, child.parent)
@@ -6699,9 +6741,12 @@ class ImportProcessor:
             logger.debug("  Wildcard import: * -> {module}", module=base_module)
             return
 
+        roots = self.python_dotted_package_roots.get(module_qn)
         for local_name, original_name in imported_items:
             full_name = f"{base_module}{cs.SEPARATOR_DOT}{original_name}"
             self.import_mapping[module_qn][local_name] = full_name
+            if roots is not None:
+                roots.pop(local_name, None)
             if self._active_py_stmt_imports is not None:
                 self._active_py_stmt_imports.append((local_name, full_name))
             self._record_import_site(module_qn, local_name, import_node, original_name)
@@ -6759,7 +6804,7 @@ class ImportProcessor:
     def _record_js_side_effect_import(
         self, module_qn: str, target: str, statement: Node
     ) -> None:
-        self._js_side_effect_imports.setdefault(module_qn, []).append(
+        self._js_unbound_imports.setdefault(module_qn, []).append(
             (target, _import_site_props(statement, cs.IMPORTED_NAME_WILDCARD, None))
         )
 
@@ -7541,16 +7586,20 @@ class ImportProcessor:
         self.js_export_bindings.setdefault(current_module, {})[namespace] = (
             JsNamespaceExport(source_module, local=False)
         )
-        # It binds no local `math`, so the map entry only carries the
-        # IMPORTS edge and never displaces an import of that name.
-        if namespace not in self.import_mapping[current_module]:
-            self.import_mapping[current_module][namespace] = source_module
-            self._record_import_site(
-                current_module,
-                namespace,
-                export_node,
-                cs.IMPORTED_NAME_WILDCARD,
-            )
+        # No local binding. A separate import of `math` in this barrel
+        # keeps its target and site whichever statement comes first.
+        site = _import_site_props(export_node, namespace, cs.IMPORTED_NAME_WILDCARD)
+        self._js_unbound_imports.setdefault(current_module, []).append(
+            (source_module, site)
+        )
+
+    def js_namespace_export_targets(self, module_qn: str) -> list[str]:
+        """Target modules named by `export * as ns from ...` in `module_qn`."""
+        return [
+            export.target
+            for export in self.js_export_bindings.get(module_qn, {}).values()
+            if isinstance(export, JsNamespaceExport)
+        ]
 
     def _record_js_reexport_specifier(
         self,
@@ -7609,18 +7658,13 @@ class ImportProcessor:
     ) -> str:
         """Where a JS/TS import of `qn` leads through the barrels re-exporting
         it; see `js_ts.reexports.follow_js_reexports`."""
-        module_qn = qn.rpartition(cs.SEPARATOR_DOT)[0]
-        if module_qn in self._js_missing_file_modules and module_qn not in module_paths:
-            # `import { trim } from "./fmt.js"` beside only `fmt/index.js`:
-            # Node and TypeScript never resolve it to the index (bot review
-            # on PR #3282), so neither does the walk.
-            return qn
         return follow_js_reexports(
             qn,
             self.import_mapping,
             self.js_export_bindings,
             module_paths,
             function_registry,
+            self._js_missing_file_modules,
         )
 
     def follow_module_reexports(
@@ -8196,6 +8240,8 @@ class ImportProcessor:
         self.rust_self_module_imports.pop(module_qn, None)
         for key in self._rust_restricted_use_keys.pop(module_qn, ()):
             self.rust_restricted_use_names.pop(key, None)
+        for key in self._rust_restricted_mod_keys.pop(module_qn, ()):
+            self.rust_restricted_mod_names.pop(key, None)
         for key in self._rust_fn_scope_keys.pop(module_qn, ()):
             self.rust_fn_scope_imports.pop(key, None)
             self.rust_fn_scope_mod_imports.pop(key, None)
@@ -8210,8 +8256,41 @@ class ImportProcessor:
         self.rust_impl_self_paths.setdefault(impl_qn, set()).add(written_path)
         self._rust_impl_self_path_keys.setdefault(module_qn, set()).add(impl_qn)
 
-    def _parse_rust_imports(self, captures: dict, module_qn: str) -> None:
+    def record_rust_mod_visibility(
+        self, module_qn: str, parent_qn: str, mod_name: str, mod_node: Node
+    ) -> None:
+        root = self._rust_use_visibility_root(mod_node, parent_qn)
+        if root is None:
+            if names := self.rust_restricted_mod_names.get(parent_qn):
+                names.pop(mod_name, None)
+            return
+        self.rust_restricted_mod_names.setdefault(parent_qn, {})[mod_name] = root
+        self._rust_restricted_mod_keys.setdefault(module_qn, set()).add(parent_qn)
+
+    def _collect_rust_mod_visibilities(
+        self, container: Node, module_qn: str, parent_qn: str
+    ) -> None:
+        for child in container.children:
+            if child.type != cs.TS_RS_MOD_ITEM:
+                continue
+            name_node = child.child_by_field_name(cs.FIELD_NAME)
+            mod_name = safe_decode_text(name_node) if name_node is not None else None
+            if not mod_name:
+                continue
+            self.record_rust_mod_visibility(module_qn, parent_qn, mod_name, child)
+            if (body := child.child_by_field_name(cs.FIELD_BODY)) is not None:
+                self._collect_rust_mod_visibilities(
+                    body,
+                    module_qn,
+                    f"{parent_qn}{cs.SEPARATOR_DOT}{mod_name}",
+                )
+
+    def _parse_rust_imports(
+        self, captures: dict, module_qn: str, root_node: Node | None = None
+    ) -> None:
         self.drop_rust_module_import_state(module_qn)
+        if root_node is not None:
+            self._collect_rust_mod_visibilities(root_node, module_qn, module_qn)
         for import_node in captures.get(cs.CAPTURE_IMPORT, []):
             if import_node.type == cs.TS_USE_DECLARATION:
                 self._parse_rust_use_declaration(import_node, module_qn)

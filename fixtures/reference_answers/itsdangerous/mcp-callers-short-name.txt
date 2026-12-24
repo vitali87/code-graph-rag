@@ -1,6 +1,73 @@
 > tools/call callers {"qualified_name": "base64_encode"}
-isError: true
+isError: false
 --- text
-{
-  "error": "'base64_encode' is not in the graph. Did you mean: itsdangerous.src.itsdangerous.encoding.base64_encode?"
-}
+[
+  {
+    "label": "Method",
+    "qualified_name": "itsdangerous.src.itsdangerous.signer.Signer.get_signature",
+    "path": "src/itsdangerous/signer.py",
+    "callee_path": "src/itsdangerous/encoding.py",
+    "line": 220,
+    "col": 15,
+    "col_char": 15,
+    "end_line": 220,
+    "end_col": 33,
+    "end_col_char": 33,
+    "arg_count": 1,
+    "kwarg_names": [],
+    "resolution": "exact",
+    "depth": 1,
+    "through": "itsdangerous.src.itsdangerous.encoding.base64_encode"
+  },
+  {
+    "label": "Method",
+    "qualified_name": "itsdangerous.src.itsdangerous.timed.TimestampSigner.sign",
+    "path": "src/itsdangerous/timed.py",
+    "callee_path": "src/itsdangerous/encoding.py",
+    "line": 48,
+    "col": 20,
+    "col_char": 20,
+    "end_line": 48,
+    "end_col": 69,
+    "end_col_char": 69,
+    "arg_count": 1,
+    "kwarg_names": [],
+    "resolution": "exact",
+    "depth": 1,
+    "through": "itsdangerous.src.itsdangerous.encoding.base64_encode"
+  },
+  {
+    "label": "Method",
+    "qualified_name": "itsdangerous.src.itsdangerous.url_safe.URLSafeSerializerMixin.dump_payload",
+    "path": "src/itsdangerous/url_safe.py",
+    "callee_path": "src/itsdangerous/encoding.py",
+    "line": 64,
+    "col": 18,
+    "col_char": 18,
+    "end_line": 64,
+    "end_col": 37,
+    "end_col_char": 37,
+    "arg_count": 1,
+    "kwarg_names": [],
+    "resolution": "exact",
+    "depth": 1,
+    "through": "itsdangerous.src.itsdangerous.encoding.base64_encode"
+  },
+  {
+    "label": "Function",
+    "qualified_name": "itsdangerous.tests.test_itsdangerous.test_encoding.test_base64",
+    "path": "tests/test_itsdangerous/test_encoding.py",
+    "callee_path": "src/itsdangerous/encoding.py",
+    "line": 19,
+    "col": 10,
+    "col_char": 10,
+    "end_line": 19,
+    "end_col": 30,
+    "end_col_char": 30,
+    "arg_count": 1,
+    "kwarg_names": [],
+    "resolution": "heuristic",
+    "depth": 1,
+    "through": "itsdangerous.src.itsdangerous.encoding.base64_encode"
+  }
+]
