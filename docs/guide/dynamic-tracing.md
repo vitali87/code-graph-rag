@@ -703,7 +703,8 @@ does not know are counted per reason instead of being silently dropped.
   produced or staying runtime-only, and is flagged `dynamic_stale: true` when
   its caller's or callee's definition changed. An edge whose caller or callee
   no longer exists is dropped. The sync logs a warning with both counts; re-run
-  the trace and ingest again to refresh them. A full graph rebuild with
+  the trace and ingest again to refresh them. If a sync is killed before it
+  has put the edges back, the next one does. A full graph rebuild with
   `--clean` discards dynamic edges entirely.
 - **Threading.** Counts are aggregated without locks; heavily threaded
   workloads may undercount, though edge presence is unaffected.

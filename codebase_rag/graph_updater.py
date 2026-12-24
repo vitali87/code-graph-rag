@@ -185,7 +185,14 @@ from .services import (
 )
 from .services.resource_cleanup import prune_unanchored_resources
 from .sync_lock import holds_sync_lock
-from .trace.carry import CapturedTraceEdge, capture_trace_edges, carry_trace_edges
+from .trace.carry import (
+    CapturedTraceEdge,
+    capture_trace_edges,
+    carry_trace_edges,
+    load_trace_edges,
+    save_trace_edges,
+    unwritten_trace_edges,
+)
 from .types_defs import (
     CppDefinitionSpan,
     EmbeddingPoint,
@@ -1009,6 +1016,13 @@ def _embeddings_store_stamp(state_dir: Path, project_name: str) -> Path:
     """
     digest = hashlib.sha256(project_name.encode(cs.ENCODING_UTF8)).hexdigest()
     return state_dir / cs.EMBEDDINGS_STORE_PROJECT_TEMPLATE.format(digest=digest)
+
+
+def _trace_carry_file(state_dir: Path, project_name: str) -> Path:
+    """The file holding `project_name`'s runtime observations between the
+    delete that takes them off the graph and the write that puts them back."""
+    digest = hashlib.sha256(project_name.encode(cs.ENCODING_UTF8)).hexdigest()
+    return state_dir / cs.TRACE_CARRY_PROJECT_TEMPLATE.format(digest=digest)
 
 
 def _stamp_names_selected_store(stamp: Path) -> bool:
@@ -2391,6 +2405,9 @@ class GraphUpdater:
         # edges (issue #2429), and the files the run deleted, whose edges must
         # not follow their qualified names onto a same-stem survivor.
         self._captured_trace_edges: list[CapturedTraceEdge] = []
+        # What a killed sync left saved that the current call does not put
+        # back itself, so its end must leave it saved.
+        self._interrupted_trace_edges: list[CapturedTraceEdge] = []
         self._trace_gone_paths: frozenset[str] = frozenset()
         # The edges into re-indexed files that `_process_files` captured, held
         # for `run()` to restore once the deferred stages have registered
@@ -4505,6 +4522,9 @@ class GraphUpdater:
         # still describes it (#2411).
         previous_root = self._previous_project_root(force)
         self._embeddings_interrupted = False
+        # Before the write below as well: it creates the Project whose
+        # absence shows that the graph was wiped.
+        self._discard_trace_edges_of_a_lost_graph()
         # Per-run as well: an in-sync run walks no calls, and must not report
         # a previous run's failures as its own.
         if self.factory._call_processor is not None:
@@ -8735,15 +8755,98 @@ class GraphUpdater:
         and the observations come back by re-ingesting the trace, which the
         warning tells the user to do.
         """
-        if not captured or not isinstance(self.ingestor, QueryingIngestorProtocol):
+        if not isinstance(self.ingestor, QueryingIngestorProtocol):
+            return
+        if captured:
+            try:
+                carry_trace_edges(
+                    self.ingestor, captured, self.repo_path.resolve(), gone_paths
+                )
+            except Exception as error:  # noqa: BLE001 -- see docstring
+                logger.warning(
+                    ls.TRACE_CARRY_FAILED.format(count=len(captured), error=error)
+                )
+                return
+        self._write_trace_carry_file(self._interrupted_trace_edges)
+
+    def _discard_trace_edges_of_a_lost_graph(self) -> None:
+        """Drop what a killed sync saved once its graph is gone.
+
+        A wiped database, or one that now holds another repository under this
+        name, never had these observations.
+        """
+        saved = _trace_carry_file(self.state_dir, self.project_name)
+        if not saved.exists() or not isinstance(self.ingestor, QueryProtocol):
             return
         try:
-            carry_trace_edges(
-                self.ingestor, captured, self.repo_path.resolve(), gone_paths
+            root = self._stored_project_root()
+        except Exception:
+            # Unreadable is not gone. The run decides what an outage means.
+            return
+        if root is None or Path(root).resolve() != self.repo_path.resolve():
+            self._write_trace_carry_file([])
+
+    def _resumed_trace_edges(self) -> list[CapturedTraceEdge]:
+        """The observations a killed sync took off the graph, for this run to
+        put back.
+
+        A single-file run leaves them to a whole one: the files they hang on
+        may still be waiting for their re-parse, and an edge whose endpoint is
+        missing is dropped.
+        """
+        self._interrupted_trace_edges = load_trace_edges(
+            _trace_carry_file(self.state_dir, self.project_name)
+        )
+        if (
+            not self._interrupted_trace_edges
+            or self._single_file is not None
+            or not isinstance(self.ingestor, QueryProtocol)
+        ):
+            return []
+        try:
+            resumed = unwritten_trace_edges(
+                self.ingestor,
+                self._interrupted_trace_edges,
+                self.project_name + cs.SEPARATOR_DOT,
             )
-        except Exception as error:  # noqa: BLE001 -- see docstring
+        except Exception:
+            if not self._is_full_build:
+                raise
+            logger.warning(ls.TRACE_CARRY_CAPTURE_FAILED)
+            return []
+        self._interrupted_trace_edges = []
+        if resumed:
+            logger.info(ls.TRACE_CARRY_RESUMED.format(count=len(resumed)))
+        return resumed
+
+    def _save_captured_trace_edges(
+        self, captured: Sequence[CapturedTraceEdge], gone_paths: Collection[str]
+    ) -> None:
+        """Save `captured` before the delete, for the next sync to put back if
+        this one is killed. An edge of a file that is going is over."""
+        pending = {
+            (edge.caller, edge.callee): edge
+            for edge in (
+                *self._interrupted_trace_edges,
+                *(
+                    edge
+                    for edge in captured
+                    if edge.caller_path not in gone_paths
+                    and edge.callee_path not in gone_paths
+                ),
+            )
+        }
+        self._write_trace_carry_file(list(pending.values()))
+
+    def _write_trace_carry_file(self, edges: Sequence[CapturedTraceEdge]) -> None:
+        try:
+            save_trace_edges(
+                _trace_carry_file(self.state_dir, self.project_name), edges
+            )
+        except OSError as error:
+            # Best effort, like the other markers in the state directory.
             logger.warning(
-                ls.TRACE_CARRY_FAILED.format(count=len(captured), error=error)
+                ls.TRACE_CARRY_NOT_SAVED.format(count=len(edges), error=error)
             )
 
     def _restorable_edge(
@@ -10056,6 +10159,8 @@ class GraphUpdater:
             return True
         if self._embeddings_owed():
             return True
+        if _trace_carry_file(self.state_dir, self.project_name).exists():
+            return True
         # Nothing on disk changes when only the exclusion set does, so no
         # hash or directory mtime below can see it: a file excluded by a CLI
         # flag alone would keep the Module, Class and Method nodes the last
@@ -10415,10 +10520,12 @@ class GraphUpdater:
             eligible_files, scan, is_full_build, deleted_keys | deleted_set
         )
         captured_inbound = self._captured_inbound_edges(reindexed_keys, deleted_set)
-        self._captured_trace_edges = self._capture_trace_edges(
-            (*reindexed_keys, *deleted_before_parse)
-        )
+        self._captured_trace_edges = [
+            *self._capture_trace_edges((*reindexed_keys, *deleted_before_parse)),
+            *self._resumed_trace_edges(),
+        ]
         self._trace_gone_paths = frozenset(deleted_set)
+        self._save_captured_trace_edges(self._captured_trace_edges, deleted_set)
         self._reparsed_file_keys = {
             file_key for _fp, file_key, _new, _b in scan.changed_entries
         }
@@ -14372,6 +14479,10 @@ class GraphUpdater:
                 reparse, all_keys, captured, captured_trace
             )
         )
+        self._interrupted_trace_edges = load_trace_edges(
+            _trace_carry_file(self.state_dir, self.project_name)
+        )
+        self._save_captured_trace_edges(captured_trace, gone.keys())
         # Build the File rows for every file about to re-parse BEFORE deleting
         # stale subtrees, matching the batch path so a failure here leaves the
         # existing subtrees and inbound edges intact (#3766).

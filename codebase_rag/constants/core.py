@@ -257,6 +257,11 @@ EMBEDDINGS_PENDING_PROJECT_TEMPLATE = ".cgr-embeddings-pending-{digest}"
 # The vector store backend a project's points were last settled in, one file
 # per project for the same reason; likewise never written into the tree.
 EMBEDDINGS_STORE_PROJECT_TEMPLATE = ".cgr-embeddings-store-{digest}"
+# The runtime observations a sync took off the graph and has not put back yet,
+# one file per project for the same reason; likewise never written into the
+# tree. They have no other copy, so one found here is from a sync that was
+# killed, and the next sync puts them back.
+TRACE_CARRY_PROJECT_TEMPLATE = ".cgr-trace-carry-{digest}.json"
 # The marker an earlier build shared between every project of a checkout: a
 # JSON list of the projects owing a pass, or an empty file. Read so that each
 # still retries once, then split into the per-project files above.

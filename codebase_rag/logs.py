@@ -493,6 +493,16 @@ TRACE_EDGES_OUTDATED = (
     "{dropped} dropped (an endpoint no longer exists). Re-run the trace and "
     "`cgr trace ingest` it to refresh them."
 )
+TRACE_CARRY_UNREADABLE = (
+    "Ignoring {path}: no saved trace-derived CALLS edges could be read from it"
+)
+TRACE_CARRY_NOT_SAVED = (
+    "Could not save {count} trace-derived CALLS edge(s) before the re-parse: "
+    "{error}. If this sync is killed, re-ingest the trace to restore them."
+)
+TRACE_CARRY_RESUMED = (
+    "Putting back {count} trace-derived CALLS edge(s) an interrupted sync left out"
+)
 TRACE_CARRY_CAPTURE_FAILED = (
     "Could not read trace-derived CALLS edges before the re-parse; this full "
     "rebuild continues without them. Re-ingest the trace to restore them."
