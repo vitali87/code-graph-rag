@@ -56,7 +56,7 @@ if TYPE_CHECKING:
 
     from .router_mounts import RouterMounts
 
-METHOD_ANY = "ANY"
+METHOD_ANY = cs.ENDPOINT_METHOD_ANY
 
 # Modules whose route registrations this pass can read.
 ROUTE_CALL_LANGUAGES = frozenset(

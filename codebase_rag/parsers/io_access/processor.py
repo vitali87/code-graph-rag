@@ -10,7 +10,7 @@ from tree_sitter import Node
 from ... import constants as cs
 from ...capture import CaptureSelection
 from ...services import IngestorProtocol
-from ...types_defs import ASTCacheProtocol
+from ...types_defs import ASTCacheProtocol, PropertyDict
 from ..dart.utils import (
     dart_binding_name_and_rhs,
     dart_body_node,
@@ -75,6 +75,7 @@ from .py_handles import (
     python_binding_from_node,
     python_http_method,
     python_request_binding,
+    python_sends_body,
     python_stream_target,
     sql_direction,
 )
@@ -1449,7 +1450,14 @@ class IOAccessProcessor:
         )
         if identity is None:
             identity = literal_target(node, sink.target_arg, sink.target_kw)
-        self._emit(caller_spec, direction, sink.kind, identity, method)
+        self._emit(
+            caller_spec,
+            direction,
+            sink.kind,
+            identity,
+            method,
+            python_sends_body(node, method),
+        )
 
     def _emit_py_env_subscript(
         self,
@@ -1531,7 +1539,14 @@ class IOAccessProcessor:
         verb = python_http_method(call_node, binding.kind, method)
         if verb:
             direction = HTTP_VERB_DIRECTIONS[verb]
-        self._emit(caller_spec, direction, binding.kind, binding.identity, verb)
+        self._emit(
+            caller_spec,
+            direction,
+            binding.kind,
+            binding.identity,
+            verb,
+            python_sends_body(call_node, verb),
+        )
         return True
 
     def _emit(
@@ -1541,6 +1556,7 @@ class IOAccessProcessor:
         kind: ResourceKind,
         identity: str,
         method: str | None = None,
+        sends_body: bool = False,
     ) -> None:
         # Skip the Resource node when no edge is enabled so selective capture leaves
         # no orphaned nodes.
@@ -1557,11 +1573,14 @@ class IOAccessProcessor:
             },
         )
         for rel in rels:
+            props: PropertyDict = {cs.KEY_HTTP_METHOD: method} if method else {}
+            if sends_body and rel == cs.RelationshipType.WRITES_TO:
+                props[cs.KEY_SENDS_BODY] = True
             self.ingestor.ensure_relationship_batch(
                 caller_spec,
                 rel,
                 (cs.NodeLabel.RESOURCE, cs.KEY_QUALIFIED_NAME, qualified_name),
-                properties={cs.KEY_HTTP_METHOD: method} if method else None,
+                properties=props or None,
             )
 
     @staticmethod

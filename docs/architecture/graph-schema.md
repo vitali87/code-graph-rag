@@ -298,11 +298,17 @@ The `io` capture group (opt-in; excluded from the default capture set) adds the 
 
 `READS_FROM` and `WRITES_TO` connect a callable to a `Resource` it reads from or writes to (for example `os.getenv("K")` reads the `ENV` resource, `print(x)` writes the `STDOUT` resource).
 
-`FLOWS_TO` records value flow, turning provenance questions into graph reachability. It is emitted in three shapes, distinguished by a `kind` edge property:
+For example, a JavaScript `fetch("http://server:8000/items", {method: "POST"})`
+writes to a NETWORK resource. Its `RESOLVES_TO` edge points to the
+`POST /items` ENDPOINT that a FastAPI `@app.post("/items")` handler exposes.
+An RPC client and a Go Connect handler instead meet on the RPC operation.
+
+`FLOWS_TO` records value flow, turning provenance questions into graph reachability. It is emitted in four shapes, distinguished by a `kind` edge property:
 
 - **resource → resource** (`kind = resource`): a value read from one resource reaches a write to another within a function body, e.g. `x = os.getenv("K"); print(x)` yields `Resource(ENV::K) -FLOWS_TO-> Resource(STDOUT)`.
 - **caller → callee** (`kind = arg`): a tainted local value is passed as an argument to a first-party callee. A `via` edge property names the conduit as `arg:<index>` or `kw:<name>`.
 - **callee → caller** (`kind = return`, `via = return`): a callee whose return value is tainted flows that value back to its caller. The edge terminates at the calling function, not at the assignment that received the value.
+- **handler → resource** (`kind = request`) records where an explicit FastAPI body parameter flows. Its name appears in `via`. On the sending side `via = body:POST` identifies a value in a POST body and `sends_body` on `WRITES_TO` marks a call with a payload. See the [two-project example](data-flow-edges.md#following-an-http-request-body).
 
 Taint is propagated through plain `x = y` assignments. `FLOWS_TO` is intentionally conservative in this phase: flow inside a body is tracked by an intra-procedural walk, return taint composes transitively across functions and files, and argument hand-off is one level.
 

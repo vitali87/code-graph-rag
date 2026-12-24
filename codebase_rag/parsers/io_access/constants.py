@@ -91,6 +91,7 @@ CSHARP_SEND_ASYNC = "SendAsync"
 URL_PLACEHOLDER_START = "{"
 GO_HTTP_DEFAULT_CLIENT = "net/http.DefaultClient"
 HTTP_REQUEST_METHOD = "request"
+PY_HTTP_BODY_KEYWORDS = ("json", "data", "content")
 URL_SCHEME_SEPARATOR = "://"
 URL_NETWORK_PATH = "//"
 
