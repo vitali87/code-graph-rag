@@ -3101,6 +3101,7 @@ class CallProcessor:
         "_pointer_calls",
         "_c_file_scopes",
         "_c_include_closures",
+        "_js_property_types",
         "_js_factory_classes",
         "_js_factory_constants",
         "_js_factory_functions",
@@ -3215,6 +3216,7 @@ class CallProcessor:
         self._js_factory_classes: dict[str, str | None] = {}
         self._js_factory_constants: dict[str, dict[str, str]] = {}
         self._js_factory_functions: dict[str, str | None] = {}
+        self._js_property_types: dict[tuple[str, str], _ReceiverDeclaration | None] = {}
 
         # The import processor owns the record (#1568); every pass notes
         # through it so the empty-name guard lives in one place.
@@ -3789,6 +3791,7 @@ class CallProcessor:
         self._overload_arities.clear()
         self._c_file_scopes = {}
         self._c_include_closures = {}
+        self._js_property_types.clear()
         # A re-parsed factory may construct something else now.
         self._js_factory_classes = {}
         self._js_factory_constants = {}
@@ -9283,16 +9286,49 @@ class CallProcessor:
     def _js_receiver_declaration(
         self, ctx: _CallScanContext, receiver: Node | None
     ) -> _ReceiverDeclaration | None:
-        # Wrappers that keep the operand's type are looked through; an `as`
-        # cast asserts its own type, which is then the declaration.
-        while receiver is not None and receiver.type in (
-            cs.TS_PARENTHESIZED_EXPRESSION,
-            cs.TS_NON_NULL_EXPRESSION,
-            cs.TS_SATISFIES_EXPRESSION,
-        ):
-            receiver = receiver.named_child(0)
+        # Read h.store.client from the inside out, looking up each field
+        # in its declaring module. A chain can be arbitrarily long (#3003).
+        fields: list[str] = []
+        while receiver is not None:
+            if receiver.type in cs.TS_TYPE_KEEPING_WRAPPERS:
+                receiver = receiver.named_child(0)
+                continue
+            if receiver.type != cs.TS_MEMBER_EXPRESSION:
+                break
+            prop = receiver.child_by_field_name(cs.FIELD_PROPERTY)
+            if prop is None or not (field := safe_decode_text(prop)):
+                return None
+            fields.append(field)
+            receiver = receiver.child_by_field_name(cs.FIELD_OBJECT)
         if receiver is None:
             return None
+        declared = self._js_receiver_root(ctx, receiver)
+        if fields and self._js_instance_this(receiver):
+            # At `this` the syntax gives the class directly, even in a
+            # class expression or anonymous default export with no qn path.
+            node = receiver.parent
+            while node is not None and node.type not in _JS_TS_ANY_CLASS_NODES:
+                node = node.parent
+            if node is not None:
+                found, own = self._js_own_property_type(
+                    node, fields[-1], ctx.language, ctx.module_qn
+                )
+                if found:
+                    fields.pop()
+                    declared = own
+        for field in reversed(fields):
+            if declared is None or declared.foreign:
+                return None
+            class_qn = self._resolver._follow_reexports(declared.qn)
+            key = (class_qn, field)
+            if key not in self._js_property_types:
+                self._js_property_types[key] = self._js_property_type(class_qn, field)
+            declared = self._js_property_types[key]
+        return declared
+
+    def _js_receiver_root(
+        self, ctx: _CallScanContext, receiver: Node
+    ) -> _ReceiverDeclaration | None:
         if receiver.type == cs.TS_AS_EXPRESSION:
             cast = receiver.named_children[-1] if receiver.named_children else None
             return self._ts_type_declaration(cast, ctx.module_qn) if cast else None
@@ -9304,8 +9340,6 @@ class CallProcessor:
             return self._js_identifier_declaration(ctx, receiver)
         if receiver.type == cs.TS_SUBSCRIPT_EXPRESSION:
             return self._js_subscript_declaration(ctx, receiver)
-        if receiver.type == cs.TS_MEMBER_EXPRESSION:
-            return self._js_this_field_declaration(ctx, receiver)
         return None
 
     def _js_identifier_declaration(
@@ -9452,55 +9486,87 @@ class CallProcessor:
             return None
         return self._ts_type_name_declaration(bare, anchor, module_qn)
 
-    def _js_this_field_declaration(
-        self, ctx: _CallScanContext, member: Node
+    def _js_property_type(
+        self, class_qn: str, field: str
     ) -> _ReceiverDeclaration | None:
-        # `this.f` on an instance: the field's declared type when it has one;
-        # otherwise the class every value instance code gives it (initialiser,
-        # `this.f = ...` in the class's own methods) constructs, when they all
-        # agree. A static member's `this` is the class, whose `f` is another
-        # property altogether.
-        obj = member.child_by_field_name(cs.FIELD_OBJECT)
-        prop = member.child_by_field_name(cs.FIELD_PROPERTY)
-        if (
-            not self._js_instance_this(obj)
-            or prop is None
-            or not (field := safe_decode_text(prop))
-        ):
-            return None
-        class_node = member.parent
-        while class_node is not None and class_node.type not in _JS_TS_ANY_CLASS_NODES:
-            class_node = class_node.parent
-        if class_node is None:
-            return None
-        annotation, values = self._js_declared_field_parts(
-            class_node, field, ctx.language
-        )
-        if annotation is not None:
-            return self._ts_annotation_declaration(annotation, ctx.module_qn)
-        writes = self._js_this_field_writes(class_node, field)
-        if writes is None:
-            return None
-        return self._js_agreed_class(values + writes, ctx.module_qn)
+        inference = self._resolver.type_inference
+        for owner in self._resolver._mro(class_qn):
+            located = inference._js_qn_path(owner)
+            if located is None:
+                return None
+            root, language, module_qn, path = located
+            body = js_ts_utils.find_class_body_at(root, path)
+            if body is None or (class_node := body.parent) is None:
+                return None
+            found, declared = self._js_own_property_type(
+                class_node, field, language, module_qn
+            )
+            if found:
+                return declared
+        return None
 
-    @staticmethod
-    def _js_declared_field_parts(
-        class_node: Node, field: str, language: cs.SupportedLanguage
-    ) -> tuple[Node | None, list[Node]]:
-        # The instance field's type annotation, which is declared truth and
-        # ends the search, else the initialisers its declarations give it.
-        initials: list[Node] = []
+    def _js_own_property_type(
+        self,
+        class_node: Node,
+        field: str,
+        language: cs.SupportedLanguage,
+        module_qn: str,
+    ) -> tuple[bool, _ReceiverDeclaration | None]:
+        # An untyped field, method or setter hides any inherited field.
+        values: list[Node] = []
         for declared in declared_fields(class_node, language):
             if declared.name != field or declared.is_static:
                 continue
-            annotation = declared.node.child_by_field_name(cs.FIELD_TYPE)
-            if annotation is not None:
-                return annotation, initials
+            if annotation := declared.node.child_by_field_name(cs.FIELD_TYPE):
+                return True, self._ts_annotation_declaration(annotation, module_qn)
+            if language == cs.SupportedLanguage.JS and (
+                documented := self._js_documented_field(declared.node, module_qn)
+            ):
+                return True, documented
+            if initial := declared.node.child_by_field_name(cs.FIELD_VALUE):
+                values.append(initial)
+        body = class_node.child_by_field_name(cs.FIELD_BODY)
+        if body is None:
+            return False, None
+        for member in body.named_children:
             if (
-                initial := declared.node.child_by_field_name(cs.FIELD_VALUE)
-            ) is not None:
-                initials.append(initial)
-        return None, initials
+                member.type == cs.TS_METHOD_DEFINITION
+                and (name := member.child_by_field_name(cs.FIELD_NAME)) is not None
+                and safe_decode_text(name) == field
+                and not js_ts_utils.is_static_member(member)
+                and any(c.type == cs.TS_GET_ACCESSOR_KEYWORD for c in member.children)
+            ):
+                result = member.child_by_field_name(cs.FIELD_RETURN_TYPE)
+                return True, self._ts_annotation_declaration(
+                    result, module_qn
+                ) if result else None
+        writes = self._js_this_field_writes(class_node, field)
+        if writes is None:
+            return True, None
+        if (
+            language == cs.SupportedLanguage.JS
+            and not values
+            and len(writes) == 1
+            and (assignment := writes[0].parent) is not None
+            and (statement := assignment.parent) is not None
+            and statement.type == cs.TS_EXPRESSION_STATEMENT
+            and (documented := self._js_documented_field(statement, module_qn))
+        ):
+            return True, documented
+        if values or writes:
+            return True, self._js_agreed_class(values + writes, module_qn)
+        js = self._resolver.type_inference.js_type_inference
+        return js.member_sides(body, field)[0], None
+
+    def _js_documented_field(
+        self, declaration: Node, module_qn: str
+    ) -> _ReceiverDeclaration | None:
+        doc = extract_definition_docstring(declaration, cs.SupportedLanguage.JS)
+        if doc and (match := re.search(r"@type\s+\{([^{}]*)\}", doc)):
+            return self._jsdoc_type_declaration(
+                match[1].strip(), declaration, module_qn
+            )
+        return None
 
     def _js_agreed_class(
         self, values: list[Node], module_qn: str

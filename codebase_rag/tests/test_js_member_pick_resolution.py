@@ -409,3 +409,112 @@ export function certain(flag: boolean) { const x = same(flag); return x.count(1)
         "use.same": {EXACT},
         "models.A.count": {EXACT},
     }
+
+
+def test_property_chains_use_each_declaring_module(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _index(
+        temp_repo,
+        mock_ingestor,
+        {
+            "models.ts": MODELS_TS,
+            "fields.ts": """import { A as Counter, B } from './models'
+export class Holder {
+    typed: Counter = new Counter()
+    initialized = new B()
+    get client(): Counter { return this.typed }
+    static get client(): B { return new B() }
+}
+export class Child extends Holder {}
+export class Injected { constructor(public readonly holder: Holder) {} }
+export class Other {
+    static typed = new Counter()
+    mixed: Counter | B
+    method(): Counter { return new Counter() }
+}
+""",
+            "use.ts": """import { Holder, Child, Injected, Other } from './fields'
+export function parameter(h: Holder) { return h.typed.count(1) }
+export function constructed() { const h = new Holder(); return h.initialized.count(1) }
+export function alias(h: Holder) { const a: Holder = h; return a.client.count(1) }
+export function inherited(h: Child) { return h.typed.count(1) }
+export const Expr = class {
+    holder = new Holder()
+    read() { return this.holder.typed.count(1) }
+}
+export function optional(h?: Holder) { return h?.typed!.count(1) }
+export class Service {
+    constructor(private readonly injected: Injected) {}
+    get client(): Holder { return this.injected.holder }
+    run() { return this.injected.holder.typed.count(1) }
+    getter() { return this.client.initialized.count(1) }
+}
+export function staticOnly(o: Other) { return o.typed.count(1) }
+export function union(o: Other) { return o.mixed.count(1) }
+export function notAGetter(o: Other) { return o.method.count(1) }
+""",
+        },
+    )
+    for caller in (
+        "parameter",
+        "alias",
+        "inherited",
+        "optional",
+        "Service.run",
+        "Expr.read",
+    ):
+        assert _calls(mock_ingestor, f".use.{caller}") == {"models.A.count": {EXACT}}, (
+            caller
+        )
+    for caller in ("constructed", "Service.getter"):
+        assert _calls(mock_ingestor, f".use.{caller}") == {"models.B.count": {EXACT}}, (
+            caller
+        )
+    for caller in ("staticOnly", "union", "notAGetter"):
+        assert not _calls(mock_ingestor, f".use.{caller}"), caller
+
+
+def test_javascript_property_chains_require_consistent_instance_writes(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _index(
+        temp_repo,
+        mock_ingestor,
+        {
+            "models.js": MODELS_JS,
+            "fields.js": """const { A, B } = require('./models')
+class Holder {
+    /** @type {A} */
+    annotated
+    constructor(input, other) {
+        this.item = new A()
+        this.mixed = new A()
+        this.annotated = input
+        /** @type {B} */
+        this.assigned = other
+    }
+    update() { this.mixed = new B() }
+}
+module.exports = { Holder }
+""",
+            "use.js": """const { Holder } = require('./fields')
+class Owner {
+    constructor() { this.holder = new Holder() }
+    run() { return this.holder.item.count(1) }
+    mixed() { return this.holder.mixed.count(1) }
+    fieldDoc() { return this.holder.annotated.count(1) }
+    writeDoc() { return this.holder.assigned.count(1) }
+}
+/** @param {Holder} holder */
+function fromDoc(holder) { return holder.item.count(1) }
+module.exports = { Owner, fromDoc }
+""",
+        },
+    )
+    for caller in ("Owner.run", "fromDoc", "Owner.fieldDoc"):
+        assert _calls(mock_ingestor, f".use.{caller}") == {"models.A.count": {EXACT}}, (
+            caller
+        )
+    assert not _calls(mock_ingestor, ".use.Owner.mixed")
+    assert _calls(mock_ingestor, ".use.Owner.writeDoc") == {"models.B.count": {EXACT}}
