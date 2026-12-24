@@ -369,7 +369,12 @@ class _Registry:
         view: ast.ClassDef,
         visiting: frozenset[str],
         depth: int,
+        partial: dict[str, list[tuple[_Module, ast.ClassDef]]],
     ) -> tuple[list[tuple[_Module, ast.ClassDef]], bool]:
+        # `partial` holds the orders this one walk cut short. They are no
+        # answer for another walk, which may start nearer to the class, but
+        # without them a class above the cut is worked out again on every path
+        # that leads to it, which doubles with each diamond.
         if depth > _MAX_DEPTH:
             return [(owner, view)], False
         qn = f"{owner.name}.{view.name}"
@@ -377,6 +382,8 @@ class _Registry:
             return [], False
         if (cached := self._mro_cache.get(qn)) is not None:
             return cached, True
+        if (cut := partial.get(qn)) is not None:
+            return cut, False
         bases = self._direct_bases(owner, view)
         if not bases:
             result = [(owner, view)]
@@ -387,15 +394,14 @@ class _Registry:
         complete = True
         for parent, defn in bases:
             seq, sub_complete = self._c3_mro_bounded(
-                parent, defn, next_visiting, depth + 1
+                parent, defn, next_visiting, depth + 1, partial
             )
             complete = complete and sub_complete
             if seq:
                 seqs.append(seq)
         seqs.append(list(bases))
         result = [(owner, view), *_c3_merge(seqs)]
-        if complete:
-            self._mro_cache[qn] = result
+        (self._mro_cache if complete else partial)[qn] = result
         return result, complete
 
     def _c3_mro(
@@ -403,7 +409,7 @@ class _Registry:
         owner: _Module,
         view: ast.ClassDef,
     ) -> list[tuple[_Module, ast.ClassDef]]:
-        return self._c3_mro_bounded(owner, view, frozenset(), 0)[0]
+        return self._c3_mro_bounded(owner, view, frozenset(), 0, {})[0]
 
     @staticmethod
     def _methods_from_mro(

@@ -1,5 +1,7 @@
 """Django URLconfs and DRF routers under the io capture group (#3177)."""
 
+import ast
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -405,6 +407,7 @@ urlpatterns = api_patterns
     assert not url_matches_template("/api/users/42", "/api/<dynamic>")
     assert url_suffix_match_lead("/api/users", "/<dynamic>") is None
     assert template_mount_lead("/users", "/<dynamic>/users") is None
+    assert template_mount_lead("/list/", "/<dynamic>users/list/") is None
 
     # Exponential acyclic include fanout trips the visit budget without hanging.
     from codebase_rag.parser_loader import load_parsers
@@ -740,3 +743,44 @@ def test_path_present_on_disk_treats_permission_denied_as_present(
 
     monkeypatch.setattr(os, "lstat", deny_lstat)
     assert GraphUpdater._path_present_on_disk(inaccessible) is True
+
+
+def test_a_deep_diamond_reads_each_class_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Two levels a class: 40 diamonds pass the depth limit, and what a cut
+    # walk finds is never stored for good, so each diamond doubled the work.
+    from codebase_rag.parsers import django_routes
+
+    lattice = ["class L0:\n    def get(self, r): pass"]
+    for i in range(1, 41):
+        lattice.append(f"class A{i}(L{i - 1}): pass")
+        lattice.append(f"class B{i}(L{i - 1}): pass")
+        lattice.append(f"class L{i}(A{i}, B{i}): pass")
+    lattice.append("class Top(L40):\n    def post(self, r): pass")
+    lattice.append("def health(request): pass")
+    reads: list[str] = []
+    direct_bases = django_routes._Registry._direct_bases
+
+    def counted(
+        self: django_routes._Registry, owner: django_routes._Module, view: ast.ClassDef
+    ) -> list[tuple[django_routes._Module, ast.ClassDef]]:
+        reads.append(view.name)
+        assert len(reads) < 1000
+        return direct_bases(self, owner, view)
+
+    monkeypatch.setattr(django_routes._Registry, "_direct_bases", counted)
+    edges = _run(
+        tmp_path,
+        {
+            "views.py": "\n".join(lattice) + "\n",
+            "urls.py": """from django.urls import path
+from views import Top, health
+urlpatterns = [path("top/", Top.as_view()), path("health/", health)]
+""",
+        },
+        "python",
+    )
+    assert _endpoint(edges, ".views.Top.post", "POST /top/")
+    assert _endpoint(edges, ".views.health", "ANY /health/")
+    assert max(Counter(reads).values()) == 1

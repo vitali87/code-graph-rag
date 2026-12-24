@@ -256,7 +256,9 @@ def template_mount_lead(url: str, template: str) -> str | None:
     template_segments = [s for s in template.split("/") if s]
     if (
         not url_segments
-        or _dynamic_target() in template_segments
+        # A marker inside a segment too: an unknown prefix joined to a child
+        # route gives `<dynamic>users`, which is no literal mount.
+        or any(_dynamic_target() in segment for segment in template_segments)
         or (template_segments and template_segments[0] == UNKNOWN_LEAD_SEGMENT)
     ):
         return None
