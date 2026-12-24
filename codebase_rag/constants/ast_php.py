@@ -57,6 +57,11 @@ TS_PHP_SIMPLE_PARAMETER = "simple_parameter"
 TS_PHP_ARGUMENT = "argument"
 # `f(...$xs)`, inside an `argument`: unpacks an array into the call.
 TS_PHP_VARIADIC_UNPACKING = "variadic_unpacking"
+TS_PHP_MEMBER_ACCESS_EXPRESSION = "member_access_expression"
+TS_PHP_NULLSAFE_MEMBER_ACCESS_EXPRESSION = "nullsafe_member_access_expression"
+TS_PHP_PROPERTY_DECLARATION = "property_declaration"
+TS_PHP_PROPERTY_ELEMENT = "property_element"
+PHP_METHOD_CONSTRUCT = "__construct"
 TS_PHP_DEFAULT_STATEMENT = "default_statement"
 
 # Formal parameters beside `simple_parameter`: `...$rest`, and a constructor's

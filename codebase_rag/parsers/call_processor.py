@@ -90,6 +90,7 @@ from .overload_arity import Arity, call_arity, declared_arity
 from .php import class_names as php_class_names
 from .php import references as php_references
 from .php import utils as php_utils
+from .php.callables import declared_receiver as php_declared_receiver
 from .py import utils as py_utils
 from .py.ast_analyzer import class_method_at, scope_facts
 from .py.class_aliases import scan_class_body_aliases
@@ -292,6 +293,7 @@ class _CallScanContext:
     # local -> (factory qn, whether the factory resolved exactly)
     factory_aliases: dict[str, tuple[str, bool]] | None = None
     cpp_local_aliases: dict[str, list[tuple[str, int, int]]] | None = None
+    php_properties: dict[Node, dict[str, Node]] | None = None
     php_scope_classes: php_class_names.ScopeCache | None = None
     rust_bounds: dict[str, list[str]] | None = None
     cpp_indirection: dict[str, int] | None = None
@@ -9343,6 +9345,14 @@ class CallProcessor:
             self._resolver.last_resolution = cs.EdgeResolution.HEURISTIC
             callee_info = None
         if (
+            ctx.language == cs.SupportedLanguage.PHP
+            and call_node.type in cs.PHP_MEMBER_CALL_TYPES
+            and callee_info
+            and ctx.class_context == callee_info[1].rpartition(cs.SEPARATOR_DOT)[0]
+            and not _calls_through_this(ctx.language, call_node)
+        ):
+            return None
+        if (
             ctx.is_js_ts
             and self._resolver.last_resolution == cs.EdgeResolution.HEURISTIC
         ):
@@ -10419,10 +10429,20 @@ class CallProcessor:
     def _resolve_php_class_callee(
         self, ctx: _CallScanContext, call_node: Node, call_name: str
     ) -> _PhpClassCallee:
-        # `new C(...)` is always decided here; a member call only when its
-        # receiver's class is known, so a miss keeps the name-only fallback.
+        # A written class or declared receiver determines the owner even
+        # if the method is outside the indexed project.
         if call_node.type == cs.TS_PHP_OBJECT_CREATION_EXPRESSION:
             return _PhpClassCallee(True, self._resolve_php_new_callee(ctx, call_node))
+        if ctx.php_properties is None:
+            ctx.php_properties = {}
+        if (written := php_declared_receiver(call_node, ctx.php_properties)) and (
+            path := php_class_names.written_class_path(written)
+        ):
+            # An external or ambiguous declaration must not fall through
+            # to a different class that happens to have the same method.
+            return _PhpClassCallee(
+                True, self._resolver.resolve_declared_php_method(path, call_name)
+            )
         if call_node.type in cs.PHP_MEMBER_CALL_TYPES and (
             typed := self._resolve_php_typed_member(ctx, call_node, call_name)
         ):

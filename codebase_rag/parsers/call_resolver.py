@@ -5827,6 +5827,19 @@ class CallResolver:
                 return probe
         return None
 
+    def resolve_declared_php_method(
+        self, path: PhpClassPath, method: str
+    ) -> tuple[str, str] | None:
+        """A literal class or a declared receiver can name an interface too."""
+        owners = self.import_processor.php_class_index.get(
+            _php_fold(cs.SEPARATOR_DOT.join(path))
+        )
+        if not owners or len(owners) != 1:
+            return None
+        owner = next(iter(owners))
+        hit = self._php_member(owner, method, frozenset({owner}))
+        return hit if hit and hit[0] == cs.NodeLabel.METHOD else None
+
     def resolve_php_method_on_class_path(
         self, path: PhpClassPath, method_name: str, module_qn: str
     ) -> tuple[str, str] | None:
@@ -5838,7 +5851,7 @@ class CallResolver:
     def php_constructor(self, class_qn: str) -> tuple[str, str] | None:
         """The `__construct` a `new` of `class_qn` runs: the class's own, else
         the nearest one it inherits, which PHP runs in its place."""
-        return self._php_method(class_qn, "__construct")
+        return self._php_method(class_qn, cs.PHP_METHOD_CONSTRUCT)
 
     def _php_method(self, class_qn: str, method_name: str) -> tuple[str, str] | None:
         # PHP method names are ASCII case-insensitive, so a child's

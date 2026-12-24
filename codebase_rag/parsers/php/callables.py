@@ -286,15 +286,91 @@ def _parameter_class_on(owner: Node, wanted: str) -> _ParamClass:
         name = param.child_by_field_name(cs.FIELD_NAME)
         if name is None or safe_decode_text(name) != wanted:
             continue
-        type_node = param.child_by_field_name(cs.FIELD_TYPE)
-        if type_node is None:
-            return _ParamClass(True, None)
-        classes = _class_types(type_node)
-        if classes is None or len(classes) != 1:
-            return _ParamClass(True, None)
-        children = classes[0].named_children
-        return _ParamClass(True, children[0] if children else None)
+        return _ParamClass(True, _declared_class(param))
     return _ParamClass(False, None)
+
+
+def _declared_class(declaration: Node) -> Node | None:
+    type_node = declaration.child_by_field_name(cs.FIELD_TYPE)
+    classes = _class_types(type_node) if type_node else None
+    if classes and len(classes) == 1 and classes[0].named_children:
+        return classes[0].named_children[0]
+    return None
+
+
+def _property_types(owner: Node) -> dict[str, Node]:
+    """Written types of properties, including constructor promotion."""
+    properties: dict[str, Node] = {}
+    body = owner.child_by_field_name(cs.FIELD_BODY)
+    if not body:
+        return properties
+    for declaration in body.named_children:
+        if declaration.type == cs.TS_PHP_PROPERTY_DECLARATION:
+            if not (type_name := _declared_class(declaration)):
+                continue
+            for element in declaration.named_children:
+                if element.type != cs.TS_PHP_PROPERTY_ELEMENT:
+                    continue
+                if name := safe_decode_text(element.child_by_field_name(cs.FIELD_NAME)):
+                    properties[name] = type_name
+        elif declaration.type == cs.TS_PHP_METHOD_DECLARATION:
+            name = safe_decode_text(declaration.child_by_field_name(cs.FIELD_NAME))
+            if not name or _php_fold(name) != cs.PHP_METHOD_CONSTRUCT:
+                continue
+            params = declaration.child_by_field_name(cs.FIELD_PARAMETERS)
+            for param in params.named_children if params else ():
+                if param.type != cs.TS_PHP_PROPERTY_PROMOTION_PARAMETER:
+                    continue
+                name = safe_decode_text(param.child_by_field_name(cs.FIELD_NAME))
+                if name and (type_name := _declared_class(param)):
+                    properties[name] = type_name
+    return properties
+
+
+def declared_receiver(
+    call: Node, properties: dict[Node, dict[str, Node]]
+) -> Node | None:
+    """The written class at a scoped call or at the receiver's declaration."""
+    if call.type == cs.TS_PHP_SCOPED_CALL_EXPRESSION:
+        return call.child_by_field_name(cs.FIELD_SCOPE)
+    if call.type not in cs.PHP_MEMBER_CALL_TYPES:
+        return None
+    receiver = call.child_by_field_name(cs.FIELD_OBJECT)
+    while (
+        receiver
+        and receiver.type == cs.TS_PARENTHESIZED_EXPRESSION
+        and receiver.named_child_count == 1
+    ):
+        receiver = receiver.named_children[0]
+    if not receiver:
+        return None
+    if receiver.type == cs.TS_PHP_VARIABLE_NAME:
+        return (
+            parameter_class_type(receiver)
+            if safe_decode_text(receiver) != cs.PHP_THIS
+            else None
+        )
+    if receiver.type not in (
+        cs.TS_PHP_MEMBER_ACCESS_EXPRESSION,
+        cs.TS_PHP_NULLSAFE_MEMBER_ACCESS_EXPRESSION,
+    ):
+        return None
+    name = receiver.child_by_field_name(cs.FIELD_NAME)
+    if (
+        not name
+        or name.type != cs.TS_PHP_NAME
+        or safe_decode_text(receiver.child_by_field_name(cs.FIELD_OBJECT))
+        != cs.PHP_THIS
+    ):
+        return None
+    owner = receiver.parent
+    while owner and owner.type not in cs.SPEC_PHP_CLASS_TYPES:
+        owner = owner.parent
+    if not owner:
+        return None
+    if owner not in properties:
+        properties[owner] = _property_types(owner)
+    return properties[owner].get(f"${safe_decode_text(name)}")
 
 
 def php_literal_text(node: Node) -> str | None:

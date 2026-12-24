@@ -29,7 +29,7 @@ status: 0
     "line": 344,
     "path": "tests/DifferTest.php",
     "qualified_name": "php-diff.tests.DifferTest.DifferTest.testArrayRepresentationOfDiffCanBeRenderedUsingMemoryEfficientLcsImplementation",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "php-diff.src.Differ.Differ.diffToArray"
   },
   {
@@ -44,7 +44,7 @@ status: 0
     "line": 332,
     "path": "tests/DifferTest.php",
     "qualified_name": "php-diff.tests.DifferTest.DifferTest.testArrayRepresentationOfDiffCanBeRenderedUsingTimeEfficientLcsImplementation",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "php-diff.src.Differ.Differ.diffToArray"
   },
   {

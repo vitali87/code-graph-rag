@@ -579,7 +579,7 @@ _PHP_DESCRIPTOR = LanguageDescriptor(
     macro_type=None,
     # Superglobal reads are subscripts (`$_GET["q"]`); member access (`$o->p`) is
     # wired but unused by any PHP member-read row.
-    member_expression_type="member_access_expression",
+    member_expression_type=cs.TS_PHP_MEMBER_ACCESS_EXPRESSION,
     subscript_type="subscript_expression",
     # `$_ENV["K"] = v` overwrites the entry and `.=` / `+=` / `++` read and
     # write it, as for `process.env`; PHP spells these nodes as JS does.

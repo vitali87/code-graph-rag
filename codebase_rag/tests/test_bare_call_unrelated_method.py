@@ -280,7 +280,7 @@ def test_cpp_locals_bindings_members_and_using_hide_inherited_methods(
 
 def test_receiver_own_member_and_package_calls_still_bind(graph: RecordedGraph) -> None:
     for caller, callee, resolution in (
-        ("util.php.viaBag", "Bag.Bag.count", "heuristic"),
+        ("util.php.viaBag", "Bag.Bag.count", "exact"),
         ("Bag.Bag.reset", "Bag.Bag.rewind", "exact"),
         ("util.php.viaTally", "Bag.tally", "heuristic"),
         ("util_js.viaNum", "stats_js.Num.parseInt", "exact"),
