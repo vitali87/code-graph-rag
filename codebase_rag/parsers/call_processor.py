@@ -2768,6 +2768,7 @@ _JsIntroduction = tuple[int, int, str, Node | None]
 # use at once are the current file's nesting chain plus the factory modules
 # it reads; bounded because every entry keeps its parse tree alive.
 _JS_SCOPE_INDEX_CACHE_SIZE = 64
+_JS_BINDING_SCOPES = (*cs.JS_TS_FUNCTION_NODES, cs.TS_CLASS_STATIC_BLOCK)
 # Trees whose named functions stay indexed: the file being processed and the
 # few modules its factories live in.
 _JS_FUNCTION_INDEX_CACHE_SIZE = 8
@@ -2777,7 +2778,7 @@ _JS_FUNCTION_INDEX_CACHE_SIZE = 8
 def _js_scope_introductions(
     scope: Node,
 ) -> Mapping[str, tuple[_JsIntroduction, ...]]:
-    """Every introduction owned by this callable (or module root), by name.
+    """Declarations owned by this function, static block or module, by name.
 
     Each with the byte span of the scope it governs; nested callables own
     their locals and are skipped. Built once per scope: answering one name
@@ -2794,7 +2795,7 @@ def _js_scope_introductions(
     stack: list[Node] = list(scope.children)
     while stack:
         node = stack.pop()
-        if node.type in cs.JS_TS_FUNCTION_NODES:
+        if node.type in _JS_BINDING_SCOPES:
             continue
         if node.type == cs.TS_VARIABLE_DECLARATOR:
             _js_declarator_introduction(node, scope, intros)
@@ -2815,7 +2816,7 @@ def _js_enclosing_introductions(caller_node: Node) -> js_ts_utils.JsLocalIntros:
     found: defaultdict[str, list[js_ts_utils.JsLocalIntro]] = defaultdict(list)
     scope: Node | None = caller_node
     while scope is not None:
-        if scope.type in cs.JS_TS_FUNCTION_NODES:
+        if scope.type in _JS_BINDING_SCOPES:
             for name, intros in _js_scope_introductions(scope).items():
                 found[name].extend(
                     js_ts_utils.JsLocalIntro(
@@ -9410,7 +9411,7 @@ class CallProcessor:
         name = safe_decode_text(ident)
         if not name:
             return None
-        intro = self._js_innermost_introduction(ident, name)
+        intro = self._js_innermost_introduction(ident, name, ctx)
         if intro is None:
             return None
         kind, value = intro
@@ -18629,7 +18630,10 @@ class CallProcessor:
         return self._js_introduction_class_qn(kind, value, name, module_qn, depth)
 
     def _js_innermost_introduction(
-        self, ident: Node, name: str
+        self,
+        ident: Node,
+        name: str,
+        ctx: _CallScanContext | None = None,
     ) -> tuple[str, Node | None] | None:
         # The (kind, value) of the introduction of `name` that `ident` reads.
         # Scopes are visited innermost first and the first one introducing
@@ -18639,10 +18643,22 @@ class CallProcessor:
         pos = ident.start_byte
         scope = ident.parent
         while scope is not None:
-            if scope.type in cs.JS_TS_FUNCTION_NODES or scope.parent is None:
+            if scope.type in _JS_BINDING_SCOPES or scope.parent is None:
                 intros = _js_scope_introductions(scope).get(name, ())
                 decided, intro = _js_innermost_enclosing(intros, pos)
                 if decided:
+                    # For a captured local, the type map has already ruled
+                    # out hidden names and writes by the caller or a sibling.
+                    # An outer initializer must not resurrect that binding.
+                    if (
+                        isinstance(ctx, _CallScanContext)
+                        and scope.type in cs.JS_TS_FUNCTION_NODES
+                        and scope.start_byte < ctx.caller_node.start_byte
+                        and name not in (ctx.local_var_types or {})
+                        and intro is not None
+                        and intro[0] == _JS_DECL_PLAIN
+                    ):
+                        return None
                     return intro
             scope = scope.parent
         return None
