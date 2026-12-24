@@ -697,3 +697,29 @@ def read():
         ("resource::ENV::TOKEN", f"{api}/data"),
         (f"{api}/read", "resource::STDOUT::<dynamic>"),
     }
+
+
+def test_literal_request_methods_follow_the_same_flows_as_named_calls(
+    tmp_path: Path,
+) -> None:
+    pairs = {
+        (src, dst)
+        for src, dst, _ in _run_flow(
+            tmp_path,
+            {
+                "app.py": """
+import httpx, os, requests
+def read(): print(requests.request("GET", "http://svc/read", data=os.getenv("IGNORED")))
+def write(): print(requests.request("POST", "http://svc/write", data=os.getenv("DATA")))
+def put():
+    client = httpx.Client(base_url="http://svc")
+    client.request("PUT", "/put", data=os.getenv("VALUE"))
+"""
+            },
+        )
+    }
+    assert pairs == {
+        ("resource::NETWORK::http://svc/read", "resource::STDOUT::<dynamic>"),
+        ("resource::ENV::DATA", "resource::NETWORK::http://svc/write"),
+        ("resource::ENV::VALUE", "resource::NETWORK::http://svc/put"),
+    }

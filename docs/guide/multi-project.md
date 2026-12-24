@@ -102,15 +102,24 @@ cgr start --repo-path ~/services/order-service --update-graph --capture io
 ```
 
 ```cypher
-MATCH (caller)-[:READS_FROM|WRITES_TO]->(:Resource {kind: 'NETWORK'})
-      -[:RESOLVES_TO]->(:Resource {kind: 'ENDPOINT'})<-[:EXPOSES]-(handler)
-RETURN caller.qualified_name, handler.qualified_name
+MATCH (caller)-[r:READS_FROM|WRITES_TO]->(:Resource {kind: 'NETWORK'})
+      -[:RESOLVES_TO]->(route:Resource {kind: 'ENDPOINT'})<-[:EXPOSES]-(handler)
+WITH caller, r, handler, head(split(route.name, ' ')) AS verb
+WHERE verb = 'ANY' OR verb = r.method
+   OR (r.method IS NULL AND type(r) = CASE
+       WHEN verb IN ['DELETE', 'PATCH', 'POST', 'PUT'] THEN 'WRITES_TO'
+       ELSE 'READS_FROM' END)
+RETURN DISTINCT caller.qualified_name, handler.qualified_name
 ```
 
 ![Both services indexed with --capture io, then the query in mgconsole linking order-service's fetch_user to user-service's get_user handler](../assets/demos/multi-project-tracing.gif)
 
-Matching uses the URL path. Requests stay unlinked when the URL cannot
-be determined or its path matches no known template.
+Calls to the same URL share a resource. The access edge records the HTTP
+method when the indexer can read it. A GET and a DELETE on `/users/1` each
+reach their own handler and leave the PUT handler with zero callers.
+An `ANY` route accepts both. For an unknown method or an older graph,
+the query uses the direction of that individual access. Reindex clients
+with `--capture io` to capture their methods.
 
 ### Cross-service edges
 

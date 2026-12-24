@@ -34,7 +34,7 @@ CYPHER_LIVE_NETWORK_RESOURCES = (
     "MATCH (f)-[e:READS_FROM|WRITES_TO]->(r:Resource {kind: 'NETWORK'}) "
     "RETURN r.qualified_name AS qualified_name, "
     "r.name AS name, r.kind AS kind, "
-    "collect(DISTINCT type(e)) AS directions, "
+    "collect(DISTINCT coalesce(e.method, type(e))) AS directions, "
     # A rootful URL is same-origin, so its candidates are scoped to the
     # projects that issued it: the sink sources' leading qn segment.
     "collect(DISTINCT head(split(f.qualified_name, '.'))) AS caller_projects"
@@ -98,10 +98,8 @@ def decorator_receiver(decorator_text: str) -> str | None:
     return match.group("receiver") if match is not None else None
 
 
-# The client side has no parsed method, so the sink edge type is the only
-# direction evidence: READS_FROM for get-style calls, WRITES_TO for
-# post/put/patch/delete-style calls (issue #878).
-_WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+# A URL combines the methods of all its callers. Only an access without
+# a known verb adds a whole direction to the candidate set.
 _KEY_DIRECTIONS = "directions"
 _KEY_CALLER_PROJECTS = "caller_projects"
 
@@ -117,10 +115,10 @@ def _direction_compatible(directions: frozenset[str], method: str) -> bool:
         return True
     required = (
         cs.RelationshipType.WRITES_TO.value
-        if method in _WRITE_METHODS
+        if method in cs.HTTP_WRITE_VERBS
         else cs.RelationshipType.READS_FROM.value
     )
-    return required in directions
+    return method in directions or required in directions
 
 
 # FastAPI-style {id}, Flask-style <user_id> / <int:user_id>, and

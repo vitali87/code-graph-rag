@@ -66,7 +66,8 @@ def link_index_resources(
             _, directions, callers = requests.setdefault(
                 qn, (resource.name, set(), set())
             )
-            directions.add(rel)
+            method = edge.properties.fields.get(cs.KEY_HTTP_METHOD)
+            directions.add(method.string_value if method else rel)
             callers.add(owner)
         elif (
             resource.kind == ResourceKind.ENDPOINT

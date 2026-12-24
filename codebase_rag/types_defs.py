@@ -2410,6 +2410,10 @@ RELATIONSHIP_PROPERTY_SCHEMAS: tuple[RelationshipPropertySchema, ...] = (
         "alias: string?, imported_name: string?}",
     ),
     RelationshipPropertySchema(
+        (RelationshipType.READS_FROM, RelationshipType.WRITES_TO),
+        "{method: string?}",
+    ),
+    RelationshipPropertySchema(
         (RelationshipType.FLOWS_TO,),
         "{kind: string, via: string?, scope: string?, through: list[string]?}",
     ),
