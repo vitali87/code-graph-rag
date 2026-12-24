@@ -147,14 +147,14 @@ status: 0
     "javapoet.src.main.java.com.squareup.javapoet.ParameterSpec.ParameterSpec.Builder.addAnnotation(Class<?>) (direct caller: the call line)",
     "javapoet.src.main.java.com.squareup.javapoet.ParameterizedTypeName.ParameterizedTypeName.get(Class<?>,Type...) (direct caller: the call line)",
     "javapoet.src.main.java.com.squareup.javapoet.ParameterizedTypeName.ParameterizedTypeName.get(ParameterizedType,Map<Type, TypeVariableName>) (direct caller: the call line)",
-    "javapoet.src.main.java.com.squareup.javapoet.TypeName.TypeName.equals(Object) (direct callee: its signature)",
     "javapoet.src.main.java.com.squareup.javapoet.TypeName.TypeName.get(Type) (direct callee: its signature)",
     "javapoet.src.main.java.com.squareup.javapoet.TypeName.TypeName.get(Type,Map<Type, TypeVariableName>) (direct caller: the call line)",
     "javapoet.src.main.java.com.squareup.javapoet.TypeName.TypeName.get(TypeMirror) (direct callee: its signature)",
     "javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Builder.addAnnotation(Class<?>) (direct caller: the call line)",
-    "javapoet.src.main.java.com.squareup.javapoet.Util.Util.checkArgument(boolean,String,Object...) (direct callee: its signature)"
+    "javapoet.src.main.java.com.squareup.javapoet.Util.Util.checkArgument(boolean,String,Object...) (direct callee: its signature)",
+    "javapoet.src.main.java.com.squareup.javapoet.Util.Util.checkNotNull(T,String,Object...) (direct callee: its signature)"
   ],
-  "omitted_count": 394,
+  "omitted_count": 393,
   "truncated": false,
   "source_unavailable": false,
   "warning": null

@@ -43,6 +43,7 @@ from .. import constants as cs
 from ..config import load_ignore_patterns
 from ..language_spec import get_language_for_extension, language_family
 from ..parser_loader import load_parsers
+from ..parsers.java.utils import unwrap_receiver as unwrap_java_receiver
 from ..utils.path_utils import (
     declaration_implementations,
     module_stem,
@@ -1490,6 +1491,18 @@ def _method_use(file: _File, token: Node, access: _Access, called: bool) -> bool
     may hold one of the class), None where it does not."""
     if access is _Access.BARE:
         return _bare_method_use(file, token, called)
+    # String and class literals have final JDK receiver types. Their
+    # methods cannot belong to a project class with the same name.
+    if (
+        file.language == cs.SupportedLanguage.JAVA
+        and (call := token.parent) is not None
+        and call.type == cs.TS_JAVA_METHOD_INVOCATION
+        and call.child_by_field_name(cs.FIELD_NAME) == token
+        and (obj := unwrap_java_receiver(call.child_by_field_name(cs.TS_FIELD_OBJECT)))
+        is not None
+        and obj.type in ("class_literal", cs.TS_STRING_LITERAL)
+    ):
+        return None
     invoked = called or access is _Access.SCOPED
     if _receiver_is_owner(file, token, invoked):
         return True

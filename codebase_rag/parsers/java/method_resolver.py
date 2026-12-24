@@ -34,6 +34,7 @@ from .utils import (
     java_written_supertype_count,
     method_reference_receiver_text,
     package_member,
+    unwrap_receiver,
 )
 from .variable_types import entry_component
 
@@ -50,7 +51,6 @@ if TYPE_CHECKING:
 # The registry kinds a Java type declaration takes; records and annotation
 # types register as CLASS.
 _JAVA_TYPE_NODE_TYPES = (NodeType.CLASS, NodeType.INTERFACE, NodeType.ENUM)
-_JAVA_COMMENTS = frozenset({cs.TS_LINE_COMMENT, cs.TS_BLOCK_COMMENT})
 # The declarations that name every supertype they have. An enum, a record and
 # an annotation type also extend a JDK type nobody wrote down.
 _JAVA_FULLY_DECLARED_TYPES = frozenset(
@@ -2006,20 +2006,12 @@ class JavaMethodResolverMixin:
             arg_types.append(var_type or None)
         return tuple(arg_types)
 
-    @staticmethod
-    def _has_call_receiver(call_node: ASTNode) -> bool:
-        receiver = call_node.child_by_field_name(cs.TS_FIELD_OBJECT)
-        return receiver is not None and receiver.type == cs.TS_METHOD_INVOCATION
-
     def _chained_receiver_type(
         self,
-        call_node: ASTNode,
+        receiver: ASTNode,
         local_var_types: dict[str, str],
         module_qn: str,
     ) -> str | None:
-        receiver = call_node.child_by_field_name(cs.TS_FIELD_OBJECT)
-        if receiver is None:
-            return None
         if component := entry_component(receiver, local_var_types):
             return self._resolve_java_type_name(component, module_qn)
         # Recursion walks the chain leftwards; the leftmost receiver is an
@@ -2059,19 +2051,6 @@ class JavaMethodResolverMixin:
                 return None
             current = self._lookup_java_field_type(current, field, module_qn)
         return current
-
-    @staticmethod
-    def _created_receiver(call_node: ASTNode) -> ASTNode | None:
-        # The `new X(...)` a call is made on, through any parentheses.
-        receiver = call_node.child_by_field_name(cs.TS_FIELD_OBJECT)
-        while receiver is not None and receiver.type == cs.TS_PARENTHESIZED_EXPRESSION:
-            receiver = next(
-                (c for c in receiver.named_children if c.type not in _JAVA_COMMENTS),
-                None,
-            )
-        if receiver is None or receiver.type != cs.TS_OBJECT_CREATION_EXPRESSION:
-            return None
-        return receiver
 
     def _created_type_qn(
         self, creation: ASTNode, module_qn: str, local_var_types: dict[str, str]
@@ -2212,9 +2191,11 @@ class JavaMethodResolverMixin:
         # which carries no name to look up. Typing it means resolving the inner
         # call first and reading its DECLARED return type -- the same thing the
         # compiler does, and what makes `return this;` builders resolve.
-        if self._has_call_receiver(call_node):
+        raw_receiver = call_node.child_by_field_name(cs.TS_FIELD_OBJECT)
+        receiver = unwrap_receiver(raw_receiver)
+        if receiver is not None and receiver.type == cs.TS_METHOD_INVOCATION:
             if chained_type := self._chained_receiver_type(
-                call_node, local_var_types, module_qn
+                receiver, local_var_types, module_qn
             ):
                 logger.debug(ls.JAVA_OBJ_TYPE_RESOLVED, type=chained_type)
                 return self._resolve_instance_method(
@@ -2227,11 +2208,11 @@ class JavaMethodResolverMixin:
             logger.debug(ls.JAVA_OBJ_TYPE_UNKNOWN, object=method_name)
             return None
 
-        if (created := self._created_receiver(call_node)) is not None:
+        if receiver is not None and receiver.type == cs.TS_OBJECT_CREATION_EXPRESSION:
             # `new Box(3).value()`: the receiver's type is the class it
             # creates (issue #2700). An unregistered type is a third-party
             # one, and the call is never `this.value()`.
-            created_type = self._created_type_qn(created, module_qn, local_var_types)
+            created_type = self._created_type_qn(receiver, module_qn, local_var_types)
             if created_type is None:
                 return None
             return self._resolve_instance_method(
@@ -2241,7 +2222,7 @@ class JavaMethodResolverMixin:
         if (
             object_ref
             and cs.CHAR_PAREN_OPEN in str(object_ref)
-            and (receiver := call_node.child_by_field_name(cs.FIELD_OBJECT)) is not None
+            and receiver is not None
             and receiver.type == cs.TS_FIELD_ACCESS
         ):
             if field_type := self._value_field_type(
@@ -2253,6 +2234,10 @@ class JavaMethodResolverMixin:
             return None
 
         if not object_ref:
+            # A literal or another expression without a lookup name still
+            # supplies an explicit receiver. Only a bare call can mean this.m().
+            if raw_receiver is not None:
+                return None
             return self._resolve_unqualified_java_call(
                 call_node, str(method_name), module_qn, arg_count, arg_types, caller_qn
             )
