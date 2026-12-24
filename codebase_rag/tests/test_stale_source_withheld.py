@@ -26,7 +26,7 @@ from mcp.types import CallToolResult, TextContent
 from codebase_rag import constants as cs
 from codebase_rag.checkout_state import state_dir
 from codebase_rag.config import settings
-from codebase_rag.context_slice import context
+from codebase_rag.context_slice import ContextSlice, context
 from codebase_rag.graph_dialects import DIALECT_SQLITE
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.mcp import server as mcp_server
@@ -70,18 +70,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     (root / CART_PATH).write_bytes(CART.encode())
     monkeypatch.setattr(settings, "GRAPH_BACKEND", DIALECT_SQLITE)
     monkeypatch.setenv(cs.MCPEnvVar.TARGET_REPO_PATH, str(root))
-    parsers, queries = load_parsers()
-    with MemgraphIngestor(
-        host=settings.MEMGRAPH_HOST, port=settings.MEMGRAPH_PORT
-    ) as ingestor:
-        GraphUpdater(
-            ingestor=ingestor,
-            repo_path=root,
-            parsers=parsers,
-            queries=queries,
-            project_name=derive_project_name(root),
-            skip_embeddings=True,
-        ).run(force=True)
+    _index(root)
     with patch.object(mcp_server, "LazyCypherGenerator", MagicMock()):
         yield root
 
@@ -207,6 +196,96 @@ async def test_context_from_another_checkout_is_held_to_the_indexed_text(
         )
 
     assert "audited" not in json.dumps(slice_)
+    assert PRICE_PATH in (slice_["warning"] or "")
+
+
+def _with_line_endings(path: Path, ending: bytes) -> None:
+    path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", ending))
+
+
+def _index(root: Path) -> None:
+    parsers, queries = load_parsers()
+    with MemgraphIngestor(
+        host=settings.MEMGRAPH_HOST, port=settings.MEMGRAPH_PORT
+    ) as ingestor:
+        GraphUpdater(
+            ingestor=ingestor,
+            repo_path=root,
+            parsers=parsers,
+            queries=queries,
+            project_name=derive_project_name(root),
+            skip_embeddings=True,
+        ).run(force=True)
+
+
+LINE_ENDINGS = pytest.mark.parametrize(
+    ("indexed", "checked_out"),
+    [(b"\n", b"\r\n"), (b"\r\n", b"\n")],
+    ids=["lf-indexed", "crlf-indexed"],
+)
+
+
+def _slice_from_other_checkout(
+    repo: Path, other: Path, indexed: bytes, checked_out: bytes, *, edited: bool
+) -> ContextSlice:
+    # What `core.autocrlf` does to a worktree beside the indexed checkout: one
+    # commit, two sets of bytes.
+    _with_line_endings(repo / PRICE_PATH, indexed)
+    _with_line_endings(repo / CART_PATH, indexed)
+    _index(repo)
+    shutil.copytree(repo, other)
+    if edited:
+        _edit(other / PRICE_PATH)
+    _with_line_endings(other / PRICE_PATH, checked_out)
+    _with_line_endings(other / CART_PATH, checked_out)
+    with MemgraphIngestor(
+        host=settings.MEMGRAPH_HOST, port=settings.MEMGRAPH_PORT
+    ) as ingestor:
+        return context(
+            ingestor.fetch_all,
+            derive_project_name(repo),
+            _qn(repo, "pkg.price.total"),
+            BUDGET,
+            other,
+        )
+
+
+@LINE_ENDINGS
+async def test_a_checkout_with_other_line_endings_is_served(
+    repo: Path, tmp_path: Path, indexed: bytes, checked_out: bytes
+) -> None:
+    slice_ = _slice_from_other_checkout(
+        repo, tmp_path / "other", indexed, checked_out, edited=False
+    )
+
+    assert slice_["warning"] is None
+    assert slice_["source_unavailable"] is False
+    assert {piece["file"] for piece in slice_["pieces"]} == {PRICE_PATH, CART_PATH}
+    assert "return sum(items)" in slice_["pieces"][0]["source"]
+
+
+@LINE_ENDINGS
+async def test_an_edit_under_other_line_endings_is_still_seen(
+    repo: Path, tmp_path: Path, indexed: bytes, checked_out: bytes
+) -> None:
+    slice_ = _slice_from_other_checkout(
+        repo, tmp_path / "other", indexed, checked_out, edited=True
+    )
+
+    assert "audited" not in json.dumps(slice_)
+    assert PRICE_PATH in (slice_["warning"] or "")
+
+
+async def test_line_endings_converted_twice_are_an_edit(
+    repo: Path, tmp_path: Path
+) -> None:
+    # CR CR LF is two line breaks, so every line below the first moves. Its
+    # second half is the indexed CR LF, which must not read as the same text.
+    slice_ = _slice_from_other_checkout(
+        repo, tmp_path / "other", b"\r\n", b"\r\r\n", edited=False
+    )
+
+    assert slice_["source_unavailable"] is True
     assert PRICE_PATH in (slice_["warning"] or "")
 
 
