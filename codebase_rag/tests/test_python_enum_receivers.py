@@ -5,6 +5,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.test_rename_op import _index, _write
 
 
@@ -210,9 +212,6 @@ def inner_only(items):
 
 
 def test_clear_python_inference_caches_clears_enum_members(tmp_path: Path) -> None:
-    from codebase_rag.graph_updater import GraphUpdater
-    from codebase_rag.parser_loader import load_parsers
-
     root = tmp_path / "project"
     _write(
         root,
@@ -282,3 +281,26 @@ def overridden(): return OverriddenColor.Helper.describe()
     )
     assert calls.get("inherited") == ("colors.BaseColor.Helper.describe", "exact")
     assert calls.get("overridden") != ("colors.BaseColor.Helper.describe", "exact")
+
+
+def test_the_enum_cache_holds_no_tree_the_ast_cache_evicted(tmp_path: Path) -> None:
+    parsers, queries = load_parsers()
+    for name in ("one", "two", "three"):
+        (tmp_path / f"{name}.py").write_text(
+            f"""from enum import Enum
+class Color{name}(Enum):
+    RED = 1
+    def describe(self): return self.name
+def use(): return Color{name}.RED.describe()
+def again(): return Color{name}.MISSING.describe()
+"""
+        )
+    updater = GraphUpdater(
+        ingestor=MagicMock(), repo_path=tmp_path, parsers=parsers, queries=queries
+    )
+    updater.ast_cache.max_entries = 1
+    updater.run()
+    engine = updater.factory.type_inference.python_type_inference
+    assert {
+        qn.rpartition(".")[2]: names for qn, names in engine._enum_members.items()
+    } == {f"Color{name}": frozenset({"RED"}) for name in ("one", "two", "three")}

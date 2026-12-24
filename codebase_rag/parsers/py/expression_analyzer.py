@@ -115,7 +115,7 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
     module_qn_to_file_path: dict[str, Path]
     ast_cache: ASTCacheProtocol
 
-    _enum_members: dict[Node, frozenset[str]]
+    _enum_members: dict[str, frozenset[str]]
     _method_return_type_cache: dict[str, str | None]
     _self_assignment_cache: dict[tuple[Node, str], dict[str, str] | None]
 
@@ -159,15 +159,16 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
         if node.type == cs.TS_PY_SUBSCRIPT:
             return qn, True
         member = node.child_by_field_name(cs.TS_PY_FIELD_ATTRIBUTE)
-        definition = self._find_class_node(qn)
-        if definition is None or member is None:
+        if member is None:
             return qn, False
-        if definition not in self._enum_members:
+        if (members := self._enum_members.get(qn)) is None:
+            if (definition := self._find_class_node(qn)) is None:
+                return qn, False
             origin = (
                 module_qn_for_entity(qn, self.module_qn_to_file_path)
                 or qn.rpartition(cs.SEPARATOR_DOT)[0]
             )
-            self._enum_members[definition] = frozenset(
+            members = self._enum_members[qn] = frozenset(
                 v.name
                 for v in declared_variants(
                     definition,
@@ -175,7 +176,7 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
                     self.import_processor.import_mapping.get(origin),
                 )
             )
-        return qn, safe_decode_text(member) in self._enum_members[definition]
+        return qn, safe_decode_text(member) in members
 
     def _infer_type_from_expression(
         self, node: Node, module_qn: str, scope: Node | None = None

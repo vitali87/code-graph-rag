@@ -107,7 +107,9 @@ class PythonTypeInferenceEngine(
 
         self._method_return_type_cache: dict[str, str | None] = {}
         self._type_inference_in_progress: set[str] = set()
-        self._enum_members: dict[Node, frozenset[str]] = {}
+        # Each enum's members by its qualified name. A Node as the key, or in
+        # the value, would keep the enum's whole tree alive for the run.
+        self._enum_members: dict[str, frozenset[str]] = {}
         self._available_classes_cache: dict[str, list[str]] = {}
         # Keyed by the Node itself, never id(node): Node hashes by its tree-sitter
         # identity, while a freed wrapper's id() is reused by unrelated nodes,
