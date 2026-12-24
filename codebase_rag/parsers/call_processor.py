@@ -14882,6 +14882,13 @@ class CallProcessor:
             in PythonTypeInferenceEngine._receiver_parameter_names(caller_node)
             and not self._python_lambda_rebinds(node, caller_node, receiver)
         ):
+            if (
+                local_var_types
+                and (receiver_type := local_var_types.get(receiver)) is not None
+                and self._resolver.is_class_object_type(receiver_type, module_qn)
+            ):
+                # `cls.name` on `cls: type[A]` returns the property object.
+                return None
             return self._resolver.resolve_function_call(
                 attr_text,
                 module_qn,
