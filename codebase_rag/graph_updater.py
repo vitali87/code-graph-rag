@@ -7121,9 +7121,65 @@ class GraphUpdater:
         return sorted(required | reparsed)
 
     def _affected_with_reexports(self, target_keys: list[str]) -> set[str]:
-        return set(self._affected_caller_keys(target_keys)) | (
-            self._python_reexport_dependents(target_keys)
+        return (
+            set(self._affected_caller_keys(target_keys))
+            | self._python_reexport_dependents(target_keys)
+            | self._cpp_out_of_line_dependents(target_keys)
         )
+
+    def _cpp_out_of_line_dependents(self, seed_keys: Collection[str]) -> set[str]:
+        """C++ files whose out-of-line definitions see `seed_keys` through
+        other headers.
+
+        `void Alias::run() {}` takes its class from every header its file
+        reaches, so an edit to `leaf.h` can move it although the file includes
+        only `facade.h` (issue #3648). The other files behind `facade.h` bind
+        nothing by such a qualifier and keep their edges.
+        """
+        frontier = {key for key in seed_keys if key.endswith(cs.CPP_EXTENSIONS)}
+        if not frontier or not isinstance(self.ingestor, QueryProtocol):
+            return set()
+        prefix = self.project_name + cs.SEPARATOR_DOT
+        seen = set(frontier)
+        try:
+            while frontier:
+                rows = self.ingestor.fetch_all(
+                    cs.CYPHER_PYTHON_MODULE_IMPORTERS,
+                    {
+                        cs.CYPHER_PARAM_PATHS: sorted(frontier),
+                        cs.KEY_PROJECT_NAME: self.project_name,
+                        cs.KEY_PROJECT_PREFIX: prefix,
+                    },
+                )
+                frontier = {
+                    path
+                    for row in rows
+                    if isinstance(path := row.get(cs.KEY_CALLER_PATH), str)
+                    and path.endswith(cs.CPP_EXTENSIONS)
+                } - seen
+                seen |= frontier
+            includers = seen.difference(seed_keys)
+            if not includers:
+                return set()
+            holders = self.ingestor.fetch_all(
+                cs.CYPHER_METHOD_HOLDERS,
+                {
+                    cs.CYPHER_PARAM_PATHS: sorted(includers),
+                    cs.KEY_PROJECT_PREFIX: prefix,
+                },
+            )
+        except Exception:
+            logger.warning(ls.PRUNE_QUERY_FAILED, label="C++ header includers")
+            return set()
+        return {
+            path
+            for row in holders
+            if isinstance(path := row.get(cs.KEY_MEMBER_PATH), str)
+            and (
+                row.get(cs.KEY_LABEL) == cs.NodeLabel.MODULE
+                or row.get(cs.KEY_PATH) != path
+            )
+        }
 
     def _python_reexport_dependents(self, seed_keys: Collection[str]) -> set[str]:
         """Python files depending on `seed_keys` through chained module re-exports.

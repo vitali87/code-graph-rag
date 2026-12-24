@@ -1833,6 +1833,12 @@ class _StatefulIngestor:
                     _text(params.get(cs.KEY_PROJECT_NAME)) if params else None,
                     _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None,
                 )
+            case cs.CYPHER_METHOD_HOLDERS:
+                raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
+                return self._method_holder_rows(
+                    set(raw_paths) if isinstance(raw_paths, list) else set(),
+                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX)),
+                )
             case cs.CYPHER_FOREIGN_MEMBER_PATHS:
                 raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
                 return self._foreign_member_rows(
@@ -3452,6 +3458,26 @@ class _StatefulIngestor:
                     if child_path is not None and child_path not in paths:
                         found.add(child_path)
         return [{cs.KEY_PATH: path} for path in sorted(found)]
+
+    def _method_holder_rows(self, paths: set[str], prefix: str) -> list[ResultRow]:
+        # Mirrors CYPHER_METHOD_HOLDERS: what holds each method at `paths`.
+        found: set[tuple[str, str | None, str]] = set()
+        for from_label, from_value, rel, to_label, to_value, *_ in self._edges_into(
+            paths
+        ):
+            if (
+                rel in _DEFINES_RELS
+                and to_label == cs.NodeLabel.METHOD
+                and str(_text(to_value)).startswith(prefix)
+            ):
+                path = _text(self.nodes[(to_label, to_value)].get(cs.KEY_PATH))
+                holder = self.nodes.get((from_label, from_value), {})
+                if path is not None:
+                    found.add((path, _text(holder.get(cs.KEY_PATH)), from_label))
+        return [
+            {cs.KEY_MEMBER_PATH: path, cs.KEY_PATH: holder_path, cs.KEY_LABEL: label}
+            for path, holder_path, label in sorted(found, key=repr)
+        ]
 
     def _member_owner_rows(
         self,

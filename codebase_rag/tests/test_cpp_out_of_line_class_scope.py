@@ -23,6 +23,7 @@ from codebase_rag.parsers.cpp import out_of_line
 from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tests.conftest import get_relationships, run_updater
 from codebase_rag.types_defs import CppClassLookup
+from evals.cgr_graph import _StatefulIngestor
 
 SKIPLIST_H = """#pragma once
 
@@ -410,3 +411,85 @@ def test_a_qualified_alias_in_an_edited_header_is_read_again(
                 assert ingestor.fetch_all(
                     f"MATCH (m:Method)-[:{rel}]->(:Function) RETURN m.qualified_name AS method"
                 ) == [{"method": f"proj.owners.{target}.run"}]
+
+
+@pytest.mark.parametrize("reingest", [False, True])
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [("First", "Second"), ("First", None), (None, "Second")],
+)
+def test_an_alias_edited_behind_another_header_is_read_again(
+    tmp_path: Path, before: str | None, after: str | None, reingest: bool
+) -> None:
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "owners.h").write_text(
+        "struct First { void run(); };\nstruct Second { void run(); };\n"
+    )
+    (root / "facade.h").write_text('#include "leaf.h"\n')
+    (root / "use.cc").write_text(
+        '#include "facade.h"\nvoid Alias::run() { auto x = [] {}; }\n'
+    )
+    # Behind the same headers, but it defines no member of anything.
+    (root / "main.cc").write_text('#include "facade.h"\nint main() { return 0; }\n')
+    header = root / "leaf.h"
+    parsers, queries = load_parsers()
+    with MemgraphIngestor(
+        host="unused",
+        port=0,
+        dialect=get_dialect(DIALECT_SQLITE),
+        sqlite_path=str(tmp_path / "graph.sqlite"),
+    ) as ingestor:
+        ingestor.ensure_constraints()
+        for edit, target in enumerate((before, after)):
+            alias = f"using Alias = {target};\n" if target else ""
+            header.write_text(f'#include "owners.h"\n{alias}')
+            updater = GraphUpdater(
+                ingestor=ingestor,
+                repo_path=root,
+                parsers=parsers,
+                queries=queries,
+                skip_embeddings=True,
+                state_dir=tmp_path / "state",
+            )
+            if edit and reingest:
+                updater.reingest([header])
+            else:
+                updater.run()
+            ingestor.flush_all()
+            method = f"proj.owners.{target}.run" if target else "proj.use.Alias.run"
+            assert ingestor.fetch_all(
+                "MATCH (m:Method)-[:DEFINES]->(:Function) "
+                "RETURN m.qualified_name AS method"
+            ) == [{"method": method}]
+            assert ingestor.fetch_all(
+                "MATCH (m:Method) WHERE m.path = 'use.cc' "
+                "RETURN m.qualified_name AS method"
+            ) == [{"method": method}]
+        assert updater._cpp_out_of_line_dependents(["leaf.h"]) == {"use.cc"}
+
+
+def test_the_eval_store_follows_an_alias_behind_another_header(tmp_path: Path) -> None:
+    (tmp_path / "owners.h").write_text(
+        "struct First { void run(); };\nstruct Second { void run(); };\n"
+    )
+    (tmp_path / "facade.h").write_text('#include "leaf.h"\n')
+    (tmp_path / "use.cc").write_text('#include "facade.h"\nvoid Alias::run() {}\n')
+    store = _StatefulIngestor()
+    parsers, queries = load_parsers()
+    for target in ("First", "Second"):
+        (tmp_path / "leaf.h").write_text(
+            f'#include "owners.h"\nusing Alias = {target};\n'
+        )
+        GraphUpdater(
+            ingestor=store,
+            repo_path=tmp_path,
+            parsers=parsers,
+            queries=queries,
+            skip_embeddings=True,
+        ).run()
+        assert [
+            str(qn).rpartition(".owners.")[2]
+            for (label, qn), props in store.nodes.items()
+            if label == cs.NodeLabel.METHOD and props.get(cs.KEY_PATH) == "use.cc"
+        ] == [f"{target}.run"]
