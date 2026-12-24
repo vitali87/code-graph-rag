@@ -77,6 +77,10 @@ LLM_UNBOUNDED_PATH = (
     "(e.g. [:TYPE*] or [:TYPE*N..]) which causes memory exhaustion on cyclic graphs. "
     "Add an upper bound such as [:TYPE*1..6]. Query rejected: {query}"
 )
+READ_ONLY_UNKNOWN_OPERATOR = (
+    "Refused to run a generated query: the database plans the operation "
+    "'{operator}', which is not known to be read-only. Query rejected: {query}"
+)
 READ_ONLY_UNREADABLE_PLAN = (
     "Refused to run a generated query: the database returned no plan that "
     "could be checked for writes. Query rejected: {query}"

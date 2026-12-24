@@ -10,11 +10,10 @@ same set. The idea: when several results cluster in one region of the graph,
 that region is more likely to be what the query was about, and a hit wired
 into the cluster is a better answer than an equally-similar hit outside it.
 
-DELIBERATELY NOT INTEGRATED. Issue #385 makes integration conditional on a
-measured retrieval-quality comparison, and no labelled retrieval corpus exists
-in this repository yet. Wiring it into the query pipeline before that
-measurement would smuggle in an assumption about a number nobody has taken.
-This module is the prototype the measurement will be run against.
+This remains an evaluation prototype. The pinned comparison in
+`evals/semantic_reference.py` found lower top-three recall and mean
+reciprocal rank with the cosine blend. See `evals/README.md` for the
+queries, controls and reproduction command.
 """
 
 from __future__ import annotations
@@ -24,13 +23,7 @@ from dataclasses import dataclass
 from .. import constants as cs
 from ..services import QueryProtocol
 
-# How much graph proximity is allowed to move a result, as a fraction of the
-# similarity score it is blended with. Deliberately small: vector similarity is
-# the signal that found the result at all, and proximity is a tie-breaker
-# between comparably-similar hits rather than a replacement ranking.
-#
-# The value is a starting point for the measurement, not a tuned constant --
-# tuning it before there is a corpus to tune against would be fitting noise.
+# Maximum additive boost. Fixed before measuring the reference queries.
 DEFAULT_PROXIMITY_WEIGHT = 0.25
 
 # Edges that mean "these two definitions are about the same thing". DEFINES and
