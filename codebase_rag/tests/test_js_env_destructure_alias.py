@@ -214,6 +214,20 @@ function callbackAlias(items) {
   });
 }
 
+function inlineDefault() {
+  [undefined].forEach(({ JE_INLINE, JE_UNREAD } = process.env) => console.log(JE_INLINE));
+}
+
+function isolated() {
+  const key = "before";
+  [undefined].forEach(({ JE_LOCAL: key } = process.env) => use(key));
+  console.log(key);
+}
+
+function shadowCallback(process) {
+  [undefined].forEach(({ JE_SHADOW } = process.env) => console.log(JE_SHADOW));
+}
+
 module.exports = { dotted };
 """
 
@@ -236,6 +250,10 @@ export const tsExportedEnv = process.env;
 
 function tsReadsExported(): void {
   console.log(tsExportedEnv.JE_EXPORTED);
+}
+
+function tsInlineDefault(): void {
+  [undefined].forEach(({ JE_TS_INLINE: port = "80" } = process.env) => console.log(port));
 }
 
 export { tsDestructured };
@@ -363,3 +381,23 @@ def test_a_destructured_rebinding_drops_the_handle_the_name_held(
         cs.RelationshipType.FLOWS_TO.value,
         "resource::FILE::/tmp/je_stream.txt",
     ) not in edges
+
+
+@pytest.mark.parametrize(
+    ("caller", "key"),
+    [("inlineDefault", "JE_INLINE"), ("tsInlineDefault", "JE_TS_INLINE")],
+)
+def test_inline_callback_defaults_read_and_flow(
+    edges: set[tuple[str, str, str]], caller: str, key: str
+) -> None:
+    assert f"resource::ENV::{key}" in _reads(edges, caller)
+    assert _flows(edges, key)
+
+
+def test_inline_callback_seeds_are_local_and_respect_shadowing(
+    edges: set[tuple[str, str, str]],
+) -> None:
+    assert "resource::ENV::JE_UNREAD" in _reads(edges, "inlineDefault")
+    assert "resource::ENV::JE_LOCAL" in _reads(edges, "isolated")
+    for key in ("JE_UNREAD", "JE_LOCAL", "JE_SHADOW"):
+        assert not _flows(edges, key)
