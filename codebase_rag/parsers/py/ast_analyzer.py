@@ -2814,6 +2814,26 @@ class PythonAstAnalyzerMixin(_AstBase):
 
         return None
 
+    def _returns_receiver(self, method: Node, name: str, factory: bool) -> bool:
+        """Every return in the method itself is the receiver or, for a factory, cls()."""
+        returns: list[Node] = []
+        self._find_return_statements(method, returns)
+        found = False
+        for stmt in returns:
+            if not _returns_for(stmt, method):
+                continue
+            if len(stmt.named_children) != 1:
+                return False
+            value = stmt.named_children[0]
+            if factory and value.type == cs.TS_PY_CALL:
+                if not (func := value.child_by_field_name(cs.FIELD_FUNCTION)):
+                    return False
+                value = func
+            if value.type != cs.TS_PY_IDENTIFIER or safe_decode_text(value) != name:
+                return False
+            found = True
+        return found
+
     def _annotated_return_type(
         self, method_node: Node, method_qn: str, module_qn: str
     ) -> str | None:
@@ -2867,7 +2887,7 @@ class PythonAstAnalyzerMixin(_AstBase):
         """A simple or dotted annotation name resolved in scope, else ``None``."""
         if not all(part.isidentifier() for part in candidate.split(cs.SEPARATOR_DOT)):
             return None
-        if candidate == cs.PY_ANNOTATION_SELF:
+        if candidate in cs.PY_RECEIVER_ANNOTATIONS:
             # `-> Self` names the enclosing class (the method qn minus its leaf,
             # kept fully qualified so cross-module receivers resolve); a free
             # function has none.

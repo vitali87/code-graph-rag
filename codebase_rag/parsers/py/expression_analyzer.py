@@ -60,6 +60,8 @@ if TYPE_CHECKING:
 
         def _find_method_ast_node(self, method_qn: str) -> Node | None: ...
 
+        def _inherited_return_type(self, requested: str) -> str | None: ...
+
         def _find_function_ast_node(self, fn_qn: str) -> Node | None: ...
 
         def shadowed_import_names(
@@ -613,6 +615,8 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
             if method_node and not _is_coroutine_function(method_node)
             else None
         )
+        if method_node is None:
+            result = self._inherited_return_type(method_qn)
         if result and cs.SEPARATOR_DOT not in result:
             # A bare name is the one the method's own module sees. The next hop
             # reads it in the caller's, where it may not be imported and a
@@ -629,6 +633,26 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
         local_var_types: dict[str, str] | None = None,
     ) -> str | None:
         try:
+            # Keep a known receiver even when its base declares the method.
+            # The cache key then distinguishes sibling subclasses (#3099).
+            obj, _, method = method_call.rpartition(cs.SEPARATOR_DOT)
+            if obj.isidentifier():
+                receiver = (local_var_types or {}).get(obj, obj)
+                owner = (
+                    receiver
+                    if cs.SEPARATOR_DOT in receiver
+                    else (
+                        self.import_processor.import_mapping.get(module_qn, {}).get(
+                            receiver
+                        )
+                        or f"{module_qn}{cs.SEPARATOR_DOT}{receiver}"
+                    )
+                )
+                if self.function_registry.get(owner) == NodeType.CLASS:
+                    leaf = method.partition(cs.CHAR_PAREN_OPEN)[0]
+                    return self._get_method_return_type_from_ast(
+                        f"{owner}{cs.SEPARATOR_DOT}{leaf}"
+                    )
             method_qn = self._resolve_method_qualified_name(
                 method_call, module_qn, local_var_types
             )
