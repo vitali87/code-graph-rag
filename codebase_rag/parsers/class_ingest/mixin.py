@@ -810,9 +810,10 @@ class ClassIngestMixin:
             candidates.insert(
                 0, f"{entry.namespace_path}{cs.SEPARATOR_DOT}{normalized}"
             )
+        module = module_qn_for_entity(entry.child_qn, self.module_qn_to_file_path)
         for candidate in candidates:
             parent_qn, resolved = self._resolve_cpp_class_qn(
-                candidate, "", exclude_qn=entry.child_qn
+                candidate, module or "", exclude_qn=entry.child_qn
             )
             if resolved:
                 return parent_qn

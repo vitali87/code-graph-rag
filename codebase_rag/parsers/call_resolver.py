@@ -26,6 +26,7 @@ from ..utils.source_encoding import grammar_bytes
 from .class_ingest.utils import bfs_mro, c3_linearize
 from .cpp import utils as cpp_utils
 from .cpp.namespace_calls import namespace_lookup
+from .cpp.visibility import include_closure, visible_candidates
 from .csharp import utils as csharp_utils
 from .csharp.overloads import (
     DeclaredTypes,
@@ -413,6 +414,7 @@ class CallResolver:
         "_module_language_cache",
         "_c_includers_cache",
         "_c_unit_reach_cache",
+        "_cpp_headers",
         "rehydrated_definition_paths",
         "rust_function_modules",
         "declared_module_qns",
@@ -594,6 +596,7 @@ class CallResolver:
         # module a translation unit compiling it includes}.
         self._c_includers_cache: dict[str, set[str]] | None = None
         self._c_unit_reach_cache: dict[str, frozenset[str]] = {}
+        self._cpp_headers: dict[str, set[str]] = {}
         # {PHP module qn: {class qn: folded namespace it is declared in}},
         # read off each file's declarations on first use (issue #2466).
         self._php_class_namespaces: dict[str, dict[str, PhpClassPath]] = {}
@@ -730,10 +733,92 @@ class CallResolver:
             return self._field_bindings.get((next(iter(classes)), field), set()), True
         return set(), False
 
+    def cpp_member_alias(self, name: str, class_qn: str | None) -> str:
+        if class_qn:
+            head, sep, nested = name.partition(cs.SEPARATOR_DOUBLE_COLON)
+            if not sep:
+                head, sep, nested = name.partition(cs.SEPARATOR_DOT)
+            owner = class_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
+            if sep and (
+                target := self.type_aliases.get(f"{owner}{cs.SEPARATOR_DOT}{head}")
+            ):
+                return f"{target}{cs.SEPARATOR_DOT}{nested}"
+        return name
+
+    def cpp_class_resolution(self, class_qn: str, module_qn: str) -> cs.EdgeResolution:
+        owner = module_qn_for_entity(
+            class_qn, self.type_inference.module_qn_to_file_path
+        )
+        if owner is None or owner == module_qn:
+            return cs.EdgeResolution.EXACT
+        if module_qn not in self._cpp_headers:
+            self._cpp_headers[module_qn] = include_closure(
+                self.import_processor, module_qn
+            )
+        return (
+            cs.EdgeResolution.EXACT
+            if owner in self._cpp_headers[module_qn]
+            else cs.EdgeResolution.HEURISTIC
+        )
+
+    def _cpp_type_candidates(self, name: str, module_qn: str) -> list[str] | None:
+        # Resolve the whole spelling (including Outer::Inner) before a
+        # bare-name lookup or an import keyed by the header's stem.
+        if self._module_language(module_qn) not in cs.C_FAMILY_LANGUAGES:
+            return None
+        # A previous lexical-scope lookup may already have identified a
+        # local class, even inside an overloaded function.
+        if self.function_registry.get(name) == cs.NodeLabel.CLASS:
+            return [name]
+        spelling = self._dealias_type(name).replace(
+            cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT
+        )
+        local = f"{module_qn}{cs.SEPARATOR_DOT}{spelling}"
+        if self.function_registry.get(local) == cs.NodeLabel.CLASS:
+            return [local]
+        # A nested class named through an alias (e.g. Table::Iterator
+        # where Table aliases SkipList) keeps that scope before leaf lookup.
+        owner, _, leaf = spelling.rpartition(cs.SEPARATOR_DOT)
+        names = [spelling]
+        if owner:
+            target = self._dealias_type(owner)
+            names.extend((f"{target}{cs.SEPARATOR_DOT}{leaf}", leaf))
+        for candidate in dict.fromkeys(names):
+            matches = [
+                qn
+                for qn in self.function_registry.find_ending_with(candidate)
+                if self.function_registry.get(qn) == cs.NodeLabel.CLASS
+                and self._module_language(qn) in cs.C_FAMILY_LANGUAGES
+            ]
+            if matches:
+                visible = visible_candidates(
+                    matches,
+                    module_qn,
+                    self.import_processor,
+                    self.type_inference.module_qn_to_file_path,
+                )
+                if len(visible) > 1 and not owner:
+                    # An unqualified spelling does not name another
+                    # class's nested type.
+                    direct = [
+                        qn
+                        for qn in visible
+                        if self.function_registry.get(
+                            qn.rpartition(cs.SEPARATOR_DOT)[0]
+                        )
+                        != cs.NodeLabel.CLASS
+                    ]
+                    if direct:
+                        return direct
+                return visible
+        return None
+
     def _resolve_class_qn_from_type(
         self, var_type: str, import_map: dict[str, str], module_qn: str
     ) -> str:
         var_type = self._strip_optional(var_type)
+        if (cpp := self._cpp_type_candidates(var_type, module_qn)) is not None:
+            return cpp[0] if len(cpp) == 1 else ""
         if cs.SEPARATOR_DOUBLE_COLON in var_type:
             return self._resolve_rust_class_qn(var_type, module_qn)
         if cs.SEPARATOR_DOT in var_type:
@@ -836,6 +921,7 @@ class CallResolver:
         # A re-parsed C file may include other headers.
         self._c_includers_cache = None
         self._c_unit_reach_cache.clear()
+        self._cpp_headers.clear()
         # A re-parsed PHP file may have moved a class between namespaces.
         self._php_class_namespaces.clear()
         # Or changed which traits it uses and which methods it takes.
@@ -8464,7 +8550,7 @@ class CallResolver:
         }
         if not private:
             return candidates
-        units = self._include_closure(module_qn)
+        units = include_closure(self.import_processor, module_qn)
         if any(unit not in units for unit in private.values()):
             # A header is compiled inside each file that includes it: a
             # `wrap()` in util.h may call the `static helper()` main.c
@@ -8489,28 +8575,6 @@ class CallResolver:
         linkable = set(self._linkable_from(variants, module_qn))
         return [qn for qn in variants if qn == callee_qn or qn in linkable]
 
-    def _include_closure(self, module_qn: str) -> set[str]:
-        imports = self.import_processor
-        import_mapping = imports.import_mapping
-        # A header a later include displaced from its local name (`a/util.h`
-        # then `b/util.h`) is still included, so its statics are reachable.
-        displaced = imports.displaced_include_targets()
-        seen = {module_qn}
-        pending = [module_qn]
-        while pending:
-            current = pending.pop()
-            for target in (
-                *(import_mapping.get(current) or {}).values(),
-                *displaced.get(current, ()),
-            ):
-                # `export module foo;` binds the name `foo` but includes nothing.
-                if target not in seen and not imports.declares_cpp_module(
-                    current, target
-                ):
-                    seen.add(target)
-                    pending.append(target)
-        return seen
-
     def _translation_unit_reach(self, module_qn: str) -> frozenset[str]:
         """Every module compiled together with `module_qn`: what each file
         that includes it, directly or through other headers, includes."""
@@ -8525,7 +8589,9 @@ class CallResolver:
                     units.add(includer)
                     pending.append(includer)
         reach = frozenset(
-            reached for unit in units for reached in self._include_closure(unit)
+            reached
+            for unit in units
+            for reached in include_closure(self.import_processor, unit)
         )
         self._c_unit_reach_cache[module_qn] = reach
         return reach
@@ -8883,6 +8949,13 @@ class CallResolver:
                 var_type,
                 language,
             ):
+                if (
+                    language == cs.SupportedLanguage.CPP
+                    and self.last_resolution == cs.EdgeResolution.EXACT
+                ):
+                    self.last_resolution = self.cpp_class_resolution(
+                        class_qn, module_qn
+                    )
                 return result
             if language == cs.SupportedLanguage.RUST and (
                 default := self._rust_trait_default(class_qn, method_name)
@@ -10814,6 +10887,14 @@ class CallResolver:
             ]
         if not matches:
             return None
+        if self._module_language(module_qn) in cs.C_FAMILY_LANGUAGES:
+            visible = visible_candidates(
+                matches,
+                module_qn,
+                self.import_processor,
+                self.type_inference.module_qn_to_file_path,
+            )
+            return visible[0] if len(visible) == 1 else None
         matches.sort(key=lambda qn: (len(qn), qn))
         return matches[0]
 
@@ -11478,6 +11559,8 @@ class CallResolver:
         return type_name
 
     def _resolve_class_name(self, class_name: str, module_qn: str) -> str | None:
+        if (cpp := self._cpp_type_candidates(class_name, module_qn)) is not None:
+            return cpp[0] if len(cpp) == 1 else None
         # A Rust name the file imports from an external crate is that
         # crate's type. The lookup below skips an unregistered import target
         # and searches first-party types by simple name, which bound

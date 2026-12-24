@@ -6927,6 +6927,11 @@ class CallProcessor:
             )
             cpp_spans: list[tuple[int, int, str, str]] = []
             if language == cs.SupportedLanguage.CPP and local_var_types:
+                if class_context:
+                    local_var_types = {
+                        key: self._resolver.cpp_member_alias(value, class_context)
+                        for key, value in local_var_types.items()
+                    }
                 cpp_spans = self._bind_cpp_local_types(
                     caller_node, module_qn, local_var_types
                 )
@@ -12710,9 +12715,15 @@ class CallProcessor:
             sites = self._cpp_stack_constructions(node)
             if not sites or not (type_name := self._cpp_declaration_type_name(node)):
                 continue
+            type_name = self._resolver.cpp_member_alias(
+                type_name, caller_spec[2].rpartition(cs.SEPARATOR_DOT)[0]
+            )
             if class_qn := self._resolver._resolve_type_to_class_qn(
                 type_name, module_qn
             ):
+                self._resolution = self._resolver.cpp_class_resolution(
+                    class_qn, module_qn
+                )
                 for site in sites:
                     self._site_node = site
                     self._emit_cpp_construction_edges(caller_spec, class_qn)

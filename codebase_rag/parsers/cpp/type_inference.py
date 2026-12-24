@@ -43,10 +43,10 @@ def _scope_declarations(scope: Node | None) -> list[tuple[Node, int]]:
 
 
 class CppTypeInferenceEngine:
-    # Maps local variable / parameter names to their bare C++ type name in a
+    # Maps local variable / parameter names to their C++ type name in a
     # function body, so the resolver binds a member-dispatch call
     # (`obj->method()` / `obj.method()`) to the method on the receiver's class
-    # instead of guessing by bare method name. Bare names only: the resolver
+    # instead of guessing by bare method name. The resolver
     # turns a name into a class qn via _resolve_class_name, so
     # pointer/reference/const/template wrappers are stripped to the underlying
     # type identifier.
@@ -105,6 +105,8 @@ class CppTypeInferenceEngine:
             # An alias inside a function/method/lambda body is local to it and
             # can never type a cross-file field/local, so skip the body (this
             # also avoids traversing the bulk of the AST).
+            if child.type in cs.CPP_CLASS_TYPES:
+                self._collect_member_aliases(child, aliases, conflicts)
             if child.type in cs.CPP_NESTED_SCOPE_NODE_TYPES:
                 continue
             match child.type:
@@ -116,6 +118,28 @@ class CppTypeInferenceEngine:
                     # typedef/using appear at file scope and inside namespaces
                     # (and extern "C" blocks), so recurse to reach nested ones.
                     self.collect_type_aliases(child, aliases, conflicts)
+
+    def _collect_member_aliases(
+        self, node: Node, aliases: dict[str, str], conflicts: set[str]
+    ) -> None:
+        # A typedef inside a class qualifies nested types (Table::Iterator)
+        # without binding its bare name outside the class.
+        owner = safe_decode_text(node.child_by_field_name(cs.FIELD_NAME))
+        body = node.child_by_field_name(cs.FIELD_BODY)
+        if not owner or not body:
+            return
+        for child in body.named_children:
+            if child.type == cs.CppNodeType.TYPE_DEFINITION:
+                pair = self._typedef_pair(child)
+            elif child.type == cs.CppNodeType.ALIAS_DECLARATION:
+                pair = self._using_pair(child)
+            else:
+                continue
+            if pair:
+                alias, target = pair
+                self._record_alias(
+                    (f"{owner}{cs.SEPARATOR_DOT}{alias}", target), aliases, conflicts
+                )
 
     def collect_local_type_aliases(
         self, caller_node: Node
@@ -284,7 +308,7 @@ class CppTypeInferenceEngine:
     def _record_field(self, node: Node, field_types: dict[str, str]) -> None:
         type_node = node.child_by_field_name(cs.FIELD_TYPE)
         if type_node is None or not (
-            type_name := self._bare_type_name(type_node)
+            type_name := self._receiver_type_name(type_node)
             or self._local_defined_type_name(type_node)
         ):
             return
@@ -406,7 +430,7 @@ class CppTypeInferenceEngine:
     def _record_declaration(self, node: Node, decls: list[tuple[str, str]]) -> None:
         type_node = node.child_by_field_name(cs.FIELD_TYPE)
         if type_node is None or not (
-            type_name := self._bare_type_name(type_node)
+            type_name := self._receiver_type_name(type_node)
             or self._defined_type_name(type_node)
         ):
             return
@@ -415,6 +439,15 @@ class CppTypeInferenceEngine:
         for declarator in node.children_by_field_name(cs.FIELD_DECLARATOR):
             if (name := self._declarator_name(declarator)) is not None:
                 decls.append((name, type_name))
+
+    def _receiver_type_name(self, type_node: Node) -> str | None:
+        # Keep a written class scope for nested types. A file can see
+        # both Iterator and Table::Iterator.
+        if type_node.type == cs.CppNodeType.QUALIFIED_IDENTIFIER:
+            spelling = safe_decode_text(type_node)
+            if spelling and cs.CHAR_ANGLE_OPEN not in spelling:
+                return spelling.removeprefix(cs.SEPARATOR_DOUBLE_COLON)
+        return self._bare_type_name(type_node)
 
     def _bare_type_name(self, type_node: Node) -> str | None:
         match type_node.type:
