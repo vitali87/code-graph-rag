@@ -369,6 +369,29 @@ async def test_unavailable_planner_and_scope_override_use_scoped_fallback() -> N
         }
 
 
+async def test_a_planner_that_never_answers_does_not_hold_up_the_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from mcp import ClientSession
+
+    from codebase_rag.mcp.client import planned_search
+
+    # The call was answered; what hangs is the tool list the session asks for
+    # next, which the call's own read timeout does not cover.
+    async def hang(*_args: object, **_kwargs: object) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(cs, "RETRIEVAL_PLANNER_TIMEOUT", 0.05)
+    server = MagicMock(spec=ClientSession)
+    planner = MagicMock(spec=ClientSession)
+    planner.call_tool.side_effect = hang
+    async with asyncio.timeout(10):
+        await planned_search(server, planner, "make_plan", "pay")
+    assert "plan" not in server.call_tool.await_args.args[1]
+
+
 def test_clients_can_discover_the_hop_schema(registry: MCPToolsRegistry) -> None:
     from codebase_rag.mcp.server import _invalid_arguments, _plain_input_schema
     from codebase_rag.tools.retrieval_plan import Hop

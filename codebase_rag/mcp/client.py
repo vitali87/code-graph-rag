@@ -4,6 +4,7 @@ import json
 import os
 import sys
 
+import anyio
 import typer
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
@@ -41,11 +42,14 @@ async def planned_search(
     unavailable or returns no valid plan, use the server's local fallback.
     """
     try:
-        reply = await planner.call_tool(
-            planner_tool,
-            {cs.KEY_QUERY: question},
-            read_timeout_seconds=cs.RETRIEVAL_PLANNER_TIMEOUT,
-        )
+        # The read timeout covers the call alone. The session may then ask for
+        # the planner's tool list to check the answer, with no limit.
+        with anyio.fail_after(cs.RETRIEVAL_PLANNER_TIMEOUT):
+            reply = await planner.call_tool(
+                planner_tool,
+                {cs.KEY_QUERY: question},
+                read_timeout_seconds=cs.RETRIEVAL_PLANNER_TIMEOUT,
+            )
         strategy = _retrieval_plan(reply)
     except Exception:
         strategy = None
