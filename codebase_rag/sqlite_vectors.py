@@ -61,8 +61,9 @@ def file_may_hold_project(path: Path, project: str) -> bool:
     never raises: the callers have already marked the project as being written.
     """
     try:
-        if not path.is_file():
-            return False
+        # Not is_file(): Python 3.14's answers False for a path it may not
+        # look at, which would read as proof that nothing is there.
+        path.stat()
         with closing(
             sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
         ) as conn:
@@ -78,6 +79,8 @@ def file_may_hold_project(path: Path, project: str) -> bool:
                 ).fetchone()
                 is not None
             )
+    except (FileNotFoundError, NotADirectoryError):
+        return False
     except (OSError, sqlite3.Error) as exc:
         logger.warning(f"Could not read the vector store file {path}: {exc}")
         return True
