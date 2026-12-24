@@ -2935,6 +2935,9 @@ class MCPToolsRegistry:
                 # Without it, scoped refreshes refuse until a whole update.
                 self._live_updater = None
                 self._invalidate_graph_for(project)
+                # The aborted refresh took its durable marker off, so a server
+                # started after this one would answer from the old definitions.
+                self._persist_incomplete(project, True)
 
         return _on_cancel(refuse)
 

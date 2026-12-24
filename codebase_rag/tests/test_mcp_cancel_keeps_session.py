@@ -21,10 +21,12 @@ from mcp import Client
 from mcp.types import CallToolResult, TextContent
 
 from codebase_rag import constants as cs
+from codebase_rag import cypher_queries as cq
 from codebase_rag.graph_updater import ReingestAborted
 from codebase_rag.mcp import server as mcp_server
 from codebase_rag.mcp.tools import MCPToolsRegistry, _run_in_thread
 from codebase_rag.tests.time_bounds import HANDOFF_TIMEOUT_S
+from codebase_rag.types_defs import PropertyValue, ResultRow
 from codebase_rag.utils.path_utils import derive_project_name
 
 # A loop with nothing to do schedules a handful of callbacks in this long; one
@@ -301,6 +303,27 @@ async def test_cancelling_file_edit_still_refreshes_graph_before_unlocking(
     assert delta_calls == [["lib.py"]]
 
 
+def _keep_run_marks(ingestor: MagicMock) -> None:
+    """Have `ingestor` keep the incomplete-run marks written to it."""
+    marks: dict[PropertyValue, PropertyValue] = {}
+
+    def write(query: str, params: dict[str, PropertyValue]) -> None:
+        if query == cq.CYPHER_MARK_RUN_INCOMPLETE:
+            marks[params[cs.KEY_RUN_ID]] = params[cs.KEY_WRITING]
+        elif query == cq.CYPHER_CLEAR_PROJECT_INCOMPLETE:
+            marks.pop(params[cs.KEY_RUN_ID], None)
+
+    def read(query: str, _params: object = None) -> list[ResultRow]:
+        if query != cq.CYPHER_PROJECT_IS_INCOMPLETE:
+            return []
+        return [
+            {"run_incomplete": True, "writing": writing} for writing in marks.values()
+        ]
+
+    ingestor.execute_write.side_effect = write
+    ingestor.fetch_all.side_effect = read
+
+
 @pytest.mark.parametrize("cancelled", [True, False], ids=["cancelled", "answered"])
 @pytest.mark.parametrize("tool", ["write_file", "surgical_replace_code"])
 async def test_a_cancelled_edit_whose_refresh_aborts_refuses_later_reads(
@@ -312,7 +335,7 @@ async def test_a_cancelled_edit_whose_refresh_aborts_refuses_later_reads(
     ingestor = MagicMock()
     project = derive_project_name(repo)
     ingestor.list_projects.return_value = [project]
-    ingestor.fetch_all.return_value = []
+    _keep_run_marks(ingestor)
     registry = MCPToolsRegistry(
         project_root=str(repo), ingestor=ingestor, cypher_gen=MagicMock()
     )
@@ -348,12 +371,19 @@ async def test_a_cancelled_edit_whose_refresh_aborts_refuses_later_reads(
 
     assert "return 2" in (repo / "lib.py").read_text(encoding="utf-8")
     assert scope.cancelled_caught is cancelled
-    refusal = registry._incomplete_refusal(project, cs.MCPToolName.QUERY_CODE_GRAPH)
+    # A server started later knows only what the graph's store says.
+    restarted = MCPToolsRegistry(
+        project_root=str(repo), ingestor=ingestor, cypher_gen=MagicMock()
+    )
+    refusals = [
+        server._incomplete_refusal(project, cs.MCPToolName.QUERY_CODE_GRAPH)
+        for server in (registry, restarted)
+    ]
     if cancelled:
-        assert refusal is not None
+        assert None not in refusals
     else:
         assert "could not be read" in answers[0]
-        assert refusal is None
+        assert refusals == [None, None]
 
 
 async def test_an_edit_of_another_file_does_not_reopen_the_graph(
