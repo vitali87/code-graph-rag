@@ -1231,7 +1231,7 @@ class DefinitionProcessor(
     def process_dependencies(self, filepath: Path) -> None:
         logger.debug(f"  Parsing dependency file: {filepath}")
 
-        manifest = read_manifest(filepath)
+        manifest = read_manifest(filepath, self.repo_path)
         if manifest.unparsable is not None:
             self.unparsable_manifests[filepath] = manifest.unparsable
         for dep in manifest.dependencies:

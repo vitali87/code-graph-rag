@@ -19,6 +19,7 @@ from collections.abc import (
     Container,
     Generator,
     Iterable,
+    Iterator,
     Mapping,
     Sequence,
 )
@@ -108,7 +109,7 @@ from .parsers.csharp import utils as csharp_utils
 from .parsers.csharp.overloads import Scope
 from .parsers.csharp_frontend import find_csharp_project
 from .parsers.definition_processor import DefinitionProcessor
-from .parsers.dependency_parser import is_requirements_manifest
+from .parsers.dependency_parser import is_requirements_manifest, requirements_includes
 from .parsers.document_tier import DocumentTier, broken_link_keys
 from .parsers.endpoint_prefixes import (
     CYPHER_DELETE_HANDLER_EXPOSES,
@@ -3427,11 +3428,24 @@ class GraphUpdater:
         """
         if not isinstance(self.ingestor, QueryProtocol):
             return
+        touched = tuple(touched_keys)
         if not any(
             self._is_dependency_file(PurePosixPath(key).name, Path(key))
-            for key in touched_keys
+            for key in touched
         ):
-            return
+            # Source and prose no requirements file includes, so an edit of
+            # one costs no walk.
+            other = [
+                key
+                for key in touched
+                if get_language_spec(suffix := PurePosixPath(key).suffix) is None
+                and not self.document_tier.handles(suffix)
+            ]
+            if not other:
+                return
+            manifests = list(manifests or self._eligible_manifests())
+            if not self._includes_requirements(other, manifests):
+                return
         logger.info(
             "A dependency manifest changed; rebuilding the external dependencies of '{project}' from every manifest",
             project=self.project_name,
@@ -3442,15 +3456,32 @@ class GraphUpdater:
         )
         self.ingestor.execute_write(cs.CYPHER_DELETE_ORPHAN_EXTERNAL_PACKAGES)
         if manifests is None:
-            manifests = (
-                (Path(f"{dirpath}/{fname}"), rel_path)
-                for dirpath, fname, rel_path in walk_eligible_files(
-                    self.repo_path, self.exclude_paths, self.unignore_paths
-                )
-            )
+            manifests = self._eligible_manifests()
         for path, key in manifests:
             if key not in reparsed_keys and self._is_dependency_file(path.name, path):
                 self.factory.definition_processor.process_dependencies(path)
+
+    def _eligible_manifests(self) -> Iterator[tuple[Path, str]]:
+        """Every dependency manifest of the tree, for a caller without a walk."""
+        for dirpath, fname, rel_path in walk_eligible_files(
+            self.repo_path, self.exclude_paths, self.unignore_paths
+        ):
+            path = Path(f"{dirpath}/{fname}")
+            if self._is_dependency_file(fname, path):
+                yield path, rel_path
+
+    def _includes_requirements(
+        self, keys: Iterable[str], manifests: Iterable[tuple[Path, str]]
+    ) -> bool:
+        """Whether a requirements file pulls in one of `keys` through `-r`: a
+        pin file of any name (`pins.in`) declares dependencies then."""
+        included: set[Path] = set()
+        for path, _key in manifests:
+            if is_requirements_manifest(path):
+                included |= requirements_includes(path, self.repo_path)
+        return bool(included) and any(
+            (self.repo_path / key).resolve() in included for key in keys
+        )
 
     def _resolve_deferred_definitions(
         self, rehydrate: bool, carried: Sequence[ResultRow] = ()

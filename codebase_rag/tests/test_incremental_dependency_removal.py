@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
@@ -132,3 +134,97 @@ def test_a_secondary_requirements_file_is_a_manifest(tmp_path: Path) -> None:
     assert cs.CYPHER_DELETE_PROJECT_DEPENDENCIES in store.issued
     assert {"pytest", "ruff"}.isdisjoint(_packages(store))
     assert len(_dependencies(store)) == 6
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+def test_a_file_a_manifest_includes_resyncs_the_dependencies(
+    tmp_path: Path, scoped: bool
+) -> None:
+    # `pins.in` is no manifest by its name; `requirements.txt` includes it
+    # through a second file (PR #3426 review).
+    store, repo = _synced_repo(tmp_path)
+    _write(
+        repo,
+        {
+            "requirements.txt": "-r pins/all.in # shared\nflask>=3.0\n",
+            "pins/all.in": "-r base.in\n",
+        },
+    )
+    _updater(store, repo).run(force=False)
+    kept = {"ryu", "itoa", "flask", "lodash", "express"}
+    assert set(_dependencies(store)) == kept
+
+    def sync() -> None:
+        if scoped:
+            _updater(store, repo).reingest(["pins/base.in"])
+        else:
+            _updater(store, repo).run(force=False)
+
+    # Written after the line that names it, then edited, then deleted.
+    _write(repo, {"pins/base.in": "requests==2.31.0\n"})
+    sync()
+    assert _dependencies(store).get("requests") == "==2.31.0"
+
+    _write(repo, {"pins/base.in": "redis==5.0\n"})
+    sync()
+    assert set(_dependencies(store)) == kept | {"redis"}
+    assert "requests" not in _packages(store)
+
+    (repo / "pins/base.in").unlink()
+    sync()
+    assert set(_dependencies(store)) == kept
+    assert "redis" not in _packages(store)
+
+
+def test_a_file_no_manifest_includes_rebuilds_nothing(tmp_path: Path) -> None:
+    store, repo = _synced_repo(tmp_path)
+    _write(repo, {"pins.in": "pytest\n"})
+    _updater(store, repo).run(force=False)
+    store.issued.clear()
+    _write(repo, {"pins.in": "pytest\nruff\n"})
+
+    _updater(store, repo).run(force=False)
+
+    assert cs.CYPHER_DELETE_PROJECT_DEPENDENCIES not in store.issued
+    assert len(_dependencies(store)) == 6
+
+
+def test_each_group_keeps_its_own_version_of_a_package(tmp_path: Path) -> None:
+    # One edge per package let a Cargo target's version replace the one the
+    # crate declares for everyone (PR #3426 review).
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _write(
+        repo,
+        {
+            "Cargo.toml": CARGO.format(
+                deps='serde = "1"\n\n'
+                "[target.'cfg(windows)'.dependencies]\nserde = \"2\"\n"
+            ),
+            "py/pyproject.toml": (
+                '[project]\ndependencies = ["httpx>=0.27"]\n'
+                '[project.optional-dependencies]\nhttp2 = ["httpx[http2]>=0.28"]\n'
+            ),
+        },
+    )
+    store = _RecordingIngestor()
+
+    _updater(store, repo).run(force=True)
+
+    declared = sorted(
+        (
+            str(edge[4]),
+            str(props.get(cs.DEP_KEY_GROUP, "")),
+            str(props.get(cs.KEY_VERSION_SPEC, "")),
+        )
+        for edge in store.keyed_edges
+        if edge[2] == cs.RelationshipType.DEPENDS_ON_EXTERNAL
+        and edge[4] in ("serde", "httpx")
+        for props in [store.props_for(edge)]
+    )
+    assert declared == [
+        ("httpx", "", ">=0.27"),
+        ("httpx", "http2", ">=0.28"),
+        ("serde", "", "1"),
+        ("serde", "cfg(windows)", "2"),
+    ]

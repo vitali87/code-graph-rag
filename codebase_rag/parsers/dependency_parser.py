@@ -1,6 +1,8 @@
 import json
 import re
+import shlex
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 from typing import ClassVar, NamedTuple
 
@@ -10,6 +12,8 @@ from .. import constants as cs
 from ..models import Dependency
 from ..types_defs import JsonValue
 from ..utils import safe_xml
+
+_REQUIREMENTS_COMMENT = re.compile(cs.REQUIREMENTS_COMMENT_PATTERN)
 
 
 def _extract_pep508_package_name(dep_string: str) -> tuple[str, str]:
@@ -161,45 +165,104 @@ def _collect_poetry_table(
 
 
 class RequirementsTxtParser(DependencyParser):
-    __slots__ = ()
+    __slots__ = ("_root",)
     failure_message = "Error parsing requirements.txt {path}: {error}"
 
+    def __init__(self, root: Path | None = None) -> None:
+        # The repository: an include reads nothing outside it. Without one,
+        # the manifest's own directory.
+        self._root = root
+
     def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
-        self._collect_file(file_path.resolve(), dependencies, set())
+        root = (self._root or file_path.parent).resolve()
+        self._collect_file(file_path, dependencies, {file_path.resolve()}, root)
 
     def _collect_file(
-        self, file_path: Path, dependencies: list[Dependency], seen: set[Path]
+        self,
+        file_path: Path,
+        dependencies: list[Dependency],
+        seen: set[Path],
+        root: Path,
     ) -> None:
-        # `seen` holds every file on the include chain so far: two files that
-        # `-r` each other would otherwise recurse forever.
-        seen.add(file_path)
-        with open(file_path, encoding=cs.ENCODING_UTF8_SIG) as f:
-            for raw in f:
-                line = raw.strip()
-                if not line or line.startswith(cs.REQUIREMENTS_COMMENT_PREFIX):
+        for line in _requirements_lines(file_path):
+            if line.startswith(cs.REQUIREMENTS_OPTION_PREFIX):
+                included = _requirements_include(line, file_path, root, seen)
+                if included is None or not included.is_file():
                     continue
-                if line.startswith(cs.REQUIREMENTS_OPTION_PREFIX):
-                    included = _requirements_include(line, file_path)
-                    if included is not None and included not in seen:
-                        self._collect_file(included, dependencies, seen)
-                    continue
+                try:
+                    self._collect_file(included, dependencies, seen, root)
+                except (OSError, UnicodeDecodeError) as e:
+                    # Only what the included file declares is lost.
+                    logger.debug(f"Included requirements {included} not read: {e}")
+                continue
 
-                dep_name, version_spec = _extract_pep508_package_name(line)
-                if dep_name:
-                    dependencies.append(Dependency(dep_name, version_spec))
+            dep_name, version_spec = _extract_pep508_package_name(line)
+            if dep_name and (
+                not version_spec or version_spec.startswith(cs.REQUIREMENTS_SPEC_STARTS)
+            ):
+                dependencies.append(Dependency(dep_name, version_spec))
 
 
-def _requirements_include(line: str, file_path: Path) -> Path | None:
-    """The file a `-r other.txt` / `--requirement=other.txt` line pulls in,
-    resolved against the file that names it; None for any other option line
-    or when the named file does not exist (pip's error, not a dependency)."""
-    flag, _, target = line.partition("=")
-    if not target:
-        flag, _, target = line.partition(" ")
-    if flag not in cs.REQUIREMENTS_INCLUDE_FLAGS:
+def _requirements_lines(file_path: Path) -> Iterator[str]:
+    """The lines of a requirements file that say something, without comments."""
+    with open(file_path, encoding=cs.ENCODING_UTF8_SIG) as f:
+        for raw in f:
+            if line := _REQUIREMENTS_COMMENT.sub("", raw).strip():
+                yield line
+
+
+def _requirements_include(
+    line: str, file_path: Path, root: Path, seen: set[Path]
+) -> Path | None:
+    """The file a `-r other.txt` / `--requirement=other.txt` line names, there
+    or not, resolved against the file that names it and added to `seen`. None
+    for any other option line, for a file of `seen` (two files that `-r` each
+    other would recurse forever) and for one outside `root`, whose content is
+    no part of the repository."""
+    try:
+        words = shlex.split(line)
+    except ValueError:
         return None
-    included = (file_path.parent / target.strip()).resolve()
-    return included if included.is_file() else None
+    flag, _, target = words[0].partition("=")
+    if flag == cs.REQUIREMENTS_INCLUDE_LONG_FLAG or words[0] == (
+        cs.REQUIREMENTS_INCLUDE_FLAG
+    ):
+        target = target or next(iter(words[1:]), "")
+    elif flag.startswith(cs.REQUIREMENTS_INCLUDE_FLAG):
+        target = words[0].removeprefix(cs.REQUIREMENTS_INCLUDE_FLAG)
+    if not target:
+        return None
+    try:
+        included = (file_path.parent / target).resolve()
+        # A name the file system refuses (too long, a NUL) fails here too.
+        included.is_file()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if included in seen or not included.is_relative_to(root):
+        return None
+    seen.add(included)
+    return included
+
+
+def requirements_includes(file_path: Path, root: Path) -> set[Path]:
+    """Every file `file_path` pulls in through `-r`, directly or through
+    another one: the ones that are missing too, since the day one is written
+    or comes back the manifest declares what it holds."""
+    root = root.resolve()
+    start = file_path.resolve()
+    seen = {start}
+    pending = [file_path]
+    while pending:
+        current = pending.pop()
+        try:
+            for line in _requirements_lines(current):
+                if line.startswith(cs.REQUIREMENTS_OPTION_PREFIX) and (
+                    included := _requirements_include(line, current, root, seen)
+                ):
+                    pending.append(included)
+        except (OSError, UnicodeDecodeError):
+            continue
+    return seen - {start}
 
 
 def is_requirements_manifest(file_path: Path) -> bool:
@@ -421,12 +484,12 @@ class _PubspecScanner:
         return Dependency(name, spec.strip()) if name else None
 
 
-def _parser_for(file_path: Path) -> DependencyParser | None:
+def _parser_for(file_path: Path, root: Path | None) -> DependencyParser | None:
     match file_path.name.lower():
         case "pyproject.toml":
             return PyProjectTomlParser()
         case _ if is_requirements_manifest(file_path):
-            return RequirementsTxtParser()
+            return RequirementsTxtParser(root)
         case cs.DEP_FILE_PACKAGE_JSON:
             return PackageJsonParser()
         case "cargo.toml":
@@ -445,8 +508,10 @@ def _parser_for(file_path: Path) -> DependencyParser | None:
             return None
 
 
-def read_manifest(file_path: Path) -> ManifestParse:
-    parser = _parser_for(file_path)
+def read_manifest(file_path: Path, root: Path | None = None) -> ManifestParse:
+    """What the manifest declares; one that includes others reads only those
+    under `root`, the repository."""
+    parser = _parser_for(file_path, root)
     return parser.read(file_path) if parser else ManifestParse([])
 
 

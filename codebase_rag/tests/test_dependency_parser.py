@@ -23,6 +23,7 @@ from codebase_rag.parsers.dependency_parser import (
     _extract_pep508_package_name,
     is_requirements_manifest,
     parse_dependencies,
+    read_manifest,
 )
 from codebase_rag.utils import toml_writer
 
@@ -466,6 +467,92 @@ class TestRequirementsTxtParser:
             Dependency("sqlalchemy", "==2.0"),
             Dependency("black", "==24.1"),
             Dependency("flask", "==3.0"),
+        ]
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "-r pins.in # shared pins",
+            "-r\tpins.in",
+            "-rpins.in",
+            "--requirement pins.in",
+            "--requirement=pins.in  # shared pins",
+            '-r "pins.in"',
+        ],
+    )
+    def test_include_spellings(self, tmp_path: Path, line: str) -> None:
+        (tmp_path / "pins.in").write_text("redis==5.0  # cache\n")
+        req_file = tmp_path / "requirements.txt"
+        req_file.write_text(f"{line}\n")
+
+        assert RequirementsTxtParser().parse(req_file) == [Dependency("redis", "==5.0")]
+
+    def test_a_hash_inside_a_name_starts_no_comment(self, tmp_path: Path) -> None:
+        (tmp_path / "pins#1.txt").write_text("redis==5.0\n")
+        req_file = tmp_path / "requirements.txt"
+        req_file.write_text("-r pins#1.txt\n")
+
+        assert RequirementsTxtParser().parse(req_file) == [Dependency("redis", "==5.0")]
+
+    def test_includes_stay_inside_the_repository(self, tmp_path: Path) -> None:
+        repo = tmp_path / "repo"
+        (repo / "app").mkdir(parents=True)
+        outside = tmp_path / "secrets.txt"
+        outside.write_text("token==hunter2\n")
+        (repo / "shared.txt").write_text("redis==5.0\n")
+        lines = ["-r ../shared.txt", "-r ../../secrets.txt", f"-r {outside.as_posix()}"]
+        try:
+            (repo / "app" / "link.txt").symlink_to(outside)
+            (repo / "app" / "kept.txt").symlink_to(repo / "app" / "more.txt")
+        except OSError:
+            pass
+        else:
+            (repo / "app" / "more.txt").write_text("flask==3.0\n")
+            lines += ["-r link.txt", "-r kept.txt"]
+        req_file = repo / "app" / "requirements.txt"
+        req_file.write_text("\n".join([*lines, "black==24.1"]) + "\n")
+
+        names = {d.name for d in read_manifest(req_file, repo).dependencies}
+
+        assert "token" not in names
+        assert {"redis", "black"} <= names
+        assert ("flask" in names) == ("-r kept.txt" in lines)
+
+    @pytest.mark.parametrize(
+        "included", ["bad.txt", "long" * 100, "nul\0.txt", '"open', "."]
+    )
+    def test_an_unreadable_include_costs_only_itself(
+        self, tmp_path: Path, included: str
+    ) -> None:
+        (tmp_path / "bad.txt").write_bytes(b"\xff\xfe\x00")
+        req_file = tmp_path / "requirements.txt"
+        req_file.write_text(f"-r {included}\nflask==3.0\n")
+
+        manifest = read_manifest(req_file)
+
+        assert manifest.dependencies == [Dependency("flask", "==3.0")]
+        assert manifest.unparsable is None
+
+    def test_prose_and_locations_name_no_package(self, tmp_path: Path) -> None:
+        # `docs/system-requirements.txt` is read as a manifest by its name.
+        req_file = tmp_path / "system-requirements.txt"
+        req_file.write_text(
+            "Python 3.8 or later\n"
+            "git+https://github.com/pallets/flask.git\n"
+            "https://example.com/a-1.0-py3-none-any.whl\n"
+            "./vendored/package\n"
+            "requests (>=2.28)\n"
+            "numpy ; python_version > '3'\n"
+            "pip @ https://github.com/pypa/pip/archive/1.zip#sha1=ab\n"
+            "cryptography==43.0 \\\n"
+            "    --hash=sha256:ab\n"
+        )
+
+        assert RequirementsTxtParser().parse(req_file) == [
+            Dependency("requests", "(>=2.28)"),
+            Dependency("numpy", "; python_version > '3'"),
+            Dependency("pip", "@ https://github.com/pypa/pip/archive/1.zip#sha1=ab"),
+            Dependency("cryptography", "==43.0 \\"),
         ]
 
 

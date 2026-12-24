@@ -2,6 +2,7 @@
 
 from enum import StrEnum
 
+from .deps import DEP_KEY_GROUP
 from .languages import SupportedLanguage
 
 KEY_NODES = "nodes"
@@ -2250,6 +2251,10 @@ MERGE_KEY_PROPS_BY_REL: dict[str, tuple[str, ...]] = {
     # EXPOSES edges on the same (handler, resource) pair so removing a Django
     # mount leaves another framework's exposure intact (PR #4123).
     RelationshipType.EXPOSES.value: ("django_urlconf",),
+    # One edge per dependency group: a package a manifest names both for
+    # everyone and under a Cargo target, a Poetry group or an extra keeps each
+    # one's version (PR #3426).
+    RelationshipType.DEPENDS_ON_EXTERNAL.value: (DEP_KEY_GROUP,),
 }
 
 NODE_UNIQUE_CONSTRAINTS: dict[str, str] = {
