@@ -6785,6 +6785,21 @@ class CallProcessor:
 
         caller_spec = (caller_type, cs.KEY_QUALIFIED_NAME, caller_qn)
 
+        if language == cs.SupportedLanguage.PYTHON:
+            fixtures = self._resolver.type_inference.python_type_inference.fixtures
+            for use in fixtures.injections(caller_node, module_qn).values():
+                target = use.fixture.qn
+                if kind := self._resolver.function_registry.get(target):
+                    self.ingestor.ensure_relationship_batch(
+                        caller_spec,
+                        cs.RelationshipType.CALLS,
+                        (kind.value, cs.KEY_QUALIFIED_NAME, target),
+                        properties={
+                            cs.KEY_VIA: cs.PYTEST_INJECTION,
+                            cs.KEY_RESOLUTION: cs.EdgeResolution.EXACT,
+                        },
+                    )
+
         # A nested inline callback (`items.forEach(x => console.log(x))`) that
         # gets no caller pass of its own is walked as part of this caller by
         # the I/O and flow walks, as its CALLS already are (issue #2772).

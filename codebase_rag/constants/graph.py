@@ -217,6 +217,7 @@ KEY_CALLEE_PATH = "callee_path"
 # CALLS from a function to a callback it receives (issue #2459): the
 # parameter the function invokes it through. The site is that invocation,
 # where the name written is the parameter's, never the callee's.
+KEY_VIA = "via"
 KEY_VIA_PARAM = "via_param"
 # IMPORTS only: the name the statement binds in the importing scope (the
 # `as` name when renamed, else the imported/module name) and, for

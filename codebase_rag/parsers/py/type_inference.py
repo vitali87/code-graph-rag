@@ -16,6 +16,7 @@ from ...types_defs import (
 from ..import_processor import ImportProcessor
 from .ast_analyzer import PythonAstAnalyzerMixin
 from .definition_index import PythonDefinitionIndexes
+from .dependency_injection import PytestFixtures
 from .expression_analyzer import PythonExpressionAnalyzerMixin
 from .variable_analyzer import PythonVariableAnalyzerMixin
 from .with_analyzer import PythonWithBindingMixin
@@ -78,6 +79,7 @@ class PythonTypeInferenceEngine(
         "_self_assignment_cache",
         "_class_member_type_cache",
         "_definition_indexes",
+        "fixtures",
     )
 
     def __init__(
@@ -115,6 +117,7 @@ class PythonTypeInferenceEngine(
         self._self_assignment_cache: dict[tuple[Node, str], dict[str, str] | None] = {}
         self._class_member_type_cache: dict[str, dict[str, str]] = {}
         self._definition_indexes = PythonDefinitionIndexes()
+        self.fixtures = PytestFixtures(self)
 
     @staticmethod
     def _first_parameter_name(def_node: Node) -> str | None:
@@ -398,6 +401,9 @@ class PythonTypeInferenceEngine(
                 and not self._rebinds(caller_node, name)
             ):
                 guessed[name] = class_name
+        if guessed:
+            for name in self.fixtures.injections(caller_node, module_qn):
+                guessed.pop(name, None)
         return guessed
 
     def build_local_variable_type_map(
@@ -407,6 +413,10 @@ class PythonTypeInferenceEngine(
 
         try:
             self._infer_parameter_types(caller_node, local_var_types, module_qn)
+            for name, use in self.fixtures.injections(caller_node, module_qn).items():
+                if use.parameter is not None and name not in local_var_types:
+                    if inferred := self.fixtures.result_type(use.fixture):
+                        local_var_types[name] = inferred
             # A method's `self` (a classmethod's `cls`) IS the enclosing
             # class. Seeded HERE, before the assignment walk, because that
             # walk types `w = self.parse()` through the receiver's entry:
