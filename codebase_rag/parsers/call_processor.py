@@ -1495,15 +1495,18 @@ def _find_call_arguments_node(call_node: Node) -> Node | None:
     args_node = call_node.child_by_field_name(cs.FIELD_ARGUMENTS)
     if args_node is not None:
         return args_node
-    # C# target-typed `new(...)` exposes NO fields at all; its argument_list
-    # is an unfielded named child (Serilog hands its CreateLogger local
-    # functions to `return new(...)`, which the fielded lookup silently
-    # dropped).
+    # C# target-typed `new(...)` and PHP constructors (including `new self`
+    # and `new static`) expose their argument list as an unfielded child.
+    # A closure passed here needs its REFERENCES edge too (#3655).
     args_node = next(
         (
             child
             for child in call_node.named_children
             if child.type == cs.TS_CSHARP_ARGUMENT_LIST
+            or (
+                call_node.type == cs.TS_PHP_OBJECT_CREATION_EXPRESSION
+                and child.type == cs.TS_ARGUMENTS
+            )
         ),
         None,
     )
