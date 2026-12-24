@@ -4705,7 +4705,7 @@ def _purge_if_root(
 
 def _say_vectors_left(project_name: str) -> None:
     _say(
-        f"Vectors of '{project_name}' could not be deleted and remain in the vector store -- the graph purge stands; clear the store if the orphans matter."
+        f"Vectors of '{project_name}' could not be deleted and may remain in the vector store -- the graph purge stands. Clearing the store removes them, along with every other project's vectors."
     )
 
 

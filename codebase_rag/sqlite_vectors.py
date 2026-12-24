@@ -57,11 +57,12 @@ def file_may_hold_project(path: Path, project: str) -> bool:
     """Whether the vectors file has points of `project`, without sqlite-vec.
 
     The points' own table is an ordinary one, so any SQLite reads it. A file
-    that cannot be read may hold anything, so it counts as holding some.
+    that cannot be read may hold anything, so it counts as holding some, and
+    never raises: the callers have already marked the project as being written.
     """
-    if not path.is_file():
-        return False
     try:
+        if not path.is_file():
+            return False
         with closing(
             sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
         ) as conn:
@@ -77,7 +78,7 @@ def file_may_hold_project(path: Path, project: str) -> bool:
                 ).fetchone()
                 is not None
             )
-    except sqlite3.Error as exc:
+    except (OSError, sqlite3.Error) as exc:
         logger.warning(f"Could not read the vector store file {path}: {exc}")
         return True
 

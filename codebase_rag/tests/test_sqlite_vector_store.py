@@ -382,6 +382,19 @@ class TestDeletingWithoutTheClient:
 
         assert vs.delete_project_embeddings(_PROJECT, [1]) is False
 
+    @pytest.mark.usefixtures("no_client")
+    def test_a_path_that_cannot_be_checked_does_not_raise(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Python 3.12's Path.is_file lets a PermissionError through. Patched,
+        # as the suite may run as root, which no permission stops.
+        def denied(path: Path) -> bool:
+            raise PermissionError(13, "Permission denied", str(path))
+
+        monkeypatch.setattr(Path, "is_file", denied)
+
+        assert vs.delete_project_embeddings(_PROJECT, [1]) is False
+
     @pytest.mark.parametrize(
         ("backend", "client"),
         [
