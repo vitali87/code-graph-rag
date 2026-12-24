@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Callable, Iterable, Iterator
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -63,6 +64,27 @@ def _member_declares_type_parameter(declaration: ASTNode, type_name: str) -> boo
     )
 
 
+class JavaCallScope(NamedTuple):
+    # From the innermost class outwards. An annotation declaration can
+    # qualify a nested type but cannot be the receiver of a qualified this.
+    names: tuple[str, ...] = ()
+    receivers: tuple[str, ...] = ()
+    anonymous_base: str | None = None
+
+    def enter(self, node: ASTNode, parent: ASTNode | None) -> JavaCallScope:
+        if node.type in cs.JAVA_CLASS_NODE_TYPES and (name := _declared_name(node)):
+            names = (name, *self.names)
+            if node.type in _JAVA_TYPE_DECL_AST_TYPES:
+                return JavaCallScope(names, (name, *self.receivers))
+            return self._replace(names=names)
+        if node.type == cs.TS_CLASS_BODY:
+            if parent is not None and parent.type == cs.TS_OBJECT_CREATION_EXPRESSION:
+                declared = safe_decode_text(parent.child_by_field_name(cs.FIELD_TYPE))
+                base = declared.split(cs.CHAR_ANGLE_OPEN, 1)[0] if declared else None
+                return self._replace(anonymous_base=base)
+        return self
+
+
 class JavaClassHeaders(NamedTuple):
     """What one file's type declarations name in their headers.
 
@@ -75,6 +97,11 @@ class JavaClassHeaders(NamedTuple):
     type_names: tuple[str, ...]
     superclasses: dict[str, str]
     interfaces: dict[str, tuple[str, ...]]
+    starts: list[int]
+    scopes: list[JavaCallScope]
+
+    def scope_at(self, offset: int) -> JavaCallScope:
+        return self.scopes[bisect_right(self.starts, offset) - 1]
 
 
 def _declared_name(node: ASTNode) -> str | None:
@@ -140,16 +167,26 @@ def collect_java_class_headers(root: ASTNode) -> JavaClassHeaders:
     type_names: list[str] = []
     superclasses: dict[str, str] = {}
     interfaces: dict[str, tuple[str, ...]] = {}
-    stack: list[tuple[ASTNode, frozenset[str]]] = [(root, frozenset())]
+    # Record only scope transitions in source order. Siblings inherit their
+    # parent's scope, so leaving a nested class restores the previous one.
+    starts = [0]
+    scopes = [JavaCallScope()]
+    stack: list[tuple[ASTNode, ASTNode | None, frozenset[str], JavaCallScope]] = [
+        (root, None, frozenset(), scopes[0])
+    ]
     while stack:
-        node, cut = stack.pop()
+        node, parent, cut, outer = stack.pop()
+        scope = outer.enter(node, parent)
+        if scope is not scopes[-1]:
+            starts.append(node.start_byte)
+            scopes.append(scope)
         if node.type in _JAVA_HEADER_DECL_TYPES and (name := _declared_name(node)):
             type_names.append(name)
             if node.type == cs.TS_CLASS_DECLARATION:
                 _record_superclass(node, name, superclasses)
                 cut = _record_interfaces(node, name, interfaces, cut)
-        stack.extend((child, cut) for child in reversed(node.children))
-    return JavaClassHeaders(tuple(type_names), superclasses, interfaces)
+        stack.extend((child, node, cut, scope) for child in reversed(node.children))
+    return JavaClassHeaders(tuple(type_names), superclasses, interfaces, starts, scopes)
 
 
 class JavaTypeResolverMixin:
@@ -416,16 +453,16 @@ class JavaTypeResolverMixin:
         # A nested class referenced by its simple name from within the same file
         # (`RECORD_HELPER` typed by the nested `RecordHelper`): the qn is
         # `module.Outer.Nested`, not `module.Nested`, so the direct check above
-        # misses it. Search only this module's trie subtree (bounded, not a
-        # whole-registry scan) for a type declaration whose last segment is the simple
-        # name, used only when unambiguous so a same-named nested type elsewhere
-        # cannot mis-resolve. The trie indexes by dot segment, so find_with_prefix
-        # already excludes character-level prefix collisions.
-        suffix = f"{cs.SEPARATOR_DOT}{type_name}"
+        # misses it. Ask for this module's definitions of the simple name (by name,
+        # as listing the module for each type name cost a large file O(N^2)), used
+        # only when unambiguous so a same-named nested type elsewhere cannot
+        # mis-resolve.
         nested = [
             qn
-            for qn, entity_type in self.function_registry.find_with_prefix(module_qn)
-            if qn.endswith(suffix) and entity_type in JAVA_TYPE_DECL_NODE_TYPES
+            for qn in self.function_registry.find_with_prefix_and_suffix(
+                module_qn, type_name
+            )
+            if self.function_registry[qn] in JAVA_TYPE_DECL_NODE_TYPES
         ]
         if len(nested) == 1:
             return nested[0]
@@ -448,6 +485,20 @@ class JavaTypeResolverMixin:
         headers = collect_java_class_headers(entry[0])
         self._class_headers[file_path] = headers
         return headers
+
+    def _java_call_scope(self, node: ASTNode, module_qn: str) -> JavaCallScope:
+        if headers := self._java_class_headers(module_qn):
+            return headers.scope_at(node.start_byte)
+        # Standalone resolver calls can supply a node without a cached file.
+        ancestors: list[ASTNode] = []
+        current = node.parent
+        while current is not None:
+            ancestors.append(current)
+            current = current.parent
+        scope = JavaCallScope()
+        for ancestor in reversed(ancestors):
+            scope = scope.enter(ancestor, ancestor.parent)
+        return scope
 
     def _get_superclass_name(self, class_qn: str) -> str | None:
         module_qn, _, class_name = class_qn.rpartition(cs.SEPARATOR_DOT)

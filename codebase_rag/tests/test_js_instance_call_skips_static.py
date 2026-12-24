@@ -38,3 +38,141 @@ def test_instance_call_skips_static_and_respects_fields_and_class_calls(
     assert _calls(mock_ingestor, ".onclass") == {"m.Child.run": {"exact"}}
     assert "m.Base.run" not in _calls(mock_ingestor, ".own")
     assert not {"m.Below.run", "m.Base.run"} & set(_calls(mock_ingestor, ".shadowed"))
+
+
+@pytest.mark.parametrize("filename", ["twins.js", "twins.ts"])
+def test_calls_only_reach_the_method_on_their_side(
+    filename: str, temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """\
+class Own { static run() {} run() {} }
+class Reverse { run() {} static run() {} }
+class Child extends Own { static run() {} }
+function instance() { const o = new Own(); return o.run(); }
+function onClass() { return Own.run(); }
+function other() { const r = new Reverse(); return r.run(); }
+function otherClass() { return Reverse.run(); }
+function child() { const c = new Child(); return c.run(); }
+function constructed() { return new Own().run(); }
+"""
+    _index(temp_repo, mock_ingestor, {filename: source})
+
+    assert _calls(mock_ingestor, ".instance") == {"twins.Own.run@1": {"exact"}}
+    assert _calls(mock_ingestor, ".onClass") == {"twins.Own.run": {"exact"}}
+    assert _calls(mock_ingestor, ".other") == {"twins.Reverse.run": {"exact"}}
+    assert _calls(mock_ingestor, ".otherClass") == {"twins.Reverse.run@2": {"exact"}}
+    assert _calls(mock_ingestor, ".child") == {"twins.Own.run@1": {"exact"}}
+    assert _calls(mock_ingestor, ".constructed") == {"twins.Own.run@1": {"exact"}}
+
+
+def test_import_alias_and_cast_choose_opposite_method_variants(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _index(
+        temp_repo,
+        mock_ingestor,
+        {
+            "lib.ts": "export class Box {\n  work() {}\n  static work() {}\n}\n",
+            "use.ts": (
+                "import { Box as B } from './lib';\n"
+                "import * as ns from './lib';\n"
+                "function qualified() { return ns.Box.work(); }\n"
+                "function cast(x: unknown) { return (x as B).work(); }\n"
+                "function staticCall() { return B.work(); }\n"
+            ),
+        },
+    )
+    assert _calls(mock_ingestor, ".cast") == {"lib.Box.work": {"exact"}}
+    assert _calls(mock_ingestor, ".staticCall") == {"lib.Box.work@3": {"exact"}}
+    assert _calls(mock_ingestor, ".qualified") == {"lib.Box.work@3": {"exact"}}
+
+
+def test_chained_receiver_preserves_class_or_instance(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """\
+class Box { static run() {} run() {}
+  static make() { return new Box(); }
+  static self() { return this; }
+}
+class ReverseBox { run() {} static run() {}
+  static make() { return new ReverseBox(); }
+  static self() { return this; }
+}
+function fromClass() { return Box.self().run(); }
+function fromInstance() { return Box.make().run(); }
+function reverseFromClass() { return ReverseBox.self().run(); }
+function reverseFromInstance() { return ReverseBox.make().run(); }
+"""
+    _index(temp_repo, mock_ingestor, {"box.ts": source})
+
+    assert _calls(mock_ingestor, ".fromClass") == {
+        "box.Box.self": {"exact"},
+        "box.Box.run": {"exact"},
+    }
+    assert _calls(mock_ingestor, ".fromInstance") == {
+        "box.Box.make": {"exact"},
+        "box.Box.run@1": {"exact"},
+    }
+    assert _calls(mock_ingestor, ".reverseFromClass") == {
+        "box.ReverseBox.self": {"exact"},
+        "box.ReverseBox.run@5": {"exact"},
+    }
+    assert _calls(mock_ingestor, ".reverseFromInstance") == {
+        "box.ReverseBox.make": {"exact"},
+        "box.ReverseBox.run": {"exact"},
+    }
+
+
+def test_shadowed_class_parameter_or_local_preserves_instance_variant(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """\
+class Box {
+  static run() {}
+  run() {}
+}
+function invoke(Box) { return Box.run(); }
+function localShadow() { let Box; return Box.run(); }
+function directStatic() { return Box.run(); }
+"""
+    _index(temp_repo, mock_ingestor, {"shadow.js": source})
+
+    assert set(_calls(mock_ingestor, ".invoke")) == {
+        "shadow.Box.run",
+        "shadow.Box.run@3",
+    }
+    assert set(_calls(mock_ingestor, ".localShadow")) == {
+        "shadow.Box.run",
+        "shadow.Box.run@3",
+    }
+    assert _calls(mock_ingestor, ".directStatic") == {"shadow.Box.run": {"exact"}}
+
+
+def test_callback_param_shadowing_outer_instance_keeps_both_variants(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """\
+class Box {
+  static run() {}
+  run() {}
+}
+class Other {
+  go() {}
+}
+function withCallback(cond, values) {
+  if (cond) {
+    const x = new Box();
+    x.run();
+  } else {
+    const x = new Other();
+    x.go();
+  }
+  values.forEach(x => x.run());
+}
+"""
+    _index(temp_repo, mock_ingestor, {"cb.js": source})
+
+    calls = _calls(mock_ingestor, ".withCallback")
+    assert calls["cb.Box.run"] == {"overload"}
+    assert calls["cb.Box.run@3"] == {"exact", "overload"}

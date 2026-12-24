@@ -285,15 +285,9 @@ _CALL_EDGES = (
 )
 
 
-def _graph_fetch(query: str, params: PropertyDict | None = None) -> list[ResultRow]:
-    if query == cq.CYPHER_DEAD_CODE_NODES:
-        return [dict(n, rust_cfg_test_mods=[], rust_ungated_mods=[]) for n in _NODES]
-    if query == cq.CYPHER_DEAD_CODE_RELS:
-        return [_calls(src, dst) for src, dst in _CALL_EDGES]
-    return []
-
-
-def _delta_fetch(query: str, params: PropertyDict | None = None) -> list[ResultRow]:
+def _callers_fetch(query: str, params: PropertyDict | None = None) -> list[ResultRow]:
+    if query == cq.CYPHER_LIST_PROJECTS:
+        return []
     assert query == cq.CYPHER_DELTA_CALLERS_OF, query[:60]
     frontier = set(params[cs.KEY_QNS]) if params else set()
     return [
@@ -304,13 +298,13 @@ def _delta_fetch(query: str, params: PropertyDict | None = None) -> list[ResultR
 
 
 def _reaching(target: ResultRow) -> list[tuple[int, str]]:
-    rows = graph_query.tests_reaching(_graph_fetch, P, str(target["qualified_name"]))
+    rows = graph_query.tests_reaching(_callers_fetch, P, str(target["qualified_name"]))
     return [(r["depth"], r["qualified_name"]) for r in rows]
 
 
 def _delta_reaching(target: ResultRow) -> list[tuple[int, str]]:
     rows = delta_tests_reaching(
-        _delta_fetch, P, [str(target["qualified_name"])], longer_project_prefixes=()
+        _callers_fetch, P, [str(target["qualified_name"])], longer_project_prefixes=()
     )
     return [(r["depth"], r["qualified_name"]) for r in rows]
 

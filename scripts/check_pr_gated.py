@@ -83,7 +83,7 @@ AGGREGATED_JOBS = (
     "Unit Tests",
     "Integration Tests",
     "Binary Smoke Test",
-    "Wheel Smoke (unlocked resolution)",
+    "Wheel Smoke",
     "Go Frontend",
     "Toolchain Tests",
     "Reference Graphs",
@@ -421,7 +421,11 @@ def missing_aggregated_jobs(rollup: list[dict[str, object]]) -> list[str]:
     other, and if it never ran then its own absence is what to catch.
     """
     names = [context_name(entry) for entry in rollup]
-    return [job for job in AGGREGATED_JOBS if not any(n.startswith(job) for n in names)]
+    return [
+        job
+        for job in AGGREGATED_JOBS
+        if not any(aggregated_job_for(n) == job for n in names)
+    ]
 
 
 # A conclusion that is not a failure. SKIPPED and NEUTRAL are how a

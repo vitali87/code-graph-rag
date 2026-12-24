@@ -105,3 +105,10 @@ path = "fuzz_targets/go_extract.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "js_ts_extract"
+path = "fuzz_targets/js_ts_extract.rs"
+test = false
+doc = false
+bench = false

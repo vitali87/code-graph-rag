@@ -32,6 +32,7 @@ from .constants import (
     CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS,
     DEFINITION_NODE_LABELS,
     GLOSS_UNATTACHED_STATES,
+    INLINE_MODULE_PATH_PREFIX,
     KEY_FROM_MISSING,
     KEY_FROM_VAL,
     KEY_ROW_INDEX,
@@ -978,24 +979,33 @@ LIMIT 1
 """
 
 
-# Trace-ingestion fetches: every callable (plus Module, for module-level
-# callers) of one project, and the statically discovered CALLS pairs so
-# runtime-only edges can be flagged as static_missed. Edges a previous trace
+# Trace-ingestion fetches: every callable, module and class body of one
+# project (a class frame contributes only its enclosing scope), plus
+# static CALLS pairs to identify static misses. Edges a previous trace
 # ingestion created (static_missed = true) are excluded, otherwise
 # re-ingesting a trace would reclassify its own runtime-only edges as
 # statically confirmed.
 CYPHER_TRACE_CALLABLES = """
 MATCH (n)
-WHERE (n:Function OR n:Method OR n:Module)
-  AND n.qualified_name STARTS WITH $prefix
+WHERE (n:Function OR n:Method OR n:Module OR n:Class)
+  AND (
+    n.qualified_name STARTS WITH $prefix
+    OR (n:Module AND n.qualified_name + '.' = $prefix)
+  )
 RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name,
        n.path AS path, n.start_line AS start_line, n.end_line AS end_line
 """
 
 CYPHER_TRACE_EXISTING_CALLS = """
 MATCH (a)-[r:CALLS]->(b)
-WHERE a.qualified_name STARTS WITH $prefix
-  AND b.qualified_name STARTS WITH $prefix
+WHERE (
+    a.qualified_name STARTS WITH $prefix
+    OR (a:Module AND a.qualified_name + '.' = $prefix)
+  )
+  AND (
+    b.qualified_name STARTS WITH $prefix
+    OR (b:Module AND b.qualified_name + '.' = $prefix)
+  )
   AND coalesce(r.static_missed, false) = false
 RETURN a.qualified_name AS from_qn, b.qualified_name AS to_qn
 """
@@ -1012,12 +1022,21 @@ RETURN a.qualified_name AS from_qn, b.qualified_name AS to_qn
 CYPHER_TRACE_EDGES_AT_PATHS = """
 MATCH (n)-[r:CALLS]-()
 WHERE n.path IN $paths
-  AND n.qualified_name STARTS WITH $prefix
+  AND (
+    n.qualified_name STARTS WITH $prefix
+    OR (n:Module AND n.qualified_name + '.' = $prefix)
+  )
   AND r.dynamic = true
 WITH DISTINCT r
 WITH r, startNode(r) AS a, endNode(r) AS b
-WHERE a.qualified_name STARTS WITH $prefix
-  AND b.qualified_name STARTS WITH $prefix
+WHERE (
+    a.qualified_name STARTS WITH $prefix
+    OR (a:Module AND a.qualified_name + '.' = $prefix)
+  )
+  AND (
+    b.qualified_name STARTS WITH $prefix
+    OR (b:Module AND b.qualified_name + '.' = $prefix)
+  )
 RETURN labels(a)[0] AS from_label, a.qualified_name AS from_qn,
        a.path AS from_path, a.anchor_hash AS from_hash,
        labels(b)[0] AS to_label, b.qualified_name AS to_qn,
@@ -2027,15 +2046,17 @@ WHERE a.qualified_name STARTS WITH $project_prefix
             AND NOT a.qualified_name STARTS WITH (longer_project + '.'))
 RETURN DISTINCT labels(a)[0] AS label, a.qualified_name AS qualified_name,
        a.name AS name, a.path AS path, a.start_line AS start_line,
-       a.end_line AS end_line, a.decorators AS decorators,
+       a.end_line AS end_line, a.decorated_start_line AS decorated_start_line,
+       a.decorators AS decorators,
        a.is_exported AS is_exported, b.qualified_name AS to_qn"""
 # Rust test classification inputs, fetched only when the walk reaches Rust.
-CYPHER_DELTA_RUST_MODULES = """MATCH (m:Module)
+# An inline `mod checks { ... }` has a synthesised path, not its file's.
+CYPHER_DELTA_RUST_MODULES = f"""MATCH (m:Module)
 WHERE m.qualified_name STARTS WITH $project_prefix
   AND ALL(longer_project IN $longer_project_prefixes
           WHERE m.qualified_name <> longer_project
             AND NOT m.qualified_name STARTS WITH (longer_project + '.'))
-  AND m.path ENDS WITH '.rs'
+  AND (m.path ENDS WITH '.rs' OR m.path STARTS WITH '{INLINE_MODULE_PATH_PREFIX}')
 RETURN labels(m)[0] AS label, m.qualified_name AS qualified_name, m.name AS name,
        m.path AS path, m.decorators AS decorators,
        m.rust_cfg_test_mods AS rust_cfg_test_mods,
@@ -2280,7 +2301,7 @@ DETACH DELETE n"""
 # Both endpoints are labelled, so each confirmation is two label + property
 # index lookups: unlabelled, every one scanned every node of the whole shared
 # graph (issue #3187). A label cannot be a parameter, so only the labels a
-# trace frame resolves to (CYPHER_TRACE_CALLABLES) are formatted in.
+# trace frame resolves to are formatted in. Classes supply scope only.
 _TRACE_CALLABLE_LABELS = frozenset(
     {NodeLabel.FUNCTION.value, NodeLabel.METHOD.value, NodeLabel.MODULE.value}
 )

@@ -1,0 +1,501 @@
+//! The JS/TS engine's grammars, its read on the pool and the names its
+//! extraction registers, on the corners of each rule. The expected values
+//! are what pass 2 registers for the same sources;
+//! `codebase_rag/tests/test_js_ts_engine_definition_props.py` compares the
+//! two on every JS/TS source the tests write.
+
+use std::fs;
+
+use tree_sitter::Tree;
+
+use super::extract::{extract, Captures, Kind, Names};
+use super::*;
+use crate::engine::go::props::{Value, IS_EXPORTED, NAME};
+use crate::engine::tests::Scratch;
+use crate::trees::tests::rules;
+
+const MODULE_QN: &str = "proj.m";
+
+fn parse(grammar: Grammar, source: &str) -> Tree {
+    Parsers::default()
+        .of(grammar)
+        .unwrap()
+        .parse(source.as_bytes(), None)
+        .unwrap()
+}
+
+/// Each row's label and qualified name, the Module's first.
+fn read(grammar: Grammar, source: &str) -> Vec<NodeRow> {
+    let tree = parse(grammar, source);
+    let trees = rules();
+    let walk = WalkRules {
+        trees: &trees,
+        interface: None,
+    };
+    extract(
+        tree.root_node(),
+        source.as_bytes(),
+        grammar,
+        "m.ts",
+        MODULE_QN,
+        &walk,
+    )
+}
+
+fn names(grammar: Grammar, source: &str) -> Vec<(String, String)> {
+    read(grammar, source)
+        .into_iter()
+        .map(|row| (row.label.to_owned(), row.qualified_name))
+        .collect()
+}
+
+fn named(rows: &[(&str, &str)]) -> Vec<(String, String)> {
+    let mut expected = vec![("Module".to_owned(), MODULE_QN.to_owned())];
+    expected.extend(
+        rows.iter()
+            .map(|(label, qn)| ((*label).to_owned(), format!("{MODULE_QN}.{qn}"))),
+    );
+    expected
+}
+
+fn property<'r>(rows: &'r [NodeRow], qualified_name: &str, key: &str) -> Option<&'r Value> {
+    rows.iter()
+        .find(|row| row.qualified_name == format!("{MODULE_QN}.{qualified_name}"))?
+        .properties
+        .iter()
+        .find(|(name, _)| *name == key)
+        .map(|(_, value)| value)
+}
+
+// ---------------------------------------------------------------- grammars
+
+/// The grammars a table's names belong to, and those they must be absent
+/// from.
+fn tables() -> Vec<(&'static [&'static str], Vec<Grammar>, bool)> {
+    use Grammar::{JavaScript, Tsx, TypeScript};
+    vec![
+        (syntax::NODE_KINDS, vec![JavaScript, TypeScript, Tsx], true),
+        (syntax::TYPESCRIPT_NODE_KINDS, vec![TypeScript, Tsx], true),
+        (syntax::JSX_NODE_KINDS, vec![JavaScript, Tsx], true),
+        (syntax::JAVASCRIPT_ONLY_NODE_KINDS, vec![JavaScript], true),
+        (syntax::TYPESCRIPT_ONLY_NODE_KINDS, vec![TypeScript], true),
+        (syntax::TOKENS, vec![JavaScript, TypeScript, Tsx], false),
+        (syntax::TYPESCRIPT_TOKENS, vec![TypeScript, Tsx], false),
+    ]
+}
+
+#[test]
+fn every_node_kind_and_token_is_in_exactly_its_grammars() {
+    for (names, holders, named) in tables() {
+        assert!(!names.is_empty());
+        for grammar in Grammar::ALL {
+            let language = grammar.language();
+            for name in names {
+                let found = language.id_for_node_kind(name, named) != 0;
+                assert_eq!(found, holders.contains(&grammar), "{name} in {grammar:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn every_field_is_in_exactly_its_grammars() {
+    use Grammar::{JavaScript, Tsx, TypeScript};
+    let tables = [
+        (syntax::FIELDS, vec![JavaScript, TypeScript, Tsx]),
+        (syntax::TYPESCRIPT_FIELDS, vec![TypeScript, Tsx]),
+        (syntax::JSX_FIELDS, vec![JavaScript, Tsx]),
+    ];
+    for (names, holders) in tables {
+        for grammar in Grammar::ALL {
+            let language = grammar.language();
+            for name in names {
+                let found = language.field_id_for_name(name).is_some();
+                assert_eq!(found, holders.contains(&grammar), "{name} in {grammar:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_name_no_grammar_has_is_not_found() {
+    for grammar in Grammar::ALL {
+        assert_eq!(
+            grammar
+                .language()
+                .id_for_node_kind("function_definition", true),
+            0
+        );
+        assert!(grammar.language().field_id_for_name("receiver").is_none());
+    }
+}
+
+#[test]
+fn each_language_names_its_grammar() {
+    for grammar in Grammar::ALL {
+        assert_eq!(Grammar::of(grammar.name()), Some(grammar));
+        assert_eq!(
+            crate::grammars::grammar(grammar.name()).map(|found| found.language()),
+            Some(grammar.language())
+        );
+    }
+    assert_eq!(Grammar::of("python"), None);
+    assert!(!Grammar::JavaScript.is_typescript());
+    assert!(Grammar::Tsx.is_typescript());
+}
+
+#[test]
+fn tsx_reads_jsx_and_typescript_reads_a_bare_generic_arrow() {
+    let jsx = "const a = <div>{x}</div>;\n";
+    let generic = "const f = <T>(x: T) => x;\n";
+    assert!(!parse(Grammar::Tsx, jsx).root_node().has_error());
+    assert!(parse(Grammar::TypeScript, jsx).root_node().has_error());
+    assert!(!parse(Grammar::TypeScript, generic).root_node().has_error());
+}
+
+// --------------------------------------------------------------- the read
+
+const SOURCES: [(&str, &str, &[u8]); 6] = [
+    (
+        "a.ts",
+        "typescript",
+        b"export function f(a: number): void {}\nclass C { m() {} }\n",
+    ),
+    (
+        "b.js",
+        "javascript",
+        b"const g = () => 1;\nmodule.exports = { g };\n",
+    ),
+    (
+        "c.tsx",
+        "tsx",
+        b"export const App = () => <div onClick={() => go()} />;\n",
+    ),
+    ("d.ts", "typescript", b"function broken( {\n"),
+    (
+        "e.js",
+        "javascript",
+        b"/** caf\xc3\xa9 \xff */\nfunction f() {}\n",
+    ),
+    ("f.ts", "typescript", b""),
+];
+
+fn claims(scratch: &Scratch, copies: usize) -> Vec<Claim> {
+    let mut claims = Vec::new();
+    for copy in 0..copies {
+        for (name, language, source) in SOURCES {
+            let path = format!("c{copy:02}/{name}");
+            fs::create_dir_all(scratch.0.join(format!("c{copy:02}"))).unwrap();
+            fs::write(scratch.0.join(&path), source).unwrap();
+            let module_qn = format!("proj.c{copy:02}.{}", &name[..1]);
+            claims.push(Claim {
+                path,
+                language: language.to_owned(),
+                module_qn,
+            });
+        }
+    }
+    claims
+}
+
+#[test]
+fn files_are_read_on_the_pool_as_one_thread_reads_them() {
+    let scratch = Scratch::new("js-ts-read");
+    let claims = claims(&scratch, 4);
+    let trees = rules();
+    let walk = WalkRules {
+        trees: &trees,
+        interface: None,
+    };
+    let one = Engine::new(1)
+        .unwrap()
+        .js_ts_read(&scratch.0, &claims, &walk);
+    assert_eq!(one.len(), claims.len());
+    assert!(one.iter().all(Option::is_some));
+    for threads in [2, 3, 8, 0] {
+        assert_eq!(
+            Engine::new(threads)
+                .unwrap()
+                .js_ts_read(&scratch.0, &claims, &walk),
+            one
+        );
+    }
+    for (claim, file) in claims.iter().zip(&one) {
+        let file = file.as_ref().unwrap();
+        let bytes = fs::read(scratch.0.join(&claim.path)).unwrap();
+        assert_eq!(file.path, claim.path);
+        assert_eq!(file.digest, crate::engine::md5_bytes(&bytes));
+        assert_eq!(file.rows[0].qualified_name, claim.module_qn);
+    }
+}
+
+#[test]
+fn a_file_it_cannot_read_or_whose_language_is_not_the_familys_reads_as_none() {
+    let scratch = Scratch::new("js-ts-unread");
+    fs::write(scratch.0.join("a.py"), b"def f(): pass\n").unwrap();
+    let claims = [
+        Claim {
+            path: "absent.ts".to_owned(),
+            language: "typescript".to_owned(),
+            module_qn: "proj.absent".to_owned(),
+        },
+        Claim {
+            path: "a.py".to_owned(),
+            language: "python".to_owned(),
+            module_qn: "proj.a".to_owned(),
+        },
+        Claim {
+            path: String::new(),
+            language: "javascript".to_owned(),
+            module_qn: "proj".to_owned(),
+        },
+    ];
+    let trees = rules();
+    let walk = WalkRules {
+        trees: &trees,
+        interface: None,
+    };
+    let read = Engine::new(2)
+        .unwrap()
+        .js_ts_read(&scratch.0, &claims, &walk);
+    assert_eq!(read, vec![None, None, None]);
+}
+
+// ---------------------------------------------------------- the extraction
+
+#[test]
+fn functions_register_before_classes_and_members_after_their_class() {
+    let source = "class A { m() {} }\nfunction f() {}\nconst g = () => 1;\n";
+    assert_eq!(
+        names(Grammar::TypeScript, source),
+        named(&[
+            ("Function", "f"),
+            ("Function", "g"),
+            ("Class", "A"),
+            ("Method", "A.m"),
+        ])
+    );
+}
+
+#[test]
+fn a_function_with_no_name_waits_for_the_later_passes() {
+    let source = "setTimeout(() => 1);\nexport default function () {}\n(function () {})();\n";
+    assert_eq!(names(Grammar::JavaScript, source), named(&[]));
+}
+
+#[test]
+fn a_declaration_is_named_by_the_fqn_walk_and_an_arrow_by_its_ancestors() {
+    let source = concat!(
+        "function outer() {\n",
+        "  const arrow = () => { function deep() {} };\n",
+        "  class Inner { m() { const z = () => 1; } }\n",
+        "}\n",
+        "const o = { meth() { function nb() {} } };\n",
+    );
+    assert_eq!(
+        names(Grammar::JavaScript, source),
+        named(&[
+            ("Function", "outer"),
+            ("Function", "outer.arrow"),
+            ("Function", "outer.deep"),
+            ("Function", "outer.Inner.m.z"),
+            ("Function", "meth"),
+            ("Function", "meth.nb"),
+            ("Class", "outer.Inner"),
+            ("Method", "outer.Inner.m"),
+        ])
+    );
+}
+
+#[test]
+fn a_second_definition_takes_its_line_and_a_same_line_one_its_column() {
+    let source = "function f() {} function f() {}\nfunction f() {}\n";
+    assert_eq!(
+        names(Grammar::JavaScript, source),
+        named(&[("Function", "f"), ("Function", "f@1"), ("Function", "f@2"),])
+    );
+}
+
+#[test]
+fn a_type_and_a_value_of_one_name_both_keep_it() {
+    let source =
+        "class C {}\ninterface C {}\ntype T = 1;\nfunction T() {}\nenum E {}\nnamespace E {}\n";
+    assert_eq!(
+        names(Grammar::TypeScript, source),
+        named(&[
+            ("Function", "T"),
+            ("Class", "C"),
+            ("Interface", "C"),
+            ("Type", "T"),
+            ("Enum", "E"),
+            ("Class", "E@6"),
+        ])
+    );
+}
+
+#[test]
+fn overloads_fold_into_their_implementation_and_a_member_signature_registers_once() {
+    let source = concat!(
+        "function f(a: string): void;\nfunction f(a: number): void;\nfunction f(a: any) {}\n",
+        "declare function g(): void;\ndeclare function g(a: number): void;\n",
+        "interface I { m(): void; m(a: number): void; }\n",
+        "abstract class A { abstract n(): void; abstract n(a: number): void; }\n",
+    );
+    assert_eq!(
+        names(Grammar::TypeScript, source),
+        named(&[
+            ("Function", "f"),
+            ("Function", "g"),
+            ("Interface", "I"),
+            ("Method", "I.m"),
+            ("Class", "A"),
+            ("Method", "A.n"),
+        ])
+    );
+}
+
+#[test]
+fn a_namespace_is_a_class_and_its_functions_are_its_members() {
+    let source =
+        "namespace N { export function f() {} export const a = () => 1; class C { m() {} } }\n";
+    assert_eq!(
+        names(Grammar::TypeScript, source),
+        named(&[
+            ("Class", "N"),
+            ("Method", "N.f"),
+            ("Method", "N.a"),
+            ("Class", "N.C"),
+            ("Method", "N.C.m"),
+        ])
+    );
+}
+
+#[test]
+fn a_class_expression_takes_its_binding_the_default_export_or_its_place() {
+    let source =
+        "const X = class { k() {} };\nexport default class { run() {} }\nfoo(class { q() {} });\n";
+    assert_eq!(
+        names(Grammar::JavaScript, source),
+        named(&[
+            ("Class", "X"),
+            ("Method", "X.k"),
+            ("Class", "default"),
+            ("Method", "default.run"),
+            ("Class", "anonymous_2_4"),
+            ("Method", "anonymous_2_4.q"),
+        ])
+    );
+}
+
+#[test]
+fn an_object_member_and_a_body_scoped_name_are_marked() {
+    let source = "const api = { fetch() {} };\nlet re = { r() {} };\nre = 1;\nsetTimeout(function cb() {});\n";
+    let rows = read(Grammar::JavaScript, source);
+    assert_eq!(
+        property(&rows, "fetch", props::OBJECT_BINDING),
+        Some(&Value::Text(format!("{MODULE_QN}.api")))
+    );
+    assert_eq!(
+        property(&rows, "fetch", props::IS_OBJECT_MEMBER),
+        Some(&Value::Bool(true))
+    );
+    assert_eq!(
+        property(&rows, "r", props::IS_OBJECT_MEMBER),
+        Some(&Value::Bool(true))
+    );
+    assert_eq!(property(&rows, "r", props::OBJECT_BINDING), None);
+    assert_eq!(
+        property(&rows, "cb", props::IS_BODY_SCOPED_NAME),
+        Some(&Value::Bool(true))
+    );
+}
+
+#[test]
+fn a_definition_is_exported_by_each_of_the_export_forms() {
+    let source = concat!(
+        "export function a() {}\nfunction b() {}\nfunction c() {}\n",
+        "class D { private p() {} #q() {} r() {} }\nexport { b, D };\n",
+    );
+    let rows = read(Grammar::TypeScript, source);
+    let exported = |qn: &str| property(&rows, qn, IS_EXPORTED).cloned();
+    assert_eq!(exported("a"), Some(Value::Bool(true)));
+    assert_eq!(exported("b"), Some(Value::Bool(true)));
+    assert_eq!(exported("c"), Some(Value::Bool(false)));
+    assert_eq!(exported("D.p"), Some(Value::Bool(false)));
+    assert_eq!(exported("D.#q"), Some(Value::Bool(false)));
+    assert_eq!(exported("D.r"), Some(Value::Bool(true)));
+}
+
+#[test]
+fn a_script_exports_what_it_declares_at_module_level_and_a_module_does_not() {
+    let script = read(Grammar::JavaScript, "function f() { function g() {} }\n");
+    assert_eq!(
+        property(&script, "f", IS_EXPORTED),
+        Some(&Value::Bool(true))
+    );
+    assert_eq!(
+        property(&script, "f.g", IS_EXPORTED),
+        Some(&Value::Bool(false))
+    );
+    let module = read(
+        Grammar::JavaScript,
+        "function f() {}\nconst x = require('x');\n",
+    );
+    assert_eq!(
+        property(&module, "f", IS_EXPORTED),
+        Some(&Value::Bool(false))
+    );
+    let commonjs = read(Grammar::JavaScript, "module.exports = class { m() {} };\n");
+    assert_eq!(
+        property(&commonjs, "anonymous_0_17.m", IS_EXPORTED),
+        Some(&Value::Bool(true))
+    );
+}
+
+#[test]
+fn a_computed_member_keeps_its_dots_in_its_name() {
+    let rows = read(
+        Grammar::JavaScript,
+        "const o = { [Symbol.iterator]() {} };\n",
+    );
+    assert_eq!(
+        property(&rows, "[Symbol.iterator]", NAME),
+        Some(&Value::Text("[Symbol.iterator]".to_owned()))
+    );
+}
+
+#[test]
+fn the_registrations_name_as_register_unique_qn_does() {
+    let mut names = Names::default();
+    assert_eq!(names.register("m.f", 1, 0, Kind::Function), "m.f");
+    assert_eq!(names.register("m.f", 3, 0, Kind::Function), "m.f@3");
+    assert_eq!(names.register("m.f", 3, 4, Kind::Function), "m.f@3_4");
+    assert_eq!(names.register("m.f", 3, 0, Kind::Function), "m.f@3");
+    assert_eq!(names.register("m.f", 5, 0, Kind::Type), "m.f");
+    assert_eq!(names.register("m.f", 6, 0, Kind::Interface), "m.f@6");
+    assert_eq!(names.register("m.I", 1, 0, Kind::Interface), "m.I");
+    assert_eq!(names.register("m.I", 2, 0, Kind::Class), "m.I");
+    assert_eq!(names.register("m.I", 3, 0, Kind::Enum), "m.I@3");
+}
+
+#[test]
+fn the_captures_are_the_queries_in_start_and_end_order() {
+    let source = "interface I { m(): void }\ntype T = { n(): void };\nclass A { abstract a(): void; o(): void; }\n";
+    let tree = parse(Grammar::TypeScript, source);
+    let captures = Captures::of(tree.root_node(), Grammar::TypeScript);
+    let kinds: Vec<&str> = captures.functions.iter().map(|node| node.kind()).collect();
+    assert_eq!(kinds, ["method_signature", "abstract_method_signature"]);
+    let classes: Vec<&str> = captures.classes.iter().map(|node| node.kind()).collect();
+    assert_eq!(
+        classes,
+        [
+            "interface_declaration",
+            "type_alias_declaration",
+            "class_declaration"
+        ]
+    );
+    let javascript = parse(Grammar::JavaScript, "class A { m() { return () => 1; } }\n");
+    let captures = Captures::of(javascript.root_node(), Grammar::JavaScript);
+    let kinds: Vec<&str> = captures.functions.iter().map(|node| node.kind()).collect();
+    assert_eq!(kinds, ["method_definition", "arrow_function"]);
+}
