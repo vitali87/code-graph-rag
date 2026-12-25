@@ -12,10 +12,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - run: |
-          python -m venv /tmp/v
-          /tmp/v/bin/pip -q install torch==2.15.0 faiss-cpu==1.15.1 numpy==2.5.3 pymilvus==3.0.2 milvus-lite==3.2.1
-          /tmp/v/bin/python scratch/omp_repro.py
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --python 3.12 --extra treesitter-full --extra test --extra semantic --extra milvus --group dev
+      - name: With the fix
+        run: uv run --no-sync pytest -q --tb=short codebase_rag/tests/test_vector_store.py -k "milvus" 2>&1 | tail -40
+        shell: bash
+      - name: Without the fix
+        run: |
+          cp scratch/old_vector_store.py codebase_rag/vector_store.py
+          uv run --no-sync pytest -q --tb=line codebase_rag/tests/test_vector_store.py -k "milvus" 2>&1 | grep -E "FAILED|passed|failed|OMP|Fatal" | cut -c1-300 || true
+        shell: bash
