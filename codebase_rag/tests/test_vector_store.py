@@ -16,7 +16,11 @@ import pytest
 from codebase_rag import constants as cs
 from codebase_rag.constants import VectorStoreBackend
 from codebase_rag.types_defs import EmbeddingSymbol
-from codebase_rag.utils.dependencies import has_pymilvus, has_qdrant_client
+from codebase_rag.utils.dependencies import (
+    has_pymilvus,
+    has_qdrant_client,
+    has_torch,
+)
 
 if TYPE_CHECKING:
     from qdrant_client import QdrantClient
@@ -490,6 +494,135 @@ def test_a_milvus_lite_file_in_milvus_uri_indexes_and_searches(
     # Still in the environment afterwards, for the processes cgr starts.
     assert json.loads(line) == ["milvus", 1, [101], values["MILVUS_URI"]]
     assert (tmp_path / values["MILVUS_URI"]).exists()
+
+
+_MILVUS_LITE_STORE = """
+from codebase_rag import constants as cs, vector_store as vs
+from codebase_rag.types_defs import EmbeddingSymbol
+
+vector = [1.0] + [0.0] * (vs.settings.MILVUS_VECTOR_DIM - 1)
+symbol = EmbeddingSymbol(cs.NodeLabel.FUNCTION, "pkg.auth.login")
+print(vs.store_embedding_batch("pkg", [(101, vector, symbol)]))
+"""
+
+_MILVUS_LITE_FIND = """
+import json
+from codebase_rag import constants as cs, vector_store as vs
+from codebase_rag.types_defs import EmbeddingSymbol
+
+vector = [1.0] + [0.0] * (vs.settings.MILVUS_VECTOR_DIM - 1)
+symbol = EmbeddingSymbol(cs.NodeLabel.FUNCTION, "pkg.auth.login")
+hits = [node_id for node_id, _score in vs.search_embeddings(vector, top_k=1)]
+print(json.dumps([hits, sorted(vs.verify_stored_ids("pkg", {101: symbol}))]))
+"""
+
+
+# Milvus Lite reopens a file with its collections released: every search from
+# a later process than the one that indexed came back empty, and the check of
+# stored ids raised.
+@pytest.mark.skipif(not has_pymilvus(), reason="pymilvus not installed")
+@pytest.mark.skipif(not _has_milvus_lite(), reason="milvus-lite not installed")
+def test_a_later_process_finds_what_a_milvus_lite_file_holds(tmp_path: Path) -> None:
+    values = _env_example_milvus_lite()
+
+    stored = _run_with_milvus_settings(
+        tmp_path, "environment", values, _MILVUS_LITE_STORE
+    )
+    found = _run_with_milvus_settings(
+        tmp_path, "environment", values, _MILVUS_LITE_FIND
+    )
+
+    assert stored == "1"
+    assert json.loads(found) == [[101], [101]]
+
+
+# faiss, which Milvus Lite imports, and torch each bring an OpenMP library of
+# their own on macOS, and the process died as soon as both were used: on
+# torch's first parallel work after the file was opened, and on the index
+# faiss builds of a flushed file after torch had worked. The child exits
+# non-zero then, which `_run_with_milvus_settings` reports.
+_MILVUS_LITE_BESIDE_TORCH = """
+import torch
+from codebase_rag import constants as cs, vector_store as vs
+from codebase_rag.types_defs import EmbeddingSymbol
+
+def work():
+    return int(torch.ones((1024, 1024), dtype=torch.uint8).tril().sum())
+
+if {torch_first}:
+    work()
+vectors = torch.eye(300, vs.settings.MILVUS_VECTOR_DIM).tolist()
+points = [
+    (i, vector, EmbeddingSymbol(cs.NodeLabel.FUNCTION, f"pkg.f{{i}}"))
+    for i, vector in enumerate(vectors)
+]
+for _ in range(2):
+    # Closing flushes the rows to a file, and opening indexes that file.
+    vs.store_embedding_batch("pkg", points)
+    vs.close_vector_store_client()
+hits = vs.search_embeddings(vectors[7], top_k=1)
+print(work(), hits[0][0])
+"""
+
+
+@pytest.mark.skipif(not has_torch(), reason="torch not installed")
+@pytest.mark.skipif(not has_pymilvus(), reason="pymilvus not installed")
+@pytest.mark.skipif(not _has_milvus_lite(), reason="milvus-lite not installed")
+@pytest.mark.parametrize("torch_first", [False, True])
+def test_a_milvus_lite_file_and_torch_work_in_one_process(
+    tmp_path: Path, torch_first: bool
+) -> None:
+    script = _MILVUS_LITE_BESIDE_TORCH.format(torch_first=torch_first)
+
+    line = _run_with_milvus_settings(
+        tmp_path, "environment", _env_example_milvus_lite(), script
+    )
+
+    assert line == "524800 7"
+
+
+# `sys` as cgr's vector store sees it, so that the rest of the process keeps
+# its real platform.
+_MILVUS_LITE_ON_PLATFORM = """
+import json, sys, types
+from codebase_rag import constants as cs, vector_store as vs
+from codebase_rag.types_defs import EmbeddingSymbol
+
+vs.sys = types.SimpleNamespace(platform="{platform}", modules=sys.modules)
+vs.has_torch = lambda: {torch}
+vector = [1.0] + [0.0] * (vs.settings.MILVUS_VECTOR_DIM - 1)
+symbol = EmbeddingSymbol(cs.NodeLabel.FUNCTION, "pkg.auth.login")
+vs.store_embedding_batch("pkg", [(101, vector, symbol)])
+hits = [node_id for node_id, _score in vs.search_embeddings(vector, top_k=1)]
+print(json.dumps([hits, "faiss" in sys.modules]))
+"""
+
+
+@pytest.mark.skipif(not has_pymilvus(), reason="pymilvus not installed")
+@pytest.mark.skipif(not _has_milvus_lite(), reason="milvus-lite not installed")
+@pytest.mark.parametrize(
+    ("platform", "torch", "provider", "faiss_loaded"),
+    [
+        (cs.PLATFORM_MACOS, True, cs.EmbeddingProvider.UNIXCODER, False),
+        # Nothing brings torch's OpenMP library in, so faiss may stay.
+        (cs.PLATFORM_MACOS, False, cs.EmbeddingProvider.UNIXCODER, True),
+        (cs.PLATFORM_MACOS, True, cs.EmbeddingProvider.OPENAI, True),
+        ("linux", True, cs.EmbeddingProvider.UNIXCODER, True),
+    ],
+)
+def test_milvus_lite_goes_without_faiss_only_beside_torch_on_macos(
+    tmp_path: Path,
+    platform: str,
+    torch: bool,
+    provider: cs.EmbeddingProvider,
+    faiss_loaded: bool,
+) -> None:
+    values = _env_example_milvus_lite() | {"CGR_EMBEDDING_PROVIDER": provider}
+    script = _MILVUS_LITE_ON_PLATFORM.format(platform=platform, torch=torch)
+
+    line = _run_with_milvus_settings(tmp_path, "environment", values, script)
+
+    assert json.loads(line) == [[101], faiss_loaded]
 
 
 # Emptied when unset too: the import loads a `.env` of its own, from the

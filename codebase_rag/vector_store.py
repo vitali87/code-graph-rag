@@ -3,6 +3,7 @@ from __future__ import annotations
 import atexit
 import json
 import os
+import sys
 import threading
 import time
 import uuid
@@ -15,10 +16,11 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import cache
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING, Any, Protocol, Required, TypedDict, cast
 from urllib.parse import urlsplit
 
@@ -46,6 +48,7 @@ from .utils.dependencies import (
     has_pymilvus,
     has_qdrant_client,
     has_sqlite_vec,
+    has_torch,
     sqlite_vec_loadable,
 )
 
@@ -205,6 +208,39 @@ def _milvus_uri_shown_to_pymilvus_only_if_a_server() -> Generator[None]:
             os.environ.pop(cs.ENV_MILVUS_URI, None)
         else:
             os.environ[cs.ENV_MILVUS_URI] = uri
+
+
+def _milvus_uri_is_a_server() -> bool:
+    return urlsplit(settings.MILVUS_URI).scheme in cs.MILVUS_SERVER_URI_SCHEMES
+
+
+def _import_milvus_lite_without_faiss_beside_torch() -> None:
+    """Keep faiss out of a macOS process that embeds with torch.
+
+    Milvus Lite runs inside cgr's process and imports faiss, whose macOS
+    wheel ships an OpenMP library of its own, as torch's does. The process
+    dies as soon as both are used: with a segmentation fault once torch
+    computes after faiss was imported, or with "OMP: Error #15" once faiss
+    builds an index after torch computed. Milvus Lite looks for faiss only
+    while it is imported, and without it searches with numpy, exactly and
+    over the same files.
+    """
+    if (
+        sys.platform != cs.PLATFORM_MACOS
+        or _milvus_uri_is_a_server()
+        or settings.EMBEDDING_PROVIDER != cs.EmbeddingProvider.UNIXCODER
+        or not has_torch()
+        or cs.MODULE_FAISS in sys.modules
+    ):
+        return
+    # None makes the import raise ModuleNotFoundError, as if not installed.
+    sys.modules[cs.MODULE_FAISS] = cast(ModuleType, None)
+    try:
+        # Without Milvus Lite, MilvusClient itself says what to install.
+        with suppress(ImportError):
+            import milvus_lite  # noqa: F401
+    finally:
+        del sys.modules[cs.MODULE_FAISS]
 
 
 def _ensure_milvus() -> None:
@@ -492,6 +528,10 @@ def _ensure_milvus_collection(client: Any, validate: bool = True) -> None:
     if client.has_collection(collection_name=settings.MILVUS_COLLECTION_NAME):
         if validate:
             _validate_milvus_collection(client)
+            # Milvus Lite reopens a file with its collections released, and
+            # Milvus answers no search or lookup in a released collection:
+            # vectors stored by an earlier process would never be found.
+            client.load_collection(collection_name=settings.MILVUS_COLLECTION_NAME)
         return
 
     schema = client.create_schema(auto_id=False, enable_dynamic_field=False)
@@ -564,6 +604,8 @@ def get_milvus_client(validate: bool = True) -> Any:
 
     _ensure_client_backend(VectorStoreBackend.MILVUS)
     if _CLIENT is None:
+        with _LAZY_IMPORT_LOCK:
+            _import_milvus_lite_without_faiss_beside_torch()
         client = client_cls(**_milvus_client_kwargs())
         try:
             _ensure_milvus_collection(client, validate)
@@ -1146,7 +1188,7 @@ def _normalize_milvus_score(raw_score: float) -> float:
 
 
 def _uses_milvus_lite_30_cosine_distance() -> bool:
-    if urlsplit(settings.MILVUS_URI).scheme in cs.MILVUS_SERVER_URI_SCHEMES:
+    if _milvus_uri_is_a_server():
         return False
     try:
         lite_version = version("milvus-lite")

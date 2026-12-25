@@ -56,6 +56,7 @@ MODULE_TORCH = "torch"
 MODULE_TRANSFORMERS = "transformers"
 MODULE_QDRANT_CLIENT = "qdrant_client"
 MODULE_PYMILVUS = "pymilvus"
+MODULE_FAISS = "faiss"
 MODULE_SQLITE_VEC = "sqlite_vec"
 
 # Read by cgr's setting of that name and by pymilvus when it is imported. Any
