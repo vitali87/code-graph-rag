@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import os
 import posixpath
-from collections.abc import Mapping
+import stat
+from collections.abc import Iterator, Mapping
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -12,6 +13,24 @@ from ... import constants as cs
 from ...types_defs import JsonValue
 from ...utils.json_io import loads_json
 from ...utils.path_utils import is_regular_file, is_utf8_name, walk_tree
+
+
+class _KeyMatch(NamedTuple):
+    # How an `exports` key matches a subpath: exactly, or as a pattern with
+    # this literal prefix length and `star` the text its `*` stands for.
+    exact: bool
+    length: int
+    value: JsonValue
+    star: str | None
+
+
+class _LeafFrame(NamedTuple):
+    # One level of `_leaf_targets`' walk: the values left to read there,
+    # whether it is a conditions object, which stops at the first value
+    # offering a target, and the targets found so far.
+    values: Iterator[tuple[JsonValue]]
+    first_only: bool
+    found: list[str]
 
 
 class _ManifestTargets(NamedTuple):
@@ -53,15 +72,19 @@ def _read_workspace_package_name(package_dir: Path, resolved_root: Path) -> str 
 def _read_workspace_manifest(package_dir: Path, resolved_root: Path) -> _ManifestName:
     manifest = package_dir / cs.DEP_FILE_PACKAGE_JSON
     # This walk is not the indexer's, so it must leave out symlinks, pipes,
-    # and manifests resolving outside repo_path (#3721).
+    # and manifests resolving outside repo_path (#3721). Use lstat directly so
+    # metadata errors (e.g. EACCES) stay unreadable rather than looking absent.
     try:
-        if manifest.is_symlink() or not is_regular_file(manifest):
+        if manifest.is_symlink():
+            return _ManifestName(None)
+        entry = os.lstat(manifest)
+        if stat.S_ISLNK(entry.st_mode) or not stat.S_ISREG(entry.st_mode):
             return _ManifestName(None)
         if not manifest.resolve().is_relative_to(resolved_root):
             return _ManifestName(None)
-    except OSError as exc:
-        if isinstance(exc, (FileNotFoundError, NotADirectoryError)):
-            return _ManifestName(None)
+    except (FileNotFoundError, NotADirectoryError):
+        return _ManifestName(None)
+    except OSError:
         return _ManifestName(None, unreadable=True)
     try:
         text = manifest.read_text(encoding=cs.ENCODING_UTF8_SIG)
@@ -286,19 +309,23 @@ def _exports_matches(
     ]
     if not matched:
         return _ManifestTargets([], False)
-    matched.sort(key=lambda m: (-m[0], -m[1]))
+    matched.sort(key=lambda m: (-m.exact, -m.length))
     # The best match wins EXCLUSIVELY, as it does in Node: when it names a
     # file this repo does not hold, the subpath is unresolved rather than
     # handed to a lower-precedence key that maps somewhere else entirely.
-    best = (matched[0][0], matched[0][1])
-    matched = [entry for entry in matched if (entry[0], entry[1]) == best]
+    best = (matched[0].exact, matched[0].length)
+    matched = [entry for entry in matched if (entry.exact, entry.length) == best]
     # A null target is how a manifest forbids a subpath, so the match stands
-    # (nothing else may resolve it) while contributing no path.
+    # (nothing else may resolve it) while contributing no path. A pattern's
+    # `*` is put in each target it leads to, which picks the same targets as
+    # putting it in the whole value first: only keys choose.
     return _ManifestTargets(
         [
             target
-            for _exact, _length, value in matched
-            for target in _leaf_targets(value, require, conditions)
+            if match.star is None
+            else target.replace(cs.JS_EXPORTS_WILDCARD, match.star)
+            for match in matched
+            for target in _leaf_targets(match.value, require, conditions)
         ],
         True,
     )
@@ -310,13 +337,11 @@ def _is_root_only(exports: JsonValue) -> bool:
     )
 
 
-def _key_match(
-    key: str, value: JsonValue, subpath: str
-) -> tuple[int, int, JsonValue] | None:
+def _key_match(key: str, value: JsonValue, subpath: str) -> _KeyMatch | None:
     # An exact key outranks every pattern, as it does in Node; among patterns
     # the longest literal prefix wins.
     if key == subpath:
-        return (1, len(key), value)
+        return _KeyMatch(True, len(key), value, None)
     if cs.JS_EXPORTS_WILDCARD not in key:
         return None
     prefix, _, suffix = key.partition(cs.JS_EXPORTS_WILDCARD)
@@ -327,17 +352,7 @@ def _key_match(
     ):
         return None
     star = subpath[len(prefix) : len(subpath) - len(suffix) or None]
-    return (0, len(prefix), _substitute(value, star))
-
-
-def _substitute(value: JsonValue, star: str) -> JsonValue:
-    if isinstance(value, str):
-        return value.replace(cs.JS_EXPORTS_WILDCARD, star)
-    if isinstance(value, dict):
-        return {key: _substitute(inner, star) for key, inner in value.items()}
-    if isinstance(value, list):
-        return [_substitute(inner, star) for inner in value]
-    return value
+    return _KeyMatch(False, len(prefix), value, star)
 
 
 def _leaf_targets(
@@ -345,33 +360,47 @@ def _leaf_targets(
     require: bool = False,
     conditions: frozenset[str] = frozenset(),
 ) -> list[str]:
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, dict):
-        # A conditions object maps one subpath to several builds, and Node
-        # walks it in the order the MANIFEST lists, taking the first key the
-        # request can select. Ranking the keys here instead would pick a
-        # module the runtime never loads whenever a manifest orders them
-        # unusually. Selectable means a module-system condition or `default`:
-        # every other one (`browser`, `development`, `react-native`) is chosen
-        # by an environment this analysis does not have. A selected key may
-        # nest a further conditions map, and when that inner map offers this
-        # request nothing, Node abandons the key and carries on to the next
-        # rather than failing the whole entry, so an empty branch is skipped.
-        # A tsconfig's `customConditions` join the selectable set, still in
-        # manifest order, as tsc applies them.
-        selectable = (
-            cs.JS_REQUIRE_CONDITIONS if require else cs.JS_EXPORT_CONDITIONS
-        ) | conditions
-        for key, target in value.items():
-            if key in selectable and (
-                leaves := _leaf_targets(target, require, conditions)
-            ):
-                return leaves
-        return []
-    if isinstance(value, list):
-        return [t for inner in value for t in _leaf_targets(inner, require, conditions)]
-    return []
+    # The strings `value` names, in order: a list's from each of its items,
+    # a conditions object's from the first selectable key offering any.
+    #
+    # A conditions object maps one subpath to several builds, and Node walks
+    # it in the order the MANIFEST lists, taking the first key the request
+    # can select. Ranking the keys here instead would pick a module the
+    # runtime never loads whenever a manifest orders them unusually.
+    # Selectable means a module-system condition or `default`: every other
+    # one (`browser`, `development`, `react-native`) is chosen by an
+    # environment this analysis does not have. A selected key may nest a
+    # further conditions map, and when that inner map offers this request
+    # nothing, Node abandons the key and carries on to the next rather than
+    # failing the whole entry, so an empty branch is skipped. A tsconfig's
+    # `customConditions` join the selectable set, still in manifest order, as
+    # tsc applies them.
+    #
+    # Walked on a stack of its own: `json.loads` reads a manifest nested far
+    # past the interpreter's recursion limit, and a walk recursing once a
+    # level raised RecursionError, so every file importing the package lost
+    # its imports. Each value comes wrapped, as a manifest's `null` is one.
+    selectable = (
+        cs.JS_REQUIRE_CONDITIONS if require else cs.JS_EXPORT_CONDITIONS
+    ) | conditions
+    stack = [_LeafFrame(iter(((value,),)), False, [])]
+    while True:
+        frame = stack[-1]
+        step = None if frame.first_only and frame.found else next(frame.values, None)
+        if step is None:
+            stack.pop()
+            if not stack:
+                return frame.found
+            stack[-1].found.extend(frame.found)
+            continue
+        (inner,) = step
+        if isinstance(inner, str):
+            frame.found.append(inner)
+        elif isinstance(inner, dict):
+            selected = ((target,) for key, target in inner.items() if key in selectable)
+            stack.append(_LeafFrame(selected, True, []))
+        elif isinstance(inner, list):
+            stack.append(_LeafFrame(((item,) for item in inner), False, []))
 
 
 def _source_module(package_dir: Path, target: str, repo_path: Path) -> str | None:
@@ -439,9 +468,14 @@ def _has_source_file(base: Path) -> bool:
     # Case-EXACT: a case-insensitive filesystem answers is_file() for the
     # wrong spelling, and the module qn is built from the spelling asked for,
     # so accepting it would name a module the graph never holds.
+    # A name that is not UTF-8 is one the walk leaves out (#3722), and one
+    # holding a NUL or a surrogate the filesystem cannot take made listing
+    # raise ValueError, which ended the run.
+    if not is_utf8_name(str(base)):
+        return False
     try:
         siblings = {entry.name for entry in base.parent.iterdir()}
-    except OSError:
+    except (OSError, ValueError):
         return False
     return any(f"{base.name}{ext}" in siblings for ext in cs.JS_TS_MODULE_EXTENSIONS)
 

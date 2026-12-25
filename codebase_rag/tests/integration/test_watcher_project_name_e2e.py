@@ -43,10 +43,7 @@ def test_the_watchers_edit_reaches_the_project_cgr_start_synced(
     def connect(batch_size: int) -> MemgraphIngestor:
         return MemgraphIngestor(host=host, port=port, batch_size=batch_size)
 
-    with (
-        patch("codebase_rag.cli.connect_memgraph", connect),
-        patch("codebase_rag.cli._update_and_validate_models"),
-    ):
+    with patch("codebase_rag.cli.connect_memgraph", connect):
         synced = runner.invoke(
             app,
             [

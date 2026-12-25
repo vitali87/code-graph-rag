@@ -308,13 +308,16 @@ fn import_local(part: Node<'_>) -> Option<Node<'_>> {
     }
     let parent = part.parent()?;
     (part.kind() == sx::IDENTIFIER
-        && (parent.kind() == sx::IMPORT_CLAUSE || parent.kind() == sx::NAMESPACE_IMPORT))
-        .then_some(part)
+        && matches!(
+            parent.kind(),
+            sx::IMPORT_CLAUSE | sx::IMPORT_REQUIRE_CLAUSE | sx::NAMESPACE_IMPORT
+        ))
+    .then_some(part)
 }
 
 fn import_statement_names(statement: Node<'_>, source: &[u8], out: &mut Vec<String>) {
     for clause in named_children(statement) {
-        if clause.kind() != sx::IMPORT_CLAUSE {
+        if !matches!(clause.kind(), sx::IMPORT_CLAUSE | sx::IMPORT_REQUIRE_CLAUSE) {
             continue;
         }
         for part in subtree(clause) {
@@ -469,9 +472,8 @@ fn reassignment_targets<'t>(node: Node<'t>, root: Node<'t>) -> Vec<(Node<'t>, bo
 }
 
 /// Scope and member-write index for one module's object literal bindings.
-pub struct MemberWrites<'t, 's> {
+pub struct MemberWrites<'t> {
     root: Node<'t>,
-    source: &'s [u8],
     module_strict: Option<bool>,
     bound: HashMap<Key, HashSet<String>>,
     top_names: Option<HashSet<String>>,
@@ -479,11 +481,10 @@ pub struct MemberWrites<'t, 's> {
     member_writes: Option<HashMap<Binding, HashSet<Option<String>>>>,
 }
 
-impl<'t, 's> MemberWrites<'t, 's> {
-    pub fn new(root: Node<'t>, source: &'s [u8]) -> Self {
+impl<'t> MemberWrites<'t> {
+    pub fn new(root: Node<'t>) -> Self {
         Self {
             root,
-            source,
             module_strict: None,
             bound: HashMap::new(),
             top_names: None,
@@ -497,20 +498,21 @@ impl<'t, 's> MemberWrites<'t, 's> {
         identifier: Node<'t>,
         member_key: Option<&str>,
         mutable: bool,
+        source: &[u8],
     ) -> bool {
-        let name = text(identifier, self.source);
+        let name = text(identifier, source);
         if name.is_empty() {
             return false;
         }
-        let Some(scope) = self.binding_scope(identifier) else {
+        let Some(scope) = self.binding_scope(identifier, source) else {
             return true;
         };
         let binding = (name, key(scope));
-        if mutable && self.reassigned().contains(&binding) {
+        if mutable && self.reassigned(source).contains(&binding) {
             return true;
         }
         if self.member_writes.is_none() {
-            self.member_writes = Some(self.index_member_writes());
+            self.member_writes = Some(self.index_member_writes(source));
         }
         self.member_writes
             .as_ref()
@@ -520,7 +522,7 @@ impl<'t, 's> MemberWrites<'t, 's> {
             })
     }
 
-    fn is_strict(&mut self, scope: Node<'t>) -> bool {
+    fn is_strict(&mut self, scope: Node<'t>, source: &[u8]) -> bool {
         let root = self.root;
         let module_strict = match self.module_strict {
             Some(strict) => strict,
@@ -528,7 +530,7 @@ impl<'t, 's> MemberWrites<'t, 's> {
                 let es = named_children(root).iter().any(|child| {
                     child.kind() == sx::IMPORT_STATEMENT || child.kind() == sx::EXPORT_STATEMENT
                 });
-                let strict = es || has_use_strict(Some(root), self.source);
+                let strict = es || has_use_strict(Some(root), source);
                 self.module_strict = Some(strict);
                 strict
             }
@@ -540,7 +542,7 @@ impl<'t, 's> MemberWrites<'t, 's> {
         while let Some(here) = node.filter(|here| here.id() != root.id()) {
             if here.kind() == sx::CLASS_BODY
                 || (kind_in(here, &FUNCTIONS)
-                    && has_use_strict(here.child_by_field_name(sx::FIELD_BODY), self.source))
+                    && has_use_strict(here.child_by_field_name(sx::FIELD_BODY), source))
             {
                 return true;
             }
@@ -549,12 +551,12 @@ impl<'t, 's> MemberWrites<'t, 's> {
         false
     }
 
-    fn names_bound_by(&mut self, scope: Node<'t>) -> &HashSet<String> {
+    fn names_bound_by(&mut self, scope: Node<'t>, source: &[u8]) -> &HashSet<String> {
         let scope_key = key(scope);
         if !self.bound.contains_key(&scope_key) {
-            let strict = self.is_strict(scope);
+            let strict = self.is_strict(scope, source);
             let mut names = Vec::new();
-            declared_names(scope, strict, self.source, &mut names);
+            declared_names(scope, strict, source, &mut names);
             self.bound.insert(scope_key, names.into_iter().collect());
         }
         &self.bound[&scope_key]
@@ -566,19 +568,19 @@ impl<'t, 's> MemberWrites<'t, 's> {
             || kind_in(node, &OTHER_SCOPES)
     }
 
-    fn binding_scope(&mut self, identifier: Node<'t>) -> Option<Node<'t>> {
-        let name = text(identifier, self.source);
+    fn binding_scope(&mut self, identifier: Node<'t>, source: &[u8]) -> Option<Node<'t>> {
+        let name = text(identifier, source);
         let root = self.root;
         let mut scope = identifier.parent();
         while let Some(here) = scope.filter(|here| here.id() != root.id()) {
-            if Self::is_scope(here) && self.names_bound_by(here).contains(&name) {
+            if Self::is_scope(here) && self.names_bound_by(here, source).contains(&name) {
                 return Some(here);
             }
             scope = here.parent();
         }
         if self.top_names.is_none() {
             let mut names = Vec::new();
-            module_names(root, self.source, &mut names);
+            module_names(root, source, &mut names);
             self.top_names = Some(names.into_iter().collect());
         }
         self.top_names
@@ -591,31 +593,32 @@ impl<'t, 's> MemberWrites<'t, 's> {
         &mut self,
         target: Node<'t>,
         module_level: bool,
+        source: &[u8],
         found: &mut HashSet<Binding>,
     ) {
-        let name = text(target, self.source);
+        let name = text(target, source);
         if name.is_empty() {
             return;
         }
         let scope = if module_level {
             None
         } else {
-            self.binding_scope(target)
+            self.binding_scope(target, source)
         };
         found.insert((name, key(scope.unwrap_or(self.root))));
     }
 
-    fn reassigned(&mut self) -> &HashSet<Binding> {
+    fn reassigned(&mut self, source: &[u8]) -> &HashSet<Binding> {
         if self.reassigned.is_none() {
             let root = self.root;
-            let strict = self.is_strict(root);
+            let strict = self.is_strict(root, source);
             let mut found = HashSet::new();
             for node in subtree(root) {
                 if strict && kind_in(node, &HOISTED) {
                     continue;
                 }
                 for (target, module_level) in reassignment_targets(node, root) {
-                    self.record_reassignment(target, module_level, &mut found);
+                    self.record_reassignment(target, module_level, source, &mut found);
                 }
             }
             self.reassigned = Some(found);
@@ -623,7 +626,11 @@ impl<'t, 's> MemberWrites<'t, 's> {
         self.reassigned.get_or_insert_with(HashSet::new)
     }
 
-    fn member_write_entry(&mut self, node: Node<'t>) -> Option<(Binding, Option<String>)> {
+    fn member_write_entry(
+        &mut self,
+        node: Node<'t>,
+        source: &[u8],
+    ) -> Option<(Binding, Option<String>)> {
         if (node.kind() != sx::MEMBER_EXPRESSION && node.kind() != sx::SUBSCRIPT_EXPRESSION)
             || !is_written(node)
         {
@@ -631,27 +638,24 @@ impl<'t, 's> MemberWrites<'t, 's> {
         }
         let receiver = cast_free(node.child_by_field_name(sx::FIELD_OBJECT))
             .filter(|receiver| receiver.kind() == sx::IDENTIFIER)?;
-        let name = text(receiver, self.source);
+        let name = text(receiver, source);
         if name.is_empty() {
             return None;
         }
-        let scope = self.binding_scope(receiver)?;
+        let scope = self.binding_scope(receiver, source)?;
         let prop_key = if node.kind() == sx::MEMBER_EXPRESSION {
             node.child_by_field_name(sx::FIELD_PROPERTY)
-                .map(|property| text(property, self.source))
+                .map(|property| text(property, source))
         } else {
-            property_key(
-                unwrapped(node.child_by_field_name(sx::FIELD_INDEX)),
-                self.source,
-            )
+            property_key(unwrapped(node.child_by_field_name(sx::FIELD_INDEX)), source)
         };
         Some(((name, key(scope)), prop_key))
     }
 
-    fn index_member_writes(&mut self) -> HashMap<Binding, HashSet<Option<String>>> {
+    fn index_member_writes(&mut self, source: &[u8]) -> HashMap<Binding, HashSet<Option<String>>> {
         let mut writes: HashMap<Binding, HashSet<Option<String>>> = HashMap::new();
         for node in subtree(self.root) {
-            if let Some((binding, prop_key)) = self.member_write_entry(node) {
+            if let Some((binding, prop_key)) = self.member_write_entry(node, source) {
                 writes.entry(binding).or_default().insert(prop_key);
             }
         }

@@ -23,6 +23,7 @@ from ..js_ts.utils import find_method_in_ast as find_js_method_in_ast
 from ..utils import (
     follow_reexports,
     get_cached_query,
+    module_qn_for_entity,
     safe_decode_text,
     sorted_captures,
 )
@@ -161,14 +162,14 @@ def _match_pattern_class(pattern: Node) -> str | None:
     return None
 
 
-def _identifiers_in(target: Node) -> Iterator[Node]:
+def identifiers_in(target: Node) -> Iterator[Node]:
     """The local names a binding target binds: itself, or every one inside a
     pattern; nothing for an attribute or subscript target."""
     if target.type == cs.TS_PY_IDENTIFIER:
         yield target
     elif target.type in cs.PY_BINDING_PATTERN_TYPES:
         for child in target.named_children:
-            yield from _identifiers_in(child)
+            yield from identifiers_in(child)
 
 
 def _with_aliases(statement: Node) -> Iterator[Node]:
@@ -429,7 +430,7 @@ def _walrus_target_start(walrus: Node) -> int:
 def _alias_positions(case_clauses: list[Node]) -> dict[str, int]:
     """The latest byte at which each name is bound by a `case ... as t`
     alias in `case_clauses`, for the last-binding rule. Kept out of
-    `_binding_targets` on purpose: that census feeds `scope_facts`,
+    `binding_targets` on purpose: that census feeds `scope_facts`,
     which the native bridge must match, and the bridge does not count
     pattern aliases there; these maps are local to the type passes."""
     last: dict[str, int] = {}
@@ -450,7 +451,7 @@ def _alias_positions(case_clauses: list[Node]) -> dict[str, int]:
     return last
 
 
-def _binding_targets(node: Node) -> Iterator[Node]:
+def binding_targets(node: Node) -> Iterator[Node]:
     """The targets ONE statement or expression binds, without its body:
     assignment, augmented assignment, `for`, `with ... as`, walrus,
     `except ... as`, `import`, a `case` capture, a nested def or class.
@@ -516,8 +517,8 @@ def _bindings_in(scope: Node) -> Iterator[tuple[Node, Node]]:
     stack = list(scope.children)
     while stack:
         node = stack.pop()
-        for target in _binding_targets(node):
-            for identifier in _identifiers_in(target):
+        for target in binding_targets(node):
+            for identifier in identifiers_in(target):
                 yield node, identifier
         if node.type not in cs.PY_NESTED_SCOPE_TYPES:
             stack.extend(node.children)
@@ -935,7 +936,7 @@ def _inner_scope_bindings(scope: Node) -> set[str]:
         if (target := clause.child_by_field_name(cs.TS_FIELD_LEFT)) is not None:
             names.update(
                 name
-                for identifier in _identifiers_in(target)
+                for identifier in identifiers_in(target)
                 if (name := safe_decode_text(identifier))
             )
     return names
@@ -1036,8 +1037,8 @@ def names_bound_within(node: Node) -> frozenset[str]:
 
 
 def _names_bound_by(node: Node) -> Iterator[str]:
-    for target in _binding_targets(node):
-        for identifier in _identifiers_in(target):
+    for target in binding_targets(node):
+        for identifier in identifiers_in(target):
             if name := safe_decode_text(identifier):
                 yield name
     if node.type == cs.TS_PY_FUNCTION_DEFINITION:
@@ -1290,7 +1291,7 @@ def _rebinds_nonlocal(binding: Node, scope: Node) -> bool:
     if not (declared := _nonlocal_names(binding, scope)):
         return False
     return any(
-        safe_decode_text(identifier) in declared for identifier in _identifiers_in(left)
+        safe_decode_text(identifier) in declared for identifier in identifiers_in(left)
     )
 
 
@@ -1385,7 +1386,7 @@ def _comprehension_names(comprehension: Node) -> frozenset[str]:
         if clause.type != cs.TS_PY_FOR_IN_CLAUSE:
             continue
         left = clause.child_by_field_name(cs.TS_FIELD_LEFT)
-        for identifier in _identifiers_in(left) if left is not None else ():
+        for identifier in identifiers_in(left) if left is not None else ():
             if name := safe_decode_text(identifier):
                 names.add(name)
     return frozenset(names)
@@ -1465,6 +1466,48 @@ else:
     _AstBase = object
 
 
+def _in_first_comprehension_iterable(node: Node, comprehension: Node) -> bool:
+    # In Python 3, only the outermost `for_in_clause`'s iterable expression is
+    # evaluated in the enclosing scope; all comprehension targets shadow outer
+    # names inside the body, filters, and subsequent clauses.
+    first_for = next(
+        (c for c in comprehension.named_children if c.type == cs.TS_PY_FOR_IN_CLAUSE),
+        None,
+    )
+    if first_for is None:
+        return False
+    first_right = first_for.child_by_field_name(cs.FIELD_RIGHT)
+    return (
+        first_right is not None
+        and first_right.start_byte <= node.start_byte
+        and node.end_byte <= first_right.end_byte
+    )
+
+
+def _scope_bindings_if_active(
+    scope: Node,
+    child: Node,
+    node: Node,
+    import_map: dict[str, str],
+    in_nested_fn: bool,
+) -> tuple[set[str] | frozenset[str] | None, bool]:
+    scope_type = scope.type
+    if scope_type in cs.PY_COMPREHENSION_TYPES and not _in_first_comprehension_iterable(
+        node, scope
+    ):
+        return _inner_scope_bindings(scope), True
+    is_body = child == scope.child_by_field_name(cs.FIELD_BODY)
+    if not is_body:
+        return None, False
+    if scope_type == cs.TS_PY_LAMBDA:
+        return _inner_scope_bindings(scope), True
+    if scope_type == cs.TS_PY_FUNCTION_DEFINITION:
+        return _locally_bound_names(scope, import_map), True
+    if scope_type == cs.TS_PY_CLASS_DEFINITION and not in_nested_fn:
+        return _locally_bound_names(scope, import_map), False
+    return None, False
+
+
 class PythonAstAnalyzerMixin(_AstBase):
     __slots__ = ()
 
@@ -1474,19 +1517,37 @@ class PythonAstAnalyzerMixin(_AstBase):
         pkg_roots = self.import_processor.python_dotted_package_roots.get(module_qn)
         return local_names(caller, import_map, pkg_roots)
 
+    def is_name_shadowed_at(self, node: Node, name: str, module_qn: str) -> bool:
+        """Whether `name` at `node`'s position is shadowed by an enclosing
+        comprehension, lambda, function, or class-body binding (Greptile P1,
+        #4131)."""
+        import_map = self.import_processor.import_mapping.get(module_qn) or {}
+        in_nested_fn = False
+        child = node
+        scope = node.parent
+        while scope is not None:
+            bindings, enters_fn = _scope_bindings_if_active(
+                scope, child, node, import_map, in_nested_fn
+            )
+            if bindings is not None and name in bindings:
+                return True
+            in_nested_fn = in_nested_fn or enters_fn
+            child, scope = scope, scope.parent
+        return False
+
     def rebound_receivers(self, caller: Node) -> frozenset[str]:
         """`rebound_receivers` of the caller."""
         return rebound_receivers(caller)
 
     def binder_names(self, node: Node) -> list[str]:
         """The names ONE statement or expression binds itself, by every
-        binding form `_binding_targets` knows (`for`, `with ... as`,
+        binding form `binding_targets` knows (`for`, `with ... as`,
         unpacking, `except ... as`, `import`, a nested def or class, a
         `case` capture), for a census that must not miss a rebinding."""
         return [
             name
-            for target in _binding_targets(node)
-            for identifier in _identifiers_in(target)
+            for target in binding_targets(node)
+            for identifier in identifiers_in(target)
             if (name := safe_decode_text(identifier))
         ]
 
@@ -2771,12 +2832,22 @@ class PythonAstAnalyzerMixin(_AstBase):
                 return None
 
     def _find_class_node(self, class_qn: str) -> Node | None:
-        # Locate a class definition node from its qualified name so cross-class
-        # attribute/property types resolve when handling chained calls.
+        # Locate a class definition node from its qualified name (including
+        # nested classes such as `module.Model.Status`) so cross-class
+        # attribute/property/enum lookups resolve cleanly.
         module_qn, _, class_name = class_qn.rpartition(cs.SEPARATOR_DOT)
         if not module_qn:
             return None
         file_path = self.module_qn_to_file_path.get(module_qn)
+        nested_parts: list[str] | None = None
+        if not file_path:
+            origin = module_qn_for_entity(class_qn, self.module_qn_to_file_path)
+            if not origin:
+                return None
+            file_path = self.module_qn_to_file_path.get(origin)
+            nested_parts = class_qn.removeprefix(f"{origin}{cs.SEPARATOR_DOT}").split(
+                cs.SEPARATOR_DOT
+            )
         if not file_path or not (entry := self.ast_cache.load(file_path)):
             return None
         root_node, language = entry
@@ -2785,7 +2856,10 @@ class PythonAstAnalyzerMixin(_AstBase):
         class_query = self.queries[cs.SupportedLanguage.PYTHON][cs.QUERY_KEY_CLASSES]
         if not class_query:
             return None
-        return self._definition_indexes(root_node).class_node(class_name, class_query)
+        index = self._definition_indexes(root_node)
+        if nested_parts is not None:
+            return index.qualified_class_node(nested_parts, class_query)
+        return index.class_node(class_name, class_query)
 
     def _find_callable_ast_node(self, qn: str) -> Node | None:
         # Dispatch on the registry label: a FUNCTION qn is module.func (module is

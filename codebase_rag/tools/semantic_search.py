@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from loguru import logger
-from pydantic_ai import Tool
 
 from .. import constants as cs
 from .. import exceptions as ex
@@ -16,7 +15,6 @@ from ..cypher_queries import (
     build_nodes_by_ids_query,
 )
 from ..source_freshness import changed_since_sync
-from ..taint import ReadContentRecord
 from ..types_defs import SemanticSearchResult
 from ..utils.dependencies import has_semantic_dependencies
 from ..utils.path_utils import (
@@ -24,10 +22,18 @@ from ..utils.path_utils import (
     locate_node_source,
     project_roots_from_rows,
 )
-from . import tool_descriptions as td
 
 if TYPE_CHECKING:
     from ..services import QueryProtocol
+
+
+class _EmbeddingSearch(Protocol):
+    def __call__(
+        self,
+        query_embedding: list[float],
+        top_k: int | None = None,
+        project: str | None = None,
+    ) -> list[tuple[int, float]]: ...
 
 
 def semantic_code_search(
@@ -36,63 +42,83 @@ def semantic_code_search(
     top_k: int = 5,
     project: str | None = None,
 ) -> list[SemanticSearchResult]:
+    """`semantic_matches`, with no matches where the search fails."""
     if not has_semantic_dependencies():
         logger.warning(ex.SEMANTIC_EXTRA)
         return []
 
     try:
-        from ..embedder import embed_code
         from ..vector_store import search_embeddings
 
-        query_embedding = embed_code(query)
-
-        search_results = search_embeddings(
-            query_embedding, top_k=top_k, project=project
-        )
-
-        if not search_results:
-            logger.info(f"No semantic matches found for query: {query}")
-            return []
-
-        node_ids = [node_id for node_id, _ in search_results]
-
-        cypher_query = build_nodes_by_ids_query(node_ids)
-        params = {str(i): node_id for i, node_id in enumerate(node_ids)}
-        results = ingestor.fetch_all(cypher_query, params)
-
-        results_map = {
-            node_id: res
-            for res in results
-            if isinstance((node_id := res.get("node_id")), int)
-        }
-
-        formatted_results: list[SemanticSearchResult] = []
-        for node_id, score in search_results:
-            if node_id in results_map:
-                result = results_map[node_id]
-                result_type = result.get("type")
-                first_label = (
-                    result_type[0]
-                    if isinstance(result_type, list) and result_type
-                    else None
-                )
-                type_str = first_label if isinstance(first_label, str) else "Unknown"
-                formatted_results.append(
-                    SemanticSearchResult(
-                        node_id=node_id,
-                        qualified_name=str(result.get("qualified_name", "")),
-                        name=str(result.get("name", "")),
-                        type=type_str,
-                        score=round(score, 3),
-                    )
-                )
-
-        logger.info(f"Found {len(formatted_results)} semantic matches for: {query}")
-        return formatted_results
-
+        return _named_matches(ingestor, query, top_k, project, search_embeddings)
     except Exception as e:
         logger.error(f"Semantic search failed for query '{query}': {e}")
         return []
+
+
+def semantic_matches(
+    ingestor: QueryProtocol,
+    query: str,
+    top_k: int = 5,
+    project: str | None = None,
+) -> list[SemanticSearchResult]:
+    """The definitions nearest `query`, best first; raises where the embedder
+    or the vector store fails, so that a failure is not read as no matches."""
+    from ..vector_store import find_embeddings
+
+    return _named_matches(ingestor, query, top_k, project, find_embeddings)
+
+
+def _named_matches(
+    ingestor: QueryProtocol,
+    query: str,
+    top_k: int,
+    project: str | None,
+    search: _EmbeddingSearch,
+) -> list[SemanticSearchResult]:
+    from ..embedder import embed_code
+
+    search_results = search(embed_code(query), top_k=top_k, project=project)
+
+    if not search_results:
+        logger.info(f"No semantic matches found for query: {query}")
+        return []
+
+    node_ids = [node_id for node_id, _ in search_results]
+
+    cypher_query = build_nodes_by_ids_query(node_ids)
+    params = {str(i): node_id for i, node_id in enumerate(node_ids)}
+    results = ingestor.fetch_all(cypher_query, params)
+
+    results_map = {
+        node_id: res
+        for res in results
+        if isinstance((node_id := res.get("node_id")), int)
+    }
+
+    formatted_results: list[SemanticSearchResult] = []
+    for node_id, score in search_results:
+        if node_id in results_map:
+            result = results_map[node_id]
+            result_type = result.get("type")
+            first_label = (
+                result_type[0]
+                if isinstance(result_type, list) and result_type
+                else None
+            )
+            type_str = first_label if isinstance(first_label, str) else "Unknown"
+            formatted_results.append(
+                SemanticSearchResult(
+                    node_id=node_id,
+                    qualified_name=str(result.get("qualified_name", "")),
+                    name=str(result.get("name", "")),
+                    type=type_str,
+                    score=round(score, 3),
+                )
+            )
+
+    logger.info(f"Found {len(formatted_results)} semantic matches for: {query}")
+    return formatted_results
 
 
 def _resolve_project_roots(
@@ -189,79 +215,50 @@ def get_function_source_code(
         return None
 
 
-def create_semantic_search_tool(ingestor: QueryProtocol) -> Tool:
-    """Build the `semantic_search` tool.
+async def semantic_search_functions(
+    ingestor: QueryProtocol,
+    query: str,
+    top_k: int = 5,
+    project: str | None = None,
+) -> str:
+    """Find functions by intent, returning qualified names and scores."""
+    logger.info(f"[Tool:SemanticSearch] Searching for: '{query}'")
 
-    It returns an index of qualified names and scores, never source, so it
-    does not feed the egress taint record (issue #1128).
-    """
-
-    async def semantic_search_functions(
-        query: str, top_k: int = 5, project: str | None = None
-    ) -> str:
-        """Find functions by intent, returning qualified names and scores."""
-        logger.info(f"[Tool:SemanticSearch] Searching for: '{query}'")
-
-        results = await asyncio.to_thread(
-            semantic_code_search, ingestor, query, top_k, project
-        )
-
-        if not results:
-            return f"No semantic matches found for query: '{query}'. This could mean:\n1. No functions match this description\n2. Semantic search dependencies are not installed\n3. No embeddings have been generated yet"
-
-        formatted_results = []
-        for i, result in enumerate(results, 1):
-            formatted_results.append(
-                f"{i}. {result['qualified_name']} (type: {result['type']}, "
-                f"score: {result['score']}, node_id: {result['node_id']})"
-            )
-
-        response = f"Found {len(results)} semantic matches for '{query}':\n\n"
-        response += "\n".join(formatted_results)
-        response += "\n\nUse the qualified names or node IDs above with get_function_source or other tools to get more details or source code."
-
-        return response
-
-    return Tool(
-        semantic_search_functions,
-        name=td.AgenticToolName.SEMANTIC_SEARCH,
-        description=td.SEMANTIC_SEARCH,
+    results = await asyncio.to_thread(
+        semantic_code_search, ingestor, query, top_k, project
     )
 
+    if not results:
+        return f"No semantic matches found for query: '{query}'. This could mean:\n1. No functions match this description\n2. Semantic search dependencies are not installed\n3. No embeddings have been generated yet"
 
-def create_get_function_source_tool(
-    ingestor: QueryProtocol, read_record: ReadContentRecord | None = None
-) -> Tool:
-    """Build the `get_function_source` tool, recording returned source in
-    `read_record` so it feeds the egress taint gate (issue #1128)."""
-    # ponytail: tool-lifetime roots cache; a project indexed after the first
-    # lookup is treated as unknown (permissive) until a new tool instance.
-    roots_cache: dict[str, dict[str, str | None]] = {}
+    formatted_results = [
+        f"{i}. {result['qualified_name']} (type: {result['type']}, "
+        f"score: {result['score']}, node_id: {result['node_id']})"
+        for i, result in enumerate(results, 1)
+    ]
 
-    async def get_function_source_by_id(node_id: int) -> str:
-        """Fetch a function's source by node id, recording what it returns."""
-        logger.info(
-            f"[Tool:GetFunctionSource] Retrieving source for node ID: {node_id}"
-        )
+    response = f"Found {len(results)} semantic matches for '{query}':\n\n"
+    response += "\n".join(formatted_results)
+    response += "\n\nUse the qualified names or node IDs above with get_function_source or other tools to get more details or source code."
+    return response
 
-        source_code = await asyncio.to_thread(
-            get_function_source_code, ingestor, node_id, roots_cache
-        )
 
-        if isinstance(source_code, te.ToolFailure):
-            return source_code
-        if source_code is None:
-            # A ToolFailure, so the MCP server reports it with `isError:
-            # true`; an agent reads the same text (issue #3677).
-            return te.ToolFailure(cs.MSG_SEMANTIC_SOURCE_UNAVAILABLE.format(id=node_id))
+async def get_function_source_by_id(
+    ingestor: QueryProtocol,
+    node_id: int,
+    roots_cache: dict[str, dict[str, str | None]] | None = None,
+) -> str:
+    """Fetch a function's source by node id."""
+    logger.info(f"[Tool:GetFunctionSource] Retrieving source for node ID: {node_id}")
 
-        if read_record is not None:
-            # Feed the egress taint gate (issue #1128).
-            read_record.record(source_code)
-        return cs.MSG_SEMANTIC_SOURCE_FORMAT.format(id=node_id, code=source_code)
-
-    return Tool(
-        get_function_source_by_id,
-        name=td.AgenticToolName.GET_FUNCTION_SOURCE,
-        description=td.GET_FUNCTION_SOURCE,
+    source_code = await asyncio.to_thread(
+        get_function_source_code, ingestor, node_id, roots_cache
     )
+
+    if isinstance(source_code, te.ToolFailure):
+        return source_code
+    if source_code is None:
+        # A ToolFailure, so the MCP server reports it with `isError: true` (issue #3677).
+        return te.ToolFailure(cs.MSG_SEMANTIC_SOURCE_UNAVAILABLE.format(id=node_id))
+
+    return cs.MSG_SEMANTIC_SOURCE_FORMAT.format(id=node_id, code=source_code)

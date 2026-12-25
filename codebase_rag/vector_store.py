@@ -38,6 +38,7 @@ from .sqlite_vectors import (
     SqliteVectorClient,
     SqliteVectorPoint,
     SqliteVectorRow,
+    file_may_hold_project,
     open_sqlite_vector_client,
 )
 from .types_defs import EmbeddingPoint, EmbeddingSymbol
@@ -279,6 +280,10 @@ class VectorStore(Protocol):
         top_k: int | None = None,
         project: str | None = None,
     ) -> list[tuple[int, float]]: ...
+
+
+class VectorSearchFailed(RuntimeError):
+    """The vector store could not answer a search."""
 
 
 def close_vector_store_client() -> None:
@@ -915,33 +920,29 @@ class QdrantVectorStore(VectorStore):
         project: str | None = None,
     ) -> list[tuple[int, float]]:
         effective_top_k = top_k if top_k is not None else settings.QDRANT_TOP_K
-        try:
-            client = get_qdrant_client()
+        client = get_qdrant_client()
 
-            def run_query(limit: int) -> list[tuple[int, float, Any]]:
-                result = client.query_points(
-                    collection_name=settings.QDRANT_COLLECTION_NAME,
-                    query=query_embedding,
-                    limit=limit,
+        def run_query(limit: int) -> list[tuple[int, float, Any]]:
+            result = client.query_points(
+                collection_name=settings.QDRANT_COLLECTION_NAME,
+                query=query_embedding,
+                limit=limit,
+            )
+            return [
+                (
+                    hit.payload[PAYLOAD_NODE_ID],
+                    hit.score,
+                    hit.payload.get(PAYLOAD_QUALIFIED_NAME),
                 )
-                return [
-                    (
-                        hit.payload[PAYLOAD_NODE_ID],
-                        hit.score,
-                        hit.payload.get(PAYLOAD_QUALIFIED_NAME),
-                    )
-                    for hit in result.points
-                    if hit.payload is not None
-                ]
+                for hit in result.points
+                if hit.payload is not None
+            ]
 
-            if project is None:
-                return [
-                    (node_id, score) for node_id, score, _ in run_query(effective_top_k)
-                ]
-            return _search_project_scoped(run_query, effective_top_k, project)
-        except Exception as e:
-            logger.warning(ls.EMBEDDING_SEARCH_FAILED.format(error=e))
-            return []
+        if project is None:
+            return [
+                (node_id, score) for node_id, score, _ in run_query(effective_top_k)
+            ]
+        return _search_project_scoped(run_query, effective_top_k, project)
 
 
 def _milvus_project_scope(project_name: str) -> str:
@@ -1091,39 +1092,35 @@ class MilvusVectorStore(VectorStore):
         output_fields = (
             [PAYLOAD_NODE_ID, PAYLOAD_QUALIFIED_NAME] if project else [PAYLOAD_NODE_ID]
         )
-        try:
-            client = get_milvus_client()
+        client = get_milvus_client()
 
-            def run_query(limit: int) -> list[tuple[int, float, Any]]:
-                result = client.search(
-                    collection_name=settings.MILVUS_COLLECTION_NAME,
-                    data=[query_embedding],
-                    anns_field=_MILVUS_VECTOR_FIELD,
-                    limit=limit,
-                    output_fields=output_fields,
+        def run_query(limit: int) -> list[tuple[int, float, Any]]:
+            result = client.search(
+                collection_name=settings.MILVUS_COLLECTION_NAME,
+                data=[query_embedding],
+                anns_field=_MILVUS_VECTOR_FIELD,
+                limit=limit,
+                output_fields=output_fields,
+            )
+            if not result:
+                return []
+            return [
+                (
+                    node_id,
+                    _normalize_milvus_score(float(hit.get("distance", 0.0))),
+                    _milvus_hit_qualified_name(cast(dict[str, Any], hit)),
                 )
-                if not result:
-                    return []
-                return [
-                    (
-                        node_id,
-                        _normalize_milvus_score(float(hit.get("distance", 0.0))),
-                        _milvus_hit_qualified_name(cast(dict[str, Any], hit)),
-                    )
-                    for hit in result[0]
-                    if isinstance(
-                        node_id := _milvus_hit_node_id(cast(dict[str, Any], hit)), int
-                    )
-                ]
+                for hit in result[0]
+                if isinstance(
+                    node_id := _milvus_hit_node_id(cast(dict[str, Any], hit)), int
+                )
+            ]
 
-            if project is None:
-                return [
-                    (node_id, score) for node_id, score, _ in run_query(effective_top_k)
-                ]
-            return _search_project_scoped(run_query, effective_top_k, project)
-        except Exception as e:
-            logger.warning(ls.EMBEDDING_SEARCH_FAILED.format(error=e))
-            return []
+        if project is None:
+            return [
+                (node_id, score) for node_id, score, _ in run_query(effective_top_k)
+            ]
+        return _search_project_scoped(run_query, effective_top_k, project)
 
 
 def _milvus_hit_qualified_name(hit: dict[str, Any]) -> str | None:
@@ -1281,23 +1278,19 @@ class SqliteVectorStore(VectorStore):
         project: str | None = None,
     ) -> list[tuple[int, float]]:
         effective_top_k = top_k if top_k is not None else settings.SQLITE_VECTOR_TOP_K
-        try:
-            client = get_sqlite_vector_client()
+        client = get_sqlite_vector_client()
 
-            def run_query(limit: int) -> list[tuple[int, float, str]]:
-                return [
-                    (hit.node_id, _cosine_similarity(hit.distance), hit.qualified_name)
-                    for hit in client.search(query_embedding, limit)
-                ]
+        def run_query(limit: int) -> list[tuple[int, float, str]]:
+            return [
+                (hit.node_id, _cosine_similarity(hit.distance), hit.qualified_name)
+                for hit in client.search(query_embedding, limit)
+            ]
 
-            if project is None:
-                return [
-                    (node_id, score) for node_id, score, _ in run_query(effective_top_k)
-                ]
-            return _search_project_scoped(run_query, effective_top_k, project)
-        except Exception as e:
-            logger.warning(ls.EMBEDDING_SEARCH_FAILED.format(error=e))
-            return []
+        if project is None:
+            return [
+                (node_id, score) for node_id, score, _ in run_query(effective_top_k)
+            ]
+        return _search_project_scoped(run_query, effective_top_k, project)
 
 
 def _configured_vector_dim(backend: VectorStoreBackend) -> int:
@@ -1336,17 +1329,28 @@ def store_embedding_batch(project_name: str, points: Sequence[EmbeddingPoint]) -
     return vector_store.store_embedding_batch(project_name, points)
 
 
+def _unopened_store_may_hold(project_name: str) -> bool:
+    """Whether the store this install has no client for may hold the project.
+
+    A run without the client writes no vectors, but one with it may have:
+    two installs can share a CGR_HOME, and an extra can be dropped on an
+    upgrade. The sqlite file, the default, is read without sqlite-vec, so an
+    install that never embedded anything is not told it left vectors behind.
+    A Qdrant or Milvus store cannot be asked, and is only ever in use because
+    a setting names it.
+    """
+    if _selected_backend() == VectorStoreBackend.SQLITE:
+        return file_may_hold_project(settings.vector_db_file, project_name)
+    return True
+
+
 def delete_project_embeddings(
     project_name: str, node_ids: Sequence[int], nested_projects: Sequence[str] = ()
 ) -> bool:
-    """Delete a project's vectors, and say whether they are gone.
-
-    With no vector store there is nothing to delete: a run without one
-    writes no vectors.
-    """
+    """Delete a project's vectors, and say whether they are gone."""
     vector_store = _get_vector_store()
     if vector_store is None:
-        return True
+        return not _unopened_store_may_hold(project_name)
     return vector_store.delete_project_embeddings(
         project_name, node_ids, nested_projects
     )
@@ -1387,8 +1391,28 @@ def search_embeddings(
     top_k: int | None = None,
     project: str | None = None,
 ) -> list[tuple[int, float]]:
+    """`find_embeddings`, with nothing found where the store fails."""
+    try:
+        return find_embeddings(query_embedding, top_k=top_k, project=project)
+    except VectorSearchFailed as e:
+        logger.warning(ls.EMBEDDING_SEARCH_FAILED.format(error=e))
+        return []
+
+
+def find_embeddings(
+    query_embedding: list[float],
+    top_k: int | None = None,
+    project: str | None = None,
+) -> list[tuple[int, float]]:
+    """The nearest stored embeddings, best first; raises `VectorSearchFailed`
+    where the store fails, which an empty answer would hide."""
     vector_store = _get_vector_store()
     if vector_store is None:
         return []
     _check_vector_dims(vector_store.backend, (query_embedding,))
-    return vector_store.search_embeddings(query_embedding, top_k=top_k, project=project)
+    try:
+        return vector_store.search_embeddings(
+            query_embedding, top_k=top_k, project=project
+        )
+    except Exception as e:
+        raise VectorSearchFailed(str(e)) from e

@@ -1,0 +1,5 @@
+> tools/call list_directory {"directory_path": "ext"}
+isError: false
+--- text
+jruby
+mri

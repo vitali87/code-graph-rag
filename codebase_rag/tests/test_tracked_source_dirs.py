@@ -28,6 +28,7 @@ from codebase_rag.config import (
 )
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.build_lock import CachedArtifact
 from codebase_rag.parsers.csharp_frontend import frontend as csharp_frontend
 from codebase_rag.parsers.frontends.csharp import CSharpFrontend
 from codebase_rag.parsers.frontends.go import GoFrontend
@@ -293,7 +294,9 @@ def test_native_frontends_receive_rescued_files_and_empty_javac_listing(
     (tmp_path / "go.mod").write_text(GO_MOD)
     (tmp_path / "App.csproj").write_text("<Project />\n")
     monkeypatch.setattr(go_frontend.shutil, "which", lambda _n: "/usr/bin/go")
-    monkeypatch.setattr(go_frontend, "_build_tool", lambda _g: Path("/fake/gotypes"))
+    monkeypatch.setattr(
+        go_frontend, "_build_tool", lambda _g: CachedArtifact(Path("/fake/gotypes"))
+    )
     monkeypatch.setattr(java_frontend.shutil, "which", lambda n: f"/usr/bin/{n}")
     monkeypatch.setattr(java_frontend, "_build_tool", lambda _j: Path("/fake"))
     monkeypatch.setattr(csharp_frontend.shutil, "which", lambda _n: "/usr/bin/dotnet")

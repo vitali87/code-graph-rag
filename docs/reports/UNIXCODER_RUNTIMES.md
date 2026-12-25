@@ -42,6 +42,13 @@ Both batch size and padding changed, so this run cannot separate their
 costs. The next experiment should group similar lengths on PyTorch and
 pad only to the longest snippet in each group. Keep the MPS and CUDA paths.
 
+cgr has since done that. Each snippet runs in a batch padded to its own
+length, rounded up to 64 tokens. Over 3,000 of cgr's functions that leaves
+42% of the tokens and 24% of the attention work. 32 functions took 5 s of
+CPU time instead of 30 s and their vectors were bit-identical. On MPS they
+took 3.7 s instead of 5.7 s, with a largest component difference of 1.4e-06.
+The tables here predate the change.
+
 ## Do we get the same results?
 
 Both candidate tokenizers reproduced every input ID across 889 Rich and

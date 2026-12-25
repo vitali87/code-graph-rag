@@ -49,6 +49,7 @@ class ArgumentType(NamedTuple):
     arguments: tuple[str, ...] | None
     value: int | None = None
     bounds: tuple[str, ...] | None = None
+    canonical: bool = False
 
 
 class Fit(IntEnum):

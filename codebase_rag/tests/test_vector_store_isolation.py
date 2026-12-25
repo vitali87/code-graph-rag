@@ -51,7 +51,9 @@ def test_isolation_fixture_neutralises_env_qdrant_url() -> None:
         text=True,
         encoding=cs.ENCODING_UTF8,
         cwd=Path(__file__).resolve().parents[2],
-        timeout=120,
+        # A fresh Python and pytest import can exceed two minutes on a
+        # Windows runner sharing disk and CPU with the other shards.
+        timeout=300 if sys.platform == "win32" else 120,
     )
     assert result.returncode == 0, result.stdout + result.stderr
 

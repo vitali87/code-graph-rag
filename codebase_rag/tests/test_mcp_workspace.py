@@ -44,7 +44,6 @@ def _registry(
         return MCPToolsRegistry(
             project_root=str(root_dir),
             ingestor=ingestor,
-            cypher_gen=MagicMock(),
             workspace=workspace,
         )
 
@@ -91,22 +90,18 @@ async def test_workspace_allowlist_defaults_and_project_tools(tmp_path: Path) ->
         f"Unknown project {GAMMA!r}"
     )
 
-    # Every project-taking tool (query_code_graph, semantic_search, find_duplicate_code, delete_project) enforces allowlist.
-    reg_out._semantic_search_tool = MagicMock()
-    reg_out._find_duplicates_tool = MagicMock()
-    assert (
-        await reg_out.query_code_graph("q", project="other__9999")
-        == {"error": outside, "results": []}
-        or (await reg_out.query_code_graph("q", project="other__9999"))["error"]
-        == outside
-    )
-    assert (await reg_out.query_code_graph("q"))["error"] == ambiguous
-    assert await reg_out.semantic_search("q", project="other__9999") == outside
-    assert await reg_out.semantic_search("q") == ambiguous
-    assert await reg_out.find_duplicate_code(project="other__9999") == outside
-    assert await reg_out.find_duplicate_code() == ambiguous
-    reg_out._semantic_search_tool.function.assert_not_called()
-    reg_out._find_duplicates_tool.function.assert_not_called()
+    # Every project-taking tool (semantic_search, find_duplicate_code, delete_project) enforces allowlist.
+    reg_out._semantic_search_available = True
+    with (
+        patch("codebase_rag.mcp.tools.semantic_search_functions") as sem_fn,
+        patch("codebase_rag.mcp.tools.run_find_duplicate_code") as dup_fn,
+    ):
+        assert await reg_out.semantic_search("q", project="other__9999") == outside
+        assert await reg_out.semantic_search("q") == ambiguous
+        assert await reg_out.find_duplicate_code(project="other__9999") == outside
+        assert await reg_out.find_duplicate_code() == ambiguous
+        sem_fn.assert_not_called()
+        dup_fn.assert_not_called()
 
     del_res = await reg_out.delete_project("other__9999")
     assert del_res["success"] is False
@@ -148,15 +143,9 @@ def test_server_and_cli_workspace_wiring(
         patch.object(mcp_server, "setup_logging"),
         patch.object(mcp_server, "load_workspace", return_value=ws),
         patch.object(mcp_server, "MemgraphIngestor"),
-        patch.object(mcp_server, "LazyCypherGenerator") as cypher,
         patch.object(mcp_server, "create_mcp_tools_registry") as reg_fn,
-        patch.object(
-            type(mcp_server.settings), "active_orchestrator_config", MagicMock()
-        ),
-        patch.object(type(mcp_server.settings), "active_cypher_config", MagicMock()),
     ):
         mcp_server.create_server("ws")
-    cypher.assert_called_once_with(active_projects=[ALPHA, BETA])
     assert reg_fn.call_args.kwargs["workspace"] is ws
 
     with patch("codebase_rag.mcp.serve_stdio") as stdio:
@@ -177,7 +166,7 @@ async def test_agent_tools_and_direct_handlers_enforce_workspace_and_prefix_long
     ws = _workspace(tmp_path, ("a", ALPHA), ("b", BETA))
     registry = _registry(tmp_path, ws, root="a")
 
-    # Direct handlers built with real wrapped tools refuse outside names & node ids.
+    # Direct handlers refuse outside names & node ids.
     registry.ingestor.fetch_all.side_effect = lambda q, p=None: (
         [{"qualified_name": "other__9999.pkg.g"}] if p and p.get("node_id") == 8 else []
     )
@@ -189,8 +178,13 @@ async def test_agent_tools_and_direct_handlers_enforce_workspace_and_prefix_long
     assert raw_snip["error_message"] == refused
     assert await registry.get_function_source(8) == refused
 
-    # Agent toolset wraps duplicates, code snippet, function source, and checks stored root proof.
-    async def duplicates(project: str | None = None) -> str:
+    # Direct handlers enforce workspace allow-list and stored-root proof across duplicates, code snippet, and function source.
+    async def duplicates(
+        _ingestor: object,
+        *,
+        project: str | None = None,
+        **_kwargs: object,
+    ) -> str:
         return f"dups:{project}"
 
     async def snippet(qualified_name: str) -> SimpleNamespace:
@@ -198,23 +192,8 @@ async def test_agent_tools_and_direct_handlers_enforce_workspace_and_prefix_long
             model_dump=lambda: {"found": True, "qualified_name": qualified_name}
         )
 
-    async def source(node_id: int) -> str:
+    async def source(_ingestor: object, node_id: int, **_kwargs: object) -> str:
         return f"source:{node_id}"
-
-    for attr, name, fn in [
-        ("_find_duplicates_tool", "find_duplicate_code", duplicates),
-        ("_code_tool", "get_code_snippet", snippet),
-        ("_function_source_tool", "get_function_source_by_id", source),
-    ]:
-        t = MagicMock()
-        t.function = fn
-        t.name = name
-        t.description = "d"
-        if attr == "_code_tool":
-            t = registry._workspace_scoped_by_name(t)
-        elif attr == "_function_source_tool":
-            t = registry._workspace_scoped_by_node(t)
-        setattr(registry, attr, t)
 
     by_id = {7: f"{BETA}.pkg.f", 8: "other__9999.pkg.g", 10: f"{ALPHA}.pkg.h"}
     stored_roots = {
@@ -235,34 +214,35 @@ async def test_agent_tools_and_direct_handlers_enforce_workspace_and_prefix_long
 
     registry.ingestor.fetch_all.side_effect = graph
     with (
-        patch(
-            "codebase_rag.mcp.tools.create_rag_orchestrator",
-            return_value=(MagicMock(), None),
-        ) as build,
-        patch("codebase_rag.mcp.tools.create_query_tool") as query_tool,
+        patch.object(
+            registry, "code_retriever", SimpleNamespace(find_code_snippet=snippet)
+        ),
+        patch("codebase_rag.mcp.tools.run_find_duplicate_code", side_effect=duplicates),
+        patch("codebase_rag.mcp.tools.get_function_source_by_id", side_effect=source),
     ):
-        _ = registry.rag_agent
-    assert query_tool.call_args.kwargs["project_name"] == ALPHA
-    tools = {t.name: t for t in build.call_args.kwargs["tools"] if hasattr(t, "name")}
-    assert await tools["find_duplicate_code"].function(
-        project="other__9999"
-    ) == cs.MCP_PROJECT_OUTSIDE_WORKSPACE.format(
-        project="other__9999", workspace="ws", known=f"{ALPHA}, {BETA}"
-    )
-    assert await tools["find_duplicate_code"].function() == f"dups:{ALPHA}"
-    assert await tools["find_duplicate_code"].function(project=BETA) == f"dups:{BETA}"
-    assert await tools["get_code_snippet"].function("other__9999.pkg.g") == refused
-    assert (await tools["get_code_snippet"].function(f"{BETA}.pkg.f")).model_dump()[
-        "qualified_name"
-    ] == f"{BETA}.pkg.f"
-    assert await tools["get_function_source_by_id"].function(7) == "source:7"
-    assert await tools["get_function_source_by_id"].function(8) == refused
-    assert await tools["get_function_source_by_id"].function(9) == "source:9"
-    unproven = cs.MCP_WORKSPACE_SOURCE_UNPROVEN.format(
-        name=f"{ALPHA}.pkg.h", project=ALPHA, workspace="ws"
-    )
-    assert await tools["get_code_snippet"].function(f"{ALPHA}.pkg.h") == unproven
-    assert await tools["get_function_source_by_id"].function(10) == unproven
+        assert await registry.find_duplicate_code(
+            project="other__9999"
+        ) == cs.MCP_PROJECT_OUTSIDE_WORKSPACE.format(
+            project="other__9999", workspace="ws", known=f"{ALPHA}, {BETA}"
+        )
+        assert await registry.find_duplicate_code() == f"dups:{ALPHA}"
+        assert await registry.find_duplicate_code(project=BETA) == f"dups:{BETA}"
+        outside_snip = await registry.get_code_snippet("other__9999.pkg.g")
+        assert outside_snip["found"] is False
+        assert outside_snip["error_message"] == refused
+        beta_snip = await registry.get_code_snippet(f"{BETA}.pkg.f")
+        assert beta_snip["found"] is True
+        assert beta_snip["qualified_name"] == f"{BETA}.pkg.f"
+        assert await registry.get_function_source(7) == "source:7"
+        assert await registry.get_function_source(8) == refused
+        assert await registry.get_function_source(9) == "source:9"
+        unproven = cs.MCP_WORKSPACE_SOURCE_UNPROVEN.format(
+            name=f"{ALPHA}.pkg.h", project=ALPHA, workspace="ws"
+        )
+        unproven_snip = await registry.get_code_snippet(f"{ALPHA}.pkg.h")
+        assert unproven_snip["found"] is False
+        assert unproven_snip["error_message"] == unproven
+        assert await registry.get_function_source(10) == unproven
 
     # Longer indexed project `foo.bar` outside workspace `foo` is refused (longest prefix match).
     reg_foo = _registry(tmp_path, _workspace(tmp_path, ("a", "foo")), root="a")
@@ -281,7 +261,6 @@ async def test_agent_tools_and_direct_handlers_enforce_workspace_and_prefix_long
 @pytest.mark.anyio
 async def test_fixed_root_handlers_and_agent_query_tool_binding(tmp_path: Path) -> None:
     (tmp_path / "b").mkdir()
-    (tmp_path / "g").mkdir()
     ws = _workspace(tmp_path, ("a", ALPHA), ("b", BETA))
 
     # Fixed-root handlers take workspace default, refuse ambiguity without querying graph, keep non-workspace intact.
@@ -302,26 +281,6 @@ async def test_fixed_root_handlers_and_agent_query_tool_binding(tmp_path: Path) 
     ]:
         assert "ws" in res[cs.DICT_KEY_ERROR]
     ambig_reg.ingestor.fetch_all.assert_not_called()
-
-    # Agent query tool refuses ambiguous or unindexed default, binds real tool for indexed default, unchanged without ws.
-    assert ambig_reg._agent_query_tool().function(
-        "anything"
-    ) == cs.MCP_WORKSPACE_DEFAULT_AMBIGUOUS.format(
-        workspace="ws", count=2, known=f"{ALPHA}, {BETA}"
-    )
-    plain = _registry(tmp_path, None)
-    assert plain._agent_query_tool() is plain._query_tool
-    assert GAMMA in str(
-        _registry(tmp_path, _workspace(tmp_path, ("g", GAMMA)), root="g")
-        ._agent_query_tool()
-        .function("x")
-    )
-    assert (
-        _registry(tmp_path, _workspace(tmp_path, ("b", BETA)), root="b")
-        ._agent_query_tool()
-        .function.__name__
-        == "query_codebase_knowledge_graph"
-    )
 
 
 @pytest.mark.anyio

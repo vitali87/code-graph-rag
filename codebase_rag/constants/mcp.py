@@ -37,22 +37,22 @@ class MCPToolName(StrEnum):
     REPLACE_SYMBOL = "replace_symbol"
     DELETE_SYMBOL = "delete_symbol"
     CONTEXT = "context"
-    QUERY_CODE_GRAPH = "query_code_graph"
     GET_CODE_SNIPPET = "get_code_snippet"
     SURGICAL_REPLACE_CODE = "surgical_replace_code"
     READ_FILE = "read_file"
+    AUTHOR_MARKDOWN = "author_markdown"
     WRITE_FILE = "write_file"
     DELETE_FILE = "delete_file"
     MOVE_FILE = "move_file"
     EDITS_SHOW = "edits_show"
     EDITS_UNDO = "edits_undo"
     LIST_DIRECTORY = "list_directory"
+    INTELLIGENT_CODE_SEARCH = "intelligent_code_search"
     SEMANTIC_SEARCH = "semantic_search"
     STRUCTURAL_SEARCH = "structural_search"
     STRUCTURAL_REPLACE = "structural_replace"
     FIND_DUPLICATE_CODE = "find_duplicate_code"
     GET_FUNCTION_SOURCE = "get_function_source"
-    ASK_AGENT = "ask_agent"
     FLOW_VERDICT = "flow_verdict"
     EXPLAIN_TRACEBACK = "explain_traceback"
     RANK_ROOT_CAUSES = "rank_root_causes"
@@ -71,10 +71,10 @@ class MCPToolName(StrEnum):
     SEARCH_TEXT = "search_text"
 
 
-# The tools that only read: the graph, the project's files, or an agent
-# answer whose writes `ask_agent` always denies. Named this way round so a new
-# tool counts as writing, and `--read-only` withholds it, until someone adds
-# it here; `test_every_tool_is_classified` keeps these sets in step (#3458).
+# The tools that only read the graph or the project's files. Named this way
+# round so a new tool counts as writing, and `--read-only` withholds it, until
+# someone adds it here; `test_every_tool_is_classified` keeps these sets in
+# step (#3458).
 MCP_READ_ONLY_TOOLS = frozenset(
     {
         MCPToolName.LIST_PROJECTS,
@@ -90,16 +90,15 @@ MCP_READ_ONLY_TOOLS = frozenset(
         MCPToolName.ENDPOINT_CALLERS,
         MCPToolName.REMOTE_DEPENDENCIES,
         MCPToolName.CONTEXT,
-        MCPToolName.QUERY_CODE_GRAPH,
         MCPToolName.GET_CODE_SNIPPET,
         MCPToolName.READ_FILE,
         MCPToolName.LIST_DIRECTORY,
         MCPToolName.EDITS_SHOW,
+        MCPToolName.INTELLIGENT_CODE_SEARCH,
         MCPToolName.SEMANTIC_SEARCH,
         MCPToolName.STRUCTURAL_SEARCH,
         MCPToolName.FIND_DUPLICATE_CODE,
         MCPToolName.GET_FUNCTION_SOURCE,
-        MCPToolName.ASK_AGENT,
         MCPToolName.FLOW_VERDICT,
         MCPToolName.EXPLAIN_TRACEBACK,
         MCPToolName.RANK_ROOT_CAUSES,
@@ -130,6 +129,7 @@ MCP_DESTRUCTIVE_TOOLS = frozenset(
         MCPToolName.REPLACE_SYMBOL,
         MCPToolName.DELETE_SYMBOL,
         MCPToolName.SURGICAL_REPLACE_CODE,
+        MCPToolName.AUTHOR_MARKDOWN,
         MCPToolName.WRITE_FILE,
         MCPToolName.DELETE_FILE,
         MCPToolName.MOVE_FILE,
@@ -209,11 +209,19 @@ class MCPParamName(StrEnum):
     LIMIT = "limit"
     CONTENT = "content"
     DIRECTORY_PATH = "directory_path"
+    PLAN = "plan"
+    CONFIDENCE = "confidence"
+    STOP_CONDITIONS = "stop_conditions"
     TOP_K = "top_k"
-    QUESTION = "question"
     PATTERN = "pattern"
     REWRITE = "rewrite"
     LANGUAGE = "language"
+    ACTION = "action"
+    PURPOSE = "purpose"
+    TOPIC = "topic"
+    SCOPE = "scope"
+    PREVIOUS = "previous"
+    APPLY_PREVIEW = "apply_preview"
     SOURCE_QN = "source_qualified_name"
     SINK_QN = "sink_qualified_name"
     DRY_RUN = "dry_run"
@@ -257,6 +265,7 @@ class MCPParamName(StrEnum):
     INCLUDE_DIFF = "include_diff"
     INCLUDE_TESTS = "include_tests"
     INCLUDE_CLASSES = "include_classes"
+    INCLUDE_GENERATED = "include_generated"
     PUBLIC_ROOTS = "public_roots"
     EXCLUDE = "exclude"
     BASE = "base"
@@ -323,6 +332,23 @@ MCP_UPDATE_ERROR = "Error updating repository: {error}"
 MCP_REINGEST_ERROR = "Error re-ingesting files: {error}"
 # Structural delta appended to write tools (issue #1525).
 MCP_DELTA_HEADER = "Structural delta:"
+RETRIEVAL_MAX_STEPS = 12
+RETRIEVAL_TOP_K = 5
+RETRIEVAL_MAX_K = 20
+RETRIEVAL_QUERY_LIMIT = 1024
+RETRIEVAL_SEMANTIC_WINDOW = 100
+RETRIEVAL_ENOUGH = "enough_results"
+RETRIEVAL_THRESHOLD = "confidence>"
+RETRIEVAL_CONDITION = r"^(enough_results|confidence>(0(\.[0-9]+)?|1(\.0+)?))$"
+RETRIEVAL_ORDER_ERROR = "Number hops from 1 and depend only on distinct earlier steps."
+RETRIEVAL_PLAN_ERROR = "Invalid retrieval plan: {reason}"
+RETRIEVAL_UNAVAILABLE = "Semantic search requires the semantic extra."
+RETRIEVAL_NO_ENDPOINTS = "Endpoint data was not captured. Reindex with --capture io."
+RETRIEVAL_MISSING_SEED = "Supply a symbol or a dependency for this graph operation."
+RETRIEVAL_FAILED = "Retrieval step failed."
+RETRIEVAL_BLOCKED = "A required earlier step yielded no results."
+RETRIEVAL_PLANNER_TIMEOUT = 15.0
+
 CONTEXT_DEFAULT_BUDGET = 4000
 MCP_CONTEXT_BUDGET_INVALID = "budget_tokens must be at least 1, got {budget}"
 MCP_DELTA_ERROR = "Structural delta unavailable: {error}"
@@ -387,11 +413,6 @@ KEY_MCP_HINT = "hint"
 MCP_GRAPH_TRUNCATED_HINT = (
     "Showing the {shown} nearest of {total} rows. Pass a larger `limit` for "
     "more, or a smaller `depth` / `max_depth` to narrow the walk."
-)
-MCP_ASK_AGENT_ERROR = "Error running ask_agent: {error}"
-MCP_ASK_AGENT_APPROVAL_DENIED = (
-    "ask_agent cannot edit files or run non-read-only commands; answer "
-    "without them. The client can make the change with the MCP edit tools."
 )
 # Refused rather than answered with zero rows: an empty result for a
 # misspelled project name is indistinguishable from a genuine empty result.
@@ -515,7 +536,7 @@ MCP_RUN_CYPHER_NESTED_AGGREGATE_REFUSED = (
 )
 MCP_RUN_CYPHER_WORKSPACE_DISABLED = (
     "run_cypher is disabled under --workspace to preserve workspace isolation; "
-    "use the workspace-scoped tools or query_code_graph"
+    "use the workspace-scoped tools instead"
 )
 MCP_RUN_CYPHER_PAGINATION_UNSCOPED = (
     "Cypher SKIP/LIMIT runs before project scoping in a multi-project graph and "

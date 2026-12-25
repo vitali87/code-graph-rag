@@ -1,0 +1,5 @@
+> tools/call structural_search {"language": "typescript", "pattern": "getLocales($$$ARGS)"}
+isError: false
+--- text
+src/module.native.ts:38:40  getLocales()
+src/module.ts:230:40  getLocales()

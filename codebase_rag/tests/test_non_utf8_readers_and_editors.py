@@ -29,13 +29,12 @@ from codebase_rag import constants as cs
 from codebase_rag.editing.rename import RenameRefused, rename
 from codebase_rag.graph_query import QueryFn
 from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.mcp.tools import _plain_function
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.test_rename_op import RecordedGraph, _index
 from codebase_rag.tools.ast_grep_service import AstGrepService
 from codebase_rag.tools.file_editor import FileEditor
 from codebase_rag.tools.file_reader import FileReader
-from codebase_rag.tools.structural_editor import create_structural_editor_tool
+from codebase_rag.tools.structural_editor import structural_replace
 from codebase_rag.types_defs import PropertyValue, ResultRow
 from codebase_rag.utils.source_extraction import (
     extract_source_lines,
@@ -312,11 +311,12 @@ class TestAstGrepNonUtf8:
         calc = tmp_path / "z_calc.py"
         calc.write_bytes(_CALC_LATIN1)
 
-        tool = _plain_function(
-            create_structural_editor_tool(AstGrepService(str(tmp_path)))
-        )
-        out = await tool(
-            pattern="x * 2", rewrite='x * 2  # "€"', language="python", dry_run=False
+        out = await structural_replace(
+            AstGrepService(str(tmp_path)),
+            pattern="x * 2",
+            rewrite='x * 2  # "€"',
+            language="python",
+            dry_run=False,
         )
         assert "z_calc.py" in out
         assert "latin-1" in out

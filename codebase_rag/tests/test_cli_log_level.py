@@ -10,14 +10,8 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Generator
-from pathlib import Path
-
-import pytest
-from loguru import logger
 
 from codebase_rag import logs
-from codebase_rag import main as cgr_main
 
 _TIMEOUT_SECONDS = 120
 
@@ -68,36 +62,6 @@ def test_a_sink_someone_else_installed_is_left_alone() -> None:
     stderr = _stderr_of(setup=setup)
     assert "own:probe-debug-line" in stderr
     assert "own:probe-info-line" in stderr
-
-
-@pytest.fixture
-def _chat_log(monkeypatch: pytest.MonkeyPatch) -> Generator[list[str], None, None]:
-    lines: list[str] = []
-    monkeypatch.setattr(cgr_main, "_rich_log_sink", lambda m: lines.append(str(m)))
-    session = cgr_main.app_context.session
-    monkeypatch.setattr(session, "target_repo", session.target_repo)
-    yield lines
-    logger.remove()
-
-
-def test_the_chat_sink_hides_debug_lines_by_default(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, _chat_log: list[str]
-) -> None:
-    monkeypatch.delenv("LOGURU_LEVEL", raising=False)
-    cgr_main._setup_common_initialization(str(tmp_path))
-    logger.debug("chat-debug-line")
-    logger.info("chat-info-line")
-    assert any("chat-info-line" in line for line in _chat_log)
-    assert not any("chat-debug-line" in line for line in _chat_log)
-
-
-def test_the_chat_sink_follows_loguru_level(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, _chat_log: list[str]
-) -> None:
-    monkeypatch.setenv("LOGURU_LEVEL", "DEBUG")
-    cgr_main._setup_common_initialization(str(tmp_path))
-    logger.debug("chat-debug-line")
-    assert any("chat-debug-line" in line for line in _chat_log)
 
 
 def test_every_indexing_pass_has_its_own_number() -> None:

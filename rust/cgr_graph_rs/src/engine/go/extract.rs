@@ -30,21 +30,24 @@
 //! with the parameters and fields the capture groups ask for (`facts`,
 //! `extract_members`).
 
+use std::collections::BTreeSet;
+
 use tree_sitter::Node;
 
 use super::builds::Expr;
 use super::facts::{self, Groups, Members};
 use super::props::{self, DefinitionProps, Enclosing, FileProps, Properties};
 use super::syntax::{
-    ARRAY_TYPE, CALL_EXPRESSION, CHANNEL_TYPE, DOT, FIELD_BODY, FIELD_DECLARATION,
-    FIELD_DECLARATION_LIST, FIELD_FUNCTION, FIELD_IDENTIFIER, FIELD_NAME, FIELD_PACKAGE,
-    FIELD_PARAMETERS, FIELD_RECEIVER, FIELD_RESULT, FIELD_TYPE, FIELD_TYPE_ARGUMENTS,
-    FIELD_TYPE_PARAMETERS, FUNCTION_DECLARATION, FUNCTION_TYPE, FUNC_LITERAL, GENERIC_TYPE,
-    IDENTIFIER, IMPORT_DECLARATION, IMPORT_SPEC, IMPORT_SPEC_LIST, INTERFACE_TYPE,
-    INTERPRETED_STRING_LITERAL, MAP_TYPE, METHOD_DECLARATION, METHOD_ELEM, PACKAGE_CLAUSE,
-    PACKAGE_IDENTIFIER, PARAMETER_DECLARATION, PARAMETER_LIST, PARENTHESIZED_EXPRESSION,
-    POINTER_TYPE, QUALIFIED_TYPE, SLICE_TYPE, SOURCE_FILE, STRUCT_TYPE, TYPE_ALIAS, TYPE_ELEM,
-    TYPE_IDENTIFIER, TYPE_PARAMETER_DECLARATION, TYPE_SPEC, VARIADIC_PARAMETER_DECLARATION,
+    ARRAY_TYPE, ASSIGNMENT_STATEMENT, CALL_EXPRESSION, CHANNEL_TYPE, DOT, FIELD_BODY,
+    FIELD_DECLARATION, FIELD_DECLARATION_LIST, FIELD_FUNCTION, FIELD_IDENTIFIER, FIELD_LEFT,
+    FIELD_NAME, FIELD_PACKAGE, FIELD_PARAMETERS, FIELD_RECEIVER, FIELD_RESULT, FIELD_TYPE,
+    FIELD_TYPE_ARGUMENTS, FIELD_TYPE_PARAMETERS, FIELD_VALUE, FUNCTION_DECLARATION, FUNCTION_TYPE,
+    FUNC_LITERAL, GENERIC_TYPE, IDENTIFIER, IMPORT_DECLARATION, IMPORT_SPEC, IMPORT_SPEC_LIST,
+    INTERFACE_TYPE, INTERPRETED_STRING_LITERAL, MAP_TYPE, METHOD_DECLARATION, METHOD_ELEM,
+    PACKAGE_CLAUSE, PACKAGE_IDENTIFIER, PARAMETER_DECLARATION, PARAMETER_LIST,
+    PARENTHESIZED_EXPRESSION, POINTER_TYPE, QUALIFIED_TYPE, SELECTOR_EXPRESSION, SLICE_TYPE,
+    SOURCE_FILE, STRUCT_TYPE, TYPE_ALIAS, TYPE_ELEM, TYPE_IDENTIFIER, TYPE_PARAMETER_DECLARATION,
+    TYPE_SPEC, VARIADIC_PARAMETER_DECLARATION, VAR_DECLARATION, VAR_SPEC,
 };
 use crate::engine::ignore::python_str::strip;
 use crate::engine::merge::{Definition, Label, Parents, TypeLocation};
@@ -130,6 +133,8 @@ pub struct WrittenImport {
 /// the file's build constraint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GoFile {
+    /// What the file says about package variables (`package_bindings`).
+    pub package_bindings: Vec<(String, Option<String>)>,
     pub package: Option<String>,
     pub signatures: Vec<(usize, Signature)>,
     pub first_results: Vec<(usize, String)>,
@@ -203,6 +208,7 @@ pub fn extract_members(
             .collect(),
         type_locations: Vec::new(),
         go: GoFile {
+            package_bindings: package_bindings(root, &found.assignments, source),
             package: package_clause(root, source),
             signatures: Vec::new(),
             first_results: Vec::new(),
@@ -231,12 +237,60 @@ pub fn extract_members(
     extracted
 }
 
+/// What each name the file declares with a package-level `var` starts as: the
+/// function or `pkg.Name` its initializer names, None for any other value.
+/// With them, each bare name the file assigns to anywhere: a package variable
+/// of that name may hold something else by the time it is called. A local of
+/// the same name counts too, which costs an edge at most.
+fn package_bindings(
+    root: Node<'_>,
+    assignments: &[Node<'_>],
+    source: &[u8],
+) -> Vec<(String, Option<String>)> {
+    let mut bindings = Vec::new();
+    let mut stack: Vec<Node<'_>> = children(root)
+        .into_iter()
+        .filter(|node| node.kind() == VAR_DECLARATION)
+        .collect();
+    while let Some(node) = stack.pop() {
+        if node.kind() != VAR_SPEC {
+            stack.extend(children(node));
+            continue;
+        }
+        let values = node.child_by_field_name(FIELD_VALUE).map(children);
+        let mut cursor = node.walk();
+        let names = node.children_by_field_name(FIELD_NAME, &mut cursor);
+        for (at, name) in names.enumerate() {
+            let value = values
+                .as_ref()
+                .and_then(|values| values.get(at))
+                .filter(|value| matches!(value.kind(), IDENTIFIER | SELECTOR_EXPRESSION))
+                .map(|value| text(*value, source));
+            bindings.push((text(name, source), value));
+        }
+    }
+    let written: BTreeSet<&[u8]> = assignments
+        .iter()
+        .filter_map(|node| node.child_by_field_name(FIELD_LEFT))
+        .flat_map(children)
+        .filter(|name| name.kind() == IDENTIFIER)
+        .map(|name| &source[name.byte_range()])
+        .collect();
+    bindings.extend(
+        written
+            .into_iter()
+            .map(|name| (String::from_utf8_lossy(name).into_owned(), None)),
+    );
+    bindings
+}
+
 /// The nodes a file's query captures, each kind sorted by start and end
 /// byte (`sorted_captures`).
 struct Found<'t> {
     functions: Vec<Node<'t>>,
     types: Vec<Node<'t>>,
     imports: Vec<Node<'t>>,
+    assignments: Vec<Node<'t>>,
 }
 
 impl<'t> Found<'t> {
@@ -245,6 +299,7 @@ impl<'t> Found<'t> {
             functions: Vec::new(),
             types: Vec::new(),
             imports: Vec::new(),
+            assignments: Vec::new(),
         };
         let mut stack = vec![root];
         while let Some(node) = stack.pop() {
@@ -252,6 +307,7 @@ impl<'t> Found<'t> {
                 FUNCTION_DECLARATION | METHOD_DECLARATION => found.functions.push(node),
                 TYPE_SPEC | TYPE_ALIAS => found.types.push(node),
                 IMPORT_DECLARATION => found.imports.push(node),
+                ASSIGNMENT_STATEMENT => found.assignments.push(node),
                 _ => {}
             }
             stack.extend(children(node).into_iter().rev());
@@ -397,6 +453,7 @@ impl Extracted {
         self.parents.push(Parents {
             definition: index,
             parents: Vec::new(),
+            append: false,
         });
         if label == Label::Class {
             let fields = field_types(node, source);

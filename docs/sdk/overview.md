@@ -39,22 +39,11 @@ for fn in functions[:5]:
 | Import | Purpose |
 |--------|---------|
 | `from cgr import load_graph` | Load and query exported graph data |
-| `from cgr import MemgraphIngestor` | Query Memgraph with Cypher directly |
-| `from cgr import CypherGenerator` | Generate Cypher from natural language |
+| `from cgr import MemgraphIngestor` | Query the graph backend with Cypher directly |
 | `from cgr import embed_code` | Semantic code search with UniXcoder |
-| `from cgr import settings` | Configure providers programmatically |
-
-## Configuration
-
-```python
-from cgr import settings
-
-settings.set_orchestrator("openai", "gpt-5.6-terra", api_key="sk-...")
-settings.set_cypher("google", "gemini-3.5-flash-lite", api_key="your-key")
-```
+| `from cgr import settings` | Configure graph backends, embeddings, and limits programmatically |
 
 See individual pages for detailed API usage:
 
 - [Graph Loader](graph-loader.md)
-- [Cypher Generator](cypher-generator.md)
 - [Semantic Search](semantic-search.md)

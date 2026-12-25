@@ -2,6 +2,7 @@
 
 from enum import StrEnum
 
+from .deps import DEP_KEY_GROUP
 from .languages import SupportedLanguage
 
 KEY_NODES = "nodes"
@@ -1061,12 +1062,57 @@ MODULE_SUBTREE_REL_PATTERN = (
     "|HAS_FIELD|HAS_VARIANT|DEFINES_CONSTANT"
     "|IMPLEMENTS_PATTERN|HAS_SMELL|HAS_VULNERABILITY"
 )
+# Ownership relations from the `structure` capture group that link a Module
+# to its definitions and document sections. When any of these is disabled,
+# `CYPHER_DELETE_MODULE`'s walk from Module alone misses disconnected
+# definitions, so path-scoped queries replace the walk (issue #3839).
+SUBTREE_STRUCTURE_RELS: frozenset[RelationshipType] = frozenset(
+    {
+        RelationshipType.DEFINES,
+        RelationshipType.DEFINES_METHOD,
+        RelationshipType.CONTAINS_SECTION,
+    }
+)
+# Every node label owned by a single source or document file and carrying
+# `path` + `qualified_name` (excluding structural containers File/Folder/
+# Package/Project and shared/durable External*/Resource/Gloss nodes).
+FILE_OWNED_NODE_LABELS: frozenset[NodeLabel] = frozenset(
+    {
+        NodeLabel.MODULE,
+        NodeLabel.MODULE_INTERFACE,
+        NodeLabel.MODULE_IMPLEMENTATION,
+        NodeLabel.CLASS,
+        NodeLabel.FUNCTION,
+        NodeLabel.METHOD,
+        NodeLabel.INTERFACE,
+        NodeLabel.ENUM,
+        NodeLabel.TYPE,
+        NodeLabel.UNION,
+        NodeLabel.SECTION,
+        NodeLabel.PARAMETER,
+        NodeLabel.FIELD,
+        NodeLabel.ENUM_VARIANT,
+        NodeLabel.CONSTANT,
+        NodeLabel.PATTERN,
+        NodeLabel.CODE_SMELL,
+        NodeLabel.SECURITY_ISSUE,
+    }
+)
+_FILE_OWNED_LABEL_PREDICATE = (
+    "("
+    + " OR ".join(
+        f"m:{label.value}"
+        for label in sorted(FILE_OWNED_NODE_LABELS, key=lambda lbl: lbl.value)
+    )
+    + ")"
+)
+
 # Which matched Module `m` this project owns. `svc.` also prefixes
 # `svc.v2`'s modules, so a registered project whose name extends this one is
 # excluded: a module belongs to the LONGEST registered name it sits under
 # (issue #1985).
-_CYPHER_OWN_MODULE = (
-    "WHERE (m.qualified_name = $project_name "
+_CYPHER_OWN_MODULE_PREDICATE = (
+    "(m.qualified_name = $project_name "
     "OR m.qualified_name STARTS WITH $project_prefix) "
     "AND NOT any(p IN $nested_projects WHERE m.qualified_name = p "
     "OR m.qualified_name STARTS WITH (p + '.')) "
@@ -1082,6 +1128,7 @@ _CYPHER_OWN_MODULE = (
     "OR m.qualified_name STARTS WITH (nested.name + '.')) "
     "WITH m, nested WHERE nested IS NULL "
 )
+_CYPHER_OWN_MODULE = "WHERE " + _CYPHER_OWN_MODULE_PREDICATE
 # Whether the matched Module `m` is this project's, and the subtree its
 # re-parse delete removes, bound to `c`: shared by the deletes and by the
 # read of the resource flows they take, so none can disagree on what goes.
@@ -1133,19 +1180,42 @@ CYPHER_DELETE_MODULES = (
 # How many modules one CYPHER_DELETE_MODULES statement takes at most, so a
 # server's transaction stays bounded on the largest re-parse.
 DELETE_MODULES_BATCH = 256
-# The resource flows CYPHER_DELETE_MODULE is about to take, read first: a
-# flow composed through a callee in a file the run does not re-parse cannot
-# be rebuilt from the caller alone, so the flow walk puts it back while the
-# caller still makes that call (review of PR #2759).
-CYPHER_MODULE_RESOURCE_FLOWS = (
-    _CYPHER_MODULE_SUBTREE
-    + "WITH collect(DISTINCT c.qualified_name) AS owners "
+_CYPHER_MODULE_RESOURCE_FLOWS_TAIL = (
+    "WITH collect(DISTINCT c.qualified_name) AS owners "
     + f"MATCH (a:{NodeLabel.RESOURCE.value})-[rf:{RelationshipType.FLOWS_TO.value}]->"
     + f"(b:{NodeLabel.RESOURCE.value}) "
     + "WHERE rf.scope IN owners "
     + "RETURN rf.scope AS scope, a.qualified_name AS src, a.name AS src_name, "
     + "a.kind AS src_kind, b.qualified_name AS dst, b.name AS dst_name, "
     + "b.kind AS dst_kind, rf.through AS through"
+)
+# The resource flows CYPHER_DELETE_MODULE is about to take, read first: a
+# flow composed through a callee in a file the run does not re-parse cannot
+# be rebuilt from the caller alone, so the flow walk puts it back while the
+# caller still makes that call (review of PR #2759).
+CYPHER_MODULE_RESOURCE_FLOWS = (
+    _CYPHER_MODULE_SUBTREE + _CYPHER_MODULE_RESOURCE_FLOWS_TAIL
+)
+# Path-based counterpart to `_CYPHER_MODULE_SUBTREE` for syncs when `structure`
+# capture edges (`DEFINES`/`DEFINES_METHOD`/`CONTAINS_SECTION`) are absent from
+# the current or previously indexed graph (issue #3839).
+_CYPHER_FILE_DEFINITIONS_SUBTREE = (
+    f"MATCH (m) WHERE m.path = $path AND {_FILE_OWNED_LABEL_PREDICATE} "
+    + "AND "
+    + _CYPHER_OWN_MODULE_PREDICATE
+    + f"OPTIONAL MATCH (m)-[:{MODULE_SUBTREE_REL_PATTERN}*0..]->(c) "
+)
+CYPHER_DELETE_FILE_DEFINITIONS = (
+    _CYPHER_FILE_DEFINITIONS_SUBTREE
+    + "WITH collect(DISTINCT c) AS owned "
+    + CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS
+)
+CYPHER_MODULE_RESOURCE_FLOWS_BY_PATH = (
+    _CYPHER_FILE_DEFINITIONS_SUBTREE + _CYPHER_MODULE_RESOURCE_FLOWS_TAIL
+)
+CYPHER_PROJECT_CAPTURED_RELATIONSHIPS = (
+    "MATCH (p:Project {name: $project_name}) "
+    "RETURN p.captured_relationships AS captured_relationships"
 )
 # The functions a composed flow came through, a list column of the read.
 PRIOR_FLOW_THROUGH = "through"
@@ -1426,6 +1496,17 @@ CYPHER_ALL_MODULE_QNS = (
 # CYPHER_AFFECTED_CALLER_PATHS' `caller_path` projection IS pinned, expression
 # and alias both, by test_incremental_implements_edge.py; its other RETURN
 # aliases are not.
+_CYPHER_INBOUND_EDGES_TAIL = (
+    "WITH DISTINCT target "
+    "MATCH (caller)-[r:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS|OVERRIDES"
+    "|RETURNS|ACCEPTS|ANNOTATES|MENTIONS|LINKS_TO]->(target) "
+    "WHERE caller.qualified_name IS NOT NULL "
+    "AND (caller.path IS NULL OR NOT caller.path IN $paths) "
+    "RETURN head(labels(caller)) AS caller_label, "
+    "caller.qualified_name AS caller_qn, type(r) AS rel, "
+    "head(labels(target)) AS target_label, target.qualified_name AS target_qn, "
+    "caller.path AS caller_path, properties(r) AS props"
+)
 CYPHER_INBOUND_EDGES = (
     # RETURNS and ACCEPTS join the restore (issue #1527): a function whose
     # annotation names a type resolves it by unique suffix without importing
@@ -1452,15 +1533,15 @@ CYPHER_INBOUND_EDGES = (
     "MATCH (m:Module {path: path}) "
     + _CYPHER_OWN_MODULE
     + f"MATCH (m)-[:{MODULE_SUBTREE_REL_PATTERN}*0..]->(target) "
-    "WITH DISTINCT target "
-    "MATCH (caller)-[r:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS|OVERRIDES"
-    "|RETURNS|ACCEPTS|ANNOTATES|MENTIONS|LINKS_TO]->(target) "
-    "WHERE caller.qualified_name IS NOT NULL "
-    "AND (caller.path IS NULL OR NOT caller.path IN $paths) "
-    "RETURN head(labels(caller)) AS caller_label, "
-    "caller.qualified_name AS caller_qn, type(r) AS rel, "
-    "head(labels(target)) AS target_label, target.qualified_name AS target_qn, "
-    "caller.path AS caller_path, properties(r) AS props"
+    + _CYPHER_INBOUND_EDGES_TAIL
+)
+CYPHER_INBOUND_EDGES_BY_PATH = (
+    "UNWIND $paths AS path "
+    f"MATCH (m) WHERE m.path = path AND {_FILE_OWNED_LABEL_PREDICATE} "
+    + "AND "
+    + _CYPHER_OWN_MODULE_PREDICATE
+    + f"MATCH (m)-[:{MODULE_SUBTREE_REL_PATTERN}*0..]->(target) "
+    + _CYPHER_INBOUND_EDGES_TAIL
 )
 # Files whose code DEPENDS on a re-indexed file (issue #1229 phase 4): a
 # change there can rebind their calls (a new override shadowing an inherited
@@ -1483,6 +1564,14 @@ CYPHER_FOREIGN_MEMBER_PATHS = (
     "WHERE c.path IS NOT NULL AND NOT c.path IN $paths "
     "RETURN DISTINCT c.path AS path"
 )
+CYPHER_FOREIGN_MEMBER_PATHS_BY_PATH = (
+    f"MATCH (m) WHERE m.path IN $paths AND {_FILE_OWNED_LABEL_PREDICATE} "
+    "AND (m.qualified_name = $project_name "
+    "OR m.qualified_name STARTS WITH $project_prefix) "
+    f"MATCH (m)-[:{MODULE_SUBTREE_REL_PATTERN}*1..]->(c) "
+    "WHERE c.path IS NOT NULL AND NOT c.path IN $paths "
+    "RETURN DISTINCT c.path AS path"
+)
 # The other way round: the files whose module subtrees hold nodes declared at
 # $paths, such as the type a Go method in methods.go hangs off in types.go.
 # The re-parse delete of methods.go cannot reach those nodes, so its stale
@@ -1497,6 +1586,17 @@ CYPHER_MEMBER_OWNER_PATHS = (
     "OR m.qualified_name STARTS WITH $project_prefix) "
     "RETURN DISTINCT c.path AS member_path, m.path AS path"
 )
+# The files of $paths with a method defined outside its class: what holds it is
+# a class of another file, one whose lines it is not among, or its own module
+# when no class was found for it (issue #3648). A method on the last line of
+# its class counts too, as one written after the class on that line would.
+CYPHER_OUT_OF_LINE_METHOD_PATHS = (
+    "MATCH (holder)-[:DEFINES|DEFINES_METHOD]->(m:Method) "
+    "WHERE m.path IN $paths AND m.qualified_name STARTS WITH $project_prefix "
+    "AND (holder:Module OR holder.path <> m.path "
+    "OR m.start_line < holder.start_line OR m.start_line >= holder.end_line) "
+    "RETURN DISTINCT m.path AS path"
+)
 # Every definition's qualified name and file: the names a sync's re-parsed
 # files must meet as a fresh index meets them, and the files whose names
 # move with them (issue #3946, name_partners.py).
@@ -1504,6 +1604,15 @@ CYPHER_PROJECT_DEFINITION_QNS = (
     f"MATCH (n) WHERE {_REGISTERED_DEFINITION}"
     "AND n.qualified_name STARTS WITH $project_prefix "
     "RETURN n.qualified_name AS qualified_name, n.path AS path"
+)
+CYPHER_MEMBER_OWNER_PATHS_BY_PATH = (
+    "MATCH (c) WHERE c.path IN $paths "
+    f"MATCH (m)-[:{MODULE_SUBTREE_REL_PATTERN}*1..]->(c) "
+    f"WHERE {_FILE_OWNED_LABEL_PREDICATE} "
+    "AND m.path IS NOT NULL AND NOT m.path IN $paths "
+    "AND (m.qualified_name = $project_name "
+    "OR m.qualified_name STARTS WITH $project_prefix) "
+    "RETURN DISTINCT c.path AS member_path, m.path AS path"
 )
 CYPHER_AFFECTED_CALLER_PATHS = (
     "MATCH (caller)-[:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS]->(target) "
@@ -1516,6 +1625,8 @@ CYPHER_AFFECTED_CALLER_PATHS = (
 # Module-level IMPORTS edges into $paths with alias, imported name and scope,
 # for walking chained Python re-exports (`net/deep/__init__.py` ->
 # `net/__init__.py` -> `use.py`) during incremental sync and scoped re-ingest.
+# The walk over C++ headers that include one another reads its importers here
+# too.
 CYPHER_PYTHON_MODULE_IMPORTERS = (
     "MATCH (importer:Module)-[r:IMPORTS]->(target:Module) "
     "WHERE target.path IN $paths AND importer.path IS NOT NULL "
@@ -1562,6 +1673,19 @@ CYPHER_FLOW_NODES = (
     "MATCH (n) WHERE n.path IS NOT NULL "
     "AND n.qualified_name STARTS WITH $project_prefix "
     "RETURN id(n) AS node_id, n.path AS path, n.name AS name"
+)
+CYPHER_FLOW_FILE_PAIRS = (
+    "MATCH (a)-[:FLOWS_TO]->(b) "
+    "WHERE a.path IS NOT NULL AND b.path IS NOT NULL AND a.path <> b.path "
+    "AND a.qualified_name STARTS WITH $project_prefix "
+    "AND b.qualified_name STARTS WITH $project_prefix "
+    "AND ALL(longer_project IN $longer_project_prefixes "
+    "WHERE a.qualified_name <> longer_project "
+    "AND NOT a.qualified_name STARTS WITH (longer_project + '.')) "
+    "AND ALL(longer_project IN $longer_project_prefixes "
+    "WHERE b.qualified_name <> longer_project "
+    "AND NOT b.qualified_name STARTS WITH (longer_project + '.')) "
+    "RETURN DISTINCT a.path AS path, b.path AS target_path"
 )
 CYPHER_FLOW_REFERENCES = (
     "MATCH (caller)-[:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS]->(target) "
@@ -2060,6 +2184,7 @@ ANCHOR_QUOTE_VERSION = "aq1:"
 # Non-blank lines of context digested on each side of a definition.
 ANCHOR_CONTEXT_LINES = 3
 KEY_WRITE_ID = "write_id"
+KEY_NOTE = "note"
 KEY_CANDIDATES = "candidates"
 KEY_ORPHANED = "orphaned"
 GLOSS_ID_PREFIX = "gloss:"
@@ -2138,6 +2263,14 @@ MERGE_KEY_PROPS_BY_REL: dict[str, tuple[str, ...]] = {
     RelationshipType.IMPLEMENTS.value: (KEY_LINE, KEY_COL),
     RelationshipType.ACCEPTS.value: (KEY_LINE, KEY_COL),
     RelationshipType.RETURNS.value: (KEY_LINE, KEY_COL),
+    # Keep Django URLconf EXPOSES edges distinct from decorator/call-registered
+    # EXPOSES edges on the same (handler, resource) pair so removing a Django
+    # mount leaves another framework's exposure intact (PR #4123).
+    RelationshipType.EXPOSES.value: ("django_urlconf",),
+    # One edge per dependency group: a package a manifest names both for
+    # everyone and under a Cargo target, a Poetry group or an extra keeps each
+    # one's version (PR #3426).
+    RelationshipType.DEPENDS_ON_EXTERNAL.value: (DEP_KEY_GROUP,),
 }
 
 NODE_UNIQUE_CONSTRAINTS: dict[str, str] = {

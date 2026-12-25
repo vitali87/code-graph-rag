@@ -79,7 +79,6 @@ def cli_sync() -> Generator[_CliSync, None, None]:
         patch("codebase_rag.cli.connect_memgraph", return_value=connection),
         patch("codebase_rag.graph_updater.GraphUpdater", return_value=updater),
         patch("codebase_rag.cli.load_parsers", return_value=({}, {})),
-        patch("codebase_rag.cli._update_and_validate_models"),
     ):
         yield _CliSync(events, connection, updater)
 
@@ -439,10 +438,7 @@ def real_sync(mock_ingestor: MagicMock) -> Generator[MagicMock, None, None]:
     connection = MagicMock()
     connection.__enter__.return_value = mock_ingestor
     connection.__exit__.return_value = False
-    with (
-        patch("codebase_rag.cli.connect_memgraph", return_value=connection),
-        patch("codebase_rag.cli._update_and_validate_models"),
-    ):
+    with patch("codebase_rag.cli.connect_memgraph", return_value=connection):
         yield mock_ingestor
 
 

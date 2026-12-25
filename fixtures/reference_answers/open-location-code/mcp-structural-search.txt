@@ -1,0 +1,12 @@
+> tools/call structural_search {"language": "javascript", "pattern": "encode($$$ARGS)"}
+isError: false
+--- text
+js/closure/openlocationcode.js:602:6  encode(referenceLatitude, referenceLongitude)
+js/closure/openlocationcode.js:631:9  encode(
+      codeArea.latitudeCenter,
+      codeArea.longitudeCenter,
+      codeArea.codeLength
+  )
+js/src/openlocationcode.js:547:8  encode(referenceLatitude, referenceLongitude)
+js/src/openlocationcode.js:571:11  encode(
+        codeArea.latitudeCenter, codeArea.longitudeCenter, codeArea.codeLength)

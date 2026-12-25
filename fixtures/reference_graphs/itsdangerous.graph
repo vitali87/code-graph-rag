@@ -412,6 +412,55 @@ E	DEFINES_METHOD	Class	"itsdangerous.tests.test_itsdangerous.test_timed.TestTime
 E	DEFINES_METHOD	Class	"itsdangerous.tests.test_itsdangerous.test_url_safe.TestURLSafeSerializer"	Method	"itsdangerous.tests.test_itsdangerous.test_url_safe.TestURLSafeSerializer.serializer_factory"	{}
 E	DEFINES_METHOD	Class	"itsdangerous.tests.test_itsdangerous.test_url_safe.TestURLSafeSerializer"	Method	"itsdangerous.tests.test_itsdangerous.test_url_safe.TestURLSafeSerializer.value"	{}
 E	DEFINES_METHOD	Class	"itsdangerous.tests.test_itsdangerous.test_url_safe.TestURLSafeTimedSerializer"	Method	"itsdangerous.tests.test_itsdangerous.test_url_safe.TestURLSafeTimedSerializer.serializer_factory"	{}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"alabaster"	{"version_spec":"==0.7.16"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"babel"	{"version_spec":"==2.14.0"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"build"	{"version_spec":"==1.2.1"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"cachetools"	{"version_spec":"==5.3.3"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"certifi"	{"version_spec":"==2024.2.2"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"cfgv"	{"version_spec":"==3.4.0"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"chardet"	{"version_spec":"==5.2.0"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"charset-normalizer"	{"version_spec":"==3.3.2"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"colorama"	{"version_spec":"==0.4.6"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"distlib"	{"version_spec":"==0.3.8"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"docutils"	{"version_spec":"==0.20.1"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"filelock"	{"version_spec":"==3.13.4"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"freezegun"	{"version_spec":"==1.4.0"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"identify"	{"version_spec":"==2.5.35"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"idna"	{"version_spec":"==3.7"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"imagesize"	{"version_spec":"==1.4.1"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"iniconfig"	{"version_spec":"==2.0.0"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"jinja2"	{"version_spec":"==3.1.3"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"markupsafe"	{"version_spec":"==2.1.5"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"mypy"	{"version_spec":"==1.9.0"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"mypy-extensions"	{"version_spec":"==1.0.0"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"nodeenv"	{"version_spec":"==1.8.0"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"packaging"	{"version_spec":"==24.0"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"pallets-sphinx-themes"	{"version_spec":"==2.1.1"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"platformdirs"	{"version_spec":"==4.2.0"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"pluggy"	{"version_spec":"==1.4.0"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"pre-commit"	{"version_spec":"==3.7.0"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"pygments"	{"version_spec":"==2.17.2"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"pyproject-api"	{"version_spec":"==1.6.1"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"pyproject-hooks"	{"version_spec":"==1.0.0"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"pyright"	{"version_spec":"==1.1.358"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"pytest"	{"version_spec":"==8.1.1"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"python-dateutil"	{"version_spec":"==2.9.0.post0"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"pyyaml"	{"version_spec":"==6.0.1"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"requests"	{"version_spec":"==2.31.0"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"six"	{"version_spec":"==1.16.0"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"snowballstemmer"	{"version_spec":"==2.2.0"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"sphinx"	{"version_spec":"==7.2.6"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"sphinxcontrib-applehelp"	{"version_spec":"==1.0.8"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"sphinxcontrib-devhelp"	{"version_spec":"==1.0.6"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"sphinxcontrib-htmlhelp"	{"version_spec":"==2.0.5"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"sphinxcontrib-jsmath"	{"version_spec":"==1.0.1"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"sphinxcontrib-log-cabinet"	{"version_spec":"==1.0.1"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"sphinxcontrib-qthelp"	{"version_spec":"==1.0.7"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"sphinxcontrib-serializinghtml"	{"version_spec":"==1.1.10"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"tox"	{"version_spec":"==4.14.2"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"typing-extensions"	{"version_spec":"==4.11.0"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"urllib3"	{"version_spec":"==2.2.1"}
+E	DEPENDS_ON_EXTERNAL	Project	"itsdangerous"	ExternalPackage	"virtualenv"	{"version_spec":"==20.25.1"}
 E	IMPORTS	Module	"itsdangerous..devcontainer.on-create-command_sh"	ExternalModule	".venv/bin/activate"	{}
 E	IMPORTS	Module	"itsdangerous.docs.conf"	ExternalModule	"pallets_sphinx_themes"	{"alias":"ProjectLink","col":0,"end_col":45,"end_line":2,"imported_name":"ProjectLink","line":2}
 E	IMPORTS	Module	"itsdangerous.docs.conf"	ExternalModule	"pallets_sphinx_themes.get_version"	{"alias":"get_version","col":0,"end_col":45,"end_line":1,"imported_name":"get_version","line":1}
@@ -646,15 +695,15 @@ N	ExternalModule	".venv/bin/activate"	{"name":".venv/bin/activate","path":".venv
 N	ExternalModule	"Exception"	{"name":"Exception","path":"Exception"}
 N	ExternalModule	"base64"	{"name":"base64","path":"base64"}
 N	ExternalModule	"collections.abc"	{"name":"abc","path":"collections.abc"}
-N	ExternalModule	"datetime"	{"name":"datetime","path":"datetime.timezone"}
+N	ExternalModule	"datetime"	{"name":"datetime","path":"datetime"}
 N	ExternalModule	"freezegun.freeze_time"	{"name":"freeze_time","path":"freezegun.freeze_time"}
-N	ExternalModule	"functools"	{"name":"functools","path":"functools.partial"}
+N	ExternalModule	"functools"	{"name":"functools","path":"functools"}
 N	ExternalModule	"hashlib"	{"name":"hashlib","path":"hashlib"}
 N	ExternalModule	"hmac"	{"name":"hmac","path":"hmac"}
 N	ExternalModule	"importlib.metadata"	{"name":"metadata","path":"importlib.metadata"}
-N	ExternalModule	"io"	{"name":"io","path":"io.StringIO"}
+N	ExternalModule	"io"	{"name":"io","path":"io"}
 N	ExternalModule	"json"	{"name":"json","path":"json"}
-N	ExternalModule	"pallets_sphinx_themes"	{"name":"pallets_sphinx_themes","path":"pallets_sphinx_themes.ProjectLink"}
+N	ExternalModule	"pallets_sphinx_themes"	{"name":"pallets_sphinx_themes","path":"pallets_sphinx_themes"}
 N	ExternalModule	"pallets_sphinx_themes.get_version"	{"name":"get_version","path":"pallets_sphinx_themes.get_version"}
 N	ExternalModule	"pickle"	{"name":"pickle","path":"pickle"}
 N	ExternalModule	"pytest"	{"name":"pytest","path":"pytest"}
@@ -662,12 +711,61 @@ N	ExternalModule	"serializer.signer"	{"name":"signer","path":"serializer.signer"
 N	ExternalModule	"string"	{"name":"string","path":"string"}
 N	ExternalModule	"struct"	{"name":"struct","path":"struct"}
 N	ExternalModule	"time"	{"name":"time","path":"time"}
-N	ExternalModule	"typing"	{"name":"typing","path":"typing.Union"}
+N	ExternalModule	"typing"	{"name":"typing","path":"typing"}
 N	ExternalModule	"typing.Generic"	{"name":"Generic","path":"typing.Generic"}
 N	ExternalModule	"typing.Protocol"	{"name":"Protocol","path":"typing.Protocol"}
 N	ExternalModule	"typing_extensions"	{"name":"typing_extensions","path":"typing_extensions"}
 N	ExternalModule	"warnings"	{"name":"warnings","path":"warnings"}
 N	ExternalModule	"zlib"	{"name":"zlib","path":"zlib"}
+N	ExternalPackage	"alabaster"	{}
+N	ExternalPackage	"babel"	{}
+N	ExternalPackage	"build"	{}
+N	ExternalPackage	"cachetools"	{}
+N	ExternalPackage	"certifi"	{}
+N	ExternalPackage	"cfgv"	{}
+N	ExternalPackage	"chardet"	{}
+N	ExternalPackage	"charset-normalizer"	{}
+N	ExternalPackage	"colorama"	{}
+N	ExternalPackage	"distlib"	{}
+N	ExternalPackage	"docutils"	{}
+N	ExternalPackage	"filelock"	{}
+N	ExternalPackage	"freezegun"	{}
+N	ExternalPackage	"identify"	{}
+N	ExternalPackage	"idna"	{}
+N	ExternalPackage	"imagesize"	{}
+N	ExternalPackage	"iniconfig"	{}
+N	ExternalPackage	"jinja2"	{}
+N	ExternalPackage	"markupsafe"	{}
+N	ExternalPackage	"mypy"	{}
+N	ExternalPackage	"mypy-extensions"	{}
+N	ExternalPackage	"nodeenv"	{}
+N	ExternalPackage	"packaging"	{}
+N	ExternalPackage	"pallets-sphinx-themes"	{}
+N	ExternalPackage	"platformdirs"	{}
+N	ExternalPackage	"pluggy"	{}
+N	ExternalPackage	"pre-commit"	{}
+N	ExternalPackage	"pygments"	{}
+N	ExternalPackage	"pyproject-api"	{}
+N	ExternalPackage	"pyproject-hooks"	{}
+N	ExternalPackage	"pyright"	{}
+N	ExternalPackage	"pytest"	{}
+N	ExternalPackage	"python-dateutil"	{}
+N	ExternalPackage	"pyyaml"	{}
+N	ExternalPackage	"requests"	{}
+N	ExternalPackage	"six"	{}
+N	ExternalPackage	"snowballstemmer"	{}
+N	ExternalPackage	"sphinx"	{}
+N	ExternalPackage	"sphinxcontrib-applehelp"	{}
+N	ExternalPackage	"sphinxcontrib-devhelp"	{}
+N	ExternalPackage	"sphinxcontrib-htmlhelp"	{}
+N	ExternalPackage	"sphinxcontrib-jsmath"	{}
+N	ExternalPackage	"sphinxcontrib-log-cabinet"	{}
+N	ExternalPackage	"sphinxcontrib-qthelp"	{}
+N	ExternalPackage	"sphinxcontrib-serializinghtml"	{}
+N	ExternalPackage	"tox"	{}
+N	ExternalPackage	"typing-extensions"	{}
+N	ExternalPackage	"urllib3"	{}
+N	ExternalPackage	"virtualenv"	{}
 N	File	"<root>/.devcontainer/devcontainer.json"	{"extension":".json","name":"devcontainer.json","path":".devcontainer/devcontainer.json"}
 N	File	"<root>/.devcontainer/on-create-command.sh"	{"extension":".sh","name":"on-create-command.sh","path":".devcontainer/on-create-command.sh"}
 N	File	"<root>/.editorconfig"	{"extension":"","name":".editorconfig","path":".editorconfig"}

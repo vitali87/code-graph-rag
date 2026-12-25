@@ -33,9 +33,10 @@ so a difference names the stage at which the two part.
 
 From format version 3 it also holds JS/TS's own tables
 (docs/reports/PHASE4_JSTS.md, section 7): what each module exports under each
-name, and whether that is one of its own bindings, another module's export or
-a whole module; the sources of each module's `export *` statements, in the
-order its import map holds them; each module's ESM default export and its
+name, and whether that is one of its own bindings, another module's export, a
+whole module, or a property destructured from another module's object; the
+sources of each module's `export *` statements, in the order its import map
+holds them; each module's ESM default export and its
 CommonJS whole-module export (`module.exports = function`); each workspace
 package's name and folder; each tsconfig or jsconfig file found, in the
 order found, with its own `paths` aliases and, where it is the file its
@@ -60,7 +61,7 @@ from . import constants as cs
 from .canonical_graph import canonical_json
 from .language_spec import get_language_for_extension
 from .parsers.go.builds import ALWAYS, canonical_text
-from .parsers.js_ts.reexports import JsExport, JsNamespaceExport
+from .parsers.js_ts.reexports import JsExport, JsMemberExport, JsNamespaceExport
 from .parsers.notebook import is_notebook_path
 from .types_defs import (
     GoProjectIndex,
@@ -243,6 +244,8 @@ def _go_lines(
 def _js_export_kind(export: JsExport) -> cs.JsExportKind:
     if isinstance(export, JsNamespaceExport):
         return cs.JsExportKind.NAMESPACE
+    if isinstance(export, JsMemberExport):
+        return cs.JsExportKind.MEMBER
     return cs.JsExportKind.LOCAL if export.local else cs.JsExportKind.REEXPORT
 
 
@@ -328,7 +331,12 @@ def _js_resolution_lines(repo_path: Path, js: JsProjectIndex) -> list[str]:
     """The lines of what JS/TS module resolution reads beside the source:
     each workspace package's folder, and each tsconfig file's rules with
     its place in the order they were found, which breaks ties between two
-    files' aliases."""
+    files' aliases.
+
+    A manifest's or tsconfig's JSON can spell a lone surrogate, which a str
+    holds and UTF-8 cannot: writing one raised UnicodeEncodeError and ended
+    the run, so each is written as its `\\uXXXX` escape, before the lines
+    are sorted."""
     lines = [
         _line(
             cs.HandoffKind.JS_PACKAGE,
@@ -341,7 +349,13 @@ def _js_resolution_lines(repo_path: Path, js: JsProjectIndex) -> list[str]:
         _line(cs.HandoffKind.JS_TSCONFIG, rules.path, _tsconfig_value(order, rules))
         for order, rules in enumerate(js.tsconfigs)
     )
-    return lines
+    return [_surrogates_escaped(line) for line in lines]
+
+
+def _surrogates_escaped(line: str) -> str:
+    return line.encode(cs.ENCODING_UTF8, cs.DECODE_ERRORS_BACKSLASHREPLACE).decode(
+        cs.ENCODING_UTF8
+    )
 
 
 def write_project_index(directory: Path, repo_path: Path, index: ProjectIndex) -> None:

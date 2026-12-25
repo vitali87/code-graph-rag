@@ -1,16 +1,12 @@
 from __future__ import annotations
 
-import io
-import sys
 from pathlib import Path
 from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
 
 import pytest
-from mcp.types import ImageContent, TextContent
 
 from codebase_rag import constants as cs
 from codebase_rag.graph_updater import ReingestAborted
-from codebase_rag.mcp.client import _query_with_errlog, query_mcp_server
 from codebase_rag.mcp.tools import MCPToolsRegistry
 from codebase_rag.tools.tool_descriptions import MCP_INDEX_REPOSITORY, MCP_TOOLS
 from codebase_rag.utils.path_utils import derive_project_name
@@ -29,7 +25,6 @@ def mcp_registry(temp_project_root: Path) -> MCPToolsRegistry:
     return MCPToolsRegistry(
         project_root=str(temp_project_root),
         ingestor=MagicMock(),
-        cypher_gen=MagicMock(),
     )
 
 
@@ -110,7 +105,7 @@ def _durable_store() -> MagicMock:
     return ingestor
 
 
-# ----------------------------------------------- Update, Search, Agent & CLI
+# ----------------------------------------------- Update & Semantic Search
 
 
 class TestUpdateSearchAgentAndClient:
@@ -121,7 +116,6 @@ class TestUpdateSearchAgentAndClient:
         assert {
             cs.MCPToolName.UPDATE_REPOSITORY,
             cs.MCPToolName.SEMANTIC_SEARCH,
-            cs.MCPToolName.ASK_AGENT,
         } <= set(MCP_TOOLS)
         assert "current project" in MCP_INDEX_REPOSITORY
         assert "entire database" not in MCP_INDEX_REPOSITORY
@@ -146,119 +140,26 @@ class TestUpdateSearchAgentAndClient:
         with patch(
             "codebase_rag.mcp.tools.has_semantic_dependencies", return_value=False
         ):
-            reg_off = MCPToolsRegistry(str(temp_project_root), MagicMock(), MagicMock())
+            reg_off = MCPToolsRegistry(str(temp_project_root), MagicMock())
         assert cs.MCPToolName.SEMANTIC_SEARCH not in reg_off._tools
         assert reg_off._semantic_search_available is False
 
+        ingestor = MagicMock()
         with (
             patch(
                 "codebase_rag.mcp.tools.has_semantic_dependencies", return_value=True
             ),
             patch(
-                "codebase_rag.tools.semantic_search.create_semantic_search_tool"
+                "codebase_rag.mcp.tools.semantic_search_functions",
+                AsyncMock(return_value="result1"),
             ) as mk,
         ):
-            mk.return_value = MagicMock(function=AsyncMock(return_value="result1"))
-            reg_on = MCPToolsRegistry(str(temp_project_root), MagicMock(), MagicMock())
+            reg_on = MCPToolsRegistry(str(temp_project_root), ingestor)
             assert cs.MCPToolName.SEMANTIC_SEARCH in reg_on._tools
             assert "result1" in await reg_on.semantic_search("find auth", top_k=3)
-            mk.return_value.function.assert_called_once_with(
-                query="find auth", top_k=3, project=None
+            mk.assert_awaited_once_with(
+                ingestor, query="find auth", top_k=3, project=None
             )
-
-    async def test_ask_agent_and_rag_agent_lazy_init_caching(
-        self, temp_project_root: Path
-    ) -> None:
-        with (
-            patch(
-                "codebase_rag.mcp.tools.has_semantic_dependencies", return_value=True
-            ),
-            patch(
-                "codebase_rag.tools.semantic_search.create_semantic_search_tool"
-            ) as mk_ss,
-        ):
-            ss_tool = MagicMock()
-            mk_ss.return_value = ss_tool
-            reg = MCPToolsRegistry(str(temp_project_root), MagicMock(), MagicMock())
-
-        assert cs.MCPToolName.ASK_AGENT in reg._tools
-        assert reg._rag_agent is None
-        with patch("codebase_rag.mcp.tools.create_rag_orchestrator") as mk_orch:
-            orch = MagicMock()
-            mk_orch.return_value = (orch, "system prompt")
-            assert reg.rag_agent is orch
-            assert reg.rag_agent is orch
-            mk_orch.assert_called_once()
-            tools_arg = mk_orch.call_args.kwargs["tools"]
-            assert reg._function_source_tool in tools_arg
-            assert ss_tool in tools_arg
-
-        mock_agent = MagicMock(
-            run=AsyncMock(return_value=MagicMock(output="JWT tokens."))
-        )
-        reg.rag_agent = mock_agent
-        assert (await reg.ask_agent("How is auth implemented?"))[
-            "output"
-        ] == "JWT tokens."
-        mock_agent.run.assert_called_once_with(
-            "How is auth implemented?", message_history=[]
-        )
-
-        mock_agent.run = AsyncMock(side_effect=RuntimeError("LLM unavailable"))
-        assert "error" in await reg.ask_agent("What?")
-
-    def test_main_single_query_outputs_to_stdout_and_logs_to_stderr(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        from codebase_rag.main import main_single_query
-
-        with (
-            patch("codebase_rag.main.connect_memgraph") as mock_conn,
-            patch("codebase_rag.main._initialize_services_and_agent") as mock_init,
-            patch("codebase_rag.main._setup_common_initialization"),
-            patch("codebase_rag.main.logger") as mock_logger,
-        ):
-            agent = MagicMock(run=AsyncMock(return_value=MagicMock(output="Answer 42")))
-            mock_init.return_value = (agent, [], "prompt")
-            mock_conn.return_value.__enter__ = MagicMock(return_value=MagicMock())
-            mock_conn.return_value.__exit__ = MagicMock(return_value=False)
-            main_single_query(str(tmp_path), 1000, "question")
-            assert "Answer 42" in capsys.readouterr().out
-            mock_logger.remove.assert_called_once()
-            assert mock_logger.add.call_args[0][0] is sys.stderr
-
-    async def test_mcp_client_handles_json_plain_empty_and_non_text_responses(
-        self,
-    ) -> None:
-        for content, expected in (
-            ([TextContent(type="text", text='{"output": "ok"}')], {"output": "ok"}),
-            ([TextContent(type="text", text="plain text")], {"output": "plain text"}),
-            ([], {"output": "No response from server"}),
-            (
-                [ImageContent(type="image", data="aGk=", mime_type="image/png")],
-                {"output": "No response from server"},
-            ),
-        ):
-            session = AsyncMock()
-            session.call_tool = AsyncMock(return_value=MagicMock(content=content))
-            session.__aenter__ = AsyncMock(return_value=session)
-            session.__aexit__ = AsyncMock(return_value=False)
-            transport = AsyncMock()
-            transport.__aenter__ = AsyncMock(return_value=(MagicMock(), MagicMock()))
-            transport.__aexit__ = AsyncMock(return_value=False)
-            with (
-                patch("codebase_rag.mcp.client.stdio_client", return_value=transport),
-                patch("codebase_rag.mcp.client.ClientSession", return_value=session),
-            ):
-                assert await _query_with_errlog("q", io.StringIO()) == expected
-
-        with (
-            patch("codebase_rag.mcp.client.asyncio") as mock_asyncio,
-            patch("builtins.open", MagicMock()) as mock_open,
-        ):
-            mock_asyncio.run.return_value = {"output": "ok"}
-            assert query_mcp_server("q") == {"output": "ok"}
-            mock_open.assert_called_once()
 
 
 # -------------------------------------------- Reingest & Retained Updater
@@ -340,7 +241,7 @@ class TestReingestAndLifecycle:
         self, temp_project_root: Path
     ) -> None:
         # Clean delete/wipe drops updater and refuses reingest as "not indexed".
-        reg = MCPToolsRegistry(str(temp_project_root), MagicMock(), MagicMock())
+        reg = MCPToolsRegistry(str(temp_project_root), MagicMock())
         project = _mark_indexed(reg)
         with patch("codebase_rag.mcp.tools.GraphUpdater") as mock_cls:
             mock_cls.return_value.reingest.return_value = MagicMock(
@@ -357,7 +258,7 @@ class TestReingestAndLifecycle:
         # Failed update, failed reingest, failed delete, failed wipe all mark incomplete
         # until a completed update lifts the refusal.
         for fail_step in ("update", "reingest", "delete", "wipe"):
-            r = MCPToolsRegistry(str(temp_project_root), MagicMock(), MagicMock())
+            r = MCPToolsRegistry(str(temp_project_root), MagicMock())
             proj = _mark_indexed(r)
             with patch("codebase_rag.mcp.tools.GraphUpdater") as mock_cls:
                 updater = MagicMock()
@@ -402,24 +303,24 @@ class TestDurableIncompleteMarker:
         ingestor.list_projects.return_value = [project]
 
         # Clean update marks and then clears its own marker so a fresh registry succeeds.
-        clean = MCPToolsRegistry(str(temp_project_root), ingestor, MagicMock())
+        clean = MCPToolsRegistry(str(temp_project_root), ingestor)
         with patch("codebase_rag.mcp.tools.GraphUpdater") as mock_cls:
             mock_cls.return_value.reingest.return_value = MagicMock(
                 reparsed=(), affected=(), removed=(), skipped=(), elapsed_ms=0.1
             )
             assert "Error" not in await clean.update_repository()
             assert project not in ingestor._marker_store
-            fresh_ok = MCPToolsRegistry(str(temp_project_root), ingestor, MagicMock())
+            fresh_ok = MCPToolsRegistry(str(temp_project_root), ingestor)
             assert "error" not in await fresh_ok.reingest(["app.py"])
 
         # A crashed update leaves its durable marker so a fresh process refuses reingest.
-        crashing = MCPToolsRegistry(str(temp_project_root), ingestor, MagicMock())
+        crashing = MCPToolsRegistry(str(temp_project_root), ingestor)
         with patch("codebase_rag.mcp.tools.GraphUpdater") as mock_cls:
             mock_cls.return_value.run.side_effect = RuntimeError("crash")
             assert "crash" in await crashing.update_repository()
         assert ingestor._marker_store.get(project) is True
 
-        restarted = MCPToolsRegistry(str(temp_project_root), ingestor, MagicMock())
+        restarted = MCPToolsRegistry(str(temp_project_root), ingestor)
         assert restarted._graph_incomplete is False
         assert "failed part way" in (await restarted.reingest(["app.py"]))["error"]
 
@@ -429,7 +330,7 @@ class TestDurableIncompleteMarker:
         ingestor = _durable_store()
         project = derive_project_name(temp_project_root)
         ingestor.list_projects.return_value = [project]
-        reg = MCPToolsRegistry(str(temp_project_root), ingestor, MagicMock())
+        reg = MCPToolsRegistry(str(temp_project_root), ingestor)
 
         # Unwritable marker aborts BEFORE destructive work.
         ingestor._failing.add("mark")
@@ -467,7 +368,7 @@ class TestDurableIncompleteMarker:
         ingestor._marker_runs[project] = {"run-A"}
         ingestor._writing_by_marker[(project, "run-A")] = True
 
-        reg = MCPToolsRegistry(str(temp_project_root), ingestor, MagicMock())
+        reg = MCPToolsRegistry(str(temp_project_root), ingestor)
         with patch("codebase_rag.mcp.tools.GraphUpdater"):
             await reg.update_repository()
         assert "run-A" in ingestor._marker_runs.get(project, set())
@@ -477,7 +378,7 @@ class TestDurableIncompleteMarker:
         ingestor._marker_runs[project] = {"stale-readonly"}
         ingestor._writing_by_marker.clear()
         ingestor._writing_by_marker[(project, "stale-readonly")] = False
-        fresh = MCPToolsRegistry(str(temp_project_root), ingestor, MagicMock())
+        fresh = MCPToolsRegistry(str(temp_project_root), ingestor)
         with patch("codebase_rag.mcp.tools.GraphUpdater") as mock_cls:
             mock_cls.return_value.reingest.return_value = MagicMock(
                 reparsed=(), affected=(), removed=(), skipped=(), elapsed_ms=0.1
@@ -499,7 +400,7 @@ class TestDurableIncompleteMarker:
         ingestor = _durable_store()
         project = derive_project_name(temp_project_root)
         ingestor.list_projects.return_value = [project, "other"]
-        reg = MCPToolsRegistry(str(temp_project_root), ingestor, MagicMock())
+        reg = MCPToolsRegistry(str(temp_project_root), ingestor)
 
         # Intentional delete marks and clears its own marker cleanly.
         assert (await reg.delete_project(project))["success"] is True
@@ -521,7 +422,7 @@ class TestDurableIncompleteMarker:
         ingestor = _durable_store()
         project = derive_project_name(temp_project_root)
         ingestor.list_projects.return_value = [project]
-        reg = MCPToolsRegistry(str(temp_project_root), ingestor, MagicMock())
+        reg = MCPToolsRegistry(str(temp_project_root), ingestor)
 
         with patch("codebase_rag.mcp.tools.GraphUpdater") as mock_cls:
             # Abort before before_write() releases the marker.

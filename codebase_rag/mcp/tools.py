@@ -1,5 +1,4 @@
 import asyncio
-import functools
 import itertools
 import json
 import os
@@ -7,15 +6,23 @@ import re
 import shlex
 import sys
 import uuid
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Collection,
+    Mapping,
+    Sequence,
+)
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Unpack
 
+import anyio
+from anyio.lowlevel import checkpoint_if_cancelled
 from loguru import logger
 from mcp.types import ToolAnnotations
-from pydantic_ai import Agent, DeferredToolRequests, Tool
-from pydantic_ai.tools import ToolFuncPlain
 
 from codebase_rag import constants as cs
 from codebase_rag import cypher_queries as cq
@@ -41,46 +48,40 @@ from codebase_rag.secure_files import ProjectFiles
 from codebase_rag.services import QueryProtocol
 from codebase_rag.services.gloss_cleanup import prune_orphaned_glosses
 from codebase_rag.services.graph_service import MemgraphIngestor
-from codebase_rag.services.llm import (
-    CypherQueryGenerator,
-    create_rag_orchestrator,
-    run_to_text_answer,
-)
 from codebase_rag.services.provenance import head_commit
 from codebase_rag.sync_guard import retire_stranded_runs, run_owner, stranded_runs
 from codebase_rag.sync_lock import repo_sync_lock
+from codebase_rag.tools import markdown_authoring
 from codebase_rag.tools import tool_descriptions as td
 from codebase_rag.tools.ast_grep_service import AstGrepService
-from codebase_rag.tools.code_retrieval import (
-    CodeRetriever,
-    create_code_retrieval_tool,
+from codebase_rag.tools.code_retrieval import CodeRetriever
+from codebase_rag.tools.directory_lister import DirectoryLister
+from codebase_rag.tools.duplicate_detection import (
+    find_duplicate_code as run_find_duplicate_code,
 )
-from codebase_rag.tools.codebase_query import create_query_tool
-from codebase_rag.tools.directory_lister import (
-    DirectoryLister,
-    create_directory_lister_tool,
-)
-from codebase_rag.tools.duplicate_detection import create_find_duplicates_tool
-from codebase_rag.tools.file_editor import FileEditor, create_file_editor_tool
-from codebase_rag.tools.file_reader import (
-    FileReader,
-    create_file_reader_tool,
-    read_file_text,
-)
-from codebase_rag.tools.file_writer import FileWriter, create_file_writer_tool
+from codebase_rag.tools.file_editor import FileEditor
+from codebase_rag.tools.file_reader import FileReader, read_file_text
+from codebase_rag.tools.file_writer import FileWriter
+from codebase_rag.tools.intelligent_retrieval import search_response
+from codebase_rag.tools.retrieval_plan import Hop
 from codebase_rag.tools.semantic_search import (
-    create_get_function_source_tool,
+    get_function_source_by_id,
     semantic_code_search,
+    semantic_search_functions,
 )
-from codebase_rag.tools.shell_command import ShellCommander, create_shell_command_tool
-from codebase_rag.tools.structural_editor import create_structural_editor_tool
-from codebase_rag.tools.structural_search import create_structural_search_tool
+from codebase_rag.tools.structural_editor import (
+    structural_replace as run_structural_replace,
+)
+from codebase_rag.tools.structural_search import (
+    structural_search as run_structural_search,
+)
 from codebase_rag.types_defs import (
     CodeSnippetResultDict,
     DeleteProjectErrorResult,
     DeleteProjectResult,
     DeleteProjectSuccessResult,
     GraphRowsPage,
+    JsonValue,
     ListProjectsErrorResult,
     ListProjectsResult,
     ListProjectsSuccessResult,
@@ -89,16 +90,15 @@ from codebase_rag.types_defs import (
     MCPInputSchemaProperty,
     MCPToolSchema,
     PropertyValue,
-    QueryResultDict,
     ReingestReport,
     ReingestToolResult,
     ResultRow,
+    RetrievalHopInput,
     SemanticSearchResult,
     StructuralReplaceChange,
 )
 from codebase_rag.utils.dependencies import has_ast_grep, has_semantic_dependencies
 from codebase_rag.utils.path_utils import derive_project_name, nested_project_names
-from codebase_rag.utils.terminal_console import terminal_aware_console
 from codebase_rag.vector_store import clear_all_embeddings, delete_project_embeddings
 from codebase_rag.workspaces import WorkspaceConfig, WorkspaceRepo
 
@@ -192,7 +192,7 @@ def _read_file_slice(
 # NON-readers instead, so a new tool is guarded by default and
 # `test_every_graph_reader_is_guarded` fails if one is neither.
 # The tools that do NOT read the code graph: lifecycle and project
-# management, plain file and text operations, and the agent passthrough.
+# management, and plain file and text operations.
 # Named this way round deliberately. The graph readers are then everything
 # else, so a tool added to `MCPToolName` counts as a reader until someone
 # says otherwise, and `test_every_graph_reader_is_guarded` fails until it is
@@ -226,6 +226,7 @@ _NOT_GRAPH_READERS = frozenset(
         cs.MCPToolName.DELETE_SYMBOL,
         cs.MCPToolName.SURGICAL_REPLACE_CODE,
         cs.MCPToolName.READ_FILE,
+        cs.MCPToolName.AUTHOR_MARKDOWN,
         cs.MCPToolName.WRITE_FILE,
         cs.MCPToolName.DELETE_FILE,
         cs.MCPToolName.MOVE_FILE,
@@ -236,7 +237,6 @@ _NOT_GRAPH_READERS = frozenset(
         cs.MCPToolName.SEARCH_TEXT,
         cs.MCPToolName.STRUCTURAL_SEARCH,
         cs.MCPToolName.STRUCTURAL_REPLACE,
-        cs.MCPToolName.ASK_AGENT,
     }
 )
 
@@ -246,6 +246,7 @@ _GRAPH_READING_TOOLS = frozenset(cs.MCPToolName) - _NOT_GRAPH_READERS
 
 _READS_THE_GRAPH = frozenset(
     {
+        cs.MCPToolName.INTELLIGENT_CODE_SEARCH,
         cs.MCPToolName.RESOLVE,
         cs.MCPToolName.DEFINITION,
         cs.MCPToolName.CALLERS,
@@ -300,6 +301,45 @@ _CAPTURE_READ_BY: dict[cs.MCPToolName, frozenset[cs.RelationshipType]] = {
 }
 
 
+async def _finish_shielded[T](work: asyncio.Future[T]) -> None:
+    try:
+        await asyncio.wait((work,))
+    except asyncio.CancelledError:
+        if not work.done():
+            await _finish_shielded(work)
+        raise
+
+
+async def _await_to_completion[T](awaitable: Awaitable[T]) -> T:
+    """Await `awaitable` in its own task so a cancelled request cannot outrun it.
+
+    What is delivered once `work` finishes has to be the cancellation that
+    arrived, never a new one. The server cancels a request through that
+    request's anyio scope, which catches only its own cancellation: any other
+    passed it, ended the session's task group, and shut the server down for
+    every later call.
+    """
+    work = asyncio.ensure_future(awaitable)
+    # anyio cancels a task again on every pass of the event loop until it
+    # leaves the scope, which kept the loop spinning for as long as the work
+    # ran. Shielded, the scope's cancellation waits for the checkpoint below;
+    # `_finish_shielded` drains a plain `Task.cancel()`, which no shield holds
+    # back, and re-raises it once `work` finishes.
+    try:
+        with anyio.CancelScope(shield=True):
+            await _finish_shielded(work)
+        await checkpoint_if_cancelled()
+    except asyncio.CancelledError as exc:
+        # The caller of a cancelled request gets its cancellation, not the
+        # failure of work it no longer waits for (bot review on PR #2987);
+        # that failure stays attached as the cancellation's cause.
+        failure = None if work.cancelled() else work.exception()
+        if failure is not None:
+            raise exc from failure
+        raise
+    return work.result()
+
+
 async def _run_in_thread[**P, T](
     fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
 ) -> T:
@@ -314,34 +354,17 @@ async def _run_in_thread[**P, T](
     thread has ended, so a lock taken around this call is held as long as
     the work it guards runs.
     """
-    work = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
-    cancelled = False
-    while True:
-        try:
-            result = await asyncio.shield(work)
-        except asyncio.CancelledError:
-            if work.cancelled():
-                raise
-            cancelled = True
-            continue
-        except Exception as exc:
-            if cancelled:
-                # The caller was cancelled and gets its cancellation, not the
-                # failure of work it no longer waits for (bot review on PR
-                # #2987); the failure stays attached as its cause.
-                raise asyncio.CancelledError from exc
-            raise
-        break
-    if cancelled:
-        raise asyncio.CancelledError
-    return result
+    return await _await_to_completion(asyncio.to_thread(fn, *args, **kwargs))
 
 
-def _plain_function(tool: Tool) -> ToolFuncPlain[...]:
-    # pydantic-ai types `function` as taking a RunContext or not; every tool
-    # this registry calls directly is built without one, which this states
-    # once instead of at each call site.
-    return tool.function
+@asynccontextmanager
+async def _on_cancel(action: Callable[[], None]) -> AsyncGenerator[None]:
+    """Run `action` before a cancellation leaves the body."""
+    try:
+        yield
+    except asyncio.CancelledError:
+        action()
+        raise
 
 
 def _parse_error_lead(
@@ -535,7 +558,10 @@ def _prop(
     *,
     default: str | int | float | bool | None = None,
     minimum: int | None = None,
-    items: dict[str, str] | None = None,
+    maximum: int | None = None,
+    min_items: int | None = None,
+    max_items: int | None = None,
+    items: dict[str, JsonValue] | None = None,
     additional_properties: dict[str, str] | None = None,
 ) -> MCPInputSchemaProperty:
     spec = MCPInputSchemaProperty(type=kind, description=description)
@@ -543,6 +569,12 @@ def _prop(
         spec["default"] = default
     if minimum is not None:
         spec["minimum"] = minimum
+    if maximum is not None:
+        spec["maximum"] = maximum
+    if min_items is not None:
+        spec["minItems"] = min_items
+    if max_items is not None:
+        spec["maxItems"] = max_items
     if items is not None:
         spec["items"] = items
     if additional_properties is not None:
@@ -565,12 +597,10 @@ class MCPToolsRegistry:
         self,
         project_root: str,
         ingestor: MemgraphIngestor,
-        cypher_gen: CypherQueryGenerator,
         workspace: WorkspaceConfig | None = None,
     ) -> None:
         self.project_root = project_root
         self.ingestor = ingestor
-        self.cypher_gen = cypher_gen
         self.workspace = workspace
         self._ingestor_lock = asyncio.Lock()
         self._live_updater: GraphUpdater | None = None
@@ -582,6 +612,9 @@ class MCPToolsRegistry:
         self._incomplete_project: str | None = None
         self._incomplete_projects: set[str] = set()
         self._incomplete_unbounded: bool = False
+        # The projects whose refresh stopped before its first graph write
+        # during the current edit (`_refuse_unrefreshed_on_cancel`).
+        self._unrefreshed_projects: set[str] = set()
 
         self.parsers, self.queries = load_parsers()
 
@@ -591,54 +624,15 @@ class MCPToolsRegistry:
         self.file_reader = FileReader(files=self.project_files)
         self.file_writer = FileWriter(files=self.project_files)
         self.directory_lister = DirectoryLister(project_root=project_root)
-        self.shell_commander = ShellCommander(project_root=project_root)
         self.ast_grep_service = AstGrepService(project_root=project_root)
-
-        self._stderr_console = terminal_aware_console(file=sys.stderr)
-        self._query_tool = create_query_tool(
-            ingestor=ingestor, cypher_gen=cypher_gen, console=self._stderr_console
-        )
-        self._code_tool = create_code_retrieval_tool(code_retriever=self.code_retriever)
         self._last_surgical_bases: dict[str, bytes | None] | None = None
-        self._file_editor_tool = self._build_file_editor_tool()
-        self._file_reader_tool = create_file_reader_tool(file_reader=self.file_reader)
-        self._file_writer_tool = create_file_writer_tool(file_writer=self.file_writer)
-        self._directory_lister_tool = create_directory_lister_tool(
-            directory_lister=self.directory_lister
-        )
-        self._shell_command_tool = create_shell_command_tool(
-            shell_commander=self.shell_commander
-        )
-        self._structural_search_tool = create_structural_search_tool(
-            service=self.ast_grep_service
-        )
+        self._last_surgical_committed = False
         self._structural_written: list[str] = []
-        self._structural_editor_tool = create_structural_editor_tool(
-            service=self.ast_grep_service, on_changes=self._note_structural_changes
-        )
         self._structural_available = has_ast_grep()
+        self._function_source_roots_cache: dict[str, dict[str, str | None]] = {}
 
-        self._find_duplicates_tool = create_find_duplicates_tool(self.ingestor)
-        self._function_source_tool = create_get_function_source_tool(self.ingestor)
-        # Apply workspace allow-list once so both direct MCP handlers and ask_agent share it.
-        self._code_tool = self._workspace_scoped_by_name(self._code_tool)
-        self._function_source_tool = self._workspace_scoped_by_node(
-            self._function_source_tool
-        )
-
-        self._rag_agent: Agent[None, str | DeferredToolRequests] | None = None
-
-        self._semantic_search_tool = None
-        self._semantic_search_available = False
-
-        if has_semantic_dependencies():
-            from codebase_rag.tools.semantic_search import (
-                create_semantic_search_tool,
-            )
-
-            self._semantic_search_tool = create_semantic_search_tool(self.ingestor)
-            self._semantic_search_available = True
-        else:
+        self._semantic_search_available = has_semantic_dependencies()
+        if not self._semantic_search_available:
             logger.info(lg.MCP_SEMANTIC_NOT_AVAILABLE)
 
         self._tools: dict[str, ToolMetadata] = self._build_tools()
@@ -794,6 +788,9 @@ class MCPToolsRegistry:
                 T.DEAD_CODE,
                 self.dead_code,
                 {
+                    P.INCLUDE_GENERATED: _prop(
+                        td.MCP_PARAM_INCLUDE_GENERATED, S.BOOLEAN
+                    ),
                     P.INCLUDE_TESTS: _prop(td.MCP_PARAM_INCLUDE_TESTS, S.BOOLEAN),
                     P.INCLUDE_CLASSES: _prop(td.MCP_PARAM_INCLUDE_CLASSES, S.BOOLEAN),
                     P.PUBLIC_ROOTS: _prop(td.MCP_PARAM_PUBLIC_ROOTS, S.BOOLEAN),
@@ -806,6 +803,9 @@ class MCPToolsRegistry:
                 T.CHECK,
                 self.check,
                 {
+                    P.INCLUDE_GENERATED: _prop(
+                        td.MCP_PARAM_INCLUDE_GENERATED, S.BOOLEAN
+                    ),
                     P.BASE: _prop(td.MCP_PARAM_CHECK_BASE),
                     P.ISOLATED: _prop(td.MCP_PARAM_CHECK_ISOLATED, S.BOOLEAN),
                 },
@@ -1024,6 +1024,43 @@ class MCPToolsRegistry:
                 [P.QUALIFIED_NAME],
                 with_project=True,
             ),
+            T.INTELLIGENT_CODE_SEARCH: self._tool(
+                T.INTELLIGENT_CODE_SEARCH,
+                self.intelligent_code_search,
+                {
+                    P.NATURAL_LANGUAGE_QUERY: _prop(
+                        td.MCP_PARAM_NATURAL_LANGUAGE_QUERY
+                    ),
+                    P.PLAN: _prop(
+                        td.MCP_PARAM_RETRIEVAL_PLAN,
+                        S.ARRAY,
+                        min_items=1,
+                        max_items=cs.RETRIEVAL_MAX_STEPS,
+                        items=Hop.model_json_schema(),
+                    ),
+                    P.TOP_K: _prop(
+                        td.MCP_PARAM_TOP_K,
+                        S.INTEGER,
+                        minimum=1,
+                        maximum=cs.RETRIEVAL_MAX_K,
+                        default=cs.RETRIEVAL_TOP_K,
+                    ),
+                    P.STOP_CONDITIONS: _prop(
+                        td.MCP_PARAM_RETRIEVAL_STOPS,
+                        S.ARRAY,
+                        max_items=2,
+                        items=dict(_STR_ITEMS),
+                    ),
+                    P.CONFIDENCE: _prop(
+                        td.MCP_PARAM_RETRIEVAL_CONFIDENCE,
+                        S.NUMBER,
+                        minimum=0,
+                        maximum=1,
+                    ),
+                },
+                [P.NATURAL_LANGUAGE_QUERY],
+                with_project=True,
+            ),
             T.CONTEXT: self._tool(
                 T.CONTEXT,
                 self.context,
@@ -1033,14 +1070,6 @@ class MCPToolsRegistry:
                 },
                 [P.TARGET],
                 with_project=True,
-            ),
-            T.QUERY_CODE_GRAPH: self._tool(
-                T.QUERY_CODE_GRAPH,
-                self.query_code_graph,
-                {P.NATURAL_LANGUAGE_QUERY: _prop(td.MCP_PARAM_NATURAL_LANGUAGE_QUERY)},
-                [P.NATURAL_LANGUAGE_QUERY],
-                with_project=True,
-                project_desc=td.MCP_PARAM_PROJECT,
             ),
             T.GET_CODE_SNIPPET: self._tool(
                 T.GET_CODE_SNIPPET,
@@ -1076,6 +1105,17 @@ class MCPToolsRegistry:
                 [P.FILE_PATH],
                 returns_json=False,
                 with_project=True,
+            ),
+            T.AUTHOR_MARKDOWN: self._tool(
+                T.AUTHOR_MARKDOWN,
+                self.author_markdown,
+                {
+                    **{
+                        key: _prop(description)
+                        for key, description in td.MCP_MARKDOWN_FIELDS.items()
+                    },
+                    P.PATHS: _str_array(td.MCP_MARKDOWN_PATHS),
+                },
             ),
             T.WRITE_FILE: self._tool(
                 T.WRITE_FILE,
@@ -1180,6 +1220,9 @@ class MCPToolsRegistry:
             self.find_duplicate_code,
             {
                 P.PROJECT: _prop(proj_default),
+                P.INCLUDE_GENERATED: _prop(
+                    td.MCP_PARAM_INCLUDE_GENERATED, S.BOOLEAN, default=False
+                ),
                 P.THRESHOLD: _prop(
                     td.MCP_PARAM_THRESHOLD,
                     S.NUMBER,
@@ -1206,12 +1249,6 @@ class MCPToolsRegistry:
                 P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME),
             },
             returns_json=False,
-        )
-        tools[T.ASK_AGENT] = self._tool(
-            T.ASK_AGENT,
-            self.ask_agent,
-            {P.QUESTION: _prop(td.MCP_PARAM_QUESTION)},
-            [P.QUESTION],
         )
         tools[T.FLOW_VERDICT] = self._tool(
             T.FLOW_VERDICT,
@@ -1246,65 +1283,6 @@ class MCPToolsRegistry:
             with_project=True,
         )
         return tools
-
-    def _agent_query_tool(self) -> Tool:
-        """The graph-query tool the agent gets: the workspace's, if any.
-
-        The pre-built tool is bound to the project this server's root
-        derives to, which a workspace need not contain, so through
-        `ask_agent` it answered for a project outside the allow-list (bot
-        review on PR #1972). With a workspace the tool is bound to the
-        workspace default; without a default it refuses naming the choices,
-        the same answer `query_code_graph` gives a bare request.
-        """
-        if self.workspace is None:
-            return self._query_tool
-        default, scope_error = self._workspace_scope(None)
-        # The workspace allow-list says which projects are SERVED, not which
-        # are INDEXED. Every other project-taking tool meets the graph's own
-        # unknown-project check later; this one binds the query tool up
-        # front, so a served-but-unindexed default produced an empty answer
-        # where the others refuse (Copilot, PR #1972).
-        if scope_error is None and default is not None:
-            indexed = self.ingestor.list_projects()
-            if default not in indexed:
-                scope_error = self._unknown_project_error(default, sorted(indexed))
-                default = None
-        if scope_error is None and default is not None:
-            return create_query_tool(
-                ingestor=self.ingestor,
-                cypher_gen=self.cypher_gen,
-                console=self._stderr_console,
-                project_name=default,
-            )
-
-        def refuse(natural_language_query: str) -> str:
-            return str(scope_error)
-
-        return Tool(
-            refuse, name=td.AgenticToolName.QUERY_GRAPH, description=td.CODEBASE_QUERY
-        )
-
-    def _workspace_scoped_tool(self, tool: Tool) -> Tool:
-        """`tool` with its `project` argument held to the workspace allow-list
-        and default, for the agent; a no-op without a workspace. `wraps`
-        keeps the signature, which is the tool's schema."""
-        if self.workspace is None:
-            return tool
-        original = _plain_function(tool)
-
-        @functools.wraps(original)
-        async def scoped(*args: object, **kwargs: object) -> object:
-            requested = kwargs.get(cs.MCPParamName.PROJECT)
-            project, scope_error = self._workspace_scope(
-                requested if isinstance(requested, str) else None
-            )
-            if scope_error is not None:
-                return scope_error
-            kwargs[cs.MCPParamName.PROJECT] = project
-            return await original(*args, **kwargs)
-
-        return Tool(scoped, name=tool.name, description=tool.description)
 
     def _workspace_name_refusal(
         self, qualified_name: str, indexed: list[str] | None = None
@@ -1365,87 +1343,6 @@ class MCPToolsRegistry:
         return cs.MCP_WORKSPACE_SOURCE_UNPROVEN.format(
             name=qualified_name, project=owner, workspace=self.workspace.name
         )
-
-    def _workspace_scoped_by_name(self, tool: Tool) -> Tool:
-        """`tool`, taking a qualified name, refusing one outside the
-        workspace; a no-op without a workspace."""
-        if self.workspace is None:
-            return tool
-        original = _plain_function(tool)
-
-        @functools.wraps(original)
-        async def scoped(
-            qualified_name: str, *args: object, **kwargs: object
-        ) -> object:
-            # The refusal reads the graph: off the event loop, which the
-            # direct handler holds under the ingestor lock (bot review).
-            refusal = await _run_in_thread(
-                self._workspace_source_refusal, qualified_name
-            )
-            if refusal is not None:
-                return refusal
-            return await original(qualified_name, *args, **kwargs)
-
-        return Tool(scoped, name=tool.name, description=tool.description)
-
-    def _workspace_scoped_by_node(self, tool: Tool) -> Tool:
-        """`tool`, taking a node id, refusing a node whose definition is
-        outside the workspace: the id is resolved to its qualified name first
-        (one read, only under a workspace); an id that resolves to nothing
-        is left to the tool, which reports it unavailable."""
-        if self.workspace is None:
-            return tool
-        original = _plain_function(tool)
-
-        @functools.wraps(original)
-        async def scoped(node_id: int, *args: object, **kwargs: object) -> object:
-            rows = await _run_in_thread(
-                self.ingestor.fetch_all,
-                cq.CYPHER_GET_FUNCTION_SOURCE_LOCATION,
-                {cs.KEY_NODE_ID: node_id},
-            )
-            name = rows[0].get(cs.KEY_QUALIFIED_NAME) if rows else None
-            if isinstance(name, str):
-                refusal = await _run_in_thread(self._workspace_source_refusal, name)
-                if refusal is not None:
-                    return refusal
-            return await original(node_id, *args, **kwargs)
-
-        return Tool(scoped, name=tool.name, description=tool.description)
-
-    @property
-    def rag_agent(self) -> Agent[None, str | DeferredToolRequests]:
-        if self._rag_agent is None:
-            tools = [
-                self._agent_query_tool(),
-                self._code_tool,
-                self._file_reader_tool,
-                self._file_writer_tool,
-                self._file_editor_tool,
-                self._shell_command_tool,
-                self._directory_lister_tool,
-                # The same instances the direct MCP tools use: a second copy
-                # would give the orchestrator its own roots cache and let the
-                # two routes disagree about a project indexed mid-session.
-                # Under a workspace the project-taking ones are wrapped so
-                # the agent cannot reach outside the allow-list (#1972).
-                self._function_source_tool,
-                self._workspace_scoped_tool(self._find_duplicates_tool),
-            ]
-            if self._semantic_search_tool is not None:
-                tools.append(self._workspace_scoped_tool(self._semantic_search_tool))
-            if self._structural_available:
-                tools.append(self._structural_search_tool)
-                tools.append(self._structural_editor_tool)
-            self._rag_agent, _ = create_rag_orchestrator(
-                tools=tools, project_root=Path(self.project_root)
-            )
-        return self._rag_agent
-
-    # Setter lets tests inject a mock agent without triggering LLM init
-    @rag_agent.setter
-    def rag_agent(self, value: Agent[None, str | DeferredToolRequests]) -> None:
-        self._rag_agent = value
 
     async def flow_verdict(
         self,
@@ -1718,10 +1615,12 @@ class MCPToolsRegistry:
                 self._flag_from_failed_clear = None
                 # A wipe spans EVERY project and writes no marker, so its
                 # damage is attributable to none of them and no single
-                # project's clear may settle it (issue #1774). The success
-                # path below clears the flag itself; the failure path widens
-                # it to unbounded.
+                # project's clear may settle it (issue #1774). Mark it
+                # unbounded before starting so cancelling after graph
+                # deletion leaves the guard intact; only the success path
+                # below clears it once both stores are wiped.
                 self._incomplete_project = None
+                self._incomplete_unbounded = True
                 await _run_in_thread(self.ingestor.clean_database)
                 await _run_in_thread(clear_all_embeddings)
                 self._graph_incomplete = False
@@ -2658,7 +2557,7 @@ class MCPToolsRegistry:
     async def semantic_search(
         self, natural_language_query: str, top_k: int = 5, project: str | None = None
     ) -> str:
-        assert self._semantic_search_tool is not None
+        assert self._semantic_search_available
         logger.info(lg.MCP_SEMANTIC_SEARCH.format(query=natural_language_query))
         # The underlying tool already accepted `project` and passes it to
         # `search_embeddings`, which filters in the vector store. Only this
@@ -2685,8 +2584,11 @@ class MCPToolsRegistry:
                 self._incomplete_refusal, search_project, cs.MCPToolName.SEMANTIC_SEARCH
             ):
                 return refusal
-            result = await _plain_function(self._semantic_search_tool)(
-                query=natural_language_query, top_k=top_k, project=project
+            result = await semantic_search_functions(
+                self.ingestor,
+                query=natural_language_query,
+                top_k=top_k,
+                project=project,
             )
         return str(result)
 
@@ -2696,6 +2598,7 @@ class MCPToolsRegistry:
         threshold: float = cs.DUPLICATES_DEFAULT_THRESHOLD,
         min_size: int = cs.DUPLICATES_DEFAULT_MIN_NODES,
         limit: int = cs.DUPLICATES_DEFAULT_GROUP_LIMIT,
+        include_generated: bool = False,
     ) -> str:
         """Report structurally duplicated functions (issue #1342).
 
@@ -2719,11 +2622,13 @@ class MCPToolsRegistry:
             # The same default the other graph tools take (issue #2757). Left
             # as None, the tool refused on any multi-project graph with every
             # project's name.
-            result = await _plain_function(self._find_duplicates_tool)(
+            result = await run_find_duplicate_code(
+                self.ingestor,
                 project=dup_project,
                 threshold=threshold,
                 min_size=min_size,
                 limit=limit,
+                include_generated=include_generated,
             )
         if isinstance(result, te.ToolFailure):
             return result
@@ -2779,6 +2684,16 @@ class MCPToolsRegistry:
         ):
             return None, refusal
         if node_id is not None:
+            if self.workspace is not None:
+                rows = self.ingestor.fetch_all(
+                    cq.CYPHER_GET_FUNCTION_SOURCE_LOCATION,
+                    {cs.KEY_NODE_ID: node_id},
+                )
+                name = rows[0].get(cs.KEY_QUALIFIED_NAME) if rows else None
+                if isinstance(name, str) and (
+                    (refusal := self._workspace_source_refusal(name)) is not None
+                ):
+                    return None, te.ToolFailure(refusal)
             return node_id, None
         assert qualified_name is not None
         return self._resolve_function_source_node_id(qualified_name)
@@ -2806,16 +2721,18 @@ class MCPToolsRegistry:
             if err is not None:
                 return err
             assert resolved_id is not None
-            result = await _plain_function(self._function_source_tool)(
-                node_id=resolved_id
+            result = await get_function_source_by_id(
+                self.ingestor,
+                resolved_id,
+                roots_cache=self._function_source_roots_cache,
             )
         if isinstance(result, te.ToolFailure):
             return result
         return str(result)
 
     async def structural_search(self, pattern: str, language: str | None = None) -> str:
-        result = await _plain_function(self._structural_search_tool)(
-            pattern=pattern, language=language
+        result = await run_structural_search(
+            self.ast_grep_service, pattern=pattern, language=language
         )
         if isinstance(result, te.ToolFailure):
             return result
@@ -2830,11 +2747,25 @@ class MCPToolsRegistry:
     ) -> str:
         # The write and the re-ingest that follows it share the lock, so a
         # rebuild cannot land between the two (issue #1525).
-        async with self._ingestor_lock:
+        async with self._ingestor_lock, self._refuse_unrefreshed_on_cancel():
             self._structural_written = []
-            result = await _plain_function(self._structural_editor_tool)(
-                pattern=pattern, rewrite=rewrite, language=language, dry_run=dry_run
-            )
+            try:
+                result = await _await_to_completion(
+                    run_structural_replace(
+                        self.ast_grep_service,
+                        pattern=pattern,
+                        rewrite=rewrite,
+                        language=language,
+                        dry_run=dry_run,
+                        on_changes=self._note_structural_changes,
+                    )
+                )
+            except asyncio.CancelledError:
+                if not dry_run and self._structural_written:
+                    written = list(self._structural_written)
+                    with anyio.CancelScope(shield=True):
+                        await _run_in_thread(self._delta_after_write, written)
+                raise
             written = list(self._structural_written)
             if isinstance(result, te.ToolFailure):
                 return result
@@ -2868,6 +2799,30 @@ class MCPToolsRegistry:
             except OSError:
                 bases[rel] = None
         return bases
+
+    def _refuse_unrefreshed_on_cancel(self) -> AbstractAsyncContextManager[None]:
+        """Entered with the lock by a tool that edits files and refreshes them.
+
+        A refresh that aborts before its first write leaves the old graph up
+        and says so in the tool's result. A cancelled caller never receives
+        that result while its edit stays on disk, so the graph's reads refuse
+        instead of answering from the old definitions (#4268 review).
+        """
+        unrefreshed: set[str] = set()
+        self._unrefreshed_projects = unrefreshed
+
+        def refuse() -> None:
+            for project in sorted(unrefreshed):
+                # A retained updater refreshes only what it is given, so the
+                # next edit would clear the mark with this one still missing.
+                # Without it, scoped refreshes refuse until a whole update.
+                self._live_updater = None
+                self._invalidate_graph_for(project)
+                # The aborted refresh took its durable marker off, so a server
+                # started after this one would answer from the old definitions.
+                self._persist_incomplete(project, True)
+
+        return _on_cancel(refuse)
 
     def _delta_after_write(self, paths: list[str]) -> str:
         """The structural delta of a write, as text to append to its result."""
@@ -2947,11 +2902,13 @@ class MCPToolsRegistry:
                 ),
                 repo_root=root,
                 base_source=bases.get if bases is not None else None,
+                include_generated=True,
             )
         except (ValueError, ReingestAborted) as e:
             logger.warning(lg.MCP_DELTA_FAILED.format(error=e))
             if marked_here is not None:
                 self._abandon_before_writing(marked_here)
+                self._unrefreshed_projects.add(marked_here)
             return None, cs.MCP_DELTA_ERROR.format(error=e)
         except Exception as e:
             logger.warning(lg.MCP_DELTA_FAILED.format(error=e))
@@ -2982,58 +2939,15 @@ class MCPToolsRegistry:
             + json.dumps(delta, indent=cs.MCP_JSON_INDENT)
         )
 
-    async def ask_agent(self, question: str) -> dict[str, str]:
-        logger.info(lg.MCP_ASK_AGENT.format(question=question))
-        try:
-            # The agent is given the RAW tool objects (self._query_tool,
-            # self._code_tool, the semantic search tool), not the locked
-            # handler methods on this class -- so its graph reads bypass every
-            # wrapper below. The lock therefore has to be taken here, around
-            # the whole run: an agent answer assembled from two graph
-            # generations is wrong in a way no single tool call would reveal.
-            #
-            # Held for the full run rather than per tool call, because the
-            # answer is composed ACROSS calls. Serialising each call
-            # individually would still let a rebuild land between them, which
-            # is the case this is meant to exclude.
-            async with self._ingestor_lock:
-                # Guarded HERE, not in a wrapper, precisely because the agent
-                # holds the raw tools: there is no wrapper of ours between it
-                # and the graph. And inside the lock like every other reader,
-                # so a rebuild cannot land between the check and the run.
-                # An agent answer is composed across several tool calls and
-                # comes back with no sign that the definitions behind it were
-                # missing, so a partial graph is worse here than for a single
-                # read -- the caller cannot tell (Greptile, PR #1547).
-                project = derive_project_name(Path(self.project_root))
-                if (
-                    refusal := self._incomplete_refusal(
-                        project, cs.MCPToolName.ASK_AGENT
-                    )
-                ) is not None:
-                    return {cs.DICT_KEY_ERROR: refusal}
-                # No operator to ask: an edit or a non-read-only command is
-                # denied, and the model answers without it.
-                answer = await run_to_text_answer(
-                    self.rag_agent,
-                    question,
-                    approve=False,
-                    denial=cs.MCP_ASK_AGENT_APPROVAL_DENIED,
-                )
-            return {"output": answer}
-        except Exception as e:
-            logger.error(lg.MCP_ASK_AGENT_ERROR.format(error=e))
-            return {"error": cs.MCP_ASK_AGENT_ERROR.format(error=e)}
-
     # --- deterministic graph queries (issue #1523) -------------------------------
 
-    async def _graph_query(
+    async def _graph_query[T](
         self,
         tool: cs.MCPToolName,
         project: str | None,
-        run: Callable[[str], object],
+        run: Callable[[str], T],
         target: str | None = None,
-    ) -> object:
+    ) -> T | dict[str, JsonValue]:
         # Every path that reads the graph, the project check included, runs
         # under the ingestor lock so an index/update rebuild cannot tear the
         # read (issue #1471). A typo in `project` would otherwise read as a
@@ -3097,7 +3011,9 @@ class MCPToolsRegistry:
                 result = await _run_in_thread(run, project_name)
                 if target is not None and _found_nothing(result):
                     return await _run_in_thread(
-                        self._checked_target_result, project_name, target, result
+                        lambda: self._checked_target_result(
+                            project_name, target, result
+                        )
                     )
                 return result
         except Exception as e:
@@ -3214,14 +3130,14 @@ class MCPToolsRegistry:
             graph_query.did_you_mean(close) if close else cs.MCP_UNKNOWN_TARGET_HINT
         )
 
-    def _checked_target_result(
+    def _checked_target_result[T](
         self,
         project_name: str,
         target: str,
-        result: object,
+        result: T,
         *,
         owner_check: graph_query.OwnerCheck | None = None,
-    ) -> object:
+    ) -> T | dict[str, JsonValue]:
         if _found_nothing(result) and (
             unknown := self._unknown_target_error(
                 project_name, target, owner_check=owner_check
@@ -3964,6 +3880,7 @@ class MCPToolsRegistry:
         public_roots: bool,
         exclude: list[str],
         limit: int,
+        include_generated: bool = False,
     ) -> object:
         from fnmatch import fnmatch
 
@@ -3980,14 +3897,20 @@ class MCPToolsRegistry:
             root_decorators=frozenset(d.lower() for d in cs.DEFAULT_ROOT_DECORATORS),
             entry_points=(),
             public_roots=public_roots,
+            include_generated=include_generated,
         )
         nested = tuple(
             p
             for p in self.ingestor.list_projects()
             if p.startswith(f"{project_name}{cs.SEPARATOR_DOT}")
         )
+        generated_skips: set[str] = set()
         rows, skipped = collect_dead_code_with_coverage(
-            self.ingestor, project_name, config, nested_projects=nested
+            self.ingestor,
+            project_name,
+            config,
+            nested_projects=nested,
+            generated_skips=generated_skips,
         )
         if exclude:
             rows = [
@@ -4014,6 +3937,7 @@ class MCPToolsRegistry:
             "total": len(formatted),
             "truncated": len(formatted) > limit,
             "structural_tier_skipped": skipped,
+            cs.KEY_GENERATED_SYMBOLS: len(generated_skips),
         }
 
     async def dead_code(
@@ -4024,12 +3948,19 @@ class MCPToolsRegistry:
         exclude: list[str] | None = None,
         limit: int = cs.MCP_GRAPH_ROW_LIMIT,
         project: str | None = None,
+        include_generated: bool = False,
     ) -> object:
         return await self._graph_query(
             cs.MCPToolName.DEAD_CODE,
             project,
             lambda name: self._run_dead_code(
-                name, include_tests, include_classes, public_roots, exclude or [], limit
+                name,
+                include_tests,
+                include_classes,
+                public_roots,
+                exclude or [],
+                limit,
+                include_generated,
             ),
         )
 
@@ -4049,7 +3980,13 @@ class MCPToolsRegistry:
             return {cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project=name)}
         return verified_root, name
 
-    def _run_check_sync(self, base: str, isolated: bool, project: str | None) -> object:
+    def _run_check_sync(
+        self,
+        base: str,
+        isolated: bool,
+        project: str | None,
+        include_generated: bool = False,
+    ) -> object:
         from codebase_rag.structural_check import CheckError, indexed_scope, run_check
 
         resolved = self._resolve_check_target(project)
@@ -4081,6 +4018,7 @@ class MCPToolsRegistry:
                 unignore_paths=unignore_paths,
                 project_named=project is not None,
                 isolated=isolated,
+                include_generated=include_generated,
                 before_write=None if isolated else _mark_before_write,
             )
         except CheckError as error:
@@ -4102,9 +4040,12 @@ class MCPToolsRegistry:
         base: str = "HEAD",
         isolated: bool = True,
         project: str | None = None,
+        include_generated: bool = False,
     ) -> object:
         async with self._ingestor_lock:
-            return await _run_in_thread(self._run_check_sync, base, isolated, project)
+            return await _run_in_thread(
+                self._run_check_sync, base, isolated, project, include_generated
+            )
 
     @staticmethod
     def _empty_stats_payload() -> dict[str, object]:
@@ -4279,10 +4220,11 @@ class MCPToolsRegistry:
         nested_projects: tuple[str, ...],
         has_other_projects: bool,
     ) -> str | None:
-        from codebase_rag.services.llm import (
-            _validate_call_procedures,
-            _validate_cypher_read_only,
-            _validate_no_unbounded_paths,
+        from codebase_rag.services.cypher_guard import (
+            validate_call_procedures,
+            validate_cypher_read_only,
+            validate_no_memory_limit_override,
+            validate_no_unbounded_paths,
         )
 
         if not query:
@@ -4290,9 +4232,10 @@ class MCPToolsRegistry:
         if limit < 1 or limit > 1000:
             return cs.MCP_RUN_CYPHER_LIMIT_INVALID.format(limit=limit)
         try:
-            _validate_cypher_read_only(query)
-            _validate_no_unbounded_paths(query)
-            _validate_call_procedures(query)
+            validate_cypher_read_only(query)
+            validate_no_memory_limit_override(query)
+            validate_no_unbounded_paths(query)
+            validate_call_procedures(query)
         except Exception as error:  # noqa: BLE001
             return str(error)
         return self._cypher_scope_refusal(
@@ -4434,6 +4377,29 @@ class MCPToolsRegistry:
         except RepoSearchError as error:
             return {cs.DICT_KEY_ERROR: str(error)}
 
+    async def intelligent_code_search(
+        self,
+        natural_language_query: str,
+        plan: list[RetrievalHopInput] | None = None,
+        top_k: int = cs.RETRIEVAL_TOP_K,
+        stop_conditions: list[str] | None = None,
+        confidence: float | None = None,
+        project: str | None = None,
+    ) -> dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.INTELLIGENT_CODE_SEARCH,
+            project,
+            lambda name: search_response(
+                self.ingestor,
+                name,
+                natural_language_query,
+                plan,
+                top_k,
+                stop_conditions,
+                confidence,
+            ),
+        )
+
     async def context(
         self,
         target: str,
@@ -4488,7 +4454,7 @@ class MCPToolsRegistry:
             target,
             budget_tokens,
             source_root,
-            search=search if self._semantic_search_tool is not None else None,
+            search=search if self._semantic_search_available else None,
             source_warning=source_warning,
         )
 
@@ -5492,96 +5458,6 @@ class MCPToolsRegistry:
             payload, dry_run=dry_run, include_details=include_details
         )
 
-    async def query_code_graph(
-        self, natural_language_query: str, project: str | None = None
-    ) -> QueryResultDict:
-        logger.info(lg.MCP_QUERY_CODE_GRAPH.format(query=natural_language_query))
-        try:
-            # The workspace allow-list and default first (issue #1494), then
-            # the graph's own check: a typo returning zero rows is
-            # indistinguishable from a genuine empty result.
-            project, scope_error = self._workspace_scope(project)
-            if scope_error is not None:
-                return QueryResultDict(
-                    error=scope_error,
-                    query_used=cs.QUERY_NOT_AVAILABLE,
-                    results=[],
-                    summary=scope_error,
-                )
-            if project is not None:
-                known = await _run_in_thread(self.ingestor.list_projects)
-                if project not in known:
-                    unknown = self._unknown_project_error(project, known)
-                    return QueryResultDict(
-                        error=unknown,
-                        query_used=cs.QUERY_NOT_AVAILABLE,
-                        results=[],
-                        summary=unknown,
-                    )
-            # The same refusal the eight `_graph_query` tools apply. This one
-            # does not share that path -- it binds a per-request query tool
-            # below -- so the check is repeated here rather than inherited.
-            project_name = project or derive_project_name(Path(self.project_root))
-            # Per REQUEST, not per process: one HTTP server hosts several
-            # projects, and a scope fixed at startup would force a process
-            # each (issue #1494). The pre-built `_query_tool` has its project
-            # bound at construction, so a scoped request gets a tool of its
-            # own -- which runs the evidence guard and the row filter BEFORE
-            # its row cap and token truncation. Filtering here instead spent
-            # the caps on foreign rows and left `summary` describing rows the
-            # caller never received (issue #1508).
-            query_tool = (
-                self._query_tool
-                if project is None
-                else create_query_tool(
-                    ingestor=self.ingestor,
-                    cypher_gen=self.cypher_gen,
-                    console=self._stderr_console,
-                    project_name=project,
-                )
-            )
-            # Serialise against index/update, which delete and rebuild the
-            # graph under this lock; an interleaved read mixes generations.
-            # The guard is evaluated in the SAME lock scope as the read: an
-            # earlier version checked under `_refusal_under_lock`, released
-            # the lock and reacquired it here, so an update could mark the
-            # graph incomplete in the gap and the approved query still ran
-            # (Greptile, PR #1547).
-            async with self._ingestor_lock:
-                if refusal := await _run_in_thread(
-                    self._incomplete_refusal,
-                    project_name,
-                    cs.MCPToolName.QUERY_CODE_GRAPH,
-                ):
-                    return QueryResultDict(
-                        error=refusal,
-                        query_used=cs.QUERY_NOT_AVAILABLE,
-                        results=[],
-                        summary=refusal,
-                    )
-                graph_data = await _plain_function(query_tool)(natural_language_query)
-            result_dict: QueryResultDict = graph_data.model_dump()
-            # The error key marks a scoping refusal; absent it means success,
-            # so a None must not leak into the wire shape as a present key.
-            if graph_data.error is None:
-                result_dict.pop(cs.MCP_KEY_ERROR, None)
-            logger.info(
-                lg.MCP_QUERY_RESULTS.format(
-                    count=len(result_dict.get(cs.DICT_KEY_RESULTS, []))
-                )
-            )
-            return result_dict
-        except Exception as e:
-            logger.exception(lg.MCP_ERROR_QUERY.format(error=e))
-            return QueryResultDict(
-                error=str(e),
-                query_used=cs.QUERY_NOT_AVAILABLE,
-                results=[],
-                summary=cs.MCP_TOOL_EXEC_ERROR.format(
-                    name=cs.MCPToolName.QUERY_CODE_GRAPH, error=e
-                ),
-            )
-
     async def get_code_snippet(self, qualified_name: str) -> CodeSnippetResultDict:
         logger.info(lg.MCP_GET_CODE_SNIPPET.format(name=qualified_name))
         try:
@@ -5599,14 +5475,15 @@ class MCPToolsRegistry:
                     return CodeSnippetResultDict(
                         error=refusal, found=False, error_message=refusal
                     )
-                snippet = await _plain_function(self._code_tool)(
-                    qualified_name=qualified_name
-                )
-                if isinstance(snippet, str):
-                    # The workspace guard answered instead of the retriever.
-                    return CodeSnippetResultDict(
-                        error=snippet, found=False, error_message=snippet
+                if self.workspace is not None:
+                    ws_refusal = await _run_in_thread(
+                        self._workspace_source_refusal, qualified_name
                     )
+                    if ws_refusal is not None:
+                        return CodeSnippetResultDict(
+                            error=ws_refusal, found=False, error_message=ws_refusal
+                        )
+                snippet = await self.code_retriever.find_code_snippet(qualified_name)
                 result: CodeSnippetResultDict | None = snippet.model_dump()
                 if result is None:
                     return CodeSnippetResultDict(
@@ -5687,34 +5564,9 @@ class MCPToolsRegistry:
                 )
             if target is not None:
                 self._record_external_write(target[0], target[1], bases)
-            return bases, cs.MSG_SURGICAL_SUCCESS.format(path=file_path)
-
-    def _build_file_editor_tool(self) -> Tool:
-        base = create_file_editor_tool(file_editor=self.file_editor)
-
-        async def replace_code_surgically(
-            file_path: str, target_code: str, replacement_code: str
-        ) -> str:
-            bases, outcome = await _run_in_thread(
-                self._surgical_replace_and_record,
-                file_path,
-                target_code,
-                replacement_code,
-            )
             self._last_surgical_bases = bases
-            return outcome
-
-        return Tool(
-            function=replace_code_surgically,
-            name=base.name,
-            description=base.description,
-            requires_approval=base.requires_approval,
-        )
-
-    def _take_last_surgical_bases(self) -> dict[str, bytes | None] | None:
-        bases = self._last_surgical_bases
-        self._last_surgical_bases = None
-        return bases
+            self._last_surgical_committed = True
+            return bases, cs.MSG_SURGICAL_SUCCESS.format(path=file_path)
 
     async def surgical_replace_code(
         self, file_path: str, target_code: str, replacement_code: str
@@ -5723,17 +5575,26 @@ class MCPToolsRegistry:
         if refused := self._sensitive_write_refused(file_path):
             return refused
         try:
-            async with self._ingestor_lock:
+            async with self._ingestor_lock, self._refuse_unrefreshed_on_cancel():
                 self._last_surgical_bases = None
+                self._last_surgical_committed = False
                 try:
-                    outcome = await _plain_function(self._file_editor_tool)(
-                        file_path=file_path,
-                        target_code=target_code,
-                        replacement_code=replacement_code,
+                    bases, outcome = await _run_in_thread(
+                        self._surgical_replace_and_record,
+                        file_path,
+                        target_code,
+                        replacement_code,
                     )
-                    bases = self._take_last_surgical_bases()
+                except asyncio.CancelledError:
+                    if self._last_surgical_committed:
+                        bases = self._last_surgical_bases
+                        delta_paths = list(bases) if bases else [file_path]
+                        with anyio.CancelScope(shield=True):
+                            await _run_in_thread(self._write_delta, delta_paths, bases)
+                    raise
                 finally:
                     self._last_surgical_bases = None
+                    self._last_surgical_committed = False
                 if isinstance(outcome, te.ToolFailure):
                     return outcome
                 delta_paths = list(bases) if bases else [file_path]
@@ -5813,48 +5674,49 @@ class MCPToolsRegistry:
                 self._record_external_write(target[0], target[1], bases)
             return bases, None
 
+    def _write_file_and_delta(self, file_path: str, content: str) -> str:
+        bases, err = self._write_file_and_record(file_path, content)
+        if err is not None:
+            return err
+        delta_paths = list(bases) if bases else [file_path]
+        lead, delta = self._write_delta(delta_paths, bases)
+        return lead + cs.MCP_WRITE_SUCCESS.format(path=file_path) + delta
+
     async def write_file(self, file_path: str, content: str) -> str:
         logger.info(lg.MCP_WRITE_FILE.format(path=file_path))
         if refused := self._sensitive_write_refused(file_path):
             return refused
         try:
-            async with self._ingestor_lock:
-                bases, err = await _run_in_thread(
-                    self._write_file_and_record, file_path, content
+            async with self._ingestor_lock, self._refuse_unrefreshed_on_cancel():
+                return await _run_in_thread(
+                    self._write_file_and_delta, file_path, content
                 )
-                if err is not None:
-                    return err
-                delta_paths = list(bases) if bases else [file_path]
-                lead, delta = await _run_in_thread(
-                    self._write_delta, delta_paths, bases
-                )
-                return lead + cs.MCP_WRITE_SUCCESS.format(path=file_path) + delta
         except Exception as e:
             logger.error(lg.MCP_ERROR_WRITE.format(error=e))
             return te.failure(e)
 
+    def _edited_project(self, root: Path) -> str | None:
+        """The project an edit in `root` is recorded under, for its undo."""
+        if self.workspace is not None:
+            return self._workspace_default_project()
+        return self._resolve_delta_target(root, None)[0]
+
     def _record_external_write(
         self, canonical: Path, rel: str, bases: dict[str, bytes | None]
     ) -> None:
-        """Record a locked write_file / surgical_replace_code in edit history."""
+        """Record a locked write_file / surgical_replace_code in edit history,
+        or put the file back: an edit without a history entry has no undo."""
         from codebase_rag.editing.transaction import record_file_mutation
 
         root = self.project_files.root
         if rel not in bases:
             return
-        try:
-            after = self.project_files.read_bytes(canonical, resolve=False)
-        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
-            return
         before = bases.get(rel)
-        if before == after:
-            return
-        recorded_project = (
-            self._workspace_default_project()
-            if self.workspace is not None
-            else self._resolve_delta_target(root, None)[0]
-        )
         try:
+            after = self._written_bytes(canonical)
+            if after is None or before == after:
+                return
+            recorded_project = self._edited_project(root)
             self.project_files.verify_root_unchanged()
             record_file_mutation(
                 root, rel, before, after, _lock=False, project=recorded_project
@@ -5867,6 +5729,39 @@ class MCPToolsRegistry:
                     canonical, before, create=True, resolve=False
                 )
             raise
+
+    def _written_bytes(self, canonical: Path) -> bytes | None:
+        """What an edit left at `canonical`; None where no file is."""
+        try:
+            return self.project_files.read_bytes(canonical, resolve=False)
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+            return None
+
+    async def author_markdown(
+        self, **options: Unpack[markdown_authoring.AuthorOptions]
+    ) -> markdown_authoring.Review:
+        request = markdown_authoring.build_request(options)
+        async with self._ingestor_lock, self._refuse_unrefreshed_on_cancel():
+            return await _run_in_thread(self._author_and_refresh, request)
+
+    def _author_and_refresh(
+        self, request: markdown_authoring.Request
+    ) -> markdown_authoring.Review:
+        """`author`, with the graph brought up to an edit that landed: its
+        links would otherwise be answered from the old text (CodeRabbit,
+        PR #4295)."""
+        review = markdown_authoring.author(
+            self.project_files, request, self._edited_project(self.project_files.root)
+        )
+        if review.get("status") != markdown_authoring.APPLIED:
+            return review
+        delta, error = self._observe_delta_sync(review["files"])
+        review["graph_synced"] = delta is not None
+        if delta is not None:
+            review["delta"] = delta
+        if error is not None:
+            review["graph_error"] = error
+        return review
 
     def _rooted_indexed_projects(self, projects: list[str], root: Path) -> list[str]:
         return [
@@ -6016,7 +5911,7 @@ class MCPToolsRegistry:
         dry_run: bool = False,
         project: str | None = None,
     ) -> object:
-        async with self._ingestor_lock:
+        async with self._ingestor_lock, self._refuse_unrefreshed_on_cancel():
             return await _run_in_thread(
                 self._delete_file_sync, file_path, force, dry_run, project
             )
@@ -6081,7 +5976,7 @@ class MCPToolsRegistry:
         dry_run: bool = False,
         project: str | None = None,
     ) -> object:
-        async with self._ingestor_lock:
+        async with self._ingestor_lock, self._refuse_unrefreshed_on_cancel():
             return await _run_in_thread(
                 self._move_file_sync,
                 source_path,
@@ -6114,7 +6009,11 @@ class MCPToolsRegistry:
         return "".join(parts)
 
     def _edits_show_sync(self, count: int, include_diff: bool) -> object:
-        from codebase_rag.editing.transaction import entry_project, load_history
+        from codebase_rag.editing.transaction import (
+            entry_interrupted,
+            entry_project,
+            load_history,
+        )
 
         root = Path(self.project_root).resolve()
         entries = load_history(root)
@@ -6134,6 +6033,8 @@ class MCPToolsRegistry:
             }
             if recorded_project := entry_project(entry):
                 item[cs.EDIT_KEY_PROJECT] = recorded_project
+            if entry_interrupted(entry):
+                item[cs.EDIT_KEY_INTERRUPTED] = True
             if include_diff:
                 item["diff"] = self._safe_entry_diff(root, entry)
             items.append(item)
@@ -6146,7 +6047,7 @@ class MCPToolsRegistry:
     async def edits_undo(self, count: int = 1, project: str | None = None) -> object:
         if count < 1:
             return {cs.DICT_KEY_ERROR: cs.MCP_EDITS_COUNT_INVALID.format(count=count)}
-        async with self._ingestor_lock:
+        async with self._ingestor_lock, self._refuse_unrefreshed_on_cancel():
             return await _run_in_thread(self._edits_undo_sync, count, project)
 
     def _validate_undo_graph_target(
@@ -6327,11 +6228,11 @@ class MCPToolsRegistry:
         if root_error is not None or target_root is None:
             return te.failure(root_error or "")
         try:
-            if target_root.resolve() == Path(self.project_root).resolve():
-                return _plain_function(self._directory_lister_tool)(
-                    directory_path=directory_path
-                )
-            lister = DirectoryLister(project_root=str(target_root))
+            lister = (
+                self.directory_lister
+                if target_root.resolve() == Path(self.project_root).resolve()
+                else DirectoryLister(project_root=str(target_root))
+            )
             return await _run_in_thread(lister.list_directory_contents, directory_path)
         except Exception as e:
             logger.error(lg.MCP_ERROR_LIST_DIR.format(error=e))
@@ -6373,12 +6274,10 @@ def tool_annotations(name: str) -> ToolAnnotations:
 def create_mcp_tools_registry(
     project_root: str,
     ingestor: MemgraphIngestor,
-    cypher_gen: CypherQueryGenerator,
     workspace: WorkspaceConfig | None = None,
 ) -> MCPToolsRegistry:
     return MCPToolsRegistry(
         project_root=project_root,
         ingestor=ingestor,
-        cypher_gen=cypher_gen,
         workspace=workspace,
     )

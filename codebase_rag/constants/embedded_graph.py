@@ -506,6 +506,11 @@ EG_RUST_GO_RECORDS = "go_records"
 # The JS/TS engine's read and extraction (js_ts_engine.py), which an
 # extension from before phase 4's step 4a lacks.
 EG_RUST_JS_TS_READ = "js_ts_read"
+# The fold of what it reads into the project index, in walk order.
+EG_RUST_JS_TS_INDEX = "js_ts_index"
+# Its module resolution alone, which an extension from before phase 4's step
+# 5 lacks.
+EG_RUST_JS_TS_RESOLVE = "js_ts_resolve"
 # What the callable-flow closure of a sync reads of each Go file, which an
 # extension from before the closure read Go on the engine lacks
 # (go_engine.py).

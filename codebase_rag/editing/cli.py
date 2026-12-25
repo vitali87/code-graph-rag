@@ -16,6 +16,7 @@ from .transaction import (
     TransactionConflict,
     TransactionError,
     entry_diff,
+    entry_interrupted,
     entry_project,
     load_history,
     undo_steps,
@@ -109,6 +110,8 @@ def show_cmd(count: int, show_diff: bool, repo_path: Path) -> None:
         )
         if recorded_project := entry_project(entry):
             header += f"  project={_sanitise_terminal_line(recorded_project)}"
+        if entry_interrupted(entry):
+            header += "  interrupted: undo restores the files it had changed"
         click.echo(_sanitise_terminal_line(header))
         for staged in files:
             click.echo(f"  {_sanitise_terminal_line(staged.get(cs.KEY_PATH, ''))}")

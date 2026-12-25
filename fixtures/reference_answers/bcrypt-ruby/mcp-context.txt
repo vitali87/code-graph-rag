@@ -1,0 +1,87 @@
+> tools/call context {"budget_tokens": 1500, "target": "bcrypt-ruby.ext.mri.crypt_blowfish._crypt_blowfish_rn"}
+isError: false
+--- text
+{
+  "target": "bcrypt-ruby.ext.mri.crypt_blowfish._crypt_blowfish_rn",
+  "resolved": "bcrypt-ruby.ext.mri.crypt_blowfish._crypt_blowfish_rn",
+  "resolved_by": "name",
+  "reason": null,
+  "budget_tokens": 1500,
+  "used_tokens": 1429,
+  "pieces": [
+    {
+      "qualified_name": "bcrypt-ruby.ext.mri.crypt_blowfish._crypt_blowfish_rn",
+      "file": "ext/mri/crypt_blowfish.c",
+      "span": [
+        812,
+        875
+      ],
+      "why_included": "target",
+      "source": "char *_crypt_blowfish_rn(const char *key, const char *setting,\n\tchar *output, int size)\n{\n\tconst char *test_key = \"8b \\xd0\\xc1\\xd2\\xcf\\xcc\\xd8\";\n\tconst char *test_setting = \"$2a$00$abcdefghijklmnopqrstuu\";\n\tstatic const char * const test_hashes[2] =\n\t\t{\"i1D709vfamulimlGcq0qq3UvuUasvEa\\0\\x55\", /* 'a', 'b', 'y' */\n\t\t\"VUrPmXD6q/nVSSp7pNDhCR9071IfIRe\\0\\x55\"}; /* 'x' */\n\tconst char *test_hash = test_hashes[0];\n\tchar *retval;\n\tconst char *p;\n\tint save_errno, ok;\n\tstruct {\n\t\tchar s[7 + 22 + 1];\n\t\tchar o[7 + 22 + 31 + 1 + 1 + 1];\n\t} buf;\n\n/* Hash the supplied password */\n\t_crypt_output_magic(setting, output, size);\n\tretval = BF_crypt(key, setting, output, size, 16);\n\tsave_errno = errno;\n\n/*\n * Do a quick self-test.  It is important that we make both calls to BF_crypt()\n * from the same scope such that they likely use the same stack locations,\n * which makes the second call overwrite the first call's sensitive data on the\n * stack and makes it more likely that any alignment related issues would be\n * detected by the self-test.\n */\n\tmemcpy(buf.s, test_setting, sizeof(buf.s));\n\tif (retval) {\n\t\tunsigned int flags = flags_by_subtype[\n\t\t    (unsigned int)(unsigned char)setting[2] - 'a'];\n\t\ttest_hash = test_hashes[flags & 1];\n\t\tbuf.s[2] = setting[2];\n\t}\n\tmemset(buf.o, 0x55, sizeof(buf.o));\n\tbuf.o[sizeof(buf.o) - 1] = 0;\n\tp = BF_crypt(test_key, buf.s, buf.o, sizeof(buf.o) - (1 + 1), 1);\n\n\tok = (p == buf.o &&\n\t    !memcmp(p, buf.s, 7 + 22) &&\n\t    !memcmp(p + (7 + 22), test_hash, 31 + 1 + 1 + 1));\n\n\t{\n\t\tconst char *k = \"\\xff\\xa3\" \"34\" \"\\xff\\xff\\xff\\xa3\" \"345\";\n\t\tBF_key ae, ai, ye, yi;\n\t\tBF_set_key(k, ae, ai, 2); /* $2a$ */\n\t\tBF_set_key(k, ye, yi, 4); /* $2y$ */\n\t\tai[0] ^= 0x10000; /* undo the safety (for comparison) */\n\t\tok = ok && ai[0] == 0xdb9c59bc && ye[17] == 0x33343500 &&\n\t\t    !memcmp(ae, ye, sizeof(ae)) &&\n\t\t    !memcmp(ai, yi, sizeof(ai));\n\t}\n\n\t__set_errno(save_errno);\n\tif (ok)\n\t\treturn retval;\n\n/* Should not happen */\n\t_crypt_output_magic(setting, output, size);\n\t__set_errno(EINVAL); /* pretend we don't support this hash type */\n\treturn NULL;\n}",
+      "tokens": 923
+    },
+    {
+      "qualified_name": "bcrypt-ruby.ext.mri.crypt_blowfish.BF_crypt",
+      "file": "ext/mri/crypt_blowfish.c",
+      "span": [
+        645,
+        645
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "static char *BF_crypt(const char *key, const char *setting,\n\tchar *output, int size,\n\tBF_word min)",
+      "tokens": 112
+    },
+    {
+      "qualified_name": "bcrypt-ruby.ext.mri.crypt_blowfish.BF_set_key",
+      "file": "ext/mri/crypt_blowfish.c",
+      "span": [
+        539,
+        539
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "static void BF_set_key(const char *key, BF_key expanded, BF_key initial,\n    unsigned char flags)",
+      "tokens": 105
+    },
+    {
+      "qualified_name": "bcrypt-ruby.ext.mri.crypt_blowfish._crypt_output_magic",
+      "file": "ext/mri/crypt_blowfish.c",
+      "span": [
+        777,
+        777
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "int _crypt_output_magic(const char *setting, char *output, int size)",
+      "tokens": 98
+    },
+    {
+      "qualified_name": "bcrypt-ruby.ext.mri.wrapper.__crypt_ra",
+      "file": "ext/mri/wrapper.c",
+      "span": [
+        135,
+        135
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "return _crypt_blowfish_rn(key, setting, (char *)*data, *size);",
+      "tokens": 96
+    },
+    {
+      "qualified_name": "bcrypt-ruby.ext.mri.wrapper.__crypt_rn",
+      "file": "ext/mri/wrapper.c",
+      "span": [
+        116,
+        116
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "return _crypt_blowfish_rn(key, setting, (char *)data, size);",
+      "tokens": 95
+    }
+  ],
+  "omitted": [
+    "bcrypt-ruby.ext.mri.wrapper.crypt_ra (direct caller: the call line)",
+    "bcrypt-ruby.ext.mri.wrapper.crypt_rn (direct caller: the call line)"
+  ],
+  "omitted_count": 2,
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
+}

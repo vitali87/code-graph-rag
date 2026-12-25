@@ -182,7 +182,12 @@ def _pyproject(entries: list[Entry], shapes: int) -> Manifest:
             }[e.shape]
             items.append(line)
             names.append(e.name)
-            expected.append(_triple(e.name, line, props))
+            spec = {
+                SHAPE_VERSIONED: f"=={e.version}",
+                SHAPE_BARE: "",
+                SHAPE_RICH: f">= {e.version} ; python_version > '3'",
+            }[e.shape]
+            expected.append(_triple(e.name, spec, props))
         shape = _section_shape(shapes, section)
         if shape != SECTION_WELL_FORMED:
             expected = [t for t in expected if t[0] not in names]

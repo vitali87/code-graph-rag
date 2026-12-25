@@ -33,35 +33,15 @@ class Calculator:
 def mcp_registry(temp_test_repo: Path) -> MCPToolsRegistry:
     """Create MCP tools registry with minimal mocks."""
     mock_ingestor = MagicMock()
-    mock_cypher_gen = MagicMock()
-
-    async def mock_generate(query: str) -> str:
-        return "MATCH (n) RETURN n"
-
-    mock_cypher_gen.generate = mock_generate
 
     return MCPToolsRegistry(
         project_root=str(temp_test_repo),
         ingestor=mock_ingestor,
-        cypher_gen=mock_cypher_gen,
     )
 
 
 class TestMCPToolsIntegration:
-    """Integration tests that call real Tool instances (no function mocking)."""
-
-    async def test_query_code_graph_works(self, mcp_registry: MCPToolsRegistry) -> None:
-        """Verify query_code_graph tool works without mocking."""
-        mcp_registry.ingestor.fetch_read_only.return_value = [  # type: ignore[attr-defined]
-            {"name": "func1"},
-            {"name": "func2"},
-        ]
-
-        result = await mcp_registry.query_code_graph("find all functions")
-
-        assert "error" not in result or result.get("error") is None
-        assert "results" in result
-        assert len(result["results"]) == 2
+    """Integration tests that call real MCP tool handlers (no function mocking)."""
 
     async def test_read_file_works(self, mcp_registry: MCPToolsRegistry) -> None:
         """Verify read_file tool works without mocking."""
@@ -75,7 +55,7 @@ class TestMCPToolsIntegration:
         self, mcp_registry: MCPToolsRegistry
     ) -> None:
         """Test get_code_snippet works correctly after the fix."""
-        mcp_registry.ingestor.fetch_all.return_value = [  # type: ignore[attr-defined]
+        mcp_registry.ingestor.fetch_all.return_value = [
             {
                 "name": "hello_world",
                 "start": 1,
@@ -98,33 +78,3 @@ class TestMCPToolsIntegration:
 
         assert "Error" not in result
         assert "sample.py" in result
-
-
-class TestToolConsistency:
-    """Tests that verify all tools follow consistent patterns."""
-
-    async def test_all_tools_have_consistent_takes_ctx(
-        self, mcp_registry: MCPToolsRegistry
-    ) -> None:
-        """Verify all tools have consistent takes_ctx settings."""
-        tools = {
-            "query": mcp_registry._query_tool,
-            "code": mcp_registry._code_tool,
-            "editor": mcp_registry._file_editor_tool,
-            "reader": mcp_registry._file_reader_tool,
-            "writer": mcp_registry._file_writer_tool,
-            "lister": mcp_registry._directory_lister_tool,
-        }
-
-        takes_ctx_values = {name: tool.takes_ctx for name, tool in tools.items()}
-
-        # The reader reads `ctx.tool_call_approved` to ask before it returns a
-        # credential file (#3457); the rest need no run context.
-        assert takes_ctx_values == {
-            "query": False,
-            "code": False,
-            "editor": False,
-            "reader": True,
-            "writer": False,
-            "lister": False,
-        }

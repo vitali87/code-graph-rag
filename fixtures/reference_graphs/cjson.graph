@@ -3461,8 +3461,8 @@ N	ExternalModule	"UNITY_ROOT + '/auto/generate_test_runner'"	{"name":"UNITY_ROOT
 N	ExternalModule	"UNITY_ROOT + '/auto/unity_test_summary'"	{"name":"UNITY_ROOT + '/auto/unity_test_summary'","path":"UNITY_ROOT + '/auto/unity_test_summary'"}
 N	ExternalModule	"Win32API"	{"name":"Win32API","path":"Win32API"}
 N	ExternalModule	"fileutils"	{"name":"fileutils","path":"fileutils"}
-N	ExternalModule	"glob"	{"name":"glob","path":"glob.glob"}
-N	ExternalModule	"junit_xml"	{"name":"junit_xml","path":"junit_xml.TestCase"}
+N	ExternalModule	"glob"	{"name":"glob","path":"glob"}
+N	ExternalModule	"junit_xml"	{"name":"junit_xml","path":"junit_xml"}
 N	ExternalModule	"optparse"	{"name":"optparse","path":"optparse"}
 N	ExternalModule	"os"	{"name":"os","path":"os"}
 N	ExternalModule	"ostruct"	{"name":"ostruct","path":"ostruct"}

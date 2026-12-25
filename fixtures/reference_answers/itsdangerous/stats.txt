@@ -27,6 +27,7 @@ Scoped to: itsdangerous
 │ IMPORTS             │   125 │
 │ DEFINES_METHOD      │    91 │
 │ CONTAINS_FILE       │    60 │
+│ DEPENDS_ON_EXTERNAL │    49 │
 │ DEFINES             │    45 │
 │ INHERITS            │    28 │
 │ INSTANTIATES        │    21 │
@@ -39,7 +40,7 @@ Scoped to: itsdangerous
 │ CONTAINS_SECTION    │     3 │
 │ CONTAINS_PACKAGE    │     3 │
 ├─────────────────────┼───────┤
-│ Total Relationships │   615 │
+│ Total Relationships │   664 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

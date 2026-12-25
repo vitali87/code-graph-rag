@@ -29,7 +29,8 @@ PUBLISHED_FILES = [
     "cgr_graph_rs-0.1.5-cp312-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
     "cgr_graph_rs-0.1.5-cp312-abi3-musllinux_1_2_x86_64.whl",
     "cgr_graph_rs-0.1.5-cp312-abi3-musllinux_1_2_aarch64.whl",
-    "cgr_graph_rs-0.1.5-cp312-abi3-macosx_10_13_x86_64.macosx_11_0_arm64.macosx_10_13_universal2.whl",
+    "cgr_graph_rs-0.1.5-cp312-abi3-macosx_10_13_x86_64.whl",
+    "cgr_graph_rs-0.1.5-cp312-abi3-macosx_11_0_arm64.whl",
     "cgr_graph_rs-0.1.5-cp312-abi3-win_amd64.whl",
     "cgr_graph_rs-0.1.5.tar.gz",
 ]
@@ -38,7 +39,8 @@ TARGET_ENVIRONMENTS = {
     "aarch64-unknown-linux-gnu": [("linux", "aarch64")],
     "x86_64-unknown-linux-musl": [("linux", "x86_64")],
     "aarch64-unknown-linux-musl": [("linux", "aarch64")],
-    "universal2-apple-darwin": [("darwin", "arm64"), ("darwin", "x86_64")],
+    "aarch64-apple-darwin": [("darwin", "arm64")],
+    "x86_64-apple-darwin": [("darwin", "x86_64")],
     "x86_64-pc-windows-msvc": [("win32", "AMD64")],
 }
 WITHOUT_WHEELS = [
@@ -70,11 +72,12 @@ def _toml(path: Path) -> dict:
 
 def _workflow_targets() -> set[str]:
     jobs = yaml.safe_load(WHEELS_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-    linux = {
-        entry["target"] for entry in jobs["linux"]["strategy"]["matrix"]["include"]
+    matrices = {
+        entry["target"]
+        for job in ("linux", "macos")
+        for entry in jobs[job]["strategy"]["matrix"]["include"]
     }
-    names = {jobs[job]["name"].removeprefix("Wheel ") for job in ("macos", "windows")}
-    return linux | names
+    return matrices | {jobs["windows"]["name"].removeprefix("Wheel ")}
 
 
 def _path_crates() -> list[Path]:
@@ -251,7 +254,7 @@ def test_path_crates_watched_by_version_check_and_uv_cache() -> None:
         if s.get("name") == "Require a new version for a changed library"
     ]
     script = step["run"]
-    watched = {"src", "Cargo.toml", "Cargo.lock"} | {
+    watched = {"src", "build.rs", "Cargo.toml", "Cargo.lock"} | {
         c.relative_to(CRATE_DIR.resolve()).parts[0] for c in crates
     }
     for path in sorted(watched):
@@ -264,7 +267,42 @@ def test_path_crates_watched_by_version_check_and_uv_cache() -> None:
         for k in _toml(CRATE_DIR / "pyproject.toml")["tool"]["uv"]["cache-keys"]
     ]
     assert "src/**/*.rs" in keys
+    assert "build.rs" in keys
     for crate in crates:
         top = crate.relative_to(CRATE_DIR.resolve()).parts[0]
         assert f"{top}/**/*.rs" in keys
         assert f"{top}/**/Cargo.toml" in keys
+
+
+def test_only_the_linker_strips_a_macos_wheel() -> None:
+    # rustc's own strip misaligns the string table macOS 27 maps, about half
+    # the time (scripts/check_macho_alignment.py), and `maturin --strip` turns
+    # it back on over the profile.
+    profile = _toml(CRATE_DIR / "Cargo.toml")["profile"]["release"]
+    assert profile["strip"] == "none"
+    jobs = yaml.safe_load(WHEELS_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    steps = jobs["macos"]["steps"]
+    (build,) = [i for i, s in enumerate(steps) if "maturin build" in s.get("run", "")]
+    assert "--strip" not in steps[build]["run"]
+    (checked,) = [
+        i
+        for i, s in enumerate(steps)
+        if "scripts/check_macho_alignment.py" in s.get("run", "")
+    ]
+    (upload,) = [
+        i for i, s in enumerate(steps) if "upload-artifact" in s.get("uses", "")
+    ]
+    assert build < checked < upload
+
+
+def test_each_macos_wheel_is_tested_on_its_own_architecture() -> None:
+    jobs = yaml.safe_load(WHEELS_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    tested = {
+        entry["wheel"]: entry["os"]
+        for entry in jobs["test"]["strategy"]["matrix"]["include"]
+        if entry["wheel"].endswith("-apple-darwin")
+    }
+    assert tested == {
+        "aarch64-apple-darwin": "macos-15",
+        "x86_64-apple-darwin": "macos-15-intel",
+    }

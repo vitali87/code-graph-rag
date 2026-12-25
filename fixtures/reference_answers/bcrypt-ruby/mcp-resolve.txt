@@ -1,0 +1,12 @@
+> tools/call resolve {"target": "hash_secret"}
+isError: false
+--- text
+[
+  {
+    "label": "Function",
+    "qualified_name": "bcrypt-ruby.lib.bcrypt.engine_rb.hash_secret",
+    "path": "lib/bcrypt/engine.rb",
+    "start_line": 55,
+    "end_line": 78
+  }
+]

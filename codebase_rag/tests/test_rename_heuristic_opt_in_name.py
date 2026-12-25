@@ -70,9 +70,7 @@ def _mcp_refusal(repo: tuple[Path, RecordedGraph]) -> str:
     ingestor = MagicMock()
     ingestor.fetch_all = graph.fetch_all
     with patch("codebase_rag.mcp.tools.load_parsers", return_value=({}, {})):
-        registry = MCPToolsRegistry(
-            project_root=str(root), ingestor=ingestor, cypher_gen=MagicMock()
-        )
+        registry = MCPToolsRegistry(project_root=str(root), ingestor=ingestor)
     result = registry._run_rename(
         graph.project, f"{graph.project}.pkg.util.lonely", "alone", False, True
     )

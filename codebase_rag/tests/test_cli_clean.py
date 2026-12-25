@@ -112,20 +112,6 @@ class TestCleanWithoutUpdateGraph:
         assert result.exit_code == 0, result.output
         mock_updater.assert_not_called()
 
-    def test_clean_alone_skips_model_validation(
-        self,
-        mock_memgraph_connect: MagicMock,
-        tmp_path: Path,
-    ) -> None:
-        with patch("codebase_rag.cli._update_and_validate_models") as mock_validate:
-            result = runner.invoke(
-                app,
-                ["start", "--clean", "--repo-path", str(tmp_path)],
-            )
-
-        assert result.exit_code == 0, result.output
-        mock_validate.assert_not_called()
-
     def test_clean_alone_shows_clean_done_message(
         self,
         mock_memgraph_connect: MagicMock,

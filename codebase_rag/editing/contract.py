@@ -907,6 +907,7 @@ def measure(
         declared_renames=frozenset(declared_renames),
         reshaped_renames=frozenset(reshaped_renames),
         base_source=_transaction_base_source(repo_root, tx_id) if tx_id else None,
+        include_generated=True,
         snapshot_observer=snapshot_observer,
     )
 

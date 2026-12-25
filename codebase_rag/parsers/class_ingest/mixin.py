@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from bisect import bisect_left, bisect_right
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -55,6 +55,7 @@ from ..parameter_nodes import PendingParameterType, csharp_call_shape
 from ..php import namespaces as php_namespaces
 from ..py import (
     external_stdlib_base_method_names,
+    python_star_sources,
     resolve_class_name,
     under_type_checking,
 )
@@ -507,6 +508,41 @@ class ClassIngestMixin:
         return (
             self._resolve_base_name(name, module_qn, language) or f"{module_qn}.{name}"
         )
+
+    def _parse_time_resolver(
+        self, class_qn: str, module_qn: str, language: cs.SupportedLanguage
+    ) -> Callable[[str, str], str]:
+        """How the bases of `class_qn` are resolved while files are parsed."""
+        if language != cs.SupportedLanguage.PYTHON:
+            return partial(self._resolve_to_qn, language=language)
+        scope = class_qn.rpartition(cs.SEPARATOR_DOT)[0]
+        return partial(
+            self._resolve_python_base_head,
+            scope_qn=scope if scope != module_qn else None,
+        )
+
+    def _resolve_python_base_head(
+        self, name: str, module_qn: str, scope_qn: str | None
+    ) -> str:
+        """Where the first name of a Python base leads, `module.name` when only
+        the pass after parsing can say.
+
+        A class nested in another looks its bases up in that one's body first,
+        ahead of what the module binds or imports. A star import's source may
+        not be parsed yet, and a base bound now is kept, so a name only a star
+        can bind waits.
+        """
+        kinds = bt.base_target_kinds(cs.SupportedLanguage.PYTHON)
+        if scope_qn is not None:
+            nested = f"{scope_qn}{cs.SEPARATOR_DOT}{name}"
+            if self.function_registry.get(nested) in kinds:
+                return nested
+        import_map = self.import_processor.import_mapping.get(module_qn)
+        if import_map and name in import_map:
+            return import_map[name]
+        if not import_map or python_star_sources(module_qn, self.import_processor):
+            return f"{module_qn}{cs.SEPARATOR_DOT}{name}"
+        return self._resolve_to_qn(name, module_qn, cs.SupportedLanguage.PYTHON)
 
     def _resolve_base_name(
         self, name: str, module_qn: str, language: cs.SupportedLanguage | None
@@ -1042,7 +1078,7 @@ class ClassIngestMixin:
         return False
 
     def _resolve_csharp_scoped_base(self, entry: DeferredInherit) -> str | None:
-        if entry.written_ref is None:
+        if entry.language != cs.SupportedLanguage.CSHARP or entry.written_ref is None:
             return None
         return bt.resolve_csharp_scoped_base(
             entry.written_ref,
@@ -1105,8 +1141,25 @@ class ClassIngestMixin:
         """
         if entry.language not in cs.JS_TS_LANGUAGES:
             return None
+        written = entry.written_ref or ""
+        head = written.partition(cs.SEPARATOR_DOT)[0]
+        is_member = bool(
+            head
+            and (
+                self.import_processor.is_js_member_import(entry.module_qn, head)
+                or (
+                    cs.SEPARATOR_DOT in written
+                    and self.import_processor.binds_js_whole_module(
+                        entry.module_qn, head
+                    )
+                )
+            )
+        )
         followed = self.import_processor.follow_js_reexports(
-            entry.parent_qn, self.module_qn_to_file_path, self.function_registry
+            entry.parent_qn,
+            self.module_qn_to_file_path,
+            self.function_registry,
+            member=is_member,
         )
         # A subclass may take the base's declared name (hono's `Hono extends
         # HonoBase`); a chain ending on the child itself names no base.
@@ -1270,8 +1323,15 @@ class ClassIngestMixin:
         # member is what the barrel EXPORTS under that name, followed on to
         # its declaring module. A name the barrel only imports for its own
         # use is no member: tsc rejects `implements r.Router` then.
+        head = raw_name.partition(cs.SEPARATOR_DOT)[0]
+        is_member = self.import_processor.is_js_member_import(
+            entry.module_qn, head
+        ) or self.import_processor.binds_js_whole_module(entry.module_qn, head)
         member = self.import_processor.follow_js_reexports(
-            candidate, self.module_qn_to_file_path, self.function_registry
+            candidate,
+            self.module_qn_to_file_path,
+            self.function_registry,
+            member=is_member,
         )
         if (
             member == entry.child_qn
@@ -1373,9 +1433,13 @@ class ClassIngestMixin:
         self, entry: DeferredInherit, resolved: tuple[str, bool] | None
     ) -> tuple[str, bool] | None:
         # The name lookup finds `PB` or `PB<T>`, whichever it meets first; the
-        # base's written arity picks the one C# binds (issue #2579). Only a C#
-        # base carries a written ref.
-        if resolved is None or resolved[1] or entry.written_ref is None:
+        # base's written arity picks the one C# binds (issue #2579).
+        if (
+            entry.language != cs.SupportedLanguage.CSHARP
+            or resolved is None
+            or resolved[1]
+            or entry.written_ref is None
+        ):
             return resolved
         arity = csharp_utils.split_type_ref(entry.written_ref)[1]
         twin = self._csharp_arity_index().twin(resolved[0], arity)
@@ -1693,7 +1757,7 @@ class ClassIngestMixin:
             self.class_inheritance,
             self.ingestor,
             self.import_processor,
-            partial(self._resolve_to_qn, language=language),
+            self._parse_time_resolver(class_qn, module_qn, language),
             self.function_registry,
             self.interface_implementers,
             defer_cpp_inherits=self._deferred_cpp_inherits,
@@ -1799,7 +1863,12 @@ class ClassIngestMixin:
         class_props: PropertyDict,
         module_qn: str,
     ) -> None:
-        if language == cs.SupportedLanguage.PHP:
+        if (
+            language == cs.SupportedLanguage.SCALA
+            and class_node.type == cs.TS_SCALA_OBJECT_DEFINITION
+        ):
+            class_props[cs.KEY_KIND] = cs.SCALA_OBJECT_KIND
+        elif language == cs.SupportedLanguage.PHP:
             self._record_php_namespace(
                 class_node, class_props, class_name, class_qn, module_qn
             )

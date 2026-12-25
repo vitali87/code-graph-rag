@@ -47,7 +47,6 @@ from codebase_rag.cli import app
 from codebase_rag.cli_help import CLICommandName
 from codebase_rag.config import AppConfig, settings
 from codebase_rag.mcp import tools as mcp_tools
-from codebase_rag.tools import semantic_search
 from codec import schema_pb2
 
 PROJECT_ROOT = Path(__file__).parent.parent
@@ -376,7 +375,6 @@ def _extras(semantic: bool, ast_grep: bool) -> Generator[None]:
     with (
         patch.object(mcp_tools, "has_semantic_dependencies", lambda: semantic),
         patch.object(mcp_tools, "has_ast_grep", lambda: ast_grep),
-        patch.object(semantic_search, "create_semantic_search_tool", MagicMock()),
         patch.object(settings, "MCP_READ_ONLY", False),
     ):
         yield
@@ -384,9 +382,7 @@ def _extras(semantic: bool, ast_grep: bool) -> Generator[None]:
 
 def _served_tools(*, semantic: bool, ast_grep: bool) -> dict[str, td.JsonValue]:
     with _extras(semantic, ast_grep), tempfile.TemporaryDirectory() as root:
-        registry = mcp_tools.MCPToolsRegistry(
-            project_root=root, ingestor=MagicMock(), cypher_gen=MagicMock()
-        )
+        registry = mcp_tools.MCPToolsRegistry(project_root=root, ingestor=MagicMock())
         return {
             # A JSON round trip types the schema as the JSON it is.
             str(schema.name): json.loads(json.dumps(schema.inputSchema))

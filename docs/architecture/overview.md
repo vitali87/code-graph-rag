@@ -17,39 +17,36 @@ A Tree-sitter based parsing system that analyses codebases and ingests data into
 - Supports 13 programming languages with a unified graph schema (plus Scala in development)
 - Handles complex patterns like nested functions, class hierarchies, and cross-module calls
 
-### 2. RAG System (`codebase_rag/`)
+### 2. Query, Refactoring, and MCP Layer (`codebase_rag/`)
 
-An interactive CLI for querying the stored knowledge graph.
+Deterministic graph queries, semantic search, and graph-verified code edits exposed over the CLI, Python SDK, and MCP.
 
-- Translates natural language questions into Cypher queries
-- Retrieves source code snippets for found elements
-- Supports AI-powered code editing with AST-based targeting
-- Provides code optimisation with interactive approval workflow
+- Runs deterministic graph queries (resolve, definition, callers, callees, implementors, overrides, importers, tests-reaching, shortest path, read-only Cypher)
+- Retrieves source code snippets and token-budgeted context slices
+- Supports graph-verified refactoring (rename, change-signature, move, extract, inline, symbol CRUD) and AST-based surgical editing
+- Exposes all tools over an MCP server for Claude Code and other external AI assistants
 
 ## Data Flow
 
 ```
-Source Code → Tree-sitter Parser → AST Analysis → Memgraph Knowledge Graph
-                                                          ↓
-User Query → AI Model (Cypher Gen) → Cypher Query → Graph Results → Response
+Source Code → Tree-sitter Parser → AST Analysis → Knowledge Graph
+                                                         ↓
+CLI / SDK / MCP Client → Graph & Refactoring Tools → Results / Safe Edits
 ```
 
 ![cgr start --update-graph running the parser passes over pallets/jinja into Memgraph, then cgr stats counting the stored nodes and relationships](../assets/demos/overview-data-flow.gif)
-
-*The ingestion half of the flow; the query half needs an LLM provider.*
 
 ## Key Dependencies
 
 | Dependency | Purpose |
 |-----------|---------|
 | `tree-sitter` | Language-agnostic AST parsing |
-| `pymgclient` | Memgraph database adapter |
-| `pydantic-ai` | Agent framework for LLM integration |
+| `cgr-graph-rs` | Native acceleration and embedded SQLite graph engine |
+| `pymgclient` | Optional Memgraph database adapter (`memgraph` extra) |
 | `pydantic-settings` | Settings management |
 | `mcp` | Model Context Protocol SDK |
 | `typer` | CLI framework |
 | `rich` | Terminal rendering |
-| `prompt-toolkit` | Interactive command line |
 | `diff-match-patch` | Code patching |
 | `watchdog` | Filesystem events monitoring |
 | `huggingface-hub` | UniXcoder model download (`semantic` extra) |

@@ -31,6 +31,7 @@ use std::sync::OnceLock;
 
 use tree_sitter::{Node, Query, QueryCursor, StreamingIterator};
 
+use super::ancestry::Ancestry;
 use super::docs::{self, SiblingIndex};
 use super::exports::Exports;
 use super::syntax as sx;
@@ -136,7 +137,7 @@ const SIGNATURES: [&str; 3] = [
 ];
 /// The parameters a type annotation and a pattern wrap
 /// (`_JS_TS_WRAPPED`, `_TS_TYPED`).
-const WRAPPED_PARAMETERS: [&str; 2] = [sx::REQUIRED_PARAMETER, sx::OPTIONAL_PARAMETER];
+pub(super) const WRAPPED_PARAMETERS: [&str; 2] = [sx::REQUIRED_PARAMETER, sx::OPTIONAL_PARAMETER];
 
 /// The full highlights query text Python compiles for `grammar`
 /// (`_highlights_source`).
@@ -179,6 +180,8 @@ pub struct Reader<'r, 't> {
     pub rules: &'r Rules,
     pub siblings: SiblingIndex<'t>,
     pub exports: Exports<'t>,
+    /// Each node's parent, which the walks out to the module step through.
+    pub ancestry: Ancestry<'t>,
 }
 
 /// A node's start or end row from 1.
@@ -346,13 +349,17 @@ pub mod overloads {
     /// `folded_overload_signatures`: the start bytes of the signatures that
     /// fold into another declaration of their function, block by block.
     pub fn folded<'t>(functions: &[Node<'t>], source: &[u8]) -> HashSet<usize> {
+        // The blocks in the order first met, each once: a scan of those
+        // already met per signature costs a declaration file of many
+        // namespaces the square of their number.
         let mut blocks: Vec<Node<'t>> = Vec::new();
+        let mut seen_blocks: HashSet<usize> = HashSet::new();
         for node in functions {
             if node.kind() != sx::FUNCTION_SIGNATURE {
                 continue;
             }
             if let Some(block) = statement_of(*node).parent() {
-                if !blocks.iter().any(|known| known.id() == block.id()) {
+                if seen_blocks.insert(block.id()) {
                     blocks.push(block);
                 }
             }
@@ -501,7 +508,7 @@ fn positional_params(node: Node<'_>, source: &[u8]) -> Option<Vec<String>> {
 
 /// `_annotation_text`: a node's stripped text, past a type annotation's
 /// colon.
-fn annotation_text(node: Option<Node<'_>>, source: &[u8]) -> String {
+pub(super) fn annotation_text(node: Option<Node<'_>>, source: &[u8]) -> String {
     let Some(node) = node else {
         return String::new();
     };
@@ -583,7 +590,7 @@ fn callable<'t>(node: Node<'t>, name: &str, reader: &Reader<'_, 't>) -> (Propert
         (DOCSTRING, docstring(node, reader)),
         (
             IS_EXPORTED,
-            Value::Bool(reader.exports.is_exported(node, name)),
+            Value::Bool(reader.exports.is_exported(node, name, &reader.ancestry)),
         ),
     ];
     if let Some(params) = positional_params(node, reader.source) {
@@ -614,6 +621,36 @@ pub fn method<'t>(node: Node<'t>, name: &str, reader: &Reader<'_, 't>) -> Proper
     properties
 }
 
+/// A function the module extras register (`module_function_props`): none
+/// of the highlights query's modifiers or decorators, nor the type facts or
+/// decorated start the function pass writes; `name` is the one it is
+/// registered by, which its export is judged by too.
+pub fn module_function<'t>(node: Node<'t>, name: &str, reader: &Reader<'_, 't>) -> Properties {
+    let start = node.start_position();
+    let (name_line, name_column) = name_start(node);
+    let mut properties = vec![
+        (NAME, Value::Text(name.to_owned())),
+        (MODIFIERS, Value::List(Vec::new())),
+        (DECORATORS, Value::List(Vec::new())),
+        (START_LINE, line(start.row)),
+        (START_COL, Value::Number(start.column)),
+        (NAME_START_LINE, Value::Number(name_line)),
+        (NAME_START_COL, Value::Number(name_column)),
+        (END_LINE, line(node.end_position().row)),
+        (DOCSTRING, docstring(node, reader)),
+        (
+            IS_EXPORTED,
+            Value::Bool(reader.exports.is_exported(node, name, &reader.ancestry)),
+        ),
+    ];
+    if let Some(params) = positional_params(node, reader.source) {
+        properties.push((POSITIONAL_PARAMS, Value::List(params)));
+    }
+    fingerprint(node, reader.rules, &mut properties);
+    properties.push(anchor(node, &[], reader));
+    properties
+}
+
 /// `_method_is_property`'s JS/TS rule: a `method_definition` with the `get`
 /// keyword among its own children.
 fn is_getter(node: Node<'_>) -> bool {
@@ -636,7 +673,7 @@ pub fn declaration<'t>(node: Node<'t>, name: &str, reader: &Reader<'_, 't>) -> P
         (DOCSTRING, docstring(node, reader)),
         (
             IS_EXPORTED,
-            Value::Bool(reader.exports.is_exported(node, name)),
+            Value::Bool(reader.exports.is_exported(node, name, &reader.ancestry)),
         ),
     ];
     properties.push(anchor(node, &decorators, reader));

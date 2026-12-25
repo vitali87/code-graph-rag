@@ -392,3 +392,283 @@ def test_binding_scan_is_not_repeated_per_construction(
         f"{project}.m.Box.bump": cs.EdgeResolution.EXACT
     }
     assert scanned.call_count <= 10 * n, scanned.call_count
+
+
+@pytest.mark.parametrize(
+    ("ext", "declaration", "binding", "type_args"),
+    [
+        (
+            "ts",
+            "export class Circle<T> { area() { return 3 } }",
+            'import * as shapes from "./shapes";',
+            "<number>",
+        ),
+        (
+            "js",
+            "class Circle { area() { return 3 } }\nmodule.exports = { Circle };",
+            'const shapes = require("./shapes");',
+            "",
+        ),
+    ],
+    ids=["typescript", "commonjs"],
+)
+def test_namespace_constructions_type_locals_and_chains(
+    temp_repo: Path,
+    mock_ingestor: MagicMock,
+    ext: str,
+    declaration: str,
+    binding: str,
+    type_args: str,
+) -> None:
+    project = _index(
+        temp_repo / "namespace",
+        {
+            f"shapes.{ext}": declaration,
+            f"app.{ext}": f"""{binding}
+class Circle {{ area() {{ return 1 }} }}
+function local() {{ const c = new shapes.Circle{type_args}(); return c.area(); }}
+function chain() {{ return new shapes.Circle{type_args}().area(); }}
+function parens() {{ return (new shapes.Circle{type_args}()).area(); }}
+function shadow(shapes) {{ return new shapes.Circle().area(); }}
+function deep() {{ return new shapes.sub.Circle().area(); }}
+""",
+        },
+        mock_ingestor,
+    )
+    for name in ("local", "chain", "parens"):
+        assert _callees(mock_ingestor, f"{project}.app.{name}") == {
+            f"{project}.shapes.Circle.area": cs.EdgeResolution.EXACT
+        }, name
+    for name in ("shadow", "deep"):
+        assert not _callees(mock_ingestor, f"{project}.app.{name}"), name
+
+
+def test_namespace_class_reexport_and_missing_member(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    project = _index(
+        temp_repo / "barrel",
+        {
+            "shape.ts": "export class Circle { area() { return 3 } }",
+            "index.ts": 'export { Circle as Round } from "./shape";',
+            "app.ts": """import * as ns from "./index";
+class Round { area() { return 0 } }
+export function use() { const value = new ns.Round(); return value.area(); }
+export function unknown() { return new ns.Missing().area(); }
+""",
+        },
+        mock_ingestor,
+    )
+    assert _callees(mock_ingestor, f"{project}.app.use") == {
+        f"{project}.shape.Circle.area": cs.EdgeResolution.EXACT
+    }
+    assert not _callees(mock_ingestor, f"{project}.app.unknown")
+
+
+def test_namespace_construction_respects_module_block_and_scope_shadows(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # Greptile P1, PR #4154: block/loop/catch/static-block bindings at module
+    # level shadow the namespace import both directly and inside nested fns.
+    project = _index(
+        temp_repo / "block_shadow",
+        {
+            "shapes.ts": "export class Circle { area() { return 3 } }",
+            "app.ts": """import * as shapes from "./shapes";
+class Other { area() { return 9 } }
+{
+  const shapes = { Circle: Other };
+  new shapes.Circle().area();
+  function nestedInBlock() { return new shapes.Circle().area(); }
+}
+try {
+  throw new Error("x");
+} catch (shapes) {
+  new shapes.Circle().area();
+}
+for (const shapes of [{ Circle: Other }]) {
+  new shapes.Circle().area();
+}
+class Holder {
+  static {
+    const shapes = { Circle: Other };
+    new shapes.Circle().area();
+  }
+}
+export function unshadowed() { return new shapes.Circle().area(); }
+""",
+        },
+        mock_ingestor,
+    )
+    assert not _callees(mock_ingestor, f"{project}.app")
+    assert not _callees(mock_ingestor, f"{project}.app.nestedInBlock")
+    assert not _callees(mock_ingestor, f"{project}.app.Holder")
+    assert _callees(mock_ingestor, f"{project}.app.unshadowed") == {
+        f"{project}.shapes.Circle.area": cs.EdgeResolution.EXACT
+    }
+
+
+def test_namespace_construction_skips_private_and_unexported_decoy_classes(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # Greptile P1, PR #4154: a barrel's private (or only-aliased) class must
+    # neither hide an `export *` class nor resolve as a namespace member.
+    project = _index(
+        temp_repo / "private_decoy",
+        {
+            "shape.ts": "export class Circle { area() { return 3 } }",
+            "star_private.ts": """class Circle { area() { return 0 } }
+export * from "./shape";
+""",
+            "star_aliased.ts": """class Circle { area() { return 0 } }
+export { Circle as LocalAlias };
+export * from "./shape";
+""",
+            "private_only.ts": """class Circle { area() { return 0 } }
+export const ok = 1;
+""",
+            "aliased_only.ts": """class Circle { area() { return 0 } }
+export { Circle as LocalAlias };
+""",
+            "app.ts": """import * as sp from "./star_private";
+import * as sa from "./star_aliased";
+import * as po from "./private_only";
+import * as ao from "./aliased_only";
+export function fromStarPrivate() { return new sp.Circle().area(); }
+export function fromStarAliased() { return new sa.Circle().area(); }
+export function fromStarAliasName() { return new sa.LocalAlias().area(); }
+export function fromPrivateOnly() { return new po.Circle().area(); }
+export function fromAliasedOnlyWrongName() { return new ao.Circle().area(); }
+export function fromAliasedOnlyRightName() { return new ao.LocalAlias().area(); }
+""",
+        },
+        mock_ingestor,
+    )
+    assert _callees(mock_ingestor, f"{project}.app.fromStarPrivate") == {
+        f"{project}.shape.Circle.area": cs.EdgeResolution.EXACT
+    }
+    assert _callees(mock_ingestor, f"{project}.app.fromStarAliased") == {
+        f"{project}.shape.Circle.area": cs.EdgeResolution.EXACT
+    }
+    assert _callees(mock_ingestor, f"{project}.app.fromStarAliasName") == {
+        f"{project}.star_aliased.Circle.area": cs.EdgeResolution.EXACT
+    }
+    assert not _callees(mock_ingestor, f"{project}.app.fromPrivateOnly")
+    assert not _callees(mock_ingestor, f"{project}.app.fromAliasedOnlyWrongName")
+    assert _callees(mock_ingestor, f"{project}.app.fromAliasedOnlyRightName") == {
+        f"{project}.aliased_only.Circle.area": cs.EdgeResolution.EXACT
+    }
+
+
+def test_block_and_function_require_imports_are_not_treated_as_shadows(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # Greptile P1, PR #4154: a block- or function-scoped `require()` supplying
+    # the recorded import must not count as a shadow of itself, while an inner
+    # non-import redeclaration still shadows it.
+    project = _index(
+        temp_repo / "block_require",
+        {
+            "shapes.js": "class Circle { area() { return 3 } }\nmodule.exports = { Circle };",
+            "block_app.js": """class Fake { area() { return 0 } }
+{
+  const shapes = require("./shapes");
+  new shapes.Circle().area();
+}
+""",
+            "block_shadow_app.js": """class Fake { area() { return 0 } }
+{
+  const shapes = require("./shapes");
+  {
+    const shapes = { Circle: Fake };
+    new shapes.Circle().area();
+  }
+}
+""",
+            "fn_app.js": """function run() {
+  const shapes = require("./shapes");
+  return new shapes.Circle().area();
+}
+""",
+        },
+        mock_ingestor,
+    )
+    assert _callees(mock_ingestor, f"{project}.block_app") == {
+        f"{project}.shapes.Circle.area": cs.EdgeResolution.EXACT
+    }
+    assert not _callees(mock_ingestor, f"{project}.block_shadow_app")
+    assert _callees(mock_ingestor, f"{project}.fn_app.run") == {
+        f"{project}.shapes.Circle.area": cs.EdgeResolution.EXACT
+    }
+
+
+def test_wildcard_barrel_excludes_alias_only_declarations(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # Codex P2, PR #4154: `export * from "./aliased"` must not expose `Circle`
+    # when `./aliased` exports it only as `Alias`, nor cause ambiguity when the
+    # barrel also stars `./real` which actually exports `Circle`.
+    project = _index(
+        temp_repo / "wildcard_alias",
+        {
+            "aliased.ts": "class Circle { area() { return 0 } }\nexport { Circle as Alias };\n",
+            "real.ts": "export class Circle { area() { return 7 } }\n",
+            "barrel_only.ts": 'export * from "./aliased";\n',
+            "barrel_both.ts": 'export * from "./aliased";\nexport * from "./real";\n',
+            "barrel_named.ts": 'export { Circle } from "./aliased";\n',
+            "app.ts": """import * as only from "./barrel_only";
+import * as both from "./barrel_both";
+import * as named from "./barrel_named";
+export function missingThroughStar() { return new only.Circle().area(); }
+export function aliasThroughStar() { return new only.Alias().area(); }
+export function realThroughDualStar() { return new both.Circle().area(); }
+export function invalidNamedReexport() { return new named.Circle().area(); }
+""",
+        },
+        mock_ingestor,
+    )
+    assert not _callees(mock_ingestor, f"{project}.app.missingThroughStar")
+    assert _callees(mock_ingestor, f"{project}.app.aliasThroughStar") == {
+        f"{project}.aliased.Circle.area": cs.EdgeResolution.EXACT
+    }
+    assert _callees(mock_ingestor, f"{project}.app.realThroughDualStar") == {
+        f"{project}.real.Circle.area": cs.EdgeResolution.EXACT
+    }
+    assert not _callees(mock_ingestor, f"{project}.app.invalidNamedReexport")
+
+
+def test_script_globals_and_shadowed_require_do_not_expose_constructors(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    project = _index(
+        temp_repo / "script_and_shadowed_require",
+        {
+            "script.js": "class Secret { run() { return 1; } }\n",
+            "real.js": "class Circle { area() { return 7; } }\nmodule.exports = { Circle };\n",
+            "barrel.ts": 'export * from "./script";\n',
+            "app.js": """const script = require("./script");
+function fromScript() { return new script.Secret().run(); }
+function withParamRequire(require) {
+  const real = require("./real");
+  return new real.Circle().area();
+}
+function withLocalRequire() {
+  function require(id) { return { Circle: class { area() { return 0; } } }; }
+  const real = require("./real");
+  return new real.Circle().area();
+}
+""",
+            "ts_app.ts": """import * as barrel from "./barrel";
+export function fromBarrel() { return new barrel.Secret().run(); }
+""",
+        },
+        mock_ingestor,
+    )
+    assert not _callees(mock_ingestor, f"{project}.app.fromScript")
+    assert not _callees(mock_ingestor, f"{project}.ts_app.fromBarrel")
+    assert f"{project}.real.Circle.area" not in _callees(
+        mock_ingestor, f"{project}.app.withParamRequire"
+    )
+    assert f"{project}.real.Circle.area" not in _callees(
+        mock_ingestor, f"{project}.app.withLocalRequire"
+    )

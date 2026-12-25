@@ -113,7 +113,9 @@ def follow_reexports(
     # until a registered symbol is reached, guarding against cycles.
     # `python_stars` gives `from mod import *` Python's own binding rules,
     # which Python callers ask for by passing it.
-    if qn in function_registry:
+    if qn in function_registry and (
+        python_stars is None or python_stars.runtime_exports is None
+    ):
         return qn
     return _ImportMapWalk(import_mapping, function_registry, python_stars).follow(qn)[0]
 
@@ -180,26 +182,45 @@ class _ImportMapWalk:
         current = qn
         entered: list[str] = []
         cut = False
-        while current and current not in self._registry and cs.SEPARATOR_DOT in current:
+        while current and cs.SEPARATOR_DOT in current:
             if current in self._settled:
                 current = self._settled[current]
+                break
+            registered = current in self._registry
+            if registered and not self._python_may_rebind(current):
                 break
             if current in self._path:
                 cut = True
                 break
             self._path.add(current)
             entered.append(current)
-            following, star_cut = self._step(current)
-            cut = cut or star_cut
+            following, step_cut = self._step(current)
+            cut |= step_cut
             if not following or following == current:
+                if registered:
+                    self._shadowed.discard(current)
                 break
             current = following
+        self._leave(entered, current, cut)
+        return current, cut
+
+    def _python_may_rebind(self, definition_qn: str) -> bool:
+        """Whether the definition's module is one whose last bindings are
+        known: a later import may have taken the name from it."""
+        stars = self._python_stars
+        if stars is None or stars.runtime_exports is None:
+            return False
+        module_qn = definition_qn.rpartition(cs.SEPARATOR_DOT)[0]
+        return stars.runtime_exports.get(module_qn) is not None
+
+    def _leave(self, entered: list[str], current: str, cut: bool) -> None:
+        """Take the names one walk entered off the path, settled unless a
+        cycle cut it."""
         self._path.difference_update(entered)
         if current in self._shadowed:
             self._shadowed.update(entered)
         if not cut:
             self._settled.update(dict.fromkeys(entered, current))
-        return current, cut
 
     def _step(self, current: str) -> tuple[str | None, bool]:
         module_qn, _, name = current.rpartition(cs.SEPARATOR_DOT)

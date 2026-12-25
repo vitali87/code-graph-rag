@@ -89,3 +89,21 @@ GO_ENGINE_MEMBER_LABELS = frozenset({NodeLabel.PARAMETER, NodeLabel.FIELD})
 GO_ENGINE_MEMBER_RELATIONSHIPS = frozenset(
     {RelationshipType.HAS_PARAMETER, RelationshipType.HAS_FIELD}
 )
+# What Python's pass 2 and stage 6 write for a JS/TS file that the Rust
+# engine's rows replace while the family is on the engine (js_ts_engine.py):
+# the file's Module, each definition's node and what contains each of them,
+# as for Go, with JS/TS's enums; and the module extras' prototype INHERITS and
+# the CALLS an invoked `module.exports = function` makes at load.
+JS_TS_ENGINE_DEFINITION_LABELS = GO_ENGINE_DEFINITION_LABELS | {NodeLabel.ENUM}
+JS_TS_ENGINE_DEFINITION_RELATIONSHIPS = GO_ENGINE_DEFINITION_RELATIONSHIPS | {
+    RelationshipType.INHERITS,
+    RelationshipType.CALLS,
+}
+# And the members the `parameters`, `fields` and `enum_variants` capture
+# groups ask pass 2 for, which the engine's rows replace too: each callable's
+# Parameter nodes, each class's and interface's Field nodes and each
+# TypeScript enum's EnumVariant nodes, and what declares each.
+JS_TS_ENGINE_MEMBER_LABELS = GO_ENGINE_MEMBER_LABELS | {NodeLabel.ENUM_VARIANT}
+JS_TS_ENGINE_MEMBER_RELATIONSHIPS = GO_ENGINE_MEMBER_RELATIONSHIPS | {
+    RelationshipType.HAS_VARIANT
+}

@@ -1,0 +1,15 @@
+[
+  {"name": "stats", "cli": ["stats", "--project", "bcrypt-ruby"]},
+  {"name": "graph-resolve", "cli": ["graph", "resolve", "hash_secret", "--project", "bcrypt-ruby"]},
+  {"name": "graph-callers", "cli": ["graph", "callers", "bcrypt-ruby.ext.mri.crypt_blowfish.BF_crypt", "--project", "bcrypt-ruby"]},
+  {"name": "graph-definition", "cli": ["graph", "definition", "bcrypt-ruby.lib.bcrypt.engine_rb.hash_secret", "--project", "bcrypt-ruby", "--repo-path", "<root>"]},
+  {"name": "graph-definition-other-language", "cli": ["graph", "definition", "bcrypt-ruby.ext.jruby.bcrypt_jruby.BCrypt.BCrypt.hashpw(String,String)", "--project", "bcrypt-ruby", "--repo-path", "<root>"]},
+  {"name": "graph-callers-unknown-target", "cli": ["graph", "callers", "bcrypt-ruby.no_such_function", "--project", "bcrypt-ruby"]},
+  {"name": "dead-code", "cli": ["dead-code", "--project", "bcrypt-ruby"]},
+  {"name": "mcp-resolve", "tool": "resolve", "arguments": {"target": "hash_secret"}},
+  {"name": "mcp-callees", "tool": "callees", "arguments": {"qualified_name": "bcrypt-ruby.ext.mri.crypt_blowfish._crypt_blowfish_rn"}},
+  {"name": "mcp-context", "tool": "context", "arguments": {"target": "bcrypt-ruby.ext.mri.crypt_blowfish._crypt_blowfish_rn", "budget_tokens": 1500}},
+  {"name": "mcp-find-duplicate-code", "tool": "find_duplicate_code"},
+  {"name": "mcp-structural-search", "tool": "structural_search", "arguments": {"pattern": "hashpw($$$ARGS)", "language": "java"}},
+  {"name": "mcp-list-directory", "tool": "list_directory", "arguments": {"directory_path": "ext"}}
+]

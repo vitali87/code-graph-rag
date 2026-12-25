@@ -1,0 +1,18 @@
+$ cgr -q graph definition bcrypt-ruby.lib.bcrypt.engine_rb.hash_secret --project bcrypt-ruby --repo-path '<root>'
+status: 0
+--- stdout
+{
+  "decorators": [],
+  "docstring": null,
+  "end_line": 78,
+  "found": true,
+  "label": "Function",
+  "name": "hash_secret",
+  "name_line": 55,
+  "path": "lib/bcrypt/engine.rb",
+  "qualified_name": "bcrypt-ruby.lib.bcrypt.engine_rb.hash_secret",
+  "source": "def self.hash_secret(secret, salt, _ = nil)\n      unless _.nil?\n        warn \"[DEPRECATION] Passing the third argument to \" \\\n             \"`BCrypt::Engine.hash_secret` is deprecated. \" \\\n             \"Please do not pass the third argument which \" \\\n             \"is currently not used.\"\n      end\n\n      if valid_secret?(secret)\n        if valid_salt?(salt)\n          if RUBY_PLATFORM == \"java\"\n            Java.bcrypt_jruby.BCrypt.hashpw(secret.to_s.to_java_bytes, salt.to_s)\n          else\n            secret = secret.to_s\n            secret = secret.byteslice(0, MAX_SECRET_BYTESIZE) if secret && secret.bytesize > MAX_SECRET_BYTESIZE\n            __bc_crypt(secret, salt)\n          end\n        else\n          raise Errors::InvalidSalt.new(\"invalid salt\")\n        end\n      else\n        raise Errors::InvalidSecret.new(\"invalid secret\")\n      end\n    end",
+  "start_col": null,
+  "start_line": 55
+}
+--- stderr

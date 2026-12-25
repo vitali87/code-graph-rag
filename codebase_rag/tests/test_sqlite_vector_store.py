@@ -8,6 +8,7 @@ vector size differs from the configured one.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 from collections.abc import Generator, Iterator, Sequence
@@ -332,6 +333,88 @@ class TestFailures:
             assert vs.store_embedding_batch(_PROJECT, []) == 0
 
         logger.warning.assert_called()
+
+
+class TestDeletingWithoutTheClient:
+    """An install without sqlite-vec can delete a project another install
+    embedded into the same CGR_HOME. It cannot delete the vectors, so it must
+    not say they are gone: `cgr prune` then reported success, and with the
+    project out of the graph no later prune found them."""
+
+    @pytest.fixture(params=["not installed", "not loadable"])
+    def no_client(
+        self, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        installed = request.param == "not loadable"
+        monkeypatch.setattr(vs, "has_sqlite_vec", lambda: installed)
+        monkeypatch.setattr(vs, "sqlite_vec_loadable", lambda: False)
+
+    @pytest.fixture
+    def stored(self) -> None:
+        _store(_PROJECT, [(1, [1.0, 0.0, 0.0, 0.0], _fn("pkg.a"))])
+        vs.close_vector_store_client()
+
+    @pytest.mark.usefixtures("stored", "no_client")
+    def test_vectors_left_behind_are_reported(self, store_path: Path) -> None:
+        assert vs.delete_project_embeddings(_PROJECT, [1]) is False
+        assert _rows(store_path) == [(_PROJECT, 1, "pkg.a")]
+
+    @pytest.mark.usefixtures("stored", "no_client")
+    def test_a_project_with_no_vectors_is_clean(self) -> None:
+        assert vs.delete_project_embeddings("other", [2]) is True
+
+    @pytest.mark.usefixtures("no_client")
+    def test_an_install_that_never_embedded_is_clean(self, store_path: Path) -> None:
+        assert vs.delete_project_embeddings(_PROJECT, [1]) is True
+        assert not store_path.exists()
+
+    @pytest.mark.usefixtures("no_client")
+    def test_a_file_without_a_collection_is_clean(self, store_path: Path) -> None:
+        store_path.parent.mkdir(parents=True)
+        with closing(sqlite3.connect(store_path)) as conn:
+            conn.execute("CREATE TABLE cgr_vector_meta(name TEXT, value TEXT)")
+
+        assert vs.delete_project_embeddings(_PROJECT, [1]) is True
+
+    @pytest.mark.usefixtures("no_client")
+    def test_an_unreadable_file_is_not_called_clean(self, store_path: Path) -> None:
+        store_path.parent.mkdir(parents=True)
+        store_path.write_bytes(b"not a database" * 100)
+
+        assert vs.delete_project_embeddings(_PROJECT, [1]) is False
+
+    @pytest.mark.usefixtures("no_client")
+    def test_a_path_that_cannot_be_checked_does_not_raise(
+        self, store_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Patched, as the suite may run as root, which no permission stops.
+        # Python 3.14's Path.is_file answers False here instead of raising.
+        real_stat = Path.stat
+
+        def stat(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+            if path == store_path:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_stat(path, follow_symlinks=follow_symlinks)
+
+        monkeypatch.setattr(Path, "stat", stat)
+        monkeypatch.setattr(Path, "is_file", lambda path: False)
+
+        assert vs.delete_project_embeddings(_PROJECT, [1]) is False
+
+    @pytest.mark.parametrize(
+        ("backend", "client"),
+        [
+            (VectorStoreBackend.QDRANT, "has_qdrant_client"),
+            (VectorStoreBackend.MILVUS, "has_pymilvus"),
+        ],
+    )
+    def test_a_selected_server_store_is_not_called_clean(
+        self, backend: VectorStoreBackend, client: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(vs.settings, "VECTOR_STORE_BACKEND", backend)
+        monkeypatch.setattr(vs, client, lambda: False)
+
+        assert vs.delete_project_embeddings(_PROJECT, [1]) is False
 
 
 class TestVectorSize:

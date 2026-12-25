@@ -127,6 +127,16 @@ def _direction_compatible(directions: frozenset[str], method: str) -> bool:
 _TEMPLATE_PARAM_RE = re.compile(r"^(\{[^/]+\}|<[^/]+>|:[^/]+)$")
 
 
+def _dynamic_target() -> str:
+    from .io_access.constants import DYNAMIC_TARGET
+
+    return DYNAMIC_TARGET
+
+
+def _is_template_param(segment: str) -> bool:
+    return segment != _dynamic_target() and bool(_TEMPLATE_PARAM_RE.match(segment))
+
+
 def _parse_url(url: str) -> ParseResult | None:
     """Parse a client URL literal, returning None for malformed netlocs/IPv6."""
     try:
@@ -159,6 +169,8 @@ def url_matches_template(url: str, template: str) -> bool:
         return False
     url_segments = [s for s in parsed.path.split("/") if s]
     template_segments = [s for s in template.split("/") if s]
+    if _dynamic_target() in template_segments:
+        return False
     if template_segments and template_segments[0] == UNKNOWN_LEAD_SEGMENT:
         template_segments = template_segments[1:]
         if len(url_segments) < len(template_segments):
@@ -167,7 +179,7 @@ def url_matches_template(url: str, template: str) -> bool:
     elif len(url_segments) != len(template_segments):
         return False
     return all(
-        _TEMPLATE_PARAM_RE.match(expected) or expected == actual
+        _is_template_param(expected) or expected == actual
         for actual, expected in zip(url_segments, template_segments, strict=True)
     )
 
@@ -197,13 +209,17 @@ def url_suffix_match_lead(url: str, template: str) -> str | None:
         return None
     url_segments = [s for s in parsed.path.split("/") if s]
     template_segments = [s for s in template.split("/") if s]
-    if not template_segments or template_segments[0] == UNKNOWN_LEAD_SEGMENT:
+    if (
+        not template_segments
+        or template_segments[0] == UNKNOWN_LEAD_SEGMENT
+        or _dynamic_target() in template_segments
+    ):
         return None
     lead = len(url_segments) - len(template_segments)
     if not 1 <= lead <= _MAX_SUFFIX_LEAD_SEGMENTS:
         return None
     matches = all(
-        _TEMPLATE_PARAM_RE.match(expected) or expected == actual
+        _is_template_param(expected) or expected == actual
         for actual, expected in zip(url_segments[lead:], template_segments, strict=True)
     )
     return "/" + "/".join(url_segments[:lead]) if matches else None
@@ -238,8 +254,12 @@ def template_mount_lead(url: str, template: str) -> str | None:
     """
     url_segments = _anchored_url_segments(url)
     template_segments = [s for s in template.split("/") if s]
-    if not url_segments or (
-        template_segments and template_segments[0] == UNKNOWN_LEAD_SEGMENT
+    if (
+        not url_segments
+        # A marker inside a segment too: an unknown prefix joined to a child
+        # route gives `<dynamic>users`, which is no literal mount.
+        or any(_dynamic_target() in segment for segment in template_segments)
+        or (template_segments and template_segments[0] == UNKNOWN_LEAD_SEGMENT)
     ):
         return None
     lead = len(template_segments) - len(url_segments)
@@ -247,12 +267,12 @@ def template_mount_lead(url: str, template: str) -> str | None:
         return None
     mount = template_segments[:lead]
     tail = template_segments[lead:]
-    if any(_TEMPLATE_PARAM_RE.match(segment) for segment in mount) or all(
-        _TEMPLATE_PARAM_RE.match(segment) for segment in tail
+    if any(_is_template_param(segment) for segment in mount) or all(
+        _is_template_param(segment) for segment in tail
     ):
         return None
     matches = all(
-        _TEMPLATE_PARAM_RE.match(expected) or expected == actual
+        _is_template_param(expected) or expected == actual
         for actual, expected in zip(url_segments, tail, strict=True)
     )
     return "/" + "/".join(mount) if matches else None
@@ -264,12 +284,13 @@ def _has_literal_segment(template: str) -> bool:
     An all-parameter template (``/{id}/``, ``/<path:path>``, or the bare
     root ``/``) matches any URL of the right shape, so linking it to a
     literal URL carries no evidence and only fabricates traces. The
-    unknown-lead marker is not evidence either.
+    unknown-lead and dynamic markers are not evidence either.
     """
+    dynamic = _dynamic_target()
     return any(
-        not _TEMPLATE_PARAM_RE.match(segment)
+        not _is_template_param(segment)
         for segment in template.split("/")
-        if segment and segment != UNKNOWN_LEAD_SEGMENT
+        if segment and segment not in (UNKNOWN_LEAD_SEGMENT, dynamic)
     )
 
 
@@ -369,6 +390,8 @@ def _emit_endpoint(
     label: cs.NodeLabel,
     qualified_name: str,
     identity: str,
+    *,
+    origin: str | None = None,
 ) -> None:
     from .io_access.constants import KEY_KIND, RESOURCE_QN_FORMAT, ResourceKind
 
@@ -388,11 +411,16 @@ def _emit_endpoint(
             KEY_PROJECT: project,
         },
     )
-    ingestor.ensure_relationship_batch(
-        (label, cs.KEY_QUALIFIED_NAME, qualified_name),
-        cs.RelationshipType.EXPOSES,
-        (cs.NodeLabel.RESOURCE, cs.KEY_QUALIFIED_NAME, resource_qn),
-    )
+    handler = (label, cs.KEY_QUALIFIED_NAME, qualified_name)
+    resource = (cs.NodeLabel.RESOURCE, cs.KEY_QUALIFIED_NAME, resource_qn)
+    if origin:
+        ingestor.ensure_relationship_batch(
+            handler, cs.RelationshipType.EXPOSES, resource, properties={origin: True}
+        )
+    else:
+        ingestor.ensure_relationship_batch(
+            handler, cs.RelationshipType.EXPOSES, resource
+        )
 
 
 def _collect_live_resources(

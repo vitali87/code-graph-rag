@@ -54,9 +54,9 @@ REFERENCE_JSON_SEPARATORS = (",", ":")
 REFERENCE_ONLY_EXPECTED = "- {line}"
 REFERENCE_ONLY_ACTUAL = "+ {line}"
 
-# Languages with no repository of their own yet: TSX is the TypeScript
-# grammar's JSX dialect, and the SQL indexer reads only stored routines,
-# which none of the small repositories chosen so far has.
+# Languages no pinned repository is mainly in: TSX is the TypeScript
+# grammar's JSX dialect, and the SQL indexer reads only stored routines.
+# react-native-localize and open-location-code have some of each.
 REFERENCE_EXEMPT_LANGUAGES = frozenset({"tsx", "sql"})
 
 # What the install could parse when the graphs were recorded, kept beside

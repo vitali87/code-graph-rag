@@ -77,6 +77,12 @@ REFERENCE_ANSWERS_NODE_ID_PLACEHOLDER = "<node_id>"
 # `<node_id:QUALIFIED_NAME>` in a case's arguments: that node's row number.
 REFERENCE_ANSWERS_NODE_ID_ARGUMENT = r"<node_id:(?P<qualified_name>[^>]+)>"
 
+# The search hit carries its qualified name next to its database row number.
+REFERENCE_ANSWERS_SEARCH_HIT = (
+    r'(?P<prefix>"qualified_name": "(?P<qualified_name>[^"\\\n]+)",\n +"node_id": )'
+    r"(?P<node_id>[0-9]+)(?=[,\n])"
+)
+
 REFERENCE_ANSWERS_CLI_HEADER = "$ {command}"
 REFERENCE_ANSWERS_MCP_HEADER = "> {method}"
 REFERENCE_ANSWERS_MCP_CALL_HEADER = "> {method} {tool} {arguments}"

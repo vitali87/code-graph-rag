@@ -132,7 +132,8 @@ toolchain is needed, on:
 |---|---|
 | Linux x86_64 and aarch64, glibc 2.17+ | `manylinux2014` |
 | Linux x86_64 and aarch64, musl (Alpine) | `musllinux_1_2` |
-| macOS 10.13+, Intel and Apple silicon | `universal2` |
+| macOS 11+, Apple silicon | `macosx_11_0_arm64` |
+| macOS 10.13+, Intel | `macosx_10_13_x86_64` |
 | Windows x64 | `win_amd64` |
 
 Each wheel is built against Python's stable ABI, so one per platform serves

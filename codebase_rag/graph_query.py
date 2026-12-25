@@ -1,10 +1,9 @@
 """Deterministic graph queries for agents and the `cgr graph` commands.
 
-`query_code_graph` turns natural language into Cypher through an LLM, which
-is the wrong shape for "go to definition" or "find callers": those must be
-exact and repeatable. Everything here is fixed Cypher scoped to one project
-plus client-side walks over the fetched rows, with every result list
-sorted, so the same graph always yields the same JSON (issue #1523).
+"Go to definition" and "find callers" must be exact and repeatable.
+Everything here is fixed Cypher scoped to one project plus client-side walks
+over the fetched rows, with every result list sorted, so the same graph
+always yields the same JSON (issue #1523).
 
 `callers` and `callees` return one row per call SITE: the CALLS edges carry
 the site location from issue #1522, so an agent can jump to, check, or

@@ -193,9 +193,7 @@ async def test_mcp_endpoint_tools_schemas_and_project_guard(tmp_path: Path) -> N
     ingestor = MagicMock()
     ingestor.list_projects.return_value = [P]
     with patch("codebase_rag.mcp.tools.load_parsers", return_value=({}, {})):
-        registry = MCPToolsRegistry(
-            project_root=str(tmp_path), ingestor=ingestor, cypher_gen=MagicMock()
-        )
+        registry = MCPToolsRegistry(project_root=str(tmp_path), ingestor=ingestor)
     schemas = {s.name: s for s in registry.get_tool_schemas()}
     for name in (
         cs.MCPToolName.ENDPOINTS,

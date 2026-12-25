@@ -673,7 +673,7 @@ class PythonWithBindingMixin(_WithBase):
         value the census does not read, so it makes the name unknown
         rather than leaving the earlier type in place (CodeRabbit review
         on #3585). A `case ... as t` alias is kept out of
-        `_binding_targets`, so it is read here."""
+        `binding_targets`, so it is read here."""
         for name in self.binder_names(node):
             census.bind(name, None, node)
         if node.type == cs.TS_PY_AS_PATTERN and node.named_children:

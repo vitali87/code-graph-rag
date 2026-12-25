@@ -24,7 +24,14 @@ from codebase_rag import constants as cs
 from codebase_rag import logs as ls
 from codebase_rag.config import settings
 from codebase_rag.parsers import build_lock
-from codebase_rag.parsers.build_lock import acquire_build_lock, release_build_lock
+from codebase_rag.parsers.build_lock import (
+    CachedArtifact,
+    LockWait,
+    acquire_build_lock,
+    build_cached_artifact,
+    release_build_lock,
+    wait_for_build_lock,
+)
 from codebase_rag.parsers.csharp_frontend import frontend as csharp_fe
 from codebase_rag.parsers.go_frontend import frontend as go_fe
 from codebase_rag.parsers.java_frontend import frontend as java_fe
@@ -174,6 +181,49 @@ def test_legacy_mkdir_lock_reclamation_and_live_guard(
         assert reclaimed is not None, bad_pid
         assert bad_lock.is_file(), bad_pid
         release_build_lock(reclaimed)
+
+
+def test_only_a_wait_whose_tries_run_out_is_timed_out(
+    tmp_path: Path, polls: list[float]
+) -> None:
+    # Of the ways a wait ends without the lock, only a holder that kept it
+    # throughout says nothing of the next run's: its build may well be done
+    # by then. The Go frontend's caller has that run read again what this
+    # one linked by name (#1462); a lock that cannot be created stays so,
+    # and an artifact another worker produced is there.
+    lock = tmp_path / ".build-lock"
+    holder = _spawn_holder(lock)
+    try:
+        ran_out = wait_for_build_lock(lock, lambda: False, tries=2, poll_seconds=0.0)
+        produced = wait_for_build_lock(lock, lambda: True, tries=2, poll_seconds=0.0)
+    finally:
+        holder.kill()
+        holder.wait()
+    blocked = tmp_path / "a-file"
+    blocked.write_text("", encoding=cs.ENCODING_UTF8)
+    refused = wait_for_build_lock(
+        blocked / ".build-lock", lambda: False, tries=2, poll_seconds=0.0
+    )
+
+    assert ran_out == LockWait(None, timed_out=True)
+    assert produced == LockWait(None)
+    assert refused == LockWait(None)
+    assert polls == [0.0, 0.0, 0.0]
+
+
+@pytest.mark.parametrize(
+    ("built", "timed_out"), [(False, False), (None, True)], ids=["fails", "times-out"]
+)
+def test_a_build_that_runs_out_is_told_apart_from_one_that_fails(
+    tmp_path: Path, built: bool | None, timed_out: bool
+) -> None:
+    # A compile that answers None ran out of time, which says nothing of
+    # whether the artifact builds; one that answers False failed.
+    found = build_cached_artifact(
+        tmp_path, tmp_path / "tool", lambda: False, lambda: built, ".build-lock", 1, 0.0
+    )
+
+    assert found == CachedArtifact(None, timed_out=timed_out)
 
 
 def test_toolchain_runs_non_utf8_and_programming_error_handling(

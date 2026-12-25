@@ -1091,10 +1091,8 @@ def member_type_map(type_node: Node) -> dict[str, str]:
 
 
 def _record_parameter_types(member_node: Node, field_types: dict[str, str]) -> None:
-    # A record's positional parameters ARE public properties of
-    # the record type; record them as members so receiver typing
-    # and the delegate-invoke gate see them (`Callback();` on a
-    # record param is Action.Invoke, not a first-party call).
+    # Records expose these as properties. A class or struct needs only
+    # local bindings for receiver and delegate-invocation resolution.
     for pl in member_node.children:
         if pl.type != cs.TS_CSHARP_PARAMETER_LIST:
             continue
@@ -1105,6 +1103,66 @@ def _record_parameter_types(member_node: Node, field_types: dict[str, str]) -> N
             ptype = safe_decode_text(prm.child_by_field_name(cs.FIELD_TYPE))
             if pname and ptype:
                 field_types.setdefault(pname, _stored_member_type(ptype))
+
+
+_INHERITABLE_MODIFIERS = frozenset(
+    {
+        cs.TS_CSHARP_MODIFIER_PUBLIC,
+        cs.TS_CSHARP_MODIFIER_PROTECTED,
+        cs.TS_CSHARP_MODIFIER_INTERNAL,
+    }
+)
+_INHERITABLE_TYPE_NODES = frozenset(
+    {cs.TS_CSHARP_CLASS_DECLARATION, cs.TS_CSHARP_RECORD_DECLARATION}
+)
+
+
+def _is_inheritable_member(member: Node) -> bool:
+    return any(
+        child.type == cs.TS_CSHARP_MODIFIER
+        and safe_decode_text(child) in _INHERITABLE_MODIFIERS
+        for child in member.children
+    )
+
+
+def _member_names(member: Node) -> list[str]:
+    if member.type == cs.TS_CSHARP_PROPERTY_DECLARATION:
+        prop = _property_field(member)
+        return [prop[0]] if prop is not None else []
+    if member.type == cs.TS_CSHARP_FIELD_DECLARATION:
+        return [name for name, _ in _declared_fields(member)]
+    return []
+
+
+def _inheritable_member_names(type_node: Node) -> set[str]:
+    names: set[str] = set()
+    body = type_node.child_by_field_name(cs.FIELD_BODY)
+    for member in body.children if body is not None else ():
+        if _is_inheritable_member(member):
+            names.update(_member_names(member))
+    if type_node.type == cs.TS_CSHARP_RECORD_DECLARATION:
+        record_params: dict[str, str] = {}
+        _record_parameter_types(type_node, record_params)
+        names.update(record_params)
+    return names
+
+
+@lru_cache(maxsize=64)
+def inheritable_members_by_type(
+    root_node: Node,
+) -> Mapping[tuple[str, int], frozenset[str]]:
+    """{(namespace-qualified name, generic arity): accessible inherited member names}."""
+    members: dict[tuple[str, int], set[str]] = {}
+    stack = [root_node]
+    while stack:
+        node = stack.pop()
+        if node.type in _INHERITABLE_TYPE_NODES and (
+            namespaced := namespace_qualified_name(node)
+        ):
+            key = (namespaced, type_parameter_count(node))
+            members.setdefault(key, set()).update(_inheritable_member_names(node))
+        stack.extend(node.named_children)
+    return MappingProxyType({k: frozenset(v) for k, v in members.items()})
 
 
 def build_field_type_map(class_node: Node) -> dict[str, str]:
@@ -1495,6 +1553,45 @@ def _primary_parameters(type_node: Node) -> Node | None:
     if params is None:
         params = _first_named_child(type_node, cs.TS_CSHARP_PARAMETER_LIST)
     return params
+
+
+@lru_cache(maxsize=_SCOPE_CACHE_SIZE)
+def primary_parameter_types(type_node: Node) -> tuple[tuple[str, str], ...]:
+    """Class and struct primary parameters are lexical, not properties.
+
+    A declared member of the same name wins in method bodies. Keep these
+    bindings out of the field map used by callers and derived types.
+    """
+    if type_node.type not in (
+        cs.TS_CSHARP_CLASS_DECLARATION,
+        cs.TS_CSHARP_STRUCT_DECLARATION,
+    ):
+        return ()
+    parameters: dict[str, str] = {}
+    _record_parameter_types(type_node, parameters)
+    if not parameters:
+        return ()
+    members = build_field_type_map(type_node)
+    return tuple((name, typ) for name, typ in parameters.items() if name not in members)
+
+
+def primary_parameter_written_type(type_node: Node, name: str) -> str | None:
+    """Written type text of an unshadowed class or struct primary parameter."""
+    if type_node.type not in (
+        cs.TS_CSHARP_CLASS_DECLARATION,
+        cs.TS_CSHARP_STRUCT_DECLARATION,
+    ):
+        return None
+    param_list = _primary_parameters(type_node)
+    if param_list is None or name in build_field_type_map(type_node):
+        return None
+    for child in param_list.named_children:
+        if (
+            child.type == cs.TS_CSHARP_PARAMETER
+            and _text(child.child_by_field_name(cs.FIELD_NAME)) == name
+        ):
+            return _text(child.child_by_field_name(cs.FIELD_TYPE))
+    return None
 
 
 def _declarator_names(field: Node) -> Iterator[str | None]:

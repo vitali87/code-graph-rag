@@ -174,8 +174,15 @@ or a page component that a router loads by file name. Name such symbols with
 
 ## Excluding Generated Code
 
-Generated or vendored code (API clients, protobuf stubs) is full of callbacks a
-library invokes and reports noisily. Exclude it by file-path glob:
+The report skips generated symbols by default. Generated code still takes
+part in reachability, so a helper called only by a generated client stays
+live. Pass `--include-generated` to see the suppressed candidates or
+`include_generated=true` to the MCP `dead_code` tool. With `--fail-on-found`
+they are counted, because anyone who can change a file can also add a banner
+to it. Pass `--skip-generated` in the CI job to leave them out of its verdict.
+
+Reindex older graphs to pick up [generated file markers](duplicates.md#generated-files).
+For vendored code and unmarked clients, use file-path globs.
 
 ```bash
 cgr dead-code --exclude '*client/core*' --exclude '*.gen.*'

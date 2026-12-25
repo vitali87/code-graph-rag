@@ -11,12 +11,10 @@ from codebase_rag.services.cypher_guard import (
     mask_literals_and_comments,
     memgraph_plan_operators,
     neo4j_plan_operators,
+    validate_call_procedures,
+    validate_cypher_read_only,
 )
 from codebase_rag.services.graph_service import MemgraphIngestor
-from codebase_rag.services.llm import (
-    _validate_call_procedures,
-    _validate_cypher_read_only,
-)
 from codebase_rag.types_defs import PropertyDict
 
 _READ_PLAN = [
@@ -99,8 +97,8 @@ def test_procedure_allowlist_and_text_validators_through_quoting() -> None:
         "MATCH (n) CALL schema.assert({}, {}, {}, true) YIELD label RETURN label;",
         "MATCH (n) WITH collect(n) AS ns CALL graph_util.chain_nodes(ns, 'X') YIELD connections RETURN 1;",
     ):
-        with pytest.raises(ex.LLMGenerationError, match="outside the read-only"):
-            _validate_call_procedures(hidden)
+        with pytest.raises(ex.ReadOnlyQueryError, match="outside the read-only"):
+            validate_call_procedures(hidden)
 
     for literal_safe in (
         "MATCH (f:Function) WHERE f.name = 'delete' RETURN f;",
@@ -108,9 +106,9 @@ def test_procedure_allowlist_and_text_validators_through_quoting() -> None:
         'MATCH (f:Function) WHERE f.name = "create_user" RETURN f;',
         "MATCH (f:Function) // find merge helpers\nRETURN f;",
     ):
-        _validate_cypher_read_only(literal_safe)
-    with pytest.raises(ex.LLMGenerationError, match="DELETE"):
-        _validate_cypher_read_only("MATCH (n) WHERE n.x = 'a' DETACH DELETE n;")
+        validate_cypher_read_only(literal_safe)
+    with pytest.raises(ex.ReadOnlyQueryError, match="DELETE"):
+        validate_cypher_read_only("MATCH (n) WHERE n.x = 'a' DETACH DELETE n;")
 
 
 def test_memgraph_plan_guard_allows_reads_and_refuses_writes_and_bad_plans() -> None:

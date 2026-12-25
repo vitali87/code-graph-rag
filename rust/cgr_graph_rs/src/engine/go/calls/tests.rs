@@ -1313,3 +1313,29 @@ fn weighted_go_calls_keep_the_same_rows_and_flow_order_on_four_threads() {
     assert_eq!(rows(&serial).len(), 160);
     assert_eq!(serial, run(4));
 }
+
+#[test]
+fn only_a_single_unmodified_package_alias_resolves() {
+    let found = calls("package-alias", &[
+        ("util/u.go", "package util\nfunc Help() {}\nvar (Show = Help)\nvar Change = Help\nfunc Run() { Show(); Change() }\n"),
+        ("util/w.gen.go", "package util\nfunc init() { Change = nil }\n"),
+        ("main.go", "package main\nimport \"example.com/m/util\"\nfunc main() { util.Show() }\n"),
+    ]);
+    assert!(
+        has(&found, "proj.util.u.Run -CALLS-> proj.util.u.Help [exact]"),
+        "{:?}",
+        edges(&found)
+    );
+    assert!(
+        has(&found, "proj.main.main -CALLS-> proj.util.u.Help [exact]"),
+        "{:?}",
+        edges(&found)
+    );
+    assert_eq!(
+        edges(&found)
+            .iter()
+            .filter(|edge| edge.contains("proj.util.u.Run -CALLS->"))
+            .count(),
+        1
+    );
+}

@@ -8,10 +8,14 @@ from codebase_rag import constants as cs
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers import import_processor as ip
 from codebase_rag.parsers.import_processor import (
+    ImportProcessor,
+    _ConfigReader,
     _find_tsconfig_files,
+    _load_tsconfig_rules,
     _tsconfig_extends,
 )
 from codebase_rag.tests.conftest import entry_denied, needs_binding_permissions
+from codebase_rag.tests.test_symlink_policy import _make_undecodable
 from codebase_rag.types_defs import JsonValue
 from evals.cgr_graph import _capture
 
@@ -149,6 +153,47 @@ def test_an_extends_into_a_folder_cgr_may_not_enter_is_not_followed(
         assert _tsconfig_extends(data, cfg, tmp_path) == []
 
 
+def test_an_extends_that_climbs_past_the_root_is_not_followed(
+    tmp_path: Path,
+) -> None:
+    # Enough `..` names the filesystem root, which has no name to add
+    # `.json` to: `Path.with_name` raised ValueError and the run ended
+    # before the walk began.
+    cfg = tmp_path / "tsconfig.json"
+    climb = "/".join([cs.PATH_PARENT_DIR] * (len(tmp_path.parts) + 2))
+    cfg.write_text(json.dumps({"extends": climb}), encoding="utf-8")
+
+    assert _tsconfig_extends({"extends": climb}, cfg, tmp_path) == []
+    (rules,) = _load_tsconfig_rules(_ConfigReader(tmp_path))
+    assert rules.base_url is None
+
+
+def test_an_extends_naming_a_file_that_is_not_utf8_is_not_followed(
+    tmp_path: Path,
+) -> None:
+    # The JSON's `\udcff` spells the file `base\xff.json` only through
+    # Python's own decoding of the name; the walk leaves such a name out
+    # (#3722), and so does the resolver.
+    base = _make_undecodable(tmp_path, b"base\xff.json", '{"compilerOptions": {}}')
+    data = {"extends": f"./{base.name}"}
+
+    assert _tsconfig_extends(data, tmp_path / "tsconfig.json", tmp_path) == []
+
+
+def test_an_alias_to_a_file_that_is_not_utf8_names_no_module(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    _make_undecodable(tmp_path / "src", b"admin\xff.ts", "export const a = 1;\n")
+    (tmp_path / "tsconfig.json").write_text(
+        '{"compilerOptions": {"paths": {"@admin": ["./src/admin\\udcff.ts"]}}}',
+        encoding="utf-8",
+    )
+    processor = ImportProcessor(
+        repo_path=tmp_path, project_name="proj", ingestor=None, function_registry=None
+    )
+
+    assert processor._ts_alias_module_rel("@admin") is None
+
+
 def _write_configs(root: Path, configs: dict[str, dict[str, JsonValue]]) -> None:
     for rel, value in configs.items():
         path = root / rel
@@ -227,7 +272,7 @@ def test_an_extends_chain_settles_the_rules_as_typescript_does(
 
     assert dict(index.base_urls)[""] == base_url
     assert dict(index.custom_conditions)[""] == conditions
-    assert index.extended_keys == extended
+    assert index.extended.keys == extended
 
 
 # More `..` than any temporary folder is deep: normalised, the entry names the
@@ -260,9 +305,9 @@ def test_an_extends_entry_out_of_the_repository_is_dropped_and_an_absent_base_ke
 
     index = ip._load_tsconfig_index(root)
 
-    assert dict(index.base_urls) == {"": "src/", "web.": "web/src/"}
+    assert dict(index.base_urls) == {"": "src/", "web/": "web/src/"}
     assert dict(index.custom_conditions) == {"": frozenset(), "web/": frozenset()}
-    assert index.extended_keys == {
+    assert index.extended.keys == {
         "configs/base",
         "configs/base.json",
         "web/configs/base",
@@ -309,7 +354,7 @@ def test_an_extends_chain_through_folder_links_reads_each_config_once(
     assert dict(index.custom_conditions)[""] == frozenset()
     # The spellings the root config writes, and the file both resolve to,
     # which a sync compares edits with.
-    assert {"a/base.json", "b/base.json", "base.json"} <= index.extended_keys
+    assert {"a/base.json", "b/base.json", "base.json"} <= index.extended.keys
 
 
 def _link(root: Path, links: dict[str, str]) -> None:
@@ -352,7 +397,7 @@ def test_a_config_reached_from_two_folders_names_a_base_in_each(
         "x/common.json",
         "y/common.json",
         "templates/base.json",
-    } <= index.extended_keys
+    } <= index.extended.keys
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
@@ -367,7 +412,7 @@ def test_a_config_link_whose_file_is_missing_names_that_file(tmp_path: Path) -> 
 
     assert _find_tsconfig_files(tmp_path) == []
     assert index.configs == ()
-    assert index.extended_keys == {"templates/app.json"}
+    assert index.extended.keys == {"templates/app.json"}
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
@@ -395,7 +440,7 @@ def test_a_base_reached_under_two_spellings_resolves_its_extends_from_each(
 
     assert dict(index.base_urls)[""] == "src/"
     assert dict(index.custom_conditions)[""] == {"root"}
-    assert {"common.json", "x/common.json"} <= index.extended_keys
+    assert {"common.json", "x/common.json"} <= index.extended.keys
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
@@ -425,8 +470,8 @@ def test_a_config_met_again_under_another_spelling_reads_its_bases_from_there(
 
     assert dict(index.base_urls)[""] == "q/src/"
     assert dict(index.custom_conditions)[""] == {"q"}
-    assert "q/config.json" in index.extended_keys
-    assert not index.extends_cut
+    assert "q/config.json" in index.extended.keys
+    assert not index.extended.cut
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
@@ -455,7 +500,7 @@ def test_a_branch_ends_at_a_folder_link_back_up_only_while_no_base_climbs_out(
 
     index = ip._load_tsconfig_index(root)
 
-    assert index.extends_cut is cut
+    assert index.extended.cut is cut
     assert ("x" in dict(index.custom_conditions)[""]) is not cut
 
 
@@ -484,4 +529,4 @@ def test_a_config_met_again_through_a_link_elsewhere_is_read_there(
 
     assert dict(index.base_urls)[""] == "x/src/"
     assert dict(index.custom_conditions)[""] == {"dev"}
-    assert "x/b.json" in index.extended_keys
+    assert "x/b.json" in index.extended.keys

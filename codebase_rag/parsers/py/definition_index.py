@@ -17,6 +17,7 @@ a function nested in a method or a nested class's method is found too.
 """
 
 from collections import OrderedDict
+from collections.abc import Sequence
 
 from tree_sitter import Node, Query, QueryCursor
 
@@ -42,6 +43,19 @@ def _is_top_level(node: Node) -> bool:
             return False
         parent = parent.parent
     return True
+
+
+def _enclosing_definition_path(node: Node) -> list[str]:
+    names: list[str] = []
+    current: Node | None = node
+    while current is not None:
+        if current.type in (cs.TS_PY_CLASS_DEFINITION, cs.TS_PY_FUNCTION_DEFINITION):
+            if (name := definition_name(current)) is None:
+                return []
+            names.append(name)
+        current = current.parent
+    names.reverse()
+    return names
 
 
 def _by_name(scope: Node, query: Query, capture: str) -> dict[str, list[Node]]:
@@ -81,6 +95,18 @@ class PythonDefinitionIndex:
         """The first class named `name`, at any depth."""
         classes = self._classes_named(name, class_query)
         return classes[0] if classes else None
+
+    def qualified_class_node(
+        self, parts: Sequence[str], class_query: Query
+    ) -> Node | None:
+        """The first class matching the nested definition path `parts`."""
+        if not parts:
+            return None
+        target = list(parts)
+        for node in self._classes_named(parts[-1], class_query):
+            if _enclosing_definition_path(node) == target:
+                return node
+        return None
 
     def top_level_function(self, name: str, function_query: Query) -> Node | None:
         """The first function named `name` with no class or function around it."""

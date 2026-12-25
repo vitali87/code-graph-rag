@@ -132,16 +132,18 @@ fn strip_block_close(body: &str) -> &str {
 pub fn clean_block(text: &str) -> String {
     let opened = block_open().replace(text, "");
     let body = strip_block_close(&opened);
-    let mut lines: Vec<String> = splitlines(body)
+    let lines: Vec<String> = splitlines(body)
         .map(|line| block_line_prefix().replace(line, "").into_owned())
         .collect();
-    while lines.first().is_some_and(|line| strip(line).is_empty()) {
-        lines.remove(0);
-    }
-    while lines.last().is_some_and(|line| strip(line).is_empty()) {
-        lines.pop();
-    }
-    let joined = lines
+    // The blank lines at either end are dropped by slicing, not by removing
+    // them one at a time, which shifts the rest each time: a block of many
+    // blank lines would cost their square.
+    let is_text = |line: &String| !strip(line).is_empty();
+    let Some(first) = lines.iter().position(is_text) else {
+        return String::new();
+    };
+    let last = lines.iter().rposition(is_text).unwrap_or(first);
+    let joined = lines[first..=last]
         .iter()
         .map(|line| rstrip(line))
         .collect::<Vec<_>>()
@@ -173,6 +175,9 @@ fn position_key(node: Node<'_>) -> PositionKey {
 struct Siblings<'t> {
     nodes: Vec<Node<'t>>,
     places: HashMap<PositionKey, Option<usize>>,
+    /// How many of them are of each kind, which says whether a wrapper
+    /// holds one definition alone (`climb_wrappers`).
+    kinds: HashMap<&'t str, usize>,
 }
 
 /// Each parent's siblings, gathered once per file (`_sibling_index`).
@@ -188,13 +193,19 @@ impl<'t> SiblingIndex<'t> {
         }
         let nodes = children(parent);
         let mut places: HashMap<PositionKey, Option<usize>> = HashMap::new();
+        let mut kinds: HashMap<&'t str, usize> = HashMap::new();
         for (at, node) in nodes.iter().enumerate() {
             places
                 .entry(position_key(*node))
                 .and_modify(|place| *place = None)
                 .or_insert(Some(at));
+            *kinds.entry(node.kind()).or_default() += 1;
         }
-        let siblings = Rc::new(Siblings { nodes, places });
+        let siblings = Rc::new(Siblings {
+            nodes,
+            places,
+            kinds,
+        });
         self.parents
             .borrow_mut()
             .insert(parent.id(), Rc::clone(&siblings));
@@ -209,18 +220,22 @@ pub fn definition_docstring<'t>(
     source: &[u8],
     index: &SiblingIndex<'t>,
 ) -> Option<String> {
-    documented_at(climb_wrappers(node), source, index)
+    documented_at(climb_wrappers(node, index), source, index)
 }
 
 /// `_climb_wrappers`: up through each wrapper holding exactly one child of
 /// the node's kind, so `const a = () => {}, b = () => {}` is not climbed.
-fn climb_wrappers(node: Node<'_>) -> Node<'_> {
+/// Each wrapper's children are counted by kind once (`SiblingIndex`), so a
+/// declaration binding many functions is not read whole for each of them.
+fn climb_wrappers<'t>(node: Node<'t>, index: &SiblingIndex<'t>) -> Node<'t> {
     let mut node = node;
     while let Some(parent) = node.parent().filter(|parent| kind_in(*parent, &WRAPPERS)) {
-        let same = children(parent)
-            .into_iter()
-            .filter(|child| child.kind() == node.kind())
-            .count();
+        let same = index
+            .of(parent)
+            .kinds
+            .get(node.kind())
+            .copied()
+            .unwrap_or_default();
         if same != 1 {
             break;
         }
