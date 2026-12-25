@@ -26,9 +26,11 @@ def test_only_linux_builds_and_tests_can_use_the_optional_pool() -> None:
             for step in job["steps"]:
                 assert "secrets." not in str(step)
                 assert "docker " not in step.get("run", "")
-        elif name == "integration-coverage":
+        elif name in {"integration-coverage", "unit-macos-coverage"}:
             assert job["runs-on"] == HOSTED_SCAN
-            assert job["needs"] == "test-integration"
+            assert job["needs"] == (
+                "test-integration" if name == "integration-coverage" else "test-unit"
+            )
             assert "secrets.CODECOV_TOKEN" in str(job)
         else:
             assert name == "test-integration"
@@ -59,13 +61,17 @@ def test_unit_runner_override_applies_only_to_ubuntu() -> None:
     assert overrides == [
         {"os": HOSTED, "runner": linux},
         {"os": WINDOWS, "runner": _windows_route(linux)},
+        {
+            "os": "macos-latest",
+            "runner": (
+                linux.replace("CI_LINUX_POOL", "CI_MACOS_POOL")
+                .replace("'cgr-aci'", "'cgr-aci-mac'")
+                .replace("cgr-aci-{0}-{1}", "cgr-aci-{0}-m{1}")
+                .replace(HOSTED, "macos-latest")
+            ),
+        },
     ]
-    for step in unit["steps"]:
-        if "secrets." in str(step):
-            assert step["uses"].startswith("codecov/codecov-action@")
-            assert step["if"] == (
-                "always() && matrix.os == 'macos-latest' && matrix.python-version == '3.12'"
-            )
+    assert "secrets." not in str(unit)
     assert set(unit.get("permissions", {}).values()) <= {"read"}
     assert unit["runs-on"] == "${{ matrix.runner || matrix.os }}"
     assert unit["timeout-minutes"] == (
@@ -422,3 +428,22 @@ def test_windows_cache_parity_stays_in_the_required_unit_matrix() -> None:
             in other["run"]
         )
         assert hosted_step["run"].count("${{ env." + key + " }}") == 1
+
+
+def test_macos_coverage_token_stays_on_github() -> None:
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    assert {name for name, job in jobs.items() if "CI_MACOS_POOL" in str(job)} == {
+        "test-unit"
+    }
+    upload = jobs["test-unit"]["steps"][-1]
+    assert upload["uses"].startswith("actions/upload-artifact@")
+    assert (
+        "matrix.os == 'macos-latest' && matrix.python-version == '3.12'" in upload["if"]
+    )
+    assert upload["with"]["path"] == "coverage.xml"
+    assert upload["with"]["name"] == "unit-macos-coverage-${{ strategy.job-index }}"
+    steps = jobs["unit-macos-coverage"]["steps"]
+    assert steps[1]["with"]["pattern"] == "unit-macos-coverage-*"
+    assert steps[-1]["uses"].startswith("codecov/codecov-action@")
+    assert steps[-1]["with"]["flags"] == "unit-macos-latest"
+    assert "secrets.CODECOV_TOKEN" in steps[-1]["with"]["token"]
