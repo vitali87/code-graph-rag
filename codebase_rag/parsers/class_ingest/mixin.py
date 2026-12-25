@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from bisect import bisect_left, bisect_right
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -55,6 +55,7 @@ from ..parameter_nodes import PendingParameterType, csharp_call_shape
 from ..php import namespaces as php_namespaces
 from ..py import (
     external_stdlib_base_method_names,
+    python_star_sources,
     resolve_class_name,
     under_type_checking,
 )
@@ -507,6 +508,41 @@ class ClassIngestMixin:
         return (
             self._resolve_base_name(name, module_qn, language) or f"{module_qn}.{name}"
         )
+
+    def _parse_time_resolver(
+        self, class_qn: str, module_qn: str, language: cs.SupportedLanguage
+    ) -> Callable[[str, str], str]:
+        """How the bases of `class_qn` are resolved while files are parsed."""
+        if language != cs.SupportedLanguage.PYTHON:
+            return partial(self._resolve_to_qn, language=language)
+        scope = class_qn.rpartition(cs.SEPARATOR_DOT)[0]
+        return partial(
+            self._resolve_python_base_head,
+            scope_qn=scope if scope != module_qn else None,
+        )
+
+    def _resolve_python_base_head(
+        self, name: str, module_qn: str, scope_qn: str | None
+    ) -> str:
+        """Where the first name of a Python base leads, `module.name` when only
+        the pass after parsing can say.
+
+        A class nested in another looks its bases up in that one's body first,
+        ahead of what the module binds or imports. A star import's source may
+        not be parsed yet, and a base bound now is kept, so a name only a star
+        can bind waits.
+        """
+        kinds = bt.base_target_kinds(cs.SupportedLanguage.PYTHON)
+        if scope_qn is not None:
+            nested = f"{scope_qn}{cs.SEPARATOR_DOT}{name}"
+            if self.function_registry.get(nested) in kinds:
+                return nested
+        import_map = self.import_processor.import_mapping.get(module_qn)
+        if import_map and name in import_map:
+            return import_map[name]
+        if not import_map or python_star_sources(module_qn, self.import_processor):
+            return f"{module_qn}{cs.SEPARATOR_DOT}{name}"
+        return self._resolve_to_qn(name, module_qn, cs.SupportedLanguage.PYTHON)
 
     def _resolve_base_name(
         self, name: str, module_qn: str, language: cs.SupportedLanguage | None
@@ -1721,7 +1757,7 @@ class ClassIngestMixin:
             self.class_inheritance,
             self.ingestor,
             self.import_processor,
-            partial(self._resolve_to_qn, language=language),
+            self._parse_time_resolver(class_qn, module_qn, language),
             self.function_registry,
             self.interface_implementers,
             defer_cpp_inherits=self._deferred_cpp_inherits,

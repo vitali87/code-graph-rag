@@ -250,9 +250,7 @@ def extract_parent_classes_with_sites(
         )
 
     parent_classes.extend(
-        _extract_python_superclasses_with_sites(
-            class_node, module_qn, import_processor, resolve_to_qn
-        )
+        _extract_python_superclasses_with_sites(class_node, module_qn, resolve_to_qn)
     )
 
     if class_heritage_node := find_child_by_type(class_node, cs.TS_CLASS_HERITAGE):
@@ -670,23 +668,19 @@ def _extract_java_superclass_with_sites(
 def _extract_python_superclasses_with_sites(
     class_node: Node,
     module_qn: str,
-    import_processor: ImportProcessor,
     resolve_to_qn: Callable[[str, str], str],
 ) -> list[tuple[str, SiteSpan | None]]:
     superclasses_node = class_node.child_by_field_name(cs.FIELD_SUPERCLASSES)
     if not superclasses_node:
         return []
 
-    import_map = import_processor.import_mapping.get(module_qn)
     out: list[tuple[str, SiteSpan | None]] = []
     for child in superclasses_node.children:
         base = _python_base_node(child)
         if base is not None and (parent_name := safe_decode_text(base)):
             out.append(
                 (
-                    _resolve_python_base(
-                        parent_name, module_qn, import_map, resolve_to_qn
-                    ),
+                    _resolve_python_base(parent_name, module_qn, resolve_to_qn),
                     _node_site(base),
                 )
             )
@@ -711,17 +705,10 @@ def _python_base_node(child: Node) -> Node | None:
 def _resolve_python_base(
     parent_name: str,
     module_qn: str,
-    import_map: dict[str, str] | None,
     resolve_to_qn: Callable[[str, str], str],
 ) -> str:
     head, sep, tail = parent_name.partition(cs.SEPARATOR_DOT)
-    if import_map and head in import_map:
-        resolved_head = import_map[head]
-    elif import_map:
-        resolved_head = resolve_to_qn(head, module_qn)
-    else:
-        resolved_head = f"{module_qn}.{head}"
-    return f"{resolved_head}{sep}{tail}"
+    return f"{resolve_to_qn(head, module_qn)}{sep}{tail}"
 
 
 def _extract_js_ts_heritage_parents_with_sites(

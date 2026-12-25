@@ -19,6 +19,8 @@ from ...constants import (
 )
 from ...types_defs import FunctionRegistryTrieProtocol, NodeType
 from ..utils import (
+    _latest_first,
+    _star_binds,
     follow_reexports,
     get_cached_query,
     safe_decode_text,
@@ -30,6 +32,8 @@ if TYPE_CHECKING:
 
     from ..import_processor import ImportProcessor
 
+# What a name a star import binds may be, for a caller that names no kinds.
+_PYTHON_CLASS_KINDS = frozenset({NodeType.CLASS})
 _LITERAL_RECEIVER_START = re.compile("(?:[rRbBuUfF]{1,2})?[\"']|[\\[{(0-9]")
 
 
@@ -250,7 +254,10 @@ def resolve_class_name(
     kinds: frozenset[NodeType] | None = None,
 ) -> str | None:
     """The class qn `class_name` names from `module_qn`: import map first, then
-    the module and its enclosing packages, then the registry's name search.
+    the module and its enclosing packages, then a Python module's star imports,
+    then the registry's name search. A module with star imports gets no
+    project-wide guess: a name they do not bind is not another module's class
+    (issue #4292).
 
     `kinds` limits the two registry tiers to those node kinds. The name
     search matches any registered node whose last segment is the name, so
@@ -264,9 +271,26 @@ def resolve_class_name(
     )
     if mapped is not None:
         return mapped
-    return _class_in_module_or_enclosing_package(
+    local = _class_in_module_or_enclosing_package(
         class_name, module_qn, function_registry, kinds
-    ) or _class_by_simple_name(class_name, module_qn, function_registry, kinds)
+    )
+    if local is not None:
+        return local
+    stars = (
+        python_star_sources(module_qn, import_processor)
+        if SEPARATOR_DOT not in class_name
+        else []
+    )
+    starred = _star_imported_class(
+        class_name, stars, import_processor, function_registry, kinds
+    )
+    return starred or _class_by_simple_name(
+        class_name,
+        module_qn,
+        function_registry,
+        kinds,
+        same_module_only=bool(stars),
+    )
 
 
 def _is_wanted_kind(
@@ -301,6 +325,71 @@ def _import_mapped_class(
     return mapped
 
 
+def python_star_sources(module_qn: str, import_processor: ImportProcessor) -> list[str]:
+    """The modules a Python module star-imports, the last one bound first.
+
+    One imported under `TYPE_CHECKING` alone comes after those that run: it
+    can still name an annotation, but takes no name from them.
+    """
+    import_map = import_processor.import_mapping.get(module_qn)
+    if not import_map or not _is_python_module(module_qn, import_processor):
+        return []
+    order = import_processor.python_star_rules.binding_order.get(module_qn)
+    stars = [
+        (key, source)
+        for key, source in _latest_first(import_map, order)
+        if key.startswith(cs.GLOB_ALL)
+    ]
+    states = getattr(import_processor, "python_runtime_export_states", {})
+    if (state := states.get(module_qn)) is not None:
+        stars.sort(key=lambda star: not any(star[0] in path for path in state.paths))
+    return [source for _key, source in stars]
+
+
+def _is_python_module(module_qn: str, import_processor: ImportProcessor) -> bool:
+    path = getattr(import_processor, "module_qn_to_file_path", {}).get(module_qn)
+    if path is not None:
+        return path.suffix in cs.PY_EXTENSIONS
+    return module_qn in getattr(import_processor, "python_runtime_exports", {})
+
+
+def _star_imported_class(
+    class_name: str,
+    stars: list[str],
+    import_processor: ImportProcessor,
+    function_registry: FunctionRegistryTrieProtocol,
+    kinds: frozenset[NodeType] | None,
+) -> str | None:
+    """The class the first of `stars` that binds `class_name` gives it, and
+    None when that one binds something else or none of them binds it.
+
+    Asked only once every file is parsed: a source not read yet looks like
+    one that does not bind the name, as one outside the project does.
+    """
+    rules = import_processor.python_star_rules
+    states = getattr(import_processor, "python_runtime_export_states", {})
+    for source in stars:
+        binds = _star_binds(source, class_name, rules.exports)
+        if binds is False:
+            continue
+        written = f"{source}{SEPARATOR_DOT}{class_name}"
+        found = follow_reexports(
+            written,
+            import_processor.import_mapping,
+            function_registry,
+            getattr(import_processor, "python_runtime_star_rules", rules),
+        )
+        if found in function_registry:
+            wanted = kinds or _PYTHON_CLASS_KINDS
+            return found if function_registry.get(found) in wanted else None
+        # One the source binds some other way (an assignment, one arm of a
+        # `try`) is this star's too, and no earlier star's.
+        state = states.get(source)
+        if binds or found != written or (state and state.may_bind_name(class_name)):
+            return None
+    return None
+
+
 def _class_in_module_or_enclosing_package(
     class_name: str,
     module_qn: str,
@@ -324,6 +413,7 @@ def _class_by_simple_name(
     module_qn: str,
     function_registry: FunctionRegistryTrieProtocol,
     kinds: frozenset[NodeType] | None = None,
+    same_module_only: bool = False,
 ) -> str | None:
     matches = [
         match
@@ -347,6 +437,8 @@ def _class_by_simple_name(
     ]
     if same_module:
         return str(min(same_module, key=len))
+    if same_module_only:
+        return None
     for match in matches:
         if _ends_with_segments(match, wanted):
             return str(match)
