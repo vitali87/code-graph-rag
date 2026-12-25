@@ -319,6 +319,28 @@ def test_get_milvus_client_uses_uri_token_and_db(reset_global_client: None) -> N
     )
 
 
+# A server's collections stay loaded, and Milvus grants loading separately from
+# searching: a user who may only search must still get a client.
+@pytest.mark.skipif(not has_pymilvus(), reason="pymilvus not installed")
+def test_get_milvus_client_leaves_loading_to_the_server(
+    reset_global_client: None,
+) -> None:
+    import codebase_rag.vector_store as vs
+
+    mock_client = MagicMock()
+    mock_client.has_collection.return_value = True
+    mock_client.load_collection.side_effect = PermissionError("no Load privilege")
+    with (
+        patch.object(vs.settings, "MILVUS_URI", "http://localhost:19530"),
+        patch.object(vs, "_validate_milvus_collection"),
+        patch("codebase_rag.vector_store.MilvusClient", return_value=mock_client),
+    ):
+        client = vs.get_milvus_client()
+
+    assert client is mock_client
+    mock_client.load_collection.assert_not_called()
+
+
 def _has_milvus_lite() -> bool:
     # A LOCAL Milvus uri needs the embedded milvus-lite server, which ships no
     # Windows wheels: pymilvus alone raises ConnectionConfigException there

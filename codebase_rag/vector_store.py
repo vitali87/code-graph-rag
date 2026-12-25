@@ -528,10 +528,13 @@ def _ensure_milvus_collection(client: Any, validate: bool = True) -> None:
     if client.has_collection(collection_name=settings.MILVUS_COLLECTION_NAME):
         if validate:
             _validate_milvus_collection(client)
-            # Milvus Lite reopens a file with its collections released, and
-            # Milvus answers no search or lookup in a released collection:
-            # vectors stored by an earlier process would never be found.
-            client.load_collection(collection_name=settings.MILVUS_COLLECTION_NAME)
+            if not _milvus_uri_is_a_server():
+                # Milvus Lite reopens a file with its collections released,
+                # and answers no search or lookup in a released collection:
+                # vectors stored by an earlier process would never be found.
+                # A server keeps its collections loaded, and may let this
+                # user search them without letting it load them.
+                client.load_collection(collection_name=settings.MILVUS_COLLECTION_NAME)
         return
 
     schema = client.create_schema(auto_id=False, enable_dynamic_field=False)
