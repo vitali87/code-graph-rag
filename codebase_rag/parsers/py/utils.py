@@ -248,6 +248,7 @@ def resolve_class_name(
     function_registry: FunctionRegistryTrieProtocol,
     require_registered: bool = False,
     kinds: frozenset[NodeType] | None = None,
+    lexical_scope_qn: str | None = None,
 ) -> str | None:
     """The class qn `class_name` names from `module_qn`: import map first, then
     the module and its enclosing packages, then the registry's name search.
@@ -255,7 +256,13 @@ def resolve_class_name(
     `kinds` limits the two registry tiers to those node kinds. The name
     search matches any registered node whose last segment is the name, so
     without it a same-named method or property answers for a type.
+    `lexical_scope_qn` is the enclosing class scope of a Python nested class
+    definition, checked before imports, module bindings and wildcard imports.
     """
+    if lexical_scope_qn is not None:
+        lexical_qn = f"{lexical_scope_qn}{SEPARATOR_DOT}{class_name}"
+        if _is_wanted_kind(lexical_qn, function_registry, kinds):
+            return lexical_qn
     # `is not None`, not truthiness: an import-map entry can be the empty
     # string (a relative JS specifier that climbs to the root), and the
     # original returned it as the answer rather than falling through.
@@ -264,9 +271,21 @@ def resolve_class_name(
     )
     if mapped is not None:
         return mapped
-    return _class_in_module_or_enclosing_package(
+    local = _class_in_module_or_enclosing_package(
         class_name, module_qn, function_registry, kinds
-    ) or _class_by_simple_name(class_name, module_qn, function_registry, kinds)
+    )
+    if local is not None:
+        return local
+    star_handled, star_class = _star_imported_class(
+        class_name, module_qn, import_processor, function_registry, kinds
+    )
+    if star_handled:
+        if star_class is not None:
+            return star_class
+        return _class_by_simple_name(
+            class_name, module_qn, function_registry, kinds, same_module_only=True
+        )
+    return _class_by_simple_name(class_name, module_qn, function_registry, kinds)
 
 
 def _is_wanted_kind(
@@ -301,6 +320,112 @@ def _import_mapped_class(
     return mapped
 
 
+def _star_imported_class(
+    class_name: str,
+    module_qn: str,
+    import_processor: ImportProcessor,
+    function_registry: FunctionRegistryTrieProtocol,
+    kinds: frozenset[NodeType] | None = None,
+) -> tuple[bool, str | None]:
+    """Resolve a class a Python `from mod import *` binds in `module_qn`.
+
+    The import map records a star import under a `*` key, so the explicit
+    name lookup above never sees it and the project-wide name fallback picked
+    a same-named class from an unrelated module (issue #4292). Returns
+    `(handled, class_qn)`: once `module_qn` has a wildcard import, its star
+    bindings decide the answer, so a name that no star binds (excluded by
+    `__all__`, private, or outside the registry) cannot fall through to the
+    project-wide guess.
+    """
+    if SEPARATOR_DOT in class_name:
+        return False, None
+    path = getattr(import_processor, "module_qn_to_file_path", {}).get(module_qn)
+    import_map = import_processor.import_mapping.get(module_qn)
+    python_modules = getattr(import_processor, "python_runtime_exports", {})
+    is_python = (path is not None and path.suffix in cs.PY_EXTENSIONS) or (
+        module_qn in python_modules
+    )
+    if not is_python or not import_map:
+        return False, None
+    python_stars = import_processor.python_star_rules
+    reexport_stars = getattr(
+        import_processor, "python_runtime_star_rules", python_stars
+    )
+    order = python_stars.binding_order.get(module_qn)
+    keys = reversed(order) if order is not None else reversed(tuple(import_map))
+    has_wildcard = False
+    for key in keys:
+        if key.startswith(cs.GLOB_ALL):
+            has_wildcard = True
+            break
+    runtime_states = getattr(reexport_stars, "runtime_exports", None)
+    if runtime_states is not None:
+        runtime_state = runtime_states.get(module_qn)
+        if runtime_state is not None:
+            # Runtime bindings exclude imports that do not execute, such as a
+            # wildcard under `if TYPE_CHECKING:`. A source module that is not
+            # indexed yet may still bind the name, so defer instead of letting
+            # an earlier wildcard answer for it.
+            live_sources = [
+                value
+                for path in runtime_state.paths
+                for key, value in path.items()
+                if key.startswith(cs.GLOB_ALL) and isinstance(value, str)
+            ]
+            for source in live_sources:
+                if source not in runtime_states and _star_import_exports(
+                    source, class_name, reexport_stars.exports
+                ):
+                    return has_wildcard, None
+            base_qn = f"{module_qn}{SEPARATOR_DOT}{class_name}"
+            candidate = follow_reexports(
+                base_qn,
+                import_processor.import_mapping,
+                function_registry,
+                reexport_stars,
+            )
+            if candidate == base_qn or candidate not in function_registry:
+                return has_wildcard, None
+            node_type = function_registry.get(candidate)
+            if node_type is not None and (
+                node_type in kinds if kinds is not None else node_type == NodeType.CLASS
+            ):
+                return has_wildcard, candidate
+            return has_wildcard, None
+    for key in keys:
+        source = import_map.get(key)
+        if source is None or not key.startswith(cs.GLOB_ALL):
+            continue
+        if not _star_import_exports(source, class_name, python_stars.exports):
+            continue
+        source_qn = f"{source}{SEPARATOR_DOT}{class_name}"
+        candidate = follow_reexports(
+            source_qn,
+            import_processor.import_mapping,
+            function_registry,
+            reexport_stars,
+        )
+        if candidate == source_qn and candidate not in function_registry:
+            continue
+        if candidate not in function_registry:
+            return True, None
+        node_type = function_registry.get(candidate)
+        if node_type is not None and (
+            node_type in kinds if kinds is not None else node_type == NodeType.CLASS
+        ):
+            return True, candidate
+        return True, None
+    return has_wildcard, None
+
+
+def _star_import_exports(
+    source: str, class_name: str, exports: Mapping[str, frozenset[str]]
+) -> bool:
+    if (listed := exports.get(source)) is not None:
+        return class_name in listed
+    return not class_name.startswith(cs.PY_PRIVATE_PREFIX)
+
+
 def _class_in_module_or_enclosing_package(
     class_name: str,
     module_qn: str,
@@ -324,6 +449,7 @@ def _class_by_simple_name(
     module_qn: str,
     function_registry: FunctionRegistryTrieProtocol,
     kinds: frozenset[NodeType] | None = None,
+    same_module_only: bool = False,
 ) -> str | None:
     matches = [
         match
@@ -347,6 +473,8 @@ def _class_by_simple_name(
     ]
     if same_module:
         return str(min(same_module, key=len))
+    if same_module_only:
+        return None
     for match in matches:
         if _ends_with_segments(match, wanted):
             return str(match)

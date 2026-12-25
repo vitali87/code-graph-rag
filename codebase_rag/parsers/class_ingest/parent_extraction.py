@@ -715,12 +715,10 @@ def _resolve_python_base(
     resolve_to_qn: Callable[[str, str], str],
 ) -> str:
     head, sep, tail = parent_name.partition(cs.SEPARATOR_DOT)
-    if import_map and head in import_map:
-        resolved_head = import_map[head]
-    elif import_map:
-        resolved_head = resolve_to_qn(head, module_qn)
-    else:
-        resolved_head = f"{module_qn}.{head}"
+    # Route through the resolver even when a module-level import maps the
+    # head: a nested class body looks in its enclosing class before module
+    # bindings, and the partial carries that lexical scope.
+    resolved_head = resolve_to_qn(head, module_qn)
     return f"{resolved_head}{sep}{tail}"
 
 

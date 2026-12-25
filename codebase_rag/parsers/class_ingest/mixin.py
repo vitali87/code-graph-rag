@@ -501,15 +501,21 @@ class ClassIngestMixin:
         name: str,
         module_qn: str,
         language: cs.SupportedLanguage | None = None,
+        lexical_scope_qn: str | None = None,
     ) -> str:
         # Parse time sees a partial registry, so the C# declared-form tier of
         # _resolve_class_name (a uniqueness test) is left to the deferred pass.
         return (
-            self._resolve_base_name(name, module_qn, language) or f"{module_qn}.{name}"
+            self._resolve_base_name(name, module_qn, language, lexical_scope_qn)
+            or f"{module_qn}.{name}"
         )
 
     def _resolve_base_name(
-        self, name: str, module_qn: str, language: cs.SupportedLanguage | None
+        self,
+        name: str,
+        module_qn: str,
+        language: cs.SupportedLanguage | None,
+        lexical_scope_qn: str | None = None,
     ) -> str | None:
         return resolve_class_name(
             name,
@@ -517,6 +523,7 @@ class ClassIngestMixin:
             self.import_processor,
             self.function_registry,
             kinds=bt.base_target_kinds(language),
+            lexical_scope_qn=lexical_scope_qn,
         )
 
     def _resolve_rust_trait_qn(
@@ -1683,6 +1690,18 @@ class ClassIngestMixin:
             class_start_line,
             class_start_col,
         )
+        resolve_to_qn = partial(self._resolve_to_qn, language=language)
+        lexical_scope = class_qn.rpartition(cs.SEPARATOR_DOT)[0]
+        if (
+            language == cs.SupportedLanguage.PYTHON
+            and lexical_scope
+            and lexical_scope != module_qn
+        ):
+            resolve_to_qn = partial(
+                self._resolve_to_qn,
+                language=language,
+                lexical_scope_qn=lexical_scope,
+            )
         rel.create_class_relationships(
             member_node,
             class_qn,
@@ -1693,7 +1712,7 @@ class ClassIngestMixin:
             self.class_inheritance,
             self.ingestor,
             self.import_processor,
-            partial(self._resolve_to_qn, language=language),
+            resolve_to_qn,
             self.function_registry,
             self.interface_implementers,
             defer_cpp_inherits=self._deferred_cpp_inherits,
