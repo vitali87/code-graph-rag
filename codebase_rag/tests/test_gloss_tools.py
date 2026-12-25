@@ -454,9 +454,7 @@ def _registry(graph: FakeGraph, tmp_path: Path) -> MCPToolsRegistry:
     ingestor.execute_write.side_effect = graph.execute_write
     ingestor.list_projects.return_value = [P, "other"]
     with patch("codebase_rag.mcp.tools.load_parsers", return_value=({}, {})):
-        return MCPToolsRegistry(
-            project_root=str(tmp_path), ingestor=ingestor, cypher_gen=MagicMock()
-        )
+        return MCPToolsRegistry(project_root=str(tmp_path), ingestor=ingestor)
 
 
 @pytest.mark.anyio

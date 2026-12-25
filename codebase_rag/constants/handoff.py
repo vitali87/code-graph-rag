@@ -68,12 +68,14 @@ class GoPairSource(StrEnum):
 
 
 # What a JS/TS module's exported name stands for: one of its own bindings, a
-# name another module exports (`export { a } from`), or a whole module
-# (`export * as ns from`).
+# name another module exports (`export { a } from`), a whole module
+# (`export * as ns from`), or a property a CommonJS module destructured from
+# another module's object and publishes (`const { a } = require("./b")`).
 class JsExportKind(StrEnum):
     LOCAL = "local"
     REEXPORT = "reexport"
     NAMESPACE = "namespace"
+    MEMBER = "member"
 
 
 # Why an incremental run re-parses a file: it is new, its bytes changed, or a

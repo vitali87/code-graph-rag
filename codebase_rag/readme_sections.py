@@ -28,7 +28,7 @@ from .constants import (
     SupportedLanguage,
 )
 from .language_spec import LANGUAGE_SPECS
-from .tools.tool_descriptions import AGENTIC_TOOLS, MCP_TOOLS
+from .tools.tool_descriptions import MCP_TOOLS
 from .types_defs import NODE_SCHEMAS, RELATIONSHIP_SCHEMAS
 
 PYPI_CACHE_FILE = Path(__file__).parent.parent / ".pypi_cache.json"
@@ -58,7 +58,6 @@ CLI_OPTION_COMMANDS = (
     ch.CLICommandName.INDEX,
     ch.CLICommandName.WATCH,
     ch.CLICommandName.EXPORT,
-    ch.CLICommandName.OPTIMIZE,
     ch.CLICommandName.MCP_SERVER,
     ch.CLICommandName.STATS,
     ch.CLICommandName.DEAD_CODE,
@@ -307,11 +306,6 @@ def format_mcp_tools_table() -> str:
     return format_markdown_table(["Tool", "Description"], rows)
 
 
-def format_agentic_tools_table() -> str:
-    rows = [[f"`{name.value}`", desc] for name, desc in AGENTIC_TOOLS.items()]
-    return format_markdown_table(["Tool", "Description"], rows)
-
-
 def extract_dependencies(pyproject_path: Path) -> list[str]:
     content = pyproject_path.read_bytes()
     data = tomllib.loads(content.decode(ENCODING_UTF8))
@@ -491,7 +485,6 @@ def generate_all_sections(project_root: Path) -> dict[str, str]:
         "capture_groups": format_capture_groups_table(),
         "cli_commands": format_cli_commands_table(),
         "mcp_tools": format_mcp_tools_table(),
-        "agentic_tools": format_agentic_tools_table(),
         "dependencies": format_dependencies(
             deps, committed_dependency_summaries(project_root / DEPENDENCIES_DOC)
         ),

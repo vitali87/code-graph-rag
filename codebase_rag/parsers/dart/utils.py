@@ -914,7 +914,15 @@ _LOCAL_DECLARATION_TYPES = frozenset(
     {
         cs.TS_DART_INITIALIZED_VARIABLE_DEFINITION,
         cs.TS_DART_INITIALIZED_IDENTIFIER,
+        cs.TS_DART_STATIC_FINAL_DECLARATION,
+        cs.TS_DART_ENUM_CONSTANT,
     }
+)
+# The bodies whose own fields every member in them reads by bare name. A
+# field a parent declares does not hide a top-level name: Dart looks for the
+# name in the scopes around the read before it looks in `this`.
+_TYPE_BODY_TYPES = frozenset(
+    {cs.TS_DART_CLASS_BODY, cs.TS_DART_ENUM_BODY, cs.TS_DART_EXTENSION_BODY}
 )
 
 
@@ -948,6 +956,9 @@ def _binding_scope_span(decl: Node, root: Node) -> tuple[int, int] | None:
             return (anc.start_byte, anc.end_byte)
         if anc.type in _SIGNATURE_TYPES and (span := _following_body_span(anc)):
             return span
+        if anc.type in _TYPE_BODY_TYPES:
+            is_field = decl.type in _LOCAL_DECLARATION_TYPES
+            return (anc.start_byte, anc.end_byte) if is_field else None
         anc = anc.parent
     return None
 

@@ -39187,12 +39187,6 @@ reason = "Incremental manifest dependency removal micro-regression covered by in
 pull_request = 3958
 
 [[removed]]
-test = "codebase_rag/tests/test_incremental_dependency_removal.py::test_a_lookalike_of_a_manifest_does_not_trigger_a_resync"
-replaced_by = ["codebase_rag/tests/test_graph_updater_incremental.py::test_crash_races_publish_ordering_and_prune_flush"]
-reason = "Incremental manifest dependency removal micro-regression covered by incremental updater suite."
-pull_request = 3958
-
-[[removed]]
 test = "codebase_rag/tests/test_incremental_dependency_removal.py::test_a_package_another_manifest_still_names_survives"
 replaced_by = ["codebase_rag/tests/test_graph_updater_incremental.py::test_crash_races_publish_ordering_and_prune_flush"]
 reason = "Incremental manifest dependency removal micro-regression covered by incremental updater suite."
@@ -93017,3 +93011,2070 @@ test = "codebase_rag/tests/unit/test_rust_cpp_flow_unit.py::test_rust_untainted_
 replaced_by = ["codebase_rag/tests/test_flow_edges.py::test_basic_resource_flow_taint_kill_and_capture_controls"]
 reason = "Unit-subdir Rust/C++ flow tests covered by end-to-end flow and libc I/O suites."
 pull_request = 3958
+
+[[removed]]
+test = "rust/cgr_graph_rs/src/engine/js_ts/tests.rs::many_re_exports_of_nothing_read_the_map_each_saw_in_one_pass"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/js_ts/tests.rs::many_re_exports_of_nothing_publish_none_of_the_module_s_imports",
+    "rust/cgr_graph_rs/src/engine/js_ts/tests.rs::a_re_export_from_no_module_publishes_only_the_module_s_own_exports",
+]
+reason = "Checked that 50,000 re-exports from a source naming no module each published what the import map bound the name to just before the statement, in one pass. #4006 made such a re-export publish nothing in Python, as it passes on only its source's exports and binds no local name, so the engine no longer reads the map for it. The first replacement indexes the same statements, imports above and below included, and checks that the table holds none of them, timed; the second checks the barrel of #4006's test (an import of `B as A`, then `export { A }` from `..` and from an empty specifier) publishes only its own function."
+pull_request = 4016
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_a_reingest_reads_no_file_an_earlier_run_parsed"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_a_reingest_folds_its_walk_whatever_engine_go_is_on"]
+reason = "Checked that a re-ingest of a retained updater handed the engine none of the files an earlier run parsed, which held because a re-ingest made the fold's walk only beside Go's index. A re-ingest now folds the repository's walk whenever the JS/TS preview is on, whatever Go runs on (#3992 review): the replacement keeps Go on Python, deletes a file the earlier run parsed, and checks that each fold is handed the walk on disk alone, never that file."
+pull_request = 3992
+
+[[removed]]
+test = "rust/cgr_graph_rs/src/engine/js_ts/fold/tests.rs::a_re_export_of_nothing_publishes_what_the_name_was_imported_as"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/js_ts/fold/tests.rs::a_re_export_of_nothing_publishes_none_of_its_names",
+    "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestTheFoldIsPythons::test_on_each_corner_of_the_fold",
+]
+reason = "Checked that a re-export whose source resolves to no module published the name the module had imported, which Python's import pass no longer does (#4006): a re-export binds no local name, so it publishes nothing. The first replacement folds the same files and checks that the module exports nothing while its import map still binds the name; the corner reexport_from_no_module of the second holds the fold's export table to Python's for the same case (#4003 review)."
+pull_request = 3992
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_a_reingest_reads_the_files_it_re_parses"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_a_reingest_folds_its_walk_whatever_engine_go_is_on"]
+reason = "Checked that a re-ingest of a retained updater handed `js_ts_read` the file it re-parsed, not every file an earlier run parsed (`_parsed_files`, #3989 review), through a claim scope. The preview no longer reads pass 2's parsed files: it folds the repository's walk on every run and re-ingest, which the fold needs whole to register the project's definitions in walk order, so the scope is gone. The replacement checks the same hazard on the fold: a re-ingest hands it the walk on disk, never a file only an earlier run parsed."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/integration/test_codebase_query_integration.py::TestQueryToolEndToEnd::test_complete_query_flow"
+obsolete = "codebase_rag/services/llm.py"
+reason = "LLM-backed natural-language Cypher query tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/integration/test_codebase_query_integration.py::TestQueryToolEndToEnd::test_query_handles_database_error_gracefully"
+obsolete = "codebase_rag/services/llm.py"
+reason = "LLM-backed natural-language Cypher query tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/integration/test_codebase_query_integration.py::TestQueryToolEndToEnd::test_query_handles_llm_error_gracefully"
+obsolete = "codebase_rag/services/llm.py"
+reason = "LLM-backed natural-language Cypher query tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/integration/test_codebase_query_integration.py::TestQueryToolEndToEnd::test_query_with_empty_results"
+obsolete = "codebase_rag/services/llm.py"
+reason = "LLM-backed natural-language Cypher query tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/integration/test_codebase_query_integration.py::TestQueryToolInputsAndStructure::test_query_inputs_unicode_and_result_types"
+obsolete = "codebase_rag/services/llm.py"
+reason = "LLM-backed natural-language Cypher query tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/integration/test_mcp_tools_integration.py::TestMCPToolsIntegration::test_query_code_graph_works"
+obsolete = "codebase_rag/services/llm.py"
+reason = "MCP query_code_graph and pydantic-ai Tool wrappers removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/integration/test_mcp_tools_integration.py::TestToolConsistency::test_all_tools_have_consistent_takes_ctx"
+obsolete = "codebase_rag/services/llm.py"
+reason = "MCP query_code_graph and pydantic-ai Tool wrappers removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/integration/test_shell_command_integration.py::TestPipedCommandIntegration::test_disallowed_pipe_and_subshell_rejected"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/integration/test_shell_command_integration.py::TestPipedCommandIntegration::test_piped_and_chained_commands"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/integration/test_shell_command_integration.py::TestShellCommandGitAndErrors::test_error_handling_for_bad_args_and_missing_files"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/integration/test_shell_command_integration.py::TestShellCommandGitAndErrors::test_git_init_and_status"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/integration/test_shell_command_integration.py::TestShellCommandIntegration::test_basic_read_commands"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/integration/test_shell_command_integration.py::TestShellCommandIntegration::test_file_mutation_commands"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/integration/test_shell_command_integration.py::TestShellCommandIntegration::test_rg_searches_content"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/integration/test_shell_command_integration.py::TestShellCommandToolIntegration::test_tool_allows_confined_read_commands_without_approval"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/integration/test_shell_command_integration.py::TestShellCommandToolIntegration::test_tool_executes_write_command_with_approval"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/integration/test_shell_command_integration.py::TestShellCommandToolIntegration::test_tool_requires_approval_for_outside_read_and_write"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/integration/test_tool_calling.py::TestToolCallingIntegration::test_hybrid_search_completes"
+obsolete = "codebase_rag/services/llm.py"
+reason = "LLM agent tool-calling loop removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/integration/test_tool_calling.py::TestToolCallingIntegration::test_parallel_tool_calls_all_execute"
+obsolete = "codebase_rag/services/llm.py"
+reason = "LLM agent tool-calling loop removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_anthropic_token_counter.py::test_injects_placeholder_when_only_system_prompt_present"
+obsolete = "codebase_rag/services/anthropic_token_counter.py"
+reason = "Anthropic token counter removed with LLM provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_anthropic_token_counter.py::test_retry_prompt_with_tool_name_becomes_tool_result_error_block"
+obsolete = "codebase_rag/services/anthropic_token_counter.py"
+reason = "Anthropic token counter removed with LLM provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_anthropic_token_counter.py::test_retry_prompt_without_tool_name_becomes_text_block"
+obsolete = "codebase_rag/services/anthropic_token_counter.py"
+reason = "Anthropic token counter removed with LLM provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_anthropic_token_counter.py::test_returns_zero_when_no_messages_and_no_system_prompt"
+obsolete = "codebase_rag/services/anthropic_token_counter.py"
+reason = "Anthropic token counter removed with LLM provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_background_task_retention.py::test_spawned_task_is_retained_until_done"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat harness background task loop removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cancel_orphaned_tool_calls.py::test_appends_synthetic_return_for_each_orphan_tool_call"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat tool-call cancellation loop removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cancel_orphaned_tool_calls.py::test_ignores_non_tool_call_parts_in_response"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat tool-call cancellation loop removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cancel_orphaned_tool_calls.py::test_noop_when_history_empty"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat tool-call cancellation loop removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cancel_orphaned_tool_calls.py::test_noop_when_last_message_is_request"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat tool-call cancellation loop removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cancel_orphaned_tool_calls.py::test_noop_when_response_has_no_tool_calls"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat tool-call cancellation loop removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cgr_instructions.py::test_dotenv_security_waivers_and_cgr_home_store_isolation"
+obsolete = "codebase_rag/instructions_trust.py"
+reason = "Repository .cgr.md prompt instructions trust store removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cgr_instructions.py::test_interactive_approval_prompt_escaping_decline_and_recheck"
+obsolete = "codebase_rag/instructions_trust.py"
+reason = "Repository .cgr.md prompt instructions trust store removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cgr_instructions.py::test_loading_merging_approval_and_trust_store_security"
+obsolete = "codebase_rag/instructions_trust.py"
+reason = "Repository .cgr.md prompt instructions trust store removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cgr_instructions.py::test_prompt_framing_and_orchestrator_instruction_wiring"
+obsolete = "codebase_rag/instructions_trust.py"
+reason = "Repository .cgr.md prompt instructions trust store removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cgr_shim.py::TestCgrShimExports::test_cypher_generator_is_canonical_class"
+obsolete = "codebase_rag/services/llm.py"
+reason = "CypherGenerator SDK export removed with LLM stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_chat_loop_eof.py::test_an_unexpected_error_is_still_logged_and_the_prompt_returns"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat REPL loop removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_chat_loop_eof.py::test_ctrl_d_on_an_empty_prompt_ends_the_session"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat REPL loop removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_chat_loop_eof.py::test_exit_and_ctrl_c_still_end_the_session"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat REPL loop removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_chat_writes_reingest.py::test_a_created_file_reaches_the_graph"
+obsolete = "codebase_rag/tools/graph_refresh.py"
+reason = "Interactive chat write graph-refresh hook removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_chat_writes_reingest.py::test_a_failed_refresh_is_recovered_by_a_forced_full_sync"
+obsolete = "codebase_rag/tools/graph_refresh.py"
+reason = "Interactive chat write graph-refresh hook removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_chat_writes_reingest.py::test_a_failed_replace_leaves_the_graph_alone"
+obsolete = "codebase_rag/tools/graph_refresh.py"
+reason = "Interactive chat write graph-refresh hook removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_chat_writes_reingest.py::test_a_path_outside_the_repo_is_reported_not_raised"
+obsolete = "codebase_rag/tools/graph_refresh.py"
+reason = "Interactive chat write graph-refresh hook removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_chat_writes_reingest.py::test_a_session_outside_a_workspace_keeps_the_derived_project"
+obsolete = "codebase_rag/tools/graph_refresh.py"
+reason = "Interactive chat write graph-refresh hook removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_chat_writes_reingest.py::test_a_tool_built_without_a_hook_returns_the_plain_message"
+obsolete = "codebase_rag/tools/graph_refresh.py"
+reason = "Interactive chat write graph-refresh hook removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_chat_writes_reingest.py::test_a_workspace_session_refreshes_the_repos_registered_project"
+obsolete = "codebase_rag/tools/graph_refresh.py"
+reason = "Interactive chat write graph-refresh hook removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_chat_writes_reingest.py::test_an_approved_replace_code_reaches_the_graph"
+obsolete = "codebase_rag/tools/graph_refresh.py"
+reason = "Interactive chat write graph-refresh hook removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_chat_writes_reingest.py::test_an_unindexed_project_is_left_alone"
+obsolete = "codebase_rag/tools/graph_refresh.py"
+reason = "Interactive chat write graph-refresh hook removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_chat_writes_reingest.py::test_the_chat_session_reingests_an_approved_replace_code"
+obsolete = "codebase_rag/tools/graph_refresh.py"
+reason = "Interactive chat write graph-refresh hook removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_clean_cypher_response_branches.py::test_fenced_blocks"
+obsolete = "codebase_rag/services/llm.py"
+reason = "LLM Cypher response cleaner removed with CypherGenerator (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_clean_cypher_response_branches.py::test_markdown_stripping_and_prefix_order"
+obsolete = "codebase_rag/services/llm.py"
+reason = "LLM Cypher response cleaner removed with CypherGenerator (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_clean_cypher_response_branches.py::test_termination_whitespace_and_multiline"
+obsolete = "codebase_rag/services/llm.py"
+reason = "LLM Cypher response cleaner removed with CypherGenerator (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cli_capture.py::test_capture_flag_reaches_sync_on_ask_agent"
+replaced_by = ["codebase_rag/tests/test_cli_capture.py::test_capture_flag_reaches_sync_on_update_graph"]
+reason = "Interactive --ask-agent flag removed with agent harness (#3860); --capture forwarding on cgr start is now verified via --update-graph."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cli_clean.py::TestCleanWithoutUpdateGraph::test_clean_alone_skips_model_validation"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM model validation gate removed from cgr start (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cli_log_level.py::test_the_chat_sink_follows_loguru_level"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat log sink removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cli_log_level.py::test_the_chat_sink_hides_debug_lines_by_default"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat log sink removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cli_start_active_projects.py::test_empty_workspace_blank_projects_falls_back_to_resolved"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat --projects active-project selector removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cli_start_active_projects.py::test_empty_workspace_with_projects_does_not_crash"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat --projects active-project selector removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cli_start_active_projects.py::test_empty_workspace_without_projects_is_empty"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat --projects active-project selector removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cli_start_active_projects.py::test_no_workspace_uses_resolved_project"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat --projects active-project selector removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cli_start_active_projects.py::test_workspace_blank_projects_falls_back_to_first_repo"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat --projects active-project selector removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cli_start_active_projects.py::test_workspace_without_projects_returns_all_repos"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat --projects active-project selector removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cli_startup_errors.py::test_interrupt_exits_130_without_stdout"
+obsolete = "codebase_rag/providers/base.py"
+reason = "Interactive chat LLM provider startup error checks removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cli_startup_errors.py::test_model_preflight_failure_leaves_stdout_empty"
+obsolete = "codebase_rag/providers/base.py"
+reason = "Interactive chat LLM provider startup error checks removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cli_startup_errors.py::test_startup_failure_exits_nonzero_without_stdout"
+obsolete = "codebase_rag/providers/base.py"
+reason = "Interactive chat LLM provider startup error checks removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cli_startup_imports.py::test_provider_module_defers_sdk_imports"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider module deleted with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_code_retrieval.py::test_create_code_retrieval_tool_wiring"
+obsolete = "codebase_rag/services/llm.py"
+reason = "pydantic-ai Tool wrapper create_code_retrieval_tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_config_validation.py::test_all_provider_keys_in_dotenv_satisfy_gate"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider API-key configuration validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_config_validation.py::test_format_missing_api_key_errors"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider API-key configuration validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_config_validation.py::test_validate_api_key_providers_and_roles"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider API-key configuration validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_context_count_any_provider.py::TestEveryPartTypeIsCounted::test_a_tool_call_is_not_free"
+obsolete = "codebase_rag/context_pruning.py"
+reason = "LLM context token counting and pruning removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_context_count_any_provider.py::TestEveryPartTypeIsCounted::test_an_unserialisable_tool_call_is_not_free"
+obsolete = "codebase_rag/context_pruning.py"
+reason = "LLM context token counting and pruning removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_context_count_any_provider.py::TestEveryPartTypeIsCounted::test_no_part_type_counts_as_zero"
+obsolete = "codebase_rag/context_pruning.py"
+reason = "LLM context token counting and pruning removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_context_count_any_provider.py::TestTheCounterRunsForEveryProvider::test_a_failed_remote_count_falls_back_rather_than_reporting_zero"
+obsolete = "codebase_rag/context_pruning.py"
+reason = "LLM context token counting and pruning removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_context_count_any_provider.py::TestTheCounterRunsForEveryProvider::test_a_non_anthropic_provider_gets_a_context_count"
+obsolete = "codebase_rag/context_pruning.py"
+reason = "LLM context token counting and pruning removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_context_count_any_provider.py::TestTheCounterRunsForEveryProvider::test_an_unreadable_config_still_produces_a_count"
+obsolete = "codebase_rag/context_pruning.py"
+reason = "LLM context token counting and pruning removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_context_count_any_provider.py::TestTheCounterRunsForEveryProvider::test_anthropic_with_a_key_still_uses_the_exact_count"
+obsolete = "codebase_rag/context_pruning.py"
+reason = "LLM context token counting and pruning removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_context_count_any_provider.py::TestTheCounterRunsForEveryProvider::test_anthropic_without_a_key_gets_a_context_count"
+obsolete = "codebase_rag/context_pruning.py"
+reason = "LLM context token counting and pruning removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_context_count_any_provider.py::TestTheCounterRunsForEveryProvider::test_the_estimate_tracks_the_size_of_the_history"
+obsolete = "codebase_rag/context_pruning.py"
+reason = "LLM context token counting and pruning removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_context_count_any_provider.py::TestTheRefreshDoesNotBlockTheEventLoop::test_a_cancelled_refresh_does_not_hold_a_joined_thread"
+obsolete = "codebase_rag/context_pruning.py"
+reason = "LLM context token counting and pruning removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_context_count_any_provider.py::TestTheRefreshDoesNotBlockTheEventLoop::test_a_large_history_does_not_stall_the_loop"
+obsolete = "codebase_rag/context_pruning.py"
+reason = "LLM context token counting and pruning removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_context_count_any_provider.py::TestTheRefreshDoesNotBlockTheEventLoop::test_a_late_estimate_does_not_raise_on_a_closed_loop"
+obsolete = "codebase_rag/context_pruning.py"
+reason = "LLM context token counting and pruning removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_context_count_any_provider.py::TestTheRefreshDoesNotBlockTheEventLoop::test_only_one_estimate_runs_at_a_time"
+obsolete = "codebase_rag/context_pruning.py"
+reason = "LLM context token counting and pruning removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_context_count_any_provider.py::TestTheRefreshDoesNotBlockTheEventLoop::test_the_no_config_path_also_stays_off_the_loop"
+obsolete = "codebase_rag/context_pruning.py"
+reason = "LLM context token counting and pruning removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_context_pruning.py::test_pruning_oldest_first_preserves_dialogue_ids_floor_and_idempotence"
+obsolete = "codebase_rag/context_pruning.py"
+reason = "LLM conversation context pruning removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_context_pruning.py::test_structured_and_non_string_tool_results_preserved_while_text_prunes"
+obsolete = "codebase_rag/context_pruning.py"
+reason = "LLM conversation context pruning removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_context_pruning.py::test_the_call_site_prunes_the_callers_list_and_precedes_the_counter"
+obsolete = "codebase_rag/context_pruning.py"
+reason = "LLM conversation context pruning removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_context_pruning_visibility.py::test_compact_context_if_needed_runtime_gates"
+obsolete = "codebase_rag/context_pruning.py"
+reason = "LLM conversation context pruning visibility removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_context_pruning_visibility.py::test_opt_out_env_var_and_notice_alias"
+obsolete = "codebase_rag/context_pruning.py"
+reason = "LLM conversation context pruning visibility removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_context_pruning_visibility.py::test_prune_report_counts_parts_savings_and_decline"
+obsolete = "codebase_rag/context_pruning.py"
+reason = "LLM conversation context pruning visibility removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_context_pruning_visibility.py::test_tiny_results_skipped_and_opt_out_returns_same_object"
+obsolete = "codebase_rag/context_pruning.py"
+reason = "LLM conversation context pruning visibility removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cypher_prompt_backend.py::test_backend_rules_catalogue_and_alternatives"
+obsolete = "codebase_rag/prompts.py"
+reason = "Cypher LLM prompt templates removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cypher_prompt_backend.py::test_cypher_prompts_include_project_scoping_and_caller_example"
+obsolete = "codebase_rag/prompts.py"
+reason = "Cypher LLM prompt templates removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cypher_prompt_backend.py::test_prompt_preamble_shared_rules_and_example_safety"
+obsolete = "codebase_rag/prompts.py"
+reason = "Cypher LLM prompt templates removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cypher_repair.py::test_is_query_rejection_across_memgraph_embedded_and_neo4j"
+obsolete = "codebase_rag/services/llm.py"
+reason = "LLM Cypher self-repair loop removed with CypherGenerator (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cypher_repair.py::test_rejected_query_retries_once_and_non_rejections_do_not_retry"
+obsolete = "codebase_rag/services/llm.py"
+reason = "LLM Cypher self-repair loop removed with CypherGenerator (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cypher_repair.py::test_repaired_query_keeps_project_scope_and_repair_prompt_format"
+obsolete = "codebase_rag/services/llm.py"
+reason = "LLM Cypher self-repair loop removed with CypherGenerator (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_diff_autowrap.py::TestAlreadyFenced::test_already_fenced_diff_not_double_wrapped"
+obsolete = "codebase_rag/utils/rich_markdown.py"
+reason = "Interactive chat markdown/diff renderer removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_diff_autowrap.py::TestAlreadyFenced::test_fenced_with_other_language_not_rewrapped"
+obsolete = "codebase_rag/utils/rich_markdown.py"
+reason = "Interactive chat markdown/diff renderer removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_diff_autowrap.py::TestNoDiff::test_plain_text_unchanged"
+obsolete = "codebase_rag/utils/rich_markdown.py"
+reason = "Interactive chat markdown/diff renderer removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_diff_autowrap.py::TestNoDiff::test_text_without_diff_marker_unchanged"
+obsolete = "codebase_rag/utils/rich_markdown.py"
+reason = "Interactive chat markdown/diff renderer removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_diff_autowrap.py::TestWrappingUnfencedDiff::test_diff_followed_by_explanation_text"
+obsolete = "codebase_rag/utils/rich_markdown.py"
+reason = "Interactive chat markdown/diff renderer removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_diff_autowrap.py::TestWrappingUnfencedDiff::test_full_git_diff_gets_fenced_as_diff"
+obsolete = "codebase_rag/utils/rich_markdown.py"
+reason = "Interactive chat markdown/diff renderer removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_diff_autowrap.py::TestWrappingUnfencedDiff::test_preamble_before_diff_preserved"
+obsolete = "codebase_rag/utils/rich_markdown.py"
+reason = "Interactive chat markdown/diff renderer removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_directory_lister.py::test_create_directory_lister_tool"
+obsolete = "codebase_rag/services/llm.py"
+reason = "pydantic-ai Tool wrapper create_directory_lister_tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_doctor_ollama_probe.py::test_key_based_provider_reports_credentials_without_probing"
+obsolete = "codebase_rag/providers/base.py"
+reason = "Ollama LLM probe removed from cgr doctor with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_doctor_ollama_probe.py::test_ollama_probe_failures_for_unreachable_unpulled_and_wrong_server"
+obsolete = "codebase_rag/providers/base.py"
+reason = "Ollama LLM probe removed from cgr doctor with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_doctor_ollama_probe.py::test_ollama_probe_pulled_models_and_path_prefix_parity"
+obsolete = "codebase_rag/providers/base.py"
+reason = "Ollama LLM probe removed from cgr doctor with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_doctor_reports_what_the_runtime_needs.py::test_model_checks_agree_with_startup_gate_and_remediation"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM model-role doctor checks removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_file_editor.py::TestCreateFileEditorTool::test_concurrent_tool_calls_keep_every_edit"
+obsolete = "codebase_rag/services/llm.py"
+reason = "pydantic-ai Tool wrapper create_file_editor_tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_file_editor.py::TestCreateFileEditorTool::test_tool_function_replaces_code"
+obsolete = "codebase_rag/services/llm.py"
+reason = "pydantic-ai Tool wrapper create_file_editor_tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_file_editor.py::TestCreateFileEditorTool::test_tool_function_returns_failure_message"
+obsolete = "codebase_rag/services/llm.py"
+reason = "pydantic-ai Tool wrapper create_file_editor_tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_file_reader.py::test_create_file_reader_tool"
+replaced_by = ["codebase_rag/tests/test_file_reader.py::test_read_file_text"]
+reason = "pydantic-ai Tool wrapper create_file_reader_tool removed with agent harness (#3860); plain async read_file_text helper is tested directly."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_file_writer.py::test_create_file_writer_tool"
+obsolete = "codebase_rag/services/llm.py"
+reason = "pydantic-ai Tool wrapper create_file_writer_tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_fuzz_harnesses.py::test_shell_harness_seeds_invariants_and_fault_detection"
+obsolete = "fuzz/fuzz_shell_command.py"
+reason = "Shell command fuzz harness removed with shell_command tool (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_github_issues_integration.py::test_provider_env_overrides_colons_endpoints_and_thinking_budget"
+obsolete = "codebase_rag/providers/base.py"
+reason = "Interactive harness and LLM provider integration tests removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_github_issues_integration.py::test_vertex_and_gla_api_key_validation"
+obsolete = "codebase_rag/providers/base.py"
+reason = "Interactive harness and LLM provider integration tests removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_graph_query.py::test_query_code_graph_description_points_at_the_deterministic_tools"
+obsolete = "codebase_rag/services/llm.py"
+reason = "MCP query_code_graph tool description removed with LLM stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_half_configured_model_role.py::TestHalfConfiguredRole::test_an_explicit_override_does_not_consult_the_env"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM model-role configuration validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_half_configured_model_role.py::TestHalfConfiguredRole::test_both_set_is_honoured"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM model-role configuration validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_half_configured_model_role.py::TestHalfConfiguredRole::test_model_without_provider_names_the_missing_variable"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM model-role configuration validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_half_configured_model_role.py::TestHalfConfiguredRole::test_neither_set_still_uses_the_ollama_default"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM model-role configuration validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_half_configured_model_role.py::TestHalfConfiguredRole::test_provider_without_model_names_the_missing_variable"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM model-role configuration validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_half_configured_model_role.py::TestSurfaces::test_doctor_reports_a_failed_check_instead_of_crashing"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM model-role configuration validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_half_configured_model_role.py::TestSurfaces::test_doctor_still_checks_the_other_role"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM model-role configuration validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_half_configured_model_role.py::TestSurfaces::test_startup_gate_prints_the_error_and_exits"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM model-role configuration validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_interactive_input_history.py::TestHistoryPersists::test_a_repeated_question_is_not_duplicated"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive prompt-toolkit input history removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_interactive_input_history.py::TestHistoryPersists::test_an_earlier_entry_is_still_there_on_a_later_turn"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive prompt-toolkit input history removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_interactive_input_history.py::TestHistoryPersists::test_blank_input_is_not_remembered"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive prompt-toolkit input history removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_interactive_input_history.py::TestHistoryPersists::test_submitted_text_is_appended_to_history"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive prompt-toolkit input history removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_interactive_input_history.py::TestHistoryPersists::test_the_history_is_reused_across_calls"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive prompt-toolkit input history removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_interactive_input_history.py::TestHistoryPersists::test_the_session_is_wired_to_that_history"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive prompt-toolkit input history removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_interactive_input_history.py::TestMultilineEditingStillWorks::test_up_recalls_only_from_the_first_row"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive prompt-toolkit input history removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_interactive_input_history.py::TestOneSubmissionMakesOneHistoryEntry::test_padded_input_is_recorded_once"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive prompt-toolkit input history removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_interactive_input_history.py::TestOneSubmissionMakesOneHistoryEntry::test_the_stripped_form_is_what_is_stored"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive prompt-toolkit input history removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_interactive_input_history.py::TestThePromptFollowsTheCurrentConsole::test_each_prompt_binds_to_the_current_app_session"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive prompt-toolkit input history removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_interactive_input_history.py::TestThePromptFollowsTheCurrentConsole::test_history_still_survives_a_rebuilt_session"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive prompt-toolkit input history removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_interactive_input_history.py::TestUpArrowIsBound::test_the_existing_bindings_are_untouched"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive prompt-toolkit input history removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_interactive_input_history.py::TestUpArrowIsBound::test_up_and_down_are_bound"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive prompt-toolkit input history removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_interruptible_thread.py::test_a_second_interrupt_does_not_cut_the_cleanup_short"
+obsolete = "codebase_rag/utils/interruptible_thread.py"
+reason = "Interruptible chat worker thread removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_interruptible_thread.py::test_a_task_error_reaches_the_awaiter"
+obsolete = "codebase_rag/utils/interruptible_thread.py"
+reason = "Interruptible chat worker thread removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_interruptible_thread.py::test_a_task_left_alone_runs_to_completion"
+obsolete = "codebase_rag/utils/interruptible_thread.py"
+reason = "Interruptible chat worker thread removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_interruptible_thread.py::test_an_interrupt_after_the_task_finished_is_never_delivered"
+obsolete = "codebase_rag/utils/interruptible_thread.py"
+reason = "Interruptible chat worker thread removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_interruptible_thread.py::test_an_interrupt_before_the_task_started_skips_it"
+obsolete = "codebase_rag/utils/interruptible_thread.py"
+reason = "Interruptible chat worker thread removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_interruptible_thread.py::test_an_interrupt_the_task_raised_itself_is_not_swallowed"
+obsolete = "codebase_rag/utils/interruptible_thread.py"
+reason = "Interruptible chat worker thread removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_interruptible_thread.py::test_cancelling_the_wait_interrupts_the_task"
+obsolete = "codebase_rag/utils/interruptible_thread.py"
+reason = "Interruptible chat worker thread removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_invalid_settings.py::test_os_refused_and_non_json_list_settings"
+replaced_by = ["codebase_rag/tests/test_invalid_settings.py::test_os_refused_dotenv_settings"]
+reason = "SHELL_* JSON-list settings removed with shell command tool (#3860); OS-refused .env setting handling is preserved in test_os_refused_dotenv_settings."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_llm_service_unit.py::test_clean_cypher_response_formatting"
+obsolete = "codebase_rag/services/llm.py"
+reason = "LLM service and CypherGenerator removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_llm_service_unit.py::test_create_rag_orchestrator_tools_and_error"
+obsolete = "codebase_rag/services/llm.py"
+reason = "LLM service and CypherGenerator removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_llm_service_unit.py::test_cypher_generator_init_generate_and_errors"
+obsolete = "codebase_rag/services/llm.py"
+reason = "LLM service and CypherGenerator removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_main_helpers_unit.py::test_configuration_table_deduplicates_shared_ollama_endpoint"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive CLI harness helpers removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_main_helpers_unit.py::test_export_graph_to_file_and_setup_common_initialization"
+replaced_by = ["codebase_rag/tests/test_main_helpers_unit.py::test_export_graph_to_file"]
+reason = "Interactive _setup_common_initialization removed with codebase_rag/main.py (#3860); export_graph_to_file moved to codebase_rag/cli.py and is tested in test_export_graph_to_file."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_main_helpers_unit.py::test_multimodal_paths_variants_media_type_and_user_prompt"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive CLI harness helpers removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_main_helpers_unit.py::test_tool_args_and_diff_display"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive CLI harness helpers removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_main_helpers_unit.py::test_update_model_settings_provider_switch_defaults_and_token_counter"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive CLI harness helpers removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_main_loop_helpers.py::TestDispatchLocalCommand::test_help_prints_and_keeps_override"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat loop helpers removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_main_loop_helpers.py::TestDispatchLocalCommand::test_model_command_delegates"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat loop helpers removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_main_loop_helpers.py::TestDispatchLocalCommand::test_non_command_returns_none"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat loop helpers removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_main_loop_helpers.py::TestParseKeepSelection::test_invalid_parts_are_skipped"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat loop helpers removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_main_loop_helpers.py::TestParseKeepSelection::test_splits_expand_and_plain_indices"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat loop helpers removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_main_loop_helpers.py::TestSelectedRoots::test_keeps_in_range_indices_in_order"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat loop helpers removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_main_loop_helpers.py::TestSelectedRoots::test_out_of_range_indices_warn"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat loop helpers removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_main_loop_helpers.py::TestSessionQuestionText::test_cancelled_appends_log_and_resets"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat loop helpers removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_main_loop_helpers.py::TestSessionQuestionText::test_not_cancelled_returns_question"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat loop helpers removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_mcp_project_scoping.py::TestHandlerCliSchemaAndBudget::test_cli_query_tool_evidence_guard_unfiltered_enforcement_and_scope"
+obsolete = "codebase_rag/services/llm.py"
+reason = "LLM query_code_graph and CLI query tool scoping removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_mcp_project_scoping.py::TestHandlerCliSchemaAndBudget::test_mcp_per_request_scope_aggregates_and_unknown_project"
+obsolete = "codebase_rag/services/llm.py"
+reason = "LLM query_code_graph and CLI query tool scoping removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_mcp_project_scoping.py::TestHandlerCliSchemaAndBudget::test_mcp_scoped_budget_applies_after_filtering"
+obsolete = "codebase_rag/services/llm.py"
+reason = "LLM query_code_graph and CLI query tool scoping removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_mcp_project_scoping.py::TestIncompleteGraphReadGuards::test_query_code_graph_and_dead_store_asymmetry"
+replaced_by = ["codebase_rag/tests/test_mcp_project_scoping.py::TestIncompleteGraphReadGuards::test_run_cypher_and_dead_store_asymmetry"]
+reason = "MCP query_code_graph removed with LLM harness (#3860); incomplete-graph read guard and dead-store asymmetry are now verified via run_cypher."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_mcp_query_and_index.py::test_query_code_graph_forwarding_results_and_errors"
+obsolete = "codebase_rag/services/llm.py"
+reason = "MCP query_code_graph forwarding removed with LLM stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_mcp_server_config_hint.py::test_a_missing_api_key_has_no_repo_path_hint"
+obsolete = "codebase_rag/providers/base.py"
+reason = "MCP startup LLM API-key validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_mcp_startup_key_validation.py::TestStartupKeyValidation::test_cypher_role_is_validated_too"
+obsolete = "codebase_rag/providers/base.py"
+reason = "MCP startup LLM API-key validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_mcp_startup_key_validation.py::TestStartupKeyValidation::test_local_providers_keep_their_keyless_exemption"
+obsolete = "codebase_rag/providers/base.py"
+reason = "MCP startup LLM API-key validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_mcp_startup_key_validation.py::TestStartupKeyValidation::test_remote_provider_without_key_fails_before_services"
+obsolete = "codebase_rag/providers/base.py"
+reason = "MCP startup LLM API-key validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_mcp_startup_key_validation.py::test_the_exemption_list_covers_every_provider_env_key"
+obsolete = "codebase_rag/providers/base.py"
+reason = "MCP startup LLM API-key validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_mcp_startup_key_validation.py::test_the_isolation_helper_clears_what_it_lists"
+obsolete = "codebase_rag/providers/base.py"
+reason = "MCP startup LLM API-key validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_mcp_update_and_search.py::TestUpdateSearchAgentAndClient::test_ask_agent_and_rag_agent_lazy_init_caching"
+obsolete = "codebase_rag/services/llm.py"
+reason = "Checked that the MCP server built its chat agent once and that ask_agent reused it. The tool and the agent it asked are removed with the agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_mcp_update_and_search.py::TestUpdateSearchAgentAndClient::test_main_single_query_outputs_to_stdout_and_logs_to_stderr"
+obsolete = "codebase_rag/main.py"
+reason = "Checked that main_single_query printed the agent's answer on stdout and its logs on stderr. It is removed with the agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_mcp_update_and_search.py::TestUpdateSearchAgentAndClient::test_mcp_client_handles_json_plain_empty_and_non_text_responses"
+replaced_by = [
+    "codebase_rag/tests/test_intelligent_search.py::test_client_accepts_the_planner_wire_formats_and_owns_scope",
+    "codebase_rag/tests/test_intelligent_search.py::test_unavailable_planner_and_scope_override_use_scoped_fallback",
+]
+reason = "Checked how the client that put a question to ask_agent read a JSON, a plain-text, an empty and an image reply. That client is removed with ask_agent (#3860), and codebase_rag/mcp/client.py keeps only planned_search (#4229). The replacements check the replies it reads: a structured and a JSON-text plan, and the local fallback for a reply that holds none."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_mcp_without_llm.py::test_query_tool_failure_shapes_and_lazy_cypher_generator"
+obsolete = "codebase_rag/services/llm.py"
+reason = "LazyCypherGenerator and MCP query_code_graph failure shapes removed with LLM stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_mcp_without_llm.py::test_server_starts_serves_deterministic_tools_and_recovers_when_model_returns"
+replaced_by = ["codebase_rag/tests/test_mcp_without_llm.py::test_server_starts_and_serves_deterministic_tools_without_llm"]
+reason = "MCP server no longer integrates any LLM or lazy Cypher model (#3860); deterministic tool serving without LLM SDKs is verified in test_server_starts_and_serves_deterministic_tools_without_llm."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_model_id_validation.py::test_known_catalogues_reject_typos_with_suggestions_and_accept_valid_ids"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM model ID validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_model_id_validation.py::test_open_model_spaces_custom_endpoints_and_vertex_garden_not_gated"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM model ID validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_model_id_validation.py::test_startup_wiring_validates_model_id"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM model ID validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_model_max_tokens.py::test_providers_carry_max_tokens_and_preserve_flags"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM model max_tokens lookup removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_model_max_tokens.py::test_retired_models_clamped_and_small_budget_kept"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM model max_tokens lookup removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_model_max_tokens.py::test_setting_bounds_and_validation"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM model max_tokens lookup removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_model_switching.py::test_agent_loop_model_override"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat model switching removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_model_switching.py::test_agent_loop_user_prompt_and_deferred_resume"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat model switching removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_model_switching.py::test_create_model_from_string_validation_and_providers"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat model switching removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_model_switching.py::test_handle_model_command_show_switch_help_and_errors"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat model switching removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_multi_project.py::test_prompt_active_projects_block"
+obsolete = "codebase_rag/prompts.py"
+reason = "Interactive multi-project chat prompts and --projects/--ask-agent CLI flags removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_multi_project.py::test_resolve_active_projects"
+obsolete = "codebase_rag/prompts.py"
+reason = "Interactive multi-project chat prompts and --projects/--ask-agent CLI flags removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_multi_project.py::test_start_passes_explicit_or_default_projects"
+obsolete = "codebase_rag/prompts.py"
+reason = "Interactive multi-project chat prompts and --projects/--ask-agent CLI flags removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_noninteractive_tool_approvals.py::test_a_model_that_never_stops_asking_ends_in_an_error"
+obsolete = "codebase_rag/main.py"
+reason = "Non-interactive agent tool approval gates removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_noninteractive_tool_approvals.py::test_ask_agent_json_never_carries_the_repr"
+obsolete = "codebase_rag/main.py"
+reason = "Non-interactive agent tool approval gates removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_noninteractive_tool_approvals.py::test_ask_agent_text_answer_is_printed_as_before"
+obsolete = "codebase_rag/main.py"
+reason = "Non-interactive agent tool approval gates removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_noninteractive_tool_approvals.py::test_ask_agent_with_no_confirm_applies_the_edit"
+obsolete = "codebase_rag/main.py"
+reason = "Non-interactive agent tool approval gates removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_noninteractive_tool_approvals.py::test_ask_agent_without_no_confirm_denies_the_edit_and_still_answers"
+obsolete = "codebase_rag/main.py"
+reason = "Non-interactive agent tool approval gates removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_noninteractive_tool_approvals.py::test_mcp_ask_agent_denies_the_edit_and_answers"
+obsolete = "codebase_rag/main.py"
+reason = "Non-interactive agent tool approval gates removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_noninteractive_tool_approvals.py::test_mcp_ask_agent_reports_a_model_that_never_stops_asking"
+obsolete = "codebase_rag/main.py"
+reason = "Non-interactive agent tool approval gates removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_noninteractive_tool_approvals.py::test_mcp_ask_agent_text_answer_is_returned_as_before"
+obsolete = "codebase_rag/main.py"
+reason = "Non-interactive agent tool approval gates removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_normalised_credentials.py::test_provider_resolver_normalises_argument_and_env"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider credential resolver and startup API-key gate removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_normalised_credentials.py::test_startup_gate_refuses_blank_sentinel_or_unset_and_accepts_real"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider credential resolver and startup API-key gate removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_orchestrator_prompt_backend.py::test_format_active_projects_block_engine_name"
+obsolete = "codebase_rag/prompts.py"
+reason = "Orchestrator system prompts removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_orchestrator_prompt_backend.py::test_orchestrator_prompt_reflects_configured_backend"
+obsolete = "codebase_rag/prompts.py"
+reason = "Orchestrator system prompts removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_orchestrator_prompt_backend.py::test_unknown_backend_is_rejected"
+obsolete = "codebase_rag/prompts.py"
+reason = "Orchestrator system prompts removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_permission_mode.py::TestSessionPermissionMode::test_cycle_toggles_back_to_normal"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat permission mode removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_permission_mode.py::TestSessionPermissionMode::test_cycle_toggles_to_yolo"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat permission mode removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_permission_mode.py::TestSessionPermissionMode::test_default_mode_is_normal"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat permission mode removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_project_name_owner.py::test_the_pre_chat_sync_honours_yes"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive pre-chat sync removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_project_name_owner.py::test_the_pre_chat_sync_refuses_too"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive pre-chat sync removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_provider_classes.py::test_anthropic_and_minimax_providers_and_context_windows"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider classes removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_provider_classes.py::test_google_provider_validation_precedence_and_model_creation"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider classes removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_provider_classes.py::test_ollama_and_litellm_validation_and_model_creation"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider classes removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_provider_classes.py::test_openai_and_azure_providers"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider classes removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_provider_classes.py::test_provider_registry_and_custom_registration"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider classes removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_provider_classes.py::test_v1_suffix_stripping_and_health_check_urls"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider classes removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_provider_configuration.py::TestProviderConfiguration::test_bare_model_name_parsing"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider configuration removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_provider_configuration.py::TestProviderConfiguration::test_batch_size_validation"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider configuration removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_provider_configuration.py::TestProviderConfiguration::test_custom_model_names_with_colons"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider configuration removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_provider_configuration.py::TestProviderConfiguration::test_default_fallback_behavior"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider configuration removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_provider_configuration.py::TestProviderConfiguration::test_explicit_provider_configuration_from_env"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider configuration removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_provider_configuration.py::TestProviderConfiguration::test_google_vertex_ai_configuration"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider configuration removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_provider_configuration.py::TestProviderConfiguration::test_mixed_provider_configuration"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider configuration removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_provider_configuration.py::TestProviderConfiguration::test_ollama_env_vars_respected_not_ignored"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider configuration removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_provider_configuration.py::TestProviderConfiguration::test_openai_custom_endpoint"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider configuration removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_provider_configuration.py::TestProviderConfiguration::test_runtime_provider_override"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider configuration removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_provider_configuration.py::TestProviderConfiguration::test_thinking_budget_configuration"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider configuration removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_research_boundary.py::TestFileReaderFeedsTheRecord::test_read_content_is_recorded"
+obsolete = "codebase_rag/tools/research.py"
+reason = "Web research agent and taint boundary removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_research_boundary.py::TestOrchestratorWiring::test_web_search_never_reaches_the_orchestrator"
+obsolete = "codebase_rag/tools/research.py"
+reason = "Web research agent and taint boundary removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_research_boundary.py::TestReadContentRecord::test_unrelated_query_is_clean"
+obsolete = "codebase_rag/tools/research.py"
+reason = "Web research agent and taint boundary removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_research_boundary.py::TestReadContentRecord::test_verbatim_span_taints"
+obsolete = "codebase_rag/tools/research.py"
+reason = "Web research agent and taint boundary removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_research_boundary.py::TestResearchEgressGate::test_tainted_query_never_reaches_the_subagent_model"
+obsolete = "codebase_rag/tools/research.py"
+reason = "Web research agent and taint boundary removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_research_boundary.py::TestResearchTool::test_provider_error_text_never_reaches_the_orchestrator"
+obsolete = "codebase_rag/tools/research.py"
+reason = "Web research agent and taint boundary removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_research_boundary.py::TestResearchTool::test_summary_returns_inside_a_data_only_envelope"
+obsolete = "codebase_rag/tools/research.py"
+reason = "Web research agent and taint boundary removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_research_boundary.py::TestShellFeedsTheRecord::test_stdout_and_stderr_are_recorded"
+obsolete = "codebase_rag/tools/research.py"
+reason = "Web research agent and taint boundary removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_research_boundary.py::TestShortStandaloneValues::test_common_short_value_does_not_poison_the_session"
+obsolete = "codebase_rag/tools/research.py"
+reason = "Web research agent and taint boundary removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_research_boundary.py::TestShortStandaloneValues::test_short_standalone_value_taints_in_full"
+obsolete = "codebase_rag/tools/research.py"
+reason = "Web research agent and taint boundary removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_research_boundary.py::TestWebSearchEgressGate::test_clean_query_reaches_the_backend"
+obsolete = "codebase_rag/tools/research.py"
+reason = "Web research agent and taint boundary removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_research_boundary.py::TestWebSearchEgressGate::test_tainted_query_is_refused_with_no_egress"
+obsolete = "codebase_rag/tools/research.py"
+reason = "Web research agent and taint boundary removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_scope_refusal_reasons.py::test_the_scoped_tool_returns_the_named_refusal"
+obsolete = "codebase_rag/services/llm.py"
+reason = "CLI natural-language query tool removed with LLM stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_sensitive_reads.py::test_agent_noninteractive_run_enforces_denial_and_approval"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "CLI agent and shell-command sensitive-read approval flows removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_sensitive_reads.py::test_approval_prompt_renders_markup_path_literally"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "CLI agent and shell-command sensitive-read approval flows removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_sensitive_reads.py::test_read_file_tool_gates_credentials_and_allows_source"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "CLI agent and shell-command sensitive-read approval flows removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_sensitive_reads.py::test_recursive_ripgrep_confinement_ignores_and_config_overrides"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "CLI agent and shell-command sensitive-read approval flows removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_sensitive_reads.py::test_shell_confinement_blocks_credential_reads_and_allows_metadata"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "CLI agent and shell-command sensitive-read approval flows removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_server_manifest_matches_config.py::test_api_keys_are_not_required"
+replaced_by = ["codebase_rag/tests/test_server_manifest_matches_config.py::test_manifest_has_no_required_env_vars_or_llm_keys"]
+reason = "LLM API keys removed from server.json (#3860); manifest verification now checks that no required env vars or LLM keys are declared."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_server_manifest_matches_config.py::test_api_keys_stay_secret"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider/model/API-key env vars removed from server.json and AppConfig (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_server_manifest_matches_config.py::test_model_defaults_match_the_runtime_fallback"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider/model/API-key env vars removed from server.json and AppConfig (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_server_manifest_matches_config.py::test_provider_defaults_match_the_runtime_fallback"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider/model/API-key env vars removed from server.json and AppConfig (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_server_manifest_matches_config.py::test_runtime_default_config_needs_no_user_supplied_key"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider/model/API-key env vars removed from server.json and AppConfig (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_server_manifest_matches_config.py::test_the_declared_default_provider_is_keyless"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider/model/API-key env vars removed from server.json and AppConfig (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_session_log.py::test_session_log_round_trips_non_ascii_text"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat session logger removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestApprovalRedirectsSubshellsAndYolo::test_quote_aware_subshell_detection_and_laundering"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestApprovalRedirectsSubshellsAndYolo::test_requires_approval_and_redirect_detection"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestApprovalRedirectsSubshellsAndYolo::test_tool_creation_and_approval_gate"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestApprovalRedirectsSubshellsAndYolo::test_yolo_mode_and_launcher_confinement"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestAwkSecurityGuards::test_awk_exec_redirects_program_files_and_division_hidden_constructs"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestAwkSecurityGuards::test_awk_ordinary_programs_and_division_allowed"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestBlockedPatternsAndRmGuards::test_blocked_commands_and_dangerous_patterns"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestBlockedPatternsAndRmGuards::test_dangerous_rm_flags_and_end_of_options"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestBlockedPatternsAndRmGuards::test_dangerous_rm_paths_and_containment"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestBlockedPatternsAndRmGuards::test_path_qualified_program_names_refused"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestBlockedPatternsAndRmGuards::test_symlink_loops_and_unresolvable_targets"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestExecutionAndOperators::test_execute_basic_commands_and_pipes"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestExecutionAndOperators::test_execute_refusals_match_pre_spawn_refusal"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestExecutionAndOperators::test_execute_shell_operators"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestExecutionAndOperators::test_parse_command_edge_cases"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestExecutionAndOperators::test_timeout_and_spawn_failure_diagnostics"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestGitSecurityGuards::test_git_config_exec_keys_and_global_options"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestGitSecurityGuards::test_git_exec_subcommands_options_and_yolo"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestGitSecurityGuards::test_git_program_valued_config_keys"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestGitSecurityGuards::test_git_repo_location_escape_and_xargs_nesting"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestGitSecurityGuards::test_git_subcommand_config_template_and_flag_semantics"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestLaunchersRgSortAndEverydayAllowlist::test_everyday_allowlisted_invocations_not_blocked"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestLaunchersRgSortAndEverydayAllowlist::test_rg_unconfined_launchers_and_sort_compress_program"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestLaunchersRgSortAndEverydayAllowlist::test_xargs_blocks_destructive_programs_in_any_spelling"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestLaunchersRgSortAndEverydayAllowlist::test_xargs_blocks_launchers_and_preserves_nesting_invariant"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestLaunchersRgSortAndEverydayAllowlist::test_xargs_flag_partition_and_manual_arities"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestNoninteractiveConfinement::test_denies_indirect_inputs_and_symlink_traversal_flags"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestNoninteractiveConfinement::test_denies_sort_and_uniq_write_forms"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestNoninteractiveConfinement::test_denies_writes_escapes_find_actions_and_non_allowlist"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestNoninteractiveConfinement::test_option_carried_and_symlink_confinement"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestNoninteractiveConfinement::test_symlink_loops_and_overlong_operands"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestSedSecurityGuards::test_sed_ambiguous_i_slot_and_symlink_writes"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestSedSecurityGuards::test_sed_exec_file_io_delimiters_and_pipelines_blocked"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestSedSecurityGuards::test_sed_flag_arities_and_clusters"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_command.py::TestSedSecurityGuards::test_sed_ordinary_scripts_and_filename_slot_allowed"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command execution tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_confined_reads.py::test_allowlist_refusals_never_prompt_or_bypass_with_approval"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command confined-read policy removed with shell_command tool (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_confined_reads.py::test_confined_reads_and_known_options_run_without_prompt"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command confined-read policy removed with shell_command tool (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_confined_reads.py::test_missing_program_and_windows_namesake_diagnostics"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command confined-read policy removed with shell_command tool (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_confined_reads.py::test_shell_description_and_orchestrator_prompt_route_to_graph"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command confined-read policy removed with shell_command tool (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_confined_reads.py::test_unconfined_reads_outside_options_symlinks_and_unknown_flags_ask"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command confined-read policy removed with shell_command tool (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_shell_confined_reads.py::test_windows_namesake_classification_and_git_path_priority"
+obsolete = "codebase_rag/tools/shell_command.py"
+reason = "Shell command confined-read policy removed with shell_command tool (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_status_bar_config.py::test_config_segments_and_abbreviated_repo"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive prompt-toolkit status bar removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_status_bar_config.py::test_git_state_detection"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive prompt-toolkit status bar removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_status_bar_config.py::test_status_bar_html_and_rich_wrapping_and_branch_order"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive prompt-toolkit status bar removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_token_count_auth_error.py::TestCallerBehaviour::test_a_transient_failure_stays_at_debug"
+obsolete = "codebase_rag/services/anthropic_token_counter.py"
+reason = "Anthropic token-count API auth handling removed with LLM provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_token_count_auth_error.py::TestCallerBehaviour::test_an_auth_failure_warns_once_per_session"
+obsolete = "codebase_rag/services/anthropic_token_counter.py"
+reason = "Anthropic token-count API auth handling removed with LLM provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_token_count_auth_error.py::TestErrorClassification::test_a_transient_status_raises_the_plain_error"
+obsolete = "codebase_rag/services/anthropic_token_counter.py"
+reason = "Anthropic token-count API auth handling removed with LLM provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_token_count_auth_error.py::TestErrorClassification::test_an_auth_status_raises_the_auth_error"
+obsolete = "codebase_rag/services/anthropic_token_counter.py"
+reason = "Anthropic token-count API auth handling removed with LLM provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_token_count_auth_error.py::TestErrorClassification::test_the_auth_error_is_a_token_count_error"
+obsolete = "codebase_rag/services/anthropic_token_counter.py"
+reason = "Anthropic token-count API auth handling removed with LLM provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_token_count_auth_error.py::TestMessage::test_the_auth_message_names_the_api_key"
+obsolete = "codebase_rag/services/anthropic_token_counter.py"
+reason = "Anthropic token-count API auth handling removed with LLM provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_token_count_offline.py::test_a_graph_query_answers_offline"
+obsolete = "codebase_rag/services/llm.py"
+reason = "LLM query tool result truncation removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_token_count_offline.py::test_results_are_still_truncated_by_the_estimate"
+obsolete = "codebase_rag/services/llm.py"
+reason = "LLM query tool result truncation removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_token_utils.py::test_truncate_results_by_tokens"
+obsolete = "codebase_rag/services/llm.py"
+reason = "LLM query result truncation helper truncate_results_by_tokens removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_tool_calling_local_model_gate.py::test_api_orchestrators_are_trusted_for_tool_calls"
+obsolete = "codebase_rag/providers/base.py"
+reason = "Local LLM model gate for tool-calling integration tests removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_tool_calling_local_model_gate.py::test_ollama_orchestrator_is_not_trusted_for_tool_calls"
+obsolete = "codebase_rag/providers/base.py"
+reason = "Local LLM model gate for tool-calling integration tests removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_turn_usage_display.py::test_accumulates_tokens_and_cost_across_turns"
+obsolete = "codebase_rag/services/usage_cost.py"
+reason = "Per-turn LLM token usage and cost display removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_turn_usage_display.py::test_cost_stays_hidden_until_a_turn_is_priced"
+obsolete = "codebase_rag/services/usage_cost.py"
+reason = "Per-turn LLM token usage and cost display removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_turn_usage_display.py::test_price_current_run_none_when_no_config"
+obsolete = "codebase_rag/services/usage_cost.py"
+reason = "Per-turn LLM token usage and cost display removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_turn_usage_display.py::test_price_current_run_uses_override_config"
+obsolete = "codebase_rag/services/usage_cost.py"
+reason = "Per-turn LLM token usage and cost display removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_turn_usage_display.py::test_priced_turn_shows_cost_segment"
+obsolete = "codebase_rag/services/usage_cost.py"
+reason = "Per-turn LLM token usage and cost display removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_turn_usage_display.py::test_session_total_marked_partial_after_an_unpriced_turn"
+obsolete = "codebase_rag/services/usage_cost.py"
+reason = "Per-turn LLM token usage and cost display removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_turn_usage_display.py::test_unpriced_turn_after_priced_turn_hides_cost"
+obsolete = "codebase_rag/services/usage_cost.py"
+reason = "Per-turn LLM token usage and cost display removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_unknown_provider_first.py::test_a_keyless_provider_passes"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_unknown_provider_first.py::test_a_known_provider_without_a_key_still_asks_for_it"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_unknown_provider_first.py::test_a_name_far_from_any_provider_gets_no_suggestion"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_unknown_provider_first.py::test_doctor_names_the_unknown_provider"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_unknown_provider_first.py::test_get_provider_suggests_the_same_way"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_unknown_provider_first.py::test_the_check_matches_what_the_runtime_accepts"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_unknown_provider_first.py::test_the_start_flag_names_the_unknown_provider"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_unknown_provider_first.py::test_the_startup_gate_names_the_unknown_provider"
+obsolete = "codebase_rag/providers/base.py"
+reason = "LLM provider validation removed with provider stack (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_usage_cost.py::test_mismatched_provider_falls_back_to_autodetect"
+obsolete = "codebase_rag/services/usage_cost.py"
+reason = "LLM usage cost tracking removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_usage_cost.py::test_prices_known_proprietary_model"
+obsolete = "codebase_rag/services/usage_cost.py"
+reason = "LLM usage cost tracking removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_usage_cost.py::test_strips_provider_prefix_from_model_id"
+obsolete = "codebase_rag/services/usage_cost.py"
+reason = "LLM usage cost tracking removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_usage_cost.py::test_unknown_local_model_returns_none"
+obsolete = "codebase_rag/services/usage_cost.py"
+reason = "LLM usage cost tracking removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_web_search.py::TestDuckDuckGoParsing::test_href_first_and_multi_class_anchors_are_matched"
+obsolete = "codebase_rag/tools/web_search.py"
+reason = "Web search tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_web_search.py::TestDuckDuckGoParsing::test_snippetless_result_does_not_steal_the_next_snippet"
+obsolete = "codebase_rag/tools/web_search.py"
+reason = "Web search tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_web_search.py::TestKeylessDefault::test_search_works_without_any_account"
+obsolete = "codebase_rag/tools/web_search.py"
+reason = "Web search tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_web_search.py::TestProviderSelection::test_serpdive_is_selectable_with_a_key"
+obsolete = "codebase_rag/tools/web_search.py"
+reason = "Web search tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_web_search.py::TestProviderSelection::test_serpdive_without_a_key_falls_back_to_keyless"
+obsolete = "codebase_rag/tools/web_search.py"
+reason = "Web search tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_web_search.py::TestSerpdiveBackend::test_malformed_payload_is_reported_not_raised"
+obsolete = "codebase_rag/tools/web_search.py"
+reason = "Web search tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_web_search.py::TestSerpdiveBackend::test_search_returns_page_content_not_just_links"
+obsolete = "codebase_rag/tools/web_search.py"
+reason = "Web search tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_web_search.py::TestSharedGuards::test_empty_query_is_refused_without_a_call"
+obsolete = "codebase_rag/tools/web_search.py"
+reason = "Web search tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_web_search.py::TestSharedGuards::test_http_error_is_reported_not_raised"
+obsolete = "codebase_rag/tools/web_search.py"
+reason = "Web search tool removed with agent harness (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_workspace_update_graph.py::test_ask_agent_stdout_isolation_and_console_restoration"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat --ask-agent workspace session launcher removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_workspace_update_graph.py::test_assistant_scope_fail_closed"
+obsolete = "codebase_rag/main.py"
+reason = "Interactive chat --ask-agent workspace session launcher removed with codebase_rag/main.py (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cli_startup_imports.py::test_a_sync_loads_no_chat_package"
+obsolete = "codebase_rag/main.py"
+reason = "Checked that a sync did not import the chat and its packages from codebase_rag/main.py. The chat is removed, and its packages are no longer dependencies (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cli_startup_imports.py::test_a_model_flag_is_still_applied_and_a_bad_one_refused"
+obsolete = "codebase_rag/main.py"
+reason = "Checked that --orchestrator and --cypher reached the settings through update_model_settings in codebase_rag/main.py, and that a bad value was refused. Both flags and the function are removed (#3860)."
+pull_request = 4295
+
+[[removed]]
+test = "codebase_rag/tests/test_cli_startup_imports.py::test_the_provider_registry_loads_no_llm_package"
+obsolete = "codebase_rag/providers/base.py"
+reason = "Checked that listing the model providers imported none of their packages. The provider registry is removed (#3860)."
+pull_request = 4295

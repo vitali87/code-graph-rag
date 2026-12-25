@@ -19,7 +19,12 @@ from codebase_rag.parsers.js_ts.module_paths import (
     discover_js_workspace_packages,
     resolve_js_workspace_import,
 )
+from codebase_rag.tests.test_symlink_policy import _make_undecodable
+from codebase_rag.types_defs import JsonValue
 
+# Deeper than Python's default recursion limit, well within what
+# `json.loads` reads.
+_DEEPER_THAN_RECURSION = 1500
 ADMIN_SOURCE = "export class AdminClient {\n  getUsers() {\n    return [];\n  }\n}\n"
 CALLER_SOURCE = (
     "import {{ AdminClient }} from '{specifier}';\n\n"
@@ -352,3 +357,74 @@ class TestWorkspaceResolver:
             == "packages/sdk/.generated/index"
         )
         assert resolve_js_workspace_import(pkgs2, "@acme/sdk-extras/admin", r2) is None
+
+    @pytest.mark.parametrize("held", ["\ud800", "\x00"])
+    def test_a_target_no_path_can_hold_resolves_to_nothing(
+        self, tmp_path: Path, held: str
+    ) -> None:
+        # A lone surrogate the filesystem's encoding refuses, or a NUL, made
+        # listing the target's folder raise ValueError, which ended the run.
+        self._package(
+            tmp_path,
+            _manifest("@acme/sdk", exports={".": f"./src{held}/admin.js"}),
+            {"src/admin.ts": ADMIN_SOURCE},
+        )
+        packages = discover_js_workspace_packages(tmp_path)
+
+        assert resolve_js_workspace_import(packages, "@acme/sdk", tmp_path) is None
+
+    def test_a_target_naming_a_file_that_is_not_utf8_resolves_to_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        # The walk leaves `admin\xff.ts` out (#3722), so the module this
+        # would name, its name holding a surrogate, is no module the graph
+        # holds or a hand-off file can write.
+        pkg = self._package(
+            tmp_path,
+            _manifest("@acme/sdk", exports={"./admin": "./src/admin\udcff.js"}),
+            {},
+        )
+        (pkg / "src").mkdir()
+        _make_undecodable(pkg / "src", b"admin\xff.ts", ADMIN_SOURCE)
+        packages = discover_js_workspace_packages(tmp_path)
+
+        assert (
+            resolve_js_workspace_import(packages, "@acme/sdk/admin", tmp_path) is None
+        )
+
+    def test_conditions_nested_past_the_recursion_limit_still_resolve(
+        self, tmp_path: Path
+    ) -> None:
+        # `json.loads` reads a manifest nested some ten thousand levels deep;
+        # the walk of its conditions recursed once a level and raised
+        # RecursionError, so every file importing the package lost its
+        # imports.
+        target: JsonValue = "./src/admin.js"
+        for _ in range(_DEEPER_THAN_RECURSION):
+            target = {"import": target}
+        self._package(
+            tmp_path,
+            _manifest("@acme/sdk", exports={"./*": target}),
+            {"src/admin.ts": ADMIN_SOURCE},
+        )
+        packages = discover_js_workspace_packages(tmp_path)
+
+        assert (
+            resolve_js_workspace_import(packages, "@acme/sdk/admin", tmp_path)
+            == "packages/sdk/src/admin"
+        )
+
+    def test_a_null_in_a_fallback_list_is_passed_over(self, tmp_path: Path) -> None:
+        self._package(
+            tmp_path,
+            _manifest(
+                "@acme/sdk", exports={".": [None, {"import": None}, "./src/admin.js"]}
+            ),
+            {"src/admin.ts": ADMIN_SOURCE},
+        )
+        packages = discover_js_workspace_packages(tmp_path)
+
+        assert (
+            resolve_js_workspace_import(packages, "@acme/sdk", tmp_path)
+            == "packages/sdk/src/admin"
+        )

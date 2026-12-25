@@ -9,10 +9,9 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Callable, Coroutine, Generator, Iterable
+from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
 from fnmatch import fnmatch
-from functools import partial, wraps
 from importlib.metadata import version as get_version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn, TextIO
@@ -77,6 +76,8 @@ from .graph_dialects import (
     DIALECT_NEO4J,
     DIALECT_SQLITE,
 )
+from .graph_export import write_graph_json
+from .ignore_setup import prompt_for_unignored_directories
 from .parser_loader import load_parsers
 from .port_cli import cli as port_cli
 from .project_selection import ProjectChoice, choose_project, scope_refusal
@@ -94,6 +95,7 @@ from .stack import StackManager
 from .stack.cli import cli as daemon_cli
 from .stack.constants import SERVICE_MEMGRAPH, SERVICE_QDRANT, StackState
 from .stack.manager import StackError
+from .sync_guard import FINISHED_SYNC_TOKENS as _FINISHED_SYNC_TOKENS
 from .sync_guard import RUNNING_SYNC_TOKENS as _RUNNING_SYNC_TOKENS
 from .sync_guard import OwnerCheck as _OwnerCheck
 from .sync_guard import SyncRefusedError, mark_sync_incomplete, release_project_claim
@@ -135,7 +137,12 @@ from .utils.path_utils import (
     root_proven_missing,
     unwritable_output_reason,
 )
-from .utils.process_owner import pid_may_be_running, process_host
+from .utils.process_owner import (
+    pid_may_be_running,
+    process_host,
+    process_table_identified,
+    recorded_process_has_exited,
+)
 from .utils.terminal_console import terminal_aware_console
 from .workspaces import WorkspaceConfig, WorkspaceError, load_workspace
 from .workspaces.cli import cli as workspace_cli
@@ -158,11 +165,10 @@ def _vendored_click_exception() -> type[click.ClickException]:
 _CLICK_EXCEPTIONS = (click.ClickException, _vendored_click_exception())
 
 
-# `codebase_rag.main` imports pydantic-ai and every provider SDK, and
-# `codebase_rag.vector_store` imports the Qdrant and Milvus clients; together
-# they cost over a second, and every `cgr` invocation imports this module
-# (issue #2253). These wrappers defer those imports to the commands that need
-# them and keep the names patchable attributes of `cli`.
+# `codebase_rag.vector_store` imports the Qdrant and Milvus clients, and every
+# `cgr` invocation imports this module (issue #2253). These wrappers defer that
+# import to the commands that need it and keep the names patchable attributes
+# of `cli`.
 def clear_all_embeddings(*args: Any, **kwargs: Any) -> None:
     from .vector_store import clear_all_embeddings as impl
 
@@ -182,50 +188,27 @@ def _import_vector_store() -> None:
     importlib.import_module(".vector_store", __package__)
 
 
-def update_model_settings(orchestrator: str | None, cypher: str | None) -> None:
-    # `main` is the chat and loads the LLM packages: a sync naming no model
-    # has nothing to apply and must not wait for them.
-    if not orchestrator and not cypher:
-        return
-    from .main import update_model_settings as impl
+def export_graph_to_file(
+    ingestor: MemgraphIngestor, output: str, project_names: Sequence[str] = ()
+) -> bool:
+    output_path = Path(output)
 
-    impl(orchestrator, cypher)
+    try:
+        metadata = write_graph_json(ingestor, output_path, project_names)
+        app_context.console.print(
+            f"[bold green]Graph exported successfully to: {output_path.absolute()}[/bold green]"
+        )
+        app_context.console.print(
+            f"[bold cyan]Export contains {metadata[cs.KEY_TOTAL_NODES]} nodes and {metadata[cs.KEY_TOTAL_RELATIONSHIPS]} relationships[/bold cyan]"
+        )
+        return True
 
-
-def prompt_for_unignored_directories(*args: Any, **kwargs: Any) -> frozenset[str]:
-    from .main import prompt_for_unignored_directories as impl
-
-    return impl(*args, **kwargs)
-
-
-def export_graph_to_file(*args: Any, **kwargs: Any) -> bool:
-    from .main import export_graph_to_file as impl
-
-    return impl(*args, **kwargs)
-
-
-def _create_configuration_table(*args: Any, **kwargs: Any) -> Table:
-    from .main import _create_configuration_table as impl
-
-    return impl(*args, **kwargs)
-
-
-def main_single_query(*args: Any, **kwargs: Any) -> None:
-    from .main import main_single_query as impl
-
-    return impl(*args, **kwargs)
-
-
-def main_async(*args: Any, **kwargs: Any) -> Coroutine[Any, Any, None]:
-    from .main import main_async as impl
-
-    return impl(*args, **kwargs)
-
-
-def main_optimize_async(*args: Any, **kwargs: Any) -> Coroutine[Any, Any, None]:
-    from .main import main_optimize_async as impl
-
-    return impl(*args, **kwargs)
+    except Exception as e:
+        app_context.console.print(f"[bold red]Failed to export graph: {e}[/bold red]")
+        # The one line above is the report; a traceback at ERROR was ~200
+        # lines of frames and locals for a mistyped path (issue #2410).
+        logger.opt(exception=e).debug(ls.EXPORT_ERROR.format(error=e))
+        return False
 
 
 class _CgrGroup(TyperGroup):
@@ -313,32 +296,6 @@ def credits_lines(
     return lines
 
 
-def validate_models_early() -> None:
-    try:
-        orchestrator_config = settings.active_orchestrator_config
-        orchestrator_config.validate_api_key(cs.ModelRole.ORCHESTRATOR)
-
-        cypher_config = settings.active_cypher_config
-        cypher_config.validate_api_key(cs.ModelRole.CYPHER)
-    except ValueError as e:
-        app_context.err_console.print(
-            style(cs.CLI_ERR_STARTUP.format(error=e), cs.Color.RED)
-        )
-        raise typer.Exit(1) from e
-
-
-def _update_and_validate_models(orchestrator: str | None, cypher: str | None) -> None:
-    try:
-        update_model_settings(orchestrator, cypher)
-    except ValueError as e:
-        app_context.err_console.print(
-            style(cs.CLI_ERR_STARTUP.format(error=e), cs.Color.RED)
-        )
-        raise typer.Exit(1) from e
-
-    validate_models_early()
-
-
 def _refuse_invalid_settings(command: str | None) -> None:
     # Checked here rather than when the settings load, so `--version`,
     # `--help` and `cgr help` (all handled before or without a command) still
@@ -398,35 +355,6 @@ def _info(msg: str) -> None:
         app_context.console.print(msg)
 
 
-def _pre_chat_sync(
-    workspace_config: WorkspaceConfig | None,
-    repo_sync: Callable[[], None],
-    batch_size: int,
-    exclude: list[str] | None,
-    capture: list[str] | None,
-    no_embeddings: bool,
-    assume_yes: bool = False,
-) -> tuple[Callable[[], None], str]:
-    # The sync to run before the chat opens: every workspace repo when a
-    # workspace is active, else just the target repo.
-    if workspace_config is None:
-        return repo_sync, cs.MSG_SYNCING_KNOWLEDGE_GRAPH
-    _exit_if_workspace_names_unstorable(workspace_config)
-    workspace_sync = partial(
-        _sync_workspace,
-        workspace_config,
-        batch_size,
-        exclude,
-        capture=capture,
-        skip_embeddings=no_embeddings or None,
-        assume_yes=assume_yes,
-    )
-    return (
-        workspace_sync,
-        f"[bold cyan]Syncing workspace '{workspace_config.name}'[/bold cyan] ({len(workspace_config.repos)} repos)",
-    )
-
-
 def _exit_if_workspace_names_unstorable(workspace_config: WorkspaceConfig) -> None:
     # A workspace file written before names were checked can still hold a
     # dotted one; syncing it would merge nodes across projects (#2412).
@@ -440,49 +368,6 @@ def _exit_if_workspace_names_unstorable(workspace_config: WorkspaceConfig) -> No
 def _exit_with_error(message: str) -> NoReturn:
     app_context.console.print(style(message, cs.Color.RED))
     raise typer.Exit(1)
-
-
-def _refuse_options_update_graph_drops(
-    update_graph: bool,
-    ask_agent: str | None,
-    output_format: cs.QueryFormat,
-    no_sync: bool,
-    projects: str | None,
-    *,
-    workspace_given: bool,
-) -> None:
-    # `--update-graph` returns once its sync is done, before anything that
-    # reads these, so they were accepted and dropped with exit 0 (#2478).
-    # With `--workspace` it syncs the workspace's repositories and then opens
-    # the assistant, which reads `-a`, `--output-format` and `--projects`, so
-    # only `--no-sync` is refused there, by its own message: a sync asked for
-    # with `--no-sync` contradicts itself (#2418).
-    if not update_graph:
-        return
-    if workspace_given:
-        if no_sync:
-            _exit_with_error(
-                "Error: --no-sync cannot be combined with --workspace --update-graph, which syncs every repository in the workspace and then opens the assistant. Drop --no-sync to sync first, or --update-graph to open the assistant on the graph as it is."
-            )
-        return
-    for option, given, remedy in (
-        ("--ask-agent", ask_agent is not None, cs.CLI_REMEDY_DROP_UPDATE_GRAPH),
-        (
-            "--output-format json",
-            output_format == cs.QueryFormat.JSON,
-            cs.CLI_REMEDY_DROP_UPDATE_GRAPH,
-        ),
-        (
-            "--no-sync",
-            no_sync,
-            "Pass one of them: --update-graph to only sync, or --no-sync to start the assistant without syncing.",
-        ),
-        ("--projects", projects is not None, cs.CLI_REMEDY_DROP_UPDATE_GRAPH),
-    ):
-        if given:
-            _exit_with_error(
-                f"Error: {option} cannot be combined with --update-graph, which syncs the graph and exits without starting the assistant. {remedy}"
-            )
 
 
 def _start_update_graph(
@@ -499,32 +384,20 @@ def _start_update_graph(
     capture: list[str] | None,
     skip_embeddings: bool | None,
     assume_yes: bool,
-    defer_workspace_sync: bool = False,
-) -> bool:
-    """`start --update-graph`: sync, and say whether the assistant opens next.
-
-    A repository is synced and the command stops, as it always has. With
-    --workspace, each of the workspace's repositories is synced under its own
-    name, the set the chat's own sync uses, and the assistant then opens
-    scoped to the workspace (#2418). `--repo-path`, defaulting to the current
-    directory, is not one of them. With `-a` that sync is deferred: the
-    single query runs it, reporting on stderr so that stdout holds only the
-    answer (see `_keep_stdout_for_the_answer`).
-    """
+) -> None:
+    """`start --update-graph`: sync a repository or every repository in a workspace."""
     if workspace_config is not None:
-        # The same check the chat's own workspace sync makes (#2412).
         _exit_if_workspace_names_unstorable(workspace_config)
-        if not defer_workspace_sync:
-            _sync_workspace(
-                workspace_config,
-                batch_size,
-                exclude,
-                capture=capture,
-                skip_embeddings=skip_embeddings,
-                assume_yes=assume_yes,
-            )
-            _info(style(cs.CLI_MSG_GRAPH_UPDATED, cs.Color.GREEN))
-        return True
+        _sync_workspace(
+            workspace_config,
+            batch_size,
+            exclude,
+            capture=capture,
+            skip_embeddings=skip_embeddings,
+            assume_yes=assume_yes,
+        )
+        _info(style(cs.CLI_MSG_GRAPH_UPDATED, cs.Color.GREEN))
+        return
     _info(style(f"Updating knowledge graph for: {repo}", cs.Color.GREEN))
     if not interactive_setup:
         _info(style(cs.CLI_MSG_AUTO_EXCLUDE, cs.Color.YELLOW))
@@ -555,7 +428,6 @@ def _start_update_graph(
             )
         raise typer.Exit(cs.CLI_EXIT_INTERRUPTED) from stop
     _info(style(cs.CLI_MSG_GRAPH_UPDATED, cs.Color.GREEN))
-    return False
 
 
 def _clean_database_only(
@@ -578,40 +450,6 @@ def _clean_database_only(
     _info(style(cs.CLI_MSG_CLEAN_DONE, cs.Color.GREEN))
 
 
-def _session_project(
-    workspace_config: WorkspaceConfig | None,
-    target_repo_path: str,
-    resolved_project_name: str,
-    project_name: str | None,
-) -> tuple[str, bool]:
-    # The project the session's writes re-ingest into: a workspace syncs a
-    # repo under the name it was registered with, whatever --project-name
-    # says, so that name is the one in the graph (bot review on PR #2986).
-    if workspace_config is not None and (
-        repo := workspace_config.find_repo(target_repo_path)
-    ):
-        return repo.project_name, repo.project_named
-    return resolved_project_name, project_name is not None
-
-
-def _start_active_projects(
-    workspace_config: WorkspaceConfig | None,
-    projects: str | None,
-    resolved_project_name: str,
-) -> list[str]:
-    if workspace_config is None:
-        return _resolve_active_projects(projects, resolved_project_name)
-    active_projects = workspace_config.project_names()
-    if projects:
-        # A workspace with no repos has no first project to fall back on, so
-        # an explicit --projects list falls back to the resolved project.
-        default_project = (
-            active_projects[0] if active_projects else resolved_project_name
-        )
-        return _resolve_active_projects(projects, default_project)
-    return active_projects
-
-
 @contextmanager
 def _console_on_stderr() -> Generator[None]:
     console = app_context.console
@@ -622,94 +460,6 @@ def _console_on_stderr() -> Generator[None]:
         app_context.console = console
 
 
-def _keep_stdout_for_the_answer[**P](command: Callable[P, None]) -> Callable[P, None]:
-    # `-a` prints its answer, and only that, on stdout, which `main_single_query`
-    # keeps clean of its logs for a script to read: the command's warnings,
-    # its sync's progress (Greptile review of PR 2507) and the query's result
-    # tables go to stderr, from the first check until the command ends
-    # (CodeRabbit review of PR 2507). A decorator rather than a `typer.Context`
-    # parameter, which `start` has too many of already (Sonar S107).
-    @wraps(command)
-    def run(*args: P.args, **kwargs: P.kwargs) -> None:
-        if not kwargs.get("ask_agent"):
-            command(*args, **kwargs)
-            return
-        with _console_on_stderr():
-            command(*args, **kwargs)
-
-    return run
-
-
-def _run_single_query(
-    target_repo_path: str,
-    batch_size: int,
-    question: str,
-    active_projects: list[str] | None,
-    output_format: cs.QueryFormat,
-    sync_task: Callable[[], None] | None,
-) -> None:
-    if sync_task is not None:
-        sync_task()
-    main_single_query(
-        target_repo_path,
-        batch_size,
-        question,
-        active_projects=active_projects,
-        output_format=output_format,
-    )
-
-
-def _launch_session(
-    target_repo_path: str,
-    batch_size: int,
-    ask_agent: str | None,
-    active_projects: list[str],
-    output_format: cs.QueryFormat,
-    sync_task: Callable[[], None] | None,
-    sync_message: str,
-    project_name: str | None = None,
-    project_named: bool = False,
-) -> None:
-    # `-a` answers one question and exits; otherwise open the chat loop.
-    try:
-        if ask_agent:
-            _run_single_query(
-                target_repo_path,
-                batch_size,
-                ask_agent,
-                active_projects,
-                output_format,
-                sync_task,
-            )
-        else:
-            asyncio.run(
-                main_async(
-                    target_repo_path,
-                    batch_size,
-                    active_projects=active_projects,
-                    show_config_table=False,
-                    pre_chat_sync=sync_task,
-                    pre_chat_sync_message=sync_message,
-                    project_name=project_name,
-                    project_named=project_named,
-                )
-            )
-    except KeyboardInterrupt:
-        app_context.err_console.print(style(cs.CLI_MSG_APP_TERMINATED, cs.Color.RED))
-        raise typer.Exit(130)
-    except ValueError as e:
-        app_context.err_console.print(
-            style(cs.CLI_ERR_STARTUP.format(error=e), cs.Color.RED)
-        )
-        raise typer.Exit(1) from e
-
-
-def _sync_before_session(no_sync: bool, update_graph: bool, answering: bool) -> bool:
-    # Past `_start_update_graph`, `update_graph` means a workspace's, which
-    # has synced every repository already unless `-a` deferred that sync.
-    return not no_sync and (answering or not update_graph)
-
-
 def _exit_if_output_unusable(output: str | None, update_graph: bool) -> None:
     if output and not update_graph:
         _exit_with_error(cs.CLI_ERR_OUTPUT_REQUIRES_UPDATE)
@@ -717,18 +467,17 @@ def _exit_if_output_unusable(output: str | None, update_graph: bool) -> None:
         _exit_if_unwritable(output)
 
 
-def _refuse_unsupported_workspace_update(
+def _refuse_unsupported_workspace_options(
     workspace_config: WorkspaceConfig | None,
-    update_graph: bool,
     *,
     clean: bool,
     output: str | None,
     interactive_setup: bool,
 ) -> None:
-    # Each is defined for one repository: `--clean` wipes the graph before
-    # that repository's sync, `-o` writes that sync's result, and the setup
-    # prompt asks about that repository's directories.
-    if workspace_config is None or not update_graph:
+    # Each is defined for one repository: `--clean` wipes the graph,
+    # `-o` writes one repository's sync result, and the setup prompt
+    # asks about one repository's directories.
+    if workspace_config is None:
         return
     for option, given in (
         ("--clean", clean),
@@ -737,25 +486,16 @@ def _refuse_unsupported_workspace_update(
     ):
         if given:
             _exit_with_error(
-                f"Error: {option} applies to one repository and cannot be combined with --workspace --update-graph. Run it with --repo-path <repository> instead."
+                f"Error: {option} applies to one repository and cannot be combined with --workspace. Run it with --repo-path <repository> instead."
             )
 
 
-def _refuse_empty_workspace(
-    workspace_config: WorkspaceConfig | None,
-    update_graph: bool,
-    active_projects: list[str],
-) -> None:
-    # A workspace with no repositories gives `--update-graph` nothing to sync,
-    # and leaves the assistant's scope empty unless `--projects` names one: an
-    # empty scope reads as every project in the shared graph (Greptile review
-    # of PR 2507). Refused before the stack starts or anything is synced.
+def _refuse_empty_workspace(workspace_config: WorkspaceConfig | None) -> None:
     if workspace_config is None or workspace_config.repos:
         return
-    if update_graph or not active_projects:
-        _exit_with_error(
-            f"Error: workspace '{workspace_config.name}' has no repositories, so there is nothing to sync or to scope the assistant to. Add one with `cgr workspace add-repo {workspace_config.name} PATH`, or leave out --workspace."
-        )
+    _exit_with_error(
+        f"Error: workspace '{workspace_config.name}' has no repositories, so there is nothing to sync. Add one with `cgr workspace add-repo {workspace_config.name} PATH`, or leave out --workspace."
+    )
 
 
 def _load_workspace_or_exit(workspace: str | None) -> WorkspaceConfig | None:
@@ -810,14 +550,6 @@ def _sync_workspace(
             skip_embeddings=skip_embeddings,
             assume_yes=assume_yes,
         )
-
-
-def _resolve_active_projects(projects: str | None, default_project: str) -> list[str]:
-    if projects:
-        parsed = [p.strip() for p in projects.split(",") if p.strip()]
-        if parsed:
-            return parsed
-    return [default_project]
 
 
 def _maybe_start_stack(skip_embeddings: bool = False) -> None:
@@ -1065,24 +797,30 @@ def _exit_if_syncing_home_or_root(repo: Path, assume_yes: bool) -> None:
 def _stopped_sync_token(owner: ResultRow) -> str | None:
     """The marker's owner token if the CLI sync that wrote it provably stopped.
 
-    Only a sync in this process table can be checked: one whose process is
-    gone, or one of this process's own that has returned. A marker from
-    another host, from a live process, or from before markers named their
-    owner is kept, since it may guard a graph that sync is still writing.
+    Only a sync in this process table (or from an earlier boot of this same
+    Mac) can be checked: one whose process is gone, or one of this process's
+    own that has returned. A marker from another host, from a live process, or
+    from before markers named their owner or machine identity is kept, since it
+    may guard a graph that sync is still writing.
     """
     pid = owner.get(cs.KEY_OWNER_PID)
     token = owner.get(cs.KEY_OWNER_TOKEN)
+    host = owner.get(cs.KEY_OWNER_HOST)
     if (
-        owner.get(cs.KEY_OWNER_HOST) != process_host()
+        not isinstance(host, str)
         or not isinstance(pid, int)
         or not isinstance(token, str)
     ):
         return None
-    if pid == os.getpid():
-        stopped = token not in _RUNNING_SYNC_TOKENS
-    else:
-        stopped = not pid_may_be_running(pid)
-    return token if stopped else None
+    if host == process_host():
+        if pid == os.getpid():
+            stopped = token not in _RUNNING_SYNC_TOKENS and (
+                process_table_identified() or token in _FINISHED_SYNC_TOKENS
+            )
+        else:
+            stopped = process_table_identified() and not pid_may_be_running(pid)
+        return token if stopped else None
+    return token if recorded_process_has_exited(host, pid) else None
 
 
 def _clear_stopped_sync_marker(ingestor: MemgraphIngestor, project_name: str) -> bool:
@@ -1439,9 +1177,8 @@ def _cleanup_project_embeddings(
     help=ch.CMD_START,
     short_help=ch.CMD_START,
     epilog=ch.EXAMPLES_START,
-    rich_help_panel=ch.PANEL_USE,
+    rich_help_panel=ch.PANEL_GRAPH,
 )
-@_keep_stdout_for_the_answer
 def start(
     repo_path: str | None = typer.Option(
         None, "--repo-path", help=ch.HELP_REPO_PATH_RETRIEVAL
@@ -1467,26 +1204,6 @@ def start(
         "-o",
         "--output",
         help=ch.HELP_OUTPUT_GRAPH,
-    ),
-    orchestrator: str | None = typer.Option(
-        None,
-        "--orchestrator",
-        help=ch.HELP_ORCHESTRATOR,
-    ),
-    cypher: str | None = typer.Option(
-        None,
-        "--cypher",
-        help=ch.HELP_CYPHER_MODEL,
-    ),
-    no_confirm: bool = typer.Option(
-        False,
-        "--no-confirm",
-        help=ch.HELP_NO_CONFIRM,
-    ),
-    no_instructions: bool = typer.Option(
-        False,
-        "--no-instructions",
-        help=ch.HELP_NO_INSTRUCTIONS,
     ),
     batch_size: int | None = typer.Option(
         None,
@@ -1516,36 +1233,15 @@ def start(
         "--interactive-setup",
         help=ch.HELP_INTERACTIVE_SETUP,
     ),
-    ask_agent: str | None = typer.Option(
-        None,
-        "-a",
-        "--ask-agent",
-        help=ch.HELP_ASK_AGENT,
-    ),
-    output_format: cs.QueryFormat = typer.Option(
-        cs.QueryFormat.TABLE,
-        "--output-format",
-        help=ch.HELP_QUERY_OUTPUT_FORMAT,
-    ),
     no_start_stack: bool = typer.Option(
         False,
         "--no-start-stack",
         help=ch.HELP_NO_START_STACK,
     ),
-    no_sync: bool = typer.Option(
-        False,
-        "--no-sync",
-        help=ch.HELP_NO_SYNC,
-    ),
     no_embeddings: bool = typer.Option(
         False,
         "--no-embeddings",
         help=ch.HELP_NO_EMBEDDINGS,
-    ),
-    projects: str | None = typer.Option(
-        None,
-        "--projects",
-        help=ch.HELP_PROJECTS,
     ),
     workspace: str | None = typer.Option(
         None,
@@ -1553,38 +1249,22 @@ def start(
         help=ch.HELP_WORKSPACE,
     ),
 ) -> None:
-    app_context.session.confirm_edits = not no_confirm
-    app_context.session.load_cgr_instructions = not no_instructions
-
-    _refuse_options_update_graph_drops(
-        update_graph,
-        ask_agent,
-        output_format,
-        no_sync,
-        projects,
-        workspace_given=workspace is not None,
-    )
-    if output_format == cs.QueryFormat.JSON and not ask_agent:
-        _exit_with_error(cs.CLI_ERR_JSON_REQUIRES_ASK_AGENT)
+    _exit_if_output_unusable(output, update_graph)
+    if not update_graph and not clean:
+        _exit_with_error(cs.CLI_ERR_START_REQUIRES_ACTION)
 
     resolved_repo = _resolve_and_validate_repo(repo_path)
     target_repo_path = str(resolved_repo)
     resolved_project_name = _start_project_name(project_name, resolved_repo)
 
-    _exit_if_output_unusable(output, update_graph)
-
     workspace_config = _load_workspace_or_exit(workspace)
-    _refuse_unsupported_workspace_update(
+    _refuse_unsupported_workspace_options(
         workspace_config,
-        update_graph,
         clean=clean,
         output=output,
         interactive_setup=interactive_setup,
     )
-    active_projects = _start_active_projects(
-        workspace_config, projects, resolved_project_name
-    )
-    _refuse_empty_workspace(workspace_config, update_graph, active_projects)
+    _refuse_empty_workspace(workspace_config)
 
     if not no_start_stack:
         _maybe_start_stack(skip_embeddings=no_embeddings)
@@ -1597,12 +1277,7 @@ def start(
         )
         return
 
-    _update_and_validate_models(orchestrator, cypher)
-
-    if not ask_agent and not update_graph:
-        app_context.console.print(_create_configuration_table(target_repo_path))
-
-    if update_graph and not _start_update_graph(
+    _start_update_graph(
         resolved_repo,
         resolved_project_name,
         workspace_config=workspace_config,
@@ -1615,47 +1290,6 @@ def start(
         capture=capture,
         skip_embeddings=no_embeddings or None,
         assume_yes=yes,
-        defer_workspace_sync=bool(ask_agent),
-    ):
-        return
-
-    sync_task: Callable[[], None] | None = None
-    sync_message = cs.MSG_SYNCING_KNOWLEDGE_GRAPH
-    if _sync_before_session(no_sync, update_graph, bool(ask_agent)):
-        sync_task, sync_message = _pre_chat_sync(
-            workspace_config,
-            partial(
-                _run_graph_sync,
-                repo=resolved_repo,
-                project_name=resolved_project_name,
-                project_named=project_name is not None,
-                batch_size=effective_batch_size,
-                exclude=exclude,
-                interactive_setup=interactive_setup,
-                capture=capture,
-                skip_embeddings=no_embeddings or None,
-                assume_yes=yes,
-            ),
-            effective_batch_size,
-            exclude,
-            capture,
-            no_embeddings,
-            assume_yes=yes,
-        )
-
-    session_project, session_named = _session_project(
-        workspace_config, target_repo_path, resolved_project_name, project_name
-    )
-    _launch_session(
-        target_repo_path,
-        effective_batch_size,
-        ask_agent,
-        active_projects,
-        output_format,
-        sync_task,
-        sync_message,
-        project_name=session_project,
-        project_named=session_named,
     )
 
 
@@ -2029,80 +1663,6 @@ def _export_to_file(
     return export_graph_to_file(ingestor, output, requested)
 
 
-@app.command(
-    help=ch.CMD_OPTIMIZE,
-    short_help=ch.CMD_OPTIMIZE,
-    epilog=ch.EXAMPLES_OPTIMIZE,
-    rich_help_panel=ch.PANEL_USE,
-)
-def optimize(
-    language: str = typer.Argument(
-        ...,
-        help=ch.HELP_LANGUAGE_ARG,
-    ),
-    repo_path: str | None = typer.Option(
-        None, "--repo-path", help=ch.HELP_REPO_PATH_OPTIMIZE
-    ),
-    reference_document: str | None = typer.Option(
-        None,
-        "--reference-document",
-        help=ch.HELP_REFERENCE_DOC,
-    ),
-    orchestrator: str | None = typer.Option(
-        None,
-        "--orchestrator",
-        help=ch.HELP_ORCHESTRATOR,
-    ),
-    cypher: str | None = typer.Option(
-        None,
-        "--cypher",
-        help=ch.HELP_CYPHER_MODEL,
-    ),
-    no_confirm: bool = typer.Option(
-        False,
-        "--no-confirm",
-        help=ch.HELP_NO_CONFIRM,
-    ),
-    no_instructions: bool = typer.Option(
-        False,
-        "--no-instructions",
-        help=ch.HELP_NO_INSTRUCTIONS,
-    ),
-    batch_size: int | None = typer.Option(
-        None,
-        "--batch-size",
-        min=1,
-        help=ch.HELP_BATCH_SIZE,
-    ),
-) -> None:
-    app_context.session.confirm_edits = not no_confirm
-    app_context.session.load_cgr_instructions = not no_instructions
-
-    target_repo_path = str(_resolve_and_validate_repo(repo_path))
-
-    _update_and_validate_models(orchestrator, cypher)
-
-    try:
-        asyncio.run(
-            main_optimize_async(
-                language,
-                target_repo_path,
-                reference_document,
-                orchestrator,
-                cypher,
-                batch_size,
-            )
-        )
-    except KeyboardInterrupt:
-        app_context.err_console.print(style(cs.CLI_MSG_APP_TERMINATED, cs.Color.RED))
-        raise typer.Exit(130)
-    except ValueError as e:
-        app_context.err_console.print(
-            style(cs.CLI_ERR_STARTUP.format(error=e), cs.Color.RED)
-        )
-        raise typer.Exit(1) from e
-
-
 def _mcp_server_notice(message: str) -> None:
     # On the stdio transport stdout IS the JSON-RPC stream: a diagnostic
     # there reaches the client as a malformed message and hides the cause
@@ -2322,6 +1882,18 @@ def port_command(ctx: typer.Context) -> None:
     _run_delegated_group(port_cli, ctx)
 
 
+def _counts_generated(include_generated: bool | None, fail_on_found: bool) -> bool:
+    """Whether a report counts symbols in generated files.
+
+    A reader's report leaves them out unless asked. A gate counts them unless
+    told not to: a banner is source, so with a plain default whoever writes a
+    change could take its findings out of the gate by adding one, and a gate
+    set up before the marker existed would pass on what used to fail it. Only
+    the gate's own command line may narrow it.
+    """
+    return fail_on_found if include_generated is None else include_generated
+
+
 @app.command(
     name=ch.CLICommandName.CHECK.value,
     help=ch.CMD_CHECK,
@@ -2345,6 +1917,11 @@ def check_command(
         False, "--fail-on-found", help=ch.HELP_CHECK_FAIL_ON_FOUND
     ),
     isolated: bool = typer.Option(False, "--isolated", help=ch.HELP_CHECK_ISOLATED),
+    include_generated: bool | None = typer.Option(
+        None,
+        cs.CLI_OPT_INCLUDE_GENERATED,
+        help=ch.HELP_CHECK_INCLUDE_GENERATED,
+    ),
 ) -> None:
     from .structural_check import CheckError, indexed_scope, run_check
     from .structural_delta import has_findings
@@ -2372,6 +1949,7 @@ def check_command(
                 unignore_paths=unignore_paths,
                 project_named=project is not None,
                 isolated=isolated,
+                include_generated=_counts_generated(include_generated, fail_on_found),
             )
         except CheckError as error:
             typer.echo(str(error), err=True)
@@ -3608,6 +3186,7 @@ def _dead_code_config(
     min_resolution: cs.EdgeResolution | None = None,
     endpoint_roots: bool = True,
     public_roots: bool = True,
+    include_generated: bool = False,
 ) -> DeadCodeConfig:
     from .dead_code import normalize_decorator_root
 
@@ -3622,6 +3201,7 @@ def _dead_code_config(
         min_resolution=str(min_resolution) if min_resolution is not None else None,
         endpoint_roots=endpoint_roots,
         public_roots=public_roots,
+        include_generated=include_generated,
     )
 
 
@@ -3746,8 +3326,16 @@ def _emit_dead_code(
     project_name: str,
     structural_tier_symbols: int = 0,
     public_roots: bool = True,
+    generated_symbols: int = 0,
 ) -> None:
+    generated = (
+        cs.MSG_GENERATED_SYMBOLS.format(count=generated_symbols)
+        if generated_symbols
+        else ""
+    )
     if output_format == cs.DeadCodeFormat.JSON:
+        if generated:
+            typer.echo(generated, err=True)
         payload = json.dumps(candidates, indent=2)
         if output is not None:
             with _open_report_file(output) as fh:
@@ -3770,6 +3358,7 @@ def _emit_dead_code(
         if structural_tier_symbols
         else ""
     )
+    notice = "\n".join(filter(None, (notice, generated)))
     table = _build_dead_code_table(candidates, project_name)
     if output is not None:
         _save_dead_code_table(output, table, notice, public_roots, bool(candidates))
@@ -3854,6 +3443,9 @@ def dead_code(
         "--classes/--no-classes",
         help=ch.HELP_DEADCODE_CLASSES,
     ),
+    include_generated: bool | None = typer.Option(
+        None, cs.CLI_OPT_INCLUDE_GENERATED, help=ch.HELP_INCLUDE_GENERATED
+    ),
     output_format: cs.DeadCodeFormat = typer.Option(
         cs.DeadCodeFormat.TABLE, "--format", help=ch.HELP_DEADCODE_FORMAT
     ),
@@ -3879,6 +3471,8 @@ def dead_code(
 ) -> None:
     from .dead_code import collect_dead_code_with_coverage
 
+    generated_skips: set[str] = set()
+
     chosen = _scan_project_option(project, project_name)
     _exit_if_report_unwritable(output)
     show_progress = (
@@ -3902,6 +3496,11 @@ def dead_code(
             if (resolved := choice.name) is not None:
                 logger.info(f"Scanning project '{resolved}' for dead code")
                 try:
+                    nested_projects = tuple(
+                        p
+                        for p in projects
+                        if p.startswith(f"{resolved}{cs.SEPARATOR_DOT}")
+                    )
                     rows, structural_tier_symbols = collect_dead_code_with_coverage(
                         ingestor,
                         resolved,
@@ -3913,7 +3512,10 @@ def dead_code(
                             min_resolution,
                             endpoint_roots,
                             public_roots,
+                            _counts_generated(include_generated, fail_on_found),
                         ),
+                        nested_projects=nested_projects,
+                        generated_skips=generated_skips,
                     )
                 except ex.EndpointDataMissingError as e:
                     # Held until the connection closes: a finding about the
@@ -3945,6 +3547,7 @@ def dead_code(
         resolved,
         structural_tier_symbols,
         public_roots,
+        len(generated_skips),
     )
 
     if fail_on_found and candidates:
@@ -4078,6 +3681,7 @@ def _emit_duplicates_json(
     output: Path | None,
     skipped_symbols: int,
     truncated: bool,
+    generated_symbols: int = 0,
 ) -> None:
     from .duplicates import reported_groups
 
@@ -4089,6 +3693,11 @@ def _emit_duplicates_json(
     payload = json.dumps(
         {
             cs.KEY_DUPLICATE_GROUPS: reported,
+            **(
+                {cs.KEY_GENERATED_SYMBOLS: generated_symbols}
+                if generated_symbols
+                else {}
+            ),
             cs.KEY_SKIPPED_SYMBOLS: skipped_symbols,
             cs.KEY_TRUNCATED: truncated or links_truncated,
         },
@@ -4153,16 +3762,23 @@ def _emit_duplicates(
     truncated: bool = False,
     analyzed_symbols: int = 0,
     root_path: Path | None = None,
+    generated_symbols: int = 0,
 ) -> None:
     if output_format == cs.DuplicatesFormat.JSON:
-        _emit_duplicates_json(groups, output, skipped_symbols, truncated)
+        _emit_duplicates_json(
+            groups, output, skipped_symbols, truncated, generated_symbols
+        )
         return
 
     # Every symbol skipped and none analyzed: the graph was indexed before
     # fingerprint stamping, so "no duplicates" would be vacuous and the
     # pattern-tier wording a misdiagnosis - recommend a re-index instead.
-    all_skipped = skipped_symbols > 0 and analyzed_symbols == 0
+    all_skipped = (
+        skipped_symbols > 0 and analyzed_symbols == 0 and not generated_symbols
+    )
     notices = _duplicates_notices(skipped_symbols, truncated, all_skipped)
+    if generated_symbols:
+        notices.append(cs.MSG_GENERATED_SYMBOLS.format(count=generated_symbols))
     # A broken CGR_EDITOR_URL_TEMPLATE degrades to plain locations; the
     # notice says so instead of the template error aborting mid-table.
     if root_path is not None and (problem := url_template_problem()) is not None:
@@ -4299,6 +3915,9 @@ def duplicates(
     open_group: int | None = typer.Option(
         None, "--open", min=1, help=ch.HELP_DUPLICATES_OPEN
     ),
+    include_generated: bool | None = typer.Option(
+        None, cs.CLI_OPT_INCLUDE_GENERATED, help=ch.HELP_INCLUDE_GENERATED
+    ),
 ) -> None:
     from .duplicates import collect_duplicates_with_coverage
 
@@ -4334,6 +3953,9 @@ def duplicates(
                         min_nodes=min_size,
                         exact_only=exact_only,
                         exclude_patterns=tuple(exclude),
+                        include_generated=_counts_generated(
+                            include_generated, fail_on_found
+                        ),
                     ),
                 )
     except GraphUnavailableError:
@@ -4357,6 +3979,7 @@ def duplicates(
         report.truncated,
         report.analyzed_symbols,
         root_path,
+        report.generated_symbols,
     )
 
     if open_group is not None:
@@ -4440,12 +4063,14 @@ def delete_project(
                     cs.Color.YELLOW,
                 )
             )
-            _cleanup_project_embeddings(ingestor, project_name, projects)
+            vectors_gone = _cleanup_project_embeddings(ingestor, project_name, projects)
             try:
                 ingestor.delete_project(project_name)
             except Exception:
                 _sweep_glosses_after_failed_delete(ingestor, project_name)
                 raise
+            if not vectors_gone:
+                _say_vectors_left(project_name)
             # A Gloss is out of the delete's reach by design, which is what
             # lets it survive an index's delete-then-rebuild, so the
             # deliberate delete sweeps the project's notes, as MCP
@@ -4701,6 +4326,12 @@ def _purge_if_root(
     return node_rows if fired else None
 
 
+def _say_vectors_left(project_name: str) -> None:
+    _say(
+        f"Vectors of '{project_name}' could not be deleted and may remain in the vector store -- the graph purge stands. Clearing the store removes them, along with every other project's vectors."
+    )
+
+
 def _delete_pruned_vectors(
     ingestor: MemgraphIngestor,
     project_name: str,
@@ -4721,9 +4352,7 @@ def _delete_pruned_vectors(
         logger.warning(f"Embedding deletion failed for {project_name}: {e}")
         deleted = False
     if not deleted:
-        _say(
-            f"Vectors of '{project_name}' could not be deleted and remain in the vector store -- the graph purge stands; clear the store if the orphans matter."
-        )
+        _say_vectors_left(project_name)
 
 
 @app.command(

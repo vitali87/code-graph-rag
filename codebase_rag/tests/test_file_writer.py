@@ -3,13 +3,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from pydantic_ai import Tool
 
 from codebase_rag.schemas import FileCreationResult
-from codebase_rag.tools.file_writer import (
-    FileWriter,
-    create_file_writer_tool,
-)
+from codebase_rag.tools.file_writer import FileWriter
 
 pytestmark = [pytest.mark.anyio]
 
@@ -63,17 +59,3 @@ async def test_create_file_success_and_security_rejection(
     bad = await file_writer.create_file("../../../tmp/malicious.txt", "content")
     assert bad.success is False
     assert "security" in str(bad.error_message).lower()
-
-
-async def test_create_file_writer_tool(
-    file_writer: FileWriter, temp_project_root: Path
-) -> None:
-    tool = create_file_writer_tool(file_writer)
-    assert isinstance(tool, Tool)
-    assert tool.description is not None
-    assert "create" in tool.description.lower()
-    assert tool.requires_approval is True
-
-    result = await tool.function(file_path="tool_test.txt", content="Tool content")
-    assert result.success is True
-    assert (temp_project_root / "tool_test.txt").exists()

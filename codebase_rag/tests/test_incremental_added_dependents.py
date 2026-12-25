@@ -30,6 +30,7 @@ from codebase_rag.tests.test_incremental_deleted_dependents import (
     _materialise,
     _snapshot,
 )
+from codebase_rag.types_defs import PropertyParams
 from evals.cgr_graph import _StatefulIngestor
 
 GO: dict[str, str] = {
@@ -628,3 +629,84 @@ def test_the_names_are_joined_by_a_character_none_of_them_holds(
     texts: list[str], absent: str
 ) -> None:
     assert graph_updater._absent_character(texts) == absent
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [cs.CYPHER_CLEAR_UNRESOLVED_REFERENCES, cs.CYPHER_SET_UNRESOLVED_REFERENCES],
+    ids=["clear", "set"],
+)
+def test_a_refused_write_of_the_lists_reads_their_files_again(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, refused: str
+) -> None:
+    # A sync re-parses b.py, which waits on names, and c.py, which waits on
+    # none, and the store refuses one of the two statements that write every
+    # re-parsed module's list. The re-parse took the lists the graph held, so
+    # a waiter would never be offered the name it waits on: the run marks
+    # both files in the hash cache, and the next sync writes the lists a
+    # fresh index does (#3988 review).
+    root = temp_repo / "proj"
+    files = {
+        "b.py": "from nowhere import x\n\n\nclass B(Unknown):\n    pass\n",
+        "c.py": "def ok():\n    return 1\n",
+    }
+    _materialise(root, files)
+    graph = temp_repo / "graph.sqlite"
+    parsers, queries = load_parsers()
+    real = MemgraphIngestor.execute_write
+    refusals: list[str] = []
+
+    with MemgraphIngestor(
+        host="unused",
+        port=0,
+        dialect=get_dialect(DIALECT_SQLITE),
+        sqlite_path=str(graph),
+    ) as embedded:
+        embedded.ensure_constraints()
+
+        def refusing(
+            store: MemgraphIngestor,
+            query: str,
+            params: PropertyParams | None = None,
+        ) -> None:
+            if store is embedded and query == refused and not refusals:
+                refusals.append(query)
+                raise RuntimeError("store refused")
+            real(store, query, params)
+
+        def sync(force: bool = False) -> None:
+            GraphUpdater(
+                embedded,
+                root,
+                parsers,
+                queries,
+                project_name="proj",
+                skip_embeddings=True,
+            ).run(force=force)
+
+        sync(force=True)
+        for rel, text in files.items():
+            _add_after_cache(root, rel, f"# edited\n{text}")
+        monkeypatch.setattr(MemgraphIngestor, "execute_write", refusing)
+        sync()
+
+        assert refusals == [refused]
+        hashes = json.loads(
+            state_file(root, cs.HASH_CACHE_FILENAME).read_text(encoding="utf-8")
+        )
+        assert {rel: hashes[rel] for rel in files} == dict.fromkeys(
+            files, cs.HASH_CACHE_UNREADABLE
+        )
+
+        sync()
+
+    store = _StatefulIngestor()
+    _index(store, root, cs.SupportedLanguage.PYTHON, force=True)
+    expected = {
+        str(uid): props[cs.KEY_UNRESOLVED_REFERENCES]
+        for (label, uid), props in store.nodes.items()
+        if label == cs.NodeLabel.MODULE.value
+    }
+    assert expected["proj.b"]
+    assert expected["proj.c"] == []
+    assert _embedded_unresolved(graph) == expected

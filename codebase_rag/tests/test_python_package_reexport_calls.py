@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -1344,3 +1346,178 @@ class TestPythonPackageReexportCalls:
                 tree.root_node, f"demo.{name}", lang, queries, defer_edges=False
             )
             assert 1 <= import_visits <= max_visits, (name, import_visits)
+
+
+@pytest.mark.parametrize("frontend", tuple(cs.PythonFrontend))
+@pytest.mark.parametrize("import_last", (True, False))
+@pytest.mark.parametrize("via_package", (True, False))
+def test_package_member_obeys_python_definition_and_import_order(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    frontend: cs.PythonFrontend,
+    import_last: bool,
+    via_package: bool,
+) -> None:
+    from codebase_rag import graph_updater
+
+    monkeypatch.setattr(graph_updater.settings, "PYTHON_FRONTEND", frontend)
+    definition = "def helper(value):\n    return value\n"
+    rebound = "from .elsewhere import helper\n"
+    files = {
+        "net/__init__.py": "from .inner import helper\n",
+        "net/inner.py": (definition + rebound if import_last else rebound + definition),
+        "net/elsewhere.py": definition,
+        "use.py": (
+            (
+                "import net as subject\n"
+                if via_package
+                else "import net.inner as subject\n"
+            )
+            + "\ndef run():\n    return subject.helper(2)\n"
+        ),
+    }
+    edges = _index_edges(tmp_path, files)
+    runtime_module = subprocess.check_output(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            "from use import subject; print(subject.helper.__module__)",
+        ],
+        cwd=tmp_path,
+        text=True,
+    ).strip()
+    assert runtime_module == ("net.elsewhere" if import_last else "net.inner")
+    assert edges == [
+        (
+            "proj.use.run",
+            cs.RelationshipType.CALLS,
+            f"proj.{runtime_module}.helper",
+            cs.EdgeResolution.EXACT,
+        )
+    ]
+
+
+@pytest.mark.parametrize("via_package", (True, False))
+def test_definition_not_displaced_by_local_or_typing_import(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    via_package: bool,
+) -> None:
+    from codebase_rag import graph_updater
+
+    monkeypatch.setattr(
+        graph_updater.settings, "PYTHON_FRONTEND", cs.PythonFrontend.HEURISTIC
+    )
+    variants = {
+        "local": "def install():\n    from .elsewhere import helper\n    return helper(1)\n",
+        "typing": (
+            "from typing import TYPE_CHECKING\n"
+            "if TYPE_CHECKING:\n    from .elsewhere import helper\n"
+        ),
+    }
+    for case, suffix in variants.items():
+        edges = _index_edges(
+            tmp_path / case,
+            {
+                "net/__init__.py": "from .inner import helper\n",
+                "net/inner.py": "def helper(value):\n    return value\n" + suffix,
+                "net/elsewhere.py": "def helper(value):\n    return value\n",
+                "use.py": (
+                    (
+                        "import net as subject\n"
+                        if via_package
+                        else "import net.inner as subject\n"
+                    )
+                    + "\ndef run():\n    return subject.helper(2)\n"
+                ),
+            },
+        )
+        assert edges == [
+            (
+                "proj.use.run",
+                cs.RelationshipType.CALLS,
+                "proj.net.inner.helper",
+                cs.EdgeResolution.EXACT,
+            )
+        ], case
+
+
+def test_definition_rebound_to_external_does_not_emit_stale_local_exact(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from codebase_rag import graph_updater
+
+    monkeypatch.setattr(
+        graph_updater.settings, "PYTHON_FRONTEND", cs.PythonFrontend.HEURISTIC
+    )
+    edges = _index_edges(
+        tmp_path,
+        {
+            "net/__init__.py": "from .inner import helper\n",
+            "net/inner.py": (
+                "def helper(value):\n    return value\n"
+                "from external_pkg import helper\n"
+            ),
+            "use.py": (
+                "import net.inner as subject\n\n"
+                "def run():\n    return subject.helper(2)\n"
+            ),
+        },
+    )
+    assert not any(
+        target == "proj.net.inner.helper" and res == cs.EdgeResolution.EXACT
+        for _, _, target, res in edges
+    ), edges
+
+
+@pytest.mark.parametrize("via_package", (True, False))
+@pytest.mark.parametrize("reingest", (False, True), ids=("sync", "reingest"))
+def test_rebound_definition_survives_incremental_rehydration(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    via_package: bool,
+    reingest: bool,
+) -> None:
+    from codebase_rag import graph_updater
+
+    monkeypatch.setattr(
+        graph_updater.settings, "PYTHON_FRONTEND", cs.PythonFrontend.HEURISTIC
+    )
+    repo = tmp_path / "repo"
+    import_line = (
+        "import net as subject\n" if via_package else "import net.inner as subject\n"
+    )
+    _write_files(
+        repo,
+        {
+            "net/__init__.py": "from .inner import helper\n",
+            "net/inner.py": (
+                "def helper(value):\n    return value\nfrom .elsewhere import helper\n"
+            ),
+            "net/elsewhere.py": "def helper(value):\n    return value\n",
+            "use.py": f"{import_line}\ndef run():\n    return subject.helper(2)\n",
+        },
+    )
+    with _embedded_graph(tmp_path / "graph.sqlite") as ingestor:
+        _demo_updater(repo, ingestor, None).run(force=True)
+        _write_files(
+            repo,
+            {
+                "use.py": (
+                    f"{import_line}\ndef run():\n    # edited\n    return subject.helper(2)\n"
+                )
+            },
+        )
+        force_mtime_after_cache(repo, repo / "use.py")
+        updater = _demo_updater(repo, ingestor, None)
+        if reingest:
+            updater.reingest(["use.py"])
+        else:
+            updater.run()
+        synced = _canonical_lines(ingestor, repo)
+
+    fresh = _fresh_demo_index(repo, tmp_path)
+    assert _call_targets(fresh, "demo.use.run") == ['"demo.net.elsewhere.helper"']
+    assert not difference(fresh, synced)

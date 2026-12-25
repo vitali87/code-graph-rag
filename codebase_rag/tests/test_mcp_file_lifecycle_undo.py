@@ -2,21 +2,25 @@
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
-from unittest.mock import MagicMock
 
+import anyio
 import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag import graph_query
 from codebase_rag.config import settings
+from codebase_rag.editing.transaction import load_history
 from codebase_rag.graph_dialects import DIALECT_SQLITE
-from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.graph_updater import GraphUpdater, ReingestAborted
 from codebase_rag.mcp.tools import MCPToolsRegistry
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.document_tier import document_tier_available
 from codebase_rag.schemas import EditResult
 from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tools.file_editor import FileEditor
+from codebase_rag.types_defs import ResultRow
 from codebase_rag.utils.path_utils import derive_project_name
 
 pytestmark = [pytest.mark.anyio]
@@ -48,9 +52,93 @@ def _setup_registry(repo: Path) -> tuple[MemgraphIngestor, MCPToolsRegistry, str
     registry = MCPToolsRegistry(
         project_root=str(repo),
         ingestor=ingestor,
-        cypher_gen=MagicMock(),
     )
     return ingestor, registry, project
+
+
+class TestAuthorMarkdownMcp:
+    """The graph follows an applied Markdown edit and its undo (PR #4295)."""
+
+    async def test_an_applied_edit_and_its_undo_reach_the_graph(
+        self, tmp_path: Path
+    ) -> None:
+        if not document_tier_available():
+            pytest.skip("requires the Markdown grammar")
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "guide.md").write_text("# Guide\n", encoding="utf-8")
+        linked = "- [ ] Read [the guide](guide.md)"
+        (repo / "plan.md").write_text(f"# Release plan\n\n{linked}\n", encoding="utf-8")
+        ingestor, registry, project = _setup_registry(repo)
+
+        def links() -> list[ResultRow]:
+            return ingestor.fetch_all(
+                "MATCH (a)-[:LINKS_TO]->(b:File) RETURN a.path AS a, b.path AS b"
+            )
+
+        try:
+            before = links()
+            assert before == [{"a": "plan.md", "b": "guide.md"}]
+            sync = partial(
+                registry.author_markdown,
+                action="sync",
+                target="plan.md",
+                previous=linked,
+                content="- [x] Read the guide",
+            )
+            preview = await sync()
+            assert preview["status"] == "preview"
+            assert "graph_synced" not in preview
+            assert links() == before
+
+            applied = await sync(apply_preview=preview["preview_id"])
+            assert applied["status"] == "applied"
+            assert applied["graph_synced"] is True
+            assert "graph_error" not in applied
+            assert links() == []
+            assert [entry[cs.EDIT_KEY_PROJECT] for entry in load_history(repo)] == [
+                project
+            ]
+
+            undone = await registry.edits_undo()
+            assert isinstance(undone, dict)
+            assert undone[cs.KEY_GRAPH_SYNCED] is True
+            assert links() == before
+        finally:
+            ingestor.__exit__(None, None, None)
+
+    async def test_a_cancelled_call_leaves_no_graph_that_looks_whole(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        if not document_tier_available():
+            pytest.skip("requires the Markdown grammar")
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        (repo / "plan.md").write_text("# Plan\n\n- [ ] Ship\n", encoding="utf-8")
+        ingestor, registry, project = _setup_registry(repo)
+        try:
+            append = partial(
+                registry.author_markdown,
+                action="append",
+                target="plan.md",
+                content="- [ ] Announce",
+            )
+            preview = await append()
+
+            def abort(*_args: object, **_kwargs: object) -> None:
+                scope.cancel()
+                raise ReingestAborted("refused before writing")
+
+            monkeypatch.setattr(GraphUpdater, "reingest", abort)
+            with anyio.CancelScope() as scope:
+                await append(apply_preview=preview["preview_id"])
+            assert scope.cancelled_caught
+            assert "Announce" in (repo / "plan.md").read_text(encoding="utf-8")
+            assert registry._incomplete_refusal(
+                project, cs.MCPToolName.GET_FUNCTION_SOURCE
+            )
+        finally:
+            ingestor.__exit__(None, None, None)
 
 
 class TestDeleteFileMcp:
@@ -752,7 +840,6 @@ class TestFileLifecycleReviewEdgeCases:
             registry = MCPToolsRegistry(
                 project_root=str(repo),
                 ingestor=ingestor,
-                cypher_gen=MagicMock(),
             )
             bad_proj = await registry.delete_file("lib.py", project="misspelled")
             assert isinstance(bad_proj, dict)
@@ -804,7 +891,6 @@ class TestFileLifecycleReviewEdgeCases:
             unindexed_reg = MCPToolsRegistry(
                 project_root=str(unindexed),
                 ingestor=ingestor,
-                cypher_gen=MagicMock(),
             )
             await unindexed_reg.write_file("hello.txt", "hi\n")
             undone = await unindexed_reg.edits_undo(count=1)

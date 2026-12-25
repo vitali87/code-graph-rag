@@ -54,7 +54,6 @@ jobs:
           - fuzz_dependency_manifest
           - fuzz_incremental_update
           - fuzz_parse_source
-          - fuzz_shell_command
     steps:
       - name: Build fuzzers (python, ${{ matrix.sanitizer }})
         uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1

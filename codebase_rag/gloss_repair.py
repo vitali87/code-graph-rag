@@ -35,7 +35,7 @@ exists; if no project prefixes it, the note is LOST.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import NamedTuple, Protocol
 
 from . import constants as cs
@@ -78,6 +78,16 @@ class _Unanchored(NamedTuple):
         if self.target_hash and self.target_hash.startswith(cs.ANCHOR_HASH_VERSION):
             return self.target_hash
         return None
+
+    @property
+    def left_ambiguous_by_upgrade(self) -> bool:
+        """Whether `gloss_upgrade` listed its candidates: with no hash and no
+        quote, nothing this pass can read places the note any better."""
+        return (
+            self.anchor_state == cs.GlossAnchorState.AMBIGUOUS.value
+            and self.target_hash is None
+            and self.anchor is None
+        )
 
 
 def _unanchored(row: ResultRow) -> _Unanchored:
@@ -389,6 +399,9 @@ def repair_unanchored(
     report = RepairReport(moved=[], ambiguous=[], lost=[])
     for note in notes:
         project = projects.get(note.qualified_name)
+        if note.left_ambiguous_by_upgrade:
+            report.ambiguous.append(note.qualified_name)
+            continue
         if project is None:
             _update_anchor_verdict(execute_write, note, cs.GlossAnchorState.LOST, [])
             report.lost.append(note.qualified_name)
@@ -710,11 +723,29 @@ class _MentionPlacer:
         return self._by_hash[key]
 
 
+def _with_renames(
+    note: _MentionNote, renamed: Mapping[tuple[str, str], str]
+) -> _MentionNote:
+    """The note with each mention an upgrade renamed under its new name."""
+    return note._replace(
+        mentions=[
+            mention._replace(
+                qualified_name=renamed.get(
+                    (note.qualified_name, mention.qualified_name),
+                    mention.qualified_name,
+                )
+            )
+            for mention in note.mentions
+        ]
+    )
+
+
 def repair_mentions(
     fetch_all: QueryFn,
     execute_write: WriteFn,
     read_source: SourceReader | None = None,
     project_name: str | None = None,
+    renamed: Mapping[tuple[str, str], str] | None = None,
 ) -> MentionReport:
     """Place every attached note's mentions, then rebuild their edges.
 
@@ -740,10 +771,13 @@ def repair_mentions(
     `repair_unanchored` uses: a sync changed that project's definitions
     only, so another project's mentions move only on its own sync (issue
     #3236).
+
+    `renamed` holds the mentions `gloss_upgrade.follow_renames` saw a parser
+    upgrade rename, new name by note and old name.
     """
     notes = sorted(
         (
-            _mention_note(row)
+            _with_renames(_mention_note(row), renamed or {})
             for row in fetch_all(cq.CYPHER_GLOSS_MENTION_ANCHORS, None)
         ),
         key=lambda n: n.qualified_name,

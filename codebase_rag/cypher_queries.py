@@ -293,7 +293,7 @@ CYPHER_STRANDED_RUN_IDS = (
     "WHERE m.run_id IS NOT NULL AND m.run_id <> $run_id "
     "AND coalesce(m.writing, true) "
     "RETURN m.run_id AS run_id, m.owner_host AS owner_host, "
-    "m.owner_pid AS owner_pid"
+    "m.owner_pid AS owner_pid, m.owner_token AS owner_token"
 )
 # Deletes one run `CYPHER_STRANDED_RUN_IDS` returned, once the forced rebuild
 # that supersedes it has committed and cleared its own marker, and only while
@@ -307,11 +307,17 @@ CYPHER_WRITING_RUNS = (
     "MATCH (m:IncompleteRun {project: $project_name}) "
     "WHERE coalesce(m.writing, true) "
     "RETURN m.run_id AS run_id, m.owner_host AS owner_host, "
-    "m.owner_pid AS owner_pid"
+    "m.owner_pid AS owner_pid, m.owner_token AS owner_token"
 )
 CYPHER_RETIRE_STRANDED_RUN = (
     "MATCH (m:IncompleteRun {project: $project_name, run_id: $run_id}) "
-    "WHERE m.owner_host = $owner_host AND m.owner_pid = $owner_pid DELETE m"
+    "WHERE m.owner_host = $owner_host AND m.owner_pid = $owner_pid "
+    "AND m.owner_token IS NULL DELETE m"
+)
+CYPHER_RETIRE_STRANDED_RUN_WITH_TOKEN = (
+    "MATCH (m:IncompleteRun {project: $project_name, run_id: $run_id}) "
+    "WHERE m.owner_host = $owner_host AND m.owner_pid = $owner_pid "
+    "AND m.owner_token = $owner_token DELETE m"
 )
 
 # Every project with an outstanding marker, whichever path wrote it: `cgr
@@ -826,6 +832,30 @@ MATCH (a)-[r]->(b)
 RETURN id(a) as from_id, id(b) as to_id, type(r) as type, properties(r) as properties
 """
 
+# Whole-graph and project exports stream in id-range pages instead of
+# materialising every row in memory (issue #3149): $lo inclusive, $hi
+# exclusive, the page size bounds the rows fetched at once. The queries
+# return exactly the rows the un-paged ones do, in the same shape.
+CYPHER_EXPORT_NODES_PAGE = """
+MATCH (n) WHERE id(n) >= $lo AND id(n) < $hi
+RETURN id(n) as node_id, labels(n) as labels, properties(n) as properties
+"""
+
+CYPHER_EXPORT_RELATIONSHIPS_PAGE = """
+MATCH (a)-[r]->(b) WHERE id(r) >= $lo AND id(r) < $hi
+RETURN id(a) as from_id, id(b) as to_id, type(r) as type, properties(r) as properties
+"""
+
+CYPHER_MAX_NODE_ID = """
+MATCH (n)
+RETURN max(id(n)) as max_id
+"""
+
+CYPHER_MAX_RELATIONSHIP_ID = """
+MATCH ()-[r]->()
+RETURN max(id(r)) as max_id
+"""
+
 # What a project owns is what deleting it removes: its containment tree and
 # everything the containers define (the walk of CYPHER_DELETE_PROJECT). Walking
 # from the Project node rather than matching a qualified-name prefix keeps
@@ -870,6 +900,46 @@ WHERE NOT a:Resource OR b IN exported
 RETURN id(a) as from_id, id(b) as to_id, type(r) as type, properties(r) as properties
 """
 )
+
+# Each scope query returns a bounded batch of distinct IDs in order.
+# A shared database can have large gaps between the selected project's IDs.
+# Seek past the previous batch so gaps cost no extra ownership walks.
+CYPHER_EXPORT_PROJECT_NODE_IDS = (
+    _CYPHER_PROJECT_OWNED_NODES
+    + """OPTIONAL MATCH (n)-->(reached)
+WITH collect(DISTINCT id(n)) + collect(DISTINCT id(reached)) AS exported_ids
+UNWIND exported_ids AS node_id
+WITH DISTINCT node_id
+WHERE $after_id IS NULL OR node_id > $after_id
+RETURN node_id AS node_id ORDER BY node_id LIMIT $id_limit
+"""
+)
+
+CYPHER_EXPORT_PROJECT_RELATIONSHIP_IDS = (
+    _CYPHER_PROJECT_OWNED_NODES
+    + """WITH collect(n) AS owned
+UNWIND owned AS n
+OPTIONAL MATCH (n)-->(reached)
+WITH owned, collect(DISTINCT reached) AS reached
+WITH owned, owned + reached AS exported, [x IN reached WHERE x:Resource] AS resources
+UNWIND owned + resources AS a
+MATCH (a)-[r]->(b)
+WHERE NOT a:Resource OR b IN exported
+WITH DISTINCT id(r) AS rel_id
+WHERE $after_id IS NULL OR rel_id > $after_id
+RETURN rel_id AS rel_id ORDER BY rel_id LIMIT $id_limit
+"""
+)
+
+CYPHER_EXPORT_NODES_BY_IDS = """
+MATCH (n) WHERE id(n) IN $ids
+RETURN id(n) as node_id, labels(n) as labels, properties(n) as properties
+"""
+
+CYPHER_EXPORT_RELATIONSHIPS_BY_IDS = """
+MATCH (a)-[r]->(b) WHERE id(r) IN $ids
+RETURN id(a) as from_id, id(b) as to_id, type(r) as type, properties(r) as properties
+"""
 
 # Rows written, not edges matched: a MERGE without the per-site keys matches
 # every parallel edge between its endpoints, so `count(r)` let one row count
@@ -1178,8 +1248,9 @@ LIMIT 1
 """
 
 CYPHER_DEAD_CODE_NODES = f"""MATCH (n)
-WHERE {_any_label("n", _DEAD_CODE_NODE_LABELS)} AND n.qualified_name STARTS WITH $project_prefix
-RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name,
+WHERE ({_any_label("n", _DEAD_CODE_NODE_LABELS)} AND n.qualified_name STARTS WITH $project_prefix)
+   OR (n:Module AND n.generated = true AND (n.qualified_name + '.') = $project_prefix)
+RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name, n.generated AS generated,
        n.name AS name, n.path AS path, n.namespace AS namespace,
        n.start_line AS start_line, n.end_line AS end_line,
        n.decorated_start_line AS decorated_start_line,
@@ -1206,16 +1277,22 @@ RETURN labels(a)[0] AS from_label, a.qualified_name AS from_qn,
 # excluded here; their count is reported separately as "not analyzed".
 _DUPLICATES_NODE_LABELS = "|".join((NodeLabel.FUNCTION.value, NodeLabel.METHOD.value))
 
+# Fingerprint order breaks ties and determines which pairs fit the scan
+# budget. Including generated modules can change the database's scan order.
 CYPHER_DUPLICATE_FINGERPRINTS = f"""MATCH (n)
-WHERE {_any_label("n", _DUPLICATES_NODE_LABELS)} AND n.qualified_name STARTS WITH $project_prefix
-  AND n.ast_fingerprint IS NOT NULL
-RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name,
+WHERE ({_any_label("n", _DUPLICATES_NODE_LABELS)} AND n.ast_fingerprint IS NOT NULL
+       AND n.qualified_name STARTS WITH $project_prefix)
+   OR (n:Module AND n.generated = true
+       AND (n.qualified_name STARTS WITH $project_prefix
+            OR (n.qualified_name + '.') = $project_prefix))
+RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name, n.generated AS generated,
        n.name AS name, n.path AS path,
        n.start_line AS start_line, n.start_col AS start_col,
        n.end_line AS end_line,
        n.ast_fingerprint AS ast_fingerprint,
        n.ast_fingerprint_nodes AS ast_fingerprint_nodes,
-       n.ast_branch_fingerprints AS ast_branch_fingerprints"""
+       n.ast_branch_fingerprints AS ast_branch_fingerprints
+ORDER BY label, qualified_name"""
 
 CYPHER_DUPLICATE_SKIPPED_COUNT = f"""MATCH (n)
 WHERE {_any_label("n", _DUPLICATES_NODE_LABELS)} AND n.qualified_name STARTS WITH $project_prefix
@@ -1225,6 +1302,13 @@ RETURN count(n) AS skipped"""
 
 def wrap_with_unwind(query: str) -> str:
     return f"UNWIND $batch AS row\n{query}"
+
+
+CYPHER_RETRIEVAL_HITS = """MATCH (n)
+WHERE n.qualified_name IN $qns
+RETURN n.qualified_name AS qualified_name, id(n) AS node_id,
+       labels(n)[0] AS label, n.path AS path
+ORDER BY qualified_name, label"""
 
 
 def build_nodes_by_ids_query(node_ids: list[int]) -> str:
@@ -1540,11 +1624,17 @@ _GLOSS_OF_SYNCING_PROJECT = """(g.project = $project_name
        OR (g.project IS NULL AND g.target_qn STARTS WITH $project_prefix
            AND ALL(longer_project IN $longer_project_prefixes
                    WHERE NOT g.target_qn STARTS WITH (longer_project + '.'))))"""
+# A note `gloss_upgrade` left AMBIGUOUS has neither a hash nor a quote, so its
+# name alone would attach it, and that name may now mean another definition.
+_RENAMED_AMBIGUOUS = (
+    f"(coalesce(g.anchor_state, '') = '{GlossAnchorState.AMBIGUOUS.value}' "
+    "AND g.target_hash IS NULL AND g.anchor_quote IS NULL)"
+)
 CYPHER_REANCHOR_GLOSSES = f"""MATCH (g:{_GLOSS})
 WHERE {_GLOSS_OF_SYNCING_PROJECT}
 OPTIONAL MATCH (g)-[:{_ANNOTATES}]->(subject)
 WITH g, count(subject) AS subjects
-WHERE subjects = 0
+WHERE subjects = 0 AND NOT {_RENAMED_AMBIGUOUS}
 MATCH (t {{qualified_name: g.target_qn}})
 WHERE {_any_label("t", _GRAPH_DEFINITION_LABELS)}
 MERGE (g)-[:{_ANNOTATES}]->(t)
@@ -1644,6 +1734,55 @@ SET g.anchor_state = CASE WHEN origin = t.qualified_name
 MERGE (g)-[:{_ANNOTATES}]->(t)"""
 CYPHER_GLOSS_MARK = f"""MATCH (g:{_GLOSS} {{qualified_name: $qn}})
 SET g.anchor_state = $anchor_state, g.candidate_qns = $candidate_qns"""
+# A parser upgrade can rename a definition in a file nobody edited (PR #4115:
+# Nix's `check` nested in `str` went from `lib_nix.check` to
+# `lib_nix.str.check`). A subject with no hash cannot be told from whatever
+# holds the old name now, so `gloss_upgrade` reads where each such note sat
+# before the old definitions go, and places it from that afterwards.
+_OF_SYNCING_PROJECT = """t.qualified_name STARTS WITH $project_prefix
+  AND ALL(longer_project IN $longer_project_prefixes
+          WHERE NOT t.qualified_name STARTS WITH (longer_project + '.'))"""
+CYPHER_NOTES_ON_UNHASHED = f"""MATCH (g:{_GLOSS})-[held:{_ANNOTATES}|{_MENTIONS}]->(t)
+WHERE {_GLOSS_OF_SYNCING_PROJECT}
+  AND {_any_label("t", _GRAPH_DEFINITION_LABELS)} AND {_OF_SYNCING_PROJECT}
+  AND t.anchor_hash IS NULL
+  AND t.path IS NOT NULL AND t.start_line IS NOT NULL AND t.end_line IS NOT NULL
+RETURN g.qualified_name AS note, g.write_id AS write_id, type(held) AS rel,
+       t.qualified_name AS qualified_name, t.name AS name, t.path AS path,
+       t.start_line AS start_line, t.end_line AS end_line"""
+CYPHER_UNHASHED_DEFINITIONS_AT = f"""MATCH (t)
+WHERE {_any_label("t", _GRAPH_DEFINITION_LABELS)} AND {_OF_SYNCING_PROJECT}
+  AND t.path IN $paths AND t.anchor_hash IS NULL
+  AND t.start_line IS NOT NULL AND t.end_line IS NOT NULL
+RETURN t.qualified_name AS qualified_name, t.name AS name, t.path AS path,
+       t.start_line AS start_line, t.end_line AS end_line"""
+# The note must still be the one read before the re-parse (`write_id`): one
+# written since names a definition of the new graph. The edge to whatever
+# took the old name, put back with the file's other inbound edges, goes.
+CYPHER_GLOSS_FOLLOW_RENAME = f"""MATCH (g:{_GLOSS} {{qualified_name: $qn}})
+WHERE coalesce(g.write_id, '') = $write_id
+MATCH (t)
+WHERE {_any_label("t", _GRAPH_DEFINITION_LABELS)} AND t.qualified_name = $target_qn
+  AND t.path = $path AND t.start_line = $start_line AND t.end_line = $end_line
+WITH g, collect(t) AS targets
+WHERE size(targets) = 1
+WITH g, targets[0] AS t, coalesce(g.moved_from, g.target_qn) AS origin
+OPTIONAL MATCH (g)-[old:{_ANNOTATES}]->(prev)
+WHERE prev <> t
+WITH g, t, origin, collect(old) AS stale_subjects
+FOREACH (edge IN stale_subjects | DELETE edge)
+SET g.anchor_state = CASE WHEN origin = t.qualified_name
+    THEN '{_STATE_EXACT}' ELSE '{_STATE_MOVED}' END,
+    g.moved_from = CASE WHEN origin = t.qualified_name THEN null ELSE origin END,
+    g.target_qn = t.qualified_name, g.candidate_qns = null
+MERGE (g)-[:{_ANNOTATES}]->(t)"""
+CYPHER_GLOSS_DETACH_RENAMED = f"""MATCH (g:{_GLOSS} {{qualified_name: $qn}})
+WHERE coalesce(g.write_id, '') = $write_id
+SET g.anchor_state = '{GlossAnchorState.AMBIGUOUS.value}',
+    g.candidate_qns = $candidate_qns
+WITH g
+MATCH (g)-[old:{_ANNOTATES}]->()
+DELETE old"""
 # A note's mentions are placed after its subject (issue #3230), by
 # `gloss_repair.repair_mentions`: the attached notes that mention anything,
 # with each mention's recorded anchors and the edges it has now; the

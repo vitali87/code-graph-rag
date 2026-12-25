@@ -1,0 +1,83 @@
+$ cgr -q graph resolve encode --project open-location-code
+status: 0
+--- stdout
+[
+  {
+    "end_line": 20,
+    "label": "Function",
+    "path": "c/benchmark/bm-c.c",
+    "qualified_name": "open-location-code.c.benchmark.bm-c.encode",
+    "start_line": 8
+  },
+  {
+    "end_line": 18,
+    "label": "Function",
+    "path": "c/benchmark/bm-cpp.cc",
+    "qualified_name": "open-location-code.c.benchmark.bm-cpp.encode",
+    "start_line": 11
+  },
+  {
+    "end_line": 259,
+    "label": "Function",
+    "path": "dart/lib/src/open_location_code.dart",
+    "qualified_name": "open-location-code.dart.lib.src.open_location_code.encode",
+    "start_line": 256
+  },
+  {
+    "end_line": null,
+    "label": "Module",
+    "path": "go/encode.go",
+    "qualified_name": "open-location-code.go.encode",
+    "start_line": null
+  },
+  {
+    "end_line": 368,
+    "label": "Function",
+    "path": "js/closure/openlocationcode.js",
+    "qualified_name": "open-location-code.js.closure.openlocationcode.encode",
+    "start_line": 364
+  },
+  {
+    "end_line": 319,
+    "label": "Function",
+    "path": "js/src/openlocationcode.js",
+    "qualified_name": "open-location-code.js.src.openlocationcode.encode",
+    "start_line": 311
+  },
+  {
+    "end_line": 280,
+    "label": "Function",
+    "path": "python/openlocationcode/openlocationcode.py",
+    "qualified_name": "open-location-code.python.openlocationcode.openlocationcode.encode",
+    "start_line": 262
+  },
+  {
+    "end_line": 77,
+    "label": "Function",
+    "path": "ruby/lib/plus_codes/open_location_code.rb",
+    "qualified_name": "open-location-code.ruby.lib.plus_codes.open_location_code_rb.encode",
+    "start_line": 74
+  },
+  {
+    "end_line": 136,
+    "label": "Function",
+    "path": "rust/src/interface.rs",
+    "qualified_name": "open-location-code.rust.src.interface.encode",
+    "start_line": 132
+  },
+  {
+    "end_line": 281,
+    "label": "Method",
+    "path": "java/src/main/java/com/google/openlocationcode/OpenLocationCode.java",
+    "qualified_name": "open-location-code.java.src.main.java.com.google.openlocationcode.OpenLocationCode.OpenLocationCode.encode(double,double)",
+    "start_line": 279
+  },
+  {
+    "end_line": 294,
+    "label": "Method",
+    "path": "java/src/main/java/com/google/openlocationcode/OpenLocationCode.java",
+    "qualified_name": "open-location-code.java.src.main.java.com.google.openlocationcode.OpenLocationCode.OpenLocationCode.encode(double,double,int)",
+    "start_line": 292
+  }
+]
+--- stderr

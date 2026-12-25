@@ -46,7 +46,7 @@ needs_scope_walks = pytest.mark.skipif(
     reason="cgr_graph_rs with the scope walks is not installed",
 )
 
-# Every binding form `_binding_targets` reads, the parameter shapes, both
+# Every binding form `binding_targets` reads, the parameter shapes, both
 # declarations, the optional-import idiom inside and outside a def, imports
 # of every shape, comprehensions and lambdas that do and do not leak a read,
 # a non-ASCII name, and a byte that is not UTF-8 (tree-sitter keeps it out

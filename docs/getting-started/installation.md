@@ -7,10 +7,8 @@ description: "Install Code-Graph-RAG and choose a graph backend for multi-langua
 ## Prerequisites
 
 - Python 3.12+ (see [Older system interpreters](#older-system-interpreters) if your distribution ships an older Python)
-- **ripgrep** (`rg`) (required for shell command text searching)
+- **ripgrep** (`rg`)
 - Only for the optional Memgraph backend: Docker & Docker Compose, and **cmake** where no `pymgclient` wheel fits your platform
-- **For cloud models**: Google Gemini API key, OpenAI API key, or both
-- **For local models**: Ollama installed and running
 - `uv` package manager (recommended) or `pip`
 
 ### Installing ripgrep (and cmake for Memgraph)
@@ -285,10 +283,6 @@ See the [Configuration](configuration.md) guide for all available options.
 cgr doctor
 ```
 
-![cgr doctor checking Docker, Memgraph, the configured models and ripgrep](../assets/demos/installation-doctor.gif)
-
-*No Ollama or API key is configured on the recording machine, so the two model checks fail.*
-
 This checks that all required dependencies and services are available.
 
 ## Key Dependencies
@@ -298,7 +292,6 @@ This checks that all required dependencies and services are available.
 - **mcp**: Model Context Protocol SDK
 - **opentelemetry-api**: OpenTelemetry Python API
 - **jsonschema**: An implementation of JSON Schema validation for Python
-- **pydantic-ai-slim**: AI Agent Framework, the Pydantic way, slim package
 - **pydantic-settings**: Settings management using Pydantic
 - **python-dotenv**: Read key-value pairs from a .env file and set them as environment variables
 - **tiktoken**: tiktoken is a fast BPE tokeniser for use with OpenAI's models
@@ -307,7 +300,6 @@ This checks that all required dependencies and services are available.
 - **watchdog**: Filesystem events monitoring
 - **typer**: Typer, build great CLIs. Easy to code. Based on Python type hints.
 - **rich**: Render rich text, tables, progress bars, syntax highlighting, markdown and more to the terminal
-- **prompt-toolkit**: Library for building powerful interactive command lines in Python
 - **diff-match-patch**: Repackaging of Google's Diff Match and Patch libraries.
 - **click**: Composable command line interface toolkit
 - **protobuf**

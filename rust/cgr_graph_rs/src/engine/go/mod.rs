@@ -149,15 +149,19 @@ fn open_without_blocking(path: &Path) -> std::io::Result<File> {
 /// for a writer or read the device: the walk never yields one as a file,
 /// so no index depends on the difference.
 pub(crate) fn read_head(path: &Path, limit: usize) -> Option<Vec<u8>> {
-    let file = open_without_blocking(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
+    let file = open_as_file(path)?;
     // `read_to_end` reads again where a read was interrupted, as Python's
     // buffered read does.
     let mut head = Vec::new();
     file.take(limit as u64).read_to_end(&mut head).ok()?;
     Some(head)
+}
+
+/// `path` opened as `read_head` opens it, None where it would read None
+/// before reading a byte.
+pub(crate) fn open_as_file(path: &Path) -> Option<File> {
+    let file = open_without_blocking(path).ok()?;
+    file.metadata().ok()?.is_file().then_some(file)
 }
 
 /// The byte-order marks of the wide encodings, longest first (the UTF-32

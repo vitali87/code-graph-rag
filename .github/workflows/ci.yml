@@ -199,11 +199,15 @@ jobs:
           (matrix.os == 'windows-latest' && 120 || 55) || 45 }}
     # ACI updates NTFS timestamps on read opens and can exceed the child
     # process deadlines on cold hosts. Run these cases on hosted Windows,
-    # still in this required matrix for each Python version.
+    # still in this required matrix for each Python version. This also
+    # isolates the regex workers and nested pytest run from shard load.
     env:
       WINDOWS_CACHE_CASE: codebase_rag/tests/test_engine_change_detection.py::test_a_cache_written_by_either_is_the_other_s_byte_for_byte
       WINDOWS_IMPORT_CASE: codebase_rag/tests/test_cli_startup_imports.py::test_embedder_and_vector_store_defer_heavy_ml_and_backend_imports
       WINDOWS_PROBE_CASE: codebase_rag/tests/test_stack_mgclient_child.py::test_real_probe_child_frozen_entrypoint_and_refusing_memgraph
+      WINDOWS_SEARCH_CASE: codebase_rag/tests/test_mcp_read_traversal_diagnostics.py::TestFindFilesAndSearchText::test_find_files_and_search_text_respect_ignores_and_secrets
+      WINDOWS_REGEX_CASE: codebase_rag/tests/test_mcp_read_traversal_diagnostics.py::TestDiagnosticsReviewEdgeCases::test_regex_worker_isolates_checkout_imports_and_supports_frozen_entry_point
+      WINDOWS_FRAME_CASE: codebase_rag/tests/test_engine_merge.py::test_every_existing_hand_off_and_naming_test_agrees_with_the_frame
     strategy:
       fail-fast: false
       matrix:
@@ -370,6 +374,9 @@ jobs:
           ${{ matrix.os == 'windows-latest' && format('--deselect={0}', env.WINDOWS_CACHE_CASE) || '' }}
           ${{ matrix.os == 'windows-latest' && format('--deselect={0}', env.WINDOWS_IMPORT_CASE) || '' }}
           ${{ matrix.os == 'windows-latest' && format('--deselect={0}', env.WINDOWS_PROBE_CASE) || '' }}
+          ${{ matrix.os == 'windows-latest' && format('--deselect={0}', env.WINDOWS_SEARCH_CASE) || '' }}
+          ${{ matrix.os == 'windows-latest' && format('--deselect={0}', env.WINDOWS_REGEX_CASE) || '' }}
+          ${{ matrix.os == 'windows-latest' && format('--deselect={0}', env.WINDOWS_FRAME_CASE) || '' }}
 
       - name: Check Windows timestamps and process startup
         if: matrix.shard == 'platform'
@@ -378,6 +385,9 @@ jobs:
           "${{ env.WINDOWS_CACHE_CASE }}"
           "${{ env.WINDOWS_IMPORT_CASE }}"
           "${{ env.WINDOWS_PROBE_CASE }}"
+          "${{ env.WINDOWS_SEARCH_CASE }}"
+          "${{ env.WINDOWS_REGEX_CASE }}"
+          "${{ env.WINDOWS_FRAME_CASE }}"
 
       - name: Upload coverage to Codecov
         if: always() && matrix.os == 'macos-latest' && matrix.python-version == '3.12'

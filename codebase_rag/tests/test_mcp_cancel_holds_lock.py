@@ -22,9 +22,7 @@ from codebase_rag.tests.time_bounds import HANDOFF_TIMEOUT_S
 
 @pytest.fixture
 def registry(tmp_path: Path) -> MCPToolsRegistry:
-    return MCPToolsRegistry(
-        project_root=str(tmp_path), ingestor=MagicMock(), cypher_gen=MagicMock()
-    )
+    return MCPToolsRegistry(project_root=str(tmp_path), ingestor=MagicMock())
 
 
 class _Gate:

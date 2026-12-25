@@ -17,6 +17,7 @@ use std::collections::HashSet;
 
 use tree_sitter::Node;
 
+use super::ancestry::Ancestry;
 use super::syntax as sx;
 use crate::engine::go::extract::{children, named_children, text};
 
@@ -100,29 +101,31 @@ impl<'s> Exports<'s> {
     }
 
     /// `_js_ts_exported(node, name)`.
-    pub fn is_exported(&self, node: Node<'_>, name: &str) -> bool {
+    pub fn is_exported(&self, node: Node<'s>, name: &str, ancestry: &Ancestry<'s>) -> bool {
         if private_member(node) {
             return false;
         }
-        if in_commonjs_exported_class(node, self.source) || has_export_ancestor(node) {
+        if in_commonjs_exported_class(node, self.source, ancestry)
+            || has_export_ancestor(node, ancestry)
+        {
             return true;
         }
-        if self.named_by_module_export(node, name) {
+        if self.named_by_module_export(node, name, ancestry) {
             return true;
         }
-        module_root(node).is_some() && !self.is_module()
+        module_root(node, ancestry).is_some() && !self.is_module(ancestry)
     }
 
     /// `_named_by_module_export`: whether a separate export names the
     /// module-level binding `node` is declared in, or `name` when none is.
-    fn named_by_module_export(&self, node: Node<'_>, name: &str) -> bool {
+    fn named_by_module_export(&self, node: Node<'s>, name: &str, ancestry: &Ancestry<'s>) -> bool {
         let names = self
             .names
             .get_or_init(|| export_list_names(self.root, self.source));
         if names.is_empty() {
             return false;
         }
-        match module_binding_name(node, self.source) {
+        match module_binding_name(node, self.source, ancestry) {
             Some(binding) => names.contains(&binding),
             None => names.contains(name),
         }
@@ -130,11 +133,11 @@ impl<'s> Exports<'s> {
 
     /// `_has_module_construct`: whether any top-level statement is an
     /// import, an export or a CommonJS construct.
-    fn is_module(&self) -> bool {
+    fn is_module(&self, ancestry: &Ancestry<'s>) -> bool {
         *self.module.get_or_init(|| {
             children(self.root)
                 .into_iter()
-                .any(|statement| is_module_construct(statement, self.source))
+                .any(|statement| is_module_construct(statement, self.source, ancestry))
         })
     }
 }
@@ -167,15 +170,15 @@ fn private_member(node: Node<'_>) -> bool {
 
 /// `_in_commonjs_exported_class`: inside a class expression that a
 /// top-level CommonJS export assignment holds.
-fn in_commonjs_exported_class(node: Node<'_>, source: &[u8]) -> bool {
+fn in_commonjs_exported_class<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> bool {
     let mut in_class = node.kind() == sx::CLASS;
     let mut child = node;
-    let mut current = node.parent();
+    let mut current = ancestry.parent(node);
     while let Some(here) = current {
         if here.kind() == sx::ASSIGNMENT_EXPRESSION {
             return in_class
                 && holds(here, sx::FIELD_RIGHT, child)
-                && is_top_level_commonjs_export(here, source);
+                && is_top_level_commonjs_export(here, source, ancestry);
         }
         if kind_in(here, &FUNCTION_SCOPES) || kind_in(here, &EXPORT_STOPS) {
             return false;
@@ -184,20 +187,24 @@ fn in_commonjs_exported_class(node: Node<'_>, source: &[u8]) -> bool {
             in_class = true;
         }
         child = here;
-        current = here.parent();
+        current = ancestry.parent(here);
     }
     false
 }
 
 /// `_is_top_level_commonjs_export`: an assignment chain with a CommonJS
 /// target on it, run at module load.
-fn is_top_level_commonjs_export(assignment: Node<'_>, source: &[u8]) -> bool {
+fn is_top_level_commonjs_export<'t>(
+    assignment: Node<'t>,
+    source: &[u8],
+    ancestry: &Ancestry<'t>,
+) -> bool {
     let mut exported = false;
     let mut current = assignment;
     loop {
         exported = exported
             || is_commonjs_export_target(current.child_by_field_name(sx::FIELD_LEFT), source);
-        let (value, holder) = outermost_value(current);
+        let (value, holder) = outermost_value(current, ancestry);
         match holder {
             Some(next)
                 if next.kind() == sx::ASSIGNMENT_EXPRESSION
@@ -205,25 +212,29 @@ fn is_top_level_commonjs_export(assignment: Node<'_>, source: &[u8]) -> bool {
             {
                 current = next;
             }
-            _ => return exported && runs_at_module_load(value, holder),
+            _ => return exported && runs_at_module_load(value, holder, ancestry),
         }
     }
 }
 
 /// `_outermost_value`: the node with its value wrappers, and its holder.
-fn outermost_value(node: Node<'_>) -> (Node<'_>, Option<Node<'_>>) {
+fn outermost_value<'t>(node: Node<'t>, ancestry: &Ancestry<'t>) -> (Node<'t>, Option<Node<'t>>) {
     let mut node = node;
-    let mut parent = node.parent();
+    let mut parent = ancestry.parent(node);
     while let Some(wrapper) = parent.filter(|parent| kind_in(*parent, &VALUE_WRAPPERS)) {
         node = wrapper;
-        parent = wrapper.parent();
+        parent = ancestry.parent(wrapper);
     }
     (node, parent)
 }
 
 /// `_runs_at_module_load`: a statement of its own, or a declarator's value,
 /// at module level.
-fn runs_at_module_load(value: Node<'_>, holder: Option<Node<'_>>) -> bool {
+fn runs_at_module_load<'t>(
+    value: Node<'t>,
+    holder: Option<Node<'t>>,
+    ancestry: &Ancestry<'t>,
+) -> bool {
     let Some(holder) = holder else {
         return false;
     };
@@ -232,7 +243,7 @@ fn runs_at_module_load(value: Node<'_>, holder: Option<Node<'_>>) -> bool {
     } else {
         holder.kind() == sx::EXPRESSION_STATEMENT
     };
-    own_statement && module_root(holder).is_some()
+    own_statement && module_root(holder, ancestry).is_some()
 }
 
 /// `_is_commonjs_export_target`: `module.exports`, `module.exports.X`,
@@ -259,23 +270,23 @@ fn is_commonjs_export_target(target: Option<Node<'_>>, source: &[u8]) -> bool {
 }
 
 /// `_module_root`: the tree's root when no function encloses `node`.
-fn module_root(node: Node<'_>) -> Option<Node<'_>> {
+fn module_root<'t>(node: Node<'t>, ancestry: &Ancestry<'t>) -> Option<Node<'t>> {
     let mut root = node;
-    let mut current = node.parent();
+    let mut current = ancestry.parent(node);
     while let Some(here) = current {
         if kind_in(here, &FUNCTION_SCOPES) {
             return None;
         }
         root = here;
-        current = here.parent();
+        current = ancestry.parent(here);
     }
     Some(root)
 }
 
 /// `_has_export_ancestor`: an `export` around `node` short of a function
 /// body.
-fn has_export_ancestor(node: Node<'_>) -> bool {
-    let mut current = node.parent();
+fn has_export_ancestor<'t>(node: Node<'t>, ancestry: &Ancestry<'t>) -> bool {
+    let mut current = ancestry.parent(node);
     while let Some(here) = current {
         if here.kind() == sx::EXPORT_STATEMENT {
             return true;
@@ -283,16 +294,20 @@ fn has_export_ancestor(node: Node<'_>) -> bool {
         if kind_in(here, &EXPORT_STOPS) {
             return false;
         }
-        current = here.parent();
+        current = ancestry.parent(here);
     }
     false
 }
 
 /// `_module_binding_name`: the outermost binding declaration around `node`
 /// at module level, by its `name` field's text.
-fn module_binding_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+fn module_binding_name<'t>(
+    node: Node<'t>,
+    source: &[u8],
+    ancestry: &Ancestry<'t>,
+) -> Option<String> {
     let mut binding = kind_in(node, &BINDING_DECLARATIONS).then_some(node);
-    let mut current = node.parent();
+    let mut current = ancestry.parent(node);
     while let Some(here) = current {
         if kind_in(here, &EXPORT_STOPS) {
             return None;
@@ -300,7 +315,7 @@ fn module_binding_name(node: Node<'_>, source: &[u8]) -> Option<String> {
         if kind_in(here, &BINDING_DECLARATIONS) {
             binding = Some(here);
         }
-        current = here.parent();
+        current = ancestry.parent(here);
     }
     let name = binding?.child_by_field_name(sx::FIELD_NAME)?;
     Some(text(name, source))
@@ -308,7 +323,7 @@ fn module_binding_name(node: Node<'_>, source: &[u8]) -> Option<String> {
 
 /// `_is_module_construct`: an import or export statement, or text that
 /// calls `require` or touches `module.exports` or `exports`.
-fn is_module_construct(statement: Node<'_>, source: &[u8]) -> bool {
+fn is_module_construct<'t>(statement: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> bool {
     if statement.kind() == sx::IMPORT_STATEMENT || statement.kind() == sx::EXPORT_STATEMENT {
         return true;
     }
@@ -319,18 +334,20 @@ fn is_module_construct(statement: Node<'_>, source: &[u8]) -> bool {
     {
         return true;
     }
-    contains(text, EXPORTS) && has_commonjs_export(statement, source)
+    contains(text, EXPORTS) && has_commonjs_export(statement, source, ancestry)
 }
 
 /// `_has_commonjs_export`: a top-level CommonJS export assignment anywhere
 /// in `statement` short of a function body.
-fn has_commonjs_export(statement: Node<'_>, source: &[u8]) -> bool {
+fn has_commonjs_export<'t>(statement: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> bool {
     let mut pending = vec![statement];
     while let Some(node) = pending.pop() {
         if kind_in(node, &FUNCTION_SCOPES) {
             continue;
         }
-        if node.kind() == sx::ASSIGNMENT_EXPRESSION && is_top_level_commonjs_export(node, source) {
+        if node.kind() == sx::ASSIGNMENT_EXPRESSION
+            && is_top_level_commonjs_export(node, source, ancestry)
+        {
             return true;
         }
         pending.extend(named_children(node));

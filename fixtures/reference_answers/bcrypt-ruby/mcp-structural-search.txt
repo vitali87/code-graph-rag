@@ -1,0 +1,5 @@
+> tools/call structural_search {"language": "java", "pattern": "hashpw($$$ARGS)"}
+isError: false
+--- text
+ext/jruby/bcrypt_jruby/BCrypt.java:741:9  hashpw(passwordb, salt)
+ext/jruby/bcrypt_jruby/BCrypt.java:908:37  hashpw(plaintext, hashed)

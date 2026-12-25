@@ -29,9 +29,7 @@ def registry(tmp_path: Path) -> MCPToolsRegistry:
     ingestor.fetch_all = MagicMock(side_effect=fake_fetch_all)
     ingestor.list_projects.return_value = [P]
     with patch("codebase_rag.mcp.tools.load_parsers", return_value=({}, {})):
-        return MCPToolsRegistry(
-            project_root=str(tmp_path), ingestor=ingestor, cypher_gen=MagicMock()
-        )
+        return MCPToolsRegistry(project_root=str(tmp_path), ingestor=ingestor)
 
 
 def _reach_rows(n: int) -> list[graph_query.TestReachRow]:

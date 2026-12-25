@@ -81,7 +81,6 @@ def _registry(
     return MCPToolsRegistry(
         project_root=str(tmp_path),
         ingestor=ingestor,
-        cypher_gen=MagicMock(),
     )
 
 

@@ -194,6 +194,12 @@ class FunctionRegistryTrie:
         with self.in_language(language):
             yield
 
+    def language_of(self, qualified_name: QualifiedName) -> cs.SupportedLanguage | None:
+        """The language `qualified_name` was registered in, None when its
+        file did not say: what tells one engine's definitions from another
+        language's under the same module name."""
+        return self._languages.get(qualified_name)
+
     def mark_language(
         self, qualified_name: QualifiedName, language: cs.SupportedLanguage
     ) -> None:
@@ -928,8 +934,9 @@ class FunctionRegistryTrie:
                     results.append((qn, func_type))
 
             for key, child in n.items():
-                if not key.startswith(cs.TRIE_INTERNAL_PREFIX):
-                    assert isinstance(child, dict)
+                if isinstance(child, dict) and not key.startswith(
+                    cs.TRIE_INTERNAL_PREFIX
+                ):
                     dfs(child)
 
         dfs(node)
@@ -1094,10 +1101,12 @@ class FunctionRegistryTrie:
         if cs.TRIE_QN_KEY in node:
             return True
         for key, child in node.items():
-            if not key.startswith(cs.TRIE_INTERNAL_PREFIX):
-                assert isinstance(child, dict)
-                if self._subtree_has_entry(child):
-                    return True
+            if (
+                isinstance(child, dict)
+                and not key.startswith(cs.TRIE_INTERNAL_PREFIX)
+                and self._subtree_has_entry(child)
+            ):
+                return True
         return False
 
     def add_member_alias(

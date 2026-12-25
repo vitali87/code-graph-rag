@@ -459,9 +459,7 @@ def registry(
     ingestor = MagicMock()
     ingestor.fetch_all = store.fetch_all
     ingestor.list_projects.return_value = [PROJECT]
-    registry = MCPToolsRegistry(
-        project_root=str(root), ingestor=ingestor, cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(root), ingestor=ingestor)
     registry._live_updater = updater
     return root, store, registry
 
@@ -507,9 +505,7 @@ def test_a_failed_write_reingest_invalidates_the_live_graph(
 
     from codebase_rag.mcp.tools import MCPToolsRegistry
 
-    registry = MCPToolsRegistry(
-        project_root=str(temp_repo), ingestor=MagicMock(), cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(temp_repo), ingestor=MagicMock())
     updater = MagicMock()
     updater.project_name = "proj"
     updater.reingest.side_effect = error

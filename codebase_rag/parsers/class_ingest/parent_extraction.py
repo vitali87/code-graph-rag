@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -250,9 +250,7 @@ def extract_parent_classes_with_sites(
         )
 
     parent_classes.extend(
-        _extract_python_superclasses_with_sites(
-            class_node, module_qn, import_processor, resolve_to_qn
-        )
+        _extract_python_superclasses_with_sites(class_node, module_qn, resolve_to_qn)
     )
 
     if class_heritage_node := find_child_by_type(class_node, cs.TS_CLASS_HERITAGE):
@@ -670,23 +668,19 @@ def _extract_java_superclass_with_sites(
 def _extract_python_superclasses_with_sites(
     class_node: Node,
     module_qn: str,
-    import_processor: ImportProcessor,
     resolve_to_qn: Callable[[str, str], str],
 ) -> list[tuple[str, SiteSpan | None]]:
     superclasses_node = class_node.child_by_field_name(cs.FIELD_SUPERCLASSES)
     if not superclasses_node:
         return []
 
-    import_map = import_processor.import_mapping.get(module_qn)
     out: list[tuple[str, SiteSpan | None]] = []
     for child in superclasses_node.children:
         base = _python_base_node(child)
         if base is not None and (parent_name := safe_decode_text(base)):
             out.append(
                 (
-                    _resolve_python_base(
-                        parent_name, module_qn, import_map, resolve_to_qn
-                    ),
+                    _resolve_python_base(parent_name, module_qn, resolve_to_qn),
                     _node_site(base),
                 )
             )
@@ -711,17 +705,10 @@ def _python_base_node(child: Node) -> Node | None:
 def _resolve_python_base(
     parent_name: str,
     module_qn: str,
-    import_map: dict[str, str] | None,
     resolve_to_qn: Callable[[str, str], str],
 ) -> str:
     head, sep, tail = parent_name.partition(cs.SEPARATOR_DOT)
-    if import_map and head in import_map:
-        resolved_head = import_map[head]
-    elif import_map:
-        resolved_head = resolve_to_qn(head, module_qn)
-    else:
-        resolved_head = f"{module_qn}.{head}"
-    return f"{resolved_head}{sep}{tail}"
+    return f"{resolve_to_qn(head, module_qn)}{sep}{tail}"
 
 
 def _extract_js_ts_heritage_parents_with_sites(
@@ -768,23 +755,96 @@ def _extract_from_extends_clause_with_sites(
     import_processor: ImportProcessor,
     resolve_to_qn: Callable[[str, str], str],
 ) -> list[tuple[str, SiteSpan | None]]:
+    # TypeScript wraps the expression JavaScript's class_heritage holds in an
+    # extends_clause: its first name, or the classes among its first mixin
+    # call's arguments (`extends Timestamped(Base)`), as JavaScript reads it.
     for grandchild in extends_clause.children:
-        if grandchild.type in cs.JS_TS_PARENT_REF_TYPES:
-            if parent_name := safe_decode_text(grandchild):
-                return [
-                    (
-                        resolve_js_ts_parent_class(
-                            parent_name, module_qn, import_processor, resolve_to_qn
-                        ),
-                        _node_site(grandchild),
-                    )
-                ]
+        if grandchild.type == cs.TS_CALL_EXPRESSION:
+            return _extract_mixin_parent_classes_with_sites(
+                grandchild, module_qn, import_processor, resolve_to_qn
+            )
+        if grandchild.type in cs.JS_TS_PARENT_REF_TYPES and (
+            parent_name := safe_decode_text(grandchild)
+        ):
+            return [
+                (
+                    resolve_js_ts_parent_class(
+                        parent_name, module_qn, import_processor, resolve_to_qn
+                    ),
+                    _node_site(grandchild),
+                )
+            ]
     return []
 
 
 def is_preceded_by_extends(child: Node, parent_node: Node) -> bool:
     child_index = parent_node.children.index(child)
     return child_index > 0 and parent_node.children[child_index - 1].type == "extends"
+
+
+def _mixin_written_refs(call_expr_node: Node) -> list[str]:
+    return [name for _argument, name in _mixin_arguments(call_expr_node)]
+
+
+def _extends_clause_refs(extends_clause: Node) -> list[str]:
+    # What `_extract_from_extends_clause_with_sites` names, as written: the
+    # first name, or those among the first mixin call's arguments.
+    for grandchild in extends_clause.children:
+        if grandchild.type == cs.TS_CALL_EXPRESSION:
+            return _mixin_written_refs(grandchild)
+        if grandchild.type in cs.JS_TS_PARENT_REF_TYPES and (
+            name := safe_decode_text(grandchild)
+        ):
+            return [name]
+    return []
+
+
+def _ts_heritage_clause_names(clause: Node | None) -> list[str]:
+    if clause is None:
+        return []
+    names: list[str] = []
+    for child in clause.named_children:
+        type_node = _ts_heritage_type_node(child)
+        if type_node is not None and (name := safe_decode_text(type_node)):
+            names.append(name)
+    return names
+
+
+def _js_ts_heritage_refs(class_heritage_node: Node) -> list[str]:
+    refs: list[str] = []
+    for child in class_heritage_node.children:
+        if child.type == cs.TS_EXTENDS_CLAUSE:
+            refs.extend(_extends_clause_refs(child))
+            break
+        if not is_preceded_by_extends(child, class_heritage_node):
+            continue
+        if child.type in cs.JS_TS_PARENT_REF_TYPES and (
+            name := safe_decode_text(child)
+        ):
+            refs.append(name)
+        elif child.type == cs.TS_CALL_EXPRESSION:
+            refs.extend(_mixin_written_refs(child))
+    return refs
+
+
+def js_ts_base_refs(class_node: Node) -> tuple[list[str], list[str]]:
+    """Written base and implemented interface names in JS/TS heritage order."""
+    inherited: list[str] = []
+    implemented: list[str] = []
+    if class_heritage := find_child_by_type(class_node, cs.TS_CLASS_HERITAGE):
+        inherited.extend(_js_ts_heritage_refs(class_heritage))
+        implemented.extend(
+            _ts_heritage_clause_names(
+                find_child_by_type(class_heritage, "implements_clause")
+            )
+        )
+    if class_node.type == cs.TS_INTERFACE_DECLARATION:
+        inherited.extend(
+            _ts_heritage_clause_names(
+                find_child_by_type(class_node, "extends_type_clause")
+            )
+        )
+    return inherited, implemented
 
 
 def _extract_interface_parents_with_sites(
@@ -849,31 +909,38 @@ def _extract_mixin_parent_classes_with_sites(
     import_processor: ImportProcessor,
     resolve_to_qn: Callable[[str, str], str],
 ) -> list[tuple[str, SiteSpan | None]]:
-    arguments = find_child_by_type(call_expr_node, cs.TS_ARGUMENTS)
-    if arguments is None:
-        return []
-    parent_classes: list[tuple[str, SiteSpan | None]] = []
-    for arg_child in arguments.children:
+    return [
+        (
+            resolve_js_ts_parent_class(
+                parent_name, module_qn, import_processor, resolve_to_qn
+            ),
+            _node_site(argument),
+        )
+        for argument, parent_name in _mixin_arguments(call_expr_node)
+    ]
+
+
+def _mixin_arguments(call_expr_node: Node) -> Iterator[tuple[Node, str]]:
+    # Each name among a mixin call's arguments, a nested call's in its place,
+    # depth first, on a stack of its own: a call can nest deeper than
+    # Python's holds a frame per level.
+    stack: list[Iterator[Node]] = []
+    if (arguments := find_child_by_type(call_expr_node, cs.TS_ARGUMENTS)) is not None:
+        stack.append(iter(arguments.children))
+    while stack:
+        arg_child = next(stack[-1], None)
+        if arg_child is None:
+            stack.pop()
+            continue
         if arg_child.type == cs.TS_CALL_EXPRESSION:
-            parent_classes.extend(
-                _extract_mixin_parent_classes_with_sites(
-                    arg_child, module_qn, import_processor, resolve_to_qn
-                )
-            )
+            if (nested := find_child_by_type(arg_child, cs.TS_ARGUMENTS)) is not None:
+                stack.append(iter(nested.children))
         elif (
             arg_child.type == cs.TS_IDENTIFIER
             and arg_child.text
             and (parent_name := safe_decode_text(arg_child))
         ):
-            parent_classes.append(
-                (
-                    resolve_js_ts_parent_class(
-                        parent_name, module_qn, import_processor, resolve_to_qn
-                    ),
-                    _node_site(arg_child),
-                )
-            )
-    return parent_classes
+            yield arg_child, parent_name
 
 
 def resolve_js_ts_parent_class(

@@ -10,7 +10,10 @@
 //!   failed build as Python's, so the two share one cache. It is built with
 //!   `GOWORK=off` and GOFLAGS cut to `-modcacherw`, and the marker holds a
 //!   digest of the build's Go settings (#3806). A build that exits 0 but
-//!   leaves no fresh helper is warned of (#3800).
+//!   leaves no fresh helper is warned of (#3800). A build, or a wait for
+//!   its lock, that ran out of time records every module degraded, so the
+//!   next run reads them all again (#1462); no other way there is no
+//!   helper does, as each holds for the next run too.
 //! - **The runs**: one per module anchor, in sorted order, as `gotypes
 //!   <anchor>` with `CGR_IGNORE_DIRS`, `CGR_GO_OVERLAY` when there is an
 //!   overlay, `GOTOOLCHAIN=local` and `CGO_ENABLED=0` over this process's
@@ -57,6 +60,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use build::NoHelper;
 use events::{Events, Field};
 use payload::{Facts, InRepoModules};
 use process::{Env, Finished};
@@ -241,11 +245,22 @@ pub fn type_facts(request: &Request<'_>) -> Outcome {
     }
     let limits = &request.limits;
     let events = &mut outcome.events;
-    let Some(binary) =
-        build::build_tool(request.go, request.helper, request.cgr_home, limits, events)
-    else {
-        return outcome;
-    };
+    let binary =
+        match build::build_tool(request.go, request.helper, request.cgr_home, limits, events) {
+            Ok(binary) => binary,
+            // `build_tool` has said why. Time running out says nothing of
+            // the next run's, which builds again: every module is recorded
+            // degraded, so that run reads each again, where the heuristics
+            // linked them here (`_without_helper`).
+            Err(NoHelper::TimedOut) => {
+                outcome.facts.degraded_modules = anchors
+                    .iter()
+                    .map(|anchor| recorded_anchor(request.repo, anchor).1)
+                    .collect();
+                return outcome;
+            }
+            Err(NoHelper::Refused) => return outcome,
+        };
     let in_repo = in_repo_modules(request.modules);
     let hidden = overlay::hidden_paths(request.go, request.repo, &anchors, limits, events);
     let mut merged = Facts::default();

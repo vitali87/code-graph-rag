@@ -1,0 +1,18 @@
+$ cgr -q graph definition react-native-localize.example.src.App.App --project react-native-localize --repo-path '<root>'
+status: 0
+--- stdout
+{
+  "decorators": [],
+  "docstring": null,
+  "end_line": 156,
+  "found": true,
+  "label": "Function",
+  "name": "App",
+  "name_line": 152,
+  "path": "example/src/App.tsx",
+  "qualified_name": "react-native-localize.example.src.App.App",
+  "source": "export const App = () => (\n  <SafeAreaProvider>\n    <AppContent />\n  </SafeAreaProvider>\n);",
+  "start_col": 19,
+  "start_line": 152
+}
+--- stderr

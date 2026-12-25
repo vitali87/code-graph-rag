@@ -93,6 +93,11 @@ def _empty_facts() -> CSharpSemanticFacts:
 
 
 _DOTNET = "dotnet"
+# What dotnet itself counts as an SDK: a version directory with its CLI in it.
+_SDK_DIR = "sdk"
+_SDK_ENTRY = "*/dotnet.dll"
+_LIST_SDKS_ARG = "--list-sdks"
+_SDK_PROBE_TIMEOUT = 30
 _TOOL_SRC = Path(__file__).parent / "roslyn"
 _TOOL_SOURCES = ("Frontend.csproj", "Program.cs", "Frontend.cs")
 _DLL_NAME = "Frontend.dll"
@@ -111,13 +116,39 @@ _DOTNET_ENV = {"DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1"}
 _IGNORE_DIRS = frozenset({"bin", "obj", ".git", "node_modules", "vendor", "packages"})
 
 
+def _has_sdk(dotnet: str) -> bool:
+    # A `dotnet` on PATH may be a runtime alone, which runs programs but can
+    # build none, so the tool never compiles there. SDKs sit beside the real
+    # binary, which answers for a usual install without a process; one that
+    # keeps them elsewhere, behind a wrapper script, is asked. A probe that
+    # timed out or could not start is no answer: a slow machine is not a
+    # missing SDK, and the build degrades on its own.
+    if any((Path(dotnet).resolve().parent / _SDK_DIR).glob(_SDK_ENTRY)):
+        return True
+    try:
+        proc = subprocess.run(
+            [dotnet, _LIST_SDKS_ARG],
+            capture_output=True,
+            text=True,
+            encoding=cs.ENCODING_UTF8,
+            errors="replace",
+            check=False,
+            timeout=_SDK_PROBE_TIMEOUT,
+            env={**os.environ, **_DOTNET_ENV},
+        )
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return proc.returncode == 0 and bool(proc.stdout.strip())
+
+
 def csharp_frontend_available() -> bool:
-    return shutil.which(_DOTNET) is not None
+    dotnet = shutil.which(_DOTNET)
+    return dotnet is not None and _has_sdk(dotnet)
 
 
 def resolve_csharp_frontend() -> cs.CSharpFrontend:
     # The single source of truth for the EFFECTIVE frontend: without a
-    # dotnet toolchain every Roslyn-backed mode (AUTO, and an explicit
+    # .NET SDK every Roslyn-backed mode (AUTO, and an explicit
     # HYBRID/ROSLYN, which the graph build degrades to tree-sitter with a
     # warning) resolves to TREESITTER; with one, AUTO means HYBRID.
     return resolve_frontend_mode(
@@ -241,14 +272,16 @@ def _compile_tool(dotnet: str, src: Path, out: Path) -> bool:
             timeout=_BUILD_TIMEOUT,
             env={**os.environ, **_DOTNET_ENV},
         )
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as error:
         # A wedged build degrades exactly like a failed one; the caller falls
         # back to tree-sitter (issue #1462). Raising would turn a hung
         # toolchain into a failed index.
-        logger.warning(ls.CSHARP_FRONTEND_BUILD_FAILED)
+        logger.warning(ls.CSHARP_FRONTEND_BUILD_FAILED.format(output=error))
         return False
     if proc.returncode != 0:
-        logger.warning(ls.CSHARP_FRONTEND_BUILD_FAILED)
+        # MSBuild prints its errors on stdout, and dotnet its own on stderr.
+        output = f"{proc.stdout}{proc.stderr}".strip()
+        logger.warning(ls.CSHARP_FRONTEND_BUILD_FAILED.format(output=output))
     return proc.returncode == 0
 
 
@@ -267,7 +300,7 @@ def _build_tool(dotnet: str) -> Path | None:
         _BUILD_LOCK,
         _LOCK_TRIES,
         _LOCK_POLL_SECONDS,
-    )
+    ).path
 
 
 def _restore(dotnet: str, project: Path) -> None:

@@ -30,13 +30,13 @@ from __future__ import annotations
 
 import importlib
 import types
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Sequence
 from typing import Protocol
 
 from .. import constants as cs
 from .. import exceptions as ex
 from ..exceptions import ReadOnlyQueryError
-from ..types_defs import BatchParams, BatchWrapper, PropertyValue, ResultValue
+from ..types_defs import BatchParams, BatchWrapper, QueryDict, QueryParams, ResultValue
 
 
 # The parts of the driver this module uses, typed here rather than taken
@@ -84,7 +84,7 @@ class _Session(Protocol):
     def run(
         self,
         query: str | _TimedQuery,
-        parameters: Mapping[str, PropertyValue] | BatchWrapper | None = None,
+        parameters: QueryParams | BatchWrapper | None = None,
     ) -> _Result: ...
 
     def close(self) -> None: ...
@@ -124,10 +124,7 @@ class Neo4jCursor:
     def execute(
         self,
         query: str,
-        params: dict[str, PropertyValue]
-        | Sequence[BatchParams]
-        | BatchWrapper
-        | None = None,
+        params: QueryDict | Sequence[BatchParams] | BatchWrapper | None = None,
         *,
         timeout_s: float | None = None,
     ) -> None:
@@ -136,7 +133,7 @@ class Neo4jCursor:
         # `UNWIND $batch AS row` idiom wants. A bare sequence would have
         # no name to bind to, so it is rejected rather than guessed at.
         if params is None:
-            parameters: Mapping[str, PropertyValue] | BatchWrapper = {}
+            parameters: QueryParams | BatchWrapper = {}
         elif isinstance(params, dict):
             parameters = params
         else:

@@ -126,7 +126,7 @@ class CppFrontend(StrEnum):
 
 
 class CSharpFrontend(StrEnum):
-    # AUTO resolves at run time: HYBRID where a dotnet toolchain is on PATH,
+    # AUTO resolves at run time: HYBRID where a .NET SDK is installed,
     # TREESITTER otherwise (resolve_csharp_frontend). The parser fingerprint
     # records the RESOLVED mode, so dotnet and non-dotnet graphs never share
     # an identity.
@@ -285,6 +285,7 @@ CONTRACT_OPERATION_METHODS: frozenset[str] = frozenset(
 CONTRACT_MAX_FILE_BYTES = 8 * 1024 * 1024
 
 JS_INDEX_STEM = "index"
+JS_PACKAGE_NAME_KEY = "name"
 JS_PACKAGE_EXPORTS_KEY = "exports"
 JS_PACKAGE_ENTRY_KEYS: tuple[str, ...] = ("main", "module", "types")
 JS_EXPORTS_WILDCARD = "*"
@@ -307,6 +308,10 @@ JS_SOURCE_DIR = "src"
 TS_COMPILER_OPTIONS_KEY = "compilerOptions"
 TS_PATHS_KEY = "paths"
 TS_BASE_URL_KEY = "baseUrl"
+TS_EXTENDS_KEY = "extends"
+# TypeScript 5 conditions a tsconfig adds to the `exports` keys it selects
+# (issue #2935).
+TS_CUSTOM_CONDITIONS_KEY = "customConditions"
 TSCONFIG_EXTENSION = EXT_JSON
 
 

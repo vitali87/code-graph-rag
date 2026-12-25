@@ -9,12 +9,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag.main import _cli_query_scope
 from codebase_rag.mcp.tools import MCPToolsRegistry
-from codebase_rag.schemas import QueryGraphData
 from codebase_rag.tools.codebase_query import (
-    create_query_tool,
     has_duplicate_return_columns,
+    projected_entity_attribution,
     requires_project_evidence,
     scope_rows_to_project,
 )
@@ -42,51 +40,20 @@ class _NullLock:
         return None
 
 
-def _prefixes(result: dict) -> set[str]:
-    return {row["qualified_name"].split(".")[0] for row in result["results"]}
-
-
-def _registry_over_graph(rows: list[dict], cypher: str) -> MCPToolsRegistry:
-    handler = MCPToolsRegistry.__new__(MCPToolsRegistry)
-    handler._ingestor_lock = _NullLock()
-    handler._graph_incomplete = False
-    handler._persisted_incomplete = lambda _project: False
-    handler.project_root = "/repo"
-    handler.ingestor = MagicMock()
-    handler.ingestor.fetch_all = MagicMock(return_value=list(rows))
-    handler.ingestor.fetch_read_only = handler.ingestor.fetch_all
-    handler.ingestor.list_projects = MagicMock(return_value=[ALPHA, BETA])
-    handler.cypher_gen = MagicMock()
-    handler.cypher_gen.generate = AsyncMock(return_value=cypher)
-    handler._stderr_console = MagicMock()
-    handler._query_tool = create_query_tool(
-        ingestor=handler.ingestor,
-        cypher_gen=handler.cypher_gen,
-        console=handler._stderr_console,
-    )
-    return handler
-
-
-def _handler_returning(
-    rows: list[dict],
-    query_used: str = _QN_CYPHER,
-    summary: str = "ok",
+def _run_cypher_handler(
+    rows: list[dict], projects: list[str] | None = None
 ) -> MCPToolsRegistry:
     handler = MCPToolsRegistry.__new__(MCPToolsRegistry)
     handler._ingestor_lock = _NullLock()
     handler._graph_incomplete = False
     handler._persisted_incomplete = lambda _project: False
     handler.project_root = "/repo"
-    handler._query_tool = MagicMock()
-    handler._query_tool.function = AsyncMock(
-        return_value=QueryGraphData(
-            query_used=query_used, results=list(rows), summary=summary
-        )
-    )
     handler.ingestor = MagicMock()
-    handler.ingestor.list_projects = MagicMock(return_value=[ALPHA, BETA])
-    handler.cypher_gen = MagicMock()
-    handler._stderr_console = MagicMock()
+    handler.ingestor.fetch_all = MagicMock(return_value=[])
+    handler.ingestor.fetch_read_only = MagicMock(return_value=list(rows))
+    handler.ingestor.list_projects = MagicMock(
+        return_value=list(projects if projects is not None else [ALPHA, BETA])
+    )
     return handler
 
 
@@ -189,60 +156,55 @@ class TestRowScopingFilter:
                 {"qn": None, "name": "config.yaml"},
             ),
         ):
-            cg = MagicMock()
-            cg.generate = AsyncMock(return_value=cypher)
-            ing = MagicMock(fetch_read_only=MagicMock(return_value=[row]))
-            res = await create_query_tool(ing, cg, project_name=ALPHA).function(
-                "inspect"
-            )
-            assert res.results == [], cypher
+            evidence = requires_project_evidence(cypher, ALPHA)
+            assert evidence, cypher
+            assert (
+                scope_rows_to_project(
+                    [row], ALPHA, required_qn_keys=evidence.required_qn_keys
+                )
+                == []
+            ), cypher
+            res = await _run_cypher_handler([row]).run_cypher(cypher, project=ALPHA)
+            assert isinstance(res, dict)
+            assert res["rows"] == [], cypher
 
         # Unlabeled query drops NULL QN, custom non-derived foreign names, and derived foreign names.
-        cg = MagicMock(
-            generate=AsyncMock(
-                return_value="MATCH (n) RETURN n.qualified_name AS qn, n.path AS path"
-            )
+        unlabeled_cypher = "MATCH (n) RETURN n.qualified_name AS qn, n.path AS path"
+        unlabeled_rows = [
+            {"qn": f"{ALPHA}.mod.fn", "path": "alpha/mod.py"},
+            {"qn": None, "path": "/secret-beta/auth.py"},
+            {"qn": "custom_other_repo.auth.login", "path": "other/auth.py"},
+            {"qn": f"{BETA}.mod.fn", "path": "beta/mod.py"},
+        ]
+        res = await _run_cypher_handler(unlabeled_rows).run_cypher(
+            unlabeled_cypher, project=ALPHA
         )
-        ing = MagicMock(
-            fetch_read_only=MagicMock(
-                return_value=[
-                    {"qn": f"{ALPHA}.mod.fn", "path": "alpha/mod.py"},
-                    {"qn": None, "path": "/secret-beta/auth.py"},
-                    {"qn": "custom_other_repo.auth.login", "path": "other/auth.py"},
-                    {"qn": f"{BETA}.mod.fn", "path": "beta/mod.py"},
-                ]
-            )
-        )
-        res = await create_query_tool(ing, cg, project_name=ALPHA).function("list")
-        assert res.results == [{"qn": f"{ALPHA}.mod.fn", "path": "alpha/mod.py"}]
+        assert isinstance(res, dict)
+        assert res["rows"] == [{"qn": f"{ALPHA}.mod.fn", "path": "alpha/mod.py"}]
 
-        # OPTIONAL MATCH NULL second entity is dropped.
-        cg2 = MagicMock(
-            generate=AsyncMock(
-                return_value=(
-                    "MATCH (a:Function) OPTIONAL MATCH (b) "
-                    "RETURN a.qualified_name AS a_qn, b.qualified_name AS b_qn, b.path AS path"
-                )
-            )
+        # OPTIONAL MATCH NULL second entity carrying foreign properties is dropped.
+        opt_cypher = (
+            "MATCH (a:Function) OPTIONAL MATCH (b) "
+            "RETURN a.qualified_name AS a_qn, b.qualified_name AS b_qn, b.path AS path"
         )
-        ing2 = MagicMock(
-            fetch_read_only=MagicMock(
-                return_value=[
-                    {
-                        "a_qn": f"{ALPHA}.mod.fn",
-                        "b_qn": None,
-                        "path": "/secret-beta/c.py",
-                    },
-                    {
-                        "a_qn": f"{ALPHA}.mod.fn",
-                        "b_qn": f"{ALPHA}.mod.h",
-                        "path": "alpha/m.py",
-                    },
-                ]
-            )
-        )
-        res2 = await create_query_tool(ing2, cg2, project_name=ALPHA).function("opt")
-        assert res2.results == [
+        opt_rows = [
+            {
+                "a_qn": f"{ALPHA}.mod.fn",
+                "b_qn": None,
+                "path": "/secret-beta/c.py",
+            },
+            {
+                "a_qn": f"{ALPHA}.mod.fn",
+                "b_qn": f"{ALPHA}.mod.h",
+                "path": "alpha/m.py",
+            },
+        ]
+        attribution = projected_entity_attribution(opt_cypher)
+        assert len(attribution) == 2
+        assert attribution[1].optional is True
+        res2 = await _run_cypher_handler(opt_rows).run_cypher(opt_cypher, project=ALPHA)
+        assert isinstance(res2, dict)
+        assert res2["rows"] == [
             {"a_qn": f"{ALPHA}.mod.fn", "b_qn": f"{ALPHA}.mod.h", "path": "alpha/m.py"}
         ]
 
@@ -348,30 +310,11 @@ class TestRequiresProjectEvidence:
             "MATCH (f:File) RETURN DISTINCT f.qualified_name, f.qualified_name;",
         ):
             assert has_duplicate_return_columns(dup_query), dup_query
-            cg = MagicMock(generate=AsyncMock(return_value=dup_query))
-            ing = MagicMock(
-                fetch_read_only=MagicMock(return_value=[{"qn": f"{ALPHA}.m.f"}])
-            )
-            scoped = await create_query_tool(ing, cg, project_name=ALPHA).function(
-                "dup"
-            )
-            assert scoped.error is not None
-            assert scoped.results == []
-            ing.fetch_read_only.assert_not_called()
-
-        # Unscoped runs normally; unique literal aliases pass evidence check.
-        cg_ok = MagicMock(
-            generate=AsyncMock(
-                return_value="MATCH (f:File), (a:Function) RETURN f.qualified_name AS qn, a.qualified_name AS qn"
-            )
-        )
-        ing_ok = MagicMock(
-            fetch_read_only=MagicMock(return_value=[{"qn": f"{ALPHA}.m.f"}])
-        )
-        assert (
-            await create_query_tool(ing_ok, cg_ok, project_name=None).function("dup")
-        ).error is None
-        ing_ok.fetch_read_only.assert_called_once()
+            handler = _run_cypher_handler([{"qn": f"{ALPHA}.m.f"}])
+            scoped = await handler.run_cypher(dup_query, project=ALPHA)
+            assert isinstance(scoped, dict)
+            assert cs.DICT_KEY_ERROR in scoped
+            handler.ingestor.fetch_read_only.assert_not_called()
 
         for unique in (
             "MATCH (n:Function) RETURN n.qualified_name AS qn, 'tag' AS label;",
@@ -381,134 +324,17 @@ class TestRequiresProjectEvidence:
             assert requires_project_evidence(unique, ALPHA)
 
 
-# ---------------------------------------------- CLI, MCP Handler & Budget
+# ---------------------------------------------- MCP Schema, Scoping & Cache
 
 
 class TestHandlerCliSchemaAndBudget:
     @pytest.mark.asyncio
-    async def test_cli_query_tool_evidence_guard_unfiltered_enforcement_and_scope(
-        self,
-    ) -> None:
-        assert _cli_query_scope([ALPHA]) == ALPHA
-        assert _cli_query_scope([ALPHA, BETA]) is None
-        assert _cli_query_scope([]) is None
-        assert _cli_query_scope(None) is None
-
-        # Unscopeable query is refused BEFORE hitting the graph.
-        cg_bad = MagicMock(
-            generate=AsyncMock(
-                return_value="MATCH (n:Function) RETURN n.name AS name, n.path AS path"
-            )
-        )
-        ing = MagicMock(fetch_read_only=MagicMock(return_value=_ROWS))
-        res_bad = await create_query_tool(ing, cg_bad, project_name=ALPHA).function(
-            "names"
-        )
-        assert res_bad.error is not None
-        assert res_bad.results == []
-        ing.fetch_read_only.assert_not_called()
-
-        # Unfiltered query projecting QN still scopes rows; unscoped returns both.
-        cg_unfilt = MagicMock(
-            generate=AsyncMock(
-                return_value="MATCH (n:Function) RETURN n.qualified_name, n.name"
-            )
-        )
-        scoped = await create_query_tool(ing, cg_unfilt, project_name=ALPHA).function(
-            "all"
-        )
-        assert scoped.results
-        assert all(r["qualified_name"].startswith(f"{ALPHA}.") for r in scoped.results)
-        unscoped = await create_query_tool(ing, cg_unfilt).function("all")
-        assert {r["qualified_name"].split(".")[0] for r in unscoped.results} == {
-            ALPHA,
-            BETA,
-        }
-
-    @pytest.mark.asyncio
-    async def test_mcp_per_request_scope_aggregates_and_unknown_project(self) -> None:
-        handler = _registry_over_graph(_ROWS, cypher=_QN_CYPHER)
-        alpha = await handler.query_code_graph("everything", project=ALPHA)
-        beta = await handler.query_code_graph("everything", project=BETA)
-        assert _prefixes(alpha) == {ALPHA}
-        assert cs.MCP_KEY_ERROR not in alpha
-        assert _prefixes(beta) == {BETA}
-        assert cs.MCP_KEY_ERROR not in beta
-
-        both = await _handler_returning(_ROWS).query_code_graph("everything")
-        assert _prefixes(both) == {ALPHA, BETA}
-        assert cs.MCP_KEY_ERROR not in both
-
-        unknown = await _handler_returning(_ROWS).query_code_graph(
-            "x", project="no-such"
-        )
-        assert unknown.get("error")
-        assert "no-such" in str(unknown["error"])
-
-        # Handler refuses cross-project aggregate & unscopeable query, allows own aggregate.
-        foreign_agg = _registry_over_graph(
-            [{"total": 99}],
-            cypher=f'MATCH (n) WHERE n.qualified_name STARTS WITH "{BETA}." RETURN count(n) AS total',
-        )
-        res_foreign = await foreign_agg.query_code_graph("how many", project=ALPHA)
-        assert res_foreign.get("error")
-        assert res_foreign["results"] == []
-
-        own_agg = _registry_over_graph(
-            [{"total": 99}],
-            cypher=f'MATCH (n) WHERE n.qualified_name STARTS WITH "{ALPHA}." RETURN count(n) AS total',
-        )
-        res_own = await own_agg.query_code_graph("how many", project=ALPHA)
-        assert not res_own.get("error")
-        assert res_own["results"] == [{"total": 99}]
-
-        unjudgeable = _registry_over_graph(
-            [{"name": "h"}], cypher="MATCH (n:Function) RETURN n.name AS name"
-        )
-        res_unj = await unjudgeable.query_code_graph("names", project=ALPHA)
-        assert res_unj.get("error")
-        assert res_unj["results"] == []
-
-        # Translation error survives rather than reading as unscopeable.
-        err_handler = _registry_over_graph([], cypher=_QN_CYPHER)
-        err_handler.cypher_gen.generate = AsyncMock(
-            side_effect=RuntimeError("LLM failed")
-        )
-        res_err = await err_handler.query_code_graph("x", project=ALPHA)
-        assert "LLM failed" in str(res_err.get("summary"))
-
-    @pytest.mark.asyncio
-    async def test_mcp_scoped_budget_applies_after_filtering(self) -> None:
-        foreign = [{"qualified_name": f"{BETA}.mod.f{i}"} for i in range(4)]
-        own = [{"qualified_name": f"{ALPHA}.mod.f{i}"} for i in range(2)]
-        handler = _registry_over_graph(foreign + own, cypher=_QN_CYPHER)
-
-        with patch("codebase_rag.tools.codebase_query.settings") as s:
-            s.QUERY_RESULT_ROW_CAP = 2
-            s.QUERY_RESULT_MAX_TOKENS = 16000
-            s.QUERY_TIMEOUT_S = 60.0
-            result = await handler.query_code_graph("functions", project=ALPHA)
-
-        assert not result.get("error")
-        assert _prefixes(result) == {ALPHA}
-        assert len(result["results"]) == 2
-        assert result["summary"] == cs.QUERY_SUMMARY_SUCCESS.format(count=2)
-
-        # Unscoped uses prebuilt tool; scoped constructs per-request tool bound to project.
-        h2 = _handler_returning(_ROWS)
-        with patch("codebase_rag.mcp.tools.create_query_tool") as factory:
-            await h2.query_code_graph("everything")
-            factory.assert_not_called()
-
-    @pytest.mark.asyncio
     async def test_mcp_declared_schema_and_semantic_search_scope(
         self, tmp_path: Path
     ) -> None:
-        registry = MCPToolsRegistry(
-            project_root=str(tmp_path), ingestor=MagicMock(), cypher_gen=MagicMock()
-        )
+        registry = MCPToolsRegistry(project_root=str(tmp_path), ingestor=MagicMock())
         for tool_name in (
-            cs.MCPToolName.QUERY_CODE_GRAPH,
+            cs.MCPToolName.RUN_CYPHER,
             cs.MCPToolName.SEMANTIC_SEARCH,
         ):
             if tool_name not in registry._tools and not has_semantic_dependencies():
@@ -521,25 +347,23 @@ class TestHandlerCliSchemaAndBudget:
         handler._ingestor_lock = _NullLock()
         handler._graph_incomplete = False
         handler._persisted_incomplete = lambda _p: False
+        handler._semantic_search_available = True
         handler.project_root = "/repo"
-        handler._semantic_search_tool = MagicMock(function=AsyncMock(return_value="ok"))
         handler.ingestor = MagicMock(
             list_projects=MagicMock(return_value=[ALPHA, BETA])
         )
 
-        await handler.semantic_search("intent", project=ALPHA)
-        assert (
-            handler._semantic_search_tool.function.call_args.kwargs["project"] == ALPHA
-        )
-        await handler.semantic_search("intent")
-        assert (
-            handler._semantic_search_tool.function.call_args.kwargs["project"] is None
-        )
+        with patch(
+            "codebase_rag.mcp.tools.semantic_search_functions",
+            AsyncMock(return_value="ok"),
+        ) as mock_ss:
+            await handler.semantic_search("intent", project=ALPHA)
+            assert mock_ss.call_args.kwargs["project"] == ALPHA
+            await handler.semantic_search("intent")
+            assert mock_ss.call_args.kwargs["project"] is None
 
     def test_cached_updater_is_scoped_to_its_project(self, tmp_path: Path) -> None:
-        registry = MCPToolsRegistry(
-            project_root=str(tmp_path), ingestor=MagicMock(), cypher_gen=MagicMock()
-        )
+        registry = MCPToolsRegistry(project_root=str(tmp_path), ingestor=MagicMock())
         cached = MagicMock(project_name=ALPHA)
         registry._live_updater = cached
         registry.ingestor.list_projects.return_value = []
@@ -616,21 +440,15 @@ class TestIncompleteGraphReadGuards:
         assert unattrib._incomplete_refusal(BETA, cs.MCPToolName.DEFINITION) is not None
 
     @pytest.mark.asyncio
-    async def test_query_code_graph_and_dead_store_asymmetry(self) -> None:
-        h = MCPToolsRegistry.__new__(MCPToolsRegistry)
-        h._ingestor_lock = _NullLock()
-        h.ingestor = MagicMock(list_projects=MagicMock(return_value=[ALPHA]))
-        h.project_root = "/repo"
+    async def test_run_cypher_and_dead_store_asymmetry(self) -> None:
+        h = _run_cypher_handler([], projects=[ALPHA])
         h._graph_incomplete = True
         h._persisted_incomplete = MagicMock(return_value=True)
-        h._query_tool = MagicMock(function=AsyncMock())
-        h.cypher_gen = MagicMock()
-        h._stderr_console = MagicMock()
 
-        refused = await h.query_code_graph("anything", project=ALPHA)
-        h._query_tool.function.assert_not_awaited()
-        assert refused[cs.DICT_KEY_RESULTS] == []
-        assert ALPHA in refused[cs.MCP_KEY_ERROR]
+        refused = await h.run_cypher(_QN_CYPHER, project=ALPHA)
+        h.ingestor.fetch_read_only.assert_not_called()
+        assert isinstance(refused, dict)
+        assert ALPHA in refused[cs.DICT_KEY_ERROR]
 
         # Store outage: reads do not falsely report incomplete, reingest fails closed.
         dead = MCPToolsRegistry.__new__(MCPToolsRegistry)

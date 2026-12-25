@@ -36,14 +36,13 @@ from codebase_rag.mcp.tools import (
     tool_annotations,
 )
 from codebase_rag.services.graph_service import MemgraphIngestor
-from codebase_rag.services.llm import LazyCypherGenerator
 from codebase_rag.types_defs import (
+    JsonValue,
     MCPHandlerType,
     MCPInputSchema,
     MCPInputSchemaProperty,
     MCPToolArguments,
 )
-from codebase_rag.utils.path_utils import derive_project_name
 from codebase_rag.vector_store import close_qdrant_client
 from codebase_rag.workspaces import WorkspaceConfig, WorkspaceError, load_workspace
 
@@ -150,17 +149,6 @@ def create_server(workspace: str | None = None) -> tuple[Server, MemgraphIngesto
         logger.error(lg.MCP_SERVER_CONFIG_ERROR.format(error=e))
         raise
 
-    # Fail at startup with the role-aware missing-key diagnostic rather than
-    # letting the first tool call surface a wrapped provider error from deep
-    # inside CypherGenerator or the orchestrator (issue #1125). Local
-    # providers pass through the validator's existing exemption.
-    try:
-        settings.active_orchestrator_config.validate_api_key(cs.ModelRole.ORCHESTRATOR)
-        settings.active_cypher_config.validate_api_key(cs.ModelRole.CYPHER)
-    except ValueError as e:
-        logger.error(lg.MCP_SERVER_CONFIG_ERROR.format(error=e))
-        raise
-
     logger.info(lg.MCP_SERVER_INIT_SERVICES)
 
     ingestor = MemgraphIngestor(
@@ -171,24 +159,9 @@ def create_server(workspace: str | None = None) -> tuple[Server, MemgraphIngesto
         password=settings.MEMGRAPH_PASSWORD,
     )
 
-    # Scope Cypher generation to this server's project (named exactly as
-    # indexing names it) so queries don't bleed into other projects sharing
-    # the database (issue #425).
-    # A workspace names every project the server serves (issue #1494).
-    active_projects = (
-        workspace_config.project_names()
-        if workspace_config is not None
-        else [derive_project_name(project_root)]
-    )
-    # Built on the first natural-language query, not here: indexing and the
-    # deterministic tools need no LLM, and an unreachable provider must not
-    # keep them from starting (issue #2518).
-    cypher_generator = LazyCypherGenerator(active_projects=active_projects)
-
     tools = create_mcp_tools_registry(
         project_root=str(project_root),
         ingestor=ingestor,
-        cypher_gen=cypher_generator,
         workspace=workspace_config,
     )
 
@@ -272,8 +245,16 @@ def _callable_handler(
     return handler_info
 
 
+def _plain_item(value: JsonValue) -> JsonValue:
+    if isinstance(value, dict):
+        return {str(k): _plain_item(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_plain_item(v) for v in value]
+    return str(value) if isinstance(value, str) else value
+
+
 def _plain_schema_property(prop: MCPInputSchemaProperty) -> MCPInputSchemaProperty:
-    out: MCPInputSchemaProperty = {}
+    out = prop.copy()
     if "type" in prop:
         out["type"] = str(prop["type"])
     if "description" in prop:
@@ -281,10 +262,8 @@ def _plain_schema_property(prop: MCPInputSchemaProperty) -> MCPInputSchemaProper
     if "default" in prop:
         default = prop["default"]
         out["default"] = str(default) if isinstance(default, str) else default
-    if "minimum" in prop:
-        out["minimum"] = prop["minimum"]
     if "items" in prop:
-        out["items"] = {str(k): str(v) for k, v in prop["items"].items()}
+        out["items"] = {str(k): _plain_item(v) for k, v in prop["items"].items()}
     if "additionalProperties" in prop:
         out["additionalProperties"] = {
             str(k): str(v) for k, v in prop["additionalProperties"].items()

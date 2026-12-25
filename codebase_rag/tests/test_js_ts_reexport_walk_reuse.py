@@ -53,6 +53,48 @@ def _follow(
     return follow_js_reexports(qn, imports, exports or {}, paths, registry)
 
 
+def test_star_export_keeps_resolved_local_alias_terminal() -> None:
+    registry = FunctionRegistryTrie()
+    registry["p.a.Item"] = NodeType.CLASS
+    registry["p.b.Other"] = NodeType.CLASS
+    paths = {qn: Path(f"{qn}.ts") for qn in ("p.index", "p.a", "p.b")}
+    imports = {"p.index": _stars("p.a")}
+    exports = {
+        "p.a": {
+            "Alias": JsExport("p.a.Item", local=True),
+            "Item": JsExport("p.b.Other", local=False),
+        }
+    }
+    args = ("p.index.Alias", imports, exports, paths, registry)
+    assert follow_js_reexports(*args) == "p.a.Item"
+    assert follow_js_reexports(*args, require_exported=True) == "p.a.Item"
+
+
+def test_require_exported_rejects_script_globals_while_non_strict_keeps_them() -> None:
+    registry = FunctionRegistryTrie()
+    registry["p.script.Secret"] = NodeType.CLASS
+    paths = {qn: Path(f"{qn}.js") for qn in ("p.index", "p.script")}
+    imports = {"p.index": _stars("p.script")}
+    assert follow_js_reexports("p.script.Secret", imports, {}, paths, registry) == (
+        "p.script.Secret"
+    )
+    assert follow_js_reexports("p.index.Secret", imports, {}, paths, registry) == (
+        "p.script.Secret"
+    )
+    assert (
+        follow_js_reexports(
+            "p.script.Secret", imports, {}, paths, registry, require_exported=True
+        )
+        == ""
+    )
+    assert (
+        follow_js_reexports(
+            "p.index.Secret", imports, {}, paths, registry, require_exported=True
+        )
+        == ""
+    )
+
+
 class TestCutWalkStorage:
     def test_a_long_cycle_keeps_one_copy_of_its_steps(self) -> None:
         # `m0` re-exports `m1.X`, and so on round to `m0`: every step is cut
@@ -101,6 +143,16 @@ class TestCutWalkStorage:
             tracemalloc.stop()
         assert found == _oracle(graph, "a0.X")
         assert peak < 32 * 2**20
+
+
+def test_namespace_member_and_named_export_enter_the_same_cycle() -> None:
+    exports: dict[str, dict[str, JsExport]] = {
+        "p.index": {"ns": JsNamespaceExport("p.a", local=False)},
+        "p.a": {"X": JsExport("p.b.X", local=False)},
+        "p.b": {"X": JsExport("p.a.X", local=False)},
+    }
+    assert _follow("p.index.ns.X", {}, (), exports) == "p.a.X"
+    assert _follow("p.a.X", {}, (), exports) == "p.a.X"
 
 
 class TestCutWalkReuse:
@@ -266,7 +318,8 @@ class _OracleWalk:
         star, cut = self._star_source(barrel, name)
         if star is None:
             return None, cut
-        return _OracleStep(star, local=False, module=star in self._modules), cut
+        is_module = star in self._modules
+        return _OracleStep(star, local=not is_module, module=is_module), cut
 
     def _binding(self, qn: str) -> _OracleStep | None:
         module_qn, _separator, name = qn.rpartition(cs.SEPARATOR_DOT)

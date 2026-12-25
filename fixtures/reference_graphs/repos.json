@@ -15,5 +15,10 @@
   {"name": "equatable", "language": "dart", "repository": "felangel/equatable", "commit": "834d16779c9eb36b1bc769a99a6f16f6605a9bb6"},
   {"name": "scopt", "language": "scala", "repository": "scopt/scopt", "commit": "2fa057d35517219a465d0181b83bc60f46e92646"},
   {"name": "example-jl", "language": "julia", "repository": "JuliaLang/Example.jl", "commit": "f703bdd8c4ccb13da46fc7bf5be7bd6119b5aa10"},
-  {"name": "lean4-cli", "language": "lean", "repository": "leanprover/lean4-cli", "commit": "c830de39b67d5d447d854a4e390fff9bb0a9c897"}
+  {"name": "lean4-cli", "language": "lean", "repository": "leanprover/lean4-cli", "commit": "c830de39b67d5d447d854a4e390fff9bb0a9c897"},
+  {"name": "open-location-code", "language": "java", "repository": "google/open-location-code", "commit": "448c1cb287d259c30c453474383a31467b632ac6"},
+  {"name": "rtoml", "language": "python", "repository": "samuelcolvin/rtoml", "commit": "01d4d46f2794f04cfc190dbbb4698797c0de50c2"},
+  {"name": "bcrypt-ruby", "language": "c", "repository": "bcrypt-ruby/bcrypt-ruby", "commit": "cf9e1d6af02245533bd67d6f19e36ae72e3f8d38"},
+  {"name": "bcrypt-elixir", "language": "c", "repository": "riverrun/bcrypt_elixir", "commit": "5510ee12295377f1bd82dc7ec838de0df53a1ad5"},
+  {"name": "react-native-localize", "language": "typescript", "repository": "zoontek/react-native-localize", "commit": "ef71af9c00183ac16a04e64fb5ce38e0152eaaa8"}
 ]

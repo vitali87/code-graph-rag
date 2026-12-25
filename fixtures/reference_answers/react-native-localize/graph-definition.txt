@@ -1,0 +1,18 @@
+$ cgr -q graph definition react-native-localize.src.module.getLocales --project react-native-localize --repo-path '<root>'
+status: 0
+--- stdout
+{
+  "decorators": [],
+  "docstring": "Gets the device's locales with language, country, and text direction info.\n@returns An array of {@link Locale} objects",
+  "end_line": 174,
+  "found": true,
+  "label": "Function",
+  "name": "getLocales",
+  "name_line": 171,
+  "path": "src/module.ts",
+  "qualified_name": "react-native-localize.src.module.getLocales",
+  "source": "export const getLocales = (): Locale[] => {\n  const { languages } = navigator;\n  return getLocalesImpl(languages, getCountryImpl(languages));\n};",
+  "start_col": 26,
+  "start_line": 171
+}
+--- stderr

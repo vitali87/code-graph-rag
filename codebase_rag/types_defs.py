@@ -12,7 +12,6 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
@@ -43,6 +42,7 @@ if TYPE_CHECKING:
     from rich.style import Style
     from tree_sitter import Language, Node, Parser, Query
 
+    from .go_engine import GoPendingFacts
     from .models import LanguageSpec
     from .parsers.frontends.protocol import CallSiteKey
     from .parsers.go.builds import Expr, GoBuilds
@@ -56,6 +56,9 @@ PropertyDict = dict[str, PropertyValue]
 # Query parameters are only read, so callers may pass any mapping; a plain
 # dict parameter would reject a narrower dict such as dict[str, str].
 PropertyParams = Mapping[str, PropertyValue]
+# Read queries may also pass batches of internal node or relationship IDs.
+QueryParams = Mapping[str, PropertyValue | list[int]]
+QueryDict = PropertyDict | dict[str, PropertyValue | list[int]]
 
 # Any value a parsed JSON document can hold (a package.json manifest, a
 # tsconfig, an OpenAPI spec): recursive, so nested mappings stay typed.
@@ -76,6 +79,15 @@ class FunctionMatch(TypedDict):
     qualified_name: str
     parent_class: str | None
     line_number: int
+
+
+class GoTypesOwedRecord(TypedDict):
+    """The Go modules owed a type check, as the state file holds them
+    (go_types_owed.py); its keys are `cs.GoTypesOwedKey`."""
+
+    version: int
+    retry: list[str]
+    unchecked: list[str]
 
 
 class MgclientProbeRequest(TypedDict):
@@ -153,6 +165,10 @@ type CypherParams = Mapping[str, CypherParamValue]
 
 type SimpleName = str
 type QualifiedName = str
+# The workspace lookups a reader beside the import pass made in one batch of
+# its requests (`ImportProcessor._js_workspace_import_in_batch`), by
+# specifier, `require` and the importer's custom conditions.
+type JsWorkspaceMemo = dict[tuple[str, bool, frozenset[str]], str | None]
 type SimpleNameLookup = defaultdict[SimpleName, set[QualifiedName]]
 
 NodeIdentifier = tuple[NodeLabel | str, str, str | None]
@@ -626,10 +642,7 @@ class CursorProtocol(Protocol):
     def execute(
         self,
         query: str,
-        params: dict[str, PropertyValue]
-        | Sequence[BatchParams]
-        | BatchWrapper
-        | None = None,
+        params: QueryDict | Sequence[BatchParams] | BatchWrapper | None = None,
     ) -> None: ...
     def close(self) -> None: ...
     @property
@@ -690,16 +703,6 @@ class ConsolePrintOptions(TypedDict, total=False):
     new_line_start: bool
 
 
-class ModelConfigKwargs(TypedDict, total=False):
-    api_key: str | None
-    endpoint: str | None
-    project_id: str | None
-    region: str | None
-    provider_type: str | None
-    thinking_budget: int | None
-    service_account_file: str | None
-
-
 class GraphMetadata(TypedDict):
     total_nodes: int
     total_relationships: int
@@ -733,11 +736,6 @@ class GraphSummary(TypedDict):
     node_labels: dict[str, int]
     relationship_types: dict[str, int]
     metadata: GraphMetadata
-
-
-class QueryJsonOutput(TypedDict):
-    query: str
-    response: str
 
 
 class EmbeddingQueryResult(TypedDict):
@@ -897,10 +895,6 @@ class JavaStaticImport(NamedTuple):
 
     class_path: str
     member: str | None
-
-
-class CancelledResult(NamedTuple):
-    cancelled: bool
 
 
 class GraphRowsPage[Row](TypedDict):
@@ -1135,15 +1129,173 @@ class JsTsClaim(NamedTuple):
     module_qn: str
 
 
+class JsTsPrototypeLink(NamedTuple):
+    """A prototype link a JS/TS file writes (`Child.prototype =
+    Object.create(Parent.prototype)`): both constructors' qualified names and
+    where the parent is written."""
+
+    child: str
+    parent: str
+    site: tuple[int, int, int, int]
+
+
+class JsTsExtras(NamedTuple):
+    """The tables pass 2's module extras fill for one JS/TS file: the
+    definition a direct `module.exports = function ...` exports, the label
+    and name of each one an invoked direct export calls at load, the
+    definition the ESM default export names, and the prototype links."""
+
+    direct_export: str | None
+    load_calls: Sequence[tuple[str, str]]
+    default_export: str | None
+    prototype_links: Sequence[JsTsPrototypeLink]
+
+
+class JsTsParentRef(NamedTuple):
+    """A JS/TS class's parent as written, where, and what the module's
+    imports bind that name to, when they bind it and were resolved; any
+    other parent is resolved against the registry as the walk stands."""
+
+    written: str
+    site: tuple[int, int, int, int]
+    imported: str | None
+
+
+class JsTsClassParents(NamedTuple):
+    """One JS/TS class's parents as the class pass reads them: its name and
+    label, whether its `extends` add to a same-named TypeScript twin's, and
+    its `extends` and `implements` as written."""
+
+    qualified_name: str
+    label: str
+    append: bool
+    extends: Sequence[JsTsParentRef]
+    implements: Sequence[JsTsParentRef]
+
+
+class JsTsImports(NamedTuple):
+    """One JS/TS module's import tables as the import processor fills them:
+    its import map, each binding's site, the names it imports from a
+    non-standard scheme and from a workspace package, the locals it
+    destructured from a module's object, the imports that bind no local name (a side-effect import, an `export * as ns`) with their
+    sites, the relative specifiers naming no file, and the IMPORTS edges the
+    CommonJS destructuring fallback defers."""
+
+    mapping: dict[str, str]
+    sites: dict[str, PropertyDict]
+    bare: frozenset[str]
+    package: frozenset[str]
+    members: frozenset[str]
+    unbound: Sequence[tuple[str, PropertyDict]]
+    unresolved: Sequence[str]
+    missing: Sequence[str]
+
+
 class JsTsDefinitionFile(NamedTuple):
     """What the Rust engine reads of a JS/TS file: its path from the root,
-    the md5 of the bytes it read, as lowercase hex, and its node rows in
-    pass 2's order, the Module's first, each as `GoDefinitionRow` holds a Go
-    node's."""
+    the md5 of the bytes it read, as lowercase hex, its node rows in pass
+    2's order, the Module's first, each as `GoDefinitionRow` holds a Go
+    node's, the module extras' tables, each class's parents, and its import
+    tables when the read was given the import processor to resolve them."""
 
     path: str
     digest: str
     rows: Sequence[GoDefinitionRow]
+    extras: JsTsExtras
+    classes: Sequence[JsTsClassParents]
+    imports: JsTsImports | None
+
+
+class JsTsExport(NamedTuple):
+    """What a name a JS/TS module exports stands for: the binding, and
+    whether that is one of the module's own (`local`), another module's
+    export (`reexport`), a whole module (`namespace`) or a property
+    destructured from another module's object (`member`)."""
+
+    target: str
+    kind: str
+
+
+class JsTsFoldedFile(NamedTuple):
+    """One JS/TS file as the Rust engine's fold registered it: the module the
+    claims named, what it read of the file under that name, each class's
+    `extends` and `implements` as the class pass resolved them, the
+    module's export table, the Symbol constants it mints by name, the start
+    bytes of its folded overload signatures (TypeScript's alone), and
+    whether the fold read it again over the project's registry, a name it
+    asked about being taken before it."""
+
+    module_qn: str
+    file: JsTsDefinitionFile
+    bases: Sequence[tuple[Sequence[str], Sequence[str]]]
+    exports: Mapping[str, JsTsExport]
+    symbols: frozenset[str]
+    overloads: frozenset[int] | None
+    reread: bool
+
+
+class JsTsResolved(NamedTuple):
+    """What the Rust engine's module resolution makes of one specifier
+    (docs/reports/PHASE4_JSTS.md, section 4): the module or external name it
+    names, whether that is a package, whether it is relative and names no
+    file (`_note_unresolved_js_specifier`), and whether, written with its
+    extension, it names a folder holding only an `index`
+    (`_js_missing_file_modules`)."""
+
+    module_qn: str
+    is_package: bool
+    unresolved: bool
+    missing: bool
+
+
+class JsTsResolution(NamedTuple):
+    """The Rust engine's module resolution of a project: each request's
+    answer, in order; the project index hand-off's `js_package` and
+    `js_tsconfig` lines it writes, sorted; and each manifest and tsconfig it
+    read, by its path from the root, with the md5 of the bytes read, None
+    where it could not be read."""
+
+    answers: Sequence[JsTsResolved]
+    lines: Sequence[str]
+    reads: tuple[tuple[str, str | None], ...]
+
+
+class JsTsMemberGroups(NamedTuple):
+    """The capture groups a run writes JS/TS definitions' members for, as
+    the Rust engine's fold reads them: `parameters` each callable's
+    Parameter nodes, `fields` each class's and interface's Field nodes,
+    `variants` (`enum_variants`) each TypeScript enum's EnumVariant
+    nodes."""
+
+    parameters: bool = False
+    fields: bool = False
+    variants: bool = False
+
+
+class JsTsIndexParts(NamedTuple):
+    """The Rust engine's JS/TS index (docs/reports/PHASE4_JSTS.md, section
+    3): every module the run's claims name, by qualified name, with its path
+    from the root; each JS/TS file folded, in walk order; each definition
+    the JS/TS files registered, in order; the label each name's entry holds;
+    each simple name with the JS/TS definitions it finds; each class's
+    parents and the project index hand-off's JS/TS sections as the engine
+    writes them, when the fold was asked for the project index, else empty;
+    the JS/TS files it could not read; the rows of each file the fold was
+    asked to build them for (`JsTsDefinitionRows`), in walk order; and each
+    manifest and tsconfig its module resolution read, by its path from the
+    root, with the md5 of the bytes read, None where it could not be
+    read."""
+
+    modules: Mapping[str, str]
+    files: Sequence[JsTsFoldedFile]
+    definitions: Sequence[EngineDefinition]
+    labels: Mapping[str, NodeType]
+    simple_names: Mapping[str, frozenset[str]]
+    parents: Mapping[str, Sequence[str]]
+    index_text: str
+    unreadable: tuple[str, ...]
+    rows: Sequence[JsTsDefinitionRows] = ()
+    resolution_reads: tuple[tuple[str, str | None], ...] = ()
 
 
 class GoDefinitionLink(NamedTuple):
@@ -1170,6 +1322,27 @@ class GoDefinitionRows(NamedTuple):
     nodes: Sequence[GoDefinitionRow]
     relationships: Sequence[GoDefinitionLink]
     digest: str | None = None
+
+
+class JsTsDefinitionRows(NamedTuple):
+    """A JS/TS file's rows as the Rust engine builds them (docs/reports/
+    PHASE4_JSTS.md, section 3, "The rows"): its path from the root, its node
+    rows as pass 2 first writes them, its members' (parameters, fields, enum
+    variants) among them when the capture groups ask for those, the nodes
+    pass 2 writes again with a property or two (its Module's unresolved
+    specifiers, a direct export's mark), the relationship rows that contain
+    its Module and each of its definitions with the module extras' INHERITS
+    and CALLS and what declares each member, and the md5 of the bytes the
+    engine read them from, as lowercase hex; and what its pass 2 queues for
+    the passes after stage 6 (type facts, members' types, IMPORTS entries),
+    in Python's order, None where it was not read."""
+
+    path: str
+    nodes: Sequence[GoDefinitionRow]
+    updates: Sequence[GoDefinitionRow]
+    relationships: Sequence[GoDefinitionLink]
+    digest: str
+    pending: GoPendingFacts | None = None
 
 
 class GoFileProps(NamedTuple):
@@ -1207,12 +1380,11 @@ class TsconfigRules(NamedTuple):
     prefix from the root and whether it is a wildcard.
 
     A folder's `baseUrl` and `customConditions` come from the first file
-    found in it (`governs_base_url`, `governs_conditions`): by the folder's
-    dotted name for `baseUrl`, by its path for `customConditions`. Only that
-    file's are read, each through `extends`: `base_url` is a path prefix
-    from the root, or None where no file of the chain sets one, and
-    `custom_conditions` is empty where none does. Another file's are None
-    and empty, unread."""
+    found in it, by its path (`governs_base_url`, `governs_conditions`, the
+    two always alike). Only that file's are read, each through `extends`:
+    `base_url` is a path prefix from the root, or None where no file of the
+    chain sets one as a string, and `custom_conditions` is empty where none
+    does. Another file's are None and empty, unread."""
 
     path: str
     directory: str
@@ -1240,6 +1412,16 @@ class JsProjectIndex(NamedTuple):
     overloads: Mapping[str, frozenset[int]]
 
 
+class JsTsModuleTables(NamedTuple):
+    """The JS/TS tables pass 2 fills for each module it parses, keyed by
+    module: its ESM default export, its CommonJS whole-module export and the
+    start bytes of its folded overload signatures."""
+
+    default_exports: dict[str, str]
+    commonjs_exports: dict[str, str]
+    overloads: dict[str, frozenset[int]]
+
+
 class ProjectIndex(NamedTuple):
     """What the project index hand-off reads once the deferred definitions are
     resolved: the module paths, the definition registry and its simple names,
@@ -1255,104 +1437,11 @@ class ProjectIndex(NamedTuple):
     js: JsProjectIndex
 
 
-class AgentLoopUI(NamedTuple):
-    status_message: str
-    cancelled_log: str
-    approval_prompt: str
-    denial_default: str
-    panel_title: str
-
-
-OPTIMIZATION_LOOP_UI = AgentLoopUI(
-    status_message="[bold green]Agent is analysing codebase... (Press Ctrl+C to cancel)[/bold green]",
-    cancelled_log="ASSISTANT: [Analysis was cancelled]",
-    approval_prompt="Do you approve this optimisation?",
-    denial_default="User rejected this optimisation without feedback",
-    panel_title="[bold green]Optimisation Agent[/bold green]",
-)
-
-CHAT_LOOP_UI = AgentLoopUI(
-    status_message="[bold green]Thinking... (Press Ctrl+C to cancel)[/bold green]",
-    cancelled_log="ASSISTANT: [Thinking was cancelled]",
-    approval_prompt="Do you approve this change?",
-    denial_default="User rejected this change without feedback",
-    panel_title="[bold green]Assistant[/bold green]",
-)
-
-
 class LanguageImport(NamedTuple):
     lang_key: SupportedLanguage
     module_path: str
     attr_name: str
     submodule_name: SupportedLanguage
-
-
-class ToolNames(NamedTuple):
-    query_graph: str
-    read_file: str
-    semantic_search: str
-    create_file: str
-    edit_file: str
-    shell_command: str
-    # Whether semantic_search is actually registered. The MCP path omits it when
-    # the vector backend is unavailable, and the prompt must not tell the model
-    # to start with a tool that is absent from its schema (issue #1201).
-    has_semantic_search: bool = True
-
-
-class ConfirmationToolNames(NamedTuple):
-    replace_code: str
-    create_file: str
-    shell_command: str
-    structural_replace: str
-
-
-class ReplaceCodeArgs(TypedDict, total=False):
-    file_path: str
-    target_code: str
-    replacement_code: str
-
-
-class CreateFileArgs(TypedDict, total=False):
-    file_path: str
-    content: str
-
-
-class ShellCommandArgs(TypedDict, total=False):
-    command: str
-
-
-class ReadFileArgs(TypedDict, total=False):
-    file_path: str
-
-
-class StructuralReplaceArgs(TypedDict, total=False):
-    pattern: str
-    rewrite: str
-    language: str
-    dry_run: bool
-
-
-@dataclass
-class RawToolArgs:
-    file_path: str = ""
-    target_code: str = ""
-    replacement_code: str = ""
-    content: str = ""
-    command: str = ""
-    pattern: str = ""
-    rewrite: str = ""
-    language: str = ""
-    dry_run: bool = True
-
-
-ToolArgs = (
-    ReplaceCodeArgs
-    | CreateFileArgs
-    | ShellCommandArgs
-    | ReadFileArgs
-    | StructuralReplaceArgs
-)
 
 
 class LanguageQueries(TypedDict):
@@ -1367,10 +1456,29 @@ class LanguageQueries(TypedDict):
     parser: Parser
 
 
+class RetrievalHopInput(TypedDict):
+    step: int
+    type: str
+    query: str
+    extract: NotRequired[str]
+    depends_on: NotRequired[list[int]]
+    notes: NotRequired[str]
+
+
 # float admits find_duplicate_code's 0-1 similarity threshold (issue #1342).
 # bool is listed for documentation only, being already a subtype of int, and
 # structural_replace's dry_run default has relied on that since it was added.
-MCPToolArguments = dict[str, str | int | float | bool | dict[str, str] | None]
+MCPToolArguments = dict[
+    str,
+    str
+    | int
+    | float
+    | bool
+    | dict[str, str]
+    | list[str]
+    | list[RetrievalHopInput]
+    | None,
+]
 
 
 class MCPInputSchemaProperty(TypedDict, total=False):
@@ -1379,7 +1487,10 @@ class MCPInputSchemaProperty(TypedDict, total=False):
     default: str | int | float | bool
     # JSON Schema's lower bound for a number, enforced by the MCP layer.
     minimum: int
-    items: dict[str, str]
+    maximum: int
+    minItems: int
+    maxItems: int
+    items: dict[str, JsonValue]
     # JSON Schema's key for the value type of an object used as a map.
     additionalProperties: dict[str, str]
 
@@ -1397,13 +1508,6 @@ class MCPToolSchema(NamedTuple):
     name: str
     description: str
     inputSchema: MCPInputSchema
-
-
-class QueryResultDict(TypedDict, total=False):
-    query_used: str
-    results: list[ResultRow]
-    summary: str
-    error: str
 
 
 class CodeSnippetResultDict(TypedDict, total=False):
@@ -1448,6 +1552,7 @@ class DeadCodeConfig(NamedTuple):
     # symbol roots only as an entry point, test, decorated handler or runtime
     # hook, so an application's unused public code is reported (issue #2527).
     public_roots: bool = True
+    include_generated: bool = False
 
 
 class ProjectSync(NamedTuple):
@@ -1478,6 +1583,7 @@ class DuplicatesConfig(NamedTuple):
     exclude_patterns: tuple[str, ...] = ()
     max_similar_groups: int = DUPLICATES_MAX_SIMILAR_GROUPS
     max_candidate_pairs: int = DUPLICATES_MAX_CANDIDATE_PAIRS
+    include_generated: bool = False
 
 
 class DuplicateMember(TypedDict):
@@ -1530,6 +1636,7 @@ class DuplicatesReport(NamedTuple):
     # (indexed before the feature): "no duplicates" would be vacuous and the
     # CLI recommends a re-index instead.
     analyzed_symbols: int = 0
+    generated_symbols: int = 0
 
 
 class GraphQueryClient(Protocol):
@@ -1872,9 +1979,8 @@ class CppClassLookup(NamedTuple):
     the definition's own, or the alias's when the name came through one.
     Each enclosing namespace is tried out to the global one (issue #3137).
 
-    `declared_in` is the namespace where the definition's own file declares
-    the name's first part as a class, namespace or the like, which hides any
-    alias of it in that namespace or further out; None when it declares none.
+    `declared_in` restricts the search to a namespace when a declaration
+    visible through the includes or a qualified lookup fixes that scope.
     """
 
     name: str
@@ -2219,19 +2325,21 @@ LanguageFamily = frozenset[SupportedLanguage]
 StemSiblingModules = dict[str, dict[LanguageFamily, str]]
 
 
-# A write tool's post-write step (issue #2916): the written paths in, a note
-# for the tool's result out ("" for nothing to say).
-AfterWrite = Callable[[list[str]], Awaitable[str]]
-
-
 class ReingestReport(NamedTuple):
-    """What one GraphUpdater.reingest() call touched (issue #1524)."""
+    """What one GraphUpdater.reingest() call touched (issue #1524).
+
+    `deferred` names the Go files the call left as the graph held them, as
+    the Rust engine's read of their package ahead of the re-parse was not
+    the bytes the call re-parses; each is marked for the next sync, and a
+    caller that can re-ingests it again once it reads alike (#3988 review).
+    """
 
     reparsed: tuple[str, ...]
     affected: tuple[str, ...]
     removed: tuple[str, ...]
     skipped: tuple[str, ...]
     elapsed_ms: float
+    deferred: tuple[str, ...] = ()
 
 
 class RelationshipSchema(NamedTuple):
@@ -2344,7 +2452,7 @@ NODE_SCHEMAS: tuple[NodeSchema, ...] = (
     ),
     NodeSchema(
         NodeLabel.CLASS,
-        "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, non_method_members: list[string]?, callable_fields: list[string]?, type_checking_only: boolean?, type_parameters: list[string]?, type_constraints: list[string]?, generic_bases: list[string]?, value_type: boolean?, base_types: list[string]?, indexer_types: list[string]?, field_types: list[string]?}",
+        "{qualified_name: string, name: string, modifiers: list[string], decorators: list[string], path: string, absolute_path: string, start_col: int?, start_line: int?, decorated_start_line: int?, end_line: int?, docstring: string?, is_exported: boolean?, anchor_hash: string?, namespace: string?, generic_arity: int?, non_method_members: list[string]?, callable_fields: list[string]?, type_checking_only: boolean?, kind: string?, type_parameters: list[string]?, type_constraints: list[string]?, generic_bases: list[string]?, value_type: boolean?, base_types: list[string]?, indexer_types: list[string]?, field_types: list[string]?}",
     ),
     NodeSchema(
         NodeLabel.FUNCTION,

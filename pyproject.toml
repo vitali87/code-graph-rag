@@ -47,14 +47,11 @@ dependencies = [
     # mcp's server extracts W3C trace context from every request's `_meta`,
     # and before 1.45.2 a traceparent there parses in quadratic time
     # (GHSA-mf5v-w3w3-f6cg). Declared so an upgrade over an older install
-    # moves it too, as mcp and pydantic-ai-slim still accept the old one.
+    # moves it too, as mcp still accepts the old one.
     "opentelemetry-api>=1.45.2",
     # The MCP server checks tool arguments against their input schemas, which
     # the 1.x SDK did for it.
     "jsonschema>=4.20.0",
-    # Only the providers codebase_rag/providers imports. The `pydantic-ai`
-    # meta-package also installs logfire, evals, a CLI and a web UI, none used.
-    "pydantic-ai-slim[anthropic,google,openai]>=2.0.0",
     "pydantic-settings>=2.12.0",
     "python-dotenv>=1.2.1",
     "tiktoken>=0.12.0",
@@ -63,7 +60,6 @@ dependencies = [
     "watchdog>=6.0.0",
     "typer>=0.21.1",
     "rich>=14.2.0",
-    "prompt-toolkit>=3.0.52",
     "diff-match-patch>=20241021",
     "click>=8.3.3",
     "protobuf>=6.33.5",
@@ -72,9 +68,7 @@ dependencies = [
     "pyyaml>=6.0",
     "pathspec>=1.0.4",
     "pygments>=2.20.0",
-    # Imported directly (embedder, health checks, token counting, web
-    # search). It used to arrive only through the provider SDKs, and
-    # google-genai 3 moved to httpx2, which a fresh install then took alone.
+    # Imported directly (OpenAI-compatible embedding client and trace pulls).
     "httpx>=0.28.1",
     # certifi is the CA bundle httpx and requests verify against; 2026.10.23
     # is the first without the distrusted eMudhra roots. Declared so an
@@ -90,7 +84,7 @@ dependencies = [
     # Windows x64, and has no sdist, so other platforms cannot install cgr.
     # The floor is the crate version this code was written against, raised
     # with each crate release.
-    "cgr-graph-rs>=0.1.57,<0.2",
+    "cgr-graph-rs>=0.1.68,<0.2",
 ]
 
 [project.scripts]

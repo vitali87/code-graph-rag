@@ -205,6 +205,10 @@ impl<'v, 'a> Resolver<'v, 'a> {
                 return Some(found);
             }
         }
+        if let Some(found) = self.package_var_call(call_name, module_qn) {
+            self.remember(cacheable, call_name, Some(found.clone()));
+            return Some(found);
+        }
         // `_resolve_external_target`.
         if (!call_name.contains(DOT) && self.is_external_import(call_name, module_qn))
             || self.is_external_path_import(call_name, module_qn)
@@ -1403,6 +1407,56 @@ impl<'v, 'a> Resolver<'v, 'a> {
             prefix
         } else {
             String::new()
+        }
+    }
+
+    /// Follow unambiguous package variables to their originating function.
+    fn package_var_call(&self, call_name: &str, module_qn: &str) -> Option<Callee> {
+        let bindings = &self.view.index.go.package_bindings;
+        if bindings.is_empty() {
+            return None;
+        }
+        let mut name = call_name;
+        let mut module = module_qn;
+        let mut seen = HashSet::new();
+        loop {
+            let (package, member) = match name.split_once(DOT) {
+                Some((prefix, member)) if !member.contains(DOT) => {
+                    (self.imports(module)?.get(prefix)?.clone(), member)
+                }
+                Some(_) => return None,
+                None => (file_package(self.view, module), name),
+            };
+            let key = format!("{package}{DOT}{member}");
+            let (owner, rhs) = bindings.get(&key)?.as_ref()?;
+            if !seen.insert(key) {
+                return None;
+            }
+            if let Some((prefix, function)) = rhs.split_once(DOT) {
+                let imported = self.imports(owner)?.get(prefix)?;
+                if let Some(found) = self
+                    .view
+                    .with_prefix(imported)
+                    .into_iter()
+                    .filter(|qn| {
+                        last(qn) == function
+                            && file_package(self.view, container_of_or_empty(qn)) == *imported
+                    })
+                    .find_map(|qn| {
+                        self.registered(&qn)
+                            .filter(|(label, _)| *label == Label::Function)
+                    })
+                {
+                    return Some(found);
+                }
+            } else if let Some(found) = self
+                .same_module(rhs, owner)
+                .or_else(|| self.go_same_package(rhs, owner))
+            {
+                return (found.0 == Label::Function).then_some(found);
+            }
+            name = rhs;
+            module = owner;
         }
     }
 

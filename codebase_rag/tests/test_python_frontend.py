@@ -370,6 +370,34 @@ def test_python_frontend_failure_leaves_heuristics_in_charge(
     assert externals == set()
 
 
+def test_jedi_attribute_error_only_loses_the_failing_site(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    caller = tmp_path / "caller.py"
+    caller.write_text("import impl\nimpl.first()\nimpl.broken()\nimpl.last()\n")
+    (tmp_path / "impl.py").write_text(
+        "def first(): pass\ndef broken(): pass\ndef last(): pass\n"
+    )
+    infer = jedi.Script.infer
+
+    def fail_one_site(
+        script: jedi.Script, line: int, column: int
+    ) -> list[jedi.api.classes.Name]:
+        if line == 3:
+            raise AttributeError(
+                "'_PseudoTreeNameClass' object has no attribute 'list_type_vars'"
+            )
+        return infer(script, line, column)
+
+    monkeypatch.setattr(jedi.Script, "infer", fail_one_site)
+    facts = run_python_frontend(tmp_path, [caller])
+    assert set(facts.resolved_call_sites) == {
+        ("caller.py", 2, 5, "first"),
+        ("caller.py", 4, 5, "last"),
+    }
+    assert not facts.external_sites
+
+
 def test_excluded_declared_source_root_preserves_external_verdict(
     tmp_path: Path,
 ) -> None:

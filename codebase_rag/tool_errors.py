@@ -35,43 +35,6 @@ DIRECTORY_PATH_OUTSIDE_ROOT = (
     "Use a relative path from the project root, or the full absolute path within it."
 )
 
-# Shell command errors
-COMMAND_NOT_ALLOWED = "Command '{cmd}' is not in the allowlist.{suggestion} Available commands: {available}"
-COMMAND_EMPTY = "Empty command provided."
-COMMAND_DANGEROUS = "Rejected dangerous command: {cmd}"
-COMMAND_DANGEROUS_BLOCKED = "Blocked dangerous command '{cmd}': {reason}"
-COMMAND_DANGEROUS_PATTERN = "Command matches dangerous pattern: {reason}"
-COMMAND_TIMEOUT = "Command '{cmd}' timed out after {timeout} seconds."
-COMMAND_SUBSHELL_NOT_ALLOWED = "Subshell execution not allowed: {pattern}"
-COMMAND_NONINTERACTIVE_DENIED = (
-    "Command '{command}' is not permitted in this non-interactive session: "
-    "{reason}. Use read-only commands with repo-relative paths."
-)
-NONINTERACTIVE_NOT_READ_ONLY = "only read-only commands are available"
-NONINTERACTIVE_WRITE_FORM = "file-writing options are not available"
-NONINTERACTIVE_REDIRECT = "redirection is not available"
-NONINTERACTIVE_FOLLOW_SYMLINKS = "symlink-following traversal is not available"
-NONINTERACTIVE_FIND_MUTATES = "find's mutating actions are not available"
-NONINTERACTIVE_PATH_ESCAPES = "absolute and parent-traversal paths are not available"
-NONINTERACTIVE_SENSITIVE_FILE = "reading files that may hold credentials needs approval"
-NONINTERACTIVE_OPTION_CARRIED_INPUT = (
-    "options that read file lists or run programs are not available"
-)
-NONINTERACTIVE_UNKNOWN_OPTION = (
-    "'{option}' is not among the options a confined read may use"
-)
-COMMAND_INVALID_SYNTAX = "Invalid command syntax: {segment}"
-COMMAND_SPAWN_FAILED = "Failed to spawn '{segment}' (executable: {executable}): {error}"
-COMMAND_NOT_INSTALLED = (
-    "'{cmd}' is not installed on this machine (not found on PATH), so "
-    "'{segment}' did not run ({error}). Use the graph and file tools instead."
-)
-COMMAND_WINDOWS_NAMESAKE = (
-    "'{cmd}' here is {executable}, the Windows program of that name, not the "
-    "POSIX '{cmd}', so '{segment}' did not run. Git for Windows provides the "
-    "POSIX tools; otherwise use the graph and file tools."
-)
-
 # Code retrieval errors
 CODE_ENTITY_NOT_FOUND = "Entity not found in graph."
 CODE_MISSING_LOCATION = "Graph entry is missing location data."
@@ -116,21 +79,4 @@ MCP_ROOT_TOO_BROAD = (
 )
 MCP_PROJECT_NOT_FOUND = (
     "Project '{project_name}' not found. Available projects: {projects}"
-)
-
-WEB_SEARCH_EMPTY_QUERY = "Error: The search query is empty."
-WEB_SEARCH_UNREACHABLE = "Error: The web search service could not be reached."
-WEB_SEARCH_FAILED = "Error: Web search failed (HTTP {status})."
-WEB_SEARCH_BAD_RESPONSE = (
-    "Error: The web search service returned an unreadable response."
-)
-WEB_SEARCH_NO_RESULTS = "No web results found for '{query}'."
-WEB_SEARCH_TAINTED_QUERY = (
-    "Error: Query refused: it contains a verbatim span of repository content "
-    "read this session, and web search queries must not carry local data off "
-    "the machine. Rephrase the query without quoting local content."
-)
-RESEARCH_FAILED = (
-    "Error: Web research failed. The cause was logged; it is withheld here "
-    "because provider error text is untrusted external content."
 )

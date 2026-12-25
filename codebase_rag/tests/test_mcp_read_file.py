@@ -11,9 +11,7 @@ pytestmark = [pytest.mark.anyio]
 
 @pytest.fixture
 def mcp_registry(tmp_path: Path) -> MCPToolsRegistry:
-    return MCPToolsRegistry(
-        project_root=str(tmp_path), ingestor=MagicMock(), cypher_gen=MagicMock()
-    )
+    return MCPToolsRegistry(project_root=str(tmp_path), ingestor=MagicMock())
 
 
 async def test_read_file_full_paginated_large_and_unicode(

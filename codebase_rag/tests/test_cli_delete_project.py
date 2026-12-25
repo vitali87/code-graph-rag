@@ -25,7 +25,11 @@ def _strip_ansi(text: str) -> str:
 def _gloss_sweep(project_name: str) -> object:
     return call.execute_write(
         CYPHER_DELETE_ORPHANED_GLOSSES,
-        {cs.KEY_PROJECT_NAME: project_name, cs.KEY_PROJECT_PREFIX: f"{project_name}."},
+        {
+            cs.KEY_PROJECT_NAME: project_name,
+            cs.KEY_PROJECT_PREFIX: f"{project_name}.",
+            cs.KEY_LONGER_PROJECT_PREFIXES: [],
+        },
     )
 
 
@@ -95,6 +99,19 @@ def test_delete_project_core_embeddings_cache_and_validation(
     assert res_nested.exit_code == 0
     mock_emb.assert_called_once_with("platform", [1, 2], ["platform.v2"])
     assert not cache_path.exists()
+
+
+@pytest.mark.parametrize("deleted", [True, False])
+def test_delete_project_says_when_vectors_are_left(
+    mock_memgraph_connect: MagicMock, deleted: bool
+) -> None:
+    with patch("codebase_rag.cli.delete_project_embeddings", return_value=deleted):
+        res = runner.invoke(app, ["delete-project", "--name", "platform"])
+
+    assert res.exit_code == 0, res.output
+    _ingestor(mock_memgraph_connect).delete_project.assert_called_once_with("platform")
+    output = " ".join(_strip_ansi(res.output).split())
+    assert ("Vectors of 'platform' could not be deleted" in output) is not deleted
 
 
 def test_delete_project_gloss_sweep_ordering_and_failure_modes(

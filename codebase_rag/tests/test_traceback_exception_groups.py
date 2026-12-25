@@ -490,9 +490,7 @@ async def test_mcp_explain_and_rank_exception_groups(temp_repo: Path) -> None:
     ingestor = MagicMock()
     ingestor.fetch_all = _fetch_all(store)
     ingestor.list_projects.return_value = [project]
-    registry = MCPToolsRegistry(
-        project_root=str(temp_repo), ingestor=ingestor, cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(temp_repo), ingestor=ingestor)
 
     explained = await registry.explain_traceback(text)
     json.dumps(explained)

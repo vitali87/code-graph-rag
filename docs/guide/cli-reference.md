@@ -29,8 +29,7 @@ Every top-level command, from the CLI's own help registry:
 <!-- SECTION:cli_commands -->
 | Command | Description |
 |-------|-----------|
-| `cgr start` | Open the code assistant for a repository or workspace |
-| `cgr optimize` | Run a language-focused code optimisation session |
+| `cgr start` | Sync or clean the shared knowledge graph for a repository or workspace |
 | `cgr mcp-server` | Serve cgr tools over stdio or HTTP |
 | `cgr index` | Write an offline protobuf index for a repository |
 | `cgr watch` | Keep a repository's graph in sync while you edit it |
@@ -92,10 +91,10 @@ replaced (`-n`/`--project-name`, and `--name` on `delete-project`) still work.
 
 ### `cgr start`
 
-Parse a repository and/or start the interactive query CLI.
+Index, sync, or clean a repository's knowledge graph.
 
 ```bash
-cgr start --repo-path /path/to/repo [OPTIONS]
+cgr start --repo-path /path/to/repo --update-graph [OPTIONS]
 ```
 
 ![cgr start --repo-path . --update-graph indexing the pallets/click repository](../assets/demos/quickstart-update-graph.gif)
@@ -103,27 +102,19 @@ cgr start --repo-path /path/to/repo [OPTIONS]
 <!-- SECTION:cli_options_start -->
 | Option | Description |
 |------|-----------|
-| `--repo-path` | Repository to open. Defaults to the current directory. |
-| `--update-graph` | Parse the repository, sync its graph, then exit without starting the assistant (cgr start already syncs before it starts), so it cannot be combined with --ask-agent, --output-format json or --projects. With --workspace, sync each of the workspace's repositories instead, then start the assistant scoped to the workspace, which takes --ask-agent, --output-format and --projects as usual. Cannot be combined with --no-sync in either case. |
+| `--repo-path` | Repository to sync or clean. Defaults to the current directory. |
+| `--update-graph` | Parse the repository and sync its graph (with --workspace, sync every repository in the workspace instead). |
 | `--clean` | DESTRUCTIVE: Delete every project from the shared graph and clear the selected repository's sync cache. With --update-graph, rebuild after deletion. Asks for confirmation when other projects would be destroyed; use --yes to skip the prompt. |
 | `--yes`, `-y` | Answer yes to destructive confirmations, such as the one --clean asks before deleting other projects from the shared graph. |
 | `--output`, `-o` | Write this repository's project graph to PATH as JSON. Requires --update-graph. Use cgr export for the whole shared graph. |
-| `--orchestrator` | Model for the planning assistant, in provider:model form (for example openai:gpt-5.6-terra or ollama:qwen2.5-coder). |
-| `--cypher` | Model used to generate Cypher, in provider:model form. |
-| `--no-confirm` | Skip edit confirmation prompts. |
-| `--no-instructions` | Do not load ~/.cgr.md or &lt;repo>/.cgr.md into the session prompt. |
 | `--batch-size` | Flush to Memgraph after this many buffered nodes or relationships. [x>=1] |
 | `--project-name` | Project name to store in the graph. Defaults to the directory name plus an 8-hex hash of its absolute path (e.g. myrepo__1a2b3c4d), so two checkouts on one machine get different names barring a rare hash collision; machines that sync into one graph should each pass their own name, since the same path hashes alike on every machine. cgr status lists the names already stored. A chosen name has no hash: syncing a repository under a name another repository already indexes needs --yes and replaces that project. |
 | `--exclude` | Exclude paths matching PATTERN from indexing. Repeat the option to add patterns. |
 | `--capture` | Capture GROUP on top of the defaults (structure, calls, types, imports). Opt-in groups: io, findings, glosses, parameters, fields, enum_variants, constants. +NAME adds and -NAME drops a GROUP or a relationship type such as OVERRIDES; all or none replaces the selection, so none first captures only what follows (none,structure). Repeatable or comma-separated; later values override CGR_CAPTURE. An unknown group or type is an error. |
 | `--interactive-setup` | Choose which detected directories remain included. |
-| `--ask-agent`, `-a` | Ask one question, write the answer to stdout, and exit. |
-| `--output-format` | Format --ask-agent output as table or json. [default: table] |
 | `--no-start-stack` | Do not start the shared stack automatically. |
-| `--no-sync` | Do not synchronise the graph before starting the assistant. |
 | `--no-embeddings` | Do not generate semantic embeddings during sync. Graph nodes and relationships are still updated. Equivalent env: CGR_SKIP_EMBEDDINGS=1. |
-| `--projects` | Limit queries to comma-separated project names. Overrides --project-name; defaults to the selected repository or workspace. |
-| `--workspace` | Query every project defined in workspace NAME. |
+| `--workspace` | Sync every project defined in workspace NAME. |
 <!-- /SECTION:cli_options_start -->
 
 `--clean` asks for confirmation before it deletes other projects. When it runs
@@ -190,30 +181,6 @@ under `metadata.projects`. `--batch-size` and
 
 ![cgr export writing the whole graph and one project, then refusing a directory as --output and an unindexed project name](../assets/demos/cli-export.gif)
 
-### `cgr optimize`
-
-AI-powered codebase optimisation.
-
-```bash
-cgr optimize <language> --repo-path /path/to/repo [OPTIONS]
-```
-
-![cgr optimize starts a Python review with guidelines.md and edit confirmation enabled](../assets/demos/code-optimization.gif)
-
-<!-- SECTION:cli_options_optimize -->
-| Option | Description |
-|------|-----------|
-| `--repo-path` | Repository to optimise. Defaults to the current directory. |
-| `--reference-document` | Reference document to use during optimisation. |
-| `--orchestrator` | Model for the planning assistant, in provider:model form (for example openai:gpt-5.6-terra or ollama:qwen2.5-coder). |
-| `--cypher` | Model used to generate Cypher, in provider:model form. |
-| `--no-confirm` | Skip edit confirmation prompts. |
-| `--no-instructions` | Do not load ~/.cgr.md or &lt;repo>/.cgr.md into the session prompt. |
-| `--batch-size` | Flush to Memgraph after this many buffered nodes or relationships. [x>=1] |
-<!-- /SECTION:cli_options_optimize -->
-
-Supported languages: `python`, `javascript`, `typescript`, `rust`, `go`, `java`, `scala`, `c`, `cpp`
-
 ### `cgr stats`
 
 Count the nodes and relationships in the shared graph, by label and type.
@@ -257,6 +224,7 @@ cgr dead-code [OPTIONS]
 | `--exclude` | Exclude symbols whose file path matches GLOB. The glob must cover the whole repo-relative path ('\*' spans directories) and be quoted ('tests/\*' for a root-level tests directory, '\*/tests/\*' for nested ones) so the shell cannot expand it first. Repeatable. |
 | `--include-tests` / `--no-include-tests` | Treat test code as reachable so exercised production code is not reported. [default: include-tests] |
 | `--classes` / `--no-classes` | Also report unreachable classes. This can include false positives for types used only by annotations or dynamic lookups. [default: no-classes] |
+| `--include-generated` / `--skip-generated` | Report symbols in generated files, or leave them out. They are left out by default, except with --fail-on-found, where a file's own banner must not decide whether the gate passes. |
 | `--format` | Report format: table or json. [default: table] |
 | `--output`, `-o` | Write the report to this file instead of stdout, creating its directory if missing. |
 | `--fail-on-found` | Exit with status 1 when any candidate is found. Useful in CI. |
@@ -290,6 +258,7 @@ cgr duplicates [OPTIONS]
 | `--output`, `-o` | Write the report to this file instead of stdout, creating its directory if missing. |
 | `--fail-on-found` | Exit with status 1 when any duplicate is found. Useful in CI. |
 | `--open` | Open group N's first two members side by side in your editor (CGR_EDITOR picks the editor; CGR_DIFF_COMMAND overrides the command). [x>=1] |
+| `--include-generated` / `--skip-generated` | Report symbols in generated files, or leave them out. They are left out by default, except with --fail-on-found, where a file's own banner must not decide whether the gate passes. |
 <!-- /SECTION:cli_options_duplicates -->
 
 ![cgr duplicates --project-name finding one exact clone group in pallets/itsdangerous](../assets/demos/cli-duplicates.gif)
@@ -309,7 +278,7 @@ cgr mcp-server
 | `--host` | HTTP bind host. Used only with --transport http. |
 | `--port` | HTTP bind port. Used only with --transport http. |
 | `--workspace` | Serve the projects of workspace NAME: `list_projects` shows them, a `project` argument, when given, must name one (omitted, the server takes the project rooted at its directory, or the workspace's only one), and source is read from each repo's own root. Also read from the MCP_WORKSPACE environment variable. |
-| `--read-only` | Serve only the tools that read (graph queries, file reads, ask_agent); write_file, the edit tools, indexing, annotate and the delete tools are neither listed nor run. Also set by MCP_READ_ONLY=true. |
+| `--read-only` | Serve only the tools that read (graph queries, file reads, search); write_file, the edit tools, indexing, annotate and the delete tools are neither listed nor run. Also set by MCP_READ_ONLY=true. |
 <!-- /SECTION:cli_options_mcp_server -->
 
 ### `cgr index`
@@ -335,15 +304,13 @@ cgr index -o ./index-output --repo-path ./my-project
 
 ### `cgr doctor`
 
-Check that the services, credentials and tools a session needs are in place.
+Check that the services and tools needed by the configured runtime are in place.
 
 ```bash
 cgr doctor
 ```
 
-![cgr doctor checking Docker, Memgraph, the configured models and ripgrep](../assets/demos/installation-doctor.gif)
-
-It reports, one line per check: the Docker daemon; a connection to the configured graph engine (and, when reachable, the graph's structural integrity); the orchestrator and Cypher models: for a key-based provider, whether its credentials pass the rule `cgr start` applies (reported as "credentials present", with no network call); for a local Ollama model, whether Ollama answers at `OLLAMA_BASE_URL` and has the model pulled (reported as "ready", "not reachable" or "not pulled", with the `ollama pull` command to run); and ripgrep. The exit status is 1 when any check fails. On a terminal that cannot display `✓`/`✗` the marks are printed as `PASS`/`FAIL`.
+It reports, one line per check: a connection to the configured graph engine (and, when reachable, the graph's structural integrity), Docker when `GRAPH_BACKEND=memgraph` or `CGR_VECTOR_STORE_BACKEND=qdrant` is selected, and ripgrep. The exit status is 1 when any check fails. On a terminal that cannot display `✓`/`✗` the marks are printed as `PASS`/`FAIL`.
 
 ### `cgr language`
 

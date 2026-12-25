@@ -28,12 +28,10 @@ def sample_directory_structure(temp_project_root: Path) -> Path:
 def mcp_registry(temp_project_root: Path) -> MCPToolsRegistry:
     """Create an MCP tools registry with mocked dependencies."""
     mock_ingestor = MagicMock()
-    mock_cypher_gen = MagicMock()
 
     registry = MCPToolsRegistry(
         project_root=str(temp_project_root),
         ingestor=mock_ingestor,
-        cypher_gen=mock_cypher_gen,
     )
 
     return registry

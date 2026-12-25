@@ -1,14 +1,9 @@
-# Provider validation errors
-LITELLM_NOT_RUNNING = (
-    "LiteLLM proxy server not responding at {endpoint}. "
-    "Make sure LiteLLM proxy is running and API key is valid."
-)
-
 # Dependency errors
 SEMANTIC_EXTRA = "Semantic search requires 'semantic' extra: uv sync --extra semantic"
 
 # Input errors
 JSON_TOO_DEEP = "JSON nesting exceeds the decoder's recursion limit"
+GO_TYPES_OWED_NOT_A_RECORD = "not a version {version} record of Go modules"
 
 # The Rust extension (rust/cgr_graph_rs), which cgr does not run without
 RUST_EXTENSION_MISSING = (
@@ -23,11 +18,6 @@ OPENAI_EMBEDDING_MALFORMED_RESPONSE = (
 )
 
 # Configuration errors
-PROVIDER_EMPTY = "Provider name cannot be empty in 'provider:model' format."
-MODEL_ID_EMPTY = "Model ID cannot be empty."
-MODEL_FORMAT_INVALID = (
-    "Model must be specified as 'provider:model' (e.g., openai:gpt-4o)."
-)
 # A setting refused at start-up (#2474). Worded like click's own "Invalid value
 # for '--batch-size': 0 is not in the range x>=1." so a variable reads the same
 # as the flag it stands in for. Keyed by pydantic's error type; the fields are
@@ -70,18 +60,10 @@ GRAPH_FILE_NOT_FOUND = "Graph file not found: {path}"
 GRAPH_FILE_ITEM_KINDS = {"nodes": "node", "relationships": "relationship"}
 
 
-# LLM errors
-LLM_INIT_CYPHER = "Failed to initialize CypherGenerator: {error}"
-LLM_CYPHER_UNAVAILABLE = (
-    "Natural-language queries need a Cypher model, and none is available "
-    "({error}). Start the configured provider, or set CYPHER_PROVIDER and "
-    "CYPHER_MODEL (plus CYPHER_API_KEY for a hosted one). Indexing and the "
-    "deterministic graph tools (resolve, definition, callers, ...) work "
-    "without it."
-)
-LLM_UNBOUNDED_PATH = (
-    "LLM generated an unbounded variable-length path pattern "
-    "(e.g. [:TYPE*] or [:TYPE*N..]) which causes memory exhaustion on cyclic graphs. "
+# Read-only Cypher guard errors
+CYPHER_UNBOUNDED_PATH = (
+    "Unbounded variable-length path pattern "
+    "(e.g. [:TYPE*] or [:TYPE*N..]) can cause memory exhaustion on cyclic graphs. "
     "Add an upper bound such as [:TYPE*1..6]. Query rejected: {query}"
 )
 READ_ONLY_UNKNOWN_OPERATOR = (
@@ -89,7 +71,7 @@ READ_ONLY_UNKNOWN_OPERATOR = (
     "'{operator}', which is not known to be read-only. Query rejected: {query}"
 )
 READ_ONLY_UNREADABLE_PLAN = (
-    "Refused to run a generated query: the database returned no plan that "
+    "Refused to run a query: the database returned no plan that "
     "could be checked for writes. Query rejected: {query}"
 )
 
@@ -115,22 +97,6 @@ DEADCODE_ENDPOINT_DATA_MISSING = (
 class NoTreeBridge(Exception):
     """Stands in for the Rust extension's `NotBorrowed` when it has no tree
     bridge, so callers always have a class to catch; nothing raises it."""
-
-
-class UnknownProviderError(ValueError):
-    """A model role names a provider nothing serves (issue #2897).
-
-    Its own type so a caller that turns a missing key into advice does not
-    turn this into advice about a key no setting can supply.
-    """
-
-
-class LLMGenerationError(Exception):
-    pass
-
-
-class CypherModelUnavailableError(LLMGenerationError):
-    """No Cypher model could be built, so nothing was generated or run."""
 
 
 class ReadOnlyQueryError(Exception):

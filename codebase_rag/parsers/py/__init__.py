@@ -8,6 +8,7 @@ from .utils import (
     module_assigns_name,
     module_binds_name,
     python_literal_text_type,
+    python_star_sources,
     resolve_class_name,
 )
 from .variable_analyzer import PythonVariableAnalyzerMixin
@@ -23,6 +24,7 @@ __all__ = [
     "module_assigns_name",
     "module_binds_name",
     "python_literal_text_type",
+    "python_star_sources",
     "resolve_class_name",
     "under_type_checking",
 ]

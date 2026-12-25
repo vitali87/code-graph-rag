@@ -360,10 +360,7 @@ def _cgr_start(
             connected.append(batch_size)
         return nullcontext(graph)
 
-    with (
-        patch("codebase_rag.cli.connect_memgraph", connect),
-        patch("codebase_rag.cli._update_and_validate_models"),
-    ):
+    with patch("codebase_rag.cli.connect_memgraph", connect):
         return runner.invoke(
             app,
             [

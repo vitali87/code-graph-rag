@@ -47,9 +47,7 @@ async def test_mcp_traceback_chain(temp_repo: Path, link: str, anchor: str) -> N
     ingestor = MagicMock()
     ingestor.fetch_all = _fetch_all(store)
     ingestor.list_projects.return_value = [project]
-    registry = MCPToolsRegistry(
-        project_root=str(temp_repo), ingestor=ingestor, cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(temp_repo), ingestor=ingestor)
     explained = await registry.explain_traceback(text)
     assert explained["exception_type"] == "RuntimeError"
     assert [f["name"] for f in explained["frames"]] == ["<module>", "start"]

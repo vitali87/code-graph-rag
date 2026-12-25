@@ -26,9 +26,7 @@ def test_mcp_extract_and_inline_tools(
     ingestor = MagicMock()
     ingestor.fetch_all = store.fetch_all
     ingestor.list_projects.return_value = [PROJECT]
-    registry = MCPToolsRegistry(
-        project_root=str(root), ingestor=ingestor, cypher_gen=MagicMock()
-    )
+    registry = MCPToolsRegistry(project_root=str(root), ingestor=ingestor)
     registry._live_updater = updater
     names = {s.name for s in registry.get_tool_schemas()}
     assert {cs.MCPToolName.EXTRACT, cs.MCPToolName.INLINE} <= names

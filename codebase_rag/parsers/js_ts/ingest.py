@@ -306,33 +306,30 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
             return
 
         lang_config = queries[language].get(cs.QUERY_CONFIG)
+        # Only a pair's function value (`{ get: function () {} }`) is left to
+        # this pass: a method written in the object (`{ get() {} }`) is a
+        # method_definition, which the function pass already registered under
+        # its key and marked an object member (`_mark_js_ts_name_scope`).
         try:
-            for query_text in [
-                "\n(pair\n  key: (property_identifier) @method_name\n  value: [(function_expression) (generator_function)] @method_function)\n",
-                "\n(object\n  (method_definition\n    name: (property_identifier) @method_name) @method_function)\n",
-            ]:
-                self._process_object_method_query(
-                    language_obj,
-                    query_text,
-                    root_node,
-                    module_qn,
-                    lang_config,
-                    language,
-                )
+            self._process_object_method_query(
+                language_obj, root_node, module_qn, lang_config, language
+            )
         except Exception as e:
             logger.debug("Failed to detect object literal methods: {error}", error=e)
 
     def _process_object_method_query(
         self,
         language_obj,
-        query_text: str,
         root_node: ASTNode,
         module_qn: str,
         lang_config,
         language: cs.SupportedLanguage,
     ) -> None:
         try:
-            query = get_cached_query(language_obj, query_text)
+            query = get_cached_query(
+                language_obj,
+                "\n(pair\n  key: (property_identifier) @method_name\n  value: [(function_expression) (generator_function)] @method_function)\n",
+            )
             cursor = QueryCursor(query)
             captures = sorted_captures(cursor, root_node)
 

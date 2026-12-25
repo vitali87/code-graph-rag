@@ -276,6 +276,9 @@
         "include_classes": {
           "type": "boolean"
         },
+        "include_generated": {
+          "type": "boolean"
+        },
         "include_tests": {
           "type": "boolean"
         },
@@ -300,6 +303,9 @@
       "properties": {
         "base": {
           "type": "string"
+        },
+        "include_generated": {
+          "type": "boolean"
         },
         "isolated": {
           "type": "boolean"
@@ -768,6 +774,101 @@
   {
     "inputSchema": {
       "properties": {
+        "confidence": {
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        "natural_language_query": {
+          "type": "string"
+        },
+        "plan": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "depends_on": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "maxItems": 12,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "extract": {
+                "default": "symbols",
+                "enum": [
+                  "symbols",
+                  "entity_ids",
+                  "file_paths"
+                ],
+                "type": "string"
+              },
+              "notes": {
+                "default": "",
+                "maxLength": 1024,
+                "type": "string"
+              },
+              "query": {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              "step": {
+                "type": "integer"
+              },
+              "type": {
+                "enum": [
+                  "graph",
+                  "semantic"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "step",
+              "type",
+              "query"
+            ],
+            "type": "object"
+          },
+          "maxItems": 12,
+          "minItems": 1,
+          "type": "array"
+        },
+        "project": {
+          "type": "string"
+        },
+        "stop_conditions": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 2,
+          "type": "array"
+        },
+        "top_k": {
+          "default": 5,
+          "maximum": 20,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "natural_language_query"
+      ],
+      "type": "object"
+    },
+    "name": "intelligent_code_search"
+  },
+  {
+    "inputSchema": {
+      "properties": {
         "budget_tokens": {
           "type": "integer"
         },
@@ -784,23 +885,6 @@
       "type": "object"
     },
     "name": "context"
-  },
-  {
-    "inputSchema": {
-      "properties": {
-        "natural_language_query": {
-          "type": "string"
-        },
-        "project": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "natural_language_query"
-      ],
-      "type": "object"
-    },
-    "name": "query_code_graph"
   },
   {
     "inputSchema": {
@@ -862,6 +946,48 @@
       "type": "object"
     },
     "name": "read_file"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "apply_preview": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "directory": {
+          "type": "string"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "previous": {
+          "type": "string"
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "topic": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "author_markdown"
   },
   {
     "inputSchema": {
@@ -1027,6 +1153,10 @@
   {
     "inputSchema": {
       "properties": {
+        "include_generated": {
+          "default": false,
+          "type": "boolean"
+        },
         "limit": {
           "default": 20,
           "type": "integer"
@@ -1062,20 +1192,6 @@
       "type": "object"
     },
     "name": "get_function_source"
-  },
-  {
-    "inputSchema": {
-      "properties": {
-        "question": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "question"
-      ],
-      "type": "object"
-    },
-    "name": "ask_agent"
   },
   {
     "inputSchema": {
