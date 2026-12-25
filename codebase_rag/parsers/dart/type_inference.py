@@ -110,9 +110,7 @@ class DartTypeInferenceEngine:
             elif node.type == cs.TS_DART_TYPE_IDENTIFIER:
                 annotation = safe_decode_text(node)
             elif node.type in _MODULE_VARIABLE_LISTS:
-                for binding in node.named_children:
-                    if found := _module_binding(binding, annotation, returns):
-                        _record(*found, types, conflicts)
+                _record_module_list(node, annotation, returns, types, conflicts)
             elif node.type == cs.TS_DART_GETTER_SIGNATURE:
                 for name, type_name in _declared_types(node):
                     _record(name, type_name, types, conflicts)
@@ -259,6 +257,20 @@ def _declared_types(signature: Node) -> Iterator[tuple[str, str]]:
     type_name = _declared_type_name(signature)
     if name and type_name:
         yield name, type_name
+
+
+def _record_module_list(
+    variables: Node,
+    annotation: str | None,
+    returns: dict[str, str],
+    types: dict[str, str],
+    conflicts: set[str],
+) -> None:
+    for binding in variables.named_children:
+        found = _module_binding(binding, annotation, returns)
+        if found is not None:
+            name, type_name = found
+            _record(name, type_name, types, conflicts)
 
 
 def _module_binding(

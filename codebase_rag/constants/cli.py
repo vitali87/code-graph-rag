@@ -64,6 +64,7 @@ CLI_ERR_PROJECT_OWNER_UNREADABLE = (
 # project (issue #2415); still accepted, hidden from --help.
 CLI_OPT_PROJECT_NAME = "--project-name"
 CLI_OPT_NAME = "--name"
+CLI_OPT_INCLUDE_GENERATED = "--include-generated/--skip-generated"
 
 CLI_MSG_SYNC_SKIPPED = "Knowledge graph already in sync for '{project}' ({elapsed:.2f}s, no changes detected)."
 CLI_MSG_SYNC_DONE = "Knowledge graph sync done for '{project}' in {elapsed:.2f}s."

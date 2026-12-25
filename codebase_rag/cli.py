@@ -1919,7 +1919,7 @@ def check_command(
     isolated: bool = typer.Option(False, "--isolated", help=ch.HELP_CHECK_ISOLATED),
     include_generated: bool | None = typer.Option(
         None,
-        "--include-generated/--skip-generated",
+        cs.CLI_OPT_INCLUDE_GENERATED,
         help=ch.HELP_CHECK_INCLUDE_GENERATED,
     ),
 ) -> None:
@@ -3444,7 +3444,7 @@ def dead_code(
         help=ch.HELP_DEADCODE_CLASSES,
     ),
     include_generated: bool | None = typer.Option(
-        None, "--include-generated/--skip-generated", help=ch.HELP_INCLUDE_GENERATED
+        None, cs.CLI_OPT_INCLUDE_GENERATED, help=ch.HELP_INCLUDE_GENERATED
     ),
     output_format: cs.DeadCodeFormat = typer.Option(
         cs.DeadCodeFormat.TABLE, "--format", help=ch.HELP_DEADCODE_FORMAT
@@ -3916,7 +3916,7 @@ def duplicates(
         None, "--open", min=1, help=ch.HELP_DUPLICATES_OPEN
     ),
     include_generated: bool | None = typer.Option(
-        None, "--include-generated/--skip-generated", help=ch.HELP_INCLUDE_GENERATED
+        None, cs.CLI_OPT_INCLUDE_GENERATED, help=ch.HELP_INCLUDE_GENERATED
     ),
 ) -> None:
     from .duplicates import collect_duplicates_with_coverage

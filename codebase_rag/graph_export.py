@@ -40,7 +40,7 @@ def write_graph_json(
     try:
         target = output_path.stat().st_mode
     except FileNotFoundError:
-        umask = os.umask(0)
+        umask = os.umask(0o077)
         os.umask(umask)
         target_mode = 0o666 & ~umask
     else:

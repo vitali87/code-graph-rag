@@ -130,16 +130,7 @@ def follow_renames(
         return renamed
     now = _definitions_at(fetch_all, scope, {p.subject.path for p in places})
     for place in places:
-        same = [
-            d
-            for d in now
-            if (d.path, d.name) == (place.subject.path, place.subject.name)
-        ]
-        there = (
-            [d for d in same if d.same_place(place.subject)]
-            if place.text_unchanged
-            else []
-        )
+        same, there = _candidates(now, place)
         if len(there) == 1:
             old, new = place.subject.qualified_name, there[0].qualified_name
             if old == new:
@@ -158,6 +149,19 @@ def follow_renames(
                 },
             )
     return renamed
+
+
+def _candidates(
+    now: list[_Definition], place: NotePlace
+) -> tuple[list[_Definition], list[_Definition]]:
+    """The definitions of the noted name in its file, and those of them at the
+    noted place, which only an unchanged file can tell."""
+    same = [
+        d for d in now if (d.path, d.name) == (place.subject.path, place.subject.name)
+    ]
+    if not place.text_unchanged:
+        return same, []
+    return same, [d for d in same if d.same_place(place.subject)]
 
 
 def _follow(execute_write: WriteFn, place: NotePlace, found: _Definition) -> None:

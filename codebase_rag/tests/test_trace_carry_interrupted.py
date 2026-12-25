@@ -4,6 +4,7 @@ them back must not lose them: they have no other copy."""
 from __future__ import annotations
 
 from collections.abc import Iterator
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -116,11 +117,10 @@ def _kill_while_syncing(
 
     with monkeypatch.context() as patch:
         patch.setattr(GraphUpdater, "_carry_trace_edges", killed)
+        updater = _updater(store, root)
+        sync = partial(updater.reingest, [root / "a.py"]) if reingest else updater.run
         with pytest.raises(_Killed):
-            if reingest:
-                _updater(store, root).reingest([root / "a.py"])
-            else:
-                _updater(store, root).run()
+            sync()
     assert _observations(store) == []
 
 
