@@ -8,6 +8,7 @@ vector size differs from the configured one.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 from collections.abc import Generator, Iterator, Sequence
@@ -384,14 +385,19 @@ class TestDeletingWithoutTheClient:
 
     @pytest.mark.usefixtures("no_client")
     def test_a_path_that_cannot_be_checked_does_not_raise(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, store_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Python 3.12's Path.is_file lets a PermissionError through. Patched,
-        # as the suite may run as root, which no permission stops.
-        def denied(path: Path) -> bool:
-            raise PermissionError(13, "Permission denied", str(path))
+        # Patched, as the suite may run as root, which no permission stops.
+        # Python 3.14's Path.is_file answers False here instead of raising.
+        real_stat = Path.stat
 
-        monkeypatch.setattr(Path, "is_file", denied)
+        def stat(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+            if path == store_path:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_stat(path, follow_symlinks=follow_symlinks)
+
+        monkeypatch.setattr(Path, "stat", stat)
+        monkeypatch.setattr(Path, "is_file", lambda path: False)
 
         assert vs.delete_project_embeddings(_PROJECT, [1]) is False
 
