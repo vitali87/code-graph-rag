@@ -1,0 +1,21 @@
+name: Scratch macOS OpenMP check
+on:
+  push:
+    branches: [claude/macos-openmp-crash]
+permissions:
+  contents: read
+jobs:
+  repro:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: |
+          python -m venv /tmp/v
+          /tmp/v/bin/pip -q install torch==2.15.0 faiss-cpu==1.15.1 numpy==2.5.3 pymilvus==3.0.2 milvus-lite==3.2.1
+          /tmp/v/bin/python scratch/omp_repro.py
