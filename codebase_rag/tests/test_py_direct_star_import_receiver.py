@@ -283,6 +283,51 @@ def main():
 """
 
 
+EXTERNAL_FIRST = """\
+from typing import *
+from a_local import *
+
+class Child(Base):
+    pass
+"""
+
+A_LOCAL_BASE = """\
+class Base:
+    pass
+"""
+
+MAIN_DEFERRED_ALIAS = """\
+from a_local import *
+from zzz_last import *
+Alias = Base
+
+class Child(Alias):
+    pass
+"""
+
+MAIN_REBOUND_NAME = """\
+from a_local import *
+
+Base = make_base()
+
+
+class Child(Base):
+    pass
+"""
+
+BARREL_NESTED_STAR = """\
+from aaa_helpers import *
+from zzz_last import *
+"""
+
+MAIN_BARREL_STAR = """\
+from barrel_nested import *
+
+class Child(Base):
+    pass
+"""
+
+
 @pytest.fixture(scope="module")
 def graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
     root = tmp_path_factory.mktemp("directstar") / "directstar"
@@ -329,6 +374,12 @@ def graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
     _write(root, "annotation_only_star.py", ANNOTATION_ONLY_STAR)
     _write(root, "assigned_trace.py", ASSIGNED_TRACE)
     _write(root, "main_assigned.py", MAIN_ASSIGNED)
+    _write(root, "a_local.py", A_LOCAL_BASE)
+    _write(root, "main_external_first.py", EXTERNAL_FIRST)
+    _write(root, "main_deferred_alias.py", MAIN_DEFERRED_ALIAS)
+    _write(root, "main_rebound_name.py", MAIN_REBOUND_NAME)
+    _write(root, "barrel_nested.py", BARREL_NESTED_STAR)
+    _write(root, "main_barrel_star.py", MAIN_BARREL_STAR)
     return _index(root, MagicMock())
 
 
@@ -510,3 +561,37 @@ def test_a_later_star_that_binds_no_class_takes_the_name(
     callees = _callees(graph, "main_assigned.main")
 
     assert not {callee for callee in callees if callee.endswith("Trace.start")}
+
+
+def test_earlier_unindexed_star_does_not_block_later_local_star(
+    graph: RecordedGraph,
+) -> None:
+    inherits = _inherits(graph)
+
+    assert ("main_external_first.Child", "a_local.Base") in inherits
+
+
+def test_deferred_alias_waits_for_later_unindexed_star(
+    graph: RecordedGraph,
+) -> None:
+    inherits = _inherits(graph)
+
+    assert ("main_deferred_alias.Child", "zzz_last.Base") in inherits
+    assert ("main_deferred_alias.Child", "a_local.Base") not in inherits
+
+
+def test_a_name_the_module_binds_below_its_star_is_not_the_stars(
+    graph: RecordedGraph,
+) -> None:
+    inherits = _inherits(graph)
+
+    assert ("main_rebound_name.Child", "a_local.Base") not in inherits
+
+
+def test_reexport_waits_for_unindexed_star_in_selected_source(
+    graph: RecordedGraph,
+) -> None:
+    inherits = _inherits(graph)
+
+    assert ("main_barrel_star.Child", "zzz_last.Base") in inherits
+    assert ("main_barrel_star.Child", "aaa_helpers.Base") not in inherits

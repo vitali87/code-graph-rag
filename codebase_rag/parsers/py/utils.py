@@ -281,9 +281,17 @@ def resolve_class_name(
         if SEPARATOR_DOT not in class_name
         else []
     )
-    starred = _star_imported_class(
-        class_name, stars, import_processor, function_registry, kinds
-    )
+    if stars and _rebound_by_module(class_name, module_qn, import_processor):
+        starred = _runtime_class(
+            f"{module_qn}{SEPARATOR_DOT}{class_name}",
+            import_processor,
+            function_registry,
+            kinds,
+        )
+    else:
+        starred = _star_imported_class(
+            class_name, stars, import_processor, function_registry, kinds
+        )
     return starred or _class_by_simple_name(
         class_name,
         module_qn,
@@ -351,6 +359,45 @@ def _is_python_module(module_qn: str, import_processor: ImportProcessor) -> bool
     if path is not None:
         return path.suffix in cs.PY_EXTENSIONS
     return module_qn in getattr(import_processor, "python_runtime_exports", {})
+
+
+def _rebound_by_module(
+    class_name: str, module_qn: str, import_processor: ImportProcessor
+) -> bool:
+    """Whether the module binds `class_name` itself (`Alias = Base`), below
+    every star import, on each path through it."""
+    states = getattr(import_processor, "python_runtime_export_states", {})
+    if (state := states.get(module_qn)) is None:
+        return False
+    return bool(state.paths) and all(
+        class_name
+        == next(
+            (
+                key
+                for key in reversed(path)
+                if key == class_name or key.startswith(cs.GLOB_ALL)
+            ),
+            None,
+        )
+        for path in state.paths
+    )
+
+
+def _runtime_class(
+    qualified_name: str,
+    import_processor: ImportProcessor,
+    function_registry: FunctionRegistryTrieProtocol,
+    kinds: frozenset[NodeType] | None,
+) -> str | None:
+    """The class a module's name ends at once the module has run."""
+    found = follow_reexports(
+        qualified_name,
+        import_processor.import_mapping,
+        function_registry,
+        import_processor.python_runtime_star_rules,
+    )
+    wanted = kinds or _PYTHON_CLASS_KINDS
+    return found if function_registry.get(found) in wanted else None
 
 
 def _star_imported_class(
