@@ -368,3 +368,37 @@ async def test_unsupported_platform_refuses_all_file_operations(
     finally:
         files.close()
         registry.project_files.close()
+
+
+@pytest.mark.parametrize("tool", ["write_file", "surgical_replace_code"])
+async def test_an_edit_that_cannot_be_read_back_is_taken_back(
+    workspace: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    # The history entry needs what the edit left on disk. Without the entry
+    # there is no undo, so the edit must not stay (CodeRabbit, PR #4268).
+    root, _ = workspace
+    target = root / "race" / "target.py"
+    original = target.read_text(encoding="utf-8")
+    registry = MCPToolsRegistry(str(root), MagicMock())
+    try:
+        real_read = registry.project_files.read_bytes
+
+        def unreadable_once_edited(path: str | Path, *, resolve: bool = True) -> bytes:
+            if target.read_text(encoding="utf-8") != original:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_read(path, resolve=resolve)
+
+        monkeypatch.setattr(
+            registry.project_files, "read_bytes", unreadable_once_edited
+        )
+        if tool == "write_file":
+            result = await registry.write_file("race/target.py", "updated\n")
+        else:
+            result = await registry.surgical_replace_code(
+                "race/target.py", "True", "False"
+            )
+    finally:
+        registry.project_files.close()
+
+    assert "Error:" in result
+    assert target.read_text(encoding="utf-8") == original

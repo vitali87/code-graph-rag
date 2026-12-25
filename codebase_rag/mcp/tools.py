@@ -5704,21 +5704,19 @@ class MCPToolsRegistry:
     def _record_external_write(
         self, canonical: Path, rel: str, bases: dict[str, bytes | None]
     ) -> None:
-        """Record a locked write_file / surgical_replace_code in edit history."""
+        """Record a locked write_file / surgical_replace_code in edit history,
+        or put the file back: an edit without a history entry has no undo."""
         from codebase_rag.editing.transaction import record_file_mutation
 
         root = self.project_files.root
         if rel not in bases:
             return
-        try:
-            after = self.project_files.read_bytes(canonical, resolve=False)
-        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
-            return
         before = bases.get(rel)
-        if before == after:
-            return
-        recorded_project = self._edited_project(root)
         try:
+            after = self._written_bytes(canonical)
+            if after is None or before == after:
+                return
+            recorded_project = self._edited_project(root)
             self.project_files.verify_root_unchanged()
             record_file_mutation(
                 root, rel, before, after, _lock=False, project=recorded_project
@@ -5731,6 +5729,13 @@ class MCPToolsRegistry:
                     canonical, before, create=True, resolve=False
                 )
             raise
+
+    def _written_bytes(self, canonical: Path) -> bytes | None:
+        """What an edit left at `canonical`; None where no file is."""
+        try:
+            return self.project_files.read_bytes(canonical, resolve=False)
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+            return None
 
     async def author_markdown(
         self, **options: Unpack[markdown_authoring.AuthorOptions]
