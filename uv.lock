@@ -380,7 +380,7 @@ wheels = [
 
 [[package]]
 name = "code-graph-rag"
-version = "0.8.35"
+version = "0.9.0"
 source = { editable = "." }
 dependencies = [
     { name = "certifi" },
