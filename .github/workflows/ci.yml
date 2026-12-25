@@ -231,9 +231,13 @@ jobs:
                   (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
                    (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
                   format('cgr-aci-{0}-w{1}', github.run_id, github.run_attempt) || 'windows-latest' }}
+          # The included Intel pool can run one job at a time. The other
+          # seven macOS shards retain the regular Apple Silicon runner.
           - os: macos-latest
+            python-version: "3.13"
+            shard: "1/4"
             runner: >-
-              ${{ vars.CI_MACOS_POOL == 'cgr-aci-mac' && github.actor == github.repository_owner &&
+              ${{ vars.CI_MACOS_POOL == 'cgr-aci-intel' && github.actor == github.repository_owner &&
                   (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
                    (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
                   format('cgr-aci-{0}-m{1}', github.run_id, github.run_attempt) || 'macos-latest' }}

@@ -63,9 +63,11 @@ def test_unit_runner_override_applies_only_to_ubuntu() -> None:
         {"os": WINDOWS, "runner": _windows_route(linux)},
         {
             "os": "macos-latest",
+            "python-version": "3.13",
+            "shard": "1/4",
             "runner": (
                 linux.replace("CI_LINUX_POOL", "CI_MACOS_POOL")
-                .replace("'cgr-aci'", "'cgr-aci-mac'")
+                .replace("'cgr-aci'", "'cgr-aci-intel'")
                 .replace("cgr-aci-{0}-{1}", "cgr-aci-{0}-m{1}")
                 .replace(HOSTED, "macos-latest")
             ),
