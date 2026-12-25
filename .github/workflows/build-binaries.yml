@@ -92,6 +92,12 @@ jobs:
             platform: windows
             arch: amd64
           - os: macos-15-intel
+            runner: >-
+              ${{ github.ref_type != 'tag' &&
+                  vars.CI_MACOS_POOL == 'cgr-aci-intel-binary' && github.actor == github.repository_owner &&
+                  (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+                   (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+                  format('cgr-aci-{0}-m{1}', github.run_id, github.run_attempt) || 'macos-15-intel' }}
             platform: darwin
             arch: amd64
           - os: macos-15

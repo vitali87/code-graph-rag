@@ -7,6 +7,7 @@ import yaml
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
 HOSTED = "ubuntu-latest"
 WINDOWS = "windows-latest"
+INTEL_MAC = "macos-15-intel"
 HOSTED_SCAN = "ubuntu-24.04-arm"
 
 
@@ -324,9 +325,23 @@ def test_platform_and_release_jobs_stay_hosted() -> None:
         jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
         matrix = jobs[job]["strategy"]["matrix"]["include"]
         assert jobs[job]["runs-on"] == "${{ matrix.runner || matrix.os }}"
-        assert [item["os"] for item in matrix if "runner" in item] == [HOSTED, WINDOWS]
-        route = next(item["runner"] for item in matrix if "runner" in item)
-        windows = next(item["runner"] for item in matrix if item["os"] == WINDOWS)
+        routed = {item["os"]: item["runner"] for item in matrix if "runner" in item}
+        expected = {HOSTED, WINDOWS}
+        if workflow == "build-binaries":
+            expected.add(INTEL_MAC)
+            assert routed[INTEL_MAC] == (
+                routed[HOSTED]
+                .replace("CI_LINUX_POOL", "CI_MACOS_POOL")
+                .replace("'cgr-aci'", "'cgr-aci-intel-binary'")
+                .replace("cgr-aci-{0}-{1}", "cgr-aci-{0}-m{1}")
+                .replace(HOSTED, INTEL_MAC)
+            )
+            assert (
+                next(row for row in matrix if row["os"] == INTEL_MAC)["arch"] == "amd64"
+            )
+        assert set(routed) == expected
+        route = routed[HOSTED]
+        windows = routed[WINDOWS]
         assert windows == _windows_route(route)
         assert "secrets." not in str(jobs[job])
         assert "github.ref_type != 'tag'" in route
