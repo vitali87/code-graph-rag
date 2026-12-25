@@ -522,8 +522,10 @@ class _Asked(Mapping[cs.SupportedLanguage, LanguageQueries]):
 
 def test_a_sync_without_go_files_asks_for_no_go_grammar(tmp_path: Path) -> None:
     # On a base install the grammar is not there, and conftest skips a test
-    # that asks for it: a sync that always asked had some 750 tests skipped.
-    repo = _repo(tmp_path / "repo", {"a.py": "def f():\n    return 1\n"})
+    # that asks for it: a sync that always asked had about 1,100 tests skipped.
+    # Written plainly: `_repo` adds Go files of its own.
+    repo = tmp_path / "repo"
+    _write(repo, {"a.py": "def f():\n    return 1\n"})
     parsers, queries = load_parsers()
     asked = _Asked(queries)
     updater = GraphUpdater(
