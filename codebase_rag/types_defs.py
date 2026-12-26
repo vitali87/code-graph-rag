@@ -888,6 +888,14 @@ class CSharpCallShape(NamedTuple):
     types: tuple[str, ...] = ()
 
 
+class LuaMemberAlias(NamedTuple):
+    """A table field naming a local function or a required module's member."""
+
+    module_qn: str
+    name: str
+    imported: bool
+
+
 class JavaStaticImport(NamedTuple):
     """One Java `import static` declaration: the class whose static members
     it brings into scope, and the member it names (`import static C.m;`), or

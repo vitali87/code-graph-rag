@@ -37,6 +37,7 @@ from ..types_defs import (
     JsWorkspaceMemo,
     LanguageFamily,
     LanguageQueries,
+    LuaMemberAlias,
     PropertyDict,
     ScalaBlockImports,
     ScalaImportBinding,
@@ -3822,6 +3823,7 @@ class ImportProcessor:
         "csharp_global_static_imports",
         "csharp_global_usings",
         "java_static_imports",
+        "lua_member_aliases",
         "lua_returned_tables",
         "lua_factory_delegates",
         "commonjs_direct_exports",
@@ -3955,6 +3957,7 @@ class ImportProcessor:
         self.module_qn_to_file_path: dict[str, Path] = (
             module_qn_to_file_path if module_qn_to_file_path is not None else {}
         )
+        self.lua_member_aliases: dict[str, dict[str, LuaMemberAlias]] = {}
         self.lua_returned_tables: dict[str, str] = {}
         self.lua_factory_delegates: dict[str, tuple[str, str]] = {}
         self.import_mapping: dict[str, dict[str, str]] = {}
@@ -4435,6 +4438,7 @@ class ImportProcessor:
         self._inferred_module_imports.pop(module_qn, None)
         # A re-parsed module that no longer directly exports one function
         # must not leave the stale whole-module alias mapping behind.
+        self.lua_member_aliases.pop(module_qn, None)
         self.lua_returned_tables.pop(module_qn, None)
         prefix = f"{module_qn}{cs.SEPARATOR_DOT}"
         for key in [k for k in self.lua_factory_delegates if k.startswith(prefix)]:
@@ -4709,6 +4713,7 @@ class ImportProcessor:
                     self._parse_cpp_imports(captures, module_qn)
                 case cs.SupportedLanguage.LUA:
                     self._parse_lua_imports(captures, module_qn)
+                    self._record_lua_aliases(root_node, module_qn)
                     if table := lua_utils.returned_table_name(root_node):
                         self.lua_returned_tables[module_qn] = table
                 case cs.SupportedLanguage.JULIA:
@@ -11694,6 +11699,64 @@ class ImportProcessor:
             dotted_l == prefix or dotted_l.startswith(prefix + cs.SEPARATOR_DOT)
             for prefix in prefixes
         )
+
+    def _record_lua_aliases(self, root: Node, module_qn: str) -> None:
+        # The other module may sort later. Keep the source name and look
+        # up the table it returns only after all files have been scanned.
+        aliases: dict[str, LuaMemberAlias] = {}
+        # A require inside a function never redirects a chunk-level copy.
+        imports: dict[str, str] = {}
+        writes = lua_utils.chunk_writes(root)
+        pending = next(writes, None)
+        for key, value in lua_utils.module_members(root):
+            while pending and pending[0] <= value.start_byte:
+                _, name, rhs = pending
+                if rhs is not None and (
+                    required := self.lua_require_module(rhs, module_qn)
+                ):
+                    imports[name] = required
+                else:
+                    imports.pop(name, None)
+                pending = next(writes, None)
+            if target := self._lua_alias_target(value, module_qn, imports):
+                # Field assignment copies the function currently stored there.
+                aliases[key] = (
+                    target if target.imported else aliases.get(target.name, target)
+                )
+            else:
+                aliases.pop(key, None)
+        if aliases:
+            self.lua_member_aliases[module_qn] = aliases
+
+    def _lua_alias_target(
+        self, value: Node, module_qn: str, imports: Mapping[str, str]
+    ) -> LuaMemberAlias | None:
+        if value.type == cs.TS_LUA_IDENTIFIER and (name := safe_decode_text(value)):
+            return LuaMemberAlias(module_qn, name, False)
+        if value.type != cs.TS_DOT_INDEX_EXPRESSION:
+            return None
+        table = value.child_by_field_name(cs.TS_LUA_FIELD_TABLE)
+        member = safe_decode_text(value.child_by_field_name(cs.FIELD_FIELD))
+        if table is None or not member:
+            return None
+        if table.type == cs.TS_LUA_IDENTIFIER and (owner := safe_decode_text(table)):
+            if imported := imports.get(owner):
+                return LuaMemberAlias(imported, member, True)
+            return LuaMemberAlias(
+                module_qn, f"{owner}{cs.SEPARATOR_DOT}{member}", False
+            )
+        if required := self.lua_require_module(table, module_qn):
+            return LuaMemberAlias(required, member, True)
+        return None
+
+    def lua_require_module(self, value: Node, module_qn: str) -> str | None:
+        if (
+            value.type == cs.TS_LUA_FUNCTION_CALL
+            and self._lua_is_require_call(value)
+            and (path := self._lua_extract_require_arg(value))
+        ):
+            return self._resolve_lua_module_path(path, module_qn)
+        return None
 
     def _lua_is_require_call(self, call_node: Node) -> bool:
         first_child = call_node.children[0] if call_node.children else None

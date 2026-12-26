@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from typing import NamedTuple
 
 from tree_sitter import Node
@@ -229,6 +230,51 @@ def field_key_name(field: Node) -> str | None:
     if key.type == cs.TS_LUA_IDENTIFIER:
         return None if bracketed else safe_decode_text(key)
     return _string_literal_content(key)
+
+
+def _constructor_members(table: Node, prefix: str) -> Iterator[tuple[str, Node]]:
+    for field in table.named_children:
+        if field.type == cs.TS_LUA_FIELD and (name := field_key_name(field)):
+            if value := unparenthesized(field.child_by_field_name(cs.FIELD_VALUE)):
+                yield f"{prefix}{name}", value
+
+
+def module_members(chunk: Node) -> Iterator[tuple[str, Node]]:
+    """Chunk-level table writes in source order, including later replacements."""
+    for statement in chunk.named_children:
+        if statement.type == cs.TS_LUA_FUNCTION_DECLARATION:
+            target = statement.child_by_field_name(cs.FIELD_NAME)
+            if target is not None and (name := table_call_name(target)):
+                yield name.replace(cs.LUA_METHOD_SEPARATOR, cs.SEPARATOR_DOT), statement
+        elif statement.type == cs.TS_RETURN_STATEMENT:
+            for values in statement.named_children:
+                if is_chunk_return_list(values) and values.named_children:
+                    table = unparenthesized(values.named_children[0])
+                    if table is not None and table.type == cs.TS_LUA_TABLE_CONSTRUCTOR:
+                        yield from _constructor_members(table, "")
+        elif statement.type == cs.TS_LUA_VARIABLE_DECLARATION:
+            for child in statement.named_children:
+                if child.type == cs.TS_LUA_ASSIGNMENT_STATEMENT:
+                    yield from _assigned_members(child)
+        elif statement.type == cs.TS_LUA_ASSIGNMENT_STATEMENT:
+            yield from _assigned_members(statement)
+
+
+def _assigned_members(assignment: Node) -> Iterator[tuple[str, Node]]:
+    for target, raw in _name_value_pairs(assignment):
+        value = unparenthesized(raw)
+        if value is None:
+            continue
+        if target.type == cs.TS_LUA_IDENTIFIER:
+            if value.type == cs.TS_LUA_TABLE_CONSTRUCTOR and (
+                name := safe_decode_text(target)
+            ):
+                yield from _constructor_members(value, f"{name}{cs.SEPARATOR_DOT}")
+        elif target.type == cs.TS_LUA_BRACKET_INDEX_EXPRESSION:
+            if key := bracket_key_path(target):
+                yield key, value
+        elif member := table_call_name(target):
+            yield member, value
 
 
 def field_function_path(func_node: Node) -> tuple[str, str] | None:
@@ -629,6 +675,24 @@ def _name_value_pairs(assignment: Node) -> list[tuple[Node, Node | None]]:
     ]
 
 
+def chunk_writes(chunk: Node) -> Iterator[tuple[int, str, Node | None]]:
+    """Top-level name assignments, visible after the statement's right side."""
+    for statement in chunk.named_children:
+        assignments = (
+            statement.named_children
+            if statement.type == cs.TS_LUA_VARIABLE_DECLARATION
+            else (statement,)
+        )
+        for assignment in assignments:
+            if assignment.type != cs.TS_LUA_ASSIGNMENT_STATEMENT:
+                continue
+            for target, value in _name_value_pairs(assignment):
+                if target.type == cs.TS_LUA_IDENTIFIER and (
+                    name := safe_decode_text(target)
+                ):
+                    yield statement.end_byte, name, unparenthesized(value)
+
+
 def _paired_names(assignment: Node, function_valued: bool) -> set[str]:
     return {
         text
@@ -756,6 +820,20 @@ def _nearest_binding(node: Node, name: str) -> tuple[Node, Node, Node] | None:
         if (binding := _binding_at(scope, child, name)) is not None:
             return binding, scope, child
         child, scope = scope, scope.parent
+    return None
+
+
+def local_initializer(node: Node, name: str) -> Node | None:
+    """The value assigned to the nearest `local name` declaration, if any."""
+    if not (binding := _nearest_binding(node, name)):
+        return None
+    statement = binding[0]
+    if statement.type == cs.TS_LUA_VARIABLE_DECLARATION:
+        for child in statement.named_children:
+            if child.type == cs.TS_LUA_ASSIGNMENT_STATEMENT:
+                for target, value in _name_value_pairs(child):
+                    if value is not None and safe_decode_text(target) == name:
+                        return unparenthesized(value)
     return None
 
 
