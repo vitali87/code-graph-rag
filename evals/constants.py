@@ -906,6 +906,7 @@ class PerfStage(StrEnum):
 
 
 PERF_MANIFEST = "performance_repos.json"
+PERF_LAUNCHER = "performance_launcher.py"
 PERF_CACHE_DIRNAME = "cgr-performance-repos"
 PERF_DEFAULT_OUT = "evals/results/performance"
 PERF_DEFAULT_REPORT = "evals/results/performance/report.md"
@@ -939,6 +940,7 @@ PERF_ARG_PROJECT_NAME = "--project-name"
 PERF_ARG_PROJECT = "--project"
 PERF_EXPORT_FILE = "export.json"
 PERF_LOG_FILE = "command.log"
+PERF_USAGE_FILE = "usage.json"
 PERF_RESULT_SUFFIX = ".json"
 
 PERF_TITLE = "## Performance suite"

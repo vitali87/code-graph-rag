@@ -8,6 +8,7 @@ what makes a run fail. The numbers themselves come from the CI workflow.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -36,8 +37,10 @@ REPO = PerfRepo(
 )
 
 FAKE = """#!{python}
-import json, pathlib, sys, time
+import json, os, pathlib, sys, time
 args = sys.argv[1:]
+with open({calls!r} + ".parents", "a") as log:
+    log.write(str(os.getppid()) + "\\n")
 with open({calls!r}, "a") as log:
     log.write(json.dumps([{label!r}, *args]) + "\\n")
 if {fails!r} in args:
@@ -117,6 +120,11 @@ class _Bench:
     def calls(self) -> list[list[str]]:
         text = self.calls_path.read_text(encoding=cs.ENCODING_UTF8)
         return [json.loads(line) for line in text.splitlines()]
+
+    def parents(self) -> set[int]:
+        """The processes that started the installs."""
+        path = self.calls_path.with_name(f"{self.calls_path.name}.parents")
+        return {int(pid) for pid in path.read_text(cs.ENCODING_UTF8).split()}
 
 
 @pytest.fixture
@@ -227,7 +235,8 @@ def test_two_installs_that_build_different_graphs_fail(bench: _Bench) -> None:
     assert result["differing_lines"] == 4
     assert any("renamed" in line for line in result["difference"])
     (problem,) = perf.problems(result)
-    assert "demo" in problem and "4" in problem
+    assert "demo" in problem
+    assert "4" in problem
 
 
 @needs_wait4
@@ -274,7 +283,56 @@ def test_a_language_the_run_indexed_nothing_of_fails(bench: _Bench) -> None:
     repo = PerfRepo(**{**REPO, "languages": ["python", "ruby"]})
     result = perf.run_repo(repo, bench.checkout, [bench.cgr("base")], 1, 30)
     (problem,) = perf.problems(result)
-    assert "ruby" in problem and "python" not in problem
+    assert "ruby" in problem
+    assert "python" not in problem
+
+
+@needs_wait4
+def test_two_empty_graphs_are_not_a_pass(bench: _Bench) -> None:
+    # Two installs that index nothing agree on every line, and are fast.
+    empty = json.dumps({"nodes": [], "relationships": []})
+    result = bench.run(bench.cgr("base", empty), bench.cgr("head", empty))
+    assert result["differing_lines"] == 0
+    (problem,) = perf.problems(result)
+    assert "python" in problem
+
+
+@needs_wait4
+def test_languages_are_not_blamed_for_an_install_that_failed(bench: _Bench) -> None:
+    result = bench.run(bench.cgr("base", fails="start"))
+    (problem,) = perf.problems(result)
+    assert "broken on purpose" in problem
+
+
+@needs_wait4
+def test_memory_is_the_commands_and_not_the_suites(bench: _Bench) -> None:
+    # On Linux a child's peak starts from that of the process that forked it,
+    # and the suite holds whole graphs, so it must not be that process.
+    held = bytearray(b"x") * (300 * 1024 * 1024)
+    result = bench.run(bench.cgr("base"))
+    assert len(held) > 0
+    (sample,) = result["sides"]["base"]["samples"][ec.PerfStage.INDEX]
+    assert sample["rss_mib"] < 150
+    assert os.getpid() not in bench.parents()
+
+
+@needs_wait4
+def test_an_install_that_is_not_there_is_reported(bench: _Bench) -> None:
+    gone = PerfSide(label="base", command=[str(bench.tmp / "no-such-cgr")])
+    result = bench.run(gone, bench.cgr("head"))
+    assert "no-such-cgr" in result["sides"]["base"]["error"]
+    assert result["sides"]["head"]["error"] == ""
+
+
+@pytest.mark.parametrize("option", ["--rounds", "--timeout"])
+@pytest.mark.parametrize("value", ["0", "-1", "two"])
+def test_a_run_that_would_measure_nothing_is_refused(
+    option: str, value: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as refused:
+        perf.main(["run", "no-such-repo", option, value, "--out", str(tmp_path)])
+    assert refused.value.code == 2
+    assert option in capsys.readouterr().err
 
 
 # ------------------------------------------------------------------ reporting
@@ -307,8 +365,9 @@ def _result(name: str, base: list[float], head: list[float]) -> PerfResult:
 def test_the_report_compares_the_least_cpu_time_of_each_side() -> None:
     report = perf.report([_result("demo", base=[10.0, 14.0], head=[9.0, 5.0])])
     row = next(line for line in report.splitlines() if "`demo`" in line)
-    assert "10.0" in row and "5.0" in row and "0.50x" in row
-    assert "14.0" not in row and "9.0" not in row
+    assert f"10.0 s{ec.PERF_ARROW}5.0 s (0.50x)" in row
+    assert "14.0" not in row
+    assert "9.0" not in row
 
 
 def test_the_overall_ratio_is_not_carried_by_one_repository() -> None:
@@ -319,6 +378,33 @@ def test_the_overall_ratio_is_not_carried_by_one_repository() -> None:
     )
     overall = next(line for line in report.splitlines() if ec.PERF_OVERALL in line)
     assert "1.00x" in overall
+
+
+def _swapped(result: PerfResult) -> PerfResult:
+    sides = dict(reversed(result["sides"].items()))
+    return PerfResult(**{**result, "sides": sides})
+
+
+def test_a_result_that_lists_its_sides_the_other_way_round_reads_the_same() -> None:
+    # Two runs can name the installs in either order, and each result keeps its.
+    one, two = _result("one", [10.0], [5.0]), _result("two", [10.0], [5.0])
+    assert perf.report([one, _swapped(two)]) == perf.report([one, two])
+
+
+def test_a_result_of_other_installs_fails(tmp_path: Path) -> None:
+    other = _result("other", [10.0], [5.0])
+    other["sides"]["fork"] = other["sides"].pop("head")
+    files = []
+    for result in (_result("demo", [10.0], [5.0]), other):
+        files.append(tmp_path / f"{result['name']}.json")
+        files[-1].write_text(json.dumps(result), cs.ENCODING_UTF8)
+    out = tmp_path / "report.md"
+
+    assert perf.report_files(files[:1], out, expected=[]) == 0
+    assert perf.report_files(files, out, expected=[]) == 1
+    (problem,) = (r for r in out.read_text().splitlines() if r.startswith("- "))
+    assert "`other`" in problem
+    assert "fork" in problem
 
 
 def test_a_slower_repository_is_pointed_out_and_noise_is_not() -> None:
@@ -387,4 +473,4 @@ def test_the_workflow_installs_every_grammar_on_both_sides() -> None:
     ]
     assert len(installs) == 1
     assert cs.REFERENCE_EXTRA_FLAGS in installs[0]
-    assert "base" in installs[0] and "head" in installs[0]
+    assert "for side in base head; do" in installs[0]

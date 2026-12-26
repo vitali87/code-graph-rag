@@ -193,11 +193,13 @@ PERF_COMMAND_FAILED = "`{command}` exited {code}\n{output}"
 PERF_NO_EXPORT = "`cgr export` succeeded on {label} but wrote no file"
 PERF_UNKNOWN_REPOS = "unknown repositories: {names}"
 PERF_BAD_SIDE = "--cgr takes LABEL=COMMAND, not {text!r}"
+PERF_NOT_POSITIVE = "takes a whole number of 1 or more, not {text!r}"
 PERF_TWO_SIDES = "--cgr takes one or two installs with different labels"
 PERF_PROBLEM_ERROR = "`{name}` failed on {label}: {error}"
 PERF_PROBLEM_GRAPH = (
     "`{name}`: the two installs built different graphs ({count} lines differ)"
 )
 PERF_PROBLEM_LANGUAGES = "`{name}`: nothing was indexed of {languages}"
+PERF_PROBLEM_SIDES = "`{name}` timed {sides}, and the report is about {expected}"
 PERF_PROBLEM_MISSING = "`{name}` left no result"
 PERF_PROBLEM_NO_RESULTS = "there are no results to report on"

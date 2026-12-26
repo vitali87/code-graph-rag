@@ -26,8 +26,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import threading
-import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -49,6 +47,7 @@ from . import logs as ls
 from .types_defs import PerfRepo, PerfResult, PerfSample, PerfSide, PerfSideResult
 
 _MANIFEST = Path(__file__).parent / ec.PERF_MANIFEST
+_LAUNCHER = Path(__file__).parent / ec.PERF_LAUNCHER
 _DEFAULT_CACHE = Path.home() / ".cache" / ec.PERF_CACHE_DIRNAME
 _MIB = 1024 * 1024
 _CALLABLE_LABELS = frozenset({cs.NodeLabel.FUNCTION.value, cs.NodeLabel.METHOD.value})
@@ -91,10 +90,11 @@ def _measure(
 ) -> PerfSample:
     """Run one command to its end and read what the kernel charged it for."""
     log = work / ec.PERF_LOG_FILE
-    started = time.perf_counter()
+    used = work / ec.PERF_USAGE_FILE
+    used.unlink(missing_ok=True)
     with log.open("wb") as output:
         process = subprocess.Popen(
-            command,
+            [sys.executable, "-I", "-S", str(_LAUNCHER), str(used), *command],
             cwd=work,
             env=env,
             stdin=subprocess.DEVNULL,
@@ -103,40 +103,27 @@ def _measure(
             # A group of its own, so the limit also ends what cgr started.
             start_new_session=True,
         )
-        expired = threading.Event()
-
-        def stop() -> None:
-            expired.set()
-            os.killpg(process.pid, signal.SIGKILL)
-
-        timer = threading.Timer(timeout_s, stop)
-        timer.start()
         try:
-            # Not `process.wait`: only `wait4` says what this one child used.
-            _, status, usage = os.wait4(process.pid, 0)
+            code = process.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired as expired:
+            raise CommandFailed(
+                ls.PERF_TIMED_OUT.format(command=shlex.join(command), limit=timeout_s)
+            ) from expired
         finally:
-            timer.cancel()
-    process.returncode = os.waitstatus_to_exitcode(status)
-    if expired.is_set():
-        raise CommandFailed(
-            ls.PERF_TIMED_OUT.format(command=shlex.join(command), limit=timeout_s)
-        )
-    if process.returncode != 0:
+            if process.returncode is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+    if code != 0:
         text = log.read_text(encoding=cs.ENCODING_UTF8, errors="replace")
         raise CommandFailed(
             ls.PERF_COMMAND_FAILED.format(
                 command=shlex.join(command),
-                code=process.returncode,
+                code=code,
                 output=text[-ec.PERF_ERROR_CHARS :].strip(),
             )
         )
-    # ru_maxrss is in bytes on macOS and in kibibytes on Linux.
-    rss = usage.ru_maxrss / (_MIB if sys.platform == "darwin" else 1024)
-    return PerfSample(
-        cpu_s=usage.ru_utime + usage.ru_stime,
-        wall_s=time.perf_counter() - started,
-        rss_mib=rss,
-    )
+    sample: PerfSample = json.loads(used.read_text(encoding=cs.ENCODING_UTF8))
+    return sample
 
 
 def _fields(line: str) -> list[str]:
@@ -364,16 +351,39 @@ def problems(result: PerfResult) -> list[str]:
             ls.PERF_PROBLEM_GRAPH.format(name=name, count=result["differing_lines"])
         )
     unseen = [lang for lang in result["claimed"] if not result["languages"].get(lang)]
-    # With no graph at all, the error above already says why.
-    if unseen and result["nodes"]:
+    # An install that failed may have left no graph to look in, and its error
+    # says so. Two that built an empty one agree, and that is not a pass.
+    if unseen and (result["nodes"] or not found):
         found.append(
             ls.PERF_PROBLEM_LANGUAGES.format(name=name, languages=", ".join(unseen))
         )
     return found
 
 
-def _figure(side: PerfSideResult, stage: ec.PerfStage, field: str) -> float | None:
-    samples = side["samples"].get(stage.value, [])
+def _labels(results: Sequence[PerfResult]) -> list[str]:
+    """The installs the report is about, in the order its cells have them."""
+    return max((list(result["sides"]) for result in results), key=len, default=[])
+
+
+def _other_installs(results: Sequence[PerfResult]) -> list[str]:
+    """The results that timed other installs than the report is about."""
+    labels = _labels(results)
+    return [
+        ls.PERF_PROBLEM_SIDES.format(
+            name=result["name"],
+            sides=", ".join(result["sides"]),
+            expected=", ".join(labels),
+        )
+        for result in results
+        if set(result["sides"]) != set(labels)
+    ]
+
+
+def _figure(
+    result: PerfResult, label: str, stage: ec.PerfStage, field: str
+) -> float | None:
+    side = result["sides"].get(label)
+    samples = side["samples"].get(stage.value, []) if side else []
     if field == "rss_mib":
         # The most: a system short of memory compresses some of a process's,
         # which can only make it read lower than it is.
@@ -414,6 +424,8 @@ def _graphs(result: PerfResult) -> str:
 def report(results: Sequence[PerfResult], missing: Sequence[str] = ()) -> str:
     """The results as one Markdown table, then every problem in them."""
     ordered = sorted(results, key=lambda result: result["name"])
+    # By label and not by place: each result keeps the order of its own run.
+    labels = _labels(ordered)
     ratios: list[list[float]] = [[] for _ in _COLUMNS]
     rows: list[str] = []
     for result in ordered:
@@ -422,7 +434,7 @@ def report(results: Sequence[PerfResult], missing: Sequence[str] = ()) -> str:
             f"{result['nodes']:,} nodes, {result['edges']:,} edges",
         ]
         for column, (stage, field, unit) in enumerate(_COLUMNS):
-            values = [_figure(side, stage, field) for side in result["sides"].values()]
+            values = [_figure(result, label, stage, field) for label in labels]
             text, ratio = _compared(values, unit)
             cells.append(text)
             if ratio is not None:
@@ -436,11 +448,11 @@ def report(results: Sequence[PerfResult], missing: Sequence[str] = ()) -> str:
     ]
     rows.append(f"| {' | '.join([ec.PERF_OVERALL, '', *overall, ''])} |")
     found = [problem for result in ordered for problem in problems(result)]
+    found.extend(_other_installs(ordered))
     found.extend(ls.PERF_PROBLEM_MISSING.format(name=name) for name in missing)
-    labels = next((list(r["sides"]) for r in ordered if len(r["sides"]) == 2), [])
     legend = (
         ec.PERF_LEGEND_COMPARED.format(sides=ec.PERF_ARROW.join(labels))
-        if labels
+        if len(labels) == 2
         else ec.PERF_LEGEND
     )
     parts = [ec.PERF_TITLE, "", ec.PERF_HEADER, ec.PERF_RULE, *rows, "", legend]
@@ -466,8 +478,8 @@ def report_files(files: Sequence[Path], out: Path, expected: Sequence[str]) -> i
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text, encoding=cs.ENCODING_UTF8)
     sys.stdout.write(text)
-    failed = not results or missing or any(problems(result) for result in results)
-    return 1 if failed else 0
+    found = _other_installs(results) or any(problems(result) for result in results)
+    return 1 if found or missing or not results else 0
 
 
 def _side(text: str) -> PerfSide:
@@ -475,6 +487,12 @@ def _side(text: str) -> PerfSide:
     if not (label and separator and command.strip()):
         raise argparse.ArgumentTypeError(ls.PERF_BAD_SIDE.format(text=text))
     return PerfSide(label=label, command=cgr_command(command))
+
+
+def _positive(text: str) -> int:
+    if not text.isdecimal() or int(text) == 0:
+        raise argparse.ArgumentTypeError(ls.PERF_NOT_POSITIVE.format(text=text))
+    return int(text)
 
 
 def _run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
@@ -525,9 +543,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         metavar="LABEL=COMMAND",
         help="an install to time; give it twice to compare two",
     )
-    run.add_argument("--rounds", type=int, default=ec.PERF_DEFAULT_ROUNDS)
+    run.add_argument("--rounds", type=_positive, default=ec.PERF_DEFAULT_ROUNDS)
     run.add_argument(
-        "--timeout", type=int, default=ec.PERF_TIMEOUT_S, help="seconds per command"
+        "--timeout",
+        type=_positive,
+        default=ec.PERF_TIMEOUT_S,
+        help="seconds per command",
     )
     run.add_argument("--cache", type=Path, default=_DEFAULT_CACHE)
     run.add_argument("--out", type=Path, default=Path(ec.PERF_DEFAULT_OUT))
