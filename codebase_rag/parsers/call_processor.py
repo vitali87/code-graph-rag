@@ -379,6 +379,9 @@ _C_FAMILY_LANGUAGES = frozenset({cs.SupportedLanguage.C, cs.SupportedLanguage.CP
 # The node kinds a C++ type written in a function body registers as.
 _CPP_LOCAL_TYPE_NODE_TYPES = frozenset({NodeType.CLASS, NodeType.UNION, NodeType.ENUM})
 _JS_TS_LANGUAGES = cs.JS_TS_LANGUAGES
+_JS_TS_LOOP_AND_CATCH_NODES = frozenset(
+    {cs.TS_JS_FOR_STATEMENT, cs.TS_JS_FOR_IN_STATEMENT, cs.TS_JS_CATCH_CLAUSE}
+)
 # Python callers whose own bindings shadow module and class names for the
 # whole body (issue #2666); a class body or module is excluded on purpose.
 _PY_LOCAL_SCOPE_CALLERS = frozenset({cs.TS_PY_FUNCTION_DEFINITION, cs.TS_PY_LAMBDA})
@@ -14560,6 +14563,12 @@ class CallProcessor:
                 return self._captured_js_parameter_owner(
                     arg_node, name, module_qn, language, current
                 )
+            # The owner's checks see the other nearer bindings.
+            if (
+                current.type in _JS_TS_LOOP_AND_CATCH_NODES
+                and name in self._js_ts_bound_inside(current)
+            ):
+                return None
             current = current.parent
         return None
 
@@ -14590,13 +14599,36 @@ class CallProcessor:
         reassigned = self._flow_bucket.capture_reassigned.get(owner_qn)
         if reassigned is None:
             reassigned = set()
-            stack = [current]
+            stack = [(current, frozenset[str]())]
             while stack:
-                node = stack.pop()
-                self._js_ts_record_reassigned(node, frozenset(), reassigned)
-                stack.extend(node.named_children)
+                node, shadowed = stack.pop()
+                if node != current:
+                    shadowed |= self._js_ts_bound_inside(node)
+                self._js_ts_record_reassigned(node, shadowed, reassigned)
+                stack.extend((child, shadowed) for child in node.named_children)
             self._flow_bucket.capture_reassigned[owner_qn] = reassigned
         return reassigned
+
+    def _js_ts_bound_inside(self, node: Node) -> frozenset[str]:
+        """The names `node` binds anew for the code inside it."""
+        if node.type not in cs.JS_TS_FUNCTION_NODES:
+            return self._js_ts_extend_reassigned_shadow(node, frozenset())
+        names = set(self._js_ts_param_names(node))
+        # A `var` belongs to the whole function, however deep its block is.
+        stack = node.named_children
+        while stack:
+            current = stack.pop()
+            if current.type in cs.JS_TS_FUNCTION_NODES:
+                continue
+            if current.type == cs.TS_VARIABLE_DECLARATION:
+                self._js_ts_collect_var_decl_names(current, names, is_program=False)
+            elif current.type == cs.TS_JS_FOR_IN_STATEMENT and (
+                safe_decode_text(current.child_by_field_name("kind"))
+                == cs.TS_JS_VAR_KIND
+            ):
+                names |= self._js_ts_for_loop_names(current)
+            stack.extend(current.named_children)
+        return frozenset(names)
 
     def _record_parameter_flow_arg(
         self,

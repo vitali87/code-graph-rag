@@ -157,3 +157,97 @@ function createRenderer() {
         )
     )
     assert ("install.reload", "createRenderer.render") not in calls
+
+
+# Each body writes a `render` of its own, never the parameter around it.
+_WRITES_TO_ANOTHER_BINDING = {
+    "parameter": "function unrelated(render: Render) { render = other; }",
+    "let": "function unrelated() { let render = other; render = other; }",
+    "var": "function unrelated() { var render = other; render = other; }",
+    "nested_var": "function unrelated() { if (1) { var render = other; } render = other; }",
+    "var_loop": "function unrelated() { for (var render of [other]) { render(1); } }",
+    "arrow_parameter": "const unrelated = (render: Render) => { render = other; };",
+    "loop": "for (let render = other; ; ) { render = other; }",
+    "catch": "try { other(1); } catch (render) { render = other; }",
+}
+
+
+@pytest.mark.parametrize("write", _WRITES_TO_ANOTHER_BINDING)
+def test_a_write_to_another_binding_keeps_the_parameter_forwarded(
+    write: str, tmp_path: Path
+) -> None:
+    calls = _calls(
+        tmp_path,
+        "ts",
+        f"""
+type Render = (value: number) => void;
+function other(value: number) {{}}
+function invoke(render: Render) {{ render(1); }}
+function forward(render: Render) {{
+    {_WRITES_TO_ANOTHER_BINDING[write]}
+    invoke(render);
+}}
+function target(value: number) {{}}
+function start() {{ forward(target); }}
+""",
+    )
+    assert ("invoke", "target") in calls
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        "function change() { render = other; }",
+        "const change = () => { render = other; };",
+        "{ render = other; }",
+        "function change() { { let render = other; } render = other; }",
+    ],
+)
+def test_a_write_to_the_parameter_itself_stops_the_forwarding(
+    write: str, tmp_path: Path
+) -> None:
+    calls = _calls(
+        tmp_path,
+        "ts",
+        f"""
+type Render = (value: number) => void;
+function other(value: number) {{}}
+function invoke(render: Render) {{ render(1); }}
+function forward(render: Render) {{
+    {write}
+    invoke(render);
+}}
+function target(value: number) {{}}
+function start() {{ forward(target); }}
+""",
+    )
+    assert ("invoke", "target") not in calls
+
+
+@pytest.mark.parametrize(
+    "shadow",
+    [
+        "for (const render of others) {{ {inner} }}",
+        "for (let render = other; ; ) {{ {inner} }}",
+        "try {{ other(1); }} catch (render) {{ {inner} }}",
+    ],
+)
+def test_a_loop_or_catch_binding_is_not_the_captured_parameter(
+    shadow: str, tmp_path: Path
+) -> None:
+    calls = _calls(
+        tmp_path,
+        "ts",
+        f"""
+type Render = (value: number) => void;
+function other(value: number) {{}}
+const others = [other];
+function invoke(render: Render) {{ render(1); }}
+function forward(render: Render) {{
+    {shadow.format(inner="function inner() { invoke(render); }")}
+}}
+function target(value: number) {{}}
+function start() {{ forward(target); }}
+""",
+    )
+    assert ("invoke", "target") not in calls
