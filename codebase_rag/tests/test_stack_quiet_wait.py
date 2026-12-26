@@ -170,16 +170,23 @@ def test_daemon_up_silent_wait_succeeds_and_reports_timeout(
 
     with _starting_memgraph("reset") as port:
         mgr = _manager(home, port)
-        real_connect = health.mgclient.connect
+        # The real mgclient prints through msvcrt.dll on Windows, whose fd 2 the
+        # in-process probe does not move and a pytest worker has closed. Once
+        # capfd's own file is given that handle's number, the message lands there.
+        failing_connect = (
+            _noisy_connect(health.mgclient.OperationalError("handshake"))
+            if sys.platform == "win32"
+            else health.mgclient.connect
+        )
         closed = _closed_port()
         probes_after = itertools.count()
         started = threading.Event()
 
         def _memgraph(**kwargs: object) -> MagicMock:
             if not started.is_set():
-                return real_connect(host=cs.LOOPBACK_HOST, port=closed)
+                return failing_connect(host=cs.LOOPBACK_HOST, port=closed)
             if next(probes_after) < 3:
-                return real_connect(**kwargs)
+                return failing_connect(**kwargs)
             return MagicMock()
 
         with (
