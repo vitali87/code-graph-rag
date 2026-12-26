@@ -210,8 +210,8 @@ def _milvus_uri_shown_to_pymilvus_only_if_a_server() -> Generator[None]:
             os.environ[cs.ENV_MILVUS_URI] = uri
 
 
-def _milvus_uri_is_a_server() -> bool:
-    return urlsplit(settings.MILVUS_URI).scheme in cs.MILVUS_SERVER_URI_SCHEMES
+def _milvus_uri_is_a_lite_file() -> bool:
+    return settings.MILVUS_URI.endswith(cs.MILVUS_LITE_URI_SUFFIX)
 
 
 def _import_milvus_lite_without_faiss_beside_torch() -> None:
@@ -227,7 +227,7 @@ def _import_milvus_lite_without_faiss_beside_torch() -> None:
     """
     if (
         sys.platform != cs.PLATFORM_MACOS
-        or _milvus_uri_is_a_server()
+        or not _milvus_uri_is_a_lite_file()
         or settings.EMBEDDING_PROVIDER != cs.EmbeddingProvider.UNIXCODER
         or not has_torch()
         or cs.MODULE_FAISS in sys.modules
@@ -528,7 +528,7 @@ def _ensure_milvus_collection(client: Any, validate: bool = True) -> None:
     if client.has_collection(collection_name=settings.MILVUS_COLLECTION_NAME):
         if validate:
             _validate_milvus_collection(client)
-            if not _milvus_uri_is_a_server():
+            if _milvus_uri_is_a_lite_file():
                 # Milvus Lite reopens a file with its collections released,
                 # and answers no search or lookup in a released collection:
                 # vectors stored by an earlier process would never be found.
@@ -1191,7 +1191,7 @@ def _normalize_milvus_score(raw_score: float) -> float:
 
 
 def _uses_milvus_lite_30_cosine_distance() -> bool:
-    if _milvus_uri_is_a_server():
+    if urlsplit(settings.MILVUS_URI).scheme in cs.MILVUS_SERVER_URI_SCHEMES:
         return False
     try:
         lite_version = version("milvus-lite")

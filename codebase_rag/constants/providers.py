@@ -64,6 +64,8 @@ MODULE_SQLITE_VEC = "sqlite_vec"
 # those, but pymilvus's import refuses them (#3813).
 ENV_MILVUS_URI = "MILVUS_URI"
 MILVUS_SERVER_URI_SCHEMES = frozenset({"http", "https", "tcp"})
+# What makes MilvusClient open a Milvus Lite file inside the process.
+MILVUS_LITE_URI_SUFFIX = ".db"
 
 # The embedded store's folder when QDRANT_DB_PATH is left alone; left alone
 # too, and with the bundled stack running, the stack's Qdrant is used instead

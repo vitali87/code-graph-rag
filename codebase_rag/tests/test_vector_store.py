@@ -8,6 +8,7 @@ import sys
 import tempfile
 from collections.abc import Generator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
@@ -322,8 +323,9 @@ def test_get_milvus_client_uses_uri_token_and_db(reset_global_client: None) -> N
 # A server's collections stay loaded, and Milvus grants loading separately from
 # searching: a user who may only search must still get a client.
 @pytest.mark.skipif(not has_pymilvus(), reason="pymilvus not installed")
+@pytest.mark.parametrize("uri", ["http://localhost:19530", "unix:/run/milvus.sock"])
 def test_get_milvus_client_leaves_loading_to_the_server(
-    reset_global_client: None,
+    uri: str, reset_global_client: None
 ) -> None:
     import codebase_rag.vector_store as vs
 
@@ -331,7 +333,7 @@ def test_get_milvus_client_leaves_loading_to_the_server(
     mock_client.has_collection.return_value = True
     mock_client.load_collection.side_effect = PermissionError("no Load privilege")
     with (
-        patch.object(vs.settings, "MILVUS_URI", "http://localhost:19530"),
+        patch.object(vs.settings, "MILVUS_URI", uri),
         patch.object(vs, "_validate_milvus_collection"),
         patch("codebase_rag.vector_store.MilvusClient", return_value=mock_client),
     ):
@@ -564,16 +566,18 @@ def test_a_later_process_finds_what_a_milvus_lite_file_holds(tmp_path: Path) -> 
 # faiss builds of a flushed file after torch had worked. The child exits
 # non-zero then, which `_run_with_milvus_settings` reports.
 _MILVUS_LITE_BESIDE_TORCH = """
-import torch
 from codebase_rag import constants as cs, vector_store as vs
 from codebase_rag.types_defs import EmbeddingSymbol
 
 def work():
+    # Not at the top: importing torch before faiss hides the first crash.
+    import torch
     return int(torch.ones((1024, 1024), dtype=torch.uint8).tril().sum())
 
 if {torch_first}:
     work()
-vectors = torch.eye(300, vs.settings.MILVUS_VECTOR_DIM).tolist()
+dim = vs.settings.MILVUS_VECTOR_DIM
+vectors = [[float(i == j) for j in range(dim)] for i in range(300)]
 points = [
     (i, vector, EmbeddingSymbol(cs.NodeLabel.FUNCTION, f"pkg.f{{i}}"))
     for i, vector in enumerate(vectors)
@@ -601,6 +605,42 @@ def test_a_milvus_lite_file_and_torch_work_in_one_process(
     )
 
     assert line == "524800 7"
+
+
+# Stand-ins for both packages, so that this process never loads the real faiss
+# and the install at hand does not matter.
+def test_milvus_lite_is_imported_as_if_faiss_were_not_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import codebase_rag.vector_store as vs
+
+    (tmp_path / "faiss.py").write_text("", encoding=cs.ENCODING_UTF8)
+    (tmp_path / "milvus_lite.py").write_text(
+        "try:\n    import faiss\n    HAS_FAISS = True\n"
+        "except ImportError:\n    HAS_FAISS = False\n",
+        encoding=cs.ENCODING_UTF8,
+    )
+    monkeypatch.syspath_prepend(tmp_path)
+    monkeypatch.setattr(vs, "has_torch", lambda: True)
+    monkeypatch.setattr(vs.settings, "MILVUS_URI", str(tmp_path / "milvus.db"))
+    monkeypatch.setattr(
+        vs.settings, "EMBEDDING_PROVIDER", cs.EmbeddingProvider.UNIXCODER
+    )
+    monkeypatch.setattr(
+        vs, "sys", SimpleNamespace(platform=cs.PLATFORM_MACOS, modules=sys.modules)
+    )
+    with patch.dict(sys.modules):
+        for name in [*sys.modules]:
+            if name.partition(".")[0] in {"faiss", "milvus_lite"}:
+                del sys.modules[name]
+
+        vs._import_milvus_lite_without_faiss_beside_torch()
+
+        import faiss  # Free again for whoever else needs it.
+        import milvus_lite
+
+        assert milvus_lite.HAS_FAISS is False
+        assert Path(faiss.__file__).parent == tmp_path
 
 
 # `sys` as cgr's vector store sees it, so that the rest of the process keeps
