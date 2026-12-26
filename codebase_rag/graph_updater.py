@@ -276,7 +276,7 @@ from .utils.path_utils import (
     walk_eligible_files,
     walk_position,
 )
-from .utils.source_encoding import grammar_bytes
+from .utils.source_encoding import grammar_bytes, is_binary_source
 from .utils.source_extraction import extract_source_with_fallback
 
 
@@ -9363,6 +9363,8 @@ class GraphUpdater:
         query = COMBINED_FUNC_CLASS_IMPORT_QUERIES.get(language) if language else None
         if parser is None or query is None or language is None:
             return set()
+        if is_binary_source(file_bytes):
+            return set()
         try:
             # The same recovery the definition pass parses with, or an added
             # SQL file offers only the routines a mis-lexed `$1,$2` left in
@@ -13513,6 +13515,8 @@ class GraphUpdater:
         language = self._tree_sitter_language(filepath)
         if language not in cs.CALLABLE_FLOW_LANGUAGES:
             return None
+        if is_binary_source(file_bytes):
+            return None
         root = self._c_header_root(filepath, language, file_bytes)
         if root is not None:
             language = cs.SupportedLanguage.C
@@ -14059,6 +14063,8 @@ class GraphUpdater:
             parser = language_queries.get(cs.KEY_PARSER)
             if parser is None:
                 continue
+            if is_binary_source(file_bytes):
+                continue
             tree = parse_with_preproc_recovery(
                 parser, grammar_bytes(file_bytes, language, filepath), language
             )
@@ -14112,14 +14118,18 @@ class GraphUpdater:
             case FileRoute(tier=cs.FileTier.TREE_SITTER, language=language) if (
                 language is not None
             ):
-                header = self._c_header_root(filepath, language, file_bytes)
-                if header is not None:
-                    # Discard any captures made with the C++ query in preflight.
-                    language = cs.SupportedLanguage.C
-                    pre_parsed = (header, None)
-                self._process_tree_sitter_file(
-                    filepath, language, file_bytes, pre_parsed
-                )
+                raw = _held_or_read(file_bytes, filepath)
+                if raw is not None and is_binary_source(raw):
+                    logger.debug("Skipping binary file before parsing: {}", filepath)
+                else:
+                    header = self._c_header_root(filepath, language, raw)
+                    if header is not None:
+                        # Discard any captures made with the C++ query in preflight.
+                        language = cs.SupportedLanguage.C
+                        pre_parsed = (header, None)
+                    self._process_tree_sitter_file(
+                        filepath, language, raw, pre_parsed
+                    )
             case FileRoute(tier=cs.FileTier.MANIFEST):
                 self.factory.definition_processor.process_dependencies(filepath)
             case FileRoute(tier=cs.FileTier.NOTEBOOK):
@@ -14686,6 +14696,8 @@ class GraphUpdater:
             return None
         # Transcoded exactly as the first parse was, or a declared-encoding
         # file's call pass would see names its definitions do not carry.
+        if is_binary_source(file_bytes):
+            return None
         self.factory._func_class_captures_cache.pop(file_path, None)
         if (header := self._c_header_root(file_path, language, file_bytes)) is not None:
             return header, cs.SupportedLanguage.C
