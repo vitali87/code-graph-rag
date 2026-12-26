@@ -9630,7 +9630,7 @@ class CallResolver:
         # `acc:deposit()` is `Account:deposit`, `s.area(s)` and `s:twice()`
         # may name a member defined with the other separator.
         method_qns = (
-            lua_utils.member_spellings(class_qn, method_name, separator)
+            self._lua_member_names(class_qn, method_name, separator)
             if language == cs.SupportedLanguage.LUA
             else (f"{class_qn}{separator}{method_name}",)
         )
@@ -9953,10 +9953,47 @@ class CallResolver:
             f"{module_qn}{cs.SEPARATOR_DOT}{table_path}", member, separator, call_name
         )
 
+    def _lua_member_names(
+        self, owner: str, member: str, separator: str
+    ) -> Iterator[str]:
+        # Lua checks the receiver before consulting its metatable. Both
+        # spellings on this table take precedence over either on its parent.
+        imports = self.import_processor
+        seen: set[tuple[str, str]] = set()
+        while (owner, member) not in seen:
+            seen.add((owner, member))
+            module, _, table = owner.rpartition(cs.SEPARATOR_DOT)
+            # A copied field on an intermediate table shadows its parents.
+            key = f"{table}{cs.SEPARATOR_DOT}{member}"
+            if alias := imports.lua_member_aliases.get(module, {}).get(key):
+                module = alias.module_qn
+                name = (
+                    self._lua_export_key(module, alias.name)
+                    if alias.imported
+                    else alias.name
+                )
+                table, _, member = name.rpartition(cs.SEPARATOR_DOT)
+                if not table:
+                    yield f"{module}{cs.SEPARATOR_DOT}{member}"
+                    return
+                owner = f"{module}{cs.SEPARATOR_DOT}{table}"
+                separator = cs.LUA_FIELD_SEPARATOR
+                continue
+            yield from lua_utils.member_spellings(owner, member, separator)
+            parent = imports.lua_table_parents.get(module, {}).get(table)
+            if not parent:
+                return
+            # A required module can sort later and return a differently
+            # named table. Resolve the alias after all chunks were indexed.
+            if required := imports.import_mapping.get(module, {}).get(parent):
+                module = required
+                parent = imports.lua_returned_tables.get(required, parent)
+            owner = f"{module}{cs.SEPARATOR_DOT}{parent}"
+
     def _lua_table_member(
         self, owner_qn: str, member: str, separator: str, call_name: str
     ) -> tuple[str, str] | None:
-        for qn in lua_utils.member_spellings(owner_qn, member, separator):
+        for qn in self._lua_member_names(owner_qn, member, separator):
             if qn in self.function_registry:
                 logger.debug(
                     "Lua table-member resolution: {call_name} -> {qn}",
