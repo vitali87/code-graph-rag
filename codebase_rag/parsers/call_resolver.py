@@ -433,6 +433,7 @@ class CallResolver:
         "_dart_mixin_memo",
         "_dart_local_binding_spans",
         "_php_cased_index",
+        "_php_namespace_modules",
         "_php_fqcn_bases_cache",
         "_js_return_class_cache",
         "_module_variable_types",
@@ -625,6 +626,9 @@ class CallResolver:
         # recorded bases are its `on` types, read from its file once per pass.
         self._dart_mixin_memo: dict[str, bool] = {}
         self._php_cased_index: _PhpCasedIndex | None = None
+        # {ASCII-folded PHP namespace: the modules whose file declares it},
+        # built on first use: every class reference looks its namespace up.
+        self._php_namespace_modules: dict[str, list[str]] | None = None
         # {PHP class qn: the dotted-FQCN bases in `_subclass_map` that name
         # it}, built on first use.
         self._php_fqcn_bases_cache: dict[str, list[str]] | None = None
@@ -921,6 +925,7 @@ class CallResolver:
         # Or a re-parsed Python one assign other instance attributes.
         self._py_instance_attrs_memo.clear()
         self._php_cased_index = None
+        self._php_namespace_modules = None
         self._php_fqcn_bases_cache = None
         # A re-parsed TS file may declare a different return.
         self._js_return_class_cache.clear()
@@ -5530,12 +5535,9 @@ class CallResolver:
         namespace, separator, symbol = imported_path.rpartition(cs.SEPARATOR_DOT)
         if not separator or not namespace or not symbol:
             return None
-        wanted = _php_fold(namespace)
-        namespaces = self.import_processor.php_module_namespaces
         matches = [
             (module_qn, f"{module_qn}{cs.SEPARATOR_DOT}{symbol}")
-            for module_qn, declared in namespaces.items()
-            if _php_fold(declared) == wanted
+            for module_qn in self._php_modules_declaring(namespace)
         ]
         found: list[str] = []
         for module_qn, exact_qn in matches:
@@ -5579,6 +5581,15 @@ class CallResolver:
         if len(found) != 1:
             return None
         return found[0]
+
+    def _php_modules_declaring(self, namespace: str) -> list[str]:
+        if self._php_namespace_modules is None:
+            modules: dict[str, list[str]] = {}
+            declared = self.import_processor.php_module_namespaces
+            for module_qn, name in declared.items():
+                modules.setdefault(_php_fold(name), []).append(module_qn)
+            self._php_namespace_modules = modules
+        return self._php_namespace_modules.get(_php_fold(namespace), [])
 
     def _is_php_function_import(self, call_name: str, module_qn: str | None) -> bool:
         """Whether `call_name` arrived via `use function`, not a class `use`.

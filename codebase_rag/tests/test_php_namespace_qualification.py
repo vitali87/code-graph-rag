@@ -159,6 +159,7 @@ def test_an_ambiguous_namespace_target_resolves_to_nothing(tmp_path: Path) -> No
     from codebase_rag.parsers.call_resolver import CallResolver
 
     resolver = object.__new__(CallResolver)
+    resolver._php_namespace_modules = None
     resolver.import_processor = SimpleNamespace(
         php_module_namespaces={"proj.one": "App.Text", "proj.two": "App.Text"}
     )
@@ -202,6 +203,7 @@ def test_a_class_use_does_not_resolve_to_a_php_function(tmp_path: Path) -> None:
     from codebase_rag.parsers.call_resolver import CallResolver
 
     resolver = object.__new__(CallResolver)
+    resolver._php_namespace_modules = None
     resolver.type_inference = SimpleNamespace(module_qn_to_file_path={})
     resolver.import_processor = SimpleNamespace(
         php_module_namespaces={"proj.text": "App.Text"},
@@ -255,6 +257,7 @@ def test_a_call_through_a_use_function_alias_is_case_insensitive(
     from codebase_rag.parsers.call_resolver import CallResolver
 
     resolver = object.__new__(CallResolver)
+    resolver._php_namespace_modules = None
     resolver.type_inference = SimpleNamespace(module_qn_to_file_path={})
     resolver.import_processor = SimpleNamespace(
         php_module_namespaces={"proj.text": "App.Text"},
@@ -315,6 +318,7 @@ def test_a_fully_qualified_import_resolves(tmp_path: Path) -> None:
     from codebase_rag.parsers.call_resolver import CallResolver
 
     resolver = object.__new__(CallResolver)
+    resolver._php_namespace_modules = None
     resolver.type_inference = SimpleNamespace(module_qn_to_file_path={})
     resolver.import_processor = SimpleNamespace(
         php_module_namespaces={"proj.text": "App.Text"},
