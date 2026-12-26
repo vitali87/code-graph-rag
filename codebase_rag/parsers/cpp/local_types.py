@@ -484,12 +484,15 @@ def local_type_parent(type_node: Node) -> Node | None:
     return scopes[-1] if scopes else callable_node
 
 
-def in_local_type_member(node: Node, owner: Node) -> bool:
-    """True when `node` sits in a member function of a type written inside
-    `owner`: that member is its own caller, so the call is not `owner`'s."""
+def in_nested_callable(node: Node, owner: Node) -> bool:
+    """A nested lambda body or local class method owns its calls."""
     in_function = False
     current = node.parent
     while current is not None and current != owner:
+        if current.type == cs.TS_CPP_LAMBDA_EXPRESSION:
+            body = current.child_by_field_name(cs.FIELD_BODY)
+            if body is not None and body.start_byte <= node.start_byte < body.end_byte:
+                return True
         if current.type == cs.CppNodeType.FUNCTION_DEFINITION:
             in_function = True
         elif current.type == cs.TS_CPP_FIELD_DECLARATION_LIST and in_function:

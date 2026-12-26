@@ -3433,7 +3433,7 @@ class CallResolver:
         # reaches `Base::ping` through `Outer : Base` (CodeRabbit, PR #2948).
         # The first class scope declaring the name ends the walk. `this` is
         # the innermost class's object, so `this->ping()` stops there.
-        owner = self._enclosing_class(call.caller_qn)
+        owner = self._enclosing_class(call.caller_qn) or call.class_context
         while owner is not None:
             if definers := self._cpp_member_definers(owner, call.call_name):
                 method = self._cpp_unique_member_method(

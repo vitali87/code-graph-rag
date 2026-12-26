@@ -258,6 +258,7 @@ class _CallScanContext:
     alias_map: dict[str, str] | None = None
     # local -> (factory qn, whether the factory resolved exactly)
     factory_aliases: dict[str, tuple[str, bool]] | None = None
+    cpp_local_lambdas: dict[str, list[tuple[int, int, Node | None]]] | None = None
     cpp_local_aliases: dict[str, list[tuple[str, int, int]]] | None = None
     php_scope_classes: php_class_names.ScopeCache | None = None
     cpp_indirection: dict[str, int] | None = None
@@ -3343,13 +3344,11 @@ class CallProcessor:
             )
         calls = self._filter_calls_in_node(all_call_nodes, call_starts, func_node)
         if language == cs.SupportedLanguage.CPP:
-            # A member function of a type written in this body is its own
-            # caller; its calls are not also this function's (issue #2555).
-            # A lambda is no caller of its own, so its calls still count here.
+            # A nested local method or lambda has its own caller node.
             return [
                 call
                 for call in calls
-                if not cpp_local_types.in_local_type_member(call, func_node)
+                if not cpp_local_types.in_nested_callable(call, func_node)
             ]
         return calls
 
@@ -4841,6 +4840,10 @@ class CallProcessor:
     def _c_family_caller_func_name(
         self, func_node: Node, language: cs.SupportedLanguage, module_qn: str
     ) -> str | None:
+        if func_node.type == cs.TS_CPP_LAMBDA_EXPRESSION:
+            if loc := self._recorded_caller(func_node, module_qn):
+                return loc.qualified_name.rsplit(cs.SEPARATOR_DOT, 1)[-1]
+            return None
         # A macro-invocation artifact the ingest pass declined to register
         # (no class bears its name) must not become a call target either;
         # mirror ingest's decision via the recorded locations so the two
@@ -5106,6 +5109,8 @@ class CallProcessor:
         self, method_node: Node, language: cs.SupportedLanguage, module_qn: str
     ) -> str | None:
         if language in _C_FAMILY_LANGUAGES:
+            if method_node.type == cs.TS_CPP_LAMBDA_EXPRESSION:
+                return self._c_family_caller_func_name(method_node, language, module_qn)
             method_name = cpp_utils.extract_function_name(method_node)
         elif language == cs.SupportedLanguage.DART:
             # A factory_constructor_signature has no `name` field at all, so
@@ -6731,6 +6736,25 @@ class CallProcessor:
         call_nodes: list[Node] | None = None,
         call_name_cache: dict[int, str | None] | None = None,
     ) -> None:
+        if (
+            language == cs.SupportedLanguage.CPP
+            and caller_node.type == cs.TS_CPP_LAMBDA_EXPRESSION
+        ):
+            # The lexical class supplies static methods even for [].
+            # Instance fields still need a path to the enclosing object.
+            owner = caller_node.parent
+            while (
+                owner is not None and owner.type != cs.CppNodeType.FUNCTION_DEFINITION
+            ):
+                owner = owner.parent
+            loc = self._recorded_caller(owner, module_qn) if owner is not None else None
+            class_context = loc.container_qn if loc is not None else None
+            # Capture initializers run where the lambda is created.
+            body = caller_node.child_by_field_name(cs.FIELD_BODY)
+            if call_nodes is not None and body is not None:
+                call_nodes = [
+                    call for call in call_nodes if call.start_byte >= body.start_byte
+                ]
         local_var_types, span_bindings, cpp_spans = self._caller_local_types(
             caller_node, caller_qn, module_qn, language, class_context
         )
@@ -6936,12 +6960,25 @@ class CallProcessor:
         declaration windows."""
         if language not in _TYPED_LANGUAGES:
             return None, [], []
+        if (
+            language == cs.SupportedLanguage.CPP
+            and caller_node.type == cs.TS_CPP_LAMBDA_EXPRESSION
+            and cpp_utils.lambda_this_owner(caller_node) is None
+        ):
+            class_context = None
         try:
             local_var_types = (
                 self._resolver.type_inference.build_local_variable_type_map(
                     caller_node, module_qn, language, class_context
                 )
             )
+            if (
+                language == cs.SupportedLanguage.CPP
+                and caller_node.type == cs.TS_CPP_LAMBDA_EXPRESSION
+            ):
+                captured = CppTypeInferenceEngine().captured_object_types(caller_node)
+                for name, declared in captured.items():
+                    local_var_types.setdefault(name, declared)
             cpp_spans: list[tuple[int, int, str, str]] = []
             if language == cs.SupportedLanguage.CPP and local_var_types:
                 cpp_spans = self._bind_cpp_local_types(
@@ -7106,7 +7143,15 @@ class CallProcessor:
         # The class's fields are left out: that walk also meets the
         # parameters of the class's other member declarations.
         scopes: dict[str, list[tuple[int, int]]] = {}
-        if caller_type == cs.NodeLabel.METHOD:
+        if caller_node.type == cs.TS_CPP_LAMBDA_EXPRESSION and (
+            body := caller_node.child_by_field_name(cs.FIELD_BODY)
+        ):
+            for name in cpp_utils.cpp_enclosing_function_value_names(body):
+                scopes.setdefault(name, []).append((body.start_byte, body.end_byte))
+        if (
+            caller_type == cs.NodeLabel.METHOD
+            or caller_node.type == cs.TS_CPP_LAMBDA_EXPRESSION
+        ):
             engine = CppTypeInferenceEngine()
             for start, end, name, _ in engine.declaration_scopes(
                 caller_node, fields=False
@@ -8608,6 +8653,10 @@ class CallProcessor:
         call_name: str,
         call_var_types: dict[str, str] | None,
     ) -> tuple[str, str] | None:
+        if ctx.is_cpp and (
+            callback := self._cpp_local_lambda(ctx, call_node, call_name)
+        ):
+            return callback
         if (
             ctx.language == cs.SupportedLanguage.SCALA
             and (scala := self._resolve_scala_callee(ctx, call_node, call_name)).decided
@@ -10117,6 +10166,24 @@ class CallProcessor:
         if not callee_info and cs.SEPARATOR_DOT not in call_name:
             callee_info = self._bare_name_callee(ctx, call_node, call_name, callee_info)
         return callee_info
+
+    def _cpp_local_lambda(
+        self, ctx: _CallScanContext, call: Node, name: str
+    ) -> tuple[str, str] | None:
+        if not _has_no_receiver(call, ctx.language):
+            return None
+        if ctx.cpp_local_lambdas is None:
+            ctx.cpp_local_lambdas = CppTypeInferenceEngine().local_lambda_bindings(
+                ctx.caller_node
+            )
+        latest = -1
+        target: Node | None = None
+        for start, end, node in ctx.cpp_local_lambdas.get(name, ()):
+            if latest < start <= call.start_byte < end:
+                latest, target = start, node
+        if target is not None and (loc := self._recorded_caller(target, ctx.module_qn)):
+            return loc.label, loc.qualified_name
+        return None
 
     def _cpp_local_alias_callee(
         self, ctx: _CallScanContext, call_node: Node, call_name: str
