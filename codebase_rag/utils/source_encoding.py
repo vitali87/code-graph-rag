@@ -781,6 +781,16 @@ def python_source_view(
     return view, _declared_codec(source, path)
 
 
+def is_binary_source(source: bytes) -> bool:
+    """Whether `source` is binary content rather than source text.
+
+    Matches `decode_for_read`'s rule: a NUL byte marks binary content unless
+    the file opens with a UTF-16 or UTF-32 BOM (where NUL bytes are normal
+    wide-character padding).
+    """
+    return b"\x00" in source and _wide_bom(source) is None
+
+
 def grammar_bytes(
     source: bytes, language: cs.SupportedLanguage | None, path: Path
 ) -> bytes:

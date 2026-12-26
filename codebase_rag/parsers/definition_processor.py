@@ -34,7 +34,7 @@ from ..utils.path_utils import (
     declaration_extension,
     has_implementation_sibling,
 )
-from ..utils.source_encoding import grammar_bytes
+from ..utils.source_encoding import grammar_bytes, is_binary_source
 from .class_ingest import ClassIngestMixin
 from .constant_nodes import PendingConstantType, emit_declared_constants
 from .cpp import CppTypeInferenceEngine
@@ -988,6 +988,8 @@ class DefinitionProcessor(
         else:
             if source_bytes is None:
                 source_bytes = file_path.read_bytes()
+            if is_binary_source(source_bytes):
+                return None
             parser = queries[language].get(cs.KEY_PARSER)
             if parser is None:
                 logger.warning(f"No parser available for {language}")
