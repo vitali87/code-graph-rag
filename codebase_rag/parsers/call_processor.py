@@ -125,6 +125,13 @@ class _CallableFlowArg(NamedTuple):
     source_param: str
 
 
+class _CallableFlowSite(NamedTuple):
+    callee_qn: str
+    position: int
+    keyword: str
+    node: Node
+
+
 class _FactoryCall(NamedTuple):
     # A call `x(args)` where x was bound by `x = factory(...)`. Each returned
     # closure of factory receives args, so a callback argument flows into that
@@ -14544,42 +14551,86 @@ class CallProcessor:
         # bindings or an assignment to that slot anywhere in the subtree.
         if language not in _JS_TS_LANGUAGES or arg_node.type != cs.TS_IDENTIFIER:
             return None
-        js = self._resolver.type_inference.js_type_inference
         current = arg_node.parent
         while current is not None:
             if (
                 current.type in cs.JS_TS_FUNCTION_NODES
                 and name in js_ts_parameter_names(current)
             ):
-                declaration = js_ts_utils.enclosing_value_declaration(arg_node, name)
-                if (
-                    declaration is not None
-                    and current.start_byte <= declaration.start_byte < current.end_byte
-                ):
-                    return None
-                if js._js_bound_by_enclosing_callable(
-                    arg_node, name, language, current
-                ):
-                    return None
-                loc = self._recorded_caller(current, module_qn)
-                if loc is None or not loc.is_named:
-                    return None
-                reassigned = self._flow_bucket.capture_reassigned.get(
-                    loc.qualified_name
+                return self._captured_js_parameter_owner(
+                    arg_node, name, module_qn, language, current
                 )
-                if reassigned is None:
-                    reassigned = set()
-                    stack = [current]
-                    while stack:
-                        node = stack.pop()
-                        self._js_ts_record_reassigned(node, frozenset(), reassigned)
-                        stack.extend(node.named_children)
-                    self._flow_bucket.capture_reassigned[loc.qualified_name] = (
-                        reassigned
-                    )
-                return None if name in reassigned else loc.qualified_name
             current = current.parent
         return None
+
+    def _captured_js_parameter_owner(
+        self,
+        arg_node: Node,
+        name: str,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+        current: Node,
+    ) -> str | None:
+        js = self._resolver.type_inference.js_type_inference
+        declaration = js_ts_utils.enclosing_value_declaration(arg_node, name)
+        if (
+            declaration is not None
+            and current.start_byte <= declaration.start_byte < current.end_byte
+        ):
+            return None
+        if js._js_bound_by_enclosing_callable(arg_node, name, language, current):
+            return None
+        loc = self._recorded_caller(current, module_qn)
+        if loc is None or not loc.is_named:
+            return None
+        reassigned = self._capture_reassigned_names(current, loc.qualified_name)
+        return None if name in reassigned else loc.qualified_name
+
+    def _capture_reassigned_names(self, current: Node, owner_qn: str) -> set[str]:
+        reassigned = self._flow_bucket.capture_reassigned.get(owner_qn)
+        if reassigned is None:
+            reassigned = set()
+            stack = [current]
+            while stack:
+                node = stack.pop()
+                self._js_ts_record_reassigned(node, frozenset(), reassigned)
+                stack.extend(node.named_children)
+            self._flow_bucket.capture_reassigned[owner_qn] = reassigned
+        return reassigned
+
+    def _record_parameter_flow_arg(
+        self,
+        site: _CallableFlowSite,
+        arg_text: str,
+        caller_qn: str,
+        caller_params: frozenset[str],
+        module_qn: str,
+        language: cs.SupportedLanguage,
+    ) -> bool:
+        callee_qn, position, keyword_name, arg_node = site
+        if language in _JS_TS_LANGUAGES and arg_node.type == cs.TS_IDENTIFIER:
+            # The caller's scan may include a nested body's site. Find
+            # the actual lexical slot even when its name matches an
+            # outer declared parameter; a shadow/write must not flow
+            # the old binding into the inner callee.
+            if captured := self._captured_js_parameter(
+                arg_node, arg_text, module_qn, language
+            ):
+                self._flow_bucket.args.append(
+                    _CallableFlowArg(
+                        callee_qn, position, keyword_name, "", captured, arg_text
+                    )
+                )
+                return True
+            return arg_text in caller_params
+        if arg_node.type == cs.TS_PY_IDENTIFIER and arg_text in caller_params:
+            self._flow_bucket.args.append(
+                _CallableFlowArg(
+                    callee_qn, position, keyword_name, "", caller_qn, arg_text
+                )
+            )
+            return True
+        return False
 
     @_preserves_verdict
     def _collect_callable_flow(
@@ -14628,28 +14679,14 @@ class CallProcessor:
                     for _label, qn in passed
                 )
                 continue
-            if language in _JS_TS_LANGUAGES and arg_node.type == cs.TS_IDENTIFIER:
-                # The caller's scan may include a nested body's site. Find
-                # the actual lexical slot even when its name matches an
-                # outer declared parameter; a shadow/write must not flow
-                # the old binding into the inner callee.
-                if captured := self._captured_js_parameter(
-                    arg_node, arg_text, module_qn, language
-                ):
-                    self._flow_bucket.args.append(
-                        _CallableFlowArg(
-                            callee_qn, position, keyword_name, "", captured, arg_text
-                        )
-                    )
-                    continue
-                if arg_text in caller_params:
-                    continue
-            elif arg_node.type == cs.TS_PY_IDENTIFIER and arg_text in caller_params:
-                self._flow_bucket.args.append(
-                    _CallableFlowArg(
-                        callee_qn, position, keyword_name, "", caller_qn, arg_text
-                    )
-                )
+            if self._record_parameter_flow_arg(
+                _CallableFlowSite(callee_qn, position, keyword_name, arg_node),
+                arg_text,
+                caller_qn,
+                caller_params,
+                module_qn,
+                language,
+            ):
                 continue
             resolved = self._resolve_concrete_flow_arg(
                 arg_node,
