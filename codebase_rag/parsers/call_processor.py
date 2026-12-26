@@ -150,6 +150,13 @@ class _PassedCallback(NamedTuple):
     resolution: str
 
 
+class _ParamInvocation(NamedTuple):
+    # The parameter's binding scope and the caller that invokes it can differ
+    # when a named JS/TS closure captures an enclosing parameter.
+    owner_qn: str
+    site: PropertyDict
+
+
 class _FileCallableFlow:
     # One file's callable-flow records. Kept per file because the processor
     # outlives a pass: a re-walk must replace only that file's records, while
@@ -162,6 +169,7 @@ class _FileCallableFlow:
         "invocations",
         "passed",
         "param_callers",
+        "capture_reassigned",
     )
 
     def __init__(self) -> None:
@@ -173,7 +181,8 @@ class _FileCallableFlow:
         self.factory_calls: list[_FactoryCall] = []
         # (function, parameter) -> the edge site of each place this file's
         # function invokes that parameter: where a callback it receives runs.
-        self.invocations: dict[tuple[str, str], tuple[PropertyDict, ...]] = {}
+        self.invocations: dict[tuple[str, str], tuple[_ParamInvocation, ...]] = {}
+        self.capture_reassigned: dict[str, set[str]] = {}
         self.passed: list[_PassedCallback] = []
         # The callers whose parameter list this file's walk recorded in the
         # processor's shared table, which a deleted file must leave.
@@ -7166,7 +7175,7 @@ class CallProcessor:
             self._flow_param_names[caller_qn] = ordered_params
             self._flow_bucket.param_callers.add(caller_qn)
             caller_params = frozenset(ordered_params)
-            self._record_param_invocations(caller_node, caller_qn, language)
+            self._record_param_invocations(caller_node, caller_qn, module_qn, language)
             self._collect_returned_callables(
                 caller_node,
                 caller_qn,
@@ -14419,7 +14428,11 @@ class CallProcessor:
         return record
 
     def _record_param_invocations(
-        self, caller_node: Node, caller_qn: str, language: cs.SupportedLanguage
+        self,
+        caller_node: Node,
+        caller_qn: str,
+        module_qn: str,
+        language: cs.SupportedLanguage,
     ) -> None:
         # Only a function the registry marked as invoking a parameter is ever
         # the source of a callable-parameter edge, so no other body is scanned
@@ -14429,9 +14442,46 @@ class CallProcessor:
         invocations = callable_parameter_invocations(caller_node, language)
         for param_name, nodes in invocations.items():
             self._flow_bucket.invocations[(caller_qn, param_name)] = tuple(
-                {**node_site_properties(node), cs.KEY_VIA_PARAM: param_name}
+                _ParamInvocation(
+                    self._param_invocation_owner(
+                        node, caller_node, module_qn, language
+                    ),
+                    {**node_site_properties(node), cs.KEY_VIA_PARAM: param_name},
+                )
                 for node in nodes
             )
+
+    def _param_invocation_owner(
+        self,
+        call_node: Node,
+        binding_node: Node,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+    ) -> str:
+        # Keep parameter binding in the declaring scope. Only move the
+        # invocation source to an independently registered named closure.
+        # Anonymous callbacks retain the existing enclosing attribution.
+        if language not in _JS_TS_LANGUAGES:
+            return ""
+        current = call_node.parent
+        while current is not None and current != binding_node:
+            loc = self._recorded_caller(current, module_qn)
+            if loc is not None and loc.is_named:
+                return loc.qualified_name
+            current = current.parent
+        return ""
+
+    def _param_invocation_source(
+        self,
+        binding_source: tuple[str, str, str],
+        invocation: _ParamInvocation,
+    ) -> tuple[str, str, str] | None:
+        if not invocation.owner_qn:
+            return binding_source
+        kind = self._resolver.function_registry.get(invocation.owner_qn)
+        if kind not in (NodeType.FUNCTION, NodeType.METHOD):
+            return None
+        return (kind, cs.KEY_QUALIFIED_NAME, invocation.owner_qn)
 
     def _is_c_shadowed_arg(
         self, arg_node: Node, module_qn: str, language: cs.SupportedLanguage | None
@@ -14482,6 +14532,55 @@ class CallProcessor:
             call_point=arg_node.start_byte,
         )
 
+    def _captured_js_parameter(
+        self,
+        arg_node: Node,
+        name: str,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+    ) -> str | None:
+        # A parameter passed on from an indexed nested function still carries
+        # the declaring callable's slot. Do not guess across nearer lexical
+        # bindings or an assignment to that slot anywhere in the subtree.
+        if language not in _JS_TS_LANGUAGES or arg_node.type != cs.TS_IDENTIFIER:
+            return None
+        js = self._resolver.type_inference.js_type_inference
+        current = arg_node.parent
+        while current is not None:
+            if (
+                current.type in cs.JS_TS_FUNCTION_NODES
+                and name in js_ts_parameter_names(current)
+            ):
+                declaration = js_ts_utils.enclosing_value_declaration(arg_node, name)
+                if (
+                    declaration is not None
+                    and current.start_byte <= declaration.start_byte < current.end_byte
+                ):
+                    return None
+                if js._js_bound_by_enclosing_callable(
+                    arg_node, name, language, current
+                ):
+                    return None
+                loc = self._recorded_caller(current, module_qn)
+                if loc is None or not loc.is_named:
+                    return None
+                reassigned = self._flow_bucket.capture_reassigned.get(
+                    loc.qualified_name
+                )
+                if reassigned is None:
+                    reassigned = set()
+                    stack = [current]
+                    while stack:
+                        node = stack.pop()
+                        self._js_ts_record_reassigned(node, frozenset(), reassigned)
+                        stack.extend(node.named_children)
+                    self._flow_bucket.capture_reassigned[loc.qualified_name] = (
+                        reassigned
+                    )
+                return None if name in reassigned else loc.qualified_name
+            current = current.parent
+        return None
+
     @_preserves_verdict
     def _collect_callable_flow(
         self,
@@ -14529,7 +14628,23 @@ class CallProcessor:
                     for _label, qn in passed
                 )
                 continue
-            if arg_node.type == cs.TS_PY_IDENTIFIER and arg_text in caller_params:
+            if language in _JS_TS_LANGUAGES and arg_node.type == cs.TS_IDENTIFIER:
+                # The caller's scan may include a nested body's site. Find
+                # the actual lexical slot even when its name matches an
+                # outer declared parameter; a shadow/write must not flow
+                # the old binding into the inner callee.
+                if captured := self._captured_js_parameter(
+                    arg_node, arg_text, module_qn, language
+                ):
+                    self._flow_bucket.args.append(
+                        _CallableFlowArg(
+                            callee_qn, position, keyword_name, "", captured, arg_text
+                        )
+                    )
+                    continue
+                if arg_text in caller_params:
+                    continue
+            elif arg_node.type == cs.TS_PY_IDENTIFIER and arg_text in caller_params:
                 self._flow_bucket.args.append(
                     _CallableFlowArg(
                         callee_qn, position, keyword_name, "", caller_qn, arg_text
@@ -14588,26 +14703,26 @@ class CallProcessor:
 
     def _merged_param_invocations(
         self,
-    ) -> dict[tuple[str, str], tuple[PropertyDict, ...]]:
-        merged: dict[tuple[str, str], tuple[PropertyDict, ...]] = {}
+    ) -> dict[tuple[str, str], tuple[_ParamInvocation, ...]]:
+        merged: dict[tuple[str, str], tuple[_ParamInvocation, ...]] = {}
         for flow in self._callable_flow.values():
             merged.update(flow.invocations)
         return merged
 
     @staticmethod
     def _param_invocation_sites(
-        invocations: dict[tuple[str, str], tuple[PropertyDict, ...]],
+        invocations: dict[tuple[str, str], tuple[_ParamInvocation, ...]],
         func_qn: str,
         param_name: str,
-    ) -> tuple[PropertyDict, ...]:
+    ) -> tuple[_ParamInvocation, ...]:
         # A receiver whose walk recorded no invocation still invokes the
         # parameter (the registry says so): keep the edge, without a site and
         # so without `via_param`, which names the parameter at a recorded
         # invocation.
-        return invocations.get((func_qn, param_name)) or ({},)
+        return invocations.get((func_qn, param_name)) or (_ParamInvocation("", {}),)
 
     def _emit_passed_callbacks(
-        self, invocations: dict[tuple[str, str], tuple[PropertyDict, ...]]
+        self, invocations: dict[tuple[str, str], tuple[_ParamInvocation, ...]]
     ) -> None:
         # After the propagated bindings, so where both reach one site the
         # direct argument's own verdict is the one that stays (#1543 review).
@@ -14625,12 +14740,15 @@ class CallProcessor:
             ):
                 continue
             self._resolution = passed.resolution
-            for site in self._param_invocation_sites(
+            for invocation in self._param_invocation_sites(
                 invocations, source_qn, passed.param_name
             ):
-                self._emit_rel(
-                    passed.source_spec, passed.rel_type, passed.target_spec, site
-                )
+                if source := self._param_invocation_source(
+                    passed.source_spec, invocation
+                ):
+                    self._emit_rel(
+                        source, passed.rel_type, passed.target_spec, invocation.site
+                    )
 
     def _merged_returned_callables(self) -> dict[str, set[str]]:
         returned_callables: dict[str, set[str]] = defaultdict(set)
@@ -14753,7 +14871,7 @@ class CallProcessor:
     def _emit_callable_param_calls(
         self,
         bindings: dict[tuple[str, str], set[str]],
-        invocations: dict[tuple[str, str], tuple[PropertyDict, ...]],
+        invocations: dict[tuple[str, str], tuple[_ParamInvocation, ...]],
     ) -> None:
         registry = self._resolver.function_registry
         for func_qn, invoked in (
@@ -14766,11 +14884,17 @@ class CallProcessor:
             # the one whose variants a bound callable fans out over (#3954).
             with registry.in_language_of(func_qn):
                 for param_name in invoked:
-                    self._emit_bound_target_calls(
-                        source_spec,
-                        bindings.get((func_qn, param_name), ()),
-                        self._param_invocation_sites(invocations, func_qn, param_name),
-                    )
+                    for invocation in self._param_invocation_sites(
+                        invocations, func_qn, param_name
+                    ):
+                        if source := self._param_invocation_source(
+                            source_spec, invocation
+                        ):
+                            self._emit_bound_target_calls(
+                                source,
+                                bindings.get((func_qn, param_name), ()),
+                                (invocation.site,),
+                            )
 
     def _emit_bound_target_calls(
         self,
