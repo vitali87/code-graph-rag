@@ -93,6 +93,7 @@ from .rs import utils as rs_utils
 from .scala import utils as scala_utils
 from .sql_ddl import ddl_routine_references
 from .string_call import load_string_call_specs, string_call_target
+from .type_guards import dart_patterns
 from .type_inference import TypeInferenceEngine
 from .utils import (
     call_site_start,
@@ -2731,7 +2732,6 @@ _JsWalkFrame = (
     | _JsAfterBranch
     | _JsClearNames
 )
-_JS_SHORT_CIRCUIT_OPS = frozenset({"&&", "||", "??"})
 _JS_BRANCH_STMT_TYPES = frozenset({"if_statement", "switch_statement", "try_statement"})
 
 
@@ -6959,6 +6959,20 @@ class CallProcessor:
                 language,
                 local_var_types,
             )
+            if language == cs.SupportedLanguage.DART:
+                span_bindings.extend(
+                    (
+                        start,
+                        end,
+                        name,
+                        self._resolver.resolve_dart_written_type(written, module_qn)
+                        if written != cs.UNTYPED_SPAN_BINDING
+                        else written,
+                    )
+                    for start, end, name, written in dart_patterns(
+                        dart_utils.dart_body_node(caller_node) or caller_node
+                    )
+                )
         except Exception as e:
             # A walk that still fails on some shape costs this caller its local
             # types, not the file its calls: they resolve untyped (#3173).
@@ -12041,7 +12055,7 @@ class CallProcessor:
             ):
                 is_and = (
                     safe_decode_text(operand.child_by_field_name(cs.FIELD_OPERATOR))
-                    == "&&"
+                    == cs.JS_OPERATOR_LOGICAL_AND
                 )
                 left = operand.child_by_field_name(cs.FIELD_LEFT)
                 right = operand.child_by_field_name(cs.TS_FIELD_RIGHT)
@@ -17111,7 +17125,7 @@ class CallProcessor:
     ) -> bool:
         if (
             safe_decode_text(node.child_by_field_name("operator"))
-            not in _JS_SHORT_CIRCUIT_OPS
+            not in cs.JS_SHORT_CIRCUIT_OPERATORS
         ):
             return False
         left = node.child_by_field_name(cs.FIELD_LEFT)
