@@ -207,18 +207,47 @@ def enumerator_names(node: Node) -> set[str]:
 def local_enumerator_names(node: Node) -> set[str]:
     """Enumeration constants a function body declares before `node`, in the
     blocks around it: there they name a constant, never a function."""
-    names: set[str] = set()
+    around: list[Node] = []
     current = node.parent
-    while current is not None:
-        if current.type == cs.CppNodeType.FUNCTION_DEFINITION:
-            return names
-        for sibling in current.named_children:
-            if sibling.start_byte >= node.start_byte:
-                break
-            names |= enumerator_names(sibling)
+    while current is not None and current.type != cs.CppNodeType.FUNCTION_DEFINITION:
+        around.append(current)
         current = current.parent
     # At file scope: c_file_scope already holds every file-scope constant.
-    return set()
+    if current is None or not (declared := _enumerators_by_node(current)):
+        return set()
+    return {
+        name
+        for block in around
+        for sibling in block.named_children
+        if sibling.start_byte < node.start_byte
+        for name in declared.get(sibling.id, ())
+    }
+
+
+# Every identifier a body passes or stores asks, and most bodies declare no
+# constant, so one walk of the body answers for all of them. A body's
+# identifiers are read together: the last one is the one asked for again.
+@lru_cache(maxsize=1)
+def _enumerators_by_node(function: Node) -> dict[int, set[str]]:
+    """What `enumerator_names` finds in each node of `function`, by node id,
+    without the nodes where it finds nothing."""
+    by_node: dict[int, set[str]] = {}
+    stack = [function]
+    while stack:
+        current = stack.pop()
+        if current.type != cs.TS_ENUMERATOR:
+            stack.extend(current.named_children)
+            continue
+        names = enumerator_names(current)
+        holder: Node | None = current
+        while (
+            holder is not None
+            and holder.type != cs.CppNodeType.COMPOUND_STATEMENT
+            and holder.id != function.id
+        ):
+            by_node.setdefault(holder.id, set()).update(names)
+            holder = holder.parent
+    return by_node
 
 
 def _record_function_definition(
