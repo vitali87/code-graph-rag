@@ -51,10 +51,7 @@ Code-Graph-RAG parses a multi-language codebase with Tree-sitter, sharpened by c
 ## Latest News 🔥
 
 <!-- SECTION:latest_news -->
-- **Rust Engine Default**: Go is now indexed on the Rust engine by default.
-- **JS/TS Engine Preview**: JS/TS definitions are now read and extracted on the Rust engine under preview.
-- **Enhanced Error Handling**: Improved handling of various errors, including OS errors, trace input, and dependency installation.
-- **New Features**: Introduced support for self-hosted ArcadeDB and integration with gRPC clients and servicers.
+- **Feature Enhancements**: Added support for PHP framework routes, indexed structs and enums in Solidity, and introduced new features for graph and embeddings.
 <!-- /SECTION:latest_news -->
 
 See [NEWS.md](NEWS.md) for the full history.
