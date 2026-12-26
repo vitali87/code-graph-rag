@@ -88,6 +88,10 @@ A pull request that changes something a user can see must show it working, in th
 - **How to attach it:** embed it inline as a GitHub attachment, never committed. Reference the file in the body and let `gh` upload it: `gh pr create --attach ./after.png` or `gh pr edit <n> --attach ./after.png` (GitHub CLI 2.99 or later). A body line such as `![after](./after.png)` is rewritten to the uploaded `github.com/user-attachments` URL; without one the image is appended. By hand, drag or paste the file into the description.
 - **When nothing is visible:** an internal refactor, a test-only or CI-only change says so in one line instead, for example `No user-visible change: refactors the call resolver's cache key.`
 
+### Performance changes
+
+A pull request that makes cgr faster or smaller starts its title with `perf` or carries the `performance` label. Either one runs the **Performance** workflow, which indexes large pinned repositories, covering every language, with `main` and with the change, and checks that both build the same graph. Its summary page holds the table: put it in the description, slower rows included. One repository chosen for the change is not enough. A repository's run fails when the graphs differ; if the difference is intended, the change is not only a performance change, so say why each kind of line moved. [evals/README.md](evals/README.md#performance-suite--large-pinned-repositories) says how to run it by hand.
+
 ### Breaking changes
 
 A change that breaks existing setups (a new default, a removed option, a renamed setting) is announced in its release under "⚠️ Breaking changes". The text comes from the pull request:

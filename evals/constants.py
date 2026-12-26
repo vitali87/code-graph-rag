@@ -888,3 +888,86 @@ JARVIS_COLUMNS = ("category", "precision", "recall", "tp", "fp", "fn")
 JARVIS_HELP_CACHE = "Checkout of the dataset."
 JARVIS_HELP_OUT = "Where to write scores and diffs."
 JARVIS_HELP_CATEGORY = "Score one category only."
+
+
+# Performance suite (issue #1374): two cgr installs timed on large pinned
+# repositories, which between them hold every language cgr indexes.
+class PerfTier(StrEnum):
+    # Run on every performance pull request.
+    STANDARD = "standard"
+    # Too long for that: run weekly and on request.
+    LARGE = "large"
+
+
+class PerfStage(StrEnum):
+    INDEX = "index"
+    SYNC = "sync"
+    QUERY = "query"
+
+
+PERF_MANIFEST = "performance_repos.json"
+PERF_LAUNCHER = "performance_launcher.py"
+PERF_CACHE_DIRNAME = "cgr-performance-repos"
+PERF_DEFAULT_OUT = "evals/results/performance"
+PERF_DEFAULT_REPORT = "evals/results/performance/report.md"
+PERF_DEFAULT_CGR = "head=cgr"
+PERF_SIDE_SEPARATOR = "="
+PERF_DEFAULT_ROUNDS = 2
+# A sync or a query this short is timed several times a round.
+PERF_SHORT_COMMAND_S = 10
+PERF_SHORT_REPEATS = 3
+# An index over this is not run again for a second round.
+PERF_LONG_INDEX_S = 600
+# A repository over this is stopped and reported, so one that never ends
+# cannot use up the job's whole budget.
+PERF_TIMEOUT_S = 3600
+PERF_ERROR_CHARS = 2000
+PERF_DIFFERENCE_LINES = 40
+# How far apart two runs of the same code land on a shared CI machine.
+PERF_NOISE = 0.10
+# And with a single round, where nothing evens out which side went first: the
+# second has cost up to 12% more for it.
+PERF_NOISE_ONE_ROUND = 0.15
+PERF_SCRATCH_PREFIX = "cgr-performance-"
+PERF_START_ARGS = (
+    "-q",
+    "start",
+    "--update-graph",
+    "--no-embeddings",
+    "--no-start-stack",
+)
+PERF_EXPORT_ARGS = ("-q", "export", "-o")
+PERF_QUERY_ARGS = ("graph", "tests-reaching")
+PERF_ARG_REPO_PATH = "--repo-path"
+PERF_ARG_PROJECT_NAME = "--project-name"
+PERF_ARG_PROJECT = "--project"
+PERF_EXPORT_FILE = "export.json"
+PERF_LOG_FILE = "command.log"
+PERF_USAGE_FILE = "usage.json"
+PERF_RESULT_SUFFIX = ".json"
+
+PERF_TITLE = "## Performance suite"
+PERF_HEADER = (
+    "| Repository | Graph | Index CPU | Index memory | Repeat sync CPU "
+    "| `tests-reaching` CPU | Graphs |"
+)
+PERF_RULE = "|---|---|---|---|---|---|---|"
+PERF_OVERALL = "All repositories (geometric mean)"
+PERF_WORSE_MARK = "⚠ worse"
+PERF_BETTER_MARK = "✓ better"
+PERF_SAME_GRAPH = "identical"
+PERF_ONE_GRAPH = "one side only"
+PERF_DIFFERENT_GRAPH = "{count} lines differ"
+PERF_NO_VALUE = "-"
+PERF_ARROW = " → "
+PERF_LEGEND = "CPU time is the least of its rounds, memory the most."
+PERF_LEGEND_COMPARED = (
+    "Each cell is `{sides}`: CPU time is the least of its rounds, memory the most; "
+    "below 1.00x is better. "
+    f"Over {PERF_NOISE:.0%} either way is marked "
+    f"({PERF_BETTER_MARK}, {PERF_WORSE_MARK}), or {PERF_NOISE_ONE_ROUND:.0%} on a "
+    "repository with one round; less is within what two runs of the same code "
+    "differ by."
+)
+PERF_PROBLEMS_TITLE = "### Problems"
+PERF_DIFFERENCE_TITLE = "### `{name}`: lines only one graph has"

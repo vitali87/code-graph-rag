@@ -235,6 +235,53 @@ benchmark-table row. Measurement mechanics (graph-size accounting, JSON hop,
 row formatting, full-SHA pinning) are pinned by
 `codebase_rag/tests/test_indexing_bench.py`.
 
+## Performance suite — large pinned repositories
+
+Times two cgr installs against each other on large public repositories, pinned
+to exact commits in `evals/performance_repos.json`. Between them they hold
+every language cgr indexes. Each repository goes through what a user waits
+for, run by the `cgr` command itself on the embedded graph, without
+embeddings:
+
+| Stage | What runs |
+|---|---|
+| index | a first sync into an empty graph |
+| sync | a second sync with nothing to do |
+| query | `cgr graph tests-reaching` on the most called function |
+
+The two installs run on the same machine and take turns, and the report
+compares each side's least CPU time and highest memory over two rounds, or one
+when an index takes over ten minutes. A sync or query under ten seconds is timed
+three times a round. It fails when:
+
+- the two graphs are not the same, line for line, so a speedup that loses part
+  of the graph does not pass for one;
+- nothing was indexed of a language a repository is there for, as happens
+  without that language's grammar;
+- a command exits with an error, runs past the limit, or leaves no result.
+
+A slowdown does not fail it. A change over 10% either way is marked in the
+table; less is within what two runs of the same code differ by.
+
+```bash
+# one install, some repositories
+uv run python -m evals.performance run rails tokio
+# main against a change
+uv run python -m evals.performance run rails tokio \
+    --cgr base=../main/.venv/bin/cgr --cgr head=.venv/bin/cgr
+```
+
+Without names, `run` takes a whole tier. `--tier standard`, the default, is
+what every performance pull request runs (`.github/workflows/performance.yml`:
+a `perf` title or the `performance` label). `--tier large` holds the ones that
+take too long for that, the Linux kernel among them; it runs weekly, against
+`main` as it was a week before, and on request. The checkouts are kept in
+`~/.cache/cgr-performance-repos` and take several gigabytes for a tier.
+
+To add a repository, give it its release's commit, the languages it is there
+for and a tier. `codebase_rag/tests/test_performance_suite.py` fails when a
+language has no repository in the `standard` tier.
+
 ## Incremental update — incremental vs clean re-index
 
 Answers a correctness question the other layers cannot: after cgr re-indexes only

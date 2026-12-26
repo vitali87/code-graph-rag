@@ -1,0 +1,179 @@
+# Performance suite (evals/performance.py, issue #1374).
+#
+# Indexes large pinned repositories (evals/performance_repos.json) with the
+# base and with the change, on the same machine and taking turns, and reports
+# CPU time, memory and whether both built the same graph. The table is the
+# run's summary page.
+#
+# A performance pull request (a `perf` title or the `performance` label) runs
+# the `standard` repositories, which hold every language cgr indexes. The
+# `large` ones take hours, so they run weekly, against main as it was a week
+# before, and on request.
+
+name: Performance
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled]
+  schedule:
+    - cron: "17 3 * * 6"
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "What to compare with: a branch, tag or commit"
+        default: main
+      tier:
+        description: "Which repositories to index"
+        type: choice
+        options: [standard, large]
+        default: standard
+
+permissions:
+  contents: read
+
+concurrency:
+  # A new push to a pull request supersedes its running comparison.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TIER: ${{ github.event_name == 'schedule' && 'large' || inputs.tier || 'standard' }}
+
+jobs:
+  repositories:
+    name: Choose the repositories
+    # A label event counts only when it is this label that was added: any
+    # other would run the suite again on the same commit.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && github.event.label.name == 'performance') ||
+      (github.event.action != 'labeled' &&
+       (startsWith(github.event.pull_request.title, 'perf') ||
+        contains(github.event.pull_request.labels.*.name, 'performance')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      names: ${{ steps.choose.outputs.names }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the tier's repositories
+        id: choose
+        run: |
+          names=$(jq -c --arg tier "$TIER" \
+            '[.[] | select(.tier == $tier) | .name]' evals/performance_repos.json)
+          echo "names=$names" >> "$GITHUB_OUTPUT"
+
+  measure:
+    name: Measure ${{ matrix.name }}
+    needs: repositories
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      # Leaves runners for every other pull request's checks.
+      max-parallel: 6
+      matrix:
+        name: ${{ fromJSON(needs.repositories.outputs.names) }}
+    steps:
+      - name: Checkout the change
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: head
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A pull request is checked out merged into its base, so the merge's
+      # first parent is the base without the change and nothing else.
+      - name: Checkout the base
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ inputs.base }}
+        run: |
+          case "$EVENT" in
+            pull_request) base=$(git -C head rev-parse 'HEAD^1') ;;
+            schedule) base=$(git -C head rev-list -1 --before='7 days ago' HEAD) ;;
+            *) base=$(git -C head rev-parse --verify --quiet "origin/$BASE^{commit}" ||
+                 git -C head rev-parse --verify "$BASE^{commit}") ;;
+          esac
+          git -C head worktree add --detach ../base "$base"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: head/uv.lock
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      # Every tier's extra on both sides: a side without one skips its
+      # languages' files and looks fast.
+      - name: Install both sides
+        run: |
+          for side in base head; do
+            uv sync --directory "$side" --extra treesitter-full --extra ast-grep
+          done
+
+      - name: Measure
+        working-directory: head
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          uv run --no-sync python -m evals.performance run "$NAME" \
+            --cgr base=../base/.venv/bin/cgr --cgr head=.venv/bin/cgr \
+            --timeout 9000 --out results
+
+      - name: Upload the result
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: performance-${{ matrix.name }}
+          path: head/results/${{ matrix.name }}.json
+          if-no-files-found: ignore
+
+  report:
+    name: Performance Report
+    needs: [repositories, measure]
+    if: ${{ !cancelled() && needs.repositories.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Download the results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: performance-*
+          path: results
+          merge-multiple: true
+
+      # A repository whose job died left no result, so the report is told
+      # which ones to expect.
+      - name: Report
+        env:
+          NAMES: ${{ needs.repositories.outputs.names }}
+        run: |
+          uv sync
+          mkdir -p results
+          mapfile -t expected < <(jq -r '.[]' <<< "$NAMES")
+          status=0
+          find results -name '*.json' -print0 | sort -z |
+            xargs -0 uv run --no-sync python -m evals.performance report \
+              --out report.md --expect "${expected[@]}" -- || status=$?
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
