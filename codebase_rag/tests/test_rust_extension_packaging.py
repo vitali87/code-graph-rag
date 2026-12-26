@@ -72,12 +72,13 @@ def _toml(path: Path) -> dict:
 
 def _workflow_targets() -> set[str]:
     jobs = yaml.safe_load(WHEELS_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-    matrices = {
-        entry["target"]
-        for job in ("linux", "macos")
-        for entry in jobs[job]["strategy"]["matrix"]["include"]
+    linux = jobs["linux"]["strategy"]["matrix"]["include"]
+    macos = jobs["macos"]["strategy"]["matrix"]["target"]
+    return {
+        *(entry["target"] for entry in linux),
+        *macos,
+        jobs["windows"]["name"].removeprefix("Wheel "),
     }
-    return matrices | {jobs["windows"]["name"].removeprefix("Wheel ")}
 
 
 def _path_crates() -> list[Path]:
@@ -295,6 +296,17 @@ def test_only_the_linker_strips_a_macos_wheel() -> None:
     assert build < checked < upload
 
 
+def test_intel_macos_wheel_is_built_only_for_publication() -> None:
+    jobs = yaml.safe_load(WHEELS_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    macos = jobs["macos"]
+    assert macos["runs-on"] == "macos-15"
+    matrix = macos["strategy"]["matrix"]
+    assert matrix["channel"] == ["${{ inputs.ref && 'release' || 'ci' }}"]
+    assert matrix["exclude"] == [{"channel": "ci", "target": "x86_64-apple-darwin"}]
+    publish = yaml.safe_load(PUBLISH_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    assert publish["rust-wheels"]["with"]["ref"]
+
+
 def test_each_macos_wheel_is_tested_on_its_own_architecture() -> None:
     jobs = yaml.safe_load(WHEELS_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     tested = {
@@ -302,7 +314,4 @@ def test_each_macos_wheel_is_tested_on_its_own_architecture() -> None:
         for entry in jobs["test"]["strategy"]["matrix"]["include"]
         if entry["wheel"].endswith("-apple-darwin")
     }
-    assert tested == {
-        "aarch64-apple-darwin": "macos-15",
-        "x86_64-apple-darwin": "macos-15-intel",
-    }
+    assert tested == {"aarch64-apple-darwin": "macos-15"}

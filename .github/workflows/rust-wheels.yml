@@ -142,13 +142,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: aarch64-apple-darwin
-            deployment-target: "11.0"
-          - target: x86_64-apple-darwin
-            deployment-target: "10.13"
+        # Only publish.yml supplies a ref. PyPI still needs the Intel wheel,
+        # which the Apple Silicon host can cross-compile during a release.
+        channel: ["${{ inputs.ref && 'release' || 'ci' }}"]
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+        exclude:
+          - channel: ci
+            target: x86_64-apple-darwin
     env:
-      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.deployment-target }}
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.target == 'x86_64-apple-darwin' && '10.13' || '11.0' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -244,8 +246,8 @@ jobs:
           path: dist/*.whl
           retention-days: 7
 
-  # Each wheel is installed in place of the source build and checked by the
-  # suites that compare every Rust path with its Python twin.
+  # Compare the installed wheels with Python on native CI hosts. The
+  # release-only Intel Mac wheel gets the Mach-O check above.
   test:
     name: Test ${{ matrix.wheel }} on ${{ matrix.os }}
     needs: [linux, macos, windows]
@@ -262,8 +264,6 @@ jobs:
             wheel: aarch64-unknown-linux-gnu
           - os: macos-15
             wheel: aarch64-apple-darwin
-          - os: macos-15-intel
-            wheel: x86_64-apple-darwin
           - os: windows-latest
             runner: *windows-runner
             wheel: x86_64-pc-windows-msvc
