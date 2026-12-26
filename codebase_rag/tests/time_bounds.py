@@ -5,6 +5,11 @@
 # while still failing a real deadlock.
 HANDOFF_TIMEOUT_S = 30.0
 
+# Wall-clock limit for a workflow step run through `bash` (issue #3673). Git for
+# Windows' bash can take well over 15 s to start under parallel xdist on the
+# Windows runners; a step that really hangs still fails, just later.
+STEP_TIMEOUT_S = 60.0
+
 _COVERAGE_CPU_MULTIPLIER = 3
 
 

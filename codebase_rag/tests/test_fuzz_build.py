@@ -17,6 +17,7 @@ import pytest
 import yaml
 
 from codebase_rag import constants as cs
+from codebase_rag.tests.time_bounds import STEP_TIMEOUT_S
 
 ROOT = Path(__file__).resolve().parents[2]
 FUZZ_DIR = ROOT / "fuzz"
@@ -458,7 +459,7 @@ def test_per_target_selection_script_filters_and_fails_on_missing_target(
                 capture_output=True,
                 text=True,
                 encoding=cs.ENCODING_UTF8,
-                timeout=60,
+                timeout=STEP_TIMEOUT_S,
                 check=False,
             )
             after = {p.name for p in build_out.iterdir()}
@@ -671,7 +672,7 @@ def _find(tmp_path: Path, tree: Path, listings: dict[str, str]) -> list[str]:
         capture_output=True,
         text=True,
         encoding=cs.ENCODING_UTF8,
-        timeout=60,
+        timeout=STEP_TIMEOUT_S,
         check=False,
     )
     assert result.returncode == 0, result.stderr
@@ -765,7 +766,7 @@ def test_an_empty_corpus_is_packed_the_way_cifuzz_reads_one(tmp_path: Path) -> N
         capture_output=True,
         text=True,
         encoding=cs.ENCODING_UTF8,
-        timeout=60,
+        timeout=STEP_TIMEOUT_S,
         check=False,
     )
     assert result.returncode == 0, result.stderr
