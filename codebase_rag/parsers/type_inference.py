@@ -1788,39 +1788,66 @@ class TypeInferenceEngine:
         return self._walk_rust_hops(fn_type, segments[2:], module_qn)
 
     def _walk_rust_hops(
-        self, current_type: str | None, hops: list[str], module_qn: str
+        self,
+        current_type: str | None,
+        hops: list[str],
+        module_qn: str,
+        *,
+        calls: list[bool] | None = None,
+        scoped: Callable[[str], str | None] | None = None,
     ) -> str | None:
         # Inner type of the guard-wrapped field just hopped through, pending a guard
         # accessor to unwrap it (None otherwise).
         guard_inner: str | None = None
-        for hop in hops:
+        for i, hop in enumerate(hops):
+            called = calls[i] if calls is not None else None
             if current_type is None:
                 return None
-            if guard_inner is not None and hop in cs.RS_GUARD_ACCESSORS:
+            outer, _, payload = current_type.partition(cs.CHAR_ANGLE_OPEN)
+            if payload.endswith(cs.CHAR_ANGLE_CLOSE):
+                if outer in cs.RS_GUARD_WRAPPERS:
+                    guard_inner = payload[:-1]
+                elif (
+                    outer in cs.RS_RESULT_WRAPPERS
+                    and called is not False
+                    and hop in cs.RS_RESULT_UNWRAP_METHODS
+                ):
+                    current_type = payload[:-1]
+                    continue
+            if (
+                called is not False
+                and guard_inner is not None
+                and hop in cs.RS_GUARD_METHODS.get(outer, ())
+            ):
                 current_type, guard_inner = guard_inner, None
                 continue
             guard_inner = None
-            # A bare guard-wrapper type not immediately guard-accessed can't
-            # continue: its inner is only reachable at runtime, unrecoverable from
-            # the bare name. Bail so the trie fallback resolves the downstream call
-            # (matching a direct wrapper-method call).
-            if current_type in cs.RS_GUARD_WRAPPERS:
+            if outer in cs.RS_GUARD_WRAPPERS:
                 return None
-            class_qn = self._resolve_rust_type_qn(current_type, module_qn)
-            step = self._rust_member_hop(current_type, class_qn, hop)
+            local = (
+                scoped(current_type)
+                if scoped is not None and current_type.isidentifier()
+                else None
+            )
+            class_qn = local or self._resolve_rust_type_qn(current_type, module_qn)
+            step = self._rust_member_hop(current_type, class_qn, hop, called=called)
             if step is None:
                 return None
             current_type, guard_inner = step
         return current_type
 
     def _rust_member_hop(
-        self, current_type: str, class_qn: str, hop: str
+        self, current_type: str, class_qn: str, hop: str, *, called: bool | None = None
     ) -> tuple[str, str | None] | None:
         # One field-type -> method-return -> identity hop off `class_qn`: the
         # type it yields, plus the inner type of a guard-wrapped field for a
         # guard accessor to unwrap next. None when the hop names nothing known.
-        if field_type := self.class_field_types.get(class_qn, {}).get(hop):
+        if called is not True and (
+            field_type := self.class_field_types.get(class_qn, {}).get(hop)
+        ):
             return field_type, self.class_field_guard_inner.get(class_qn, {}).get(hop)
+        if called is False:
+            return None
         next_type = self.method_return_types.get(f"{class_qn}{cs.SEPARATOR_DOT}{hop}")
         if next_type:
             # A method returning its own type (`fn new() -> Get`) keeps the
@@ -2159,7 +2186,12 @@ class TypeInferenceEngine:
                 return self.go_type_inference.build_local_variable_type_map(caller_node)
             case cs.SupportedLanguage.RUST:
                 return self.rust_type_inference.build_local_variable_type_map(
-                    caller_node
+                    caller_node,
+                    constructor_return=lambda owner, method: (
+                        self.method_return_types.get(
+                            f"{self._resolve_rust_type_qn(owner, module_qn)}{cs.SEPARATOR_DOT}{method}"
+                        )
+                    ),
                 )
             case cs.SupportedLanguage.CPP:
                 return self.cpp_type_inference.build_local_variable_type_map(
