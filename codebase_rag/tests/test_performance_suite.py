@@ -415,6 +415,27 @@ def test_a_slower_repository_is_pointed_out_and_noise_is_not() -> None:
     assert not any(ec.PERF_WORSE_MARK in row for row in rows)
 
 
+@pytest.mark.parametrize(
+    ("rounds", "head", "mark"),
+    [
+        (2, 11.2, ec.PERF_WORSE_MARK),
+        (2, 8.8, ec.PERF_BETTER_MARK),
+        (1, 11.2, None),
+        (1, 8.8, None),
+        (1, 12.0, ec.PERF_WORSE_MARK),
+        (1, 8.0, ec.PERF_BETTER_MARK),
+    ],
+)
+def test_one_round_must_differ_by_more_to_be_marked(
+    rounds: int, head: float, mark: str | None
+) -> None:
+    # One round has one order, and going second alone has cost 9 to 12%.
+    report = perf.report([_result("demo", [10.0] * rounds, [head] * rounds)])
+    row = next(line for line in report.splitlines() if "`demo`" in line)
+    marks = {m for m in (ec.PERF_WORSE_MARK, ec.PERF_BETTER_MARK) if m in row}
+    assert marks == ({mark} if mark else set())
+
+
 def test_memory_is_compared_by_its_highest_round() -> None:
     # A machine short of memory compresses some of a process's, which reads
     # lower than what it needs: one version of the code peaked at 711 MiB in

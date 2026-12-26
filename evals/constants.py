@@ -925,6 +925,9 @@ PERF_ERROR_CHARS = 2000
 PERF_DIFFERENCE_LINES = 40
 # How far apart two runs of the same code land on a shared CI machine.
 PERF_NOISE = 0.10
+# And with a single round, where nothing evens out which side went first: the
+# second has cost up to 12% more for it.
+PERF_NOISE_ONE_ROUND = 0.15
 PERF_SCRATCH_PREFIX = "cgr-performance-"
 PERF_START_ARGS = (
     "-q",
@@ -960,9 +963,11 @@ PERF_ARROW = " → "
 PERF_LEGEND = "CPU time is the least of its rounds, memory the most."
 PERF_LEGEND_COMPARED = (
     "Each cell is `{sides}`: CPU time is the least of its rounds, memory the most; "
-    "below 1.00x is better. Over 10% either way is marked "
-    f"({PERF_BETTER_MARK}, {PERF_WORSE_MARK}); less is within what two runs of "
-    "the same code differ by."
+    "below 1.00x is better. "
+    f"Over {PERF_NOISE:.0%} either way is marked "
+    f"({PERF_BETTER_MARK}, {PERF_WORSE_MARK}), or {PERF_NOISE_ONE_ROUND:.0%} on a "
+    "repository with one round; less is within what two runs of the same code "
+    "differ by."
 )
 PERF_PROBLEMS_TITLE = "### Problems"
 PERF_DIFFERENCE_TITLE = "### `{name}`: lines only one graph has"

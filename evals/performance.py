@@ -391,16 +391,26 @@ def _figure(
     return min((sample["cpu_s"] for sample in samples), default=None)
 
 
-def _compared(values: Sequence[float | None], unit: str) -> tuple[str, float | None]:
+def _noise(result: PerfResult) -> float:
+    rounds = min(
+        len(side["samples"].get(ec.PerfStage.INDEX.value, []))
+        for side in result["sides"].values()
+    )
+    return ec.PERF_NOISE if rounds > 1 else ec.PERF_NOISE_ONE_ROUND
+
+
+def _compared(
+    values: Sequence[float | None], unit: str, noise: float
+) -> tuple[str, float | None]:
     """A cell's text and, with a value on both sides, the ratio in it."""
     texts = [ec.PERF_NO_VALUE if v is None else f"{v:.1f}{unit}" for v in values]
     if len(values) != 2 or not values[0] or not values[1]:
         return ec.PERF_ARROW.join(texts), None
     ratio = values[1] / values[0]
     mark = ""
-    if ratio > 1 + ec.PERF_NOISE:
+    if ratio > 1 + noise:
         mark = f" {ec.PERF_WORSE_MARK}"
-    elif ratio < 1 - ec.PERF_NOISE:
+    elif ratio < 1 - noise:
         mark = f" {ec.PERF_BETTER_MARK}"
     return f"{ec.PERF_ARROW.join(texts)} ({ratio:.2f}x){mark}", ratio
 
@@ -435,7 +445,7 @@ def report(results: Sequence[PerfResult], missing: Sequence[str] = ()) -> str:
         ]
         for column, (stage, field, unit) in enumerate(_COLUMNS):
             values = [_figure(result, label, stage, field) for label in labels]
-            text, ratio = _compared(values, unit)
+            text, ratio = _compared(values, unit, _noise(result))
             cells.append(text)
             if ratio is not None:
                 ratios[column].append(ratio)
