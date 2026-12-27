@@ -946,7 +946,7 @@ class CallResolver:
         if self.function_registry.get(name) == cs.NodeLabel.CLASS:
             return [name]
         written = name.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
-        spelling = self._dealias_type(written)
+        spelling = self._cpp_dealiased(written, module_qn)
         local = f"{module_qn}{cs.SEPARATOR_DOT}{spelling}"
         if self.function_registry.get(local) == cs.NodeLabel.CLASS:
             return [local]
@@ -975,18 +975,41 @@ class CallResolver:
         `FunctionCall` in `namespace frontend` is no `yul::FunctionCall`."""
         if len(classes) < 2:
             return classes
+        return [
+            qn for qn in classes if self._cpp_can_name(qn, spelling, module_qn)
+        ] or classes
+
+    def _cpp_can_name(self, class_qn: str, spelling: str, module_qn: str) -> bool:
+        owner = module_qn_for_entity(
+            class_qn, self.type_inference.module_qn_to_file_path
+        )
+        path = class_qn.removeprefix(owner or "").removesuffix(spelling)
+        return path.strip(cs.SEPARATOR_DOT) in self._cpp_reachable(module_qn)
+
+    def _cpp_reachable(self, module_qn: str) -> frozenset[str]:
         if (reachable := self._cpp_namespaces.get(module_qn)) is None:
             root = self._cached_module_root(module_qn)
             reachable = reachable_namespaces(root) if root else frozenset()
             self._cpp_namespaces[module_qn] = reachable
+        return reachable
+
+    def _cpp_dealiased(self, written: str, module_qn: str) -> str:
+        """What the alias `written` stands for, unless it is no alias here.
+
+        `using Statement = std::variant<...>;` in `namespace yul` says nothing
+        about the `Statement` a file in `namespace frontend` includes.
+        """
+        spelling = self._dealias_type(written)
+        if spelling == written or cs.SEPARATOR_DOT in written:
+            return spelling
         paths = self.type_inference.module_qn_to_file_path
-        nameable = []
-        for class_qn in classes:
-            module = module_qn_for_entity(class_qn, paths) or ""
-            path = class_qn.removeprefix(module).removesuffix(spelling)
-            if path.strip(cs.SEPARATOR_DOT) in reachable:
-                nameable.append(class_qn)
-        return nameable or classes
+        unit = self._cpp_unit(module_qn)
+        is_class = any(
+            module_qn_for_entity(qn, paths) in unit
+            and self._cpp_can_name(qn, written, module_qn)
+            for qn in self._cpp_classes_ending(written)
+        )
+        return written if is_class else spelling
 
     def _cpp_type_spellings(self, written: str, spelling: str) -> list[str]:
         # A nested class named through an alias (e.g. Table::Iterator

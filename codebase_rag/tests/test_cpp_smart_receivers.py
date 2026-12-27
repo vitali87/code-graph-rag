@@ -277,3 +277,53 @@ int plain(Gadget* items) { return items[1].draw(); }
             ("plain", "Gadget"),
         )
     )
+
+
+def test_a_chained_call_reaches_the_class_the_inner_call_returns(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _write(
+        temp_repo,
+        "panel.hpp",
+        """#pragma once
+#include "widgets.hpp"
+class Panel {
+public:
+  Widget& first() { return held; }
+  Gadget* second() { return nullptr; }
+  std::unique_ptr<Widget> const& owned() { return kept; }
+  Panel& self() { return *this; }
+  std::string label() { return {}; }
+  int inside() { return this->second()->draw(); }
+  Widget held;
+  std::unique_ptr<Widget> kept;
+};
+struct Frame { Panel panel; };
+namespace other { using Gadget = std::vector<int>; using Panel = int; }
+""",
+    )
+    calls = _calls(
+        temp_repo,
+        mock_ingestor,
+        """#include "panel.hpp"
+int reference(Panel& p) { return p.first().draw(); }
+int pointer(Panel* p) { return p->second()->draw(); }
+int smart(Panel& p) { return p.owned()->draw(); }
+int longer(Panel& p) { return p.self().self().second()->draw(); }
+int member(Frame& f) { return f.panel.self().first().draw(); }
+int field(Panel& p) { return p.self().held.draw(); }
+void outside(Panel& p) { p.label().reset(); }
+""",
+    )
+    assert calls == Counter(
+        (name, owner + ".draw", cs.EdgeResolution.EXACT)
+        for name, owner in (
+            ("inside", "Gadget"),
+            ("reference", "Widget"),
+            ("pointer", "Gadget"),
+            ("smart", "Widget"),
+            ("longer", "Gadget"),
+            ("member", "Widget"),
+            ("field", "Widget"),
+        )
+    )

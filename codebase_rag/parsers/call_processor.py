@@ -990,7 +990,9 @@ class _CppReceivers:
             return None
         return self.resolver.cpp_field_type(owner, name, self.module_qn)
 
-    def method(self, owner: str, name: str, call: Node) -> str | None:
+    def method(self, owner: str | None, name: str, call: Node) -> str | None:
+        if (owner := owner or self.class_context) is None:
+            return None
         return self.resolver.cpp_method_result(
             owner, name, self.module_qn, partial(self.takes, call)
         )

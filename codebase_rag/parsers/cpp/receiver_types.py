@@ -28,8 +28,11 @@ class ReceiverLookup(Protocol):
     def field(self, owner: str | None, name: str) -> str | None:
         """The type of a data member; of the class around it without `owner`."""
 
-    def method(self, owner: str, name: str, call: Node) -> str | None:
-        """What a member function of `owner` returns for this call."""
+    def method(self, owner: str | None, name: str, call: Node) -> str | None:
+        """What a member function returns for this call.
+
+        One of `owner`, or of the class around the call without it.
+        """
 
     def indexed(self, collection: str, base: Node) -> str | None:
         """What `base[i]` is, a `collection` that is no standard container."""
@@ -46,7 +49,7 @@ def element_type(type_name: str | None, containers: frozenset[str]) -> str | Non
 def expression_type(
     expr: Node | None, types: NameTypes, lookup: ReceiverLookup, depth: int = 0
 ) -> str | None:
-    """The type produced by a constructor, factory or standard accessor."""
+    """The type of a name, a member, or what a call returns."""
     if expr is None or depth >= cs.MAX_RECEIVER_CHAIN_HOPS:
         return None
     match expr.type:
@@ -66,6 +69,8 @@ def expression_type(
             return element_type(operand, cs.CPP_STD_INDIRECT) or operand
         case cs.TS_CPP_CALL_EXPRESSION:
             return _call_type(expr, types, lookup, depth)
+        case cs.TS_CPP_FIELD_EXPRESSION:
+            return _member_type(expr, types, lookup, depth)
     return None
 
 
@@ -76,37 +81,49 @@ def _call_type(
     if func is None:
         return None
     if func.type == cs.TS_CPP_FIELD_EXPRESSION:
-        return _accessor_result(call, func, types, lookup, depth)
+        return _method_result(call, func, types, lookup, depth)
     if func.type == cs.TS_IDENTIFIER and safe_decode_text(func) in types:
         # A call through a local can hide a same-named factory.
         return None
     return utils.std_receiver_type(func) or lookup.factory(call)
 
 
-def _accessor_result(
+def _method_result(
     call: Node, func: Node, types: NameTypes, lookup: ReceiverLookup, depth: int
 ) -> str | None:
     method = safe_decode_text(func.child_by_field_name(cs.FIELD_FIELD))
-    if method not in _ACCESSORS:
+    base = func.child_by_field_name(cs.TS_FIELD_ARGUMENT)
+    if not method or base is None:
         return None
-    obj = expression_type(
-        func.child_by_field_name(cs.TS_FIELD_ARGUMENT), types, lookup, depth + 1
-    )
-    if safe_decode_text(func.child_by_field_name(cs.FIELD_OPERATOR)) == (
+    if base.type == cs.CppNodeType.THIS:
+        return lookup.method(None, method, call)
+    obj = expression_type(base, types, lookup, depth + 1)
+    if obj is None:
+        return None
+    payload = element_type(obj, cs.CPP_STD_INDIRECT)
+    if payload and safe_decode_text(func.child_by_field_name(cs.FIELD_OPERATOR)) == (
         cs.CPP_MEMBER_ARROW
-    ) and (payload := element_type(obj, cs.CPP_STD_INDIRECT)):
+    ):
         # `p->get()` calls the payload's own `get`, `p.get()` the wrapper's.
         return lookup.method(payload, method, call)
+    if method in _ACCESSORS and cs.CHAR_ANGLE_OPEN in obj:
+        return _accessor_result(obj, method)
+    return lookup.method(obj, method, call)
+
+
+def _accessor_result(wrapper: str, method: str) -> str | None:
     if method == cs.CPP_SMART_GET:
-        return element_type(obj, cs.CPP_STD_SMART_POINTERS)
+        return element_type(wrapper, cs.CPP_STD_SMART_POINTERS)
     if method == cs.FIELD_VALUE:
-        return element_type(obj, frozenset({cs.CPP_STD_OPTIONAL}))
-    if payload := element_type(obj, frozenset({cs.CPP_STD_WEAK_POINTER})):
+        return element_type(wrapper, frozenset({cs.CPP_STD_OPTIONAL}))
+    if payload := element_type(wrapper, frozenset({cs.CPP_STD_WEAK_POINTER})):
         return f"{cs.CPP_STD_SHARED_POINTER}<{payload}>"
     return None
 
 
-def _member_type(expr: Node, types: NameTypes, lookup: ReceiverLookup) -> str | None:
+def _member_type(
+    expr: Node, types: NameTypes, lookup: ReceiverLookup, depth: int = 0
+) -> str | None:
     base = expr.child_by_field_name(cs.TS_FIELD_ARGUMENT)
     field = safe_decode_text(expr.child_by_field_name(cs.FIELD_FIELD))
     if not field or base is None:
@@ -114,7 +131,7 @@ def _member_type(expr: Node, types: NameTypes, lookup: ReceiverLookup) -> str | 
     if base.type == cs.CppNodeType.THIS:
         # A parameter or a local hides `item`, never `this->item`.
         return lookup.field(None, field)
-    if owner := expression_type(base, types, lookup):
+    if owner := expression_type(base, types, lookup, depth + 1):
         return lookup.field(element_type(owner, cs.CPP_STD_INDIRECT) or owner, field)
     return None
 
