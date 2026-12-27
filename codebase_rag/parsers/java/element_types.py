@@ -114,10 +114,14 @@ def _bindings_at(scope: ASTNode, child: ASTNode) -> Iterator[_Binding]:
 
 
 def _name_and_type(node: ASTNode) -> _Binding:
-    return (
-        safe_decode_text(node.child_by_field_name(cs.FIELD_NAME)),
-        node.child_by_field_name(cs.FIELD_TYPE),
-    )
+    return _variable(node, node.child_by_field_name(cs.FIELD_TYPE))
+
+
+def _variable(node: ASTNode, written: ASTNode | None) -> _Binding:
+    # `List<User> users[]` is an array, which the type before it does not say.
+    array = node.child_by_field_name(cs.TS_JAVA_FIELD_DIMENSIONS)
+    name = safe_decode_text(node.child_by_field_name(cs.FIELD_NAME))
+    return name, None if array else written
 
 
 def _parameters(params: ASTNode) -> Iterator[_Binding]:
@@ -153,7 +157,7 @@ def _declared_in(scope: ASTNode, child: ASTNode) -> Iterator[_Binding]:
         ):
             written = decl.child_by_field_name(cs.FIELD_TYPE)
             for var in decl.children_by_field_name(cs.FIELD_DECLARATOR):
-                yield safe_decode_text(var.child_by_field_name(cs.FIELD_NAME)), written
+                yield _variable(var, written)
 
 
 def collection_arguments(

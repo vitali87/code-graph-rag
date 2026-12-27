@@ -55,6 +55,18 @@ def _element_name(type_node: Node | None) -> str | None:
 
 def _range_slots(type_node: Node) -> _RangeSlots | None:
     match type_node.type:
+        case cs.TS_GO_POINTER_TYPE:
+            # Go permits ranging over a pointer to an array, but not
+            # pointers to slices or maps.
+            array = next(
+                (
+                    child
+                    for child in type_node.named_children
+                    if child.type == cs.TS_GO_ARRAY_TYPE
+                ),
+                None,
+            )
+            return _range_slots(array) if array is not None else None
         case cs.TS_GO_SLICE_TYPE | cs.TS_GO_ARRAY_TYPE:
             return None, _element_name(
                 type_node.child_by_field_name(cs.FIELD_GO_ELEMENT)

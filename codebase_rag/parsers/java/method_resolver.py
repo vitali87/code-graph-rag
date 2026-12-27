@@ -38,6 +38,7 @@ from .utils import (
     package_member,
     package_member_key,
 )
+from .variable_types import entry_component
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -2201,6 +2202,15 @@ class JavaMethodResolverMixin:
         receiver = call_node.child_by_field_name(cs.TS_FIELD_OBJECT)
         if receiver is None:
             return None
+        component = entry_component(
+            receiver,
+            local_var_types,
+            lambda written: self._is_library_type(written, module_qn),
+        )
+        if component is not None:
+            return self._resolve_java_type_name(
+                safe_decode_text(component) or "", module_qn, component
+            )
         # Recursion walks the chain leftwards; the leftmost receiver is an
         # identifier or field access, which the existing paths already type.
         resolved = self._do_resolve_java_method_call(

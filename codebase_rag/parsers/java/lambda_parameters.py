@@ -102,6 +102,7 @@ def _receiving_call(lam: ASTNode) -> ASTNode | None:
 def _implicit_name(param: ASTNode) -> str | None:
     if param.type != cs.TS_FORMAL_PARAMETER:
         return safe_decode_text(param)
-    if safe_decode_text(param.child_by_field_name(cs.FIELD_TYPE)) != "var":
+    written = safe_decode_text(param.child_by_field_name(cs.FIELD_TYPE))
+    if written != cs.JAVA_INFERRED_LOCAL_TYPE:
         return None
     return safe_decode_text(param.child_by_field_name(cs.FIELD_NAME))

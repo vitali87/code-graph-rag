@@ -97,6 +97,7 @@ TS_DART_CONST_OBJECT_EXPRESSION = "const_object_expression"
 DART_PATTERN_NODE_SUFFIX = "_pattern"
 TS_DART_FUNCTION_EXPRESSION = "function_expression"
 TS_DART_LOCAL_FUNCTION_DECLARATION = "local_function_declaration"
+TS_DART_LAMBDA_EXPRESSION = "lambda_expression"
 
 # Nodes opening their OWN variable scope: the local-type walk must not descend,
 # or a nested function's same-named local conflict-drops the outer binding.
@@ -371,3 +372,5 @@ DART_CORE_SUPERTYPES = {
 # The static type that opts out of typing: a `dynamic p` has no type a
 # member call on it can resolve through.
 DART_DYNAMIC_TYPE = "dynamic"
+
+DART_ITERABLE_TYPES = frozenset({"List", "Iterable", "Set"})

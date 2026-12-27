@@ -23,6 +23,7 @@ from .utils import (
     get_root_node_from_module_qn,
     spread_element_type_node,
 )
+from .variable_types import enhanced_for_type
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -293,6 +294,9 @@ class JavaVariableAnalyzerMixin:
     ) -> str: ...
 
     @abstractmethod
+    def _is_library_type(self, written: ASTNode, module_qn: str) -> bool: ...
+
+    @abstractmethod
     def _find_containing_java_class(self, node: ASTNode) -> ASTNode | None: ...
 
     @abstractmethod
@@ -372,7 +376,7 @@ class JavaVariableAnalyzerMixin:
             ):
                 assigned.setdefault(name, []).append((current, limit))
             if current.id != scope_node.id and current.type in (
-                "class_body",
+                cs.TS_JAVA_CLASS_BODY,
                 cs.TS_JAVA_LAMBDA_EXPRESSION,
             ):
                 limit = current.end_byte
@@ -879,7 +883,15 @@ class JavaVariableAnalyzerMixin:
         if (var_type := safe_decode_text(type_node)) and (
             var_name := safe_decode_text(name_node)
         ):
-            resolved_type = self._resolve_java_type_name(var_type, module_qn, type_node)
+            scope = type_node
+            if var_type == cs.JAVA_INFERRED_LOCAL_TYPE and type_node.parent is not None:
+                element = enhanced_for_type(
+                    type_node.parent,
+                    lambda written: self._is_library_type(written, module_qn),
+                )
+                if element:
+                    var_type, scope = element
+            resolved_type = self._resolve_java_type_name(var_type, module_qn, scope)
             local_var_types[var_name] = resolved_type
             logger.debug(
                 "Enhanced for loop variable: {name} -> {type}",
