@@ -18,22 +18,7 @@ status: 0
 │ Function │ anyhow.src.backtrace.capture.anonymous_357_60          │ src/backtrace.rs │ 358-361 │
 │ Method   │ anyhow.src.context.ContextError.provide                │ src/context.rs   │ 147-149 │
 │ Method   │ anyhow.src.context.ContextError.provide@161            │ src/context.rs   │ 161-163 │
-│ Function │ anyhow.src.error.context_backtrace                     │ src/error.rs     │ 918-926 │
-│ Function │ anyhow.src.error.context_chain_downcast                │ src/error.rs     │ 857-870 │
-│ Function │ anyhow.src.error.context_chain_downcast_mut            │ src/error.rs     │ 874-887 │
-│ Function │ anyhow.src.error.context_chain_drop_rest               │ src/error.rs     │ 890-910 │
-│ Function │ anyhow.src.error.context_downcast                      │ src/error.rs     │ 800-816 │
-│ Function │ anyhow.src.error.context_downcast_mut                  │ src/error.rs     │ 820-836 │
-│ Function │ anyhow.src.error.context_drop_rest                     │ src/error.rs     │ 840-854 │
-│ Function │ anyhow.src.error.no_backtrace                          │ src/error.rs     │ 793-796 │
-│ Function │ anyhow.src.error.object_boxed                          │ src/error.rs     │ 737-744 │
-│ Function │ anyhow.src.error.object_downcast                       │ src/error.rs     │ 747-770 │
-│ Function │ anyhow.src.error.object_downcast_mut                   │ src/error.rs     │ 774-787 │
-│ Function │ anyhow.src.error.object_drop                           │ src/error.rs     │ 689-694 │
-│ Function │ anyhow.src.error.object_drop_front                     │ src/error.rs     │ 697-704 │
-│ Function │ anyhow.src.error.object_mut                            │ src/error.rs     │ 727-734 │
-│ Function │ anyhow.src.error.object_ref                            │ src/error.rs     │ 707-722 │
 │ Method   │ anyhow.src.wrapper.BoxedError.provide                  │ src/wrapper.rs   │   81-83 │
 └──────────┴────────────────────────────────────────────────────────┴──────────────────┴─────────┘
-29 candidate(s) for review.
+14 candidate(s) for review.
 --- stderr

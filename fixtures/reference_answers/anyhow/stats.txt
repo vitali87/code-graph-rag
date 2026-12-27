@@ -29,7 +29,7 @@ Scoped to: anyhow
 │ CALLS               │   745 │
 │ DEFINES             │   390 │
 │ IMPORTS             │   204 │
-│ REFERENCES          │   122 │
+│ REFERENCES          │   170 │
 │ DEFINES_METHOD      │    91 │
 │ RETURNS             │    87 │
 │ ACCEPTS             │    57 │
@@ -44,7 +44,7 @@ Scoped to: anyhow
 │ CONTAINS_SECTION    │     6 │
 │ CONTAINS_PACKAGE    │     2 │
 ├─────────────────────┼───────┤
-│ Total Relationships │ 1,891 │
+│ Total Relationships │ 1,939 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

@@ -371,70 +371,6 @@ status: 0
     "end_line": 854
   },
   {
-    "label": "Function",
-    "name": "no_backtrace",
-    "qualified_name": "anyhow.src.error.no_backtrace",
-    "path": "src/error.rs",
-    "start_line": 793,
-    "end_line": 796
-  },
-  {
-    "label": "Function",
-    "name": "object_boxed",
-    "qualified_name": "anyhow.src.error.object_boxed",
-    "path": "src/error.rs",
-    "start_line": 737,
-    "end_line": 744
-  },
-  {
-    "label": "Function",
-    "name": "object_downcast",
-    "qualified_name": "anyhow.src.error.object_downcast",
-    "path": "src/error.rs",
-    "start_line": 747,
-    "end_line": 770
-  },
-  {
-    "label": "Function",
-    "name": "object_downcast_mut",
-    "qualified_name": "anyhow.src.error.object_downcast_mut",
-    "path": "src/error.rs",
-    "start_line": 774,
-    "end_line": 787
-  },
-  {
-    "label": "Function",
-    "name": "object_drop",
-    "qualified_name": "anyhow.src.error.object_drop",
-    "path": "src/error.rs",
-    "start_line": 689,
-    "end_line": 694
-  },
-  {
-    "label": "Function",
-    "name": "object_drop_front",
-    "qualified_name": "anyhow.src.error.object_drop_front",
-    "path": "src/error.rs",
-    "start_line": 697,
-    "end_line": 704
-  },
-  {
-    "label": "Function",
-    "name": "object_mut",
-    "qualified_name": "anyhow.src.error.object_mut",
-    "path": "src/error.rs",
-    "start_line": 727,
-    "end_line": 734
-  },
-  {
-    "label": "Function",
-    "name": "object_ref",
-    "qualified_name": "anyhow.src.error.object_ref",
-    "path": "src/error.rs",
-    "start_line": 707,
-    "end_line": 722
-  },
-  {
     "label": "Method",
     "name": "new",
     "qualified_name": "anyhow.src.kind.Adhoc.new",
@@ -516,27 +452,11 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "new",
-    "qualified_name": "anyhow.src.ptr.Mut.new",
-    "path": "src/ptr.rs",
-    "start_line": 152,
-    "end_line": 157
-  },
-  {
-    "label": "Method",
     "name": "read",
     "qualified_name": "anyhow.src.ptr.Mut.read",
     "path": "src/ptr.rs",
     "start_line": 187,
     "end_line": 189
-  },
-  {
-    "label": "Method",
-    "name": "boxed",
-    "qualified_name": "anyhow.src.ptr.Own.boxed",
-    "path": "src/ptr.rs",
-    "start_line": 44,
-    "end_line": 46
   },
   {
     "label": "Method",
@@ -553,14 +473,6 @@ status: 0
     "path": "src/ptr.rs",
     "start_line": 110,
     "end_line": 115
-  },
-  {
-    "label": "Method",
-    "name": "from_raw",
-    "qualified_name": "anyhow.src.ptr.Ref.from_raw",
-    "path": "src/ptr.rs",
-    "start_line": 95,
-    "end_line": 100
   },
   {
     "label": "Method",

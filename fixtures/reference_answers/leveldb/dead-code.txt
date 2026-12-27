@@ -5,38 +5,10 @@ status: 0
 ┏━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━┓
 ┃ Kind     ┃ Qualified Name                                                                    ┃ Path                           ┃     Lines ┃
 ┡━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━┩
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.Benchmark.Compact                             │ benchmarks/db_bench.cc         │   986-986 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.Benchmark.Crc32c                              │ benchmarks/db_bench.cc         │   693-710 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.Benchmark.DeleteRandom                        │ benchmarks/db_bench.cc         │   953-953 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.Benchmark.DeleteSeq                           │ benchmarks/db_bench.cc         │   951-951 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.Benchmark.DoDelete                            │ benchmarks/db_bench.cc         │   930-949 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.Benchmark.DoWrite                             │ benchmarks/db_bench.cc         │   793-821 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.Benchmark.OpenBench                           │ benchmarks/db_bench.cc         │   781-787 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.Benchmark.ReadHot                             │ benchmarks/db_bench.cc         │   880-891 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.Benchmark.ReadMissing                         │ benchmarks/db_bench.cc         │   867-878 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.Benchmark.ReadRandom                          │ benchmarks/db_bench.cc         │   849-865 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.Benchmark.ReadReverse                         │ benchmarks/db_bench.cc         │   836-847 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.Benchmark.ReadSequential                      │ benchmarks/db_bench.cc         │   823-834 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.Benchmark.ReadWhileWriting                    │ benchmarks/db_bench.cc         │   955-984 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.Benchmark.SeekOrdered                         │ benchmarks/db_bench.cc         │   911-928 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.Benchmark.SeekRandom                          │ benchmarks/db_bench.cc         │   893-909 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.Benchmark.SnappyCompress                      │ benchmarks/db_bench.cc         │   712-735 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.Benchmark.SnappyUncompress                    │ benchmarks/db_bench.cc         │   737-757 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.Benchmark.WriteRandom                         │ benchmarks/db_bench.cc         │   791-791 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.Benchmark.WriteSeq                            │ benchmarks/db_bench.cc         │   789-789 │
 │ Method   │ leveldb.benchmarks.db_bench.leveldb.CountComparator.FindShortSuccessor            │ benchmarks/db_bench.cc         │   143-145 │
 │ Method   │ leveldb.benchmarks.db_bench.leveldb.CountComparator.FindShortestSeparator         │ benchmarks/db_bench.cc         │   138-141 │
 │ Method   │ leveldb.benchmarks.db_bench.leveldb.CountComparator.Name                          │ benchmarks/db_bench.cc         │   137-137 │
 │ Method   │ leveldb.benchmarks.db_bench.leveldb.CountComparator.~CountComparator              │ benchmarks/db_bench.cc         │   132-132 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.KeyBuffer.KeyBuffer                           │ benchmarks/db_bench.cc         │   190-193 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.KeyBuffer.KeyBuffer@195                       │ benchmarks/db_bench.cc         │   195-195 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.KeyBuffer.Set                                 │ benchmarks/db_bench.cc         │   197-200 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.KeyBuffer.slice                               │ benchmarks/db_bench.cc         │   202-202 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.RandomGenerator.Generate                      │ benchmarks/db_bench.cc         │   178-185 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.RandomGenerator.RandomGenerator               │ benchmarks/db_bench.cc         │   163-176 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.Stats.AddBytes                                │ benchmarks/db_bench.cc         │   307-307 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.Stats.AddMessage                              │ benchmarks/db_bench.cc         │   272-272 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.Stats.FinishedSingleOp                        │ benchmarks/db_bench.cc         │   274-305 │
 │ Method   │ leveldb.benchmarks.db_bench.leveldb.Stats.Merge                                   │ benchmarks/db_bench.cc         │   255-265 │
 │ Method   │ leveldb.benchmarks.db_bench.leveldb.Stats.Stats                                   │ benchmarks/db_bench.cc         │   243-243 │
 │ Method   │ leveldb.benchmarks.db_bench_sqlite3.leveldb.RandomGenerator.RandomGenerator       │ benchmarks/db_bench_sqlite3.cc │   125-138 │
@@ -128,5 +100,5 @@ status: 0
 │ Function │ leveldb.util.env_windows.leveldb.background_thread                                │ util/env_windows.cc            │   699-699 │
 │ Method   │ leveldb.util.histogram.h.leveldb.Histogram.Merge                                  │ util/histogram.cc              │   196-205 │
 └──────────┴───────────────────────────────────────────────────────────────────────────────────┴────────────────────────────────┴───────────┘
-122 candidate(s) for review.
+94 candidate(s) for review.
 --- stderr
