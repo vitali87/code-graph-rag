@@ -14125,7 +14125,7 @@ class CallProcessor:
         if recv is None:
             return True, None
         if recv.type == cs.TS_THIS:
-            return True, self._js_ts_is_static_context(arg_node)
+            return True, self._js_ts_this_static_side(arg_node)
         if recv.type == cs.TS_IDENTIFIER:
             recv_name = safe_decode_text(recv)
             resolved = (
@@ -14137,6 +14137,14 @@ class CallProcessor:
             )
             return True, (resolved[1] if resolved is not None else None)
         return False, None
+
+    def _is_this_callback_receiver(self, arg_node: Node) -> bool:
+        if arg_node.type != cs.TS_MEMBER_EXPRESSION:
+            return False
+        recv, cast_type = _peel_ts_getter_receiver(
+            arg_node.child_by_field_name(cs.FIELD_OBJECT)
+        )
+        return cast_type is None and recv is not None and recv.type == cs.TS_THIS
 
     def _is_accessor_variant(self, qn: str) -> bool:
         registry = self._resolver.function_registry
@@ -14173,6 +14181,8 @@ class CallProcessor:
             arg_node, module_qn, local_var_types
         )
         if owned:
+            if is_static is None and self._is_this_callback_receiver(arg_node):
+                return True, [v for v in variants if not self._is_accessor_variant(v)]
             return True, self._js_ts_non_accessor_side(variants, is_static)
         sides = {registry.is_static(v) for v in variants}
         if len(sides) == 1 and all(self._is_accessor_variant(v) for v in variants):
@@ -16006,6 +16016,31 @@ class CallProcessor:
                 return False
             current = current.parent
         return False
+
+    @staticmethod
+    def _js_ts_this_static_side(read_node: Node) -> bool | None:
+        # Inside a plain function `this` has no owning class, so its side is
+        # unknown and both variants should stay (issue #4040).
+        current = read_node.parent
+        while current is not None:
+            node_type = current.type
+            if node_type == cs.TS_CLASS_STATIC_BLOCK:
+                return True
+            if (
+                node_type == cs.TS_METHOD_DEFINITION
+                or node_type in _JS_TS_FIELD_NODE_TYPES
+            ):
+                parent = current.parent
+                if parent is not None and parent.type == cs.TS_CLASS_BODY:
+                    return any(c.type == cs.TS_STATIC for c in current.children)
+                return None
+            if (
+                node_type in cs.JS_TS_CLASS_NODES
+                or node_type in _JS_THIS_REBINDING_FUNC_TYPES
+            ):
+                return None
+            current = current.parent
+        return None
 
     @staticmethod
     def _js_ts_is_static_context(read_node: Node) -> bool:
