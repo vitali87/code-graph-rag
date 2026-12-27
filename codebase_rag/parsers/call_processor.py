@@ -16602,7 +16602,8 @@ class CallProcessor:
         # the trie fallback is name-global and would pick a same-named getter
         # from whichever class sorts first (a module-caller's caller_qn
         # carries no class to guide it).
-        if class_context is not None and cs.SEPARATOR_DOT not in read_name:
+        own = class_context is not None and cs.SEPARATOR_DOT not in read_name
+        if own:
             candidate = f"{class_context}{cs.SEPARATOR_DOT}{read_name}"
             if registry.get(candidate) is not None:
                 res_qn = candidate
@@ -16616,6 +16617,7 @@ class CallProcessor:
                 language=cs.SupportedLanguage.DART,
                 call_point=call_point,
                 require_bound_receiver=access.writes,
+                receiver=cs.CallReceiver.SELF if own else cs.CallReceiver.OTHER,
             )
             if not resolved:
                 return
