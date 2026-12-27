@@ -298,14 +298,15 @@ def test_a_base_beside_its_subclass_is_found_under_a_name_another_language_holds
     _need(L.PYTHON, L.TS)
     root = temp_repo / PROJECT
     held = "class x:\n    class Greeter:\n        pass\n"
-    own = "export interface Greeter {}\nexport class Loud extends Greeter {}\n"
+    own = "export interface Greeter {}\nexport interface Loud extends Greeter {}\n"
     decoy = {"alib/main.ts": "export interface Greeter {}\n"}
     _materialise(root, {"util.py": held, "util/x.ts": own, **decoy})
     store = _index(root)
 
     bases = {
-        str(parent)
-        for (_, child, rel, _, parent, _site) in store.keyed_edges
+        (str(label), str(parent))
+        for (_, child, rel, label, parent, _site) in store.keyed_edges
         if rel == R.INHERITS and str(child).endswith(".Loud")
     }
-    assert bases == {f"{PROJECT}.util.x.Greeter"}
+    # Python's class has the same qualified name, so the label tells them apart.
+    assert bases == {(str(cs.NodeLabel.INTERFACE), f"{PROJECT}.util.x.Greeter")}
