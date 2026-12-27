@@ -165,6 +165,13 @@ def split_spec(spec: str) -> list[str]:
     return out
 
 
+def recorded_capture(names: list[str]) -> CaptureSelection:
+    """Restore the exact recorded set, including an intentionally empty one."""
+    return _selection_for(
+        frozenset(rel for rel in cs.RelationshipType if rel.value in names)
+    )
+
+
 def default_capture() -> CaptureSelection:
     from .config import settings
 

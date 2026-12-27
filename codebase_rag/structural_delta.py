@@ -129,6 +129,29 @@ class ImportBinding(NamedTuple):
         return f"{self.module}{cs.SEPARATOR_DOT}{self.imported_name}"
 
 
+class _HttpRoute(NamedTuple):
+    handler: str
+    identity: str
+
+    @property
+    def method(self) -> str:
+        return self.identity.partition(" ")[0]
+
+    @property
+    def template(self) -> str:
+        return self.identity.partition(" ")[2]
+
+    @property
+    def shape(self) -> tuple[str, ...]:
+        from .parsers.endpoints import _is_template_param
+
+        return tuple(
+            "" if _is_template_param(part) else part
+            for part in self.template.split(cs.SEPARATOR_SLASH)
+            if part
+        )
+
+
 class Snapshot(NamedTuple):
     """The touched files' subgraph plus the project's module import graph.
 
@@ -160,6 +183,8 @@ class Snapshot(NamedTuple):
     modules: frozenset[tuple[str, str]] = frozenset()
     module_bindings: tuple[ImportBinding, ...] = ()
     bases: frozenset[tuple[str, str]] = frozenset()
+    remote: Mapping[str, list[RemoteCaller]] | None = None
+    routes: frozenset[_HttpRoute] = frozenset()
 
 
 class RenameFinding(TypedDict):
@@ -219,6 +244,14 @@ class RemoteCaller(TypedDict):
     path: str
     url: str
     endpoint: str
+
+
+class EndpointChange(TypedDict):
+    handler: str
+    before: str
+    after: str | None
+    kind: str
+    remote_callers: list[RemoteCaller]
 
 
 class SignatureChange(TypedDict):
@@ -324,6 +357,7 @@ class StructuralDelta(TypedDict):
     dangling_callers: list[DanglingCaller]
     dangling_importers: list[DanglingImporter]
     signature_changes: list[SignatureChange]
+    endpoint_changes: list[EndpointChange]
     convention_changes: list[ConventionChange]
     arity_findings: list[ArityAtSite]
     new_duplicates: list[NewDuplicate]
@@ -595,6 +629,9 @@ def snapshot(
     graph = _module_imports(fetch_all, params)
     return Snapshot(
         paths=frozenset(path_list),
+        routes=_http_routes(fetch_all, project_name, longer_prefixes)
+        if path_list
+        else frozenset(),
         definitions=definitions,
         callees=callees,
         sites=sites,
@@ -3464,11 +3501,81 @@ def _arity_findings(after: Snapshot, repo_root: Path | None) -> list[ArityAtSite
     return sorted(out, key=_site_order)
 
 
+def _http_routes(
+    fetch_all: QueryFn, project_name: str, longer_prefixes: tuple[str, ...]
+) -> frozenset[_HttpRoute]:
+    # A registration can live outside the handler file. Also keep unchanged
+    # handlers so moving a route between files never looks like a removal.
+    return frozenset(
+        _HttpRoute(handler, identity)
+        for row in fetch_all(
+            cq.CYPHER_DELTA_HTTP_ROUTES, {cs.KEY_PROJECT_PREFIX: _prefix(project_name)}
+        )
+        if (handler := _text(row.get(cs.KEY_HANDLER)))
+        and not _has_longer_project_owner(handler, longer_prefixes)
+        and (identity := _text(row.get(cs.KEY_ENDPOINT)))
+    )
+
+
+def _replacement(old: _HttpRoute, added: list[_HttpRoute]) -> tuple[str, str | None]:
+    same_path = [route for route in added if route.shape == old.shape]
+    if len(same_path) == 1:
+        return cs.DELTA_ENDPOINT_METHOD_CHANGED, same_path[0].identity
+    same_method = [route for route in added if route.method == old.method]
+    if len(same_method) == 1:
+        return cs.DELTA_ENDPOINT_MOVED, same_method[0].identity
+    if len(added) == 1:
+        return cs.DELTA_ENDPOINT_MOVED, added[0].identity
+    return cs.DELTA_ENDPOINT_REMOVED, None
+
+
+def _endpoint_changes(before: Snapshot, after: Snapshot) -> list[EndpointChange]:
+    from .parsers.endpoints import METHOD_ANY
+
+    live = {(route.method, route.shape) for route in after.routes}
+    by_handler: dict[str, list[_HttpRoute]] = {}
+    for route in after.routes - before.routes:
+        by_handler.setdefault(route.handler, []).append(route)
+    changes: list[EndpointChange] = []
+    remote = before.remote or {}
+    # Use the linker's decisions, including host and inferred mounts, without
+    # trying every surviving template against each formerly connected URL.
+    served = {
+        (caller["qualified_name"], caller["url"], caller["endpoint"].partition(" ")[0])
+        for group in (after.remote or {}).values()
+        for caller in group
+    }
+    for old in sorted(before.routes - after.routes):
+        if (old.method, old.shape) in live or (METHOD_ANY, old.shape) in live:
+            continue
+        kind, new = _replacement(old, by_handler.get(old.handler, []))
+        callers = [
+            caller
+            for caller in remote.get(old.handler, [])
+            if caller["endpoint"] == old.identity
+            and not any(
+                (caller["qualified_name"], caller["url"], verb) in served
+                for verb in (old.method, METHOD_ANY)
+            )
+        ]
+        changes.append(
+            EndpointChange(
+                handler=old.handler,
+                kind=kind,
+                before=old.identity,
+                after=new,
+                remote_callers=callers,
+            )
+        )
+    return changes
+
+
 def _remote_callers(
     fetch_all: QueryFn, project_name: str, handlers: list[str]
 ) -> dict[str, list[RemoteCaller]]:
-    """Per changed definition, the call sites in OTHER projects reaching an
-    endpoint it exposes; one read per shape, only when something changed."""
+    """Callers in other projects reaching the given handlers, one read per shape."""
+    from .parsers.endpoints import _direction_compatible
+
     found: dict[str, list[RemoteCaller]] = {}
     if not handlers:
         return found
@@ -3484,12 +3591,21 @@ def _remote_callers(
             {cs.KEY_QNS: handlers, cs.KEY_PROJECT_PREFIX: _prefix(project_name)},
         ):
             handler = _text(row.get(cs.KEY_HANDLER))
+            # A GET and a DELETE can share one URL resource. Check the
+            # individual caller's method, or its direction where the method
+            # is unknown, before attributing that URL.
+            direction = _text(row.get(cs.KEY_DIRECTION))
+            endpoint = _text(row.get(cs.KEY_ENDPOINT))
+            if direction and not _direction_compatible(
+                frozenset({direction}), endpoint.partition(" ")[0]
+            ):
+                continue
             caller = RemoteCaller(
                 qualified_name=_text(row.get(cs.KEY_QUALIFIED_NAME)),
                 label=_text(row.get(cs.KEY_LABEL)),
                 path=_text(row.get(cs.KEY_PATH)),
                 url=_text(row.get(cs.KEY_URL)),
-                endpoint=_text(row.get(cs.KEY_ENDPOINT)),
+                endpoint=endpoint,
             )
             key = (
                 handler,
@@ -3526,17 +3642,21 @@ def _signature_changes(
     # the same parameters, so its remote callers are not broken by the flip
     # (Greptile, PR #2951); only a parameter change is looked up for them.
     remote = (
-        _remote_callers(
-            fetch_all,
-            project_name,
-            [
-                qn
-                for qn in changed
-                if _params_moved(before.definitions[qn], after.definitions[qn])
-            ],
+        before.remote
+        if before.remote is not None
+        else (
+            _remote_callers(
+                fetch_all,
+                project_name,
+                [
+                    qn
+                    for qn in changed
+                    if _params_moved(before.definitions[qn], after.definitions[qn])
+                ],
+            )
+            if fetch_all is not None
+            else {}
         )
-        if fetch_all is not None
-        else {}
     )
     for qn in changed:
         old, new = before.definitions[qn], after.definitions[qn]
@@ -3560,7 +3680,7 @@ def _signature_changes(
                 after=list(new.positional_params) if new.positional_params else None,
                 sites=sorted(sites, key=_site_order),
                 async_change=async_change,
-                remote_callers=remote.get(qn, []),
+                remote_callers=remote.get(qn, []) if _params_moved(old, new) else [],
             )
         )
     return out
@@ -5266,6 +5386,7 @@ def structural_delta(
         signature_changes=_signature_changes(
             before, after, symbols, repo_root, fetch_all, project_name
         ),
+        endpoint_changes=_endpoint_changes(before, after),
         convention_changes=_convention_changes(before, after, symbols, repo_root),
         arity_findings=_arity_findings(after, repo_root),
         new_duplicates=_new_duplicates(
@@ -5417,6 +5538,17 @@ def observe(
         path_list,
         longer_project_prefixes=longer_prefixes,
     )
+    # Replacing a handler also replaces its endpoint links. Only the clients
+    # that reached it before the edit can have been broken by that edit.
+    before = before._replace(
+        remote=_remote_callers(
+            fetch_all,
+            project_name,
+            sorted(
+                set(before.definitions) | {route.handler for route in before.routes}
+            ),
+        )
+    )
     apply_started = time.perf_counter()
     report = apply()
     reingest_ms = (time.perf_counter() - apply_started) * 1000
@@ -5427,6 +5559,14 @@ def observe(
         longer_project_prefixes=longer_prefixes,
         chain_callers=[site.caller for site in before.sites],
     )
+    if before.remote and before.routes - after.routes and after.routes:
+        after = after._replace(
+            remote=_remote_callers(
+                fetch_all,
+                project_name,
+                sorted({route.handler for route in after.routes}),
+            )
+        )
     if snapshot_observer is not None:
         snapshot_observer(before, after)
     delta = structural_delta(
@@ -5760,6 +5900,7 @@ def has_findings(delta: StructuralDelta) -> bool:
         # A changed handler reached from another service is a contract
         # change no local CALLS edge shows (issue #1603).
         or any(change["remote_callers"] for change in delta["signature_changes"])
+        or any(change["remote_callers"] for change in delta.get("endpoint_changes", []))
         # A call written for the calling convention its callee left: a
         # property called, a static method reached through an instance
         # (issue #3259).

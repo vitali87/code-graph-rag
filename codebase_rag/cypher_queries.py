@@ -96,13 +96,15 @@ CYPHER_LIST_PROJECTS = (
 # read from disk only when that root IS the local repository, never on the
 # strength of a matching project name alone.
 CYPHER_PROJECT_ROOT_PATH = (
-    "MATCH (p:Project {name: $project_name}) RETURN p.root_path AS root_path"
+    "MATCH (p:Project {name: $project_name}) RETURN p.root_path AS root_path, "
+    "p.call_pass_failures AS call_pass_failures"
 )
 # What the project's last sync captured (issue #2521), with the root the
 # re-index hint names.
 CYPHER_PROJECT_CAPTURE = (
     "MATCH (p:Project {name: $project_name}) "
     "RETURN p.captured_relationships AS captured_relationships, "
+    "p.python_frontend AS python_frontend, "
     "p.root_path AS root_path"
 )
 # A sync's claim on a project name (issue #2411): one statement, so two syncs
@@ -410,13 +412,17 @@ WITH p, nested, collect(DISTINCT container) + collect(DISTINCT defined) AS owned
 # into another Memgraph is simply not here. The client-side log `cgr status`
 # read before could reconcile none of that.
 CYPHER_RECORD_PROJECT_SYNC = (
-    "MATCH (p:Project {name: $project_name}) SET p.last_synced_at = $last_synced_at"
+    "MATCH (p:Project {name: $project_name}) SET p.last_synced_at = $last_synced_at, "
+    "p.call_pass_failures = $call_pass_failures, "
+    "p.python_frontend = CASE WHEN $clear_python_frontend THEN null "
+    "ELSE coalesce($python_frontend, p.python_frontend) END"
 )
 # A project synced before the time was recorded reads back null. The root
 # rides along so `cgr status` can mark one that is gone (#2479).
 CYPHER_PROJECT_SYNC_TIMES = (
     "MATCH (p:Project) "
     "RETURN p.name AS name, p.last_synced_at AS last_synced_at, "
+    "p.call_pass_failures AS call_pass_failures, "
     "p.root_path AS root_path ORDER BY p.name"
 )
 
@@ -2187,6 +2193,10 @@ RETURN a.qualified_name AS from_qn, a.path AS from_path, type(r) AS rel_type,
        r.star_args AS star_args, r.star_kwargs AS star_kwargs"""
 # One hop of the backward test-reach walk: the callers of a frontier of
 # qualified names, with the properties the test classifier reads.
+# The local routes that survive a check, including handlers with no callers.
+CYPHER_DELTA_HTTP_ROUTES = """MATCH (h)-[:EXPOSES]->(e:Resource {kind: 'ENDPOINT'})
+WHERE h.qualified_name STARTS WITH $project_prefix
+RETURN DISTINCT h.qualified_name AS handler, e.name AS endpoint"""
 # The blast radius of a signature change crosses services (issue #1603): a
 # changed handler's endpoint is reached by call sites in OTHER projects,
 # through a NETWORK resource that RESOLVES_TO it, or directly for the RPC and
@@ -2199,7 +2209,7 @@ WHERE NOT c.qualified_name STARTS WITH $project_prefix
   AND {_HTTP_ROUTE_MATCH}
 RETURN DISTINCT h.qualified_name AS handler, e.name AS endpoint,
        labels(c)[0] AS label, c.qualified_name AS qualified_name, c.path AS path,
-       n.name AS url"""
+       n.name AS url, coalesce(r.method, type(r)) AS direction"""
 CYPHER_DELTA_REMOTE_DIRECT_CALLERS_OF = """MATCH (h)-[:EXPOSES]->(e:Resource)
 WHERE h.qualified_name IN $qns AND e.kind IN ['RPC', 'DISPATCH']
 MATCH (c)-[r:READS_FROM|WRITES_TO]->(e)

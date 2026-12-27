@@ -45,7 +45,7 @@ Every top-level command, from the CLI's own help registry:
 | `cgr trace` | Ingest runtime call traces as dynamic CALLS edges |
 | `cgr edits` | Show or undo recorded edit transactions (multi-file edits applied through cgr). |
 | `cgr graph` | Deterministic graph queries (resolve, definition, callers, callees, implementors, overrides, importers, tests-reaching) as JSON, no LLM. |
-| `cgr check` | Report the structural delta of the working tree against a git ref: dangling callers and importers, arity findings, new duplicates, new import cycles, tests reaching the edited symbols. |
+| `cgr check` | Report the structural delta of the working tree against a git ref: dangling callers and importers, endpoint changes, arity findings, new duplicates, new import cycles, tests reaching the edited symbols. |
 | `cgr rename` | Rename a definition everywhere the graph references it (definition, call and reference sites, imports, overrides, __all__); refuses on guessed sites, on occurrences the graph has no site for, and on a graph a stopped sync left partial. |
 | `cgr change-signature` | Change a definition's parameter list (Python, JS/TS, Go, Rust, Java, C#, C, C++) and rewrite every call site the graph knows; sites the mapping cannot complete are listed, not touched; refuses on a graph a stopped sync left partial. |
 | `cgr move` | Move a module-level definition to another module: importers rewritten, needed imports carried, refused when it would create an import cycle. |
@@ -103,6 +103,7 @@ cgr start --repo-path /path/to/repo --update-graph [OPTIONS]
 | Option | Description |
 |------|-----------|
 | `--repo-path` | Repository to sync or clean. Defaults to the current directory. |
+| `--fail-on-call-errors` | Exit 1 after sync if call analysis failed in any file. The next sync retries those files even without edits. |
 | `--update-graph` | Parse the repository and sync its graph (with --workspace, sync every repository in the workspace instead). |
 | `--clean` | DESTRUCTIVE: Delete every project from the shared graph and clear the selected repository's sync cache. With --update-graph, rebuild after deletion. Asks for confirmation when other projects would be destroyed; use --yes to skip the prompt. |
 | `--yes`, `-y` | Answer yes to destructive confirmations, such as the one --clean asks before deleting other projects from the shared graph. |
@@ -116,6 +117,13 @@ cgr start --repo-path /path/to/repo --update-graph [OPTIONS]
 | `--no-embeddings` | Do not generate semantic embeddings during sync. Graph nodes and relationships are still updated. Equivalent env: CGR_SKIP_EMBEDDINGS=1. |
 | `--workspace` | Sync every project defined in workspace NAME. |
 <!-- /SECTION:cli_options_start -->
+
+For a CI job that depends on complete call edges, run
+`cgr start --update-graph --fail-on-call-errors`. A call analysis failure
+makes this command exit 1 after saving the rest of the graph. The default
+command warns and continues. `cgr status` shows the affected files from the
+last project sync. The next sync retries them even if their contents have
+not changed.
 
 `--clean` asks for confirmation before it deletes other projects. When it runs
 non-interactively and other projects would be destroyed, or when the existing
