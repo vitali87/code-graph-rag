@@ -147,7 +147,8 @@ def test_an_assignment_does_not_decide_the_name_it_starts_with(parser: Parser) -
     target = assigned.named_descendant_for_byte_range(
         assigned.start_byte, assigned.start_byte + len("view")
     )
-    assert target is not None and target.type == cs.TS_IDENTIFIER
+    assert target is not None
+    assert target.type == cs.TS_IDENTIFIER
     assert lua_utils.is_local_value(target)
 
 
