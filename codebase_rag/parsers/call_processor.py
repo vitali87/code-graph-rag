@@ -7556,20 +7556,8 @@ class CallProcessor:
         local_var_types: dict[str, str] | None,
         class_context: str | None,
     ) -> None:
-        body = dart_utils.dart_body_node(caller_node)
-        shadows = None
         registry = self._resolver.function_registry
-        fields: frozenset[str] | None = None
-        for site, name in dart_utils.dart_tearoff_values(caller_node, body):
-            if fields is None:
-                fields = dart_utils.dart_own_field_names(caller_node)
-            if name in fields:
-                continue
-            if site.type == cs.TS_DART_IDENTIFIER:
-                if shadows is None:
-                    shadows = self._dart_tearoff_shadows(caller_node, body, caller_spec)
-                if any(lo <= site.start_byte < hi for lo, hi in shadows.get(name, ())):
-                    continue
+        for site, name in self._dart_open_tearoffs(caller_node, caller_spec):
             own = class_context is not None and cs.SEPARATOR_DOT not in name
             resolved = self._resolver.resolve_function_call(
                 name,
@@ -16414,35 +16402,60 @@ class CallProcessor:
                 )
             stack.extend(node.children)
 
+    def _dart_open_tearoffs(
+        self, caller_node: Node, caller_spec: tuple[str, str, str]
+    ) -> Iterator[tuple[Node, str]]:
+        """The value names no field and no local of the caller hides."""
+        body = dart_utils.dart_body_node(caller_node)
+        shadows: dict[str, list[tuple[int, int]]] | None = None
+        fields: frozenset[str] | None = None
+        for site, name in dart_utils.dart_tearoff_values(caller_node, body):
+            if fields is None:
+                fields = dart_utils.dart_own_field_names(caller_node)
+            if name in fields:
+                continue
+            if site.type == cs.TS_DART_IDENTIFIER:
+                if shadows is None:
+                    shadows = self._dart_tearoff_shadows(caller_node, body, caller_spec)
+                if any(lo <= site.start_byte < hi for lo, hi in shadows.get(name, ())):
+                    continue
+            yield site, name
+
     def _dart_access(
         self,
         node: Node,
         prop_names: set[str],
         shadow_spans: Callable[[], dict[str, list[tuple[int, int]]]],
     ) -> dart_utils.DartAccess | None:
-        if node.type == cs.TS_DART_ASSIGNABLE_EXPRESSION:
-            access = dart_utils.dart_write(node)
-            if (
-                access
-                and node.named_child_count == 1
-                and not self._dart_unshadowed_name(node, prop_names, shadow_spans)
-            ):
+        if node.type == cs.TS_DART_IDENTIFIER:
+            if not _dart_is_bare_read(node):
                 return None
+            name = self._dart_unshadowed_name(node, prop_names, shadow_spans)
+            return dart_utils.DartAccess(name) if name else None
+        if node.type == cs.TS_DART_ASSIGNABLE_EXPRESSION:
+            hidden = node.named_child_count == 1 and not self._dart_unshadowed_name(
+                node, prop_names, shadow_spans
+            )
+            access = None if hidden else dart_utils.dart_write(node)
         elif node.type == cs.TS_DART_CASCADE_SECTION:
             access = dart_utils.dart_cascade_access(node)
         elif node.type == cs.TS_DART_SELECTOR:
-            if self._dart_is_shadowed_construction(node, shadow_spans):
-                return None
-            name = dart_utils.dart_member_read_name(node)
-            access = dart_utils.DartAccess(name) if name else None
-        elif node.type == cs.TS_DART_IDENTIFIER and _dart_is_bare_read(node):
-            name = self._dart_unshadowed_name(node, prop_names, shadow_spans)
-            return dart_utils.DartAccess(name) if name else None
+            access = self._dart_selector_read(node, shadow_spans)
         else:
             return None
         if access and access.name.rsplit(cs.SEPARATOR_DOT, 1)[-1] in prop_names:
             return access
         return None
+
+    def _dart_selector_read(
+        self,
+        node: Node,
+        shadow_spans: Callable[[], dict[str, list[tuple[int, int]]]],
+    ) -> dart_utils.DartAccess | None:
+        if self._dart_is_shadowed_construction(node, shadow_spans):
+            return None
+        name = dart_utils.dart_member_read_name(node)
+        return dart_utils.DartAccess(name) if name else None
 
     def _dart_is_shadowed_construction(
         self,

@@ -507,30 +507,14 @@ def _walk_chain(
     parts_rev: list[str] = []
     node = _skip_transparent_selectors(node)
     while node is not None:
-        if allow_calls and (literal := cs.DART_LITERAL_TYPES.get(node.type)):
-            parts_rev.append(f"{cs.DART_LITERAL_PREFIX}{literal}")
-            break
-        if allow_calls and _selector_has_argument_part(node):
-            parts_rev.append(_CALL_HOP)
-            node = _skip_transparent_selectors(node.prev_named_sibling)
-            continue
-        if allow_calls and (
-            class_name := _construction_receiver_class(node, allow_ambiguous)
-        ):
-            # A construction receiver is its own base: the class name plus a
-            # call hop, with nothing further to walk behind it.
-            parts_rev.append(_CALL_HOP)
-            parts_rev.append(class_name)
-            break
-        if allow_calls and node.type == cs.TS_DART_PARENTHESIZED_EXPRESSION:
-            inner = node.named_children
-            if len(inner) == 1 and inner[0].type == "type_cast_expression":
-                cast = inner[0].named_children[-1]
-                if cast.named_child_count >= 2 and (
-                    text := cast.named_children[1].text
-                ):
-                    parts_rev.append(decode_node_text(text))
-                    break
+        if allow_calls:
+            if base := _typed_chain_base(node, allow_ambiguous):
+                parts_rev.extend(base)
+                break
+            if _selector_has_argument_part(node):
+                parts_rev.append(_CALL_HOP)
+                node = _skip_transparent_selectors(node.prev_named_sibling)
+                continue
         part = _chain_part(node)
         if part is None:
             return None
@@ -541,6 +525,32 @@ def _walk_chain(
             break
         node = _skip_transparent_selectors(node.prev_named_sibling)
     return list(reversed(parts_rev))
+
+
+def _typed_chain_base(node: Node, allow_ambiguous: bool) -> tuple[str, ...]:
+    """The parts, last first, of a receiver that says its own type: a
+    literal, a construction or a cast. Nothing further to walk is behind it."""
+    if literal := cs.DART_LITERAL_TYPES.get(node.type):
+        return (f"{cs.DART_LITERAL_PREFIX}{literal}",)
+    if _selector_has_argument_part(node):
+        return ()
+    if class_name := _construction_receiver_class(node, allow_ambiguous):
+        return (_CALL_HOP, class_name)
+    if cast := _cast_type(node):
+        return (cast,)
+    return ()
+
+
+def _cast_type(node: Node) -> str | None:
+    if node.type != cs.TS_DART_PARENTHESIZED_EXPRESSION or node.named_child_count != 1:
+        return None
+    inner = node.named_children[0]
+    if inner.type != "type_cast_expression":
+        return None
+    cast = inner.named_children[-1]
+    if cast.named_child_count < 2 or not (text := cast.named_children[1].text):
+        return None
+    return decode_node_text(text)
 
 
 def _assemble_chain(tokens: list[str]) -> str:
@@ -869,22 +879,25 @@ def dart_tearoff_values(scope: Node, body: Node | None) -> Iterator[tuple[Node, 
         if initializer and node.type in _MEMBER_CODE:
             continue
         stack.extend(node.named_children)
-        values = _tearoff_operands(node)
-        while values:
-            value = values.pop()
-            # In tree-sitter-dart the base, each .member and the final
-            # argument list are siblings, even in a single conditional arm.
-            following = value.next_named_sibling
-            if following is not None and following.type == cs.TS_DART_SELECTOR:
-                continue
-            if value.type == cs.TS_DART_PARENTHESIZED_EXPRESSION:
-                values.extend(value.named_children)
-            elif value.type == cs.TS_DART_IDENTIFIER and value.text:
-                yield value, decode_node_text(value.text)
-            elif value.type == cs.TS_DART_SELECTOR and (
-                name := dart_member_read_name(value)
-            ):
-                yield value, name
+        yield from _operand_names(_tearoff_operands(node))
+
+
+def _operand_names(values: list[Node]) -> Iterator[tuple[Node, str]]:
+    while values:
+        value = values.pop()
+        # In tree-sitter-dart the base, each .member and the final
+        # argument list are siblings, even in a single conditional arm.
+        following = value.next_named_sibling
+        if following is not None and following.type == cs.TS_DART_SELECTOR:
+            continue
+        if value.type == cs.TS_DART_PARENTHESIZED_EXPRESSION:
+            values.extend(value.named_children)
+        elif value.type == cs.TS_DART_IDENTIFIER and value.text:
+            yield value, decode_node_text(value.text)
+        elif value.type == cs.TS_DART_SELECTOR and (
+            name := dart_member_read_name(value)
+        ):
+            yield value, name
 
 
 class DartAccess(NamedTuple):
@@ -907,26 +920,28 @@ def dart_write(node: Node) -> DartAccess | None:
         reads = True
     else:
         return None
-    last = node.named_children[-1]
+    name = _written_name(node.named_children[-1])
+    return DartAccess(name, reads, True) if name else None
+
+
+def _written_name(last: Node) -> str | None:
     if last.type == cs.TS_DART_IDENTIFIER:
-        name = decode_node_text(last.text) if last.text else None
-    elif last.type in (
+        return decode_node_text(last.text) if last.text else None
+    if last.type not in (
         cs.TS_DART_UNCONDITIONAL_ASSIGNABLE_SELECTOR,
         cs.TS_DART_CONDITIONAL_ASSIGNABLE_SELECTOR,
     ):
-        member = _first_identifier_text(last)
-        base = last.prev_named_sibling
-        receiver = (
-            [cs.KEYWORD_SUPER]
-            if base is not None and base.type == cs.TS_DART_SUPER
-            else _walk_chain(base, allow_calls=True, allow_ambiguous=True)
-        )
-        if receiver is None or not member:
-            return None
-        name = _assemble_chain([*receiver, member])
-    else:
         return None
-    return DartAccess(name, reads, True) if name else None
+    member = _first_identifier_text(last)
+    base = last.prev_named_sibling
+    receiver = (
+        [cs.KEYWORD_SUPER]
+        if base is not None and base.type == cs.TS_DART_SUPER
+        else _walk_chain(base, allow_calls=True, allow_ambiguous=True)
+    )
+    if receiver is None or not member:
+        return None
+    return _assemble_chain([*receiver, member])
 
 
 def dart_cascade_access(section: Node) -> DartAccess | None:

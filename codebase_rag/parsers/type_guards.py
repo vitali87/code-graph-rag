@@ -25,30 +25,31 @@ def guarded_regions(test: Node, positive: bool = True) -> Iterator[tuple[int, in
     """Follow a test only while its truth is required to take the branch."""
     current = test
     while (parent := current.parent) is not None:
-        if parent.type == cs.TS_PARENTHESIZED_EXPRESSION:
-            current = parent
-            continue
-        if parent.type == cs.TS_JS_UNARY_EXPRESSION and parent.children[0].type == "!":
-            positive = not positive
-        elif parent.type == cs.TS_BINARY_EXPRESSION:
-            expected = (
-                cs.JS_OPERATOR_LOGICAL_AND if positive else cs.JS_OPERATOR_LOGICAL_OR
-            )
-            if (
-                safe_decode_text(parent.child_by_field_name(cs.FIELD_OPERATOR))
-                != expected
-            ):
-                return
-            if current == parent.child_by_field_name(cs.FIELD_LEFT):
-                yield current.end_byte, parent.end_byte
-        elif parent.type == "logical_and_expression" and positive:
-            yield current.end_byte, parent.end_byte
-        elif parent.type in _BRANCHES:
+        if parent.type in _BRANCHES:
             yield from _branch_regions(parent, current, positive)
             return
-        else:
+        if parent.type == cs.TS_JS_UNARY_EXPRESSION and parent.children[0].type == "!":
+            positive = not positive
+        elif _requires(parent, positive):
+            # A left operand decides whether the right one is read at all.
+            if current.end_byte < parent.end_byte:
+                yield current.end_byte, parent.end_byte
+        elif parent.type != cs.TS_PARENTHESIZED_EXPRESSION:
             return
         current = parent
+
+
+def _requires(parent: Node, positive: bool) -> bool:
+    """Whether `parent` is an `&&` that holds, or an `||` that does not, so
+    each operand's truth is known."""
+    if parent.type == "logical_and_expression":
+        return positive
+    if parent.type != cs.TS_BINARY_EXPRESSION:
+        return False
+    operator = safe_decode_text(parent.child_by_field_name(cs.FIELD_OPERATOR))
+    return operator == (
+        cs.JS_OPERATOR_LOGICAL_AND if positive else cs.JS_OPERATOR_LOGICAL_OR
+    )
 
 
 def _branch_regions(
@@ -82,27 +83,29 @@ def java_pattern(node: Node) -> Iterator[SpanBinding]:
     if node.type == cs.TS_JAVA_INSTANCEOF:
         name = safe_decode_text(node.child_by_field_name(cs.FIELD_NAME))
         written = safe_decode_text(node.child_by_field_name(cs.FIELD_RIGHT))
-        if name and written:
-            for start, end in guarded_regions(node):
-                yield start, end, name, written
-        return
-    children = node.named_children
-    if len(children) < 2 or children[-1].type != cs.TS_IDENTIFIER:
-        return
-    name, written = safe_decode_text(children[-1]), safe_decode_text(children[0])
-    if not name or not written:
-        return
-    owner = node.parent
+        regions = guarded_regions(node)
+    else:
+        children = node.named_children
+        if len(children) < 2 or children[-1].type != cs.TS_IDENTIFIER:
+            return
+        name, written = safe_decode_text(children[-1]), safe_decode_text(children[0])
+        regions = _pattern_regions(node)
+    if name and written:
+        for start, end in regions:
+            yield start, end, name, written
+
+
+def _pattern_regions(pattern: Node) -> Iterator[tuple[int, int]]:
+    owner = pattern.parent
     while owner is not None:
         if owner.type in (
             cs.TS_JAVA_SWITCH_RULE,
             cs.TS_JAVA_SWITCH_BLOCK_STATEMENT_GROUP,
         ):
-            yield node.end_byte, owner.end_byte, name, written
+            yield pattern.end_byte, owner.end_byte
             return
         if owner.type == cs.TS_JAVA_INSTANCEOF:
-            for start, end in guarded_regions(owner):
-                yield start, end, name, written
+            yield from guarded_regions(owner)
             return
         owner = owner.parent
 
@@ -125,9 +128,9 @@ def dart_patterns(root: Node) -> Iterator[SpanBinding]:
 
     shadows = dart_binding_spans(root, frozenset(binding[2] for binding in bindings))
     for start, end, name, written in bindings:
-        for pos in writes.get(name, ()):
-            if start <= pos < end:
-                end = pos
+        end = min(
+            (pos for pos in writes.get(name, ()) if start <= pos < end), default=end
+        )
         yield start, end, name, written
         for left, right in shadows.get(name, ()):
             if start < left and right <= end:

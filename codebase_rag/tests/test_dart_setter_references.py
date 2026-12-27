@@ -180,3 +180,45 @@ void outside(Child c) { c.value += 1; }
         ("outside", "Child.value"),
         ("outside", "Base.value"),
     }
+
+
+def test_a_call_through_a_field_read_with_super(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    root = tmp_path / "p"
+    root.mkdir()
+    (root / "main.dart").write_text(
+        """class Leaf { void run() {} Leaf me() => this; }
+class Product { Leaf leaf = Leaf(); void run() {} }
+class Base { Product child = Product(); Product get got => child; void plain() {} }
+class Child extends Base {
+  Leaf get child => Leaf();
+  void field() { super.child.run(); }
+  void deep() { super.child.leaf.run(); }
+  void getter() { super.got.run(); }
+  void chain() { super.child.leaf.me().run(); }
+  void plain() { super.plain(); }
+  void missing() { super.nothing.run(); }
+}
+""",
+        encoding="utf-8",
+    )
+    create_and_run_updater(
+        root, mock_ingestor, skip_if_missing=cs.SupportedLanguage.DART
+    )
+    assert {
+        (
+            edge.args[0][2].removeprefix("p.main.Child."),
+            edge.args[2][2].removeprefix("p.main."),
+        )
+        for edge in get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+        if edge.args[0][2].startswith("p.main.Child.")
+        and not edge.args[2][2].endswith(".Leaf")
+    } == {
+        ("field", "Product.run"),
+        ("deep", "Leaf.run"),
+        ("getter", "Product.run"),
+        ("chain", "Leaf.me"),
+        ("chain", "Leaf.run"),
+        ("plain", "Base.plain"),
+    }

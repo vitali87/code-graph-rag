@@ -4475,9 +4475,14 @@ class CallResolver:
             )
             and self._is_method_chain(call_name, call.language)
         ):
-            return True, self._resolve_super_call(
-                call_name, call.class_context, call.language
-            )
+            if (
+                call.language == cs.SupportedLanguage.DART
+                and cs.SEPARATOR_DOT in call_name
+            ):
+                return True, self._resolve_dart_super_call(
+                    call_name, call.class_context, module_qn
+                )
+            return True, self._resolve_super_call(call_name, call.class_context)
 
         if cs.SEPARATOR_DOT in call_name and self._is_method_chain(
             call_name, call.language
@@ -4619,14 +4624,13 @@ class CallResolver:
             # A typed scalar with no applicable extension cannot call an
             # unrelated free function of the same name. A project class
             # shadowing a core type still takes the ordinary lookup path.
-            if (
-                (
-                    written := self._two_part_receiver_type(
-                        call_name, call.local_var_types
-                    )
+            written = self._two_part_receiver_type(call_name, call.local_var_types)
+            if written and (
+                written.startswith(cs.DART_LITERAL_PREFIX)
+                or (
+                    written in cs.DART_CORE_MEMBERS
+                    and not self._dart_visible_type(written, module_qn)
                 )
-                and written in cs.DART_CORE_MEMBERS
-                and not self._dart_visible_type(written, module_qn)
             ):
                 return True, self._dart_extension_member(written, member, module_qn)
         # A member call whose receiver has a known FIRST-PARTY class type that
@@ -11825,14 +11829,12 @@ class CallResolver:
         elif language == cs.SupportedLanguage.DART and base.startswith(
             cs.DART_LITERAL_PREFIX
         ):
-            current_type = base.removeprefix(cs.DART_LITERAL_PREFIX)
+            current_type = base
         elif language == cs.SupportedLanguage.DART and base == cs.KEYWORD_SUPER:
             if not class_context or len(parts) < 2:
                 return None
-            method = parts[1].partition(cs.CHAR_PAREN_OPEN)[0]
-            if not (hit := self._linearized_method(class_context, method)):
-                return None
-            current_type = self._dart_declared_return_type(hit[1])
+            hop = parts[1].partition(cs.CHAR_PAREN_OPEN)[0]
+            current_type = self._dart_super_member_type(class_context, hop, module_qn)
             parts = parts[1:]
         elif (
             folded := self._fold_import_prefix_hop(
@@ -12299,28 +12301,17 @@ class CallResolver:
         ambiguous (a compile error in Dart) and bind nothing.
         """
         on_types = self.type_inference.dart_extension_on_types
+        # A literal is of the SDK's type, whatever class the project names so.
+        class_qn = class_qn.removeprefix(cs.DART_LITERAL_PREFIX)
         if not on_types or member in cs.DART_CORE_MEMBERS.get(class_qn, ()):
             return None
-        # The `on` type is resolved from the extension's own library, where it
-        # was written (`on p.Point` through ITS `as p` import); an extension
-        # is always a top-level declaration.
-        candidates = [
-            (
-                member_qn,
-                ext_qn,
-                self.resolve_dart_written_type(on_types[ext_qn], ext_module),
-                ext_module,
-            )
-            for member_qn in self.function_registry.find_ending_with(member)
-            if (ext_qn := member_qn.rpartition(cs.SEPARATOR_DOT)[0]) in on_types
-            and (ext_module := ext_qn.rpartition(cs.SEPARATOR_DOT)[0])
-        ]
+        candidates = self._dart_extension_candidates(member)
         if not candidates:
             return None
         levels = self._class_and_ancestor_levels(class_qn)
         if class_qn in cs.DART_CORE_MEMBERS:
-            if class_qn in ("int", "double"):
-                levels.append({"num"})
+            if supertype := cs.DART_CORE_SUPERTYPES.get(class_qn):
+                levels.append({supertype})
             levels.append({"Object"})
         receiver_types = set().union(*levels)
         # Applicability, then visibility, then specificity. Only an extension
@@ -12363,6 +12354,25 @@ class CallResolver:
             if matches:
                 return None
         return None
+
+    def _dart_extension_candidates(
+        self, member: str
+    ) -> list[tuple[str, str, str, str]]:
+        # The `on` type is resolved from the extension's own library, where it
+        # was written (`on p.Point` through ITS `as p` import); an extension
+        # is always a top-level declaration.
+        on_types = self.type_inference.dart_extension_on_types
+        return [
+            (
+                member_qn,
+                ext_qn,
+                self.resolve_dart_written_type(on_types[ext_qn], ext_module),
+                ext_module,
+            )
+            for member_qn in self.function_registry.find_ending_with(member)
+            if (ext_qn := member_qn.rpartition(cs.SEPARATOR_DOT)[0]) in on_types
+            and (ext_module := ext_qn.rpartition(cs.SEPARATOR_DOT)[0])
+        ]
 
     def _dart_extension_visible(
         self, extension: str, owner: str, module_qn: str
@@ -13218,11 +13228,46 @@ class CallResolver:
 
         return None
 
+    def _resolve_dart_super_call(
+        self, call_name: str, class_context: str | None, module_qn: str
+    ) -> tuple[str, str] | None:
+        """`super.m()` in the bases' lookup order, and `super.field.m()` on
+        what the field the bases declare holds."""
+        _, *fields, member = call_name.split(cs.SEPARATOR_DOT)
+        if not class_context:
+            return None
+        if not fields:
+            return self._linearized_method(class_context, member)
+        current = self._dart_super_member_type(class_context, fields[0], module_qn)
+        for field in fields[1:]:
+            if not current:
+                return None
+            current = self._field_hop_class_qn(
+                current, field, module_qn, cs.SupportedLanguage.DART
+            )
+        if not current:
+            return None
+        return self._try_resolve_method(current, member) or self._dart_extension_member(
+            current, member, module_qn
+        )
+
+    def _dart_super_member_type(
+        self, class_qn: str, name: str, module_qn: str
+    ) -> str | None:
+        """What the nearest base's member `name` gives: a method's or getter's
+        return type, or a field's own."""
+        for base in self._linearized_bases(class_qn, frozenset({class_qn}), {}):
+            member_qn = f"{base}{cs.SEPARATOR_DOT}{name}"
+            if member_qn in self.function_registry:
+                return self._dart_declared_return_type(member_qn)
+            if written := self.type_inference.class_field_types.get(base, {}).get(name):
+                return self._field_type_class_qn(written, base, module_qn)
+        return None
+
     def _resolve_super_call(
         self,
         call_name: str,
         class_context: str | None = None,
-        language: cs.SupportedLanguage | None = None,
     ) -> tuple[str, str] | None:
         match call_name:
             case _ if call_name == cs.KEYWORD_SUPER:
@@ -13252,9 +13297,6 @@ class CallResolver:
                 "No parent classes found for {class_qn}", class_qn=current_class_qn
             )
             return None
-
-        if language == cs.SupportedLanguage.DART:
-            return self._linearized_method(current_class_qn, method_name)
 
         if result := self._resolve_inherited_method(
             current_class_qn, method_name, own_members=False

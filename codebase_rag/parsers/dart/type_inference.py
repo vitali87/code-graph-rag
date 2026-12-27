@@ -236,44 +236,38 @@ def _record_binding(
     # One name-plus-initializer run: the first identifier is the variable,
     # a second identifier followed by an argument selector is a
     # construction base typing the variable when no declared type applies.
-    var_name: str | None = None
-    init_base: str | None = None
-    has_argument_selector = False
-    for part in parts:
-        if part.type == cs.TS_DART_IDENTIFIER and part.text:
-            if var_name is None:
-                var_name = part.text.decode(cs.ENCODING_UTF8)
-            elif init_base is None:
-                init_base = part.text.decode(cs.ENCODING_UTF8)
-        elif part.type == cs.TS_DART_SELECTOR:
-            if any(
-                inner.type == cs.TS_DART_ARGUMENT_PART for inner in part.named_children
-            ):
-                has_argument_selector = True
-            elif (
-                init_base
-                and not has_argument_selector
-                and cs.SEPARATOR_DOT not in init_base
-                and (member := _selector_member_name(part))
-                and member[:1].isupper()
-            ):
-                init_base = f"{init_base}{cs.SEPARATOR_DOT}{member}"
-    if var_name is None:
+    names = [
+        i
+        for i, part in enumerate(parts)
+        if part.type == cs.TS_DART_IDENTIFIER and part.text
+    ]
+    if not names:
         return
+    var_name = safe_decode_text(parts[names[0]]) or ""
     if declared_type is not None:
         _record(var_name, declared_type, types, conflicts)
-        return
     # Only a literal that ends its initializer. A selector after the
     # literal can change the type, as in `var i = "abc".length`.
-    if literal := cs.DART_LITERAL_TYPES.get(parts[-1].type):
-        _record(var_name, literal, types, conflicts)
-        return
-    if (
-        init_base is not None
-        and has_argument_selector
-        and init_base.rsplit(cs.SEPARATOR_DOT, 1)[-1][:1].isupper()
-    ):
-        _record(var_name, init_base, types, conflicts)
+    elif literal := cs.DART_LITERAL_TYPES.get(parts[-1].type):
+        # Its type is the SDK's, never a project class of that name.
+        _record(var_name, f"{cs.DART_LITERAL_PREFIX}{literal}", types, conflicts)
+    elif len(names) > 1 and (built := _constructed_class(parts[names[1] :])):
+        _record(var_name, built, types, conflicts)
+
+
+def _constructed_class(parts: list[Node]) -> str | None:
+    """`Box(1)` and `p.Box(1)`: the class an initializer constructs."""
+    base = safe_decode_text(parts[0]) or ""
+    for part in parts[1:]:
+        if part.type != cs.TS_DART_SELECTOR:
+            continue
+        if any(i.type == cs.TS_DART_ARGUMENT_PART for i in part.named_children):
+            named_like_a_class = base.rpartition(cs.SEPARATOR_DOT)[2][:1].isupper()
+            return base if named_like_a_class else None
+        member = _selector_member_name(part) or ""
+        if cs.SEPARATOR_DOT not in base and member[:1].isupper():
+            base = f"{base}{cs.SEPARATOR_DOT}{member}"
+    return None
 
 
 def _declared_types(signature: Node) -> Iterator[tuple[str, str]]:
@@ -376,7 +370,13 @@ def _record(
 ) -> None:
     if name in conflicts:
         return
-    if name in types and types[name] != type_name:
+    known = types.get(name)
+    if known is not None and known != type_name:
+        written = type_name.removeprefix(cs.DART_LITERAL_PREFIX)
+        if known.removeprefix(cs.DART_LITERAL_PREFIX) == written:
+            # `var s = 'a'` beside a `String s` is one type, as written.
+            types[name] = written
+            return
         conflicts.add(name)
         del types[name]
         return

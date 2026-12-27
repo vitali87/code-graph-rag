@@ -166,3 +166,50 @@ int fromNum(int n) => n.count();
 extension Counter on num { int count() => 0; }
 """,
     ) == [("fromNum", "extra.Counter.count", 7, "exact")]
+
+
+def test_a_literal_is_never_of_a_project_class_named_like_its_type(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    calls = _calls(
+        tmp_path,
+        mock_ingestor,
+        """class String { void ping() {} String copy() => this; }
+extension Ping on Object { void ping() {} int code() => 1; }
+void bound() { var s = 'hi'; s.ping(); }
+void direct() { 'hi'.ping(); 'hi'.code().ping(); }
+void own() { String s = String(); s.ping(); s.copy().ping(); }
+""",
+    )
+    assert {row[:3] for row in calls} == {
+        ("bound", "app.Ping.ping", 3),
+        ("direct", "app.Ping.ping", 4),
+        ("direct", "app.Ping.code", 4),
+        ("own", "app.String.ping", 5),
+        ("own", "app.String.copy", 5),
+    }
+
+
+def test_sdk_collection_members_win_over_an_extension_of_the_name(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    calls = _calls(
+        tmp_path,
+        mock_ingestor,
+        """extension ListOps on List { void clear() {} void swap() {} }
+extension Each on Iterable { void map() {} void pairs() {} }
+void run(List items, Set seen, Map table) {
+  items.clear();
+  items.swap();
+  items.map();
+  items.pairs();
+  seen.pairs();
+  table.pairs();
+}
+""",
+    )
+    assert {row[:3] for row in calls} == {
+        ("run", "app.ListOps.swap", 5),
+        ("run", "app.Each.pairs", 7),
+        ("run", "app.Each.pairs", 8),
+    }
