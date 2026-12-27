@@ -1339,3 +1339,184 @@ fn only_a_single_unmodified_package_alias_resolves() {
         1
     );
 }
+
+fn lists_read(name: &str) -> usize {
+    super::view::LISTS_READ
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|read| *read == name)
+        .count()
+}
+
+/// `count` files of a package each, whose one function calls `call` twice on
+/// a receiver of no known type and once inside a block of its own.
+fn callers_of(count: usize, call: &str) -> Vec<(String, String)> {
+    (0..count)
+        .map(|at| {
+            (
+                format!("caller{at}/c.go"),
+                format!(
+                    "package caller{at}\nimport \"example.com/m/listed\"\n\
+                     func Run{at}() {{\n\tn := 1\n\tx := listed.Unknown[n]\n\
+                     \t{call}\n\t{call}\n\tif n > 0 {{\n\t\t{call}\n\t}}\n}}\n"
+                ),
+            )
+        })
+        .collect()
+}
+
+fn walked(name: &str, files: &[(String, String)], more: &[(&str, &str)]) -> Calls {
+    let mut all: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    all.extend(more);
+    calls_on(4, name, &all, &SiteFacts::default())
+}
+
+#[test]
+fn the_definitions_a_name_finds_are_listed_once_a_run() {
+    let found = walked(
+        "name_listed_once",
+        &callers_of(12, "x.ListedOnceByName()"),
+        &[(
+            "listed/l.go",
+            "package listed\ntype A struct{}\nfunc (a A) ListedOnceByName() {}\n",
+        )],
+    );
+    let calls = edges(&found)
+        .iter()
+        .filter(|edge| edge.ends_with("-CALLS-> proj.listed.l.A.ListedOnceByName [heuristic]"))
+        .count();
+    assert_eq!(calls, 36, "{:?}", edges(&found));
+    assert_eq!(lists_read("ListedOnceByName"), 1);
+}
+
+#[test]
+fn a_package_s_members_are_listed_once_a_run() {
+    let files: Vec<(String, String)> = callers_of(12, "listedonce.Help(x)")
+        .into_iter()
+        .map(|(path, text)| (path, text.replace("m/listed\"", "m/listedonce\"")))
+        .collect();
+    let found = walked(
+        "package_listed_once",
+        &files,
+        &[(
+            "listedonce/l.go",
+            "package listedonce\nfunc Help(n int) {}\nfunc Other() {}\n",
+        )],
+    );
+    let calls = edges(&found)
+        .iter()
+        .filter(|edge| edge.ends_with("-CALLS-> proj.listedonce.l.Help [exact]"))
+        .count();
+    assert_eq!(calls, 36, "{:?}", edges(&found));
+    assert_eq!(lists_read("proj.listedonce"), 1);
+}
+
+#[test]
+fn each_caller_of_a_listed_name_still_reaches_its_nearest() {
+    // The list is the run's, the choice each caller's: the first caller's
+    // choice is not the answer for a caller of another package.
+    let caller = |package: &str| {
+        format!(
+            "package {package}\nfunc Run() {{\n\tn := 1\n\tx := Unknown[n]\n\tx.NearestOf()\n}}\n"
+        )
+    };
+    let method = "type T struct{}\nfunc (t T) NearestOf() {}\n";
+    let (left, right) = (caller("left"), caller("right"));
+    let found = calls(
+        "nearest_per_caller",
+        &[
+            ("left/run.go", &left),
+            ("left/t.go", &format!("package left\n{method}")),
+            ("right/run.go", &right),
+            ("right/t.go", &format!("package right\n{method}")),
+        ],
+    );
+    for side in ["left", "right"] {
+        let own = format!("proj.{side}.run.Run -CALLS-> proj.{side}.t.T.NearestOf [heuristic]");
+        assert!(has(&found, &own), "{own}: {:?}", edges(&found));
+    }
+    assert_eq!(edges(&found).len(), 2, "{:?}", edges(&found));
+}
+
+#[test]
+fn a_bare_call_takes_no_method_from_a_name_listed_for_a_selector() {
+    // Both calls ask for the same name, the selector first: what it may name
+    // is not what the bare call may.
+    let found = calls(
+        "bare_beside_selector",
+        &[
+            (
+                "app/run.go",
+                "package app\nfunc Run() {\n\tn := 1\n\tx := Unknown[n]\n\tx.OnlyAMethod()\n\tOnlyAMethod()\n}\n",
+            ),
+            (
+                "lib/t.go",
+                "package lib\ntype T struct{}\nfunc (t T) OnlyAMethod() {}\n",
+            ),
+        ],
+    );
+    assert_eq!(
+        edges(&found),
+        ["proj.app.run.Run -CALLS-> proj.lib.t.T.OnlyAMethod [heuristic]"]
+    );
+}
+
+#[test]
+fn a_package_member_is_one_level_down_in_that_package_alone() {
+    let caller = |member: &str| {
+        format!("package app\nimport \"example.com/m/util\"\nfunc {member}Run() {{ util.{member}() }}\n")
+    };
+    let (own, deeper, beside, held, twice) = (
+        caller("Own"),
+        caller("Deeper"),
+        caller("Beside"),
+        caller("Held"),
+        caller("Twice"),
+    );
+    let found = calls(
+        "member_of_the_package",
+        &[
+            ("app/own.go", &own),
+            ("app/deeper.go", &deeper),
+            ("app/beside.go", &beside),
+            ("app/held.go", &held),
+            ("app/twice.go", &twice),
+            (
+                "util/u.go",
+                "package util\nfunc Own() {}\nfunc Twice() {}\ntype T struct{}\nfunc (t T) Held() {}\n",
+            ),
+            ("util/a.go", "package util\nfunc Twice() {}\n"),
+            ("util/deep/d.go", "package deep\nfunc Deeper() {}\n"),
+            ("utility/b.go", "package utility\nfunc Beside() {}\n"),
+        ],
+    );
+    let from = |start: &str| -> Vec<String> {
+        edges(&found)
+            .into_iter()
+            .filter(|edge| edge.starts_with(&format!("proj.app.{start}Run -CALLS->")))
+            .collect()
+    };
+    assert_eq!(
+        from("own.Own"),
+        ["proj.app.own.OwnRun -CALLS-> proj.util.u.Own [exact]"]
+    );
+    // Held by two files, so a guess, with an edge to each.
+    assert_eq!(
+        from("twice.Twice"),
+        [
+            "proj.app.twice.TwiceRun -CALLS-> proj.util.a.Twice [heuristic]",
+            "proj.app.twice.TwiceRun -CALLS-> proj.util.u.Twice [heuristic]"
+        ]
+    );
+    for not_a_member in ["deeper.Deeper", "beside.Beside", "held.Held"] {
+        let edge = from(not_a_member);
+        assert!(
+            edge.iter().all(|edge| edge.ends_with("[heuristic]")),
+            "{edge:?}"
+        );
+    }
+}
