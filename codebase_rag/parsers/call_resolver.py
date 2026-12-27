@@ -4004,6 +4004,21 @@ class CallResolver:
             self.type_inference.js_keeps_static(owner, method)
             for owner in self._mro(class_qn)
         )
+    def _js_module_definition(
+        self, module_qn: str, name: str, hidden: set[str | None]
+    ) -> tuple[str, str] | None:
+        # What the module itself defines as `name`, of those whose qualified
+        # name does not tell them from a callback's local of that name.
+        qn = f"{module_qn}{cs.SEPARATOR_DOT}{name}"
+        if qn not in self.function_registry:
+            return None
+        own = [
+            variant
+            for variant in self.function_registry.variants(qn)
+            if variant not in hidden and not self._only_object_members(variant)
+        ]
+        return (self.function_registry[own[0]], own[0]) if len(own) == 1 else None
+
     def _resolve_js_bare_binding(
         self, call: _CallSite
     ) -> tuple[bool, tuple[str, str] | None]:
@@ -4026,15 +4041,17 @@ class CallResolver:
             key=lambda entry: entry.end - entry.start,
             default=None,
         )
-        if visible is None:
-            # A local helper hidden here can share an import's spelling.
+        if visible is None or visible.imported:
+            # A local helper hidden here can share the spelling of an import
+            # or of the module's own class.
+            hidden = {entry.target for entry in entries}
             return True, self._try_resolve_via_imports(
                 call.call_name,
                 module,
                 call.local_var_types,
                 call.language,
                 call.caller_qn,
-            )
+            ) or self._js_module_definition(module, call.call_name, hidden)
         if visible.target is None:
             return True, None
         self.last_bound_member = visible.target

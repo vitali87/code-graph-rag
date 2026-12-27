@@ -516,3 +516,97 @@ render('again')
         (7, "ui.$", "exact"),
         (10, "dom.$", "exact"),
     }
+
+
+def test_a_local_require_names_its_import(temp_repo: Path) -> None:
+    # `run` and `again` require the same function, `other` another one of the
+    # same name; the import table holds the last require written.
+    sites = _call_sites(
+        temp_repo,
+        {
+            "helpers.js": "exports.helper = function helper() {}\n",
+            "more.js": "exports.helper = function helper() {}\n",
+            "use.js": """function other() {
+  const { helper } = require('./more')
+  helper()
+}
+function run() {
+  const { helper } = require('./helpers')
+  helper()
+}
+function param(helper) { helper() }
+function again() {
+  const { helper } = require('./helpers')
+  helper()
+}
+""",
+        },
+        "js",
+    )
+    assert {
+        (line, target, resolution)
+        for _, line, target, resolution in sites
+        if target.endswith(".helper")
+    } == {(7, "helpers.helper", "exact"), (12, "helpers.helper", "exact")}
+
+
+def test_a_nested_helper_leaves_the_modules_class_visible(temp_repo: Path) -> None:
+    sites = _call_sites(
+        temp_repo,
+        {
+            "task.js": """class Task { constructor() {} }
+function outer() { function Task() {} Task() }
+new Task()
+""",
+            "suite.js": """class Task { constructor() {} }
+suite(() => { function Task() {} Task() })
+new Task()
+""",
+        },
+        "js",
+    )
+    assert {
+        (line, target)
+        for _, line, target, _ in sites
+        if "Task" in target
+    } == {
+        (2, "task.outer.Task"),
+        (3, "task.Task.constructor"),
+        (2, "suite.Task"),
+        (3, "suite.Task@1.constructor"),
+    }
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_a_block_level_helper_is_seen_as_far_as_the_code_allows(
+    temp_repo: Path, strict: bool
+) -> None:
+    # Strict code scopes a function declared in a block to that block; a
+    # sloppy script hoists its name to the enclosing function (Annex B).
+    load = (
+        "import { helper } from './helpers'"
+        if strict
+        else "const { helper } = require('./helpers')"
+    )
+    sites = _call_sites(
+        temp_repo,
+        {
+            "helpers.js": "exports.helper = function helper() {}\n",
+            "use.js": f"""{load}
+suite(() => {{
+  {{
+    function helper() {{}}
+    helper()
+  }}
+  helper()
+}})
+""",
+        },
+        "js",
+    )
+    outside = "helpers.helper" if strict else "use.helper"
+    assert {
+        (line, target, resolution)
+        for _, line, target, resolution in sites
+        if target.endswith(".helper")
+    } == {(5, "use.helper", "exact"), (7, outside, "exact")}

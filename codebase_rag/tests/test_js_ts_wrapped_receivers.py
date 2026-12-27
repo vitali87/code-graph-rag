@@ -135,3 +135,75 @@ export function unknown(Api: any) { return Api?.load() }
         for src, rel, dst, props in graph.edges
         if rel == cs.RelationshipType.CALLS and src.startswith(f"{prefix}.use.")
     ) == [direct, typed, typed, typed]
+
+
+def _loads(graph, source: str) -> list[tuple[str, str]]:
+    return sorted(
+        (dst.removeprefix(f"{graph.project}."), props[cs.KEY_RESOLUTION])
+        for src, rel, dst, props in graph.edges
+        if rel == cs.RelationshipType.CALLS and src == f"{graph.project}.{source}"
+    )
+
+
+def test_a_class_expression_calls_its_own_static_method(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # The expression's own name is the class the module knows by that name; a
+    # nearer binding inside it, or another class of that name, is not.
+    _write(
+        temp_repo,
+        "api.js",
+        """export const Api = class Api {
+    static load() {}
+    static run() { return Api.load() }
+    static hidden(Api) { return Api.load() }
+}
+""",
+    )
+    _write(
+        temp_repo,
+        "other.js",
+        """class Api { static load() {} }
+const Inner = class Api { static run() { return Api.load() } }
+""",
+    )
+    graph = _index(temp_repo, mock_ingestor)
+    exact = ("api.Api.load", cs.EdgeResolution.EXACT)
+    assert _loads(graph, "api.Api.run") == [exact]
+    assert exact not in _loads(graph, "api.Api.hidden")
+    assert ("other.Api.load", cs.EdgeResolution.EXACT) not in _loads(
+        graph, "other.Inner.run"
+    )
+
+
+def test_a_wrapped_initializer_types_a_reused_name(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _write(temp_repo, "repos.ts", CLASSES)
+    _write(
+        temp_repo,
+        "use.ts",
+        """import { Users, Orders } from './repos'
+export function run(kind: number) {
+    if (kind === 0) { const r = new Users(); r.load() }
+    else if (kind === 1) { const r = new Orders(); r.load() }
+    else if (kind === 2) { const r = (new Users()); r.load() }
+    else { let r = new Users()!; r = (new Orders()); r.load() }
+}
+""",
+    )
+    graph = _index(temp_repo, mock_ingestor)
+    by_line = {
+        props[cs.KEY_LINE]: (dst.removeprefix(f"{graph.project}.repos."))
+        for src, rel, dst, props in graph.edges
+        if rel == cs.RelationshipType.CALLS
+        and src == f"{graph.project}.use.run"
+        and props[cs.KEY_RESOLUTION] == cs.EdgeResolution.EXACT
+        and dst.endswith(".load")
+    }
+    assert by_line == {
+        3: "Users.load",
+        4: "Orders.load",
+        5: "Users.load",
+        6: "Orders.load",
+    }

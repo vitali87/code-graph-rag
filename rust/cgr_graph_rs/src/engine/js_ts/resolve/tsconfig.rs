@@ -167,17 +167,20 @@ fn base_prefix(options: &Node) -> String {
     }
 }
 
-/// A `paths` table as it is declared: each pattern and its first target, and
-/// the folder of the file declaring it, as a path prefix from the root
-/// (`_DeclaredPaths`).
+/// A `paths` table as it is declared: each pattern and its first target, the
+/// folder of the file declaring it, as a path prefix from the root, and
+/// whether that file writes a `baseUrl` tsc refuses (`_DeclaredPaths`).
 struct DeclaredPaths {
     entries: Vec<(String, String)>,
     directory: String,
+    refused_base: bool,
 }
 
 /// `_tsconfig_aliases`.
 fn aliases(paths: &DeclaredPaths, base_url: Option<&str>) -> Vec<Alias> {
-    let base = base_url.unwrap_or(&paths.directory);
+    let base = base_url
+        .filter(|_| !paths.refused_base)
+        .unwrap_or(&paths.directory);
     paths
         .entries
         .iter()
@@ -322,9 +325,8 @@ impl Loader<'_> {
 
     /// Own `paths` declared directly in `cfg`, if any, an empty table too.
     fn own_paths(&self, cfg: &Path, data: &Node) -> Option<Rc<DeclaredPaths>> {
-        let table = compiler_options(data)
-            .and_then(|options| get(options, TS_PATHS_KEY))
-            .and_then(members)?;
+        let options = compiler_options(data)?;
+        let table = get(options, TS_PATHS_KEY).and_then(members)?;
         let entries = table
             .into_iter()
             .filter_map(|(pattern, targets)| match targets {
@@ -338,6 +340,8 @@ impl Loader<'_> {
         Some(Rc::new(DeclaredPaths {
             entries,
             directory: directory_prefix(cfg, self.files.root())?,
+            refused_base: declared_base_url(options).is_none()
+                && get(options, TS_BASE_URL_KEY).is_some(),
         }))
     }
 

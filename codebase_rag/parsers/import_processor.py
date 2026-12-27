@@ -936,10 +936,12 @@ def _climb(entry: str) -> int:
 
 class _DeclaredPaths(NamedTuple):
     """A `paths` table and the folder of the config declaring it, as a path
-    prefix from the repository root."""
+    prefix from the repository root; `refused_base` when that config also
+    writes a `baseUrl` tsc refuses, such as a number."""
 
     table: dict[str, JsonValue]
     directory: str
+    refused_base: bool = False
 
 
 class _Options(NamedTuple):
@@ -962,15 +964,17 @@ def _tsconfig_aliases(options: _Options) -> tuple[tuple[str, str, bool], ...]:
     # is_wildcard) tuples, each target from the repository root. TypeScript
     # reads the targets against the effective `baseUrl`, and against the folder
     # of the config that declares `paths` where no config of the chain sets
-    # one. A `@/*`->`src/*` entry in `frontend/tsconfig.json` yields ("@/",
+    # one, or where that config's own `baseUrl` is refused. A `@/*`->`src/*` entry in `frontend/tsconfig.json` yields ("@/",
     # "frontend/src/", True); an exact `~lib`->`src/lib/index.ts` yields
     # ("~lib", ".../src/lib/index.ts", False).
     if options.paths is None:
         return ()
-    base = options.paths.directory if options.base_url is None else options.base_url
+    paths, base = options.paths, options.base_url
+    if base is None or paths.refused_base:
+        base = paths.directory
     return tuple(
         alias
-        for pattern, targets in options.paths.table.items()
+        for pattern, targets in paths.table.items()
         if (alias := _tsconfig_alias(pattern, targets, base)) is not None
     )
 
@@ -1032,6 +1036,7 @@ def _own_options(config: Path, data: dict, repo_path: Path) -> _Options:
     base_url = None
     if _declared_base_url(options) is not None:
         base_url = directory + _tsconfig_base_prefix(options)
+    refused_base = base_url is None and cs.TS_BASE_URL_KEY in options
     conditions = options.get(cs.TS_CUSTOM_CONDITIONS_KEY)
     paths = options.get(cs.TS_PATHS_KEY)
     return _Options(
@@ -1039,7 +1044,9 @@ def _own_options(config: Path, data: dict, repo_path: Path) -> _Options:
         frozenset(c for c in conditions if isinstance(c, str))
         if isinstance(conditions, list)
         else None,
-        _DeclaredPaths(paths, directory) if isinstance(paths, dict) else None,
+        _DeclaredPaths(paths, directory, refused_base)
+        if isinstance(paths, dict)
+        else None,
     )
 
 
@@ -4816,6 +4823,11 @@ class ImportProcessor:
         site = _import_site_props(node, local_name, imported_name)
         self._import_sites.setdefault(scope_qn, {})[local_name] = site
         return site
+
+    def import_site_start(self, module_qn: str, name: str) -> tuple[int, int]:
+        """The line and column of the statement that bound `name` last in
+        `module_qn`, or (0, 0) for one that binds it nowhere."""
+        return _site_start(self._import_sites.get(module_qn, {}).get(name))
 
     @property
     def deferred_import_edges(self) -> list[DeferredImportEdge]:
@@ -9354,6 +9366,15 @@ class ImportProcessor:
         self._js_unbound_imports.setdefault(current_module, []).append(
             (source_module, site)
         )
+
+    def js_dynamic_import_targets(self, module_qn: str) -> list[str]:
+        """The modules `module_qn` loads with a literal `import(...)`, whose
+        names no import table holds: each is local to where it is bound."""
+        return [
+            target
+            for target in self.js_dynamic_imports.get(module_qn, {}).values()
+            if target
+        ]
 
     def js_namespace_export_targets(self, module_qn: str) -> list[str]:
         """Target modules named by `export * as ns from ...` in `module_qn`."""

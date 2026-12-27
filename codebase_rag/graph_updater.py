@@ -5034,6 +5034,7 @@ class GraphUpdater:
         targets = [
             *import_processor.import_mapping.get(scope, {}).values(),
             *import_processor.js_namespace_export_targets(scope),
+            *import_processor.js_dynamic_import_targets(scope),
             *import_processor.python_runtime_export_targets(scope),
             *displaced.get(scope, ()),
             *import_processor.rust_mod_scope_targets(scope),

@@ -716,11 +716,13 @@ _OBJECT_LITERAL_WRAPPERS = frozenset(
 
 class JsBareBinding(NamedTuple):
     """The source range where a declaration binds a bare name. A parameter
-    shadows a function there without naming a known target."""
+    shadows a function there without naming a known target; a local `require`
+    names what the module's import table holds for it."""
 
     start: int
     end: int
     target: str | None
+    imported: bool = False
 
 
 JsBareBindings = dict[str, list[JsBareBinding]]

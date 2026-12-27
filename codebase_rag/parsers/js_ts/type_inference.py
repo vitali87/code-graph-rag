@@ -1105,7 +1105,7 @@ class JsTypeInferenceEngine:
                 target = node.child_by_field_name(cs.FIELD_NAME)
                 if target is None or target.type != cs.TS_IDENTIFIER:
                     return None
-                value = node.child_by_field_name(cs.FIELD_VALUE)
+                value = ut.receiver_operand(node.child_by_field_name(cs.FIELD_VALUE))
                 if value is not None and value.type == cs.TS_NEW_EXPRESSION:
                     return self._constructed_class(
                         value, names.module_qn, names.language
@@ -1134,7 +1134,7 @@ class JsTypeInferenceEngine:
     def _assigned_value_type(
         self, assignment: ASTNode, names: _ScopedNames
     ) -> str | None:
-        value = unparenthesized(assignment.child_by_field_name(cs.FIELD_RIGHT))
+        value = ut.receiver_operand(assignment.child_by_field_name(cs.FIELD_RIGHT))
         if value is None:
             return None
         if value.type == cs.TS_NEW_EXPRESSION:
@@ -2598,6 +2598,40 @@ class JsTypeInferenceEngine:
         if top_level or not strict:
             return (callable_node.start_byte, callable_node.end_byte)
         return self._js_scope_span(node, callable_node)
+
+    def function_binding_span(
+        self,
+        function: ASTNode,
+        scope: ASTNode,
+        root: ASTNode,
+        language: cs.SupportedLanguage | None,
+    ) -> tuple[int, int]:
+        """Where `function`, whose name `scope` holds, answers to that name.
+
+        All of `scope`, but for a declaration inside a block of strict code,
+        which only that block sees.
+        """
+        whole = (scope.start_byte, scope.end_byte)
+        holder = function.parent
+        if holder is not None and holder.type == cs.TS_EXPORT_STATEMENT:
+            holder = holder.parent
+        if scope.type in (cs.TS_INTERNAL_MODULE, cs.TS_MODULE):
+            scope = scope.child_by_field_name(cs.FIELD_BODY) or scope
+        if (
+            function.type not in _JS_HOISTED_DECLARATIONS
+            or holder is None
+            or scope.id == holder.id
+            or not whole[0] <= function.start_byte < whole[1]
+        ):
+            return whole
+        self._reset_binding_cache(root)
+        if not (
+            language in _JS_STRICT_LANGUAGES
+            or self._binding_module_strict
+            or self._js_callable_is_strict(holder)
+        ):
+            return whole
+        return self._js_scope_span(function, scope)
 
     def _js_module_is_strict(self, root: ASTNode) -> bool:
         return any(

@@ -2088,6 +2088,27 @@ def _go_composite_type_name(type_node: Node | None) -> str | None:
     return None
 
 
+class _JsBareFile(NamedTuple):
+    """What the ranges of a file's bare names are read from (#3127)."""
+
+    root: Node
+    module_qn: str
+    language: cs.SupportedLanguage
+    aliases: dict[str, str]
+    imported: Mapping[str, str]
+    declarators: Mapping[str, list[tuple[Node, Node]]]
+
+
+def _js_binding_varies(
+    entries: list[tuple[Node | None, Node | None]], root: Node, imported: bool
+) -> bool:
+    # A name some inner scope binds reads differently from site to site, once
+    # an import or a function stands behind it somewhere.
+    return any(scope not in (None, root, fn) for fn, scope in entries) and (
+        imported or any(fn is not None and fn != scope for fn, scope in entries)
+    )
+
+
 class _JsFileBindingCollector:
     """Whole-file binding index for the #988 receiver resolution.
 
@@ -2111,6 +2132,7 @@ class _JsFileBindingCollector:
 
     __slots__ = (
         "_bindings",
+        "declarators",
         "_namespace_blocks",
         "_namespace_group_of",
         "_ns_exported",
@@ -2121,6 +2143,8 @@ class _JsFileBindingCollector:
     def __init__(self, unwrap_ts_value: Callable[[Node], Node]) -> None:
         self._unwrap_ts_value = unwrap_ts_value
         self._bindings: dict[str, list[tuple[Node | None, Node | None]]] = {}
+        # name -> each variable declarator binding it, after its container.
+        self.declarators: dict[str, list[tuple[Node, Node]]] = {}
         self._namespace_blocks: dict[tuple[int, str], list[Node]] = {}
         self._namespace_group_of: dict[int, tuple[int, str]] = {}
         self._ns_exported: list[tuple[str, Node | None, Node]] = []
@@ -2281,6 +2305,8 @@ class _JsFileBindingCollector:
         if target is None or declaration is None:
             return
         container = self._declarator_container(declaration, fn_container)
+        for bound in js_ts_utils.js_ts_pattern_names(target):
+            self.declarators.setdefault(bound, []).append((container, node))
         if target.type != cs.TS_IDENTIFIER:
             self._add_pattern(target, container)
             return
@@ -2939,6 +2965,28 @@ _JS_BINDING_SCOPES = (*cs.JS_TS_FUNCTION_NODES, cs.TS_CLASS_STATIC_BLOCK)
 # Trees whose named functions stay indexed: the file being processed and the
 # few modules its factories live in.
 _JS_FUNCTION_INDEX_CACHE_SIZE = 8
+
+
+def _js_own_named_class(receiver: Node, name: str) -> Node | None:
+    """The class expression around `receiver` binding `name` to the class the
+    module knows by that name: `const Api = class Api { ... }` at top level."""
+    node = receiver.parent
+    while node is not None and not (
+        node.type == cs.TS_CLASS_EXPRESSION
+        and safe_decode_text(node.child_by_field_name(cs.FIELD_NAME)) == name
+    ):
+        node = node.parent
+    if node is None or (declarator := node.parent) is None:
+        return None
+    if (
+        declarator.type != cs.TS_VARIABLE_DECLARATOR
+        or safe_decode_text(declarator.child_by_field_name(cs.FIELD_NAME)) != name
+    ):
+        return None
+    holder = declarator.parent.parent if declarator.parent else None
+    if holder is not None and holder.type == cs.TS_EXPORT_STATEMENT:
+        holder = holder.parent
+    return node if holder is not None and holder.parent is None else None
 
 
 @lru_cache(maxsize=_JS_SCOPE_INDEX_CACHE_SIZE)
@@ -4823,36 +4871,76 @@ class CallProcessor:
         # Reuse the .call/.apply index. Two anonymous callbacks can share a
         # caller and their helpers an @line group. The byte range, not the
         # caller's qualified name, selects the binding.
-        collected = self._js_collect_file_bindings(root)
+        collector = _JsFileBindingCollector(self._unwrap_ts_value)
+        collected = collector.collect(root)
         self._js_file_receiver_bindings[module_qn] = collected
-        aliases = self._js_namespace_aliases(root, module_qn, language)
-        imported = self._resolver.import_processor.import_mapping.get(module_qn, {})
-        bindings: js_ts_utils.JsBareBindings = defaultdict(list)
+        file = _JsBareFile(
+            root,
+            module_qn,
+            language,
+            self._js_namespace_aliases(root, module_qn, language),
+            self._resolver.import_processor.import_mapping.get(module_qn, {}),
+            collector.declarators,
+        )
+        bindings: js_ts_utils.JsBareBindings = {}
         for name, entries in collected.items():
-            if name not in aliases and not (
-                any(scope not in (None, root, fn) for fn, scope in entries)
-                and (
-                    name in imported
-                    or any(fn is not None and fn != scope for fn, scope in entries)
-                )
+            if name not in file.aliases and not _js_binding_varies(
+                entries, root, name in file.imported
             ):
                 continue
-            for fn, scope in entries:
-                if scope is None or fn == scope:
-                    continue
-                target = None
-                if fn is not None:
-                    if not (record := self._recorded_caller(fn, module_qn)):
-                        continue
-                    target = record.qualified_name
-                elif scope == root:
-                    if name in imported:
-                        continue
-                    target = aliases.get(name)
-                bindings[name].append(
-                    js_ts_utils.JsBareBinding(scope.start_byte, scope.end_byte, target)
-                )
+            found = [
+                binding
+                for fn, scope in entries
+                if (binding := self._js_bare_binding(file, name, fn, scope)) is not None
+            ]
+            if found:
+                bindings[name] = found
         return bindings
+
+    def _js_bare_binding(
+        self, file: _JsBareFile, name: str, fn: Node | None, scope: Node | None
+    ) -> js_ts_utils.JsBareBinding | None:
+        if scope is None or fn == scope:
+            return None
+        if fn is not None:
+            if not (record := self._recorded_caller(fn, file.module_qn)):
+                return None
+            js = self._resolver.type_inference.js_type_inference
+            span = js.function_binding_span(fn, scope, file.root, file.language)
+            return js_ts_utils.JsBareBinding(*span, record.qualified_name)
+        target = None
+        if scope == file.root:
+            if name in file.imported:
+                return None
+            target = file.aliases.get(name)
+        return js_ts_utils.JsBareBinding(
+            scope.start_byte,
+            scope.end_byte,
+            target,
+            self._js_declares_import(file, name, scope),
+        )
+
+    def _js_declares_import(self, file: _JsBareFile, name: str, scope: Node) -> bool:
+        # `const { helper } = require('./helpers')` in a function binds what
+        # the import table holds for `helper`: the last declaration's import,
+        # so another one counts only when it is written the same way.
+        if name not in file.imported:
+            return False
+        site = self._resolver.import_processor.import_site_start(file.module_qn, name)
+        declared = file.declarators.get(name, ())
+        bound = next(
+            (
+                declarator.text
+                for _, declarator in declared
+                if (statement := declarator.parent) is not None
+                and (statement.start_point[0] + 1, statement.start_point[1]) == site
+            ),
+            None,
+        )
+        return bound is not None and any(
+            holder == scope and declarator.text == bound
+            for holder, declarator in declared
+        )
 
     def _js_namespace_aliases(
         self, root: Node, module_qn: str, language: cs.SupportedLanguage
@@ -9501,10 +9589,10 @@ class CallProcessor:
                 ctx, call_node, call_name, callee_info[1] if callee_info else None
             )
         ):
-            # `Api?.load()` and `Api.load()` both read the nearer value.
-            # Let its declaration select the instance method, if any.
+            # `Api?.load()` and `Api.load()` both read the nearer value, so
+            # the class of that name is a guess until its declaration says
+            # what it holds.
             self._resolver.last_resolution = cs.EdgeResolution.HEURISTIC
-            callee_info = None
         if (
             ctx.is_js_ts
             and self._resolver.last_resolution == cs.EdgeResolution.HEURISTIC
@@ -9539,7 +9627,9 @@ class CallProcessor:
         return (
             receiver is not None
             and receiver.type == cs.TS_IDENTIFIER
-            and js._js_bound_by_enclosing_callable(receiver, name, ctx.language)
+            and js._js_bound_by_enclosing_callable(
+                receiver, name, ctx.language, _js_own_named_class(receiver, name)
+            )
         )
 
     def _csharp_construction_by_arity(
