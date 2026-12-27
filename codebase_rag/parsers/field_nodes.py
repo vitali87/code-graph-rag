@@ -389,7 +389,9 @@ def _java_members(body: Node) -> list[Node]:
 # language does.
 
 _JS_KEYWORDS = frozenset({cs.TS_STATIC})
-_TS_KEYWORDS = frozenset({cs.TS_STATIC, "readonly", "abstract", "declare", "override"})
+_TS_KEYWORDS = frozenset(
+    {cs.TS_STATIC, "readonly", "abstract", cs.TS_DECLARE, "override"}
+)
 _TS_PARAMETER_TYPES = frozenset({"required_parameter", "optional_parameter"})
 
 
