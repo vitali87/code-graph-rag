@@ -3789,9 +3789,19 @@ class CallResolver:
         method = call.call_name.removeprefix(cs.JS_THIS_CALL_PREFIX)
         if static is None or not self._method_by_mro(call.class_context, method):
             return False, None
-        if static:
+        if not static and (own := self._js_instance_member(call.class_context, method)):
+            return True, own
+        if static or self._js_keeps_static(call.class_context, method):
             return True, self._js_static_member_target(call.class_context, method)
-        return True, self._js_instance_member(call.class_context, method)
+        return True, None
+
+    def _js_keeps_static(self, class_qn: str, method: str) -> bool:
+        # `this.m = this.constructor.m` in the constructor of the class or of
+        # an ancestor gives every instance the static `m` of its own class.
+        return any(
+            self.type_inference.js_keeps_static(owner, method)
+            for owner in self._mro(class_qn)
+        )
 
     def _resolve_caller_scope(
         self, call: _CallSite
