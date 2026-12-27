@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 from tree_sitter import Node
 
@@ -26,6 +26,15 @@ def _scoped_chain_segments(node: Node) -> list[str] | None:
 
 _Entry = tuple[str, str, int, int, int]
 _Binding = tuple[int, int, str, str]
+
+
+def _type_parameter_names(item: Node) -> Iterator[str]:
+    params = item.child_by_field_name(cs.TS_RS_TYPE_PARAMETERS)
+    for param in params.children if params else ():
+        if param.type == cs.TS_RS_TYPE_PARAMETER and (
+            name := safe_decode_text(param.child_by_field_name(cs.FIELD_NAME))
+        ):
+            yield name
 
 
 class RustTypeInferenceEngine:
@@ -872,15 +881,18 @@ class RustTypeInferenceEngine:
         # bound from the impl header). Innermost declaration wins outright:
         # a fn-level `M` shadows an impl-level `M` entirely, so the outer
         # list is not merged in. Scoped bound spellings keep their path
-        # (`crate::x::Matcher`); bare names stay bare.
+        # (`crate::x::Matcher`); bare names stay bare. A where clause may also
+        # bound a concrete type (`where Globals: Send`), which stays that type.
         bounds: dict[str, list[str]] = {}
+        declared: set[str] = set()
         node: Node | None = caller_node
         while node is not None:
             if node.type in cs.RS_GENERIC_SCOPE_ITEMS:
+                declared.update(_type_parameter_names(node))
                 for name, spellings in self._item_generic_bounds(node).items():
                     bounds.setdefault(name, spellings)
             node = node.parent
-        return bounds
+        return {name: bounds[name] for name in bounds if name in declared}
 
     def _item_generic_bounds(self, item: Node) -> dict[str, list[str]]:
         # One item's parameter-list bounds (`<M: Matcher + Clone>`) merged

@@ -366,3 +366,22 @@ impl Shape for Square { fn width() -> usize { 1 } fn height() -> usize { 2 } }
     assert original == {("width", "Square.width@4"), ("height", "Square.height")}
     caller.write_text(source + "// caller changed\n", encoding="utf-8")
     assert sync(False) == original
+
+
+def test_a_where_clause_on_a_concrete_type_leaves_it_that_type(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _write(
+        temp_repo,
+        {
+            "Cargo.toml": '[package]\nname = "signal"\nversion = "0.1.0"\n',
+            "src/lib.rs": "mod unix;\nmod registry;\n",
+            "src/unix.rs": "pub struct Extra {}\n"
+            "impl Extra { pub fn new() -> Self { Extra {} } }\n",
+            "src/registry.rs": "use crate::unix::Extra;\n"
+            "fn init() where Extra: Send + Sync { Extra::new(); }\n",
+        },
+    )
+    run_updater(temp_repo, mock_ingestor)
+
+    assert _calls(mock_ingestor, "registry.init") == {("src.unix.Extra.new", "exact")}
