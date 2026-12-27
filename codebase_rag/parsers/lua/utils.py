@@ -247,20 +247,38 @@ def _returned_members(statement: Node) -> Iterator[tuple[str, Node]]:
                 yield from _constructor_members(table, "")
 
 
+def _statement_members(
+    statement: Node, include_tables: bool
+) -> Iterator[tuple[str, Node]]:
+    if statement.type == cs.TS_LUA_FUNCTION_DECLARATION:
+        target = statement.child_by_field_name(cs.FIELD_NAME)
+        if target is not None and (name := table_call_name(target)):
+            yield name.replace(cs.LUA_METHOD_SEPARATOR, cs.SEPARATOR_DOT), statement
+    elif statement.type == cs.TS_RETURN_STATEMENT:
+        yield from _returned_members(statement)
+    else:
+        for target, value in _assigned_pairs(statement):
+            yield from _assigned_members(target, value, include_tables)
+
+
+def member_statements(
+    chunk: Node, *, include_tables: bool = False
+) -> Iterator[list[tuple[str, Node]]]:
+    """The table writes of each chunk-level statement, in source order.
+
+    A statement evaluates all its values before it writes any target.
+    """
+    for statement in chunk.named_children:
+        if members := list(_statement_members(statement, include_tables)):
+            yield members
+
+
 def module_members(
     chunk: Node, *, include_tables: bool = False
 ) -> Iterator[tuple[str, Node]]:
     """Chunk-level table writes in source order, including later replacements."""
-    for statement in chunk.named_children:
-        if statement.type == cs.TS_LUA_FUNCTION_DECLARATION:
-            target = statement.child_by_field_name(cs.FIELD_NAME)
-            if target is not None and (name := table_call_name(target)):
-                yield name.replace(cs.LUA_METHOD_SEPARATOR, cs.SEPARATOR_DOT), statement
-        elif statement.type == cs.TS_RETURN_STATEMENT:
-            yield from _returned_members(statement)
-        else:
-            for target, value in _assigned_pairs(statement):
-                yield from _assigned_members(target, value, include_tables)
+    for members in member_statements(chunk, include_tables=include_tables):
+        yield from members
 
 
 def _metatable_args(call: Node) -> tuple[Node, Node] | None:
