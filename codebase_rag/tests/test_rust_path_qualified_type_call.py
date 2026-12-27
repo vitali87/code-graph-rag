@@ -107,8 +107,10 @@ def test_a_path_qualified_call_binds_the_block_on_the_named_type(
     graph: RecordedGraph,
 ) -> None:
     assert _callees(graph, "crates.app.src.main.out_of_module_impl") == {
-        "crates.searcher.src.ext_searcher.BinaryDetection.reset": "exact"
+        "crates.searcher.src.searcher.BinaryDetection.reset": "exact"
     }
+    target = f"{graph.project}.crates.searcher.src.searcher.BinaryDetection.reset"
+    assert graph.nodes[target]["path"] == "crates/searcher/src/ext_searcher.rs"
 
 
 def test_a_bare_call_to_a_shared_type_name_still_binds_nothing(
