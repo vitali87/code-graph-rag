@@ -120,22 +120,5 @@ isError: false
     "resolution": "exact",
     "depth": 1,
     "through": "body-parser.lib.read.read"
-  },
-  {
-    "label": "Function",
-    "qualified_name": "body-parser.test.utils.verify",
-    "path": "lib/read.js",
-    "callee_path": "test/utils.js",
-    "line": 106,
-    "col": 8,
-    "col_char": 8,
-    "end_line": 106,
-    "end_col": 40,
-    "end_col_char": 40,
-    "arg_count": 4,
-    "kwarg_names": [],
-    "resolution": "heuristic",
-    "depth": 1,
-    "through": "body-parser.lib.read.read"
   }
 ]

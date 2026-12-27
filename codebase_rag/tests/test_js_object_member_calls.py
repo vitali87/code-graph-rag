@@ -297,10 +297,9 @@ def test_legitimate_member_import_and_binding_calls_preserved(temp_repo: Path) -
         f"{ba}.decl": cs.EdgeResolution.EXACT,
         f"{ba}.bound": cs.EdgeResolution.EXACT,
     }
-    assert _callees(edges, f"{proj}.lib.bindings_b.other") == {
-        f"{ba}.bound": cs.EdgeResolution.HEURISTIC,
-        f"{ba}.later": cs.EdgeResolution.HEURISTIC,
-    }
+    # Neither the private arrow nor the CommonJS export is in scope
+    # here. The explicitly imported members above are still exact.
+    assert not _callees(edges, f"{proj}.lib.bindings_b.other")
     assert _callees(edges, f"{proj}.lib.inside.tick") == {
         f"{proj}.lib.inside.helper": cs.EdgeResolution.EXACT
     }

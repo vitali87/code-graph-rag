@@ -146,14 +146,18 @@ def test_module_level_candidate_still_binds(tmp_path: Path) -> None:
 
 
 def test_same_language_family_still_binds(tmp_path: Path) -> None:
-    # JS and TS are one language family; a JS caller reaching a TS definition
-    # is an ordinary first-party call, not a cross-language accident.
+    # JS can import a TypeScript helper. Merely sharing the language
+    # family does not put another file's export in scope (#3128).
+    run = "export function run() {\n  helper();\n}\n"
     files = {
-        "web/src/app.js": ("export function run() {\n  helper();\n}\n"),
-        "web/src/helpers.ts": ("export function helper() {\n  return 1;\n}\n"),
+        "web/src/app.js": 'import { helper } from "./helpers";\n' + run,
+        "web/src/unbound.js": run,
+        "web/src/helpers.ts": "export function helper() {\n  return 1;\n}\n",
     }
-    calls = _calls(_run_rels(tmp_path, files), "app.run")
-    assert "repo.web.src.helpers.helper" in calls, calls
+    rels = _run_rels(tmp_path, files)
+    target = "repo.web.src.helpers.helper"
+    assert target in _calls(rels, "app.run")
+    assert target not in _calls(rels, "unbound.run")
 
 
 def test_caller_own_nested_function_still_binds(tmp_path: Path) -> None:

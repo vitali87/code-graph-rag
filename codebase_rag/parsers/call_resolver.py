@@ -455,6 +455,7 @@ class CallResolver:
         "python_shadowed_imports",
         "go_local_scopes",
         "cpp_local_scopes",
+        "js_bare_bindings",
         "js_local_scopes",
         "python_local_names",
         "python_rebound_receivers",
@@ -592,6 +593,7 @@ class CallResolver:
         # introduce, filled by the call processor before the caller's calls
         # resolve: `api.run()` on one of them is that local's, never the
         # module's or an import's `api` (#2763 review).
+        self.js_bare_bindings: tuple[str, js_ts_utils.JsBareBindings] = ("", {})
         self.js_local_scopes: dict[str, js_ts_utils.JsLocalIntros] = {}
         # caller qn -> every name that Python function binds itself (#2666);
         # filled alongside python_shadowed_imports.
@@ -3807,6 +3809,7 @@ class CallResolver:
         for stage in (
             self._resolve_receiver_shadow,
             self._resolve_rust_block_scope,
+            self._resolve_js_bare_binding,
             self._resolve_caller_scope,
             self._resolve_c_family_inherited_member,
             self._resolve_inherited_bare_call,
@@ -3999,6 +4002,41 @@ class CallResolver:
             self.type_inference.js_keeps_static(owner, method)
             for owner in self._mro(class_qn)
         )
+    def _resolve_js_bare_binding(
+        self, call: _CallSite
+    ) -> tuple[bool, tuple[str, str] | None]:
+        # Before the module cache: two sibling callbacks can use the same
+        # spelling at different sites, even under the very same caller.
+        module, bindings = self.js_bare_bindings
+        point = call.call_point
+        if (
+            module != call.module_qn
+            or point is None
+            or not (entries := bindings.get(call.call_name))
+        ):
+            return False, None
+        if call.caller_qn and self._own_body_scoped_name(
+            call.caller_qn, call.call_name
+        ):
+            return False, None
+        visible = min(
+            (entry for entry in entries if entry.start <= point < entry.end),
+            key=lambda entry: entry.end - entry.start,
+            default=None,
+        )
+        if visible is None:
+            # A local helper hidden here can share an import's spelling.
+            return True, self._try_resolve_via_imports(
+                call.call_name,
+                module,
+                call.local_var_types,
+                call.language,
+                call.caller_qn,
+            )
+        if visible.target is None:
+            return True, None
+        self.last_bound_member = visible.target
+        return True, (self.function_registry[visible.target], visible.target)
 
     def _resolve_caller_scope(
         self, call: _CallSite
@@ -10400,6 +10438,10 @@ class CallResolver:
         receiverless: bool = False,
     ) -> tuple[str, str] | None:
         search_name = _trie_search_name(call_name)
+        if search_name == call_name and self._unbound_js_name(
+            call_name, module_qn, language
+        ):
+            return None
         possible_matches = self._callable_matches(
             self._trie_candidates(call_name, module_qn, call_point),
             call_name,
@@ -10443,6 +10485,18 @@ class CallResolver:
         )
         self.last_resolution = cs.EdgeResolution.HEURISTIC
         return self.function_registry[best_candidate_qn], best_candidate_qn
+
+    def _unbound_js_name(
+        self, name: str, module_qn: str, language: cs.SupportedLanguage | None
+    ) -> bool:
+        # A bare JS/TS name needs a binding. Its own scope, module and
+        # imports have already had their turn. A namesake elsewhere cannot
+        # turn a global, parameter or loop variable into a first-party call.
+        return (
+            language or self._module_language(module_qn)
+        ) in cs.JS_TS_LANGUAGES and name not in (
+            self.import_processor.import_mapping.get(module_qn, {})
+        )
 
     def _drop_unreachable_bare_names(
         self,
