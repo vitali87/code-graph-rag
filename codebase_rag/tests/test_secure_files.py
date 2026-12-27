@@ -1121,10 +1121,57 @@ def test_win_ops_rename_information_is_laid_out_as_windows_reads_it() -> None:
     # A name beyond the 16-bit range takes two units.
     name = "a\U0001f600"
     encoded = name.encode("utf-16-le")
-    raw = bytes(win_sf._rename_information(0x1234, name))
-    assert raw[:20] == struct.pack("<I4xQI", 1, 0x1234, len(encoded))
+    raw = bytes(win_sf._rename_information(0x1234, name, 3))
+    assert raw[:20] == struct.pack("<I4xQI", 3, 0x1234, len(encoded))
     assert raw[20 : 20 + len(encoded)] == encoded
-    assert len(bytes(win_sf._rename_information(1, "a"))) >= 24
+    assert len(bytes(win_sf._rename_information(1, "a", 1))) >= 24
+
+
+class _FakeNtdll:
+    """Answers each rename request in turn, and notes its class and flags."""
+
+    def __init__(self, *answers: int) -> None:
+        self.answers = list(answers)
+        self.asked: list[tuple[int, int]] = []
+
+    def NtSetInformationFile(  # noqa: N802 - the name Windows gives it
+        self, _handle: Any, _status: Any, info: Any, _size: int, kind: int
+    ) -> int:
+        self.asked.append((kind, bytes(info._obj)[0]))
+        return self.answers.pop(0)
+
+    def RtlNtStatusToDosError(self, _status: int) -> int:  # noqa: N802
+        return 5
+
+
+# FileRenameInformationEx, asked to replace a file that is open, and
+# FileRenameInformation, asked to replace one.
+_RENAME_ANY, _RENAME_CLOSED = (65, 3), (10, 1)
+
+
+@pytest.mark.parametrize(
+    ("answers", "asked"),
+    [((0,), [_RENAME_ANY]), ((0xC000000D, 0), [_RENAME_ANY, _RENAME_CLOSED])],
+)
+def test_win_ops_rename_asks_for_more_only_where_it_is_supported(
+    answers: tuple[int, ...], asked: list[tuple[int, int]]
+) -> None:
+    ops = win_sf._NativeWinOps.__new__(win_sf._NativeWinOps)
+    ops._ntdll = ntdll = _FakeNtdll(*answers)
+
+    ops.rename_over(1, 2, "file.txt", "file.txt")
+
+    assert ntdll.asked == asked
+
+
+def test_win_ops_rename_reports_a_file_windows_will_not_replace() -> None:
+    ops = win_sf._NativeWinOps.__new__(win_sf._NativeWinOps)
+    ops._ntdll = ntdll = _FakeNtdll(0xC000000D, win_sf._STATUS_ACCESS_DENIED)
+
+    with pytest.raises(PermissionError):
+        ops.rename_over(1, 2, "file.txt", "file.txt")
+
+    assert ntdll.asked == [_RENAME_ANY, _RENAME_CLOSED]
 
 
 @pytest.mark.parametrize(

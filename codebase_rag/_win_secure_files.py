@@ -77,6 +77,19 @@ _FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
 _FILE_TYPE_DISK = 0x0001
 _FILE_DISPOSITION_INFO = 4
 _FILE_RENAME_INFORMATION = 10
+_FILE_RENAME_INFORMATION_EX = 65
+_FILE_RENAME_REPLACE_IF_EXISTS = 0x00000001
+_FILE_RENAME_POSIX_SEMANTICS = 0x00000002
+# Only the first request replaces a file another program has open, where that
+# program shares it for deletion. A file system without it (FAT, some network
+# shares) or an older Windows refuses it.
+_RENAME_REQUESTS = (
+    (
+        _FILE_RENAME_INFORMATION_EX,
+        _FILE_RENAME_REPLACE_IF_EXISTS | _FILE_RENAME_POSIX_SEMANTICS,
+    ),
+    (_FILE_RENAME_INFORMATION, _FILE_RENAME_REPLACE_IF_EXISTS),
+)
 
 _STATUS_OBJECT_NAME_NOT_FOUND = 0xC0000034
 _STATUS_OBJECT_NAME_COLLISION = 0xC0000035
@@ -145,21 +158,23 @@ class _ByHandleFileInformation(ctypes.Structure):
     ]
 
 
-def _rename_information(parent_handle: int, name: str) -> ctypes.Structure:
-    """`FILE_RENAME_INFORMATION`: take `name` in the folder `parent_handle`,
-    replacing a file there."""
+def _rename_information(parent_handle: int, name: str, flags: int) -> ctypes.Structure:
+    """`FILE_RENAME_INFORMATION`: take `name` in the folder `parent_handle`.
+
+    The older request has a boolean, `ReplaceIfExists`, in place of `Flags`.
+    """
     units = memoryview(name.encode("utf-16-le")).cast("H").tolist()
 
     class _FileRenameInformation(ctypes.Structure):
         _fields_ = [
-            ("ReplaceIfExists", ctypes.c_uint32),
+            ("Flags", ctypes.c_uint32),
             ("RootDirectory", ctypes.c_void_p),
             ("FileNameLength", ctypes.c_uint32),
             ("FileName", ctypes.c_uint16 * (len(units) + 1)),
         ]
 
     info = _FileRenameInformation(
-        ReplaceIfExists=1,
+        Flags=flags,
         RootDirectory=parent_handle,
         FileNameLength=2 * len(units),
     )
@@ -416,20 +431,23 @@ class _NativeWinOps:
     def rename_over(
         self, handle: int, parent_handle: int, name: str, path_for_error: str
     ) -> None:
-        info = _rename_information(parent_handle, name)
-        io_status = _IoStatusBlock()
-        status = int(
-            self._ntdll.NtSetInformationFile(
-                ctypes.c_void_p(handle),
-                ctypes.byref(io_status),
-                ctypes.byref(info),
-                ctypes.sizeof(info),
-                _FILE_RENAME_INFORMATION,
+        status = 0
+        for information_class, flags in _RENAME_REQUESTS:
+            info = _rename_information(parent_handle, name, flags)
+            io_status = _IoStatusBlock()
+            status = int(
+                self._ntdll.NtSetInformationFile(
+                    ctypes.c_void_p(handle),
+                    ctypes.byref(io_status),
+                    ctypes.byref(info),
+                    ctypes.sizeof(info),
+                    information_class,
+                )
             )
-        )
-        if status >= _STATUS_HIGH_BIT:
-            dos_err = int(self._ntdll.RtlNtStatusToDosError(status))
-            raise _ntstatus_to_exception(status, path_for_error, dos_err)
+            if status < _STATUS_HIGH_BIT:
+                return
+        dos_err = int(self._ntdll.RtlNtStatusToDosError(status))
+        raise _ntstatus_to_exception(status, path_for_error, dos_err)
 
 
 _CACHED_OPS: _WinHandleOps | None = None
