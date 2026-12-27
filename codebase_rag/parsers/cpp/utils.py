@@ -673,6 +673,20 @@ def new_expression_class_path(type_node: Node) -> str | None:
     return _return_type_path(type_node)
 
 
+def builds_pointers(new_expression: Node) -> bool:
+    """Whether `new Item*[n]` makes room for pointers, which builds no Item.
+
+    The grammar ends the expression at the type and leaves the `*` outside.
+    """
+    if new_expression.child_by_field_name(cs.TS_FIELD_ARGUMENTS) is not None:
+        return False
+    node: Node | None = new_expression
+    while node is not None and node.next_sibling is None:
+        node = node.parent
+    after = safe_decode_text(node.next_sibling) if node is not None else None
+    return bool(after) and after.startswith(cs.CPP_POINTER_DECLARATOR)
+
+
 def std_receiver_type(node: Node, depth: int = 0) -> str | None:
     """Retain what a standard wrapper holds, including nested pointers: its
     first type argument, or the type a map maps to."""

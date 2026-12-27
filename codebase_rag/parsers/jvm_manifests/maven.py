@@ -15,7 +15,7 @@ from .model import ManagedKey, Pom, PomDependency, PomSection
 
 
 def _reject_doctype(
-    name: str, system_id: str | None, public_id: str | None, has_subset: int
+    _name: str, _system_id: str | None, _public_id: str | None, _has_subset: int
 ) -> None:
     raise safe_xml.XmlEntityError(j.XML_DTD)
 

@@ -6479,6 +6479,8 @@ class CallProcessor:
                 # reduces to nothing and stays silent.
                 type_node = call_node.child_by_field_name(cs.FIELD_TYPE)
                 if type_node is not None:
+                    if cpp_utils.builds_pointers(call_node):
+                        return None
                     return cpp_utils.new_expression_class_path(type_node)
             case cs.TS_CSHARP_IMPLICIT_OBJECT_CREATION_EXPRESSION if (
                 language == cs.SupportedLanguage.CSHARP
@@ -11179,14 +11181,33 @@ class CallProcessor:
             # run when `m` is an `abstract m()` declaration (issue #2524).
             self._emit_js_this_dispatch(ctx, ctx.class_context, call_name, call_node)
 
+    def _cpp_constructed_class(
+        self, ctx: _CallScanContext, call_name: str, callee_qn: str
+    ) -> str:
+        """The class `new Writer(...)` builds: where a project has several of
+        that name, the one its scopes and includes name, not the first found."""
+        resolver = self._resolver
+        if resolver.last_resolution == cs.EdgeResolution.HEURISTIC and (
+            named := resolver.cpp_constructed_class(
+                call_name, ctx.caller_qn, ctx.module_qn
+            )
+        ):
+            resolver.last_resolution = resolver.cpp_class_resolution(
+                named, ctx.module_qn
+            )
+            return named
+        return resolver.cpp_defined_class(callee_qn, ctx.module_qn)
+
     def _redirect_class_call(
-        self, ctx: _CallScanContext, call_node: Node, callee_qn: str
+        self, ctx: _CallScanContext, call_node: Node, call_name: str, callee_qn: str
     ) -> tuple[str, str] | None:
         # Record construction as INSTANTIATES -> the class node (keeps
         # CALLS function/method-only). When the class defines __init__,
         # ALSO redirect a CALLS edge to it (the constructor runs); when
         # it does not (dataclass/NamedTuple/pydantic), INSTANTIATES is
         # the only edge.
+        if ctx.language in cs.C_FAMILY_LANGUAGES:
+            callee_qn = self._cpp_constructed_class(ctx, call_name, callee_qn)
         redirected = self._redirect_construction(ctx, callee_qn)
         return self._scala_companion_apply(ctx, call_node, callee_qn) or redirected
 
@@ -11245,7 +11266,7 @@ class CallProcessor:
             return
 
         if callee_type == cs.NodeLabel.CLASS:
-            redirected = self._redirect_class_call(ctx, call_node, callee_qn)
+            redirected = self._redirect_class_call(ctx, call_node, call_name, callee_qn)
             if redirected is None:
                 return
             callee_type, callee_qn = redirected

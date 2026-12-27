@@ -272,6 +272,13 @@ def _rust_assoc_path(call: _CallSite) -> tuple[list[str], str] | None:
     return segments[:-1], segments[-1]
 
 
+def _class_simple_name(class_qn: str) -> str:
+    # A C++ class defined outside its outer one (`struct Impl::Writer {`) keeps
+    # the outer name, which its constructor and destructor do not.
+    leaf = class_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
+    return qn_markers.strip_dup_marker(leaf.rsplit(cs.SEPARATOR_DOUBLE_COLON, 1)[-1])
+
+
 def _trie_search_name(call_name: str) -> str:
     # The last name segment, the only part the simple-name fallback matches on.
     search_name = _SEARCH_NAME_CACHE.get(call_name)
@@ -488,6 +495,7 @@ class CallResolver:
         "_c_unit_reach_cache",
         "_cpp_headers",
         "_cpp_namespaces",
+        "_cpp_outer_definitions",
         "_cpp_defining",
         "rehydrated_definition_paths",
         "rust_function_modules",
@@ -696,6 +704,9 @@ class CallResolver:
         self._c_unit_reach_cache: dict[str, frozenset[str]] = {}
         self._cpp_headers: dict[str, set[str]] = {}
         self._cpp_namespaces: dict[str, frozenset[str]] = {}
+        # A class path (`db.Impl.Writer`) -> its definitions written outside
+        # the outer class (`struct Impl::Writer {`).
+        self._cpp_outer_definitions: dict[str, list[str]] | None = None
         self._cpp_defining: dict[str, frozenset[str]] = {}
         # {PHP module qn: {class qn: folded namespace it is declared in}},
         # read off each file's declarations on first use (issue #2466).
@@ -923,7 +934,7 @@ class CallResolver:
             for owner in self._mro(scope):
                 nested = f"{owner}{cs.SEPARATOR_DOT}{name}"
                 if self.function_registry.get(nested) == cs.NodeLabel.CLASS:
-                    return nested
+                    return self.cpp_defined_class(nested, module_qn)
                 member = f"{owner.rpartition(cs.SEPARATOR_DOT)[2]}"
                 alias = f"{member}{cs.SEPARATOR_DOT}{name}"
                 if alias in self.type_aliases:
@@ -975,8 +986,59 @@ class CallResolver:
                     != cs.NodeLabel.CLASS
                 ]
                 visible = direct or visible
-            return self._cpp_nameable(visible, candidate, module_qn)
+            nameable = self._cpp_nameable(visible, candidate, module_qn)
+            return self._cpp_defined(nameable, module_qn)
         return None
+
+    def cpp_defined_class(self, class_qn: str, module_qn: str) -> str:
+        defined = self._cpp_defined([class_qn], module_qn)
+        return defined[0] if len(defined) == 1 else class_qn
+
+    def _cpp_defined(self, classes: list[str], module_qn: str) -> list[str]:
+        """`classes`, each one that its outer class only declares replaced by
+        its definition: `struct Impl::Writer {...};` in a source file defines
+        the `struct Writer;` in `class Impl`. Both are nodes, and only the
+        definition has members."""
+        if self._cpp_outer_definitions is None:
+            self._cpp_outer_definitions = self._collect_cpp_outer_definitions()
+        if not self._cpp_outer_definitions:
+            return classes
+        found: list[str] = []
+        for qn in classes:
+            definitions = self._cpp_outer_definitions.get(self._cpp_path_of(qn))
+            if definitions and not self._has_members(qn):
+                found.extend(self._cpp_visible(definitions, module_qn) or [qn])
+            else:
+                found.append(qn)
+        return list(dict.fromkeys(found))
+
+    def _has_members(self, class_qn: str) -> bool:
+        return any(
+            qn != class_qn
+            for qn, _ in self.function_registry.find_with_prefix(class_qn)
+        )
+
+    def _collect_cpp_outer_definitions(self) -> dict[str, list[str]]:
+        definitions: defaultdict[str, list[str]] = defaultdict(list)
+        for qn, label in self.function_registry.items():
+            if (
+                label == cs.NodeLabel.CLASS
+                and cs.SEPARATOR_DOUBLE_COLON in qn
+                and self._module_language(qn) in cs.C_FAMILY_LANGUAGES
+            ):
+                definitions[self._cpp_path_of(qn)].append(qn)
+        return dict(definitions)
+
+    def _cpp_path_of(self, class_qn: str) -> str:
+        """A class by its namespaces and outer classes, whichever way and in
+        whichever file it is written."""
+        owner = module_qn_for_entity(
+            class_qn, self.type_inference.module_qn_to_file_path
+        )
+        path = strip_angle_type_arguments(class_qn.removeprefix(owner or ""))
+        return path.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT).strip(
+            cs.SEPARATOR_DOT
+        )
 
     def _cpp_nameable(
         self, classes: list[str], spelling: str, module_qn: str
@@ -1223,6 +1285,7 @@ class CallResolver:
         self._c_unit_reach_cache.clear()
         self._cpp_headers.clear()
         self._cpp_namespaces.clear()
+        self._cpp_outer_definitions = None
         self._cpp_defining.clear()
         self._cpp_included = None
         self._cpp_header_names.clear()
@@ -2515,9 +2578,7 @@ class CallResolver:
         # Box`) declares its constructor under its natural name, so the
         # marker is not part of the name to match (issue #2007), and nor is a
         # generic twin's CLR arity (`PB`1` declares `PB(...)`, issue #2579).
-        simple = qn_markers.strip_arity_marker(
-            qn_markers.strip_dup_marker(class_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1])
-        )
+        simple = qn_markers.strip_arity_marker(_class_simple_name(class_qn))
         targets: set[tuple[str, str]] = set()
         for qn, node_type in self.function_registry.find_with_prefix(class_qn):
             head = qn.split(cs.CHAR_PAREN_OPEN, 1)[0]
@@ -2562,7 +2623,7 @@ class CallResolver:
             return []
         while scope_qn != module_qn:
             if registry.get(scope_qn) == cs.NodeLabel.CLASS:
-                found = self._cpp_nested_class(scope_qn, name)
+                found = self._cpp_nested_class(scope_qn, name, module_qn)
             else:
                 path = scope_qn[len(module_qn) + 1 :]
                 found = self._cpp_visible(
@@ -2574,11 +2635,11 @@ class CallResolver:
             scope_qn = scope_qn.rpartition(cs.SEPARATOR_DOT)[0]
         return self._cpp_type_candidates(name, module_qn) or []
 
-    def _cpp_nested_class(self, class_qn: str, name: str) -> list[str]:
+    def _cpp_nested_class(self, class_qn: str, name: str, module_qn: str) -> list[str]:
         for owner in self._mro(class_qn):
             nested = f"{owner}{cs.SEPARATOR_DOT}{name}"
             if self.function_registry.get(nested) == cs.NodeLabel.CLASS:
-                return [nested]
+                return self._cpp_defined([nested], module_qn)
         return []
 
     def _cpp_agreed_result(
@@ -2668,6 +2729,9 @@ class CallResolver:
         using Ptr = std::shared_ptr<T>;`. None for a `Ptr` recorded without its
         argument. Any other type is its own name, without arguments.
         """
+        if self.function_registry.get(type_name) == cs.NodeLabel.CLASS:
+            # `SkipList<Key>::Node`, found already: its arguments name it.
+            return type_name
         name, _, held = type_name.partition(cs.CHAR_ANGLE_OPEN)
         if name.startswith(cs.CPP_STD_NAMESPACE + cs.SEPARATOR_DOT):
             return type_name
@@ -2973,9 +3037,7 @@ class CallResolver:
             if current in seen:
                 continue
             seen.add(current)
-            simple = qn_markers.strip_dup_marker(
-                current.rsplit(cs.SEPARATOR_DOT, 1)[-1]
-            )
+            simple = _class_simple_name(current)
             dtor_qn = f"{current}{cs.SEPARATOR_DOT}{cs.CPP_DESTRUCTOR_PREFIX}{simple}"
             dtor_type = self.function_registry.get(dtor_qn)
             if dtor_type is not None:

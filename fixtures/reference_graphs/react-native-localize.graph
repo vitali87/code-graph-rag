@@ -569,10 +569,17 @@ E	DEPENDS_ON_EXTERNAL	Project	"react-native-localize"	ExternalPackage	"babel-plu
 E	DEPENDS_ON_EXTERNAL	Project	"react-native-localize"	ExternalPackage	"benchmark"	{}
 E	DEPENDS_ON_EXTERNAL	Project	"react-native-localize"	ExternalPackage	"bigdecimal"	{}
 E	DEPENDS_ON_EXTERNAL	Project	"react-native-localize"	ExternalPackage	"cocoapods"	{"version_spec":">= 1.13"}
+E	DEPENDS_ON_EXTERNAL	Project	"react-native-localize"	ExternalPackage	"com.android.tools.build:gradle"	{"group":"classpath","version_spec":"8.13.0"}
+E	DEPENDS_ON_EXTERNAL	Project	"react-native-localize"	ExternalPackage	"com.facebook.react:hermes-android"	{"group":"implementation"}
+E	DEPENDS_ON_EXTERNAL	Project	"react-native-localize"	ExternalPackage	"com.facebook.react:react-android"	{"group":"implementation"}
+E	DEPENDS_ON_EXTERNAL	Project	"react-native-localize"	ExternalPackage	"com.facebook.react:react-native"	{"group":"implementation","version_spec":"+"}
+E	DEPENDS_ON_EXTERNAL	Project	"react-native-localize"	ExternalPackage	"com.facebook.react:react-native-gradle-plugin"	{"group":"classpath"}
 E	DEPENDS_ON_EXTERNAL	Project	"react-native-localize"	ExternalPackage	"concurrent-ruby"	{"version_spec":"< 1.3.8"}
+E	DEPENDS_ON_EXTERNAL	Project	"react-native-localize"	ExternalPackage	"io.github.react-native-community:jsc-android"	{"group":"implementation","version_spec":"2026004.+"}
 E	DEPENDS_ON_EXTERNAL	Project	"react-native-localize"	ExternalPackage	"logger"	{}
 E	DEPENDS_ON_EXTERNAL	Project	"react-native-localize"	ExternalPackage	"mutex_m"	{}
 E	DEPENDS_ON_EXTERNAL	Project	"react-native-localize"	ExternalPackage	"nkf"	{}
+E	DEPENDS_ON_EXTERNAL	Project	"react-native-localize"	ExternalPackage	"org.jetbrains.kotlin:kotlin-gradle-plugin"	{"group":"classpath"}
 E	DEPENDS_ON_EXTERNAL	Project	"react-native-localize"	ExternalPackage	"prettier"	{"version_spec":"^3.8.1"}
 E	DEPENDS_ON_EXTERNAL	Project	"react-native-localize"	ExternalPackage	"prettier-plugin-organize-imports"	{"version_spec":"^4.3.0"}
 E	DEPENDS_ON_EXTERNAL	Project	"react-native-localize"	ExternalPackage	"react"	{"version_spec":"19.3.0"}
@@ -912,10 +919,17 @@ N	ExternalPackage	"babel-plugin-module-resolver"	{}
 N	ExternalPackage	"benchmark"	{}
 N	ExternalPackage	"bigdecimal"	{}
 N	ExternalPackage	"cocoapods"	{}
+N	ExternalPackage	"com.android.tools.build:gradle"	{}
+N	ExternalPackage	"com.facebook.react:hermes-android"	{}
+N	ExternalPackage	"com.facebook.react:react-android"	{}
+N	ExternalPackage	"com.facebook.react:react-native"	{}
+N	ExternalPackage	"com.facebook.react:react-native-gradle-plugin"	{}
 N	ExternalPackage	"concurrent-ruby"	{}
+N	ExternalPackage	"io.github.react-native-community:jsc-android"	{}
 N	ExternalPackage	"logger"	{}
 N	ExternalPackage	"mutex_m"	{}
 N	ExternalPackage	"nkf"	{}
+N	ExternalPackage	"org.jetbrains.kotlin:kotlin-gradle-plugin"	{}
 N	ExternalPackage	"prettier"	{}
 N	ExternalPackage	"prettier-plugin-organize-imports"	{}
 N	ExternalPackage	"react"	{}
