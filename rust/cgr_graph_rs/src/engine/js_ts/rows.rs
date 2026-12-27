@@ -21,9 +21,9 @@
 //!   the registry holds it with, other languages' names included; else the
 //!   function written around a prototype member; else the definition the
 //!   anonymous name the guess spells starts; else the module.
-//! - **The module extras' edges**: each prototype link's INHERITS with
-//!   where its parent is written, and each CALLS an invoked direct export
-//!   makes at load.
+//! - **The module extras' edges**: each CALLS an invoked direct export
+//!   makes at load. A prototype link's INHERITS waits for stage 6 with the
+//!   classes', which Python writes.
 //! - **The members** (step 4c), where the capture groups ask for them: each
 //!   function's and method's Parameter nodes with HAS_PARAMETER and its
 //!   place, each class's and interface's Field nodes with HAS_FIELD, and
@@ -38,10 +38,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::extract::{Containment, Location, Span};
-use super::extras::Site;
 use super::facts::{self, Member, Pending};
 use super::fold::Folded;
-use crate::engine::go::calls::walk::{CALLS, KEY_COL, KEY_END_COL, KEY_END_LINE, KEY_LINE};
+use crate::engine::go::calls::walk::CALLS;
 use crate::engine::go::props::{NodeRow, Value, IS_EXPORTED, MODULE};
 use crate::engine::go::rows::{
     Containers, Endpoint, Relationship, CONTAINS_MODULE, DEFINES, DEFINES_METHOD,
@@ -53,10 +52,8 @@ use crate::engine::structure::CaseTable;
 #[cfg(test)]
 mod tests;
 
-/// `cs.NodeLabel.FUNCTION`, `cs.RelationshipType.INHERITS` and
-/// `cs.KEY_UNRESOLVED_SPECIFIERS`.
+/// `cs.NodeLabel.FUNCTION` and `cs.KEY_UNRESOLVED_SPECIFIERS`.
 pub const FUNCTION: &str = "Function";
-pub const INHERITS: &str = "INHERITS";
 pub const UNRESOLVED_SPECIFIERS: &str = "unresolved_specifiers";
 
 /// The graph's names the rows carry beyond Go's definition rows, each as
@@ -64,14 +61,9 @@ pub const UNRESOLVED_SPECIFIERS: &str = "unresolved_specifiers";
 /// to the constants.
 pub const NAMES: &[(&str, &str)] = &[
     ("FUNCTION", FUNCTION),
-    ("INHERITS", INHERITS),
     ("CALLS", CALLS),
     ("KEY_UNRESOLVED_SPECIFIERS", UNRESOLVED_SPECIFIERS),
     ("KEY_IS_EXPORTED", IS_EXPORTED),
-    ("KEY_LINE", KEY_LINE),
-    ("KEY_COL", KEY_COL),
-    ("KEY_END_LINE", KEY_END_LINE),
-    ("KEY_END_COL", KEY_END_COL),
     ("PREFIX_ANONYMOUS", ANONYMOUS),
 ];
 
@@ -162,16 +154,6 @@ fn member_relationship(member: &Member) -> Relationship {
     }
 }
 
-/// A site as `node_site_properties` writes it.
-fn site_properties((line, col, end_line, end_col): Site) -> Vec<(&'static str, Value)> {
-    vec![
-        (KEY_LINE, Value::Number(line)),
-        (KEY_COL, Value::Number(col)),
-        (KEY_END_LINE, Value::Number(end_line)),
-        (KEY_END_COL, Value::Number(end_col)),
-    ]
-}
-
 /// The lookups a parent is resolved by: the run's registry, JS/TS's from
 /// the fold and other languages' names from Python's, and the structure
 /// map.
@@ -217,11 +199,7 @@ impl Parents<'_> {
         }));
         let module = Endpoint::named(MODULE, &file.module_qn);
         let mut relationships = Vec::with_capacity(
-            extracted.containment.len()
-                + extracted.members.len()
-                + extras.prototype_links.len()
-                + extras.load_calls.len()
-                + 1,
+            extracted.containment.len() + extracted.members.len() + extras.load_calls.len() + 1,
         );
         relationships.push(Relationship {
             start: self.containers.of(&file.path),
@@ -239,12 +217,6 @@ impl Parents<'_> {
             });
         }
         relationships.extend(extracted.members.iter().map(member_relationship));
-        relationships.extend(extras.prototype_links.iter().map(|link| Relationship {
-            start: Endpoint::named(FUNCTION, &link.child),
-            rel_type: INHERITS,
-            end: Endpoint::named(FUNCTION, &link.parent),
-            properties: Some(site_properties(link.site)),
-        }));
         relationships.extend(extras.load_calls.iter().map(|(label, qualified_name)| {
             Relationship {
                 start: module.clone(),

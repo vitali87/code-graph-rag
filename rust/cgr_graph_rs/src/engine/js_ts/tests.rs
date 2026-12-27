@@ -11,7 +11,7 @@ use tree_sitter::{Node, Tree};
 
 use super::ancestry::Ancestry;
 use super::extract::{
-    body_captures, extract, name_scope, Captures, Extracted, FileWrites, Kind, Names,
+    body_captures, extract, object_member_marks, Captures, Extracted, FileWrites, Kind, Names,
 };
 use super::extras::{mark_exported, natural_qn, PrototypeLink};
 use super::loader::LocalBindings;
@@ -332,7 +332,7 @@ fn a_declaration_is_named_by_the_fqn_walk_and_an_arrow_by_its_ancestors() {
         named(&[
             ("Function", "outer"),
             ("Function", "outer.arrow"),
-            ("Function", "outer.deep"),
+            ("Function", "outer.arrow.deep"),
             ("Function", "outer.Inner.m.z"),
             ("Function", "meth"),
             ("Function", "meth.nb"),
@@ -626,14 +626,14 @@ fn object_members_and_assigned_functions_take_the_scopes_around_them_and_the_fir
         "api.handler = () => 12;\n",
     );
     // A span the export pass named `e` already is not named again (no
-    // `e@25`), `given`'s span takes `named` beside it, a class field's
-    // object member is no one's, and a prototype arrow is flushed by its
-    // place.
+    // `e@25`), a named function is known by the member it is stored under
+    // (`named`, not `given`), a class field's object member is no one's, and
+    // a prototype arrow is flushed by its place.
     assert_eq!(
         names(Grammar::JavaScript, source),
         named(&[
             ("Function", "outer"),
-            ("Function", "outer.given"),
+            ("Function", "outer.named"),
             ("Function", "outer.again"),
             ("Function", "holder"),
             ("Class", "K"),
@@ -659,7 +659,6 @@ fn object_members_and_assigned_functions_take_the_scopes_around_them_and_the_fir
             ("Function", "handler"),
             ("Function", "handler@28"),
             ("Function", "outer.worker"),
-            ("Function", "outer.named"),
             ("Function", "b"),
             ("Function", "anonymous_23_19"),
         ])
@@ -786,33 +785,24 @@ fn a_prototype_link_names_both_constructors_in_the_module() {
             .prototype_links,
         vec![PrototypeLink {
             child: format!("{MODULE_QN}.B"),
-            parent: format!("{MODULE_QN}.A"),
-            site: (3, 28, 3, 29),
+            written: "A".to_owned(),
+            util: None,
         }]
     );
 }
 
 #[test]
 fn a_prototype_made_with_property_descriptors_links_its_first_argument() {
-    // `Object.create`'s second argument holds property descriptors. The
-    // query matches once for each argument, each match capturing the child;
-    // py-tree-sitter keeps a node once under each name, and the lists are
-    // zipped by position, so the child pairs with the first argument alone,
-    // and a later call's child with the earlier call's second argument.
+    // `Object.create`'s second argument holds property descriptors.
     let links = |source: &str| -> Vec<(String, String)> {
         extracted(Grammar::JavaScript, source)
             .extras
             .prototype_links
             .into_iter()
-            .map(|link| (link.child, link.parent))
+            .map(|link| (link.child, link.written))
             .collect()
     };
-    let link = |child: &str, parent: &str| {
-        (
-            format!("{MODULE_QN}.{child}"),
-            format!("{MODULE_QN}.{parent}"),
-        )
-    };
+    let link = |child: &str, base: &str| (format!("{MODULE_QN}.{child}"), base.to_owned());
     assert_eq!(
         links("B.prototype = Object.create(A.prototype, O.prototype);\n"),
         [link("B", "A")]
@@ -826,7 +816,7 @@ fn a_prototype_made_with_property_descriptors_links_its_first_argument() {
             "B.prototype = Object.create(A.prototype, O.prototype, P.prototype);\n",
             "D.prototype = Object.create(C.prototype);\n",
         )),
-        [link("B", "A"), link("D", "O")]
+        [link("B", "A"), link("D", "C")]
     );
 }
 
@@ -930,7 +920,7 @@ fn an_object_of_many_members_is_read_once_for_what_overrides_them() {
             .enumerate()
             .map(|(k, method)| {
                 let mut properties = Properties::new();
-                name_scope(
+                object_member_marks(
                     *method,
                     &format!("{MODULE_QN}.m{k}"),
                     source.as_bytes(),

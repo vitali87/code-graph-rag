@@ -430,17 +430,11 @@ type RawGoLink = tuple[
 
 # `Engine.js_ts_read`: for each file it read, its path from the root, the md5
 # of the bytes read, its rows `(label, qualified name, properties)`, the
-# module extras' tables `(direct export, load calls, default export,
-# prototype links)` and each class's parents `(name, label, append, extends,
-# implements)`, each parent `(as written, site, what the module's imports bind
-# it to)`.
+# module extras' tables `(direct export, load calls, default export)` and
+# each class's parents `(name, label, append, extends, implements)`, each
+# parent `(as written, site, what the module's imports bind it to)`.
 type RawSite = tuple[int, int, int, int]
-type RawJsTsExtras = tuple[
-    str | None,
-    list[tuple[str, str]],
-    str | None,
-    list[tuple[str, str, RawSite]],
-]
+type RawJsTsExtras = tuple[str | None, list[tuple[str, str]], str | None]
 type RawJsTsParent = tuple[str, RawSite, str | None]
 type RawJsTsClass = tuple[str, str, bool, list[RawJsTsParent], list[RawJsTsParent]]
 # A module's import tables: the map, each binding's site `(local, site,

@@ -240,3 +240,24 @@ C.prototype = { run() {}, go: () => this.run(), stop() { return [1].map(() => th
     )
     calls = _edges(_index(root, MagicMock()), "CALLS")
     assert {dst for src, dst in calls if src == "arrow.C.go"} == {"arrow.run"}
+
+
+def test_a_constructor_inside_a_function_is_a_base_beside_it(tmp_path: Path) -> None:
+    # No module exports either, and the base's name holds the function's
+    # between its module's and its own.
+    root = tmp_path / "nested"
+    _write(
+        root,
+        "a.js",
+        """function outer() {
+  function Near() {}
+  class Kid extends Near {}
+  return new Kid();
+}
+""",
+    )
+    graph = _index(root, MagicMock())
+
+    assert [(src, dst) for src, rel, dst, _ in graph.edges if rel == "INHERITS"] == [
+        ("nested.a.outer.Kid", "nested.a.outer.Near")
+    ]

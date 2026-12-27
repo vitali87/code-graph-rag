@@ -1062,13 +1062,8 @@ impl<'m, 't> Exports<'m, 't> {
 
     fn apply(&mut self, publication: Node<'t>) {
         if publication.kind() == sx::EXPORT_STATEMENT {
-            // TypeScript's `export = value` is `module.exports = value`, and
-            // a name it assigns is what `import X = require()` reads whole.
-            let value = final_value(publication);
-            self.module_ref = self.object_of(value);
-            if let Some(binding) = named_value(value) {
-                self.set(self.module_ref, Some(ASSIGNED.to_owned()), Some(binding));
-            }
+            // TypeScript's `export = value` is `module.exports = value`.
+            self.module_ref = self.object_of(final_value(publication));
         } else if publication.kind() == sx::CALL_EXPRESSION {
             self.call(publication);
         } else {
@@ -1134,14 +1129,21 @@ impl<'m, 't> Exports<'m, 't> {
         }
     }
 
+    /// The object a value evaluates to: the one `module.exports` or
+    /// `exports` holds, else a new one holding an object literal's names,
+    /// or under `=` the binding the value names, which a `require` of the
+    /// whole module reads.
     fn object_of(&mut self, value: Option<Node<'t>>) -> usize {
         if is_exports_object(value, self.module.source) {
             if let Some(owner) = self.owner_of(value) {
                 return owner;
             }
         }
-        self.objects
-            .push(object_names(value, self.module.source).unwrap_or_default());
+        let mut names = object_names(value, self.module.source).unwrap_or_default();
+        if let Some(binding) = named_value(value) {
+            names.set(ASSIGNED.to_owned(), Some(binding));
+        }
+        self.objects.push(names);
         self.objects.len() - 1
     }
 

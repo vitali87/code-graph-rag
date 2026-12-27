@@ -4,11 +4,12 @@ docs/reports/PHASE4_JSTS.md, step 4b: under the family's preview, a run
 writes each JS/TS file it re-parses as the engine reads and folds it: its
 Module, its definitions and what contains each of them, CONTAINS_MODULE,
 DEFINES and DEFINES_METHOD, the DEFINES stage 6 resolves for what a function
-declares inside it, and the module extras' prototype INHERITS and load-time
-CALLS (`js_ts_engine.write_definition_rows`). Python's pass 2 still runs for
-JS/TS, for what else it records, and the run's sink holds back what it writes
-for a JS/TS file until the engine's rows are written, then lets through all
-but what those replace (`js_ts_engine.JsTsRowsGate`).
+declares inside it, and the module extras' load-time CALLS
+(`js_ts_engine.write_definition_rows`). A prototype link's INHERITS is stage
+6's, with the classes'. Python's pass 2 still runs for JS/TS, for what else
+it records, and the run's sink holds back what it writes for a JS/TS file
+until the engine's rows are written, then lets through all but what those
+replace (`js_ts_engine.JsTsRowsGate`).
 
 These tests hold the ingestor calls of a run under the preview to those of
 the same run on Python, as a multiset (the engine's rows arrive at stage 6,
@@ -923,11 +924,11 @@ class TestTheGate:
 
         gate.release(files={"f.ts"})
 
-        # The prototype link is the engine's too; the parameter stays
-        # Python's.
+        # The parameter stays Python's, and so does the prototype link.
         assert inner.rows[1:] == [
             ("Parameter", "m.F.0"),
             ("HAS_PARAMETER", "m.F.0"),
+            ("INHERITS", "m.P"),
         ]
 
     def test_a_file_the_engine_wrote_no_rows_for_keeps_pythons_own(self) -> None:
@@ -1012,7 +1013,6 @@ class TestTheGate:
         inner = _Calls()
         module = (cs.NodeLabel.MODULE, cs.KEY_QUALIFIED_NAME, "m")
         child = (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, "m.C")
-        site: PropertyDict = {cs.KEY_LINE: 3, cs.KEY_COL: 0}
         found = JsTsDefinitionRows(
             "f.js",
             [
@@ -1030,7 +1030,7 @@ class TestTheGate:
             ],
             [
                 GoDefinitionLink(module, cs.RelationshipType.DEFINES, child),
-                GoDefinitionLink(child, cs.RelationshipType.INHERITS, child, site),
+                GoDefinitionLink(module, cs.RelationshipType.CALLS, child),
             ],
             "digest",
         )
@@ -1052,10 +1052,9 @@ class TestTheGate:
             ("Function", "m.C"),
             ("Function", "m.C"),
             ("DEFINES", "m.C"),
-            ("INHERITS", "m.C"),
+            ("CALLS", "m.C"),
         ]
-        # The site by position, as the prototype pass passes it.
-        assert inner.positional == [site]
+        assert inner.positional == []
         # The file's properties on its first rows, none on the second write.
         assert store.nodes[("Module", "m")] == {
             cs.KEY_QUALIFIED_NAME: "m",
@@ -1075,14 +1074,9 @@ class TestTheNames:
             pytest.skip("the extension lacks the JS/TS engine's definition rows")
         names = {
             "FUNCTION": cs.NodeLabel.FUNCTION,
-            "INHERITS": cs.RelationshipType.INHERITS,
             "CALLS": cs.RelationshipType.CALLS,
             "KEY_UNRESOLVED_SPECIFIERS": cs.KEY_UNRESOLVED_SPECIFIERS,
             "KEY_IS_EXPORTED": cs.KEY_IS_EXPORTED,
-            "KEY_LINE": cs.KEY_LINE,
-            "KEY_COL": cs.KEY_COL,
-            "KEY_END_LINE": cs.KEY_END_LINE,
-            "KEY_END_COL": cs.KEY_END_COL,
             "PREFIX_ANONYMOUS": cs.PREFIX_ANONYMOUS,
         }
 
@@ -1104,6 +1098,5 @@ class TestTheNames:
             cs.RelationshipType.CONTAINS_MODULE,
             cs.RelationshipType.DEFINES,
             cs.RelationshipType.DEFINES_METHOD,
-            cs.RelationshipType.INHERITS,
             cs.RelationshipType.CALLS,
         }

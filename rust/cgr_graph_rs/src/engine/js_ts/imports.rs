@@ -9,8 +9,9 @@
 //! each declaration binding a `require` (the whole module, or names
 //! destructured from it), each `export ... from` (`*`, named and namespace
 //! re-exports), then each module-level destructuring of a name an import
-//! bound, each statement that is only `require("./x")` or `import("./x")`
-//! (with the directory the loader resolves from, `loader`), and each name
+//! bound, each `import("./x")` wherever it stands, each statement that is
+//! only `require("./x")` (with the directory the loader resolves from,
+//! `loader`), and each name
 //! destructured from a `require` that the import map may not hold. None of
 //! it is resolved: each names its specifier, and whether a `require` reads
 //! it, as a `Request`.
@@ -58,6 +59,7 @@ const EXTERNAL_SCHEMES: [&str; 9] = [
 ];
 const IMPORT: &str = "import";
 const STATEMENT: &str = "statement";
+const DYNAMIC_IMPORT: &str = "dynamic_import";
 const VARIABLE_DECLARATOR: &str = "variable_declarator";
 
 /// A specifier as written, and whether a `require` reads it (a dual
@@ -95,6 +97,11 @@ pub enum Clause {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Required {
     Whole(String),
+    /// `const local = require("./x").imported`.
+    Member {
+        local: String,
+        imported: String,
+    },
     Names(Vec<(String, String)>),
     Nothing,
 }
@@ -293,6 +300,24 @@ fn import_statement(statement: Node<'_>, source: &[u8]) -> Option<Step> {
     })
 }
 
+/// The call a declarator binds, and the property it reads of what the call
+/// returns (`const Local = require("./shape").Shape`).
+fn required_value<'t>(
+    name: Node<'t>,
+    value: Node<'t>,
+    source: &[u8],
+) -> Option<(Node<'t>, Option<String>)> {
+    let is_call = |node: &Node<'t>| node.kind() == sx::CALL_EXPRESSION;
+    if value.kind() != sx::MEMBER_EXPRESSION {
+        return is_call(&value).then_some((value, None));
+    }
+    let object = value
+        .child_by_field_name(sx::FIELD_OBJECT)
+        .filter(is_call)?;
+    let property = text(value.child_by_field_name(sx::FIELD_PROPERTY)?, source);
+    (name.kind() == sx::IDENTIFIER && !property.is_empty()).then_some((object, Some(property)))
+}
+
 /// `_parse_js_require`: each declarator binding a `require("...")` that
 /// loads a module, its specifier relative to the module's own directory.
 fn requires<'t>(
@@ -307,10 +332,11 @@ fn requires<'t>(
         .filter(|child| child.kind() == sx::VARIABLE_DECLARATOR)
     {
         let name = declarator.child_by_field_name(sx::FIELD_NAME);
-        let value = declarator
-            .child_by_field_name(sx::FIELD_VALUE)
-            .filter(|value| value.kind() == sx::CALL_EXPRESSION);
+        let value = declarator.child_by_field_name(sx::FIELD_VALUE);
         let (Some(name), Some(value)) = (name, value) else {
+            continue;
+        };
+        let Some((value, member)) = required_value(name, value, source) else {
             continue;
         };
         let function = value.child_by_field_name(sx::FIELD_FUNCTION);
@@ -332,7 +358,13 @@ fn requires<'t>(
             continue;
         };
         let bound = match name.kind() {
-            sx::IDENTIFIER => Required::Whole(text(name, source)),
+            sx::IDENTIFIER => match member {
+                Some(imported) => Required::Member {
+                    local: text(name, source),
+                    imported,
+                },
+                None => Required::Whole(text(name, source)),
+            },
             sx::OBJECT_PATTERN => Required::Names(destructured_names(name, source)),
             _ => Required::Nothing,
         };
@@ -438,9 +470,20 @@ fn namespace_destructures(declaration: Node<'_>, source: &[u8], steps: &mut Vec<
     }
 }
 
+/// The specifier a loader's call names: its first argument, when that is a
+/// string.
+fn loaded_specifier(call: Node<'_>, source: &[u8]) -> Option<String> {
+    named_children(call.child_by_field_name(sx::FIELD_ARGUMENTS)?)
+        .into_iter()
+        .find(|argument| argument.kind() != sx::COMMENT)
+        .filter(|argument| argument.kind() == sx::STRING)
+        .map(|argument| specifier_of(argument, source))
+}
+
 /// `_js_side_effect_call`: the specifier of a statement that is only a
-/// `require` or `import()` call, and the `require` callee.
-fn side_effect_call<'t>(statement: Node<'t>, source: &[u8]) -> Option<(String, Option<Node<'t>>)> {
+/// `require` call, and its callee. An `import()` is read as an expression,
+/// wherever it stands (`_parse_js_dynamic_import`).
+fn side_effect_require<'t>(statement: Node<'t>, source: &[u8]) -> Option<(String, Node<'t>)> {
     if statement.kind() != sx::EXPRESSION_STATEMENT {
         return None;
     }
@@ -458,19 +501,10 @@ fn side_effect_call<'t>(statement: Node<'t>, source: &[u8]) -> Option<(String, O
     }
     let call = call.filter(|call| call.kind() == sx::CALL_EXPRESSION)?;
     let function = call.child_by_field_name(sx::FIELD_FUNCTION)?;
-    let arguments = call.child_by_field_name(sx::FIELD_ARGUMENTS)?;
-    let is_require = function.kind() == sx::IDENTIFIER && text(function, source) == REQUIRE;
-    if !is_require && function.kind() != sx::IMPORT {
+    if function.kind() != sx::IDENTIFIER || text(function, source) != REQUIRE {
         return None;
     }
-    let argument = named_children(arguments)
-        .into_iter()
-        .find(|argument| argument.kind() != sx::COMMENT)
-        .filter(|argument| argument.kind() == sx::STRING)?;
-    Some((
-        specifier_of(argument, source),
-        is_require.then_some(function),
-    ))
+    Some((loaded_specifier(call, source)?, function))
 }
 
 /// `_rebased_js_specifier`.
@@ -563,25 +597,30 @@ pub fn read(root: Node<'_>, grammar: Grammar, source: &[u8]) -> Vec<Step> {
     for declaration in declarations {
         namespace_destructures(declaration, source, &mut steps);
     }
-    let statements = Captures::of(Pass::CallStatement, grammar, root, source);
-    for statement in statements.get(STATEMENT) {
-        let Some((specifier, require)) = side_effect_call(*statement, source) else {
+    let calls = Captures::of(Pass::CallStatement, grammar, root, source);
+    for expression in calls.get(DYNAMIC_IMPORT) {
+        if let Some(specifier) = loaded_specifier(*expression, source) {
+            steps.push(Step::SideEffect {
+                request: Request {
+                    specifier,
+                    require: false,
+                },
+                site: site(*expression),
+            });
+        }
+    }
+    for statement in calls.get(STATEMENT) {
+        let Some((specifier, callee)) = side_effect_require(*statement, source) else {
             continue;
         };
-        let specifier = match require {
-            Some(callee) => {
-                let loader = bindings.get_or_insert_with(|| LocalBindings::new(root, source));
-                let Some(base) = loader.loader_base(callee) else {
-                    continue;
-                };
-                rebased(specifier, &base)
-            }
-            None => specifier,
+        let loader = bindings.get_or_insert_with(|| LocalBindings::new(root, source));
+        let Some(base) = loader.loader_base(callee) else {
+            continue;
         };
         steps.push(Step::SideEffect {
             request: Request {
-                specifier,
-                require: require.is_some(),
+                specifier: rebased(specifier, &base),
+                require: true,
             },
             site: site(*statement),
         });
@@ -820,6 +859,11 @@ impl<'m> Builder<'m> {
                         None,
                         (target.is_package, false),
                     );
+                }
+                Required::Member { local, imported } => {
+                    let full = format!("{}{DOT}{imported}", target.module_qn);
+                    let notes = (target.is_package, true);
+                    tables.record(local, full, *site, Some(imported), notes);
                 }
                 Required::Names(names) => {
                     for (local, imported) in names {

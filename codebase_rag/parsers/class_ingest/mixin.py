@@ -1195,9 +1195,7 @@ class ClassIngestMixin:
         if (
             entry.language not in cs.JS_TS_LANGUAGES
             or not self.function_registry.is_module_private(parent)
-            or self.class_owner_module.get(
-                parent, parent.rpartition(cs.SEPARATOR_DOT)[0]
-            )
+            or module_qn_for_entity(parent, self.module_qn_to_file_path)
             == entry.module_qn
         ):
             return parent

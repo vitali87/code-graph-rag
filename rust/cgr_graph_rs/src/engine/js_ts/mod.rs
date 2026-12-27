@@ -73,6 +73,7 @@ pub mod index_lines;
 pub mod loader;
 pub mod parents;
 pub mod props;
+pub mod prototypes;
 pub mod queries;
 pub mod reexports;
 pub mod resolve;

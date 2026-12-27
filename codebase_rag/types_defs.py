@@ -1149,26 +1149,15 @@ class JsTsClaim(NamedTuple):
     module_qn: str
 
 
-class JsTsPrototypeLink(NamedTuple):
-    """A prototype link a JS/TS file writes (`Child.prototype =
-    Object.create(Parent.prototype)`): both constructors' qualified names and
-    where the parent is written."""
-
-    child: str
-    parent: str
-    site: tuple[int, int, int, int]
-
-
 class JsTsExtras(NamedTuple):
     """The tables pass 2's module extras fill for one JS/TS file: the
     definition a direct `module.exports = function ...` exports, the label
-    and name of each one an invoked direct export calls at load, the
-    definition the ESM default export names, and the prototype links."""
+    and name of each one an invoked direct export calls at load, and the
+    definition the ESM default export names."""
 
     direct_export: str | None
     load_calls: Sequence[tuple[str, str]]
     default_export: str | None
-    prototype_links: Sequence[JsTsPrototypeLink]
 
 
 class JsTsParentRef(NamedTuple):

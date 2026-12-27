@@ -210,9 +210,9 @@ fn scripts_keep_their_full_names() {
         .map(|(i, path)| FileSummary::new(i, (*path).to_owned(), "python".to_owned()))
         .collect();
     let index = merge_on(2, &scratch.0, claims, &no_rules()).unwrap();
-    for path in paths {
-        let qn = format!("proj.{}", path.replace('/', "."));
-        assert_eq!(index.modules[&qn].path, path);
+    // One without an extension leaves `proj.bin.task` to a `task.py`.
+    for (path, name) in paths.iter().zip(["task.script", "task.run", "task.dev"]) {
+        assert_eq!(index.modules[&format!("proj.bin.{name}")].path, *path);
     }
 }
 

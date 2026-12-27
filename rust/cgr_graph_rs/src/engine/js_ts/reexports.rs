@@ -143,6 +143,25 @@ impl<'a> Tables<'a> {
         self.lookup.exports.get(barrel)?.get(name).copied()
     }
 
+    /// Whether one value is the whole of a module's exports
+    /// (`module.exports = Base`), as the export table holds it.
+    pub fn assigns_exports(&self, module_qn: &str) -> bool {
+        self.export(module_qn, ASSIGNED).is_some()
+    }
+
+    /// `module_qn_for_entity`: the module a definition is declared in, the
+    /// longest prefix of its name that is one.
+    pub fn declaring_module<'q>(&self, qualified_name: &'q str) -> Option<&'q str> {
+        let mut current = qualified_name;
+        while let Some((module_qn, _)) = split_last(current) {
+            if self.modules.contains_key(module_qn) {
+                return Some(module_qn);
+            }
+            current = module_qn;
+        }
+        None
+    }
+
     /// `is_js_member_import`: whether `name` in `module_qn` was destructured
     /// from a module's object.
     pub fn is_member_import(&self, module_qn: &str, name: &str) -> bool {
@@ -298,6 +317,7 @@ impl Walked {
 /// of its steps, not one per step it entered.
 struct CutWalk {
     qn: String,
+    exported: bool,
     met: Box<[Id]>,
     trail: Rc<[Id]>,
     start: usize,
@@ -376,6 +396,9 @@ struct Frame {
     waited: Walked,
     end: Walked,
     wait: Wait,
+    /// Whether the walk ended at a definition an export names, not where a
+    /// name led nowhere.
+    exported: bool,
 }
 
 impl Frame {
@@ -387,6 +410,7 @@ impl Frame {
             waited: Walked::default(),
             end: Walked::default(),
             wait: Wait::Running,
+            exported: true,
         }
     }
 
@@ -395,6 +419,7 @@ impl Frame {
     /// read as the `ops` export of `src/lib/index.ts`.
     fn take(&mut self, following: Option<Step>) -> bool {
         let goes_on = following.as_ref().is_some_and(|step| !step.module);
+        self.exported = following.is_some();
         if let Some(step) = following {
             self.step = step;
         }
@@ -417,9 +442,16 @@ enum Next {
     Walk(Wait, Step),
 }
 
+/// Where a walk ended: the name, and whether an export names it
+/// (`Frame::exported`).
+type Ended = (String, bool);
+
 /// One lookup's walk.
 pub struct Walk<'a> {
     tables: &'a Tables<'a>,
+    /// Whether only what a module exports is passed on: a declaration it
+    /// keeps to itself is looked past, not reached (`_require_exported`).
+    require_exported: bool,
     /// Each step entered, by id.
     ids: HashMap<Step, Id>,
     /// By id, whether the step is on the current path.
@@ -428,7 +460,7 @@ pub struct Walk<'a> {
     /// the steps it entered: what a walk entered is the trail from its
     /// first step on.
     trail: Vec<Id>,
-    settled: HashMap<Id, String>,
+    settled: HashMap<Id, Ended>,
     cut: HashMap<Id, CutWalk>,
     /// How many steps the cut walks kept and taken again hold, against
     /// `CUT_WALK_BUDGET`.
@@ -449,6 +481,7 @@ impl<'a> Walk<'a> {
     pub fn new(tables: &'a Tables<'a>) -> Walk<'a> {
         Walk {
             tables,
+            require_exported: false,
             ids: HashMap::new(),
             path: Vec::new(),
             trail: Vec::new(),
@@ -463,6 +496,14 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// A walk that passes on only what modules export.
+    pub fn exported(tables: &'a Tables<'a>) -> Walk<'a> {
+        Walk {
+            require_exported: true,
+            ..Walk::new(tables)
+        }
+    }
+
     /// Where the import of `qualified_name` leads, or `Err(WalkBudgetExceeded)`
     /// if the lookup reaches `WALK_STEP_BUDGET`. `member` says that the name
     /// was read as a property of a module's object.
@@ -471,6 +512,21 @@ impl<'a> Walk<'a> {
         qualified_name: &str,
         member: bool,
     ) -> Result<String, WalkBudgetExceeded> {
+        self.walk(qualified_name, member)
+            .map(|(reached, _)| reached)
+    }
+
+    /// The definition the import of `qualified_name` leads to; None where it
+    /// leads to nothing a module exports.
+    pub fn try_follow_exported(
+        &mut self,
+        qualified_name: &str,
+    ) -> Result<Option<String>, WalkBudgetExceeded> {
+        self.walk(qualified_name, false)
+            .map(|(reached, exported)| exported.then_some(reached))
+    }
+
+    fn walk(&mut self, qualified_name: &str, member: bool) -> Result<Ended, WalkBudgetExceeded> {
         let mut frames = vec![Frame::new(self.reached(qualified_name.to_owned(), member))];
         while let Some(frame) = frames.last_mut() {
             match self.run(frame) {
@@ -499,7 +555,7 @@ impl<'a> Walk<'a> {
                 frames.push(Frame::new(nested));
             }
         }
-        Ok(qualified_name.to_owned())
+        Ok((qualified_name.to_owned(), false))
     }
 
     /// Where the import of `qualified_name` leads (test helper expecting the
@@ -529,12 +585,13 @@ impl<'a> Walk<'a> {
         loop {
             let step = &frame.step;
             if self.tables.registry.contains(&step.qn)
-                && (step.local || !self.exported_as_another(&step.qn))
+                && (step.local || !self.not_own_export(&step.qn))
             {
                 return Ok(None);
             }
             if let Some((reached, end)) = self.recall(step)? {
-                if let Some(reached) = reached {
+                frame.exported = reached.as_ref().is_some_and(|(_, exported)| *exported);
+                if let Some((reached, _)) = reached {
                     frame.step = Step::export(reached);
                 }
                 frame.end = end;
@@ -597,7 +654,7 @@ impl<'a> Walk<'a> {
     fn recall(
         &mut self,
         step: &Step,
-    ) -> Result<Option<(Option<String>, Walked)>, WalkBudgetExceeded> {
+    ) -> Result<Option<(Option<Ended>, Walked)>, WalkBudgetExceeded> {
         let Some(&id) = self.ids.get(step) else {
             return Ok(None);
         };
@@ -612,7 +669,7 @@ impl<'a> Walk<'a> {
                     cut: true,
                     met: cut.met.iter().copied().collect(),
                 };
-                let reached = cut.qn.clone();
+                let reached = (cut.qn.clone(), cut.exported);
                 self.grew();
                 return Ok(Some((Some(reached), walked)));
             }
@@ -631,12 +688,13 @@ impl<'a> Walk<'a> {
     /// after it read, and the steps it met that it entered itself were not
     /// on the path before it. Settled when that met no step on the path,
     /// else kept as a cut walk while the budget lasts.
-    fn finish(&mut self, frame: Frame) -> (String, Walked) {
+    fn finish(&mut self, frame: Frame) -> (Ended, Walked) {
         let Frame {
             step,
             places,
             walks,
             end,
+            exported,
             ..
         } = frame;
         for &place in &places {
@@ -648,7 +706,7 @@ impl<'a> Walk<'a> {
             walked.join(own);
             let id = self.trail[place];
             if !walked.cut {
-                self.settled.insert(id, step.qn.clone());
+                self.settled.insert(id, (step.qn.clone(), exported));
                 continue;
             }
             if self.kept >= CUT_WALK_BUDGET {
@@ -674,6 +732,7 @@ impl<'a> Walk<'a> {
             self.kept += walked.met.len();
             let cut = CutWalk {
                 qn: step.qn.clone(),
+                exported,
                 met: walked.met.iter().copied().collect(),
                 trail: Rc::clone(&shared.steps),
                 start: shared.first(place),
@@ -690,16 +749,23 @@ impl<'a> Walk<'a> {
                 self.trail.truncate(first);
             }
         }
-        (step.qn, walked)
+        ((step.qn, exported), walked)
     }
 
     /// What a walk the frame waited for reached, `target`: the frame takes
     /// it in and goes on, or waits for the next star source's walk, named.
-    fn deliver(&mut self, frame: &mut Frame, target: String, walked: Walked) -> Option<Step> {
+    fn deliver(
+        &mut self,
+        frame: &mut Frame,
+        (target, exported): Ended,
+        walked: Walked,
+    ) -> Option<Step> {
         frame.waited.join(walked);
+        let published = exported || !self.require_exported;
         match std::mem::replace(&mut frame.wait, Wait::Running) {
             Wait::Namespace { module_qn, name } => {
-                let following = (target != module_qn
+                let following = (published
+                    && target != module_qn
                     && self.tables.js_ts_module(&target).is_some())
                 .then(|| self.reached(format!("{target}{DOT}{name}"), true));
                 frame.waited();
@@ -713,7 +779,7 @@ impl<'a> Walk<'a> {
                 mut reached,
             } => {
                 let source = sources.get(next).map_or("", String::as_str);
-                if self.passes_on(&target, source, &name) {
+                if published && self.passes_on(&target, source, &name) {
                     reached.insert(target);
                 }
                 let next = next + 1;
@@ -739,18 +805,19 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// `_exported_as_another`: the module publishes the name for another
-    /// binding.
-    fn exported_as_another(&self, qualified_name: &str) -> bool {
-        let Some((module_qn, name)) = split_last(qualified_name) else {
-            return false;
-        };
-        let Some(barrel) = self.tables.js_ts_module(module_qn) else {
-            return false;
-        };
-        self.tables
-            .export(&barrel, name)
-            .is_some_and(|export| export.target != qualified_name)
+    /// `_not_own_export`: the module publishes the name for another binding,
+    /// or, where only what it exports counts, for none.
+    fn not_own_export(&self, qualified_name: &str) -> bool {
+        if self.require_exported && self.tables.private.contains(qualified_name) {
+            return true;
+        }
+        let export = split_last(qualified_name).and_then(|(module_qn, name)| {
+            let barrel = self.tables.js_ts_module(module_qn)?;
+            self.tables.export(&barrel, name)
+        });
+        export.map_or(self.require_exported, |export| {
+            export.target != qualified_name
+        })
     }
 
     fn next(&self, step: &Step) -> Next {

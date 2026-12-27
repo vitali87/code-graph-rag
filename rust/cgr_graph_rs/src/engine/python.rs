@@ -2365,14 +2365,8 @@ type JsTsFileTuple<'py> = (
 type SiteTuple = (usize, usize, usize, usize);
 
 /// The module extras' tables (see `js_ts::extras::Extras`): the direct
-/// export, what an invoked one calls at load, the ESM default export, and
-/// the prototype links `(child, parent, site)`.
-type JsTsExtrasTuple = (
-    Option<String>,
-    Vec<(&'static str, String)>,
-    Option<String>,
-    Vec<(String, String, SiteTuple)>,
-);
+/// export, what an invoked one calls at load, and the ESM default export.
+type JsTsExtrasTuple = (Option<String>, Vec<(&'static str, String)>, Option<String>);
 
 /// One class's parents (see `js_ts::parents::ClassParents`): its name and
 /// label, whether its `extends` append, and its `extends` and `implements`
@@ -2659,11 +2653,6 @@ fn js_ts_file_tuple(
         .map(|row| node_row(py, row))
         .collect::<PyResult<Vec<_>>>()?;
     let extras = file.extras;
-    let links = extras
-        .prototype_links
-        .into_iter()
-        .map(|link| (link.child, link.parent, link.site))
-        .collect();
     let references = |parents: Vec<js_ts_parents::ParentRef>| {
         parents
             .into_iter()
@@ -2691,7 +2680,6 @@ fn js_ts_file_tuple(
             extras.direct_export,
             extras.load_calls,
             extras.default_export,
-            links,
         ),
         classes,
         imports.map(js_ts_imports_tuple),

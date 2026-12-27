@@ -534,6 +534,95 @@ FOLD_CORNERS: dict[str, dict[str, str | bytes]] = {
         ),
         "b.js": "function f() {}\nfunction f() {}\nexport { f };\n",
     },
+    # A named function is known by the local, member or key it is stored
+    # under, and what it declares by that name (#2979).
+    "named_function_expressions": {
+        "n.js": (
+            "const outer = function given() { function deep() {} };\n"
+            "const plain = function () { function under() {} };\n"
+            "let late; late = function other() {};\n"
+            "const o = { key: function given() {}, 'quoted': function q() {},"
+            " deep: { own: function given() {} } };\n"
+            "o.member = function given() {};\n"
+            "class C {\n  field = function given() {};\n  static s = function t() {};\n"
+            "  m() { const inner = function given() {}; return inner; }\n}\n"
+            "module.exports = function whole() {};\n"
+            "exports.part = function given() {};\n"
+            "use(function passed() {});\n"
+            "const wrapped = (function given() {});\n"
+        ),
+        "n.ts": (
+            "export const outer = function given(a: number): void {};\n"
+            "const cast = (function given() {}) as () => void;\n"
+            "class C { field: () => void = function given() {}; }\n"
+            "function f() { const same = function same() {}; return same; }\n"
+        ),
+    },
+    # A prototype literal's methods belong to its constructor, and a
+    # prototype set or created from another inherits it, under whichever
+    # name the module binds the constructor and the base by (#3095).
+    "prototype_literals_and_links": {
+        "base.js": (
+            "function Base() {}\n"
+            "Base.prototype.describe = function () {};\n"
+            "function Local() {}\n"
+            "Local.prototype = Object.create(Base.prototype);\n"
+            "Local.prototype.who = function () {};\n"
+            "module.exports = { Base, Local };\n"
+        ),
+        "kinds.js": (
+            "const u = require('util');\nconst B = require('./base').Base;\n"
+            "const all = require('./base');\n"
+            "function Created() {}\nCreated.prototype = Object.create(B.prototype);\n"
+            "function Child() {}\nu.inherits(Child, B);\n"
+            "function Whole() {}\nu.inherits(Whole, all.Base);\n"
+            "function Literal() {}\n"
+            "Literal.prototype = { hello: function () { function in_it() {} },"
+            " hi() {}, arrow: () => 1, named: function given() {} };\n"
+            "function Assigned() {}\n"
+            "Object.assign(Assigned.prototype, { bye() {} });\n"
+            "Unknown.prototype = { lost() {} };\n"
+            "function f(Shadow) { Shadow.prototype = { own() {} }; }\n"
+            "function g() { function In() {} In.prototype = { own() {} };"
+            " u.inherits(In, B); }\n"
+            "module.exports = { Created, Child, Literal, Assigned };\n"
+        ),
+        "fake.js": (
+            "const u = { inherits() {} };\nfunction A() {}\nfunction B() {}\n"
+            "u.inherits(A, B);\nutil.inherits(B, A);\n"
+        ),
+    },
+    # What a whole-module export publishes is what a `require` binds, the
+    # last one written, through directories and barrels, and a private class
+    # is no other module's base (#2894).
+    "whole_module_exports": {
+        "shape.js": "class Shape {}\nmodule.exports = exports = Shape;\n",
+        "other.js": "class Other {}\nmodule.exports = { Other };\n",
+        "last.js": "class Old {}\nclass Last {}\nmodule.exports = Old;\nmodule.exports = Last;\n",
+        "object.js": "class Private {}\nmodule.exports = Private;\nmodule.exports = { Private };\n",
+        "written.js": "class First {}\nmodule.exports = First;\nmodule.exports = function New() {};\n",
+        "hidden.js": "class Hidden {}\nclass Real {}\nmodule.exports = { Public: Real };\n",
+        "error/index.js": "const E = require('./error');\nmodule.exports = exports = E;\n",
+        "error/error.js": "class BaseError {}\nmodule.exports = BaseError;\n",
+        "loop_a.js": "const B = require('./loop_b');\nmodule.exports = B;\n",
+        "loop_b.js": "const A = require('./loop_a');\nmodule.exports = A;\n",
+        "base.ts": "class Base {}\nexport default Base;\n",
+        "use.js": (
+            "const Shape = require('./shape');\nconst Other = require('./other').Other;\n"
+            "const Last = require('./last');\nconst P = require('./object');\n"
+            "const New = require('./written');\nconst H = require('./hidden').Hidden;\n"
+            "const R = require('./hidden').Public;\nconst E = require('./error');\n"
+            "const L = require('./loop_a');\n"
+            "class A extends Shape {}\nclass B extends Other {}\nclass C extends Last {}\n"
+            "class D extends P {}\nclass F extends New {}\nclass G extends H {}\n"
+            "class I extends R {}\nclass J extends E {}\nclass K extends L {}\n"
+        ),
+        "kid.ts": (
+            "import Parent from './base';\nexport class Kid extends Parent {}\n"
+            "export function scope() {\n  class Near {}\n  class Kid2 extends Near {}\n"
+            "  function Fn() {}\n  class Kid3 extends Fn {}\n  return Kid2;\n}\n"
+        ),
+    },
     **{name: dict(files) for name, files in JS_SECTION_FIXTURES.items()},
 }
 # The corners of what pass 2 hands on of a file for after stage 6 (step 4c),
@@ -627,6 +716,13 @@ FACTS_CORNERS: dict[str, dict[str, str | bytes]] = {
         "c.js": (
             "const { a, b: bb } = require('./a');\nimport { a } from './b';\n"
             "const lib = require('./a');\nconst { x } = lib;\n"
+        ),
+        # An `import()` is read wherever it stands, by its own place.
+        "d.js": (
+            "const later = import('./a');\nimport(/* c */ './b').then((m) => m.x);\n"
+            "async function f(n) {\n  const { x } = await import('./a');\n"
+            "  void import('./c');\n  import(n);\n  import(`./a`);\n  return x;\n}\n"
+            "require('./a');\nexport const g = () => import('pkg');\n"
         ),
     },
     "twins_overloads_and_clashes": {
@@ -1276,21 +1372,6 @@ def _engine_relationships(
                 label,
                 qualified_name,
                 (),
-            )
-        for link in file.extras.prototype_links:
-            line, col, end_line, end_col = link.site
-            yield (
-                str(cs.NodeLabel.FUNCTION),
-                link.child,
-                str(cs.RelationshipType.INHERITS),
-                str(cs.NodeLabel.FUNCTION),
-                link.parent,
-                (
-                    (cs.KEY_COL, col),
-                    (cs.KEY_END_COL, end_col),
-                    (cs.KEY_END_LINE, end_line),
-                    (cs.KEY_LINE, line),
-                ),
             )
 
 
