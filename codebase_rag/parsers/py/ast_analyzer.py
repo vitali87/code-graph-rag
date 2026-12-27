@@ -401,17 +401,6 @@ def _case_patterns_in(scope: Node) -> Iterator[Node]:
             stack.extend(node.children)
 
 
-def case_alias_names(scope: Node) -> set[str]:
-    """The names a `case ... as t` alias binds in `scope`'s own body.
-    `scope_facts` leaves them out (see `_alias_positions`)."""
-    return {
-        name
-        for pattern in _case_patterns_in(scope)
-        for alias in _pattern_aliases(pattern)
-        if (name := safe_decode_text(alias))
-    }
-
-
 def _comprehension_last_bindings(scope: Node) -> dict[str, int]:
     """The last byte at which `scope` binds each name, for the
     comprehension pass: it runs after the assignment passes, so without
@@ -875,6 +864,18 @@ def rebound_receivers(caller: Node) -> frozenset[str]:
             names.update(_pattern_bound_receivers(scope))
         scope = scope.parent
     return frozenset(names)
+
+
+def pattern_rebinds(scope: Node, name: str) -> bool:
+    """A match alias binds its name even when the matched type is unknown."""
+    body = scope.child_by_field_name(cs.FIELD_BODY)
+    if body is None or not body.text or cs.PY_MATCH_KEYWORD not in body.text:
+        return False
+    return any(
+        safe_decode_text(alias) == name
+        for pattern in _case_patterns_in(scope)
+        for alias in _pattern_aliases(pattern)
+    )
 
 
 def _pattern_bound_receivers(scope: Node) -> set[str]:
