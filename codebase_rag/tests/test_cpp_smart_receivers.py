@@ -1,0 +1,175 @@
+"""C++ pointees, inferred locals and range variables (#3087)."""
+
+from collections import Counter
+from pathlib import Path
+from unittest.mock import MagicMock
+
+from codebase_rag import constants as cs
+from codebase_rag.tests.test_rename_op import _index, _write
+
+_HEADER = """#pragma once
+#include <array>
+#include <list>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+struct Widget { int draw() const { return 1; } void reset() {} };
+struct Gadget { int draw() const { return 2; } };
+std::unique_ptr<Widget> make_widget();
+"""
+
+
+def _calls(root: Path, mock: MagicMock, source: str) -> Counter[tuple[str, str, str]]:
+    _write(root, "widgets.hpp", _HEADER)
+    _write(root, "app.cpp", '#include "widgets.hpp"\n' + source)
+    graph = _index(root, mock)
+    return Counter(
+        (
+            src.rsplit(".", 1)[-1],
+            ".".join(dst.split(".")[-2:]),
+            str(props[cs.KEY_RESOLUTION]),
+        )
+        for src, rel, dst, props in graph.edges
+        if rel == cs.RelationshipType.CALLS and dst.endswith((".draw", ".reset"))
+    )
+
+
+def test_smart_pointer_access_and_wrapper_methods(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    calls = _calls(
+        temp_repo,
+        mock_ingestor,
+        """
+int direct(std::unique_ptr<Widget> w) { return w->draw(); }
+int shared(const std::shared_ptr<Gadget>& g) { return g->draw(); }
+int weak(std::weak_ptr<Widget> p) { return p.lock()->draw(); }
+int local(std::weak_ptr<Gadget> p) { auto g = p.lock(); return g->draw(); }
+int value(std::optional<Widget> o) { return o.value().draw(); }
+int arrow(std::optional<Gadget> o) { return o->draw(); }
+int deref(std::shared_ptr<Widget> w) { return (*w).draw(); }
+int star(std::optional<Gadget> o) { return (*o).draw(); }
+void wrapper(std::unique_ptr<Widget> w) { w.reset(); }
+""",
+    )
+    assert calls == Counter(
+        (name, owner + ".draw", cs.EdgeResolution.EXACT)
+        for name, owner in (
+            ("direct", "Widget"),
+            ("shared", "Gadget"),
+            ("weak", "Widget"),
+            ("local", "Gadget"),
+            ("value", "Widget"),
+            ("arrow", "Gadget"),
+            ("deref", "Widget"),
+            ("star", "Gadget"),
+        )
+    )
+
+
+def test_auto_uses_the_constructor_or_declared_return(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    calls = _calls(
+        temp_repo,
+        mock_ingestor,
+        """
+std::unique_ptr<Widget> make_widget() { return std::make_unique<Widget>(); }
+Gadget build() { return {}; }
+struct MakerClass {
+    static std::unique_ptr<Widget> make() { return std::make_unique<Widget>(); }
+};
+int qualified() { auto p=MakerClass::make(); return p->draw(); }
+int factory() { auto p = make_widget(); return p->draw(); }
+int chained() { return make_widget()->draw(); }
+int plain() { auto g = build(); return g.draw(); }
+int unique() { auto p = std::make_unique<Widget>(); return p->draw(); }
+int shared() { auto p = std::make_shared<Gadget>(); return p->draw(); }
+int raw() { auto* p = new Widget(); int n=p->draw(); delete p; return n; }
+int ctor() { auto w = Widget(); return w.draw(); }
+int brace() { auto g = Gadget{}; return g.draw(); }
+template<class F> int unknown(F f) { auto x = f(); return x.draw(); }
+using Maker = Gadget (*)();
+int hidden(Maker build) { auto x = build(); return x.draw(); }
+""",
+    )
+    assert calls == Counter(
+        (name, owner + ".draw", cs.EdgeResolution.EXACT)
+        for name, owner in (
+            ("factory", "Widget"),
+            ("qualified", "Widget"),
+            ("chained", "Widget"),
+            ("plain", "Gadget"),
+            ("unique", "Widget"),
+            ("shared", "Gadget"),
+            ("raw", "Widget"),
+            ("ctor", "Widget"),
+            ("brace", "Gadget"),
+        )
+    )
+
+
+def test_range_type_stays_inside_the_loop(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    calls = _calls(
+        temp_repo,
+        mock_ingestor,
+        """
+int values(const std::vector<Widget>& ws) {
+    int n=0; for (const auto& w:ws) n+=w.draw(); return n;
+}
+int pointers(const std::list<std::unique_ptr<Gadget>>& gs) {
+    int n=0; for (const auto& g:gs) n+=g->draw(); return n;
+}
+int shadow(Widget w, const std::array<Gadget,2>& gs) {
+    int n=w.draw();
+    for (const auto& w:gs) n+=w.draw();
+    return n+w.draw();
+}
+""",
+    )
+    assert calls == Counter(
+        {
+            ("values", "Widget.draw", cs.EdgeResolution.EXACT): 1,
+            ("pointers", "Gadget.draw", cs.EdgeResolution.EXACT): 1,
+            ("shadow", "Widget.draw", cs.EdgeResolution.EXACT): 2,
+            ("shadow", "Gadget.draw", cs.EdgeResolution.EXACT): 1,
+        }
+    )
+
+
+def test_inferred_type_obeys_scope_and_field_ownership(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    calls = _calls(
+        temp_repo,
+        mock_ingestor,
+        """
+struct Page {
+    std::shared_ptr<Widget> owner;
+    std::vector<std::unique_ptr<Gadget>> elements;
+    int count() {return owner->draw();}
+    int first() {return elements[0]->draw();}
+    int total() {int n=0; for (const auto& g: elements) n+=g->draw(); return n;}
+};
+int nested(Page& page) { return page.owner->draw(); }
+int local() {
+    auto p=std::make_shared<Widget>();
+    int n=p->draw();
+    { Gadget p; n+=p.draw(); }
+    return n+p->draw();
+}
+""",
+    )
+    assert calls == Counter(
+        {
+            ("count", "Widget.draw", cs.EdgeResolution.EXACT): 1,
+            ("first", "Gadget.draw", cs.EdgeResolution.EXACT): 1,
+            ("total", "Gadget.draw", cs.EdgeResolution.EXACT): 1,
+            ("nested", "Widget.draw", cs.EdgeResolution.EXACT): 1,
+            ("local", "Widget.draw", cs.EdgeResolution.EXACT): 2,
+            ("local", "Gadget.draw", cs.EdgeResolution.EXACT): 1,
+        }
+    )

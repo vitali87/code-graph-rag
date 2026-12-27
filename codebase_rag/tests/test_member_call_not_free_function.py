@@ -168,6 +168,7 @@ void chained() { make().data(); }
 void direct(std::string& a, std::string& b) { swap(a, b); data(); }
 struct Derived: std::string { void check() { this->data(); } };
 struct Device: Channel { int parse() { return this->read(); } };
+template<class T> int relay(T* info) { return info->channel.read(); }
 int run() { return 1; }
 struct Callback { int (*run)(); };
 struct App { Callback cb; };
@@ -183,7 +184,8 @@ void reset(Info* info) { info->socket.clear(); }
     for source in ("send", "chained", "Derived.check"):
         for name in ("swap", "data", "read"):
             assert (f"site.{source}", f"site.{name}") not in calls, calls
-    assert calls[("site.send", "site.Channel.read")] == "heuristic"
+    assert calls[("site.send", "site.Channel.read")] == "exact"
+    assert calls[("site.relay", "site.Channel.read")] == "heuristic"
     assert calls[("site.Device.parse", "site.Channel.read")] == "exact"
     assert ("site.invoke", "site.run") in calls
     assert not [to for src, to in calls if src == "site.reset"]
