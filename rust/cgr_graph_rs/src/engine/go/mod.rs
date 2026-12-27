@@ -247,8 +247,7 @@ fn anchored(root: &Path) -> Option<PathBuf> {
 /// path from the root: a test that moves the process to another working
 /// folder in the middle of a read sets it, in a process of its own.
 #[cfg(test)]
-pub(crate) static AFTER_READING: std::sync::Mutex<Option<fn(&str)>> =
-    std::sync::Mutex::new(None);
+pub(crate) static AFTER_READING: std::sync::Mutex<Option<fn(&str)>> = std::sync::Mutex::new(None);
 
 #[cfg(test)]
 fn after_reading(rel_path: &str) {

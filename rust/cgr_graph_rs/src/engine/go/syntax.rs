@@ -84,6 +84,7 @@ names! {
         TYPE_ASSERTION_EXPRESSION = "type_assertion_expression",
         TYPE_CASE = "type_case",
         TYPE_CONVERSION_EXPRESSION = "type_conversion_expression",
+        TYPE_INSTANTIATION_EXPRESSION = "type_instantiation_expression",
         TYPE_DECLARATION = "type_declaration",
         TYPE_ELEM = "type_elem",
         TYPE_IDENTIFIER = "type_identifier",

@@ -112,7 +112,11 @@ impl Graph {
             out[s].push(d);
             kept.push((s, d));
         }
-        Graph { ids, out, edges: kept }
+        Graph {
+            ids,
+            out,
+            edges: kept,
+        }
     }
 
     fn position(&self, id: i64) -> Option<usize> {
@@ -189,7 +193,12 @@ pub fn pagerank_until(
         }
     }
     Ok((0..n)
-        .map(|v| vec![("node", Value::Int(g.ids[v])), ("rank", Value::Float(rank[v]))])
+        .map(|v| {
+            vec![
+                ("node", Value::Int(g.ids[v])),
+                ("rank", Value::Float(rank[v])),
+            ]
+        })
         .collect())
 }
 
@@ -208,7 +217,12 @@ pub fn degree(g: &Graph, args: &[Arg]) -> Vec<Record> {
         }
     }
     (0..g.ids.len())
-        .map(|v| vec![("node", Value::Int(g.ids[v])), ("degree", Value::Int(counts[v]))])
+        .map(|v| {
+            vec![
+                ("node", Value::Int(g.ids[v])),
+                ("degree", Value::Int(counts[v])),
+            ]
+        })
         .collect()
 }
 
@@ -234,7 +248,10 @@ pub fn wcc(g: &Graph) -> Vec<Record> {
             let root = find(&mut parent, v);
             let next = component.len() as i64;
             let id = *component.entry(root).or_insert(next);
-            vec![("node", Value::Int(g.ids[v])), ("component_id", Value::Int(id))]
+            vec![
+                ("node", Value::Int(g.ids[v])),
+                ("component_id", Value::Int(id)),
+            ]
         })
         .collect()
 }
@@ -361,7 +378,11 @@ pub fn betweenness_until(g: &Graph, deadline: &Deadline) -> Result<Vec<Record>, 
             }
         }
     }
-    let scale = if n > 2 { 1.0 / ((n - 1) * (n - 2)) as f64 } else { 1.0 };
+    let scale = if n > 2 {
+        1.0 / ((n - 1) * (n - 2)) as f64
+    } else {
+        1.0
+    };
     Ok((0..n)
         .map(|v| {
             vec![
@@ -411,13 +432,19 @@ pub fn reach_until(
             }
         }
     }
-    let ids = (0..g.ids.len()).filter(|&v| seen[v]).map(|v| g.ids[v]).collect();
+    let ids = (0..g.ids.len())
+        .filter(|&v| seen[v])
+        .map(|v| g.ids[v])
+        .collect();
     Ok(vec![vec![(column, Value::Ids(ids))]])
 }
 
 /// Whether this module implements `name`; the engine keeps the rest.
 pub fn implements(name: &str) -> bool {
-    matches!(name, PAGERANK | DEGREE | WCC | SCC | BETWEENNESS | ANCESTORS | DESCENDANTS)
+    matches!(
+        name,
+        PAGERANK | DEGREE | WCC | SCC | BETWEENNESS | ANCESTORS | DESCENDANTS
+    )
 }
 
 pub fn run(g: &Graph, name: &str, args: &[Arg]) -> Option<Vec<Record>> {
@@ -446,7 +473,9 @@ pub fn run_until(
 pub fn open(path: &str) -> rusqlite::Result<Connection> {
     Connection::open_with_flags(
         path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_URI,
     )
 }
 

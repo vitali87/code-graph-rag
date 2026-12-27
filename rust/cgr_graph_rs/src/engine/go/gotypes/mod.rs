@@ -280,7 +280,9 @@ pub fn type_facts(request: &Request<'_>) -> Outcome {
                 )],
             );
             for anchor in &anchors {
-                merged.degraded_modules.push(recorded_anchor(request.repo, anchor).1);
+                merged
+                    .degraded_modules
+                    .push(recorded_anchor(request.repo, anchor).1);
                 events.warn(
                     events::ANCHOR_DEGRADED,
                     vec![("anchor", Field::Path(anchor.clone()))],

@@ -23,14 +23,34 @@ pub(crate) fn rules() -> Rules {
         id_token: b"\x01ID".to_vec(),
         lit_token: b"\x02LIT".to_vec(),
         id_substring: b"identifier".to_vec(),
-        id_extras: set(&["name", "word", "variable_name", "simple_identifier", "label"]),
+        id_extras: set(&[
+            "name",
+            "word",
+            "variable_name",
+            "simple_identifier",
+            "label",
+        ]),
         lit_substrings: list(&["literal", "string", "number"]),
         lit_extras: set(&[
-            "integer", "float", "true", "false", "null", "nil", "none", "char", "escape_sequence",
+            "integer",
+            "float",
+            "true",
+            "false",
+            "null",
+            "nil",
+            "none",
+            "char",
+            "escape_sequence",
             "heredoc_body",
         ]),
         block_substrings: list(&["block", "body"]),
-        block_extras: set(&["statement_list", "compound_statement", "macro_definition", "macro_rule", "token_tree"]),
+        block_extras: set(&[
+            "statement_list",
+            "compound_statement",
+            "macro_definition",
+            "macro_rule",
+            "token_tree",
+        ]),
         min_branch_nodes: 5,
         wrapped_def_substring: b"function".to_vec(),
         expression_body_types: set(&["arrow_expression_clause"]),
@@ -46,14 +66,18 @@ pub(crate) fn rules() -> Rules {
 
 fn parse(source: &str) -> Tree {
     let mut parser = Parser::new();
-    parser.set_language(&tree_sitter_python::LANGUAGE.into()).unwrap();
+    parser
+        .set_language(&tree_sitter_python::LANGUAGE.into())
+        .unwrap();
     parser.parse(source, None).unwrap()
 }
 
 fn first_function(tree: &Tree) -> Node<'_> {
     let root = tree.root_node();
     let mut cursor = root.walk();
-    let found = root.children(&mut cursor).find(|n| n.kind() == "function_definition");
+    let found = root
+        .children(&mut cursor)
+        .find(|n| n.kind() == "function_definition");
     found.expect("a function")
 }
 
@@ -70,13 +94,20 @@ def greet(name, times=2):
 #[test]
 fn anchor_hash_matches_the_python_twin() {
     let tree = parse(SOURCE);
-    let source = Source { bytes: Some(SOURCE.as_bytes()) };
+    let source = Source {
+        bytes: Some(SOURCE.as_bytes()),
+    };
     assert_eq!(
         anchor_hash(first_function(&tree), &[], source, &rules()),
         "ah1:e490f4cd6d4fb7b231419aa51aeba3e5dae1866d57d23c1556029c0a59fe64c8"
     );
     assert_eq!(
-        anchor_hash(first_function(&tree), &["property".into()], source, &rules()),
+        anchor_hash(
+            first_function(&tree),
+            &["property".into()],
+            source,
+            &rules()
+        ),
         "ah1:29061900baa329be4acb50915959d876e4f3bde0e30973cb1c0a414eb51c93e5"
     );
 }
@@ -87,11 +118,19 @@ fn fingerprint_matches_the_python_twin() {
     let expected = Fingerprint {
         fingerprint: "7c201f240d4101ac".into(),
         node_count: 29,
-        branch_fingerprints: ["740d5113158dc4eb", "a416d0016945f16e", "f929b3d1b979d6a5", "fd3f30fcac269362"]
-            .map(String::from)
-            .to_vec(),
+        branch_fingerprints: [
+            "740d5113158dc4eb",
+            "a416d0016945f16e",
+            "f929b3d1b979d6a5",
+            "fd3f30fcac269362",
+        ]
+        .map(String::from)
+        .to_vec(),
     };
-    assert_eq!(ast_fingerprint(first_function(&tree), &rules()), Some(expected));
+    assert_eq!(
+        ast_fingerprint(first_function(&tree), &rules()),
+        Some(expected)
+    );
 }
 
 #[test]
@@ -99,11 +138,21 @@ fn anchor_hash_ignores_comments_and_layout_but_not_names() {
     let r = rules();
     let hash = |text: &str| {
         let tree = parse(text);
-        anchor_hash(first_function(&tree), &[], Source { bytes: Some(text.as_bytes()) }, &r)
+        anchor_hash(
+            first_function(&tree),
+            &[],
+            Source {
+                bytes: Some(text.as_bytes()),
+            },
+            &r,
+        )
     };
     let base = hash(SOURCE);
     assert_eq!(base, hash(&SOURCE.replace("    # say hello\n", "")));
-    assert_eq!(base, hash(&SOURCE.replace("range(times)", "range( times )")));
+    assert_eq!(
+        base,
+        hash(&SOURCE.replace("range(times)", "range( times )"))
+    );
     assert_ne!(base, hash(&SOURCE.replace("upper", "lower")));
 }
 
@@ -114,7 +163,10 @@ fn fingerprint_ignores_renames_and_literals() {
     let base = fingerprint(SOURCE);
     let renamed = fingerprint(&SOURCE.replace("name", "who").replace("hello", "bye"));
     assert_eq!(base, renamed);
-    assert_ne!(base, fingerprint(&SOURCE.replace("if name:", "while name:")));
+    assert_ne!(
+        base,
+        fingerprint(&SOURCE.replace("if name:", "while name:"))
+    );
     assert_eq!(base.fingerprint.len(), 16);
     assert!(base.branch_fingerprints.windows(2).all(|w| w[0] < w[1]));
 }
@@ -130,7 +182,13 @@ fn fingerprint_needs_a_body() {
 fn text_clamps_like_a_python_slice() {
     let tree = parse(SOURCE);
     let node = first_function(&tree);
-    assert_eq!(Source { bytes: Some(b"def") }.text(node), b"def");
+    assert_eq!(
+        Source {
+            bytes: Some(b"def")
+        }
+        .text(node),
+        b"def"
+    );
     assert_eq!(Source { bytes: None }.text(node), b"");
 }
 
@@ -142,14 +200,28 @@ fn scope_rules() -> scopes::ScopeRules {
         identifier: b"identifier".to_vec(),
         nested_scopes: set(&["function_definition", "class_definition", "lambda"]),
         left_binders: set(&["assignment", "augmented_assignment", "for_statement"]),
-        name_binders: set(&["named_expression", "function_definition", "class_definition"]),
+        name_binders: set(&[
+            "named_expression",
+            "function_definition",
+            "class_definition",
+        ]),
         imports: set(&["import_statement", "import_from_statement"]),
         patterns: set(&[
-            "pattern_list", "tuple_pattern", "list_pattern", "list_splat_pattern", "as_pattern_target", "tuple",
+            "pattern_list",
+            "tuple_pattern",
+            "list_pattern",
+            "list_splat_pattern",
+            "as_pattern_target",
+            "tuple",
             "list",
         ]),
         declarations: set(&["global_statement", "nonlocal_statement"]),
-        comprehensions: set(&["list_comprehension", "set_comprehension", "dictionary_comprehension", "generator_expression"]),
+        comprehensions: set(&[
+            "list_comprehension",
+            "set_comprehension",
+            "dictionary_comprehension",
+            "generator_expression",
+        ]),
         nonlocal_statement: b"nonlocal_statement".to_vec(),
         with_statement: b"with_statement".to_vec(),
         except_clause: b"except_clause".to_vec(),
@@ -218,7 +290,10 @@ fn scope_facts_match_the_python_twin() {
     );
     let body = outer.child_by_field_name("body").unwrap();
     let mut cursor = body.walk();
-    let middle = body.children(&mut cursor).find(|n| n.kind() == "function_definition").unwrap();
+    let middle = body
+        .children(&mut cursor)
+        .find(|n| n.kind() == "function_definition")
+        .unwrap();
     let facts = scopes::scope_facts(middle, SCOPES.as_bytes(), &scope_rules());
     assert_eq!(facts.params, strings(&["v"]));
     assert_eq!(facts.declared, strings(&["q", "v"]));
@@ -251,8 +326,13 @@ fn interface_rules() -> interface::InterfaceRules {
         blocks: set(&["block"]),
         definitions: set(&["class_definition", "function_definition"]),
         blockers: set(&[
-            "delete_statement", "future_import_statement", "global_statement", "import_from_statement",
-            "import_statement", "nonlocal_statement", "yield",
+            "delete_statement",
+            "future_import_statement",
+            "global_statement",
+            "import_from_statement",
+            "import_statement",
+            "nonlocal_statement",
+            "yield",
         ]),
         kept_names: names(&[]),
         calls: set(&["call"]),
@@ -305,7 +385,11 @@ fn interface_rules() -> interface::InterfaceRules {
         identifier: b"identifier".to_vec(),
         keyword_argument: b"keyword_argument".to_vec(),
         name_arguments: set(&["attribute", "identifier", "member_expression"]),
-        cast_wrappers: set(&["as_expression", "non_null_expression", "satisfies_expression"]),
+        cast_wrappers: set(&[
+            "as_expression",
+            "non_null_expression",
+            "satisfies_expression",
+        ]),
         call_expression: b"call_expression".to_vec(),
         member_expression: b"member_expression".to_vec(),
         prototype_methods: names(&["apply", "bind", "call"]),
@@ -328,7 +412,11 @@ fn interface_rules() -> interface::InterfaceRules {
         py_caller_scope: b"function_definition".to_vec(),
         py_named_parameters: set(&["default_parameter", "typed_default_parameter"]),
         py_typed_parameter: b"typed_parameter".to_vec(),
-        py_scope_boundaries: set(&["class_definition", "decorated_definition", "function_definition"]),
+        py_scope_boundaries: set(&[
+            "class_definition",
+            "decorated_definition",
+            "function_definition",
+        ]),
         py_decorated_definition: b"decorated_definition".to_vec(),
         py_decorated_definitions: set(&["class_definition", "function_definition"]),
         py_shadow_binders: set(&["assignment", "for_statement"]),
@@ -347,7 +435,11 @@ fn interface_rules() -> interface::InterfaceRules {
         js_scan: interface::ScanRules {
             call: b"call_expression".to_vec(),
             identifier: b"identifier".to_vec(),
-            closures: set(&["arrow_function", "function_declaration", "function_expression"]),
+            closures: set(&[
+                "arrow_function",
+                "function_declaration",
+                "function_expression",
+            ]),
             opaque: set(&["class_declaration"]),
         },
     }
@@ -376,12 +468,21 @@ def calls(cb):
 fn interface_of(source: &str) -> String {
     let rules = interface_rules();
     let tree = parse(source);
-    interface::interface_fingerprint(tree.root_node(), source.as_bytes(), &rules.languages["python"], &rules, &scope_rules())
+    interface::interface_fingerprint(
+        tree.root_node(),
+        source.as_bytes(),
+        &rules.languages["python"],
+        &rules,
+        &scope_rules(),
+    )
 }
 
 #[test]
 fn interface_fingerprint_matches_the_python_twin() {
-    assert_eq!(interface_of(INTERFACE), "93f33e79336cce183143a8dd312ea511d4b40b1ac17afed7c4ce75437100be93");
+    assert_eq!(
+        interface_of(INTERFACE),
+        "93f33e79336cce183143a8dd312ea511d4b40b1ac17afed7c4ce75437100be93"
+    );
 }
 
 #[test]
@@ -429,13 +530,25 @@ fn callable_parameter_indices_match_the_python_twin() {
     let tree = parse(CALLABLES);
     let root = tree.root_node();
     let mut cursor = root.walk();
-    let functions: Vec<Node> = root.children(&mut cursor).filter(|n| n.kind() == "function_definition").collect();
+    let functions: Vec<Node> = root
+        .children(&mut cursor)
+        .filter(|n| n.kind() == "function_definition")
+        .collect();
     let indices = |func: Node| {
-        interface::callable_parameter_indices(func, CALLABLES.as_bytes(), &rules.languages["python"], &rules, &scope_rules())
+        interface::callable_parameter_indices(
+            func,
+            CALLABLES.as_bytes(),
+            &rules.languages["python"],
+            &rules,
+            &scope_rules(),
+        )
     };
     // `self` is dropped, `done` is called from a closure that captures it,
     // and the `cb` a nested def binds itself is not the outer one.
-    assert_eq!(indices(functions[0]), Some(vec![("cb".to_string(), 0), ("done".to_string(), 2)]));
+    assert_eq!(
+        indices(functions[0]),
+        Some(vec![("cb".to_string(), 0), ("done".to_string(), 2)])
+    );
     assert_eq!(indices(functions[1]), Some(Vec::new()));
 }
 
@@ -455,7 +568,10 @@ fn alias_rules() -> aliases::AliasRules {
         right_field: b"right".to_vec(),
         operator_field: b"operator".to_vec(),
         and_operator: "and".into(),
-        dunders: dunders.iter().map(|(token, dunder)| (token.to_string(), dunder.to_string())).collect(),
+        dunders: dunders
+            .iter()
+            .map(|(token, dunder)| (token.to_string(), dunder.to_string()))
+            .collect(),
         max_depth: 32,
     }
 }
@@ -479,13 +595,27 @@ fn local_aliases_match_the_python_twin() {
     let text = |index: usize| {
         let mut cursor = function.walk();
         cursor.goto_descendant(index);
-        cursor.node().utf8_text(ALIASES.as_bytes()).unwrap().to_string()
+        cursor
+            .node()
+            .utf8_text(ALIASES.as_bytes())
+            .unwrap()
+            .to_string()
     };
-    let described: Vec<(String, Vec<(usize, String)>, Option<String>, Vec<(usize, String)>)> = found
+    let described: Vec<(
+        String,
+        Vec<(usize, String)>,
+        Option<String>,
+        Vec<(usize, String)>,
+    )> = found
         .into_iter()
         .map(|alias| {
             let leaves = |indices: Vec<usize>| indices.into_iter().map(|i| (i, text(i))).collect();
-            (alias.local, leaves(alias.candidates), alias.dunder, leaves(alias.reflected))
+            (
+                alias.local,
+                leaves(alias.candidates),
+                alias.dunder,
+                leaves(alias.reflected),
+            )
         })
         .collect();
     // The walk takes the last statement first, so the later `x = b` wins,
@@ -494,7 +624,12 @@ fn local_aliases_match_the_python_twin() {
         described,
         vec![
             ("x".into(), vec![(51, "b".into())], None, vec![]),
-            ("w".into(), vec![(43, "a".into())], Some("__truediv__".into()), vec![(46, "b".into())]),
+            (
+                "w".into(),
+                vec![(43, "a".into())],
+                Some("__truediv__".into()),
+                vec![(46, "b".into())]
+            ),
             ("y".into(), vec![(31, "Make()".into())], None, vec![]),
         ]
     );

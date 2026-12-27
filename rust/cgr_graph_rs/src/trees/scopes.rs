@@ -174,7 +174,9 @@ fn parameter_names(function: Node, source: &[u8], rules: &ScopeRules) -> Vec<Str
         let first = if is(parameter, &rules.identifier) {
             Some(parameter)
         } else {
-            named_children(parameter).into_iter().find(|child| is(*child, &rules.identifier))
+            named_children(parameter)
+                .into_iter()
+                .find(|child| is(*child, &rules.identifier))
         };
         if let Some(first) = first {
             let name = text(first, source);
@@ -187,7 +189,13 @@ fn parameter_names(function: Node, source: &[u8], rules: &ScopeRules) -> Vec<Str
 }
 
 /// `_import_bound_leaf(item, name, from_import)`.
-fn import_bound_leaf(item: Node, name: &str, from_import: bool, source: &[u8], rules: &ScopeRules) -> Option<String> {
+fn import_bound_leaf(
+    item: Node,
+    name: &str,
+    from_import: bool,
+    source: &[u8],
+    rules: &ScopeRules,
+) -> Option<String> {
     if is(item, &rules.aliased_import) {
         let alias = item.child_by_field_name(&rules.alias_field)?;
         let target = item.child_by_field_name(&rules.name_field)?;
@@ -211,10 +219,17 @@ fn import_bound_leaf(item: Node, name: &str, from_import: bool, source: &[u8], r
 
 /// `_import_binding_path(statement, name)`: the dotted path an import binds
 /// `name` to, leading dots dropped, or None when it binds another name.
-fn import_binding_path(statement: Node, name: &str, source: &[u8], rules: &ScopeRules) -> Option<String> {
+fn import_binding_path(
+    statement: Node,
+    name: &str,
+    source: &[u8],
+    rules: &ScopeRules,
+) -> Option<String> {
     let module = statement.child_by_field_name(&rules.module_field);
     let module_text = module.map(|module| text(module, source));
-    let prefix = module_text.as_deref().map_or("", |text| text.trim_start_matches(rules.separator.as_str()));
+    let prefix = module_text
+        .as_deref()
+        .map_or("", |text| text.trim_start_matches(rules.separator.as_str()));
     for item in named_children(statement) {
         if module.is_some_and(|module| module.id() == item.id()) {
             continue;
@@ -223,7 +238,10 @@ fn import_binding_path(statement: Node, name: &str, source: &[u8], rules: &Scope
             if leaf.is_empty() {
                 continue;
             }
-            let parts: Vec<&str> = [prefix, leaf.as_str()].into_iter().filter(|part| !part.is_empty()).collect();
+            let parts: Vec<&str> = [prefix, leaf.as_str()]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect();
             return Some(parts.join(rules.separator.as_str()));
         }
     }
@@ -374,14 +392,24 @@ fn declarations(scope: Node, source: &[u8], rules: &ScopeRules) -> (Vec<String>,
             declared.insert(name.into_owned());
         }
     }
-    (declared.into_iter().collect(), nonlocals.into_iter().collect())
+    (
+        declared.into_iter().collect(),
+        nonlocals.into_iter().collect(),
+    )
 }
 
 /// `_inner_scope_bindings(scope)`: what a comprehension's `for` targets or
 /// a lambda's parameters bind.
-fn inner_scope_bindings<'a>(scope: Node, source: &'a [u8], rules: &ScopeRules) -> Vec<Cow<'a, str>> {
+fn inner_scope_bindings<'a>(
+    scope: Node,
+    source: &'a [u8],
+    rules: &ScopeRules,
+) -> Vec<Cow<'a, str>> {
     if is(scope, &rules.lambda) {
-        return parameter_names(scope, source, rules).into_iter().map(Cow::Owned).collect();
+        return parameter_names(scope, source, rules)
+            .into_iter()
+            .map(Cow::Owned)
+            .collect();
     }
     let mut names = Vec::new();
     let mut identifiers = Vec::new();
@@ -392,7 +420,12 @@ fn inner_scope_bindings<'a>(scope: Node, source: &'a [u8], rules: &ScopeRules) -
         if let Some(target) = clause.child_by_field_name(&rules.left_field) {
             identifiers.clear();
             identifiers_in(target, rules, &mut identifiers);
-            names.extend(identifiers.iter().map(|identifier| text(*identifier, source)).filter(|name| !name.is_empty()));
+            names.extend(
+                identifiers
+                    .iter()
+                    .map(|identifier| text(*identifier, source))
+                    .filter(|name| !name.is_empty()),
+            );
         }
     }
     names
@@ -421,7 +454,11 @@ pub fn names_bound_within(node: Node, source: &[u8], rules: &ScopeRules) -> Hash
         if is(current, &rules.function_definition) {
             names.extend(parameter_names(current, source, rules));
         } else if is(current, &rules.lambda) || rules.comprehensions.contains(kind(current)) {
-            names.extend(inner_scope_bindings(current, source, rules).into_iter().map(Cow::into_owned));
+            names.extend(
+                inner_scope_bindings(current, source, rules)
+                    .into_iter()
+                    .map(Cow::into_owned),
+            );
         }
     }
     names
@@ -435,7 +472,14 @@ pub fn add_locals(facts: &ScopeFacts, names: &mut HashSet<String>) {
     let local = |name: &&String| facts.declared.binary_search(name).is_err();
     names.extend(facts.params.iter().cloned());
     names.extend(facts.plain.iter().filter(local).cloned());
-    names.extend(facts.conditional.iter().map(|(name, _paths)| name).filter(local).cloned());
+    names.extend(
+        facts
+            .conditional
+            .iter()
+            .map(|(name, _paths)| name)
+            .filter(local)
+            .cloned(),
+    );
 }
 
 /// `_is_name_read(identifier)`: not the attribute of `x.name` and not the
@@ -448,7 +492,9 @@ fn is_name_read(identifier: Node, parent: Node, rules: &ScopeRules) -> bool {
     } else {
         return true;
     };
-    parent.child_by_field_name(field).is_none_or(|named| named.id() != identifier.id())
+    parent
+        .child_by_field_name(field)
+        .is_none_or(|named| named.id() != identifier.id())
 }
 
 /// `_inner_scope_only_names(caller)`: names a comprehension or lambda in the

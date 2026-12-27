@@ -735,7 +735,10 @@ fn single_file_under_unreadable_parent_is_unreadable_not_gone() {
     assert_eq!(changes.gone, None);
     assert!(changes.deleted.is_empty());
     assert!(changes.unreadable.contains("pkg/a.py"));
-    assert_eq!(changes.hashes.get("pkg/a.py").map(String::as_str), Some(UNREADABLE));
+    assert_eq!(
+        changes.hashes.get("pkg/a.py").map(String::as_str),
+        Some(UNREADABLE)
+    );
 }
 
 #[cfg(unix)]
@@ -745,10 +748,7 @@ fn single_file_that_can_never_be_read_again_is_gone() {
 
     // A dangling link where the file was, and a file where its folder was:
     // gone for good, as `vanished` judges any path (#3943 review).
-    for (name, replace) in [
-        ("single-dangling", true),
-        ("single-parent-a-file", false),
-    ] {
+    for (name, replace) in [("single-dangling", true), ("single-parent-a-file", false)] {
         let scratch = Scratch::new(name);
         let pkg = scratch.0.join("pkg");
         fs::create_dir(&pkg).unwrap();

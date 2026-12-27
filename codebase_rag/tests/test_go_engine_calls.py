@@ -50,6 +50,7 @@ from codebase_rag.tests.test_go_engine_interfaces import (
     _assert_same,
     _both,
 )
+from codebase_rag.tests.test_go_type_argument_calls import FILES as TYPE_ARGUMENT_CALLS
 from codebase_rag.types_defs import GoCallParts, GoCallRow
 
 L = cs.SupportedLanguage
@@ -80,6 +81,7 @@ def _nested_redeclarations(depth: int) -> str:
 
 
 CALL_CORNERS: dict[str, dict[str, str]] = {
+    "type_arguments": TYPE_ARGUMENT_CALLS,
     "bare_never_method": {
         "w/w.go": (
             "package w\n\nfunc Close() {}\n\ntype T struct{}\n\n"
@@ -482,7 +484,8 @@ class TestTheEnginesCallsArePythons:
 @pytest.mark.usefixtures("go_previewed")
 class TestWithTheTypeChecker:
     @pytest.mark.parametrize(
-        "corner", ["imports", "embedded", "dispatch", "chains_and_literals"]
+        "corner",
+        ["imports", "embedded", "dispatch", "chains_and_literals", "type_arguments"],
     )
     def test_its_sites_resolve_as_pythons_do(
         self,

@@ -24,7 +24,9 @@ use std::collections::{HashMap, HashSet};
 use sha2::{Digest, Sha256};
 use tree_sitter::{Node, TreeCursor};
 
-use super::scopes::{add_locals, inner_scope_only_names, names_bound_within, scope_facts, ScopeFacts, ScopeRules};
+use super::scopes::{
+    add_locals, inner_scope_only_names, names_bound_within, scope_facts, ScopeFacts, ScopeRules,
+};
 use super::{children, contains, hex, kind, named_children, NodeMap, NodeTypes, Preorder};
 
 /// Which of the Python twin's language branches a language takes: Python's
@@ -166,7 +168,12 @@ pub fn interface_fingerprint(
     rules: &InterfaceRules,
     scopes: &ScopeRules,
 ) -> String {
-    let walk = Walk { source, rules, language, scopes };
+    let walk = Walk {
+        source,
+        rules,
+        language,
+        scopes,
+    };
     let mut state = State::default();
     let mut digest = Sha256::new();
     Digest::update(&mut digest, &rules.version);
@@ -202,7 +209,13 @@ pub fn callable_parameter_indices(
     rules: &InterfaceRules,
     scopes: &ScopeRules,
 ) -> Option<Vec<(String, usize)>> {
-    Walk { source, rules, language, scopes }.callable_parameter_indices(func)
+    Walk {
+        source,
+        rules,
+        language,
+        scopes,
+    }
+    .callable_parameter_indices(func)
 }
 
 /// `_token(kind, text)`: length-prefixed, so no leaf text can imitate a
@@ -259,7 +272,11 @@ impl<'a> Walk<'a> {
         let rules = self.rules;
         let node_type = kind(node);
         if node.child_count() == 0 {
-            let token_kind = if node.is_missing() { &rules.missing } else { &rules.leaf };
+            let token_kind = if node.is_missing() {
+                &rules.missing
+            } else {
+                &rules.leaf
+            };
             token(digest, token_kind, node_type);
             token(digest, token_kind, self.text(node));
             return;
@@ -267,7 +284,11 @@ impl<'a> Walk<'a> {
         token(digest, &rules.open, node_type);
         let elided = self.elidable_body(node);
         let opens_def = self.is_caller_scope(node);
-        stack.push(if opens_def { Item::CloseDef } else { Item::Raw(&rules.close) });
+        stack.push(if opens_def {
+            Item::CloseDef
+        } else {
+            Item::Raw(&rules.close)
+        });
         let start = stack.len();
         for child in node.children(cursor) {
             if elided.is_some_and(|body| body.id() == child.id()) {
@@ -299,7 +320,10 @@ impl<'a> Walk<'a> {
         if !language.blocks.contains(kind(body)) {
             return None;
         }
-        let name = node.child_by_field_name(&rules.name_field).map(|name| self.decoded(name)).unwrap_or_default();
+        let name = node
+            .child_by_field_name(&rules.name_field)
+            .map(|name| self.decoded(name))
+            .unwrap_or_default();
         let dunder = language.flavor == Flavor::Python
             && name.starts_with(rules.dunder.as_str())
             && name.ends_with(rules.dunder.as_str());
@@ -337,12 +361,19 @@ impl<'a> Walk<'a> {
     /// `_resolves_through_a_local`: whether what a reader resolves names
     /// anything `body` binds.
     fn resolves_through_a_local(&self, body: Node<'a>, readers: &[Node<'a>]) -> bool {
-        let references: Vec<Node> = readers.iter().flat_map(|reader| self.references(*reader)).collect();
+        let references: Vec<Node> = readers
+            .iter()
+            .flat_map(|reader| self.references(*reader))
+            .collect();
         if references.is_empty() {
             return false;
         }
         let bound = self.names_bound_within(body);
-        references.iter().any(|reference| self.names_in(*reference).iter().any(|name| bound.contains(name.as_ref())))
+        references.iter().any(|reference| {
+            self.names_in(*reference)
+                .iter()
+                .any(|name| bound.contains(name.as_ref()))
+        })
     }
 
     /// `_references`: a returned call's callee or a returned member; or,
@@ -351,7 +382,9 @@ impl<'a> Walk<'a> {
         let rules = self.rules;
         if self.is(node, &rules.py_return) {
             return match self.returned_value(node) {
-                Some(value) if self.is(value, &rules.py_call) => self.callee(value).into_iter().collect(),
+                Some(value) if self.is(value, &rules.py_call) => {
+                    self.callee(value).into_iter().collect()
+                }
                 Some(value) if self.is(value, &rules.py_attribute) => vec![value],
                 _ => Vec::new(),
             };
@@ -406,7 +439,10 @@ impl<'a> Walk<'a> {
     }
 
     fn callee(&self, call: Node<'a>) -> Option<Node<'a>> {
-        self.rules.callee_fields.iter().find_map(|field| call.child_by_field_name(field))
+        self.rules
+            .callee_fields
+            .iter()
+            .find_map(|field| call.child_by_field_name(field))
     }
 
     /// `_named_arguments`: (position or keyword, value) of each argument of
@@ -422,7 +458,9 @@ impl<'a> Walk<'a> {
         for child in named_children(arguments) {
             let (key, value) = if self.is(child, &rules.keyword_argument) {
                 (
-                    child.child_by_field_name(&rules.name_field).map(|name| self.decoded(name).into_owned()),
+                    child
+                        .child_by_field_name(&rules.name_field)
+                        .map(|name| self.decoded(name).into_owned()),
                     child.child_by_field_name(&rules.value_field),
                 )
             } else {
@@ -486,7 +524,9 @@ impl<'a> Walk<'a> {
         let rules = self.rules;
         let node_type = kind(node);
         if rules.py_target_holders.contains(node_type) {
-            return node.child_by_field_name(&rules.left_field).is_some_and(|target| self.holds_member(target));
+            return node
+                .child_by_field_name(&rules.left_field)
+                .is_some_and(|target| self.holds_member(target));
         }
         if rules.py_target_wrappers.contains(node_type) {
             return self.holds_member(node);
@@ -494,7 +534,8 @@ impl<'a> Walk<'a> {
         if node_type == rules.py_return.as_slice() {
             // A returned local is typed from every binding in the body.
             return self.returned_value(node).is_some_and(|value| {
-                self.is(value, &rules.py_identifier) && !rules.receivers.contains(self.decoded(value).as_ref())
+                self.is(value, &rules.py_identifier)
+                    && !rules.receivers.contains(self.decoded(value).as_ref())
             });
         }
         false
@@ -507,9 +548,12 @@ impl<'a> Walk<'a> {
             return self.returned_value(node).is_some();
         }
         if node_type == rules.call_expression.as_slice() {
-            return node.child_by_field_name(&rules.function_field).is_some_and(|callee| {
-                self.is(callee, &rules.identifier) && self.decoded(callee) == rules.js_require.as_str()
-            });
+            return node
+                .child_by_field_name(&rules.function_field)
+                .is_some_and(|callee| {
+                    self.is(callee, &rules.identifier)
+                        && self.decoded(callee) == rules.js_require.as_str()
+                });
         }
         if node_type == rules.js_pair.as_slice() {
             return self.installs_under_a_symbol(node);
@@ -542,7 +586,12 @@ impl<'a> Walk<'a> {
     // --------------------------------------------------------- projection
 
     /// `_projection`: what the elided body of `function` still contributes.
-    fn projection(&self, body: Node<'a>, function: Node<'a>, state: &mut State<'a>) -> Vec<Item<'a>> {
+    fn projection(
+        &self,
+        body: Node<'a>,
+        function: Node<'a>,
+        state: &mut State<'a>,
+    ) -> Vec<Item<'a>> {
         let rules = self.rules;
         let mut items = vec![Item::Raw(&rules.elided_body)];
         for statement in named_children(body) {
@@ -585,7 +634,13 @@ impl<'a> Walk<'a> {
 
     /// `_call_bindings`: each call in the elided body of `function` that
     /// names an argument, in source order.
-    fn call_bindings(&self, body: Node<'a>, function: Node<'a>, items: &mut Vec<Item<'a>>, state: &mut State<'a>) {
+    fn call_bindings(
+        &self,
+        body: Node<'a>,
+        function: Node<'a>,
+        items: &mut Vec<Item<'a>>,
+        state: &mut State<'a>,
+    ) {
         let rules = self.rules;
         if self.language.calls.is_empty() {
             return;
@@ -612,9 +667,13 @@ impl<'a> Walk<'a> {
             if arguments.is_empty() {
                 continue;
             }
-            let called = self.callee(node).map(|callee| self.text(callee)).filter(|text| !text.is_empty());
+            let called = self
+                .callee(node)
+                .map(|callee| self.text(callee))
+                .filter(|text| !text.is_empty());
             items.push(Item::Token(&rules.call, called.unwrap_or(kind(node))));
-            let own = (self.language.flavor == Flavor::Python).then(|| self.caller_locals(function, &inner, state));
+            let own = (self.language.flavor == Flavor::Python)
+                .then(|| self.caller_locals(function, &inner, state));
             for (key, value) in arguments {
                 items.push(Item::Owned(&rules.argument, key.into_bytes()));
                 items.push(Item::Token(&rules.argument, self.text(value)));
@@ -648,7 +707,10 @@ impl<'a> Walk<'a> {
             enclosing.extend(between.iter().map(|(_, def)| *def));
             let mut names = HashSet::new();
             for def in std::iter::once(scope).chain(enclosing) {
-                let facts = state.facts.entry(def.id()).or_insert_with(|| scope_facts(def, self.source, self.scopes));
+                let facts = state
+                    .facts
+                    .entry(def.id())
+                    .or_insert_with(|| scope_facts(def, self.source, self.scopes));
                 add_locals(facts, &mut names);
             }
             names.extend(inner_scope_only_names(scope, self.source, self.scopes));
@@ -695,7 +757,10 @@ impl<'a> Walk<'a> {
     /// as the candidates, and the language's scan; None without a body or
     /// parameters, or for a language the scan does not cover.
     #[allow(clippy::type_complexity)]
-    fn scan_inputs(&self, func: Node<'a>) -> Option<(Vec<String>, (Node<'a>, HashSet<String>), &'a ScanRules)> {
+    fn scan_inputs(
+        &self,
+        func: Node<'a>,
+    ) -> Option<(Vec<String>, (Node<'a>, HashSet<String>), &'a ScanRules)> {
         let rules = self.rules;
         let (names, scan) = match self.language.flavor {
             Flavor::Python => (self.python_parameter_names(func), &rules.python_scan),
@@ -728,7 +793,10 @@ impl<'a> Walk<'a> {
         // The scope's own node is not one of its calls; its children are.
         nodes.next();
         while let Some(child) = nodes.next() {
-            if let Some(name) = self.bare_call_name(child, scan).filter(|name| candidates.contains(name.as_ref())) {
+            if let Some(name) = self
+                .bare_call_name(child, scan)
+                .filter(|name| candidates.contains(name.as_ref()))
+            {
                 invoked.insert(name.into_owned());
                 if first_only {
                     return true;
@@ -738,7 +806,11 @@ impl<'a> Walk<'a> {
             if scan.closures.contains(child_type) {
                 nodes.skip_children();
                 let bound = self.scope_bound_names(child);
-                let inner: HashSet<String> = candidates.iter().filter(|name| !bound.contains(*name)).cloned().collect();
+                let inner: HashSet<String> = candidates
+                    .iter()
+                    .filter(|name| !bound.contains(*name))
+                    .cloned()
+                    .collect();
                 if self.scan_invoked(child, &inner, scan, invoked, first_only) {
                     return true;
                 }
@@ -755,7 +827,8 @@ impl<'a> Walk<'a> {
             return None;
         }
         let function = node.child_by_field_name(&self.rules.function_field)?;
-        self.is(function, &scan.identifier).then(|| self.decoded(function))
+        self.is(function, &scan.identifier)
+            .then(|| self.decoded(function))
     }
 
     /// The names a nested closure binds itself, which shadow a captured
@@ -772,9 +845,13 @@ impl<'a> Walk<'a> {
         let Some(parameters) = func.child_by_field_name(&self.rules.parameters_field) else {
             return Vec::new();
         };
-        let mut names: Vec<String> =
-            named_children(parameters).filter_map(|parameter| self.python_parameter_name(parameter)).collect();
-        if names.first().is_some_and(|first| self.rules.receivers.contains(first)) {
+        let mut names: Vec<String> = named_children(parameters)
+            .filter_map(|parameter| self.python_parameter_name(parameter))
+            .collect();
+        if names
+            .first()
+            .is_some_and(|first| self.rules.receivers.contains(first))
+        {
             names.remove(0);
         }
         names
@@ -788,7 +865,9 @@ impl<'a> Walk<'a> {
         }
         if rules.py_named_parameters.contains(node_type) {
             let name = parameter.child_by_field_name(rules.name_field.as_bytes())?;
-            return self.is(name, &rules.py_identifier).then(|| self.decoded(name).into_owned());
+            return self
+                .is(name, &rules.py_identifier)
+                .then(|| self.decoded(name).into_owned());
         }
         if node_type == rules.py_typed_parameter.as_slice() {
             return children(parameter)
@@ -805,7 +884,10 @@ impl<'a> Walk<'a> {
         let rules = self.rules;
         let mut bound = HashSet::new();
         if let Some(parameters) = scope.child_by_field_name(&rules.parameters_field) {
-            bound.extend(named_children(parameters).filter_map(|parameter| self.python_parameter_name(parameter)));
+            bound.extend(
+                named_children(parameters)
+                    .filter_map(|parameter| self.python_parameter_name(parameter)),
+            );
         }
         if let Some(body) = scope.child_by_field_name(&rules.body_field) {
             self.collect_bound_targets(body, &mut bound);
@@ -842,7 +924,9 @@ impl<'a> Walk<'a> {
         } else {
             child
         };
-        named.child_by_field_name(rules.name_field.as_bytes()).map(|name| self.decoded(name))
+        named
+            .child_by_field_name(rules.name_field.as_bytes())
+            .map(|name| self.decoded(name))
     }
 
     fn collect_direct_bindings(&self, child: Node<'a>, out: &mut HashSet<String>) {
@@ -910,8 +994,9 @@ impl<'a> Walk<'a> {
         while let Some(current) = nodes.next() {
             if self.is(current, &rules.py_dotted_name) {
                 nodes.skip_children();
-                let identifiers: Vec<Node> =
-                    named_children(current).filter(|child| self.is(*child, &rules.py_identifier)).collect();
+                let identifiers: Vec<Node> = named_children(current)
+                    .filter(|child| self.is(*child, &rules.py_identifier))
+                    .collect();
                 if let [only] = identifiers.as_slice() {
                     self.insert_name(*only, out);
                 }
@@ -949,7 +1034,9 @@ impl<'a> Walk<'a> {
         }
         if rules.js_typed_parameters.contains(kind(parameter)) {
             let pattern = parameter.child_by_field_name(&rules.pattern_field)?;
-            return self.is(pattern, &rules.identifier).then(|| self.decoded(pattern).into_owned());
+            return self
+                .is(pattern, &rules.identifier)
+                .then(|| self.decoded(pattern).into_owned());
         }
         None
     }

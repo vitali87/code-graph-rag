@@ -1045,7 +1045,12 @@ impl<'a> GoBuilds<'a> {
     /// Whether every build compiling `rel_path` compiles one of `others`.
     pub fn covered(&mut self, rel_path: &str, others: &[&str]) -> bool {
         let scope = self.constraint(rel_path);
-        let claim = any_of(others.iter().map(|path| self.constraint(path)).collect::<Vec<_>>());
+        let claim = any_of(
+            others
+                .iter()
+                .map(|path| self.constraint(path))
+                .collect::<Vec<_>>(),
+        );
         holds_wherever(scope, claim)
     }
 
@@ -1055,6 +1060,8 @@ impl<'a> GoBuilds<'a> {
         candidates: Vec<(&'q String, &str)>,
         rel_path: &str,
     ) -> Option<Vec<&'q String>> {
-        build_variants(candidates, rel_path, |paths| self.apart(paths.iter().copied()))
+        build_variants(candidates, rel_path, |paths| {
+            self.apart(paths.iter().copied())
+        })
     }
 }

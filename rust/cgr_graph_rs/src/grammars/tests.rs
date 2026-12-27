@@ -264,10 +264,7 @@ fn lean_is_not_parsed_by_another_grammar() {
     // The same source under C's grammar is an error forest: a name finds its
     // own grammar, not whichever was compiled in first.
     assert!(parse("c", LEAN_LIBRARY).root_node().has_error());
-    assert_ne!(
-        grammar("lean").unwrap().raw(),
-        grammar("c").unwrap().raw()
-    );
+    assert_ne!(grammar("lean").unwrap().raw(), grammar("c").unwrap().raw());
 }
 
 #[test]
