@@ -3043,15 +3043,13 @@ class CallResolver:
         ):
             return None
         path = qn_markers.natural_qn(qn)[len(module) + 1 :]
-        return min(
-            (
-                minimum
-                for unit in self._cpp_unit(module)
-                if (minimum := self._cpp_file_minimums(unit).get((path, maximum)))
-                is not None
-            ),
-            default=None,
-        )
+        minimums = [
+            minimum
+            for unit in self._cpp_unit(module)
+            if (minimum := self._cpp_file_minimums(unit).get((path, maximum)))
+            is not None
+        ]
+        return min(minimums, default=None)
 
     def _cpp_file_minimums(self, module_qn: str) -> dict[tuple[str, int | None], int]:
         if (known := self._cpp_minimums.get(module_qn)) is None:
