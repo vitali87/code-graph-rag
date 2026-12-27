@@ -7,6 +7,7 @@ from tree_sitter import Node
 from ... import constants as cs
 from ..utils import safe_decode_text
 from . import utils
+from .utils import element_type
 
 _ACCESSORS = frozenset({cs.CPP_SMART_GET, cs.CPP_WEAK_LOCK, cs.FIELD_VALUE})
 
@@ -42,14 +43,6 @@ class ReceiverLookup(Protocol):
         type itself. None when the name does not say what the wrapper holds."""
 
 
-def element_type(type_name: str | None, containers: frozenset[str]) -> str | None:
-    if type_name:
-        outer, _, rest = type_name.partition(cs.CHAR_ANGLE_OPEN)
-        if outer in containers and rest.endswith(cs.CHAR_ANGLE_CLOSE):
-            return rest[:-1]
-    return None
-
-
 def held_element(
     type_name: str | None, wrappers: frozenset[str], lookup: ReceiverLookup
 ) -> str | None:
@@ -83,6 +76,9 @@ def _written_type(
             operand = expression_type(
                 expr.child_by_field_name(cs.TS_FIELD_ARGUMENT), types, lookup, depth + 1
             )
+            if operand in cs.CPP_STD_ITERATOR_NAMES:
+                # Of an unknown container: `*it` is an element, no iterator.
+                return None
             return held_element(operand, cs.CPP_STD_INDIRECT, lookup) or operand
         case cs.TS_CPP_CALL_EXPRESSION:
             return _call_type(expr, types, lookup, depth)
@@ -145,7 +141,9 @@ def _method_result(
         cs.CPP_MEMBER_ARROW
     ):
         # `p->get()` calls the payload's own `get`, `p.get()` the wrapper's.
-        return lookup.method(payload, method, call)
+        obj = payload
+    if method in cs.CPP_STD_ITERATOR_SOURCES and (iterator := utils.iterator_type(obj)):
+        return iterator
     if method in cs.CPP_STD_ELEMENT_ACCESSORS and (
         element := element_type(obj, cs.CPP_STD_INDEXED)
     ):
@@ -176,8 +174,12 @@ def _member_type(
         # A parameter or a local hides `item`, never `this->item`.
         return lookup.field(None, field)
     if owner := expression_type(base, types, lookup, depth + 1):
-        payload = held_element(owner, cs.CPP_STD_INDIRECT, lookup)
-        return lookup.field(payload or owner, field)
+        held = held_element(owner, cs.CPP_STD_INDIRECT, lookup) or owner
+        if held.startswith(cs.CPP_STD_PAIR + cs.CHAR_ANGLE_OPEN):
+            if field != cs.CPP_PAIR_SECOND:
+                return None
+            return held_element(held, frozenset({cs.CPP_STD_PAIR}), lookup)
+        return lookup.field(held, field)
     return None
 
 

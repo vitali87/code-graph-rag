@@ -496,6 +496,7 @@ class CallResolver:
         "_cpp_headers",
         "_cpp_namespaces",
         "_cpp_outer_definitions",
+        "_cpp_scoped_types",
         "_cpp_defining",
         "rehydrated_definition_paths",
         "rust_function_modules",
@@ -707,6 +708,8 @@ class CallResolver:
         # A class path (`db.Impl.Writer`) -> its definitions written outside
         # the outer class (`struct Impl::Writer {`).
         self._cpp_outer_definitions: dict[str, list[str]] | None = None
+        # Every method of a class asks for the types of its members again.
+        self._cpp_scoped_types: dict[tuple[str, str], str | None] = {}
         self._cpp_defining: dict[str, frozenset[str]] = {}
         # {PHP module qn: {class qn: folded namespace it is declared in}},
         # read off each file's declarations on first use (issue #2466).
@@ -1286,6 +1289,7 @@ class CallResolver:
         self._cpp_headers.clear()
         self._cpp_namespaces.clear()
         self._cpp_outer_definitions = None
+        self._cpp_scoped_types.clear()
         self._cpp_defining.clear()
         self._cpp_included = None
         self._cpp_header_names.clear()
@@ -2594,17 +2598,23 @@ class CallResolver:
         fields = self.type_inference.class_field_types
         for base in self._mro(classes[0]):
             if field := fields.get(base, {}).get(name):
-                return self._cpp_type_in_scope(
+                return self.cpp_type_in_scope(
                     field.rstrip(cs.CPP_FIELD_INDIRECTION), base
                 )
         return None
 
-    def _cpp_type_in_scope(self, type_name: str, scope_qn: str) -> str | None:
+    def cpp_type_in_scope(self, type_name: str, scope_qn: str) -> str | None:
         """`type_name` with the class it wraps named in full, as `scope_qn` sees it.
 
         A header's `lib::make()` returns its own `Widget`, whatever class of
         that name the calling file has. None when the scope sees several.
         """
+        key = (type_name, scope_qn)
+        if key not in self._cpp_scoped_types:
+            self._cpp_scoped_types[key] = self._scoped_cpp_type(type_name, scope_qn)
+        return self._cpp_scoped_types[key]
+
+    def _scoped_cpp_type(self, type_name: str, scope_qn: str) -> str | None:
         start = type_name.rfind(cs.CHAR_ANGLE_OPEN) + 1
         end = type_name.find(cs.CHAR_ANGLE_CLOSE) if start else len(type_name)
         payload = type_name[start:end]
@@ -2649,7 +2659,7 @@ class CallResolver:
         qns = list(callees)
         returned = self.type_inference.method_return_types
         results = {
-            self._cpp_type_in_scope(written, qn.rpartition(cs.SEPARATOR_DOT)[0])
+            self.cpp_type_in_scope(written, qn.rpartition(cs.SEPARATOR_DOT)[0])
             if (written := returned.get(qn))
             else None
             for qn in [qn for qn in qns if takes(qn)] or qns
@@ -2735,8 +2745,17 @@ class CallResolver:
         name, _, held = type_name.partition(cs.CHAR_ANGLE_OPEN)
         if name.startswith(cs.CPP_STD_NAMESPACE + cs.SEPARATOR_DOT):
             return type_name
-        leaf = name.rpartition(cs.SEPARATOR_DOT)[2]
+        scope, _, leaf = name.rpartition(cs.SEPARATOR_DOT)
+        if scope and leaf in cs.CPP_STD_ITERATOR_NAMES:
+            container = f"{scope}{cs.CHAR_ANGLE_OPEN}{held}" if held else scope
+            return (
+                cpp_utils.iterator_type(self.cpp_unaliased_wrapper(container)) or name
+            )
         wrapper = self.type_aliases.get(f"{cs.CPP_WRAPPER_ALIAS_PREFIX}{leaf}")
+        standard = f"{cs.CPP_STD_NAMESPACE}{cs.SEPARATOR_DOT}{name}"
+        if wrapper is None and held and standard in cs.CPP_STD_RECEIVERS:
+            # `vector<Item>` under a `using std::vector;`.
+            wrapper = standard
         if wrapper is None or any(
             # Another file's alias may share the name of a class.
             self.function_registry[qn] == NodeType.CLASS

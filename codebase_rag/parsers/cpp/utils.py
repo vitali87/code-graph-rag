@@ -687,6 +687,42 @@ def builds_pointers(new_expression: Node) -> bool:
     return bool(after) and after.startswith(cs.CPP_POINTER_DECLARATOR)
 
 
+def element_type(type_name: str | None, containers: frozenset[str]) -> str | None:
+    if type_name:
+        outer, _, rest = type_name.partition(cs.CHAR_ANGLE_OPEN)
+        if outer in containers and rest.endswith(cs.CHAR_ANGLE_CLOSE):
+            return rest[:-1]
+    return None
+
+
+def iterated_type(collection: str | None) -> str | None:
+    """What a loop over a standard container gives: a map gives pairs."""
+    if element := element_type(collection, cs.CPP_STD_RANGES):
+        return element
+    mapped = element_type(collection, cs.CPP_STD_MAPS)
+    return f"{cs.CPP_STD_PAIR}<{mapped}>" if mapped else None
+
+
+def iterator_type(collection: str | None) -> str | None:
+    element = iterated_type(collection)
+    return f"{cs.CPP_STD_ITERATOR}<{element}>" if element else None
+
+
+def _iterated_template(node: Node) -> Node | None:
+    # The `vector<Item*>` of `vector<Item*>::const_iterator`.
+    if node.type != cs.CppNodeType.QUALIFIED_IDENTIFIER:
+        return None
+    template = node.child_by_field_name(cs.FIELD_SCOPE)
+    member = safe_decode_text(node.child_by_field_name(cs.FIELD_NAME))
+    if (
+        template is None
+        or template.type != cs.CppNodeType.TEMPLATE_TYPE
+        or member not in cs.CPP_STD_ITERATOR_NAMES
+    ):
+        return None
+    return template
+
+
 def std_receiver_type(node: Node, depth: int = 0) -> str | None:
     """Retain what a standard wrapper holds, including nested pointers: its
     first type argument, or the type a map maps to."""
@@ -699,12 +735,19 @@ def std_receiver_type(node: Node, depth: int = 0) -> str | None:
     template = node.child_by_field_name(cs.FIELD_NAME)
     if safe_decode_text(scope) != cs.CPP_STD_NAMESPACE or template is None:
         return None
+    if (iterated := _iterated_template(template)) is not None:
+        return iterator_type(_std_container_type(iterated, depth))
+    return _std_container_type(template, depth)
+
+
+def _std_container_type(template: Node, depth: int) -> str | None:
     name = safe_decode_text(template.child_by_field_name(cs.FIELD_NAME))
     outer = f"{cs.CPP_STD_NAMESPACE}{cs.SEPARATOR_DOT}{name}"
     outer = cs.CPP_STD_FACTORIES.get(outer, outer)
     if outer not in cs.CPP_STD_RECEIVERS:
         return None
-    element = _type_argument(template, int(outer in cs.CPP_STD_MAPS), depth + 1)
+    position = int(outer in cs.CPP_STD_SECOND_ARGUMENT)
+    element = _type_argument(template, position, depth + 1)
     return f"{outer}<{element}>" if element else None
 
 
@@ -727,9 +770,18 @@ def held_type(node: Node, depth: int = 0) -> str | None:
         return written
     if (path := _return_type_path(node)) is None:
         return None
-    if depth >= cs.MAX_RECEIVER_CHAIN_HOPS or node.type != cs.CppNodeType.TEMPLATE_TYPE:
+    # `vector<Item>::iterator` keeps the argument of its container.
+    template = _iterated_template(node) or node
+    if (
+        depth >= cs.MAX_RECEIVER_CHAIN_HOPS
+        or template.type != cs.CppNodeType.TEMPLATE_TYPE
+    ):
         return path
-    held = _type_argument(node, 0, depth + 1)
+    # `map<K, V>` may be the standard one, under a `using`.
+    name = safe_decode_text(template.child_by_field_name(cs.FIELD_NAME))
+    outer = f"{cs.CPP_STD_NAMESPACE}{cs.SEPARATOR_DOT}{name}"
+    position = int(outer in cs.CPP_STD_SECOND_ARGUMENT)
+    held = _type_argument(template, position, depth + 1)
     return f"{path}<{held}>" if held else path
 
 

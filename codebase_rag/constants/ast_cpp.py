@@ -119,7 +119,11 @@ CPP_STD_SHARED_POINTER = "std.shared_ptr"
 CPP_STD_SMART_POINTERS = frozenset({"std.unique_ptr", CPP_STD_SHARED_POINTER})
 CPP_STD_WEAK_POINTER = "std.weak_ptr"
 CPP_STD_OPTIONAL = "std.optional"
-CPP_STD_INDIRECT = CPP_STD_SMART_POINTERS | {CPP_STD_OPTIONAL}
+# An iterator of a standard container, whichever way it is written, and what
+# one gives in a map: a pair, which keeps the type of its `second`.
+CPP_STD_ITERATOR = "std.iterator"
+CPP_STD_PAIR = "std.pair"
+CPP_STD_INDIRECT = CPP_STD_SMART_POINTERS | {CPP_STD_OPTIONAL, CPP_STD_ITERATOR}
 CPP_STD_RANGES = frozenset(
     {
         "std.array",
@@ -138,8 +142,39 @@ CPP_STD_RANGES = frozenset(
 # A map keeps the type it maps to, its second argument: `m[k]` is one, while a
 # loop over the map gives pairs.
 CPP_STD_MAPS = frozenset({"std.map", "std.unordered_map"})
+CPP_STD_SECOND_ARGUMENT = CPP_STD_MAPS | {CPP_STD_PAIR}
 CPP_STD_INDEXED = CPP_STD_RANGES | CPP_STD_MAPS
-CPP_STD_RECEIVERS = CPP_STD_INDEXED | CPP_STD_INDIRECT | {CPP_STD_WEAK_POINTER}
+CPP_STD_RECEIVERS = (
+    CPP_STD_INDEXED
+    | CPP_STD_SMART_POINTERS
+    | {CPP_STD_OPTIONAL, CPP_STD_WEAK_POINTER, CPP_STD_PAIR}
+)
+CPP_STD_ITERATOR_NAMES = frozenset(
+    {
+        "iterator",
+        "const_iterator",
+        "reverse_iterator",
+        "const_reverse_iterator",
+    }
+)
+# The members of a standard container that return an iterator of it.
+CPP_STD_ITERATOR_SOURCES = frozenset(
+    {
+        "begin",
+        "end",
+        "cbegin",
+        "cend",
+        "rbegin",
+        "rend",
+        "crbegin",
+        "crend",
+        "find",
+        "lower_bound",
+        "upper_bound",
+        "erase",
+    }
+)
+CPP_PAIR_SECOND = "second"
 CPP_STD_FACTORIES = {
     "std.make_unique": "std.unique_ptr",
     "std.make_shared": CPP_STD_SHARED_POINTER,

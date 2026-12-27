@@ -9,8 +9,13 @@ from tree_sitter import Node
 
 from ... import constants as cs
 from ...types_defs import CppParameterType
-from ..cpp.receiver_types import ReceiverLookup, expression_type, held_element
-from ..cpp.utils import extract_namespace_path, held_type, std_receiver_type
+from ..cpp.receiver_types import ReceiverLookup, expression_type
+from ..cpp.utils import (
+    extract_namespace_path,
+    held_type,
+    iterated_type,
+    std_receiver_type,
+)
 from ..utils import safe_decode_text
 from . import local_types
 
@@ -114,7 +119,7 @@ def _auto_type(
         )
         return expression_type(value, visible, lookup)
     ranged = expression_type(node.child_by_field_name(cs.FIELD_RIGHT), visible, lookup)
-    return held_element(ranged, cs.CPP_STD_RANGES, lookup)
+    return lookup.unaliased(iterated_type(ranged))
 
 
 def pointer_declaration(statement: Node) -> tuple[int, str] | None:
@@ -404,8 +409,13 @@ class CppTypeInferenceEngine:
         declarator = node.child_by_field_name(cs.FIELD_DECLARATOR)
         if type_node is None or declarator is None:
             return None
-        underlying = self._bare_type_name(type_node)
         alias = self._alias_name(declarator)
+        if declarator.type == cs.CppNodeType.TYPE_IDENTIFIER and (
+            wrapper := std_receiver_type(type_node)
+        ):
+            # `typedef std::vector<Item> Items;`, as `using` spells it.
+            return (f"{cs.CPP_WRAPPER_ALIAS_PREFIX}{alias}", wrapper)
+        underlying = self._bare_type_name(type_node)
         if underlying and alias and alias != underlying:
             return (alias, underlying + self._alias_indirection(declarator))
         return None

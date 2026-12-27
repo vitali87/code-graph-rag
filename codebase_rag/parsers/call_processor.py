@@ -1011,7 +1011,16 @@ class _CppReceivers:
         )
 
     def unaliased(self, type_name: str | None) -> str | None:
-        return type_name and self.resolver.cpp_unaliased_wrapper(type_name)
+        written = type_name and self.resolver.cpp_unaliased_wrapper(type_name)
+        if (
+            written
+            and self.class_context
+            and written.startswith(cs.CPP_STD_NAMESPACE + cs.SEPARATOR_DOT)
+        ):
+            # What a wrapper holds may be a type of the class around the call.
+            scoped = self.resolver.cpp_type_in_scope(written, self.class_context)
+            return scoped or written
+        return written
 
 
 def _dart_scope_span(decl: Node, walk_root: Node) -> tuple[int, int]:
