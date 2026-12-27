@@ -49,6 +49,7 @@ from codebase_rag.tests.fake_go_toolchain import (
     FakeGo,
     needs_posix,
 )
+from codebase_rag.tests.test_cli_smoke import run_cli_process
 from codebase_rag.tests.test_engine_go_types import _held_lock
 from codebase_rag.tests.test_engine_merge import _warnings
 from codebase_rag.tests.test_go_engine_incremental import Synced, _assert_same
@@ -1569,3 +1570,37 @@ def test_with_go_importers_does_not_probe_go_parser_when_folders_empty() -> None
     updater = GraphUpdater.__new__(GraphUpdater)
     updater.parsers = _FailOnGoLookup()
     assert updater._with_go_importers(set(), {}) == set()
+
+
+@pytest.mark.parametrize("mode", ["gotypes", "auto"])
+def test_quiet_sync_explains_only_an_explicit_type_check_failure(
+    fake_go: FakeGo, tmp_path: Path, mode: str
+) -> None:
+    repo = tmp_path / "project"
+    repo.mkdir()
+    (repo / "go.mod").write_text("module example.com/main\n\ngo 1.22\n")
+    (repo / "main.go").write_text("package main\nfunc main() {}\n")
+    reason = "go: go.mod requires go >= 1.98.0 (running go 1.27.2; GOTOOLCHAIN=local)"
+    fake_go.set(helper=f"echo '{reason}' >&2\nexit 1\n")
+    result = run_cli_process(
+        "-q",
+        "start",
+        "--repo-path",
+        str(repo),
+        "--project-name",
+        "project",
+        "--update-graph",
+        "--no-embeddings",
+        "--no-start-stack",
+        "--yes",
+        env={
+            **os.environ,
+            "GO_FRONTEND": mode,
+            "GRAPH_BACKEND": "sqlite",
+            "CGR_HOME": str(tmp_path / "home"),
+            "NO_COLOR": "1",
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    assert reason not in result.stdout
+    assert result.stderr.count(reason) == (1 if mode == "gotypes" else 0)

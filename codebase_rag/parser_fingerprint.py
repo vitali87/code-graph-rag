@@ -379,7 +379,15 @@ def _tool_versions(
         values[key] = value
     if values != hashed:
         _write_state_map(state_dir, cs.TOOL_VERSIONS_HASHED_FILENAME, values)
-    return [f"{key}={value}" for key, value in values.items()]
+    versions = [f"{key}={value}" for key, value in values.items()]
+    if active.get("GO_VERSION"):
+        # The version probe sees the installed Go. The indexed module may
+        # select another toolchain, even with unchanged source (#3027).
+        from .parsers.go_frontend.go_env import go_setting
+
+        selection = go_setting(cs.GO_ENV_GOTOOLCHAIN, str(repo_path or os.curdir))
+        versions.append(f"{cs.GO_ENV_GOTOOLCHAIN}={selection!a}")
+    return versions
 
 
 def compute_parser_fingerprint(

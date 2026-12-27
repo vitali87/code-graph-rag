@@ -58,7 +58,7 @@ GO_FRONTEND_PARSE_FAILED = (
     "Go frontend produced no parseable JSON; using tree-sitter.\n"
     "stdout: {stdout}\nstderr: {stderr}"
 )
-GO_FRONTEND_RUN_FAILED = "Go frontend tool did not finish ({error}); using tree-sitter"
+GO_FRONTEND_RUN_FAILED = "go/types failed for {anchor} ({error}). Using tree-sitter."
 GO_FRONTEND_RUN_NOT_UTF8 = (
     "Go frontend tool printed output that is not UTF-8; using tree-sitter"
 )

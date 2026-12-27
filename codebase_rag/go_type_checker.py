@@ -44,7 +44,11 @@ def go_type_event_text(event: RawGoTypeEvent) -> tuple[str, str]:
 def log_go_type_events(events: Iterable[RawGoTypeEvent]) -> None:
     """Each event the driver returned, logged as `frontend.py` logs it."""
     for event in events:
-        logger.log(*go_type_event_text(event))
+        failed = getattr(ls, event[0]) in (
+            ls.GO_FRONTEND_RUN_FAILED,
+            ls.GO_FRONTEND_TOOLCHAIN_TOO_OLD,
+        )
+        logger.bind(go_types_failure=failed).log(*go_type_event_text(event))
 
 
 def go_facts_from_engine(raw: RawGoTypeFacts) -> GoSemanticFacts:
