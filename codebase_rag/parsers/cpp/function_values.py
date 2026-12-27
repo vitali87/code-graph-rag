@@ -47,7 +47,7 @@ def c_function_value_identifiers(
         if node.type in boundary_types:
             continue
         for value in _value_slots(node):
-            yield from _designated_identifiers(value)
+            yield from designated_identifiers(value)
         stack.extend(node.children)
 
 
@@ -57,9 +57,9 @@ def _value_slots(node: Node) -> list[Node]:
             # An initializer_pair or nested initializer_list entry is not an
             # identifier; the walk reaches its value when it visits it.
             return node.named_children
-        case "initializer_pair" | cs.CppNodeType.INIT_DECLARATOR:
+        case cs.TS_CPP_INITIALIZER_PAIR | cs.CppNodeType.INIT_DECLARATOR:
             field = cs.FIELD_VALUE
-        case "assignment_expression":
+        case cs.TS_CPP_ASSIGNMENT_EXPRESSION:
             field = cs.FIELD_RIGHT
         case cs.TS_RETURN_STATEMENT:
             # `return handler;` hands the function to the caller, which may
@@ -71,7 +71,7 @@ def _value_slots(node: Node) -> list[Node]:
     return [] if value is None else [value]
 
 
-def _designated_identifiers(value: Node) -> Iterator[Node]:
+def designated_identifiers(value: Node) -> Iterator[Node]:
     pending = [value]
     while pending:
         node = pending.pop()
