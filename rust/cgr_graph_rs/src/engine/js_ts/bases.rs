@@ -5,8 +5,8 @@
 //! The class pass names each base the module's imports do not bind by the
 //! registry as the walk left it (`Search::resolve`): the module and each
 //! package around it, then the name search, by the kinds a JS/TS base can
-//! be (a type, or an ES5 constructor function), other languages'
-//! definitions included from the files walked before; else the name under
+//! be (a type, or an ES5 constructor function), the definitions outside
+//! JS/TS that Python takes included from the files walked before; else the name under
 //! the module. Stage 6 names each `extends` again against the whole
 //! registry (`Deferred`): a registered base stays, one a barrel re-exports
 //! is followed to its definition (`reexports`), an imported name the
@@ -136,6 +136,15 @@ impl Search<'_> {
             .is_some_and(|label| BASE_LABELS.contains(&label))
     }
 
+    /// `is_base` for a name found around the module, not written for it: one
+    /// another language only holds (`Registry::held`) is no JS/TS base, and
+    /// `others` has those Python's `is_nameable` lets through.
+    fn is_nameable_base(&self, qualified_name: &str) -> bool {
+        (self.registry.label(qualified_name).is_some()
+            || self.others.found.contains_key(qualified_name))
+            && self.is_base(qualified_name)
+    }
+
     /// `simple_name_lookup[name]`, sorted; None when no one has the key.
     fn named(&self, name: &str) -> Option<BTreeSet<&str>> {
         let mut found: BTreeSet<&str> = self.registry.named(name).map(String::as_str).collect();
@@ -170,13 +179,13 @@ impl Search<'_> {
     /// be: the module and each package around it, then the name search.
     pub fn resolve(&self, name: &str, module_qn: &str) -> Option<String> {
         let same_module = format!("{module_qn}{DOT}{name}");
-        if self.is_base(&same_module) {
+        if self.is_nameable_base(&same_module) {
             return Some(same_module);
         }
         let parts: Vec<&str> = module_qn.split(DOT).collect();
         for end in (1..parts.len()).rev() {
             let candidate = format!("{}{DOT}{name}", parts[..end].join("."));
-            if self.is_base(&candidate) {
+            if self.is_nameable_base(&candidate) {
                 return Some(candidate);
             }
         }
