@@ -15419,24 +15419,41 @@ class CallProcessor:
                 return True
             return arg_text in caller_params
         if arg_node.type == cs.TS_PY_IDENTIFIER and arg_text in caller_params:
-            if scan_ctx is None or not self._python_rebinds(scan_ctx, arg_node):
+            passed, rebound = self._python_parameter_values(scan_ctx, arg_node)
+            if passed:
                 self._flow_bucket.args.append(
                     _CallableFlowArg(
                         callee_qn, position, keyword_name, "", caller_qn, arg_text
                     )
                 )
+            self._flow_bucket.args.extend(
+                _CallableFlowArg(callee_qn, position, keyword_name, qn, "", "")
+                for qn in rebound
+            )
             return True
         return False
 
-    def _python_rebinds(self, ctx: _CallScanContext, name: Node) -> bool:
-        if not ctx.is_python:
-            return False
+    def _python_parameter_values(
+        self, ctx: _CallScanContext | None, name: Node
+    ) -> tuple[bool, list[str]]:
+        """Whether the caller's own argument can still be what `name` holds,
+        and the functions a branch that replaces it may leave there."""
+        if ctx is None or not ctx.is_python:
+            return True, []
         if ctx.py_flow is None:
             ctx.py_flow = self._python_flow(ctx.caller_node)
-        return any(
-            binding.kind != BindingKind.ENTRY
-            for binding in ctx.py_flow.name_at(name) or ()
-        )
+        bindings = ctx.py_flow.name_at(name) or frozenset()
+        replaced = [b for b in bindings if b.kind != BindingKind.ENTRY]
+        if len(replaced) == len(bindings):
+            return not bindings, []
+        rebound: dict[str, None] = {}
+        for binding in sorted(replaced, key=lambda b: b.site):
+            for _, qn, verdict in (
+                self._flow_callees(ctx, frozenset({binding}), set()) or ()
+            ):
+                if verdict == cs.EdgeResolution.EXACT:
+                    rebound[qn] = None
+        return True, list(rebound)
 
     @_preserves_verdict
     def _collect_callable_flow(

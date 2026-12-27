@@ -224,3 +224,55 @@ job = make(first)
     )
     assert _snapshot_calls(synced, "proj.jobs.Job.run") == {"proj.use.second"}
     assert synced == _clean(root)
+
+
+def test_a_branch_that_replaces_the_callback_keeps_the_callers_function(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    calls = _calls(
+        tmp_path / "p",
+        mock_ingestor,
+        """def real(): pass
+def fallback(): pass
+def off(): pass
+def build(fn, disabled):
+    if disabled:
+        fn = None
+    return Job(fn)
+def choose(fn, quiet):
+    if quiet:
+        fn = off
+    return Task(fn)
+class Task:
+    def __init__(self, callback): self._callback = callback
+    def run(self): return self._callback()
+build(real, False)
+choose(fallback, False)
+""",
+    )
+    assert {(caller, target) for caller, target, _, _ in calls} == {
+        ("p.jobs.Job.run", "p.jobs.real"),
+        ("p.jobs.Task.run", "p.jobs.fallback"),
+        ("p.jobs.Task.run", "p.jobs.off"),
+    }
+
+
+@pytest.mark.parametrize("reader", ["def fire(b):", "def fire(b: Box):"])
+def test_incremental_edit_of_the_wiring_and_the_reader_updates_the_field_call(
+    tmp_path: Path, reader: str
+) -> None:
+    fire = f"from box import Box\n{reader}\n    b.cb()\n"
+    wire = "from cbs import h1\nfrom box import Box\nb = Box(h1)\n"
+    root = tmp_path / PROJECT
+    _, synced = _sync(
+        root,
+        {
+            "cbs.py": "def h1(): pass\ndef h2(): pass\n",
+            "box.py": "class Box:\n    def __init__(self, cb): self.cb = cb\n",
+            "wire.py": wire,
+            "fire.py": fire,
+        },
+        {"wire.py": wire.replace("h1", "h2"), "fire.py": fire + "\n# edited\n"},
+    )
+    assert _snapshot_calls(synced, "proj.fire.fire") == {"proj.cbs.h2"}
+    assert synced == _clean(root)
