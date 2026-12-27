@@ -56,11 +56,9 @@ E	ACCEPTS	Function	"zustand.tests.types.test.equalityFn"	Type	"zustand.tests.typ
 E	ACCEPTS	Function	"zustand.tests.types.test.equalityFn"	Type	"zustand.tests.types.test.ExampleState"	{"col":53,"end_col":65,"end_line":38,"line":38}
 E	ACCEPTS	Function	"zustand.tests.types.test.listener"	Type	"zustand.tests.types.test.ExampleState"	{"col":27,"end_col":39,"end_line":20,"line":20}
 E	ACCEPTS	Function	"zustand.tests.types.test.selector"	Type	"zustand.tests.types.test.ExampleState"	{"col":27,"end_col":39,"end_line":27,"line":27}
-E	CALLS	Function	"zustand.examples.demo.src.App.Counter"	Function	"zustand.src.react.useStore"	{"arg_count":0,"col":25,"end_col":35,"end_line":12,"kwarg_names":[],"line":12,"resolution":"heuristic"}
 E	CALLS	Function	"zustand.examples.demo.src.App.inc"	Function	"zustand.examples.demo.src.App.anonymous_7_17"	{"col":17,"end_col":56,"end_line":8,"line":8,"resolution":"exact"}
 E	CALLS	Function	"zustand.examples.demo.src.components.CodePreview.CodePreview"	Function	"zustand.examples.demo.src.components.CodePreview.CodePreview.anonymous_24_22"	{"col":22,"end_col":11,"end_line":31,"line":25,"resolution":"exact"}
 E	CALLS	Function	"zustand.examples.demo.src.components.CodePreview.CodePreview"	Function	"zustand.examples.demo.src.components.CodePreview.CodePreview.anonymous_26_24"	{"col":24,"end_col":15,"end_line":29,"line":27,"resolution":"exact"}
-E	CALLS	Function	"zustand.examples.demo.src.components.CodePreview.CodePreview"	Function	"zustand.src.react.useStore"	{"arg_count":0,"col":37,"end_col":47,"end_line":16,"kwarg_names":[],"line":16,"resolution":"heuristic"}
 E	CALLS	Function	"zustand.examples.demo.src.components.CodePreview.setLang"	Function	"zustand.examples.demo.src.components.CodePreview.anonymous_9_25"	{"col":25,"end_col":41,"end_line":10,"line":10,"resolution":"exact"}
 E	CALLS	Function	"zustand.examples.demo.src.components.CopyButton.CopyButton"	Function	"zustand.examples.demo.src.components.CopyButton.CopyButton.anonymous_11_33"	{"col":33,"end_col":3,"end_line":18,"line":12,"resolution":"exact"}
 E	CALLS	Function	"zustand.examples.demo.src.components.CopyButton.CopyButton"	Function	"zustand.examples.demo.src.components.CopyButton.CopyButton.anonymous_13_31"	{"col":31,"end_col":5,"end_line":17,"line":14,"resolution":"exact"}
@@ -83,8 +81,8 @@ E	CALLS	Function	"zustand.examples.demo.src.components.Scene.Experience"	Functio
 E	CALLS	Function	"zustand.examples.demo.src.components.Scene.Experience"	Function	"zustand.examples.demo.src.components.Scene.Experience.anonymous_33_26"	{"col":26,"end_col":45,"end_line":34,"line":34,"resolution":"exact"}
 E	CALLS	Function	"zustand.examples.demo.src.components.Scene.Experience"	Function	"zustand.examples.demo.src.components.Scene.Experience.anonymous_68_11"	{"col":11,"end_col":3,"end_line":88,"line":69,"resolution":"exact"}
 E	CALLS	Function	"zustand.examples.demo.src.components.Scene.Experience"	Function	"zustand.examples.demo.src.components.Scene.Experience.anonymous_93_8"	{"col":8,"end_col":9,"end_line":124,"line":94,"resolution":"exact"}
-E	CALLS	Function	"zustand.examples.starter.src.index.Counter"	Function	"zustand.src.react.useStore"	{"arg_count":1,"col":14,"end_col":36,"end_line":21,"kwarg_names":[],"line":21,"resolution":"heuristic"}
-E	CALLS	Function	"zustand.examples.starter.src.index.Counter"	Function	"zustand.src.react.useStore"	{"arg_count":1,"col":16,"end_col":40,"end_line":20,"kwarg_names":[],"line":20,"resolution":"heuristic"}
+E	CALLS	Function	"zustand.examples.starter.src.index.Counter"	Function	"zustand.examples.starter.src.index.Counter.anonymous_19_25"	{"col":25,"end_col":39,"end_line":20,"line":20,"resolution":"exact"}
+E	CALLS	Function	"zustand.examples.starter.src.index.Counter"	Function	"zustand.examples.starter.src.index.Counter.anonymous_20_23"	{"col":23,"end_col":35,"end_line":21,"line":21,"resolution":"exact"}
 E	CALLS	Function	"zustand.examples.starter.src.index.inc"	Function	"zustand.examples.starter.src.index.anonymous_15_17"	{"col":17,"end_col":56,"end_line":16,"line":16,"resolution":"exact"}
 E	CALLS	Function	"zustand.rollup.config.createCommonJSConfig"	Function	"zustand.rollup.config.createCommonJSConfig.anonymous_80_38"	{"col":38,"end_col":72,"end_line":81,"line":81,"resolution":"exact"}
 E	CALLS	Function	"zustand.rollup.config.createCommonJSConfig"	Function	"zustand.rollup.config.getEsbuild"	{"arg_count":0,"col":6,"end_col":18,"end_line":88,"kwarg_names":[],"line":88,"resolution":"exact"}
