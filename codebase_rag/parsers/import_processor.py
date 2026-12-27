@@ -85,7 +85,7 @@ from .dart import (
 from .go import discover_go_module_paths, resolve_go_import_path
 from .js_ts.commonjs_exports import (
     LocalBindings,
-    commonjs_export_bindings,
+    commonjs_export_table,
     is_commonjs_module,
     is_object_export_assignment,
 )
@@ -8635,7 +8635,16 @@ class ImportProcessor:
         # reader has already dropped a name anything else imports or declares.
         imports = self.import_mapping.get(module_qn, {})
         published: dict[str, JsExport] = {}
-        for name, found in commonjs_export_bindings(root_node).items():
+        bindings, direct = commonjs_export_table(root_node)
+        if direct is not None:
+            target_qn = (
+                imports.get(direct.binding)
+                if direct.imported
+                else f"{module_qn}{cs.SEPARATOR_DOT}{direct.binding}"
+            )
+            if target_qn:
+                self.commonjs_direct_exports[module_qn] = target_qn
+        for name, found in bindings.items():
             if not found.imported:
                 published[name] = JsExport(
                     f"{module_qn}{cs.SEPARATOR_DOT}{found.binding}", local=True
@@ -9174,11 +9183,22 @@ class ImportProcessor:
                 continue
             name_node = declarator.child_by_field_name(cs.FIELD_NAME)
             value_node = declarator.child_by_field_name(cs.FIELD_VALUE)
-            if (
-                name_node is None
-                or value_node is None
-                or value_node.type != cs.TS_CALL_EXPRESSION
-            ):
+            if name_node is None or value_node is None:
+                continue
+            member: str | None = None
+            if value_node.type == cs.TS_MEMBER_EXPRESSION:
+                # const Local = require("./shape").Shape
+                prop = value_node.child_by_field_name(cs.FIELD_PROPERTY)
+                obj = value_node.child_by_field_name(cs.FIELD_OBJECT)
+                if (
+                    name_node.type != cs.TS_IDENTIFIER
+                    or obj is None
+                    or prop is None
+                    or not (member := safe_decode_text(prop))
+                ):
+                    continue
+                value_node = obj
+            if value_node.type != cs.TS_CALL_EXPRESSION:
                 continue
             func_node = value_node.child_by_field_name(cs.FIELD_FUNCTION)
             args_node = value_node.child_by_field_name(cs.FIELD_ARGUMENTS)
@@ -9195,32 +9215,35 @@ class ImportProcessor:
             bindings = bindings or LocalBindings(root_node)
             if (base := bindings.loader_base(func_node)) is None:
                 continue
-            self._bind_js_require(name_node, arg, decl_node, current_module, base)
+            specifier = _rebased_js_specifier(
+                safe_decode_with_fallback(arg).strip("'\""), base
+            )
+            self._bind_js_require(
+                name_node, specifier, decl_node, current_module, member
+            )
         return bindings
 
     def _bind_js_require(
         self,
         name_node: Node,
-        arg: Node,
+        require_text: str,
         decl_node: Node,
         current_module: str,
-        base: str = cs.PATH_CURRENT_DIR,
+        member: str | None,
     ) -> None:
         # A CommonJS `require()` reads a dual-package exports map from the
         # require side.
-        require_text = _rebased_js_specifier(
-            safe_decode_with_fallback(arg).strip("'\""), base
-        )
         target = self._resolve_js_import_target(require_text, current_module, True)
         resolved_module = target.module_qn
         self._note_unresolved_js_specifier(current_module, require_text, target)
         if name_node.type == cs.TS_IDENTIFIER:
-            # `const fs = require('fs')`: bind the whole module.
+            if member:
+                resolved_module = f"{resolved_module}{cs.SEPARATOR_DOT}{member}"
             var_name = safe_decode_with_fallback(name_node)
             self.import_mapping[current_module][var_name] = resolved_module
-            self._record_import_site(current_module, var_name, decl_node)
+            self._record_import_site(current_module, var_name, decl_node, member)
             self._note_js_package_import(current_module, var_name, target.is_package)
-            self._note_js_member_import(current_module, var_name, False)
+            self._note_js_member_import(current_module, var_name, member is not None)
             logger.debug(ls.IMP_JS_REQUIRE, var=var_name, module=resolved_module)
         elif name_node.type == cs.TS_OBJECT_PATTERN:
             # `const { writeFileSync } = require('fs')` / `{ x: y }`: bind each

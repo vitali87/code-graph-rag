@@ -52,6 +52,7 @@ from ..go import GoTypeInferenceEngine
 from ..go import interfaces as go_ifaces
 from ..java import utils as java_utils
 from ..js_ts import utils as js_ts_utils
+from ..js_ts.reexports import js_ts_module_qn
 from ..parameter_nodes import PendingParameterType, csharp_call_shape
 from ..php import namespaces as php_namespaces
 from ..py import (
@@ -1150,6 +1151,20 @@ class ClassIngestMixin:
         """
         if entry.language not in cs.JS_TS_LANGUAGES:
             return None
+        # A whole-module require names the module. Its final assignment to
+        # module.exports can be the constructor itself (#3097).
+        parent = entry.parent_qn
+        seen: set[str] = set()
+        while module := js_ts_module_qn(parent, self.module_qn_to_file_path):
+            if module in seen:
+                return None
+            seen.add(module)
+            direct = self.import_processor.commonjs_direct_exports.get(module)
+            if not direct:
+                break
+            parent = direct
+            if parent in self.function_registry:
+                break
         written = entry.written_ref or ""
         head = written.partition(cs.SEPARATOR_DOT)[0]
         is_member = bool(
@@ -1165,7 +1180,7 @@ class ClassIngestMixin:
             )
         )
         followed = self.import_processor.follow_js_reexports(
-            entry.parent_qn,
+            parent,
             self.module_qn_to_file_path,
             self.function_registry,
             member=is_member,
@@ -1218,6 +1233,15 @@ class ClassIngestMixin:
             # block's same-named class can be what that found.
             return imported, False
         if self.function_registry.get(entry.parent_qn) in target_kinds:
+            if (
+                entry.language in cs.JS_TS_LANGUAGES
+                and self.function_registry.is_module_private(entry.parent_qn)
+                and self.class_owner_module.get(
+                    entry.parent_qn, entry.parent_qn.rpartition(cs.SEPARATOR_DOT)[0]
+                )
+                != entry.module_qn
+            ):
+                return None
             return entry.parent_qn, False
         if (followed := self._rust_reexport_target(entry)) is not None:
             return followed, False

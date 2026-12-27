@@ -10,36 +10,36 @@ E	CALLS	Function	"body-parser.lib.read.read"	Function	"body-parser.lib.types.url
 E	CALLS	Function	"body-parser.lib.types.json.createStrictSyntaxError"	Function	"body-parser.lib.types.json.createStrictSyntaxError.anonymous_158_53"	{"col":53,"end_col":7,"end_line":161,"line":159,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.json.createStrictSyntaxError"	Function	"body-parser.lib.types.json.json.parse"	{"arg_count":1,"col":9,"end_col":23,"end_line":156,"kwarg_names":[],"line":156,"resolution":"heuristic"}
 E	CALLS	Function	"body-parser.lib.types.json.createStrictSyntaxError"	Function	"body-parser.lib.types.json.normalizeJsonSyntaxError"	{"arg_count":2,"col":11,"end_col":6,"end_line":163,"kwarg_names":[],"line":158,"resolution":"exact"}
-E	CALLS	Function	"body-parser.lib.types.json.json"	Function	"body-parser.lib.read.read"	{"arg_count":6,"col":4,"end_col":6,"end_line":130,"kwarg_names":[],"line":125,"resolution":"heuristic"}
+E	CALLS	Function	"body-parser.lib.types.json.json"	Function	"body-parser.lib.read.read"	{"arg_count":6,"col":4,"end_col":6,"end_line":130,"kwarg_names":[],"line":125,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.json.json"	Function	"body-parser.lib.types.json.createStrictSyntaxError"	{"arg_count":2,"col":14,"end_col":50,"end_line":71,"kwarg_names":[],"line":71,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.json.json"	Function	"body-parser.lib.types.json.firstchar"	{"arg_count":1,"col":18,"end_col":33,"end_line":67,"kwarg_names":[],"line":67,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.json.json"	Function	"body-parser.lib.types.json.json.parse"	{"arg_count":2,"col":18,"end_col":38,"end_line":77,"kwarg_names":[],"line":77,"resolution":"heuristic"}
 E	CALLS	Function	"body-parser.lib.types.json.json"	Function	"body-parser.lib.types.json.normalizeJsonSyntaxError"	{"arg_count":2,"col":12,"end_col":8,"end_line":82,"kwarg_names":[],"line":79,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.json.json"	Function	"body-parser.lib.utils.getCharset"	{"arg_count":1,"col":18,"end_col":33,"end_line":114,"kwarg_names":[],"line":114,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.json.json"	Function	"body-parser.lib.utils.normalizeOptions"	{"arg_count":2,"col":48,"end_col":93,"end_line":54,"kwarg_names":[],"line":54,"resolution":"exact"}
-E	CALLS	Function	"body-parser.lib.types.json.json.jsonParser"	Function	"body-parser.lib.read.read"	{"arg_count":6,"col":4,"end_col":6,"end_line":130,"kwarg_names":[],"line":125,"resolution":"heuristic"}
+E	CALLS	Function	"body-parser.lib.types.json.json.jsonParser"	Function	"body-parser.lib.read.read"	{"arg_count":6,"col":4,"end_col":6,"end_line":130,"kwarg_names":[],"line":125,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.json.json.jsonParser"	Function	"body-parser.lib.utils.getCharset"	{"arg_count":1,"col":18,"end_col":33,"end_line":114,"kwarg_names":[],"line":114,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.json.json.parse"	Function	"body-parser.lib.types.json.createStrictSyntaxError"	{"arg_count":2,"col":14,"end_col":50,"end_line":71,"kwarg_names":[],"line":71,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.json.json.parse"	Function	"body-parser.lib.types.json.firstchar"	{"arg_count":1,"col":18,"end_col":33,"end_line":67,"kwarg_names":[],"line":67,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.json.json.parse"	Function	"body-parser.lib.types.json.json.parse"	{"arg_count":2,"col":18,"end_col":38,"end_line":77,"kwarg_names":[],"line":77,"resolution":"heuristic"}
 E	CALLS	Function	"body-parser.lib.types.json.json.parse"	Function	"body-parser.lib.types.json.normalizeJsonSyntaxError"	{"arg_count":2,"col":12,"end_col":8,"end_line":82,"kwarg_names":[],"line":79,"resolution":"exact"}
-E	CALLS	Function	"body-parser.lib.types.raw.raw"	Function	"body-parser.lib.read.read"	{"arg_count":6,"col":4,"end_col":6,"end_line":73,"kwarg_names":[],"line":68,"resolution":"heuristic"}
+E	CALLS	Function	"body-parser.lib.types.raw.raw"	Function	"body-parser.lib.read.read"	{"arg_count":6,"col":4,"end_col":6,"end_line":73,"kwarg_names":[],"line":68,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.raw.raw"	Function	"body-parser.lib.utils.normalizeOptions"	{"arg_count":2,"col":48,"end_col":101,"end_line":34,"kwarg_names":[],"line":34,"resolution":"exact"}
-E	CALLS	Function	"body-parser.lib.types.raw.raw.rawParser"	Function	"body-parser.lib.read.read"	{"arg_count":6,"col":4,"end_col":6,"end_line":73,"kwarg_names":[],"line":68,"resolution":"heuristic"}
-E	CALLS	Function	"body-parser.lib.types.text.text"	Function	"body-parser.lib.read.read"	{"arg_count":6,"col":4,"end_col":6,"end_line":78,"kwarg_names":[],"line":73,"resolution":"heuristic"}
+E	CALLS	Function	"body-parser.lib.types.raw.raw.rawParser"	Function	"body-parser.lib.read.read"	{"arg_count":6,"col":4,"end_col":6,"end_line":73,"kwarg_names":[],"line":68,"resolution":"exact"}
+E	CALLS	Function	"body-parser.lib.types.text.text"	Function	"body-parser.lib.read.read"	{"arg_count":6,"col":4,"end_col":6,"end_line":78,"kwarg_names":[],"line":73,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.text.text"	Function	"body-parser.lib.utils.getCharset"	{"arg_count":1,"col":18,"end_col":33,"end_line":70,"kwarg_names":[],"line":70,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.text.text"	Function	"body-parser.lib.utils.normalizeOptions"	{"arg_count":2,"col":48,"end_col":87,"end_line":34,"kwarg_names":[],"line":34,"resolution":"exact"}
-E	CALLS	Function	"body-parser.lib.types.text.text.textParser"	Function	"body-parser.lib.read.read"	{"arg_count":6,"col":4,"end_col":6,"end_line":78,"kwarg_names":[],"line":73,"resolution":"heuristic"}
+E	CALLS	Function	"body-parser.lib.types.text.text.textParser"	Function	"body-parser.lib.read.read"	{"arg_count":6,"col":4,"end_col":6,"end_line":78,"kwarg_names":[],"line":73,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.text.text.textParser"	Function	"body-parser.lib.utils.getCharset"	{"arg_count":1,"col":18,"end_col":33,"end_line":70,"kwarg_names":[],"line":70,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.urlencoded.createQueryParser"	Function	"body-parser.lib.types.urlencoded.parameterCount"	{"arg_count":2,"col":21,"end_col":57,"end_line":130,"kwarg_names":[],"line":130,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.urlencoded.createQueryParser"	Function	"body-parser.lib.types.urlencoded.urlencoded.parse"	{"arg_count":2,"col":16,"end_col":8,"end_line":152,"kwarg_names":[],"line":143,"resolution":"heuristic"}
 E	CALLS	Function	"body-parser.lib.types.urlencoded.createQueryParser.queryparse"	Function	"body-parser.lib.types.urlencoded.parameterCount"	{"arg_count":2,"col":21,"end_col":57,"end_line":130,"kwarg_names":[],"line":130,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.urlencoded.createQueryParser.queryparse"	Function	"body-parser.lib.types.urlencoded.urlencoded.parse"	{"arg_count":2,"col":16,"end_col":8,"end_line":152,"kwarg_names":[],"line":143,"resolution":"heuristic"}
-E	CALLS	Function	"body-parser.lib.types.urlencoded.urlencoded"	Function	"body-parser.lib.read.read"	{"arg_count":6,"col":4,"end_col":6,"end_line":98,"kwarg_names":[],"line":93,"resolution":"heuristic"}
+E	CALLS	Function	"body-parser.lib.types.urlencoded.urlencoded"	Function	"body-parser.lib.read.read"	{"arg_count":6,"col":4,"end_col":6,"end_line":98,"kwarg_names":[],"line":93,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.urlencoded.urlencoded"	Function	"body-parser.lib.types.urlencoded.createQueryParser"	{"arg_count":1,"col":19,"end_col":45,"end_line":46,"kwarg_names":[],"line":46,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.urlencoded.urlencoded"	Function	"body-parser.lib.utils.getCharset"	{"arg_count":1,"col":18,"end_col":33,"end_line":82,"kwarg_names":[],"line":82,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.urlencoded.urlencoded"	Function	"body-parser.lib.utils.normalizeOptions"	{"arg_count":2,"col":48,"end_col":110,"end_line":38,"kwarg_names":[],"line":38,"resolution":"exact"}
-E	CALLS	Function	"body-parser.lib.types.urlencoded.urlencoded.urlencodedParser"	Function	"body-parser.lib.read.read"	{"arg_count":6,"col":4,"end_col":6,"end_line":98,"kwarg_names":[],"line":93,"resolution":"heuristic"}
+E	CALLS	Function	"body-parser.lib.types.urlencoded.urlencoded.urlencodedParser"	Function	"body-parser.lib.read.read"	{"arg_count":6,"col":4,"end_col":6,"end_line":98,"kwarg_names":[],"line":93,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.types.urlencoded.urlencoded.urlencodedParser"	Function	"body-parser.lib.utils.getCharset"	{"arg_count":1,"col":18,"end_col":33,"end_line":82,"kwarg_names":[],"line":82,"resolution":"exact"}
 E	CALLS	Function	"body-parser.lib.utils.normalizeOptions"	Function	"body-parser.lib.utils.typeChecker"	{"arg_count":1,"col":6,"end_col":23,"end_line":74,"kwarg_names":[],"line":74,"resolution":"exact"}
 E	CALLS	Function	"body-parser.test.json.createServer"	Function	"body-parser.test.json.createServer.anonymous_730_27"	{"col":27,"end_col":3,"end_line":743,"line":731,"resolution":"exact"}
@@ -50,7 +50,7 @@ E	CALLS	Function	"body-parser.test.text.createServer"	Function	"body-parser.test
 E	CALLS	Function	"body-parser.test.text.createServer"	Function	"body-parser.test.text.createServer.anonymous_554_26"	{"col":26,"end_col":5,"end_line":561,"line":555,"resolution":"exact"}
 E	CALLS	Function	"body-parser.test.urlencoded.createServer"	Function	"body-parser.test.urlencoded.createServer.anonymous_948_27"	{"col":27,"end_col":3,"end_line":959,"line":949,"resolution":"exact"}
 E	CALLS	Function	"body-parser.test.urlencoded.createServer"	Function	"body-parser.test.urlencoded.createServer.anonymous_949_26"	{"col":26,"end_col":5,"end_line":958,"line":950,"resolution":"exact"}
-E	CALLS	Module	"body-parser.test.body-parser"	Function	"body-parser.index.bodyParser"	{"col":18,"end_col":28,"end_line":9,"line":9,"resolution":"heuristic"}
+E	CALLS	Module	"body-parser.test.body-parser"	Function	"body-parser.index.bodyParser"	{"col":18,"end_col":28,"end_line":9,"line":9,"resolution":"exact"}
 E	CALLS	Module	"body-parser.test.body-parser"	Function	"body-parser.test.body-parser.anonymous_6_25"	{"col":25,"end_col":1,"end_line":11,"line":7,"resolution":"exact"}
 E	CALLS	Module	"body-parser.test.body-parser"	Function	"body-parser.test.body-parser.anonymous_7_30"	{"col":30,"end_col":3,"end_line":10,"line":8,"resolution":"exact"}
 E	CALLS	Module	"body-parser.test.json"	Function	"body-parser.test.json.accept"	{"col":42,"end_col":48,"end_line":361,"line":361,"resolution":"exact"}
@@ -1334,18 +1334,22 @@ E	IMPORTS	Module	"body-parser.lib.read"	ExternalModule	"node:zlib"	{"alias":"zli
 E	IMPORTS	Module	"body-parser.lib.read"	ExternalModule	"on-finished"	{"alias":"onFinished","col":0,"end_col":39,"end_line":17,"line":17}
 E	IMPORTS	Module	"body-parser.lib.read"	ExternalModule	"raw-body"	{"alias":"getBody","col":0,"end_col":33,"end_line":15,"line":15}
 E	IMPORTS	Module	"body-parser.lib.types.json"	ExternalModule	"http-errors"	{"alias":"createError","col":0,"end_col":40,"end_line":15,"line":15}
+E	IMPORTS	Module	"body-parser.lib.types.json"	ExternalModule	"on-finished"	{"alias":"isFinished","col":0,"end_col":50,"end_line":17,"imported_name":"isFinished","line":17}
 E	IMPORTS	Module	"body-parser.lib.types.json"	ExternalModule	"type-is"	{"alias":"typeis","col":0,"end_col":31,"end_line":19,"line":19}
 E	IMPORTS	Module	"body-parser.lib.types.json"	Module	"body-parser.lib.read"	{"alias":"read","col":0,"end_col":29,"end_line":18,"line":18}
 E	IMPORTS	Module	"body-parser.lib.types.json"	Module	"body-parser.lib.utils"	{"alias":"getCharset","col":0,"end_col":58,"end_line":20,"imported_name":"getCharset","line":20}
 E	IMPORTS	Module	"body-parser.lib.types.json"	Module	"body-parser.lib.utils"	{"alias":"normalizeOptions","col":0,"end_col":58,"end_line":20,"imported_name":"normalizeOptions","line":20}
+E	IMPORTS	Module	"body-parser.lib.types.raw"	ExternalModule	"on-finished"	{"alias":"isFinished","col":0,"end_col":50,"end_line":14,"imported_name":"isFinished","line":14}
 E	IMPORTS	Module	"body-parser.lib.types.raw"	ExternalModule	"type-is"	{"alias":"typeis","col":0,"end_col":31,"end_line":16,"line":16}
 E	IMPORTS	Module	"body-parser.lib.types.raw"	Module	"body-parser.lib.read"	{"alias":"read","col":0,"end_col":29,"end_line":15,"line":15}
 E	IMPORTS	Module	"body-parser.lib.types.raw"	Module	"body-parser.lib.utils"	{"alias":"normalizeOptions","col":0,"end_col":46,"end_line":17,"imported_name":"normalizeOptions","line":17}
+E	IMPORTS	Module	"body-parser.lib.types.text"	ExternalModule	"on-finished"	{"alias":"isFinished","col":0,"end_col":50,"end_line":14,"imported_name":"isFinished","line":14}
 E	IMPORTS	Module	"body-parser.lib.types.text"	ExternalModule	"type-is"	{"alias":"typeis","col":0,"end_col":31,"end_line":16,"line":16}
 E	IMPORTS	Module	"body-parser.lib.types.text"	Module	"body-parser.lib.read"	{"alias":"read","col":0,"end_col":29,"end_line":15,"line":15}
 E	IMPORTS	Module	"body-parser.lib.types.text"	Module	"body-parser.lib.utils"	{"alias":"getCharset","col":0,"end_col":58,"end_line":17,"imported_name":"getCharset","line":17}
 E	IMPORTS	Module	"body-parser.lib.types.text"	Module	"body-parser.lib.utils"	{"alias":"normalizeOptions","col":0,"end_col":58,"end_line":17,"imported_name":"normalizeOptions","line":17}
 E	IMPORTS	Module	"body-parser.lib.types.urlencoded"	ExternalModule	"http-errors"	{"alias":"createError","col":0,"end_col":40,"end_line":15,"line":15}
+E	IMPORTS	Module	"body-parser.lib.types.urlencoded"	ExternalModule	"on-finished"	{"alias":"isFinished","col":0,"end_col":50,"end_line":17,"imported_name":"isFinished","line":17}
 E	IMPORTS	Module	"body-parser.lib.types.urlencoded"	ExternalModule	"qs"	{"alias":"qs","col":0,"end_col":22,"end_line":20,"line":20}
 E	IMPORTS	Module	"body-parser.lib.types.urlencoded"	ExternalModule	"type-is"	{"alias":"typeis","col":0,"end_col":31,"end_line":19,"line":19}
 E	IMPORTS	Module	"body-parser.lib.types.urlencoded"	Module	"body-parser.lib.read"	{"alias":"read","col":0,"end_col":29,"end_line":18,"line":18}
@@ -1357,18 +1361,22 @@ E	IMPORTS	Module	"body-parser.lib.utils"	ExternalModule	"type-is"	{"alias":"type
 E	IMPORTS	Module	"body-parser.test.body-parser"	ExternalModule	"node:assert"	{"alias":"assert","col":0,"end_col":35,"end_line":3,"line":3}
 E	IMPORTS	Module	"body-parser.test.body-parser"	Module	"body-parser.index"	{"alias":"bodyParser","col":0,"end_col":30,"end_line":5,"line":5}
 E	IMPORTS	Module	"body-parser.test.json"	ExternalModule	"node:assert"	{"alias":"assert","col":0,"end_col":35,"end_line":3,"line":3}
+E	IMPORTS	Module	"body-parser.test.json"	ExternalModule	"node:async_hooks"	{"alias":"AsyncLocalStorage","col":0,"end_col":69,"end_line":4,"imported_name":"AsyncLocalStorage","line":4}
 E	IMPORTS	Module	"body-parser.test.json"	ExternalModule	"node:http"	{"alias":"http","col":0,"end_col":31,"end_line":5,"line":5}
 E	IMPORTS	Module	"body-parser.test.json"	ExternalModule	"supertest"	{"alias":"request","col":0,"end_col":34,"end_line":6,"line":6}
 E	IMPORTS	Module	"body-parser.test.json"	Module	"body-parser.index"	{"alias":"bodyParser","col":0,"end_col":30,"end_line":8,"line":8}
 E	IMPORTS	Module	"body-parser.test.raw"	ExternalModule	"node:assert"	{"alias":"assert","col":0,"end_col":35,"end_line":3,"line":3}
+E	IMPORTS	Module	"body-parser.test.raw"	ExternalModule	"node:async_hooks"	{"alias":"AsyncLocalStorage","col":0,"end_col":69,"end_line":4,"imported_name":"AsyncLocalStorage","line":4}
 E	IMPORTS	Module	"body-parser.test.raw"	ExternalModule	"node:http"	{"alias":"http","col":0,"end_col":31,"end_line":5,"line":5}
 E	IMPORTS	Module	"body-parser.test.raw"	ExternalModule	"supertest"	{"alias":"request","col":0,"end_col":34,"end_line":6,"line":6}
 E	IMPORTS	Module	"body-parser.test.raw"	Module	"body-parser.index"	{"alias":"bodyParser","col":0,"end_col":30,"end_line":8,"line":8}
 E	IMPORTS	Module	"body-parser.test.text"	ExternalModule	"node:assert"	{"alias":"assert","col":0,"end_col":35,"end_line":3,"line":3}
+E	IMPORTS	Module	"body-parser.test.text"	ExternalModule	"node:async_hooks"	{"alias":"AsyncLocalStorage","col":0,"end_col":69,"end_line":4,"imported_name":"AsyncLocalStorage","line":4}
 E	IMPORTS	Module	"body-parser.test.text"	ExternalModule	"node:http"	{"alias":"http","col":0,"end_col":31,"end_line":5,"line":5}
 E	IMPORTS	Module	"body-parser.test.text"	ExternalModule	"supertest"	{"alias":"request","col":0,"end_col":34,"end_line":6,"line":6}
 E	IMPORTS	Module	"body-parser.test.text"	Module	"body-parser.index"	{"alias":"bodyParser","col":0,"end_col":30,"end_line":8,"line":8}
 E	IMPORTS	Module	"body-parser.test.urlencoded"	ExternalModule	"node:assert"	{"alias":"assert","col":0,"end_col":35,"end_line":3,"line":3}
+E	IMPORTS	Module	"body-parser.test.urlencoded"	ExternalModule	"node:async_hooks"	{"alias":"AsyncLocalStorage","col":0,"end_col":69,"end_line":4,"imported_name":"AsyncLocalStorage","line":4}
 E	IMPORTS	Module	"body-parser.test.urlencoded"	ExternalModule	"node:http"	{"alias":"http","col":0,"end_col":31,"end_line":5,"line":5}
 E	IMPORTS	Module	"body-parser.test.urlencoded"	ExternalModule	"supertest"	{"alias":"request","col":0,"end_col":34,"end_line":6,"line":6}
 E	IMPORTS	Module	"body-parser.test.urlencoded"	Module	"body-parser.index"	{"alias":"bodyParser","col":0,"end_col":30,"end_line":8,"line":8}
@@ -1947,9 +1955,10 @@ N	ExternalModule	"content-type"	{"name":"content-type","path":"content-type"}
 N	ExternalModule	"http-errors"	{"name":"http-errors","path":"http-errors"}
 N	ExternalModule	"iconv-lite"	{"name":"iconv-lite","path":"iconv-lite"}
 N	ExternalModule	"node:assert"	{"name":"node:assert","path":"node:assert"}
+N	ExternalModule	"node:async_hooks"	{"name":"node:async_hooks","path":"node:async_hooks.AsyncLocalStorage"}
 N	ExternalModule	"node:http"	{"name":"node:http","path":"node:http"}
 N	ExternalModule	"node:zlib"	{"name":"node:zlib","path":"node:zlib"}
-N	ExternalModule	"on-finished"	{"name":"on-finished","path":"on-finished"}
+N	ExternalModule	"on-finished"	{"name":"on-finished","path":"on-finished.isFinished"}
 N	ExternalModule	"qs"	{"name":"qs","path":"qs"}
 N	ExternalModule	"raw-body"	{"name":"raw-body","path":"raw-body"}
 N	ExternalModule	"supertest"	{"name":"supertest","path":"supertest"}
