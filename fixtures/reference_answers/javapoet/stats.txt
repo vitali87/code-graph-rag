@@ -24,7 +24,7 @@ Scoped to: javapoet
 ┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
 ┃ Relationship Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
-│ CALLS               │ 1,463 │
+│ CALLS               │ 1,469 │
 │ DEFINES_METHOD      │   829 │
 │ IMPORTS             │   540 │
 │ RETURNS             │   287 │
@@ -40,7 +40,7 @@ Scoped to: javapoet
 │ IMPLEMENTS          │     6 │
 │ REFERENCES          │     5 │
 ├─────────────────────┼───────┤
-│ Total Relationships │ 3,735 │
+│ Total Relationships │ 3,741 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...
