@@ -2291,6 +2291,10 @@ class ScalaPackageScan(NamedTuple):
     class_bases: dict[str, ScalaClassBases]
     # The file-local path of a method -> position and written result type.
     method_results: dict[str, tuple[int, str]]
+    # A name that only stands for another -> position and the name written
+    # for it: `type Cart = impl.Cart` under `Cart`, and `val Cart = CartImpl`,
+    # which names an object, under `Cart$` as a companion object is.
+    aliases: dict[str, tuple[int, str]]
 
 
 class ScalaImportBinding(NamedTuple):
@@ -2310,6 +2314,14 @@ class ScalaBlockImports(NamedTuple):
 
     block: ScalaPackageBlock
     mapping: dict[str, str]
+
+
+class ScalaAlias(NamedTuple):
+    """The name a Scala alias stands for, and where it is written."""
+
+    module_qn: str
+    position: int
+    written: str
 
 
 class ScalaBinding(NamedTuple):

@@ -58,6 +58,7 @@ SCALA_UNIT_TYPES = frozenset({"Unit", "scala.Unit", "_root_.scala.Unit"})
 # body, `package a { ... }`, scopes only that body. `package object p`
 # declares members of package `p` itself.
 TS_SCALA_PACKAGE_CLAUSE = "package_clause"
+TS_SCALA_PACKAGE_OBJECT = "package_object"
 TS_SCALA_ENUM_DEFINITION = "enum_definition"
 TS_SCALA_TYPE_DEFINITION = "type_definition"
 TS_SCALA_GIVEN_DEFINITION = "given_definition"

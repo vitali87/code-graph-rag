@@ -158,6 +158,11 @@ _CONSTRUCTIBLE_NODE_TYPES = frozenset(
 )
 # An unqualified Go call names a package-level function: a method needs its
 # receiver.
+# The Java declarations a Scala file can name as a type or select a static
+# member of.
+_SCALA_NAMEABLE_JAVA_TYPES = frozenset(
+    {NodeType.CLASS, NodeType.INTERFACE, NodeType.ENUM}
+)
 _GO_PACKAGE_FUNCTION_TYPES = frozenset({NodeType.FUNCTION})
 # Languages whose bare name never reaches a method through the caller's scope
 # chain, so the walk from a method into its type answers nothing there: Rust
@@ -11735,7 +11740,7 @@ class CallResolver:
         # over the parents as written, read backwards.
         order: list[str] = []
         seen = {class_qn}
-        stack = [(class_qn, iter(self.class_inheritance.get(class_qn, ())))]
+        stack = [(class_qn, iter(self._scala_parents(class_qn)))]
         while stack:
             current, bases = stack[-1]
             base = next((b for b in bases if b not in seen), None)
@@ -11744,9 +11749,27 @@ class CallResolver:
                 stack.pop()
                 continue
             seen.add(base)
-            stack.append((base, iter(self.class_inheritance.get(base, ()))))
+            stack.append((base, iter(self._scala_parents(base))))
         order.reverse()
         return order
+
+    def _scala_parents(self, class_qn: str) -> list[str]:
+        # A base that is a Java class keeps the path a Scala file imports it
+        # by, which is no name in the graph.
+        bases = self.class_inheritance.get(class_qn, [])
+        if all(base in self.function_registry for base in bases):
+            return bases
+        module_qn = module_qn_for_entity(
+            class_qn, self.type_inference.module_qn_to_file_path
+        )
+        if module_qn is None:
+            return bases
+        return [
+            base
+            if base in self.function_registry
+            else self._scala_java_class(base, module_qn, None) or base
+            for base in bases
+        ]
 
     def _scala_first_member(
         self,
@@ -11754,17 +11777,22 @@ class CallResolver:
         member: str,
         choose: Callable[[list[str]], str] | None,
     ) -> tuple[str, str] | None:
-        found = [
-            qn
-            for owner in owners
-            if self.function_registry.get(qn := f"{owner}{cs.SEPARATOR_DOT}{member}")
-            == NodeType.METHOD
-        ]
+        found = [qn for owner in owners for qn in self._scala_own_member(owner, member)]
         if not found:
             return None
         if choose is None or len(found) == 1:
             return cs.NodeLabel.METHOD, found[0]
         return cs.NodeLabel.METHOD, choose(found)
+
+    def _scala_own_member(self, owner: str, member: str) -> list[str]:
+        qn = f"{owner}{cs.SEPARATOR_DOT}{member}"
+        if self.function_registry.get(qn) == NodeType.METHOD:
+            return [qn]
+        if self._module_language(owner) != cs.SupportedLanguage.JAVA:
+            return []
+        # A Java method's name holds its parameter types.
+        java = self.type_inference.java_type_inference
+        return java.declared_methods(owner, member)
 
     def scala_object_qn(
         self, name: str, module_qn: str, position: int, scope: str
@@ -11776,7 +11804,7 @@ class CallResolver:
             if self.function_registry.get(local) == NodeType.CLASS:
                 return self.scala_companion(local) or local
             scope = scope.rpartition(cs.SEPARATOR_DOT)[0]
-        if class_qn := self.scala_class_qn(name, module_qn, position):
+        if class_qn := self.scala_class_qn(name, module_qn, position, is_object=True):
             return self.scala_companion(class_qn) or class_qn
         return None
 
@@ -11787,13 +11815,54 @@ class CallResolver:
         return None
 
     def scala_class_qn(
-        self, written: str, module_qn: str, position: int | None = None
+        self,
+        written: str,
+        module_qn: str,
+        position: int | None = None,
+        *,
+        is_object: bool = False,
     ) -> str | None:
-        """The registered class a type name written in a Scala file names."""
-        class_qn = self.import_processor.scala_type_qn(module_qn, written, position)
-        if class_qn is None or self.function_registry.get(class_qn) != NodeType.CLASS:
+        """The registered class a type name written in a Scala file names.
+
+        `is_object` reads the name as a value, which selects an object: only
+        the two kinds of alias tell them apart.
+        """
+        names = self.import_processor
+        seen: set[str] = set()
+        while (
+            class_qn := names.scala_type_qn(module_qn, written, position)
+        ) is not None and class_qn not in seen:
+            if self.function_registry.get(class_qn) == NodeType.CLASS:
+                return class_qn
+            seen.add(class_qn)
+            if (alias := names.scala_alias(class_qn, is_object=is_object)) is None:
+                break
+            module_qn, position, written = alias
+        return self._scala_java_class(written, module_qn, position)
+
+    def _scala_java_class(
+        self, written: str, module_qn: str, position: int | None
+    ) -> str | None:
+        # Scala and Java compile into one set of packages, so a Scala file
+        # names a Java class as it does a Scala one. The class is known by
+        # the package its own file declares.
+        simple = written.rpartition(cs.SEPARATOR_DOT)[2]
+        java = self.type_inference.java_type_inference
+        by_path: dict[str | None, list[str]] = {}
+        for qn in self.function_registry.find_ending_with(simple):
+            if (
+                self.function_registry[qn] in _SCALA_NAMEABLE_JAVA_TYPES
+                and self._module_language(qn) == cs.SupportedLanguage.JAVA
+            ):
+                by_path.setdefault(java.declared_type_path(qn), []).append(qn)
+        if not by_path:
             return None
-        return class_qn
+        for path in self.import_processor.scala_type_paths(
+            module_qn, written, position
+        ):
+            if found := by_path.get(path):
+                return found[0] if len(found) == 1 else None
+        return None
 
     def resolve_scala_callee(
         self, call_name: str, module_qn: str, position: int, constructing: bool

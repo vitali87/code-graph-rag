@@ -9884,6 +9884,8 @@ class CallProcessor:
         if call_node.type == cs.TS_SCALA_CALL_EXPRESSION:
             if (selected := self._scala_member_call(ctx, call_node)) is not None:
                 return selected
+        elif summoner := self._scala_summoner(ctx, call_node):
+            return _ScalaCallee(True, summoner)
         # Named the way the compiler looks it up: the imports in scope at
         # the call, the file, its package's other files. A path-qualified
         # `new shop.Cart()` names no import, so only the package index
@@ -9955,6 +9957,16 @@ class CallProcessor:
                 return _ScalaCallee(
                     True, self._scala_named_selection(ctx, node, name, member)
                 )
+        if (summoner := self._scala_summoner(ctx, receiver)) and (
+            summoned := self._scala_result_type(summoner[1])
+        ):
+            # `Show[Int].show(x)` is read on what the `apply` returns.
+            return _ScalaCallee(
+                True,
+                self._resolver.scala_member(
+                    summoned, member, self._scala_overload_choice(node)
+                ),
+            )
         if type_name := scala_utils.scala_value_type_name(receiver):
             return _ScalaCallee(
                 True,
@@ -9968,6 +9980,20 @@ class CallProcessor:
                 ),
             )
         return _ScalaCallee(True, None)
+
+    def _scala_summoner(
+        self, ctx: _CallScanContext, node: Node
+    ) -> tuple[str, str] | None:
+        # `Show[Int]`: type arguments alone after an object call its `apply`.
+        if node.type != cs.TS_SCALA_GENERIC_FUNCTION:
+            return None
+        function = node.child_by_field_name(cs.TS_FIELD_FUNCTION)
+        if function is None or not (name := scala_utils.stable_path(function)):
+            return None
+        owner = self._resolver.scala_object_qn(
+            name, ctx.module_qn, node.start_byte, ctx.caller_qn
+        )
+        return self._resolver.scala_member(owner, cs.SCALA_APPLY) if owner else None
 
     def _scala_named_selection(
         self, ctx: _CallScanContext, node: Node, receiver: str, member: str
@@ -10010,6 +10036,10 @@ class CallProcessor:
         """
         refused: dict[int | None, str] = {}
         for qn in found:
+            if qn.endswith(cs.CHAR_PAREN_CLOSE):
+                if java_signature_accepts(qn, count):
+                    return self._java_overload(count, qn, found)
+                continue
             for variant in self._resolver.function_registry.variants(qn):
                 arity = self._overload_arity(variant)
                 if arity is None:
@@ -10018,6 +10048,20 @@ class CallProcessor:
                     return refused.get(arity.maximum, qn)
                 refused.setdefault(arity.maximum, qn)
         return found[0]
+
+    def _java_overload(self, count: int, first: str, found: list[str]) -> str:
+        # The name of a Java method holds its parameters. When its class has
+        # another of as many, only the types of the arguments would tell which
+        # is called, and they are not read.
+        name = first.partition(cs.CHAR_PAREN_OPEN)[0]
+        if any(
+            qn != first
+            and qn.partition(cs.CHAR_PAREN_OPEN)[0] == name
+            and java_signature_accepts(qn, count)
+            for qn in found
+        ):
+            self._resolver.last_resolution = cs.EdgeResolution.HEURISTIC
+        return first
 
     def _resolve_php_class_callee(
         self, ctx: _CallScanContext, call_node: Node, call_name: str

@@ -39,6 +39,7 @@ from ..types_defs import (
     LanguageQueries,
     LuaMemberAlias,
     PropertyDict,
+    ScalaAlias,
     ScalaBlockImports,
     ScalaImportBinding,
     ScalaImportTarget,
@@ -117,6 +118,7 @@ from .scala import (
     scala_blocks_at,
     scala_enclosing_packages_at,
     scala_import_block,
+    scala_import_candidates,
     scala_package_index,
     scala_package_owner,
     scan_scala_packages,
@@ -135,6 +137,7 @@ from .utils import (
     follow_reexports,
     get_cached_query,
     get_query_cursor,
+    module_qn_for_entity,
     node_site_properties,
     safe_decode_text,
     safe_decode_with_fallback,
@@ -151,6 +154,7 @@ _EMPTY_SCALA_SCAN = ScalaPackageScan(
     blocks=(),
     class_bases={},
     method_results={},
+    aliases={},
 )
 # Bodyless `mod NAME;` declarations in a Rust crate entry file: the mod graph
 # is what assigns a file to the lib or the bin crate (issue #1007). Attribute
@@ -6217,12 +6221,63 @@ class ImportProcessor:
         own = f"{module_qn}{cs.SEPARATOR_DOT}{written}"
         if registry is not None and own in registry:
             return own
-        for package in enclosing:
+        # A file with no package clause sees the other such files' definitions.
+        for package in enclosing or ("",):
             if owner := scala_package_owner(
                 package, written, self._scala_package_index
             ):
                 return f"{owner}{cs.SEPARATOR_DOT}{written}"
         return self._scala_wildcard_member(mapping, written)
+
+    def scala_alias(self, qn: str, *, is_object: bool) -> ScalaAlias | None:
+        """What the member `qn` only gives another name to: `type Cart =
+        impl.Cart`, or, for a name that selects an object, `val Cart =
+        CartImpl`. The target is read where the alias is written."""
+        module_qn = module_qn_for_entity(qn, self._scala_scans)
+        if module_qn is None:
+            return None
+        key = qn[len(module_qn) + len(cs.SEPARATOR_DOT) :]
+        if is_object:
+            key += cs.SCALA_COMPANION_SUFFIX
+        if (alias := self._scala_scans[module_qn].aliases.get(key)) is None:
+            return None
+        return ScalaAlias(module_qn, *alias)
+
+    def scala_type_paths(
+        self, module_qn: str, written: str, position: int | None
+    ) -> list[str]:
+        """The full names a type written in a Scala file may stand for, in the
+        order the compiler tries them.
+
+        For a type that no Scala file declares, whose package only its own
+        file can tell. An import of the name's first part decides alone.
+        """
+        head, _, rest = written.partition(cs.SEPARATOR_DOT)
+        scan = self._scala_scans.get(module_qn)
+        around = (
+            scala_blocks_at(scan.blocks, position)
+            if scan is not None and position is not None
+            else []
+        )
+        wildcards: list[str] = []
+        for binding in self._scala_imports.get(module_qn, ()):
+            if binding.block is not None and binding.block not in around:
+                continue
+            if binding.local_name == head:
+                path = (
+                    f"{binding.path}{cs.SEPARATOR_DOT}{rest}" if rest else binding.path
+                )
+                return scala_import_candidates(path, binding.enclosing)
+            if binding.local_name.startswith(cs.SCALA_WILDCARD_PREFIX):
+                wildcards += scala_import_candidates(
+                    f"{binding.path}{cs.SEPARATOR_DOT}{written}", binding.enclosing
+                )
+        enclosing = self._scala_enclosing_packages(module_qn, position)
+        paths = scala_import_candidates(written, enclosing)
+        if enclosing and not rest:
+            # A packaged file cannot name a class outside every package.
+            paths.pop()
+        return paths + wildcards
 
     def scala_base_qn(
         self, module_qn: str, child_qn: str, parent_qn: str, base_index: int

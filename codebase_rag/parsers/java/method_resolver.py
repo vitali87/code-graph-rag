@@ -1298,6 +1298,21 @@ class JavaMethodResolverMixin:
         self._declared_fqns[module_qn] = fqn
         return fqn
 
+    def declared_type_path(self, type_qn: str) -> str | None:
+        """A registered type's full name as another file writes it: the
+        package its file declares, then the types around it."""
+        owner = module_qn_for_entity(type_qn, self.module_qn_to_file_path)
+        if owner is None:
+            return None
+        return package_member(
+            self._declared_java_package(owner),
+            type_qn[len(owner) + len(cs.SEPARATOR_DOT) :],
+        )
+
+    def declared_methods(self, class_qn: str, method_name: str) -> list[str]:
+        """The overloads of `method_name` that `class_qn` itself declares."""
+        return [qn for _type, qn in self._methods_named(class_qn, method_name)]
+
     def _module_root(self, module_qn: str) -> ASTNode | None:
         # A repo file's parsed tree; the cache re-parses one it evicted.
         if (path := self.module_qn_to_file_path.get(module_qn)) is None or not (
