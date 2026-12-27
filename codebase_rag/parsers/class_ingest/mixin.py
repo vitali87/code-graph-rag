@@ -3,6 +3,7 @@ from __future__ import annotations
 from abc import abstractmethod
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Collection, Mapping, Sequence
+from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -547,13 +548,19 @@ class ClassIngestMixin:
     def _resolve_base_name(
         self, name: str, module_qn: str, language: cs.SupportedLanguage | None
     ) -> str | None:
-        return resolve_class_name(
-            name,
-            module_qn,
-            self.import_processor,
-            self.function_registry,
-            kinds=bt.base_target_kinds(language),
-        )
+        # A deferred base resolves after every file is read, when no file's
+        # language holds: its simple name must still reach none of another
+        # family's types (issue #4316).
+        with (
+            self.function_registry.in_language(language) if language else nullcontext()
+        ):
+            return resolve_class_name(
+                name,
+                module_qn,
+                self.import_processor,
+                self.function_registry,
+                kinds=bt.base_target_kinds(language),
+            )
 
     def _resolve_rust_trait_qn(
         self, path: str, name: str, module_qn: str

@@ -153,3 +153,64 @@ def test_a_sync_keeps_the_languages_apart_as_a_fresh_index_does(
     assert _greeter_edges(store) == set()
     synced, clean = _snapshot(store), _snapshot(_index(root))
     assert synced == clean, _diff(synced, clean)
+
+
+# (the subclass's language, its file, its text)
+SUBCLASSES = {
+    "csharp": (L.CSHARP, "app/Loud.cs", "class Loud : Greeter {\n}\n"),
+    "dart": (L.DART, "app/loud.dart", "class Loud extends Greeter {}\n"),
+    "java": (L.JAVA, "app/Loud.java", "class Loud extends Greeter {\n}\n"),
+    "python": (L.PYTHON, "app/loud.py", "class Loud(Greeter):\n    pass\n"),
+    "scala": (L.SCALA, "app/Loud.scala", "class Loud extends Greeter {\n}\n"),
+}
+# (languages, the subclass's key, the base's file, its text)
+OWN_BASES = {
+    "csharp": ((L.CSHARP, L.CPP), "csharp", "zlib/Greeter.cs", CS_TYPE),
+    "dart": ((L.DART, L.CPP), "dart", "zlib/greeter.dart", DART_TYPE),
+    "scala-to-java": (
+        (L.SCALA, L.JAVA, L.CPP),
+        "scala",
+        "zlib/Greeter.java",
+        JAVA_TYPE,
+    ),
+}
+
+
+def _base_files(store: _StatefulIngestor) -> set[str]:
+    """The files declaring the project types that `Loud` derives from; a base
+    the project does not declare is an external node, not one of them."""
+    paths = {
+        str(uid): (props or {}).get(cs.KEY_PATH)
+        for (_, uid), props in store.nodes.items()
+    }
+    return {
+        str(path)
+        for (_, child, rel, label, parent, _site) in store.keyed_edges
+        if rel in {R.INHERITS, R.IMPLEMENTS}
+        and label != cs.NodeLabel.EXTERNAL_MODULE
+        and str(child).endswith(".Loud")
+        and (path := paths.get(str(parent))) is not None
+    }
+
+
+@pytest.mark.parametrize("name", SUBCLASSES)
+def test_a_base_name_reaches_no_type_of_an_unrelated_language(
+    temp_repo: Path, name: str
+) -> None:
+    language, path, text = SUBCLASSES[name]
+    _need(language, L.CPP)
+    root = temp_repo / PROJECT
+    _materialise(root, {**CPP, path: text})
+
+    assert _base_files(_index(root)) == set()
+
+
+@pytest.mark.parametrize("name", OWN_BASES)
+def test_a_base_name_still_reaches_its_own_family(temp_repo: Path, name: str) -> None:
+    languages, subclass, declared_in, base = OWN_BASES[name]
+    _need(*languages)
+    _, path, text = SUBCLASSES[subclass]
+    root = temp_repo / PROJECT
+    _materialise(root, {**CPP, path: text, declared_in: base})
+
+    assert _base_files(_index(root)) == {declared_in}
