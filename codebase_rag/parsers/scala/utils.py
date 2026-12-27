@@ -255,11 +255,22 @@ def _class_members(
                 aliases[key] = (node.start_byte, target)
             continue
         key = cs.SEPARATOR_DOT.join(path)
-        if node.type in _DEF_TYPES:
+        if node.type in _DEF_TYPES and not _in_anonymous_class(node):
             _add_result(node, key, results, ambiguous)
         if bases := _written_bases(node):
             found.setdefault(key, ScalaClassBases(node.start_byte, bases))
     return found, results, aliases
+
+
+def _in_anonymous_class(node: Node) -> bool:
+    # `new Show[A] { def show(x: A) = "" }` adds no name of its own, so what it
+    # defines looks like a member of the scope around it.
+    current = node.parent
+    while current is not None and current.type not in cs.SCALA_QN_SCOPE_TYPES:
+        if current.type == cs.TS_SCALA_INSTANCE_EXPRESSION:
+            return True
+        current = current.parent
+    return False
 
 
 def _add_result(

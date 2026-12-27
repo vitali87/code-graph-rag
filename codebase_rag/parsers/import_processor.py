@@ -6153,15 +6153,19 @@ class ImportProcessor:
         return None
 
     def _scala_wildcard_member(self, mapping: dict[str, str], name: str) -> str | None:
-        # The first wildcard import whose package or object registers `name`.
-        registry = self.function_registry
-        if registry is None:
-            return None
+        # The first wildcard import whose package or object declares `name`.
         for key, imported in mapping.items():
-            candidate = f"{imported}{cs.SEPARATOR_DOT}{name}"
-            if key.startswith(cs.SCALA_WILDCARD_PREFIX) and candidate in registry:
+            if key.startswith(cs.SCALA_WILDCARD_PREFIX) and self._scala_declares(
+                candidate := f"{imported}{cs.SEPARATOR_DOT}{name}"
+            ):
                 return candidate
         return None
+
+    def _scala_declares(self, qn: str) -> bool:
+        # An alias is no definition of its own, so no node has its name.
+        return (
+            self.function_registry is not None and qn in self.function_registry
+        ) or any(self.scala_alias(qn, is_object=value) for value in (True, False))
 
     def scala_method_result(self, module_qn: str, method_qn: str) -> str | None:
         # Read the return annotation through the declaring package block's

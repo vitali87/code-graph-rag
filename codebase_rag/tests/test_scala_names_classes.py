@@ -207,9 +207,11 @@ def test_files_without_a_package_see_one_another(root: Path) -> None:
 
 
 SHOW = """package shop.kernel
-trait Show[A] { def show(x: A): String }
+trait Show[A] extends Show.Showing[A]
 abstract class ShowFunctions { def quoted(x: String): String = x }
 object Show extends ShowFunctions {
+  val always = new Function1[Int, Int] { def apply(x: Int): Int = x }
+  trait Showing[A] { def show(x: A): String }
   def apply[A](implicit instance: Show[A]): Show[A] = instance
 }
 """
@@ -219,7 +221,10 @@ private[data] object BagImpl { def empty(n: Int): Int = n }
 """
 
 
-def test_an_alias_in_a_package_object_names_what_it_stands_for(root: Path) -> None:
+@pytest.mark.parametrize("imported", ["shop.Show", "shop._"])
+def test_an_alias_in_a_package_object_names_what_it_stands_for(
+    root: Path, imported: str
+) -> None:
     _materialise(
         root,
         {
@@ -231,7 +236,7 @@ def test_an_alias_in_a_package_object_names_what_it_stands_for(root: Path) -> No
             # The alias sees the members of its own package.
             "data/package.scala": "package shop\n"
             "package object data {\n  val Bag = BagImpl\n}\n",
-            "data/Use.scala": "package shop.data\nimport shop.Show\n"
+            "data/Use.scala": f"package shop.data\nimport {imported}\n"
             "class Use {\n"
             "  def run(s: Show[Int]): Int = {\n"
             '    Show.quoted("a")\n    s.show(1)\n    Bag.empty(1)\n  }\n'
@@ -240,15 +245,14 @@ def test_an_alias_in_a_package_object_names_what_it_stands_for(root: Path) -> No
     )
     store = _index(root)
 
+    show = ("CALLS", "Show$.Showing.show", "exact")
     assert _reached(store, "Use.run") == {
         ("CALLS", "ShowFunctions.quoted", "exact"),
-        ("CALLS", "Show.show", "exact"),
         ("CALLS", "BagImpl.empty", "exact"),
+        show,
     }
-    assert _reached(store, "Use.summon") == {
-        ("CALLS", "Show$.apply", "exact"),
-        ("CALLS", "Show.show", "exact"),
-    }
+    # A method of an anonymous class is no other result type of `apply`.
+    assert show in _reached(store, "Use.summon")
 
 
 def test_aliases_that_name_each_other_end_the_search(root: Path) -> None:

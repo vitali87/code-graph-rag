@@ -11754,8 +11754,8 @@ class CallResolver:
         return order
 
     def _scala_parents(self, class_qn: str) -> list[str]:
-        # A base that is a Java class keeps the path a Scala file imports it
-        # by, which is no name in the graph.
+        # A base that is a Java class, or nested in an object, keeps the path
+        # a Scala file writes it by, which is no name in the graph.
         bases = self.class_inheritance.get(class_qn, [])
         if all(base in self.function_registry for base in bases):
             return bases
@@ -11767,7 +11767,7 @@ class CallResolver:
         return [
             base
             if base in self.function_registry
-            else self._scala_java_class(base, module_qn, None) or base
+            else self.scala_class_qn(base, module_qn) or base
             for base in bases
         ]
 
