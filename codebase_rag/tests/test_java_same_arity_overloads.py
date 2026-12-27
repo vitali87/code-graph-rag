@@ -503,6 +503,44 @@ public class Scoped {
 }
 """
 
+VALIDATE = """package com.acme;
+
+import java.util.function.Supplier;
+
+public final class Validate {
+  static <T extends CharSequence> T notEmpty(T s) { return s; }
+  static <T extends CharSequence> T notEmpty(T s, String msg, Object... values) { return s; }
+  static void isTrue(boolean b) {}
+  static void isTrue(boolean b, Supplier<String> message) {}
+  static void isTrue(boolean b, String message, Object... values) {}
+  static void emit(String value) {}
+  static void emit(String value, Object... rest) {}
+  static void pick(Object value) {}
+  static void pick(String... values) {}
+  static void numbers(String s, int... values) {}
+  static void numbers(String s, String... values) {}
+}
+"""
+
+USE = """package com.acme;
+
+public class Use {
+  static final String MSG = "bad %d of %d";
+  String one(String s) { return Validate.notEmpty(s); }
+  String two(String s) { return Validate.notEmpty(s, "empty"); }
+  void plain(int x) { Validate.isTrue(x > 0, "bad"); }
+  void formatted(int x) { Validate.isTrue(x > 0, "bad %d", x); }
+  void several(int x, int y) { Validate.isTrue(x > y, MSG, x, y); }
+  void array(int x) { Validate.isTrue(x > 0, "bad %d", new Object[]{x}); }
+  void nullable() { Validate.isTrue(true, "bad", null); }
+  void hidden(int x) { Validate.emit("value " + x); }
+  void fixed() { Validate.pick("one"); }
+  void spread() { Validate.pick(); }
+  void packed(String[] items) { Validate.pick(items); }
+  void typed() { Validate.numbers("name", 1, 2, 3); }
+}
+"""
+
 FILES = {
     "Names.java": NAMES,
     "Ext.java": EXT,
@@ -518,6 +556,8 @@ FILES = {
     "ArrayTypeName.java": ARRAY_TYPE_NAME,
     "Twins.java": TWINS,
     "Varargs.java": VARARGS,
+    "Validate.java": VALIDATE,
+    "Use.java": USE,
     "Generic.java": GENERIC,
     "Faults.java": FAULTS,
     "ArrayCast.java": ARRAY_CAST,
@@ -800,4 +840,31 @@ def test_exact_override_and_negative_overload_guards(
     assert "Hier.Stranger.conv(Square,int)" not in all_callees
     assert _callees(calls, "Varargs.Varargs.viaBuilder(StringBuilder)") == {
         "Varargs.Varargs.put(CharSequence)": cs.EdgeResolution.EXACT
+    }
+
+
+@pytest.mark.parametrize(
+    ("caller", "target"),
+    [
+        ("one(String)", "notEmpty(T)"),
+        ("two(String)", "notEmpty(T,String,Object...)"),
+        ("plain(int)", "isTrue(boolean,String,Object...)"),
+        ("formatted(int)", "isTrue(boolean,String,Object...)"),
+        ("several(int,int)", "isTrue(boolean,String,Object...)"),
+        ("array(int)", "isTrue(boolean,String,Object...)"),
+        ("nullable()", "isTrue(boolean,String,Object...)"),
+        ("hidden(int)", "emit(String)"),
+        ("fixed()", "pick(Object)"),
+        ("spread()", "pick(String...)"),
+        ("packed(String[])", "pick(String...)"),
+        ("typed()", "numbers(String,int...)"),
+    ],
+)
+def test_varargs_overload_arity(
+    calls: dict[str, dict[str, str]],
+    caller: str,
+    target: str,
+) -> None:
+    assert _callees(calls, f"Use.Use.{caller}") == {
+        f"Validate.Validate.{target}": cs.EdgeResolution.EXACT
     }
