@@ -11385,6 +11385,15 @@ class CallResolver:
             )
         ) is not None:
             current_type, parts = folded
+        elif (
+            language == cs.SupportedLanguage.PYTHON
+            and local_var_types
+            and len(parts) > 1
+            and (attribute := local_var_types.get(cs.SEPARATOR_DOT.join(parts[:2])))
+        ):
+            # `self.output` can be typed directly, even when `self` is
+            # absent from the local map.
+            current_type, parts = attribute, parts[1:]
         elif local_var_types:
             current_type = local_var_types.get(base)
         else:
@@ -11408,8 +11417,13 @@ class CallResolver:
                 ):
                     return result
         for part in parts[1:]:
-            if not current_type or cs.CHAR_PAREN_OPEN not in part:
+            if not current_type:
                 return None
+            if cs.CHAR_PAREN_OPEN not in part:
+                current_type = self._chain_field_type(
+                    current_type, part, module_qn, language
+                )
+                continue
             method = part.split(cs.CHAR_PAREN_OPEN, 1)[0]
             if language == cs.SupportedLanguage.DART:
                 current_type = self._dart_member_return_type(
@@ -11432,6 +11446,24 @@ class CallResolver:
                     returned = self._rust_module_path_type(returned, scope) or returned
             current_type = returned
         return current_type
+
+    def _chain_field_type(
+        self,
+        receiver: str,
+        field: str,
+        module_qn: str,
+        language: cs.SupportedLanguage | None,
+    ) -> str | None:
+        if language == cs.SupportedLanguage.PYTHON:
+            owner = self._chain_class_qn(receiver, module_qn)
+            python = self.type_inference.python_type_inference
+            return python._class_member_types_by_qn(owner).get(field)
+        if language == cs.SupportedLanguage.DART:
+            owner = self.resolve_dart_written_type(receiver, module_qn)
+            field_type = self.type_inference.class_field_types.get(owner, {}).get(field)
+            if field_type:
+                return self._field_type_class_qn(field_type, owner, module_qn)
+        return None
 
     def _member_hop_type(
         self,
@@ -11459,6 +11491,11 @@ class CallResolver:
         class_qn = self._chain_class_qn(
             receiver_type, module_qn, _rust_caller(language, caller_qn)
         )
+        if language == cs.SupportedLanguage.PYTHON:
+            python = self.type_inference.python_type_inference
+            return python._get_method_return_type_from_ast(
+                f"{class_qn}{cs.SEPARATOR_DOT}{method}"
+            )
         return self._hop_return_type(
             f"{class_qn}{cs.SEPARATOR_DOT}{method}", language, False, class_qn
         )
@@ -12302,6 +12339,18 @@ class CallResolver:
             # #3240).
             receiver=receiver,
         )
+        if (
+            language == cs.SupportedLanguage.PYTHON
+            and resolved is not None
+            and resolved[0] == cs.NodeLabel.CLASS
+        ):
+            # A conditional def can replace the class with a factory.
+            # Use the same live bindings as a call assigned to a local.
+            python = self.type_inference.python_type_inference
+            name = qn_markers.strip_dup_marker(resolved[1])
+            if kinds := python._class_and_def_twins(name):
+                return python._live_binding_type(name, kinds)
+            return resolved[1]
         if resolved is not None and (
             return_qn := self._resolve_factory_return_type(
                 resolved[1], module_qn, language
