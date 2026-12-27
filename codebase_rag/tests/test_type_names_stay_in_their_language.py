@@ -214,3 +214,49 @@ def test_a_base_name_still_reaches_its_own_family(temp_repo: Path, name: str) ->
     _materialise(root, {**CPP, path: text, declared_in: base})
 
     assert _base_files(_index(root)) == {declared_in}
+
+
+# `app.h` declares its class as `proj.app.Greeter`, the name a type of the
+# package around every file in `app/` would have.
+CPP_AS_PACKAGE = {"app.h": CPP_TYPE}
+
+
+@pytest.mark.parametrize("name", FOREIGN)
+def test_a_type_name_reaches_no_enclosing_type_of_an_unrelated_language(
+    temp_repo: Path, name: str
+) -> None:
+    language, path, text = FOREIGN[name]
+    _need(language, L.CPP)
+    root = temp_repo / PROJECT
+    _materialise(root, {**CPP_AS_PACKAGE, path: text})
+    store = _index(root)
+
+    assert (str(cs.NodeLabel.CLASS), f"{PROJECT}.app.Greeter") in {
+        (str(label), str(uid)) for label, uid in store.nodes
+    }
+    assert _greeter_edges(store) == set()
+
+
+@pytest.mark.parametrize("name", SUBCLASSES)
+def test_a_base_name_reaches_no_enclosing_type_of_an_unrelated_language(
+    temp_repo: Path, name: str
+) -> None:
+    language, path, text = SUBCLASSES[name]
+    _need(language, L.CPP)
+    root = temp_repo / PROJECT
+    _materialise(root, {**CPP_AS_PACKAGE, path: text})
+
+    assert _base_files(_index(root)) == set()
+
+
+@pytest.mark.parametrize("name", OWN_BASES)
+def test_a_base_name_passes_over_an_enclosing_type_of_another_language(
+    temp_repo: Path, name: str
+) -> None:
+    languages, subclass, declared_in, base = OWN_BASES[name]
+    _need(*languages)
+    _, path, text = SUBCLASSES[subclass]
+    root = temp_repo / PROJECT
+    _materialise(root, {**CPP_AS_PACKAGE, path: text, declared_in: base})
+
+    assert _base_files(_index(root)) == {declared_in}

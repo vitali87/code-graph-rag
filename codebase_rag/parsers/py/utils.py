@@ -301,11 +301,15 @@ def resolve_class_name(
     )
 
 
-def _is_wanted_kind(
+def _is_wanted_type(
     qualified_name: str,
     function_registry: FunctionRegistryTrieProtocol,
     kinds: frozenset[NodeType] | None,
 ) -> bool:
+    # A C++ header `app.h` names its class as the package `app/` would, so a
+    # name found must also be one the module's language can write (issue #4316).
+    if not function_registry.is_nameable(qualified_name):
+        return False
     if kinds is None:
         return qualified_name in function_registry
     return function_registry.get(qualified_name) in kinds
@@ -444,13 +448,13 @@ def _class_in_module_or_enclosing_package(
     kinds: frozenset[NodeType] | None = None,
 ) -> str | None:
     same_module_qn = f"{module_qn}.{class_name}"
-    if _is_wanted_kind(same_module_qn, function_registry, kinds):
+    if _is_wanted_type(same_module_qn, function_registry, kinds):
         return same_module_qn
     module_parts = module_qn.split(SEPARATOR_DOT)
     for i in range(len(module_parts) - 1, 0, -1):
         parent_module = SEPARATOR_DOT.join(module_parts[:i])
         potential_qn = f"{parent_module}.{class_name}"
-        if _is_wanted_kind(potential_qn, function_registry, kinds):
+        if _is_wanted_type(potential_qn, function_registry, kinds):
             return potential_qn
     return None
 
