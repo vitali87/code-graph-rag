@@ -10,6 +10,7 @@ from ...types_defs import (
     FunctionLocation,
     FunctionRegistryTrieProtocol,
     FunctionSpanKey,
+    JavaSupertypes,
     LanguageQueries,
     SimpleNameLookup,
     SpanBinding,
@@ -168,6 +169,9 @@ class JavaTypeInferenceEngine(
         "_class_methods",
         "_supertype_walks",
         "_return_types",
+        "_candidate_variables",
+        "_candidate_parameters",
+        "_spread_supertypes",
         "_declared_fqns",
     )
 
@@ -237,6 +241,9 @@ class JavaTypeInferenceEngine(
         # {(class qn, method, parameter types): its return type, or None}.
         # Kafka's client module asks for 4,352 of them 144,687 times.
         self._return_types: dict[tuple[str, str, tuple[str, ...]], str | None] = {}
+        self._candidate_variables: dict[str, frozenset[str]] = {}
+        self._candidate_parameters: dict[str, tuple[str | None, ...]] = {}
+        self._spread_supertypes: dict[str, JavaSupertypes] = {}
 
         self._fqn_to_module_qn: dict[str, list[str]] = self._build_fqn_lookup_map()
 
@@ -248,6 +255,9 @@ class JavaTypeInferenceEngine(
         self._class_methods.clear()
         self._supertype_walks.clear()
         self._return_types.clear()
+        self._candidate_variables.clear()
+        self._candidate_parameters.clear()
+        self._spread_supertypes.clear()
 
     def resolve_java_call_site(
         self, call_node: ASTNode, module_qn: str

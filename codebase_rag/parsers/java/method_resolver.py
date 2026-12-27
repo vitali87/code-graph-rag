@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from abc import abstractmethod
-from collections.abc import Iterable, Mapping, Sequence
-from functools import cached_property
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from functools import cached_property, lru_cache
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -57,6 +57,9 @@ _JAVA_FULLY_DECLARED_TYPES = frozenset(
     {cs.TS_CLASS_DECLARATION, cs.TS_INTERFACE_DECLARATION}
 )
 _NO_SUPERTYPES = JavaSupertypes({}, frozenset())
+# A call weighs every overload of its name, so the same signatures are taken
+# apart again and again.
+_TYPE_TEXT_CACHE_SIZE = 1 << 14
 
 
 def java_signature_accepts(qn: str, arg_count: int) -> bool:
@@ -75,23 +78,25 @@ def java_signature_accepts(qn: str, arg_count: int) -> bool:
     return arg_count == arity
 
 
-def _java_param_type_names(qn: str) -> list[str]:
+@lru_cache(maxsize=_TYPE_TEXT_CACHE_SIZE)
+def _java_param_type_names(qn: str) -> tuple[str, ...]:
     # Simple parameter type names from a signatured method qn
     # (`isX(Class<?>,String)` -> ['Class', 'String']): generics and package/scope
     # stripped so they compare with inferred argument-type simple names.
-    return [_simple_type_name(p) for p in _java_param_type_texts(qn)]
+    return tuple(_simple_type_name(p) for p in _java_param_type_texts(qn))
 
 
-def _java_param_type_texts(qn: str) -> list[str]:
+@lru_cache(maxsize=_TYPE_TEXT_CACHE_SIZE)
+def _java_param_type_texts(qn: str) -> tuple[str, ...]:
     # The parameter types of a signatured method qn as written; only depth-0
     # commas separate them (`m(Map<K, V>,int)` -> ['Map<K, V>', 'int']).
     open_idx = qn.find(cs.CHAR_PAREN_OPEN)
     close_idx = qn.rfind(cs.CHAR_PAREN_CLOSE)
     if open_idx < 0 or close_idx <= open_idx:
-        return []
+        return ()
     inner = qn[open_idx + 1 : close_idx]
     if not inner.strip():
-        return []
+        return ()
     parts: list[str] = []
     depth = 0
     cur = ""
@@ -108,9 +113,10 @@ def _java_param_type_texts(qn: str) -> list[str]:
         else:
             cur += ch
     parts.append(cur)
-    return [p.strip() for p in parts]
+    return tuple(p.strip() for p in parts)
 
 
+@lru_cache(maxsize=_TYPE_TEXT_CACHE_SIZE)
 def _simple_type_name(type_text: str) -> str:
     # Type arguments go and array dimensions stay: `List<String>[]` is an
     # array, which no `List` parameter takes. A varargs `pkg.T...` reads
@@ -128,6 +134,7 @@ def _erase_type_arguments(type_text: str) -> str:
     return strip_angle_type_arguments(type_text, strip_whitespace=True)
 
 
+@lru_cache(maxsize=_TYPE_TEXT_CACHE_SIZE)
 def _element_type_text(type_text: str) -> str:
     # What an array or varargs type holds (`pkg.Shape[][]` -> `pkg.Shape`).
     text = _erase_type_arguments(type_text).removesuffix(cs.JAVA_VARARGS_SUFFIX)
@@ -163,7 +170,7 @@ def _call_parameters(
 ) -> list[str]:
     # A spread parameter occupies zero or more argument positions. With
     # one array (or null) it can instead take the array directly.
-    params = _java_param_type_names(qn)
+    params = list(_java_param_type_names(qn))
     if not params or not params[-1].endswith(cs.JAVA_VARARGS_SUFFIX):
         return params
     count = len(arg_types) - len(params) + 1
@@ -555,7 +562,7 @@ def _best_overloads(
     # Even with no types, emit(String, Object...) cannot win at one
     # argument beside emit(String). Every applicable prefix is already
     # covered by the earlier fixed-arity phase.
-    signatures = {m: tuple(_java_param_type_texts(m[1])) for m in candidates}
+    signatures = {m: _java_param_type_texts(m[1]) for m in candidates}
     fixed = {s for s in signatures.values() if len(s) == arg_count}
     return _without_wider_tails(
         [
@@ -763,6 +770,10 @@ class JavaMethodResolverMixin:
     # in, by the picked method: the call's ties come from the same family.
     _family_picks: dict[str, list[tuple[str, str]]]
     _return_types: dict[tuple[str, str, tuple[str, ...]], str | None]
+    # What ranking an overload reads from its declaration, by its qn.
+    _candidate_variables: dict[str, frozenset[str]]
+    _candidate_parameters: dict[str, tuple[str | None, ...]]
+    _spread_supertypes: dict[str, JavaSupertypes]
     _class_methods: dict[str, dict[str, list[tuple[str, str]]]]
 
     @abstractmethod
@@ -1497,7 +1508,7 @@ class JavaMethodResolverMixin:
         while current and current not in seen:
             seen.add(current)
             declared = [
-                (entry, tuple(_java_param_type_names(entry[1])))
+                (entry, _java_param_type_names(entry[1]))
                 for entry in self._methods_named(current, method_name)
             ]
             family.extend(
@@ -1660,10 +1671,24 @@ class JavaMethodResolverMixin:
     @property
     def _candidate_lookups(self) -> JavaCandidateLookups:
         return JavaCandidateLookups(
-            self._java_type_variables,
-            self._qualified_parameter_types,
-            self._tail_supertypes,
+            self._memoized(self._candidate_variables, self._java_type_variables),
+            self._memoized(self._candidate_parameters, self._qualified_parameter_types),
+            self._memoized(self._spread_supertypes, self._tail_supertypes),
         )
+
+    @staticmethod
+    def _memoized[T](
+        known: dict[str, T], read: Callable[[str], T]
+    ) -> Callable[[str], T]:
+        # An overload is a candidate of every call of its name, and each read
+        # walks the declaring class: commons-lang's `assertEquals` calls spent
+        # most of its index time there.
+        def lookup(method_qn: str) -> T:
+            if method_qn not in known:
+                known[method_qn] = read(method_qn)
+            return known[method_qn]
+
+        return lookup
 
     def _tail_supertypes(self, method_qn: str) -> JavaSupertypes:
         class_qn = method_qn.split(cs.CHAR_PAREN_OPEN, 1)[0].rpartition(
@@ -1848,12 +1873,10 @@ class JavaMethodResolverMixin:
         for member in members:
             if member.type not in cs.JAVA_METHOD_NODE_TYPES:
                 continue
-            info = extract_method_info(member)
-            if (
-                info[cs.KEY_NAME] == name
-                and [_simple_type_name(text) for text in info[cs.KEY_PARAMETERS]]
-                == params
-            ):
+            if safe_decode_text(member.child_by_field_name(cs.FIELD_NAME)) != name:
+                continue
+            written = extract_method_info(member)[cs.KEY_PARAMETERS]
+            if tuple(map(_simple_type_name, written)) == params:
                 return member
         return None
 
@@ -2315,7 +2338,7 @@ class JavaMethodResolverMixin:
         # may declare different return types, and a name-only lookup would type
         # the chain from whichever one is declared first.
         return self._find_method_return_type(
-            class_qn, method_name, tuple(_java_param_type_names(method_qn))
+            class_qn, method_name, _java_param_type_names(method_qn)
         )
 
     def _value_receiver_type(
