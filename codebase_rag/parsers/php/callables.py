@@ -48,6 +48,15 @@ _VALUE_WALK_STOP = frozenset(
         cs.TS_PHP_ANONYMOUS_CLASS,
     }
 )
+# The literals `callable_array` and `string_callable` read. Asked first: whether
+# a node is a value is read off its parents, which costs more than its type.
+_CALLABLE_VALUES = frozenset(
+    {
+        cs.TS_PHP_ARRAY_CREATION_EXPRESSION,
+        cs.TS_STRING,
+        cs.TS_PHP_ENCAPSED_STRING,
+    }
+)
 _SINGLE_ESCAPES = {"\\": "\\", "'": "'"}
 _DOUBLE_ESCAPES = {
     "\\": "\\",
@@ -61,6 +70,10 @@ _DOUBLE_ESCAPES = {
 
 def value_walk_stop(node_type: str) -> bool:
     return node_type in _VALUE_WALK_STOP
+
+
+def may_be_callable(node_type: str) -> bool:
+    return node_type in _CALLABLE_VALUES
 
 
 class _ParamClass(NamedTuple):

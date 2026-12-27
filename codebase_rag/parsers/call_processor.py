@@ -2842,6 +2842,13 @@ class _JsTsProgramScan:
         return self.module_qn == module_qn and self.program == program
 
 
+class _JsTsReassignedKey(NamedTuple):
+    root: Node
+    function_types: tuple[str, ...]
+    class_types: tuple[str, ...]
+    include_invoked: bool
+
+
 class _JsWalkNode(NamedTuple):
     node: Node
     scope: _JsTsAccessorScope
@@ -3200,6 +3207,7 @@ class CallProcessor:
         "_py_flow_cache",
         "_py_assign_cache",
         "_js_ts_program_env_cache",
+        "_js_ts_reassigned_cache",
         "repo_path",
         "project_name",
         "module_qn_to_file_path",
@@ -3287,6 +3295,11 @@ class CallProcessor:
         # (declarations + reassignments), avoiding O(N^2) program scans across
         # top-level functions in the same file.
         self._js_ts_program_env_cache: _JsTsProgramScan | None = None
+        # `_js_ts_reassigned_names` for the file being processed. Every caller
+        # asks again for the blocks around it, and a test file's one `describe`
+        # block holds hundreds of callers. A key holds its node, and so its
+        # tree, so an answer never passes to another tree's node.
+        self._js_ts_reassigned_cache: dict[_JsTsReassignedKey, frozenset[str]] = {}
         self.repo_path = repo_path
         self.project_name = project_name
         # Dispatchers that name their callee in a string argument, declared in
@@ -3933,6 +3946,7 @@ class CallProcessor:
         # A re-parsed factory may construct something else now.
         self._js_factory_classes = {}
         self._js_ts_program_env_cache = None
+        self._js_ts_reassigned_cache = {}
         # The C# per-class member index (issue #2453) is read off the
         # registry, which a re-parse just changed.
         if (csharp := self._resolver.type_inference._csharp_type_inference) is not None:
@@ -3970,6 +3984,7 @@ class CallProcessor:
         self._field_call_names[file_path] = set()
         self._call_file = file_path
         self._js_ts_program_env_cache = None
+        self._js_ts_reassigned_cache = {}
 
         module_qn: str | None = None
         try:
@@ -17981,8 +17996,11 @@ class CallProcessor:
         class_types: tuple[str, ...],
         *,
         include_invoked: bool = False,
-    ) -> set[str]:
+    ) -> frozenset[str]:
         """Identifiers reassigned inside `root` (and optionally invoked callbacks)."""
+        key = _JsTsReassignedKey(root, function_types, class_types, include_invoked)
+        if (known := self._js_ts_reassigned_cache.get(key)) is not None:
+            return known
         reassigned: set[str] = set()
         stack: list[tuple[Node, frozenset[str]]] = [(root, frozenset())]
         while stack:
@@ -17998,7 +18016,8 @@ class CallProcessor:
                 )
             for child in cur.named_children:
                 stack.append((child, shadowed))
-        return reassigned
+        found = self._js_ts_reassigned_cache[key] = frozenset(reassigned)
+        return found
 
     def _js_ts_program_scan(self, program: Node, module_qn: str) -> _JsTsProgramScan:
         scan = self._js_ts_program_env_cache
