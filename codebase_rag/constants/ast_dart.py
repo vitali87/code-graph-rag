@@ -107,6 +107,11 @@ DART_NESTED_SCOPE_NODE_TYPES = frozenset(
     }
 )
 TS_DART_INITIALIZED_IDENTIFIER_LIST = "initialized_identifier_list"
+DART_FIELD_LIST_TYPES = frozenset(
+    {TS_DART_INITIALIZED_IDENTIFIER_LIST, TS_DART_STATIC_FINAL_DECLARATION_LIST}
+)
+TS_DART_FIELD_INITIALIZER = "field_initializer"
+TS_DART_SUPER_FORMAL_PARAMETER = "super_formal_parameter"
 TS_DART_INITIALIZED_IDENTIFIER = "initialized_identifier"
 TS_DART_INITIALIZED_VARIABLE_DEFINITION = "initialized_variable_definition"
 TS_DART_FORMAL_PARAMETER = "formal_parameter"

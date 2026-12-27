@@ -802,6 +802,9 @@ def _tearoff_operands(node: Node) -> list[Node]:
         return node.children_by_field_name(cs.FIELD_VALUE)
     if node.type == cs.TS_DART_FOR_ELEMENT:
         return node.children_by_field_name(cs.FIELD_BODY)
+    if node.type == cs.TS_DART_FIELD_INITIALIZER:
+        # `handler = value` or `this.handler = value`, without fields.
+        return [c for c in node.named_children if c.type != cs.TS_THIS][1:]
     if node.type in (cs.TS_PY_CONDITIONAL_EXPRESSION, cs.TS_DART_IF_ELEMENT):
         return node.children_by_field_name(
             cs.FIELD_CONSEQUENCE
@@ -814,22 +817,56 @@ def _tearoff_operands(node: Node) -> list[Node]:
     return []
 
 
+# What a member's own walk reads, so the walk of the scope around it does not.
+_MEMBER_CODE = (
+    cs.DART_SIGNATURE_TYPES
+    | cs.DART_CONSTRUCTOR_CLAUSE_TYPES
+    | {cs.TS_DART_FUNCTION_BODY}
+)
+
+
+def dart_own_field_names(node: Node) -> frozenset[str]:
+    """The fields of the type around `node`, with or without a written type."""
+    owner: Node | None = node
+    while owner is not None and owner.type not in cs.DART_TYPE_DECLARATION_NODE_TYPES:
+        owner = owner.parent
+    entries = (
+        entry
+        for body in (owner.named_children if owner is not None else ())
+        for member in body.named_children
+        if member.type == cs.TS_DART_DECLARATION
+        for names in member.named_children
+        if names.type in cs.DART_FIELD_LIST_TYPES
+        for entry in names.named_children
+    )
+    return frozenset(filter(None, map(_first_identifier_text, entries)))
+
+
+def dart_super_parameter_names(signature: Node) -> Iterator[str]:
+    """The `super.name` parameters, in scope in the initializers alone."""
+    for node in _walk_named(signature):
+        if node.type == cs.TS_DART_SUPER_FORMAL_PARAMETER and (
+            name := _first_identifier_text(node)
+        ):
+            yield name
+
+
 def dart_tearoff_values(scope: Node, body: Node | None) -> Iterator[tuple[Node, str]]:
     """Yield the terminal name of a value chain, excluding invocations."""
-    # A default lives in the signature, a return in its sibling body.
+    # A default lives in the signature, a return in its sibling body, and a
+    # constructor's `: super(value)` between the two.
     initializer = (
         scope.type == cs.TS_DART_PROGRAM
         or scope.type in cs.DART_TYPE_DECLARATION_NODE_TYPES
     )
-    stack = [scope] if body is None else [scope, body]
+    stack = [scope, *dart_constructor_clauses(scope)]
+    if body is not None:
+        stack.append(body)
     while stack:
         node = stack.pop()
         if node is not scope and node.type in cs.DART_TYPE_DECLARATION_NODE_TYPES:
             continue
-        if initializer and (
-            node.type in cs.DART_SIGNATURE_TYPES
-            or node.type == cs.TS_DART_FUNCTION_BODY
-        ):
+        if initializer and node.type in _MEMBER_CODE:
             continue
         stack.extend(node.named_children)
         values = _tearoff_operands(node)

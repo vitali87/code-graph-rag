@@ -12376,10 +12376,7 @@ class CallResolver:
         library = self.import_processor.dart_part_of.get(module_qn, module_qn)
         if not prefix:
             own = self._dart_library_units(library)
-            if any(
-                f"{unit}{cs.SEPARATOR_DOT}{name}" in self.function_registry
-                for unit in own
-            ):
+            if self._any_declares(own, name):
                 return self._unique_prefixed_definition(own, name)
         if name.startswith(cs.CHAR_UNDERSCORE):
             return None
@@ -12455,11 +12452,17 @@ class CallResolver:
     ) -> set[str]:
         """`visible` plus whatever the `frontier` libraries hand on through
         `export` / `part`, transitively; for a `name`, only through exports
-        whose `show` / `hide` clauses hand that name on."""
+        whose `show` / `hide` clauses hand that name on. A library's own
+        `name` hides the ones it exports."""
         exposed_by = self.import_processor.dart_exposed_libraries
         while frontier:
             library = frontier.pop()
-            for exposed in exposed_by.get(library, ()):
+            handed_on = exposed_by.get(library, ())
+            if name is not None and handed_on:
+                units = self._dart_library_units(library)
+                if self._any_declares(units, name):
+                    handed_on = units[1:]
+            for exposed in handed_on:
                 if exposed in visible or (
                     name is not None and not self._dart_hands_on(library, exposed, name)
                 ):
@@ -12467,6 +12470,12 @@ class CallResolver:
                 visible.add(exposed)
                 frontier.append(exposed)
         return visible
+
+    def _any_declares(self, units: list[str], name: str) -> bool:
+        return any(
+            f"{unit}{cs.SEPARATOR_DOT}{name}" in self.function_registry
+            for unit in units
+        )
 
     def _dart_hands_on(self, library: str, exposed: str, name: str) -> bool:
         # `export 'b.dart' hide Cart;` hands on b's names but `Cart` (Greptile,

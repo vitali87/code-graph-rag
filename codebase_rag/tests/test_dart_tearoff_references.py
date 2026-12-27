@@ -259,3 +259,73 @@ def test_stored_tearoffs_and_shadowing(tmp_path: Path) -> None:
         assert not _has(rels, f".Form.{caller}", CALLS, ".Form._cleanup")
     assert _has(rels, ".Form.update", REFERENCES, ".form.reset")
     assert not _has(rels, ".Form.store", REFERENCES, ".form.reset")
+
+
+_CONSTRUCTORS = """
+    void callback() {}
+    Object wrap(Object f) => f;
+    class Base { Base(Object x); }
+"""
+
+
+def test_constructor_initializers_own_their_tearoffs(tmp_path: Path) -> None:
+    source = f"""{_CONSTRUCTORS}
+        class Child extends Base {{ Child() : super(wrap(callback)); }}
+        class Bodied {{ Object h; Bodied() : h = callback {{ wrap(1); }} }}
+        class Named {{ Object h; Named.make() : this.h = callback; }}
+    """
+    rels = _run_rels(tmp_path, {"box.dart": source})
+    sources = {src for src, rel, _ in rels if rel == REFERENCES}
+    assert {src.partition(".box")[2] for src in sources} == {
+        ".Child.Child",
+        ".Bodied.Bodied",
+        ".Named.make",
+    }
+
+
+def test_constructor_parameters_hide_functions_in_initializers(tmp_path: Path) -> None:
+    source = f"""{_CONSTRUCTORS}
+        class Plain extends Base {{
+          Object h;
+          Plain(callback) : h = callback, super(callback) {{ wrap(callback); }}
+          Plain.up(super.callback) : h = callback;
+        }}
+        class Field {{
+          Object callback;
+          Field(this.callback) : assert(wrap(callback) == 1);
+        }}
+    """
+    rels = _run_rels(tmp_path, {"box.dart": source})
+    assert not [edge for edge in rels if edge[1] == REFERENCES]
+
+
+def test_inherited_tearoffs_and_untyped_fields(tmp_path: Path) -> None:
+    source = """
+        void schedule(Object f) {}
+        void reset() {}
+        void start() {}
+        class Base { void handle() {} void start() {} final reset = 0; }
+        class Child extends Base {
+          void run() { schedule(handle); }
+          void again() { schedule(this.handle); }
+          void lexical() { schedule(start); }
+          Object inherited() => reset;
+        }
+        class Form { final reset = 0; Object value() => reset; }
+        class Late { late final reset; Object value() => this.reset; }
+        class Fixed { static const reset = 3; final Object copy = reset; }
+        enum Mode { a; final reset = 1; Object value() => reset; }
+    """
+    rels = _run_rels(tmp_path, {"form.dart": source})
+    references = {
+        (src.partition(".form.")[2], dst.partition(".form.")[2])
+        for src, rel, dst in rels
+        if rel == REFERENCES
+    }
+    # A name written bare is the library's before it is an inherited one.
+    assert references == {
+        ("Child.run", "Base.handle"),
+        ("Child.again", "Base.handle"),
+        ("Child.lexical", "start"),
+        ("Child.inherited", "reset"),
+    }

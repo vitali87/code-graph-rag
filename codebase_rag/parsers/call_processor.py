@@ -7559,21 +7559,18 @@ class CallProcessor:
         body = dart_utils.dart_body_node(caller_node)
         shadows = None
         registry = self._resolver.function_registry
-        fields = self._resolver.type_inference.class_field_types.get(
-            class_context or "", {}
-        )
+        fields: frozenset[str] | None = None
         for site, name in dart_utils.dart_tearoff_values(caller_node, body):
+            if fields is None:
+                fields = dart_utils.dart_own_field_names(caller_node)
             if name in fields:
                 continue
             if site.type == cs.TS_DART_IDENTIFIER:
                 if shadows is None:
-                    shadows = self._dart_shadow_spans(
-                        caller_node,
-                        body or caller_node,
-                        skip_owned_members=caller_spec[0] == cs.NodeLabel.MODULE,
-                    )
+                    shadows = self._dart_tearoff_shadows(caller_node, body, caller_spec)
                 if any(lo <= site.start_byte < hi for lo, hi in shadows.get(name, ())):
                     continue
+            own = class_context is not None and cs.SEPARATOR_DOT not in name
             resolved = self._resolver.resolve_function_call(
                 name,
                 module_qn,
@@ -7583,6 +7580,7 @@ class CallProcessor:
                 cs.SupportedLanguage.DART,
                 call_point=site.start_byte,
                 require_bound_receiver=True,
+                receiver=cs.CallReceiver.SELF if own else cs.CallReceiver.OTHER,
             )
             if not resolved:
                 continue
@@ -7603,6 +7601,27 @@ class CallProcessor:
                 module_qn,
                 cs.SupportedLanguage.DART,
             )
+
+    def _dart_tearoff_shadows(
+        self, caller_node: Node, body: Node | None, caller_spec: tuple[str, str, str]
+    ) -> dict[str, list[tuple[int, int]]]:
+        spans = self._dart_shadow_spans(
+            caller_node,
+            body or caller_node,
+            skip_owned_members=caller_spec[0] == cs.NodeLabel.MODULE,
+        )
+        if (wrapper := caller_node.parent) and dart_utils.dart_constructor_clauses(
+            caller_node
+        ):
+            # A constructor's parameters are in scope in its initializers too,
+            # which its body does not hold.
+            for name, found in self._dart_shadow_spans(caller_node, wrapper).items():
+                spans.setdefault(name, []).extend(found)
+            for name in dart_utils.dart_super_parameter_names(caller_node):
+                spans.setdefault(name, []).append(
+                    (wrapper.start_byte, wrapper.end_byte)
+                )
+        return spans
 
     @_site_scoped
     def _ingest_dart_constructor_delegations(
