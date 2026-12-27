@@ -1009,15 +1009,32 @@ def _collect_preceding_declaration_names(
             _record_local_declarator(declarator, names, functions)
 
 
+def lambda_this_owner(node: Node) -> Node | None:
+    """The method whose object reaches a lambda through its capture list."""
+    current: Node | None = node
+    while current is not None:
+        if current.type == cs.CppNodeType.FUNCTION_DEFINITION:
+            return current
+        if current.type == cs.TS_CPP_LAMBDA_EXPRESSION and not any(
+            item.type in (cs.CppNodeType.THIS, cs.TS_CPP_LAMBDA_DEFAULT_CAPTURE)
+            for captures in current.named_children
+            if captures.type == cs.TS_CPP_LAMBDA_CAPTURE_SPECIFIER
+            for item in captures.named_children
+        ):
+            return None
+        current = current.parent
+    return None
+
+
 def _lambda_captures_by_default(lambda_node: Node, names: set[str]) -> bool:
     # Collect explicit capture names; True when a default capture
     # (`[=]` / `[&]`) is present, meaning every enclosing local is visible.
     has_default = False
     for child in lambda_node.children:
-        if child.type != "lambda_capture_specifier":
+        if child.type != cs.TS_CPP_LAMBDA_CAPTURE_SPECIFIER:
             continue
         for cap in child.children:
-            if cap.type == "lambda_default_capture":
+            if cap.type == cs.TS_CPP_LAMBDA_DEFAULT_CAPTURE:
                 has_default = True
             elif name := _lambda_capture_name(cap):
                 names.add(name)

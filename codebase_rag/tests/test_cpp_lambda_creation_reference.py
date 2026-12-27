@@ -172,3 +172,176 @@ def test_a_namespace_scope_lambda_is_still_defined_by_its_module(
         f"{PROJECT}.extra"
     }
     assert _incoming(extra, cs.RelationshipType.REFERENCES.value, leaf) == set()
+
+
+@pytest.mark.parametrize("capture", ["this", "*this", "&", "="])
+@pytest.mark.parametrize("outside", [False, True])
+def test_member_lambda_calls_its_base_and_is_invoked_by_local_name(
+    tmp_path: Path, capture: str, outside: bool
+) -> None:
+    body = f"{{ auto f = [{capture}] {{ dispatch(); }}; f(); }}"
+    source = "struct B { void dispatch() const {} };\nstruct D : B { void cap() " + (
+        "; };\nvoid D::cap() " + body if outside else body + " };"
+    )
+    store = _index(tmp_path, {"x.cpp": source})
+    (callback,) = {
+        str(edge[4])
+        for edge in store.keyed_edges
+        if edge[2] == cs.RelationshipType.DEFINES and ".lambda_" in str(edge[4])
+    }
+    calls = {
+        (str(edge[1]), str(edge[4]), store.props_for(edge).get(cs.KEY_RESOLUTION))
+        for edge in store.keyed_edges
+        if edge[2] == cs.RelationshipType.CALLS
+    }
+    assert calls == {
+        (f"{PROJECT}.x.D.cap", callback, cs.EdgeResolution.EXACT),
+        (callback, f"{PROJECT}.x.B.dispatch", cs.EdgeResolution.EXACT),
+    }
+
+
+def test_cpp_lambda_parameters_captures_and_locals_hide_the_member(
+    tmp_path: Path,
+) -> None:
+    store = _index(
+        tmp_path,
+        {
+            "x.cpp": """
+struct B { void dispatch() {} };
+struct D : B {
+    void cap(void (*dispatch)()) {
+        auto a = [](void (*dispatch)()) { dispatch(); };
+        auto b = [this](void (*dispatch)()) { dispatch(); };
+        auto c = [this, dispatch] { dispatch(); };
+        auto d = [=] { dispatch(); };
+        auto e = [this] { void (*dispatch)() = nullptr; dispatch(); };
+        a(dispatch); b(dispatch); c(); d();
+    }
+};
+"""
+        },
+    )
+    assert not _incoming(store, cs.RelationshipType.CALLS, "dispatch")
+
+
+def test_local_lambda_call_follows_the_innermost_declaration(tmp_path: Path) -> None:
+    store = _index(
+        tmp_path,
+        {
+            "x.cpp": """\
+void f() {}
+void run() {
+    f();
+    auto f = [] {};
+    { auto f = [] {}; f(); }
+    f();
+}
+"""
+        },
+    )
+    calls = {
+        store.props_for(edge)[cs.KEY_LINE]: str(edge[4])
+        for edge in store.keyed_edges
+        if edge[2] == cs.RelationshipType.CALLS and str(edge[1]).endswith(".run")
+    }
+    assert calls == {
+        3: f"{PROJECT}.x.f",
+        5: f"{PROJECT}.x.lambda_4_15",
+        6: f"{PROJECT}.x.lambda_3_13",
+    }
+
+
+def test_nested_lambda_owns_body_while_creator_runs_initializer(tmp_path: Path) -> None:
+    store = _index(
+        tmp_path,
+        {
+            "x.cpp": """\
+void setup() {}
+struct B { void dispatch() {} };
+struct D : B {
+    void cap(void (*dispatch)()) {
+        auto f = [this, x=(setup(), 1)] { auto inner = [&] { this->dispatch(); }; inner(); };
+        f();
+    }
+};
+"""
+        },
+    )
+    calls = {
+        (str(edge[1]), str(edge[4]))
+        for edge in store.keyed_edges
+        if edge[2] == cs.RelationshipType.CALLS
+    }
+    method = f"{PROJECT}.x.D.cap"
+    outer = f"{PROJECT}.x.lambda_4_17"
+    inner = f"{PROJECT}.x.lambda_4_55"
+    assert calls == {
+        (method, f"{PROJECT}.x.setup"),
+        (method, outer),
+        (outer, inner),
+        (inner, f"{PROJECT}.x.B.dispatch"),
+    }
+
+
+def test_captured_callable_object_keeps_its_type(tmp_path: Path) -> None:
+    store = _index(
+        tmp_path,
+        {
+            "x.cpp": """
+struct W { void operator()() {} };
+struct Other { void operator()() {} };
+void run(W& w) { auto f = [&w] { w(); }; f(); }
+"""
+        },
+    )
+    assert any(
+        ".lambda_" in str(edge[1])
+        and str(edge[4]) == f"{PROJECT}.x.W.{cs.CPP_OPERATOR_CALL_NAME}"
+        and edge[2] == cs.RelationshipType.CALLS
+        for edge in store.keyed_edges
+    )
+
+
+def test_captureless_lambda_can_call_base_static_method(tmp_path: Path) -> None:
+    store = _index(
+        tmp_path,
+        {
+            "x.cpp": """
+struct Other { static void dispatch() {} };
+struct B { static void dispatch() {} };
+struct D : B { void run() { auto f = [] { dispatch(); }; f(); } };
+"""
+        },
+    )
+    assert any(
+        ".lambda_" in str(edge[1])
+        and str(edge[4]) == f"{PROJECT}.x.B.dispatch"
+        and edge[2] == cs.RelationshipType.CALLS
+        for edge in store.keyed_edges
+    )
+
+
+def test_range_structured_and_using_bindings_hide_outer_lambda(tmp_path: Path) -> None:
+    store = _index(
+        tmp_path,
+        {
+            "x.cpp": """namespace ns { void f() {} }
+struct Pair { int n; void (*callback)(); };
+void run(void (**items)(), Pair pair) {
+    auto f = [] {};
+    void (*values[1])() = {items[0]};
+    for (auto f : values) f();
+    { auto [a, f] = pair; f(); }
+    { using ns::f; f(); }
+    f();
+}
+"""
+        },
+    )
+    assert {
+        store.props_for(edge)[cs.KEY_LINE]
+        for edge in store.keyed_edges
+        if edge[2] == cs.RelationshipType.CALLS
+        and str(edge[1]).endswith(".run")
+        and ".lambda_" in str(edge[4])
+    } == {9}
