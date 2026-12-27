@@ -150,6 +150,15 @@ _REST = re.compile(r"^{\.\.\.[\w-]+(\?)?}$")
 _MIXED_SEGMENT = re.compile(r"^([^/{}]*){[\w-]+}([^/{}]*)$")
 
 
+def segment_shape(segment: str) -> str:
+    """What a route segment matches, without the names of its parameters."""
+    if rest := _REST.match(segment):
+        return f"{{...{rest[1] or ''}}}"
+    if mixed := _MIXED_SEGMENT.match(segment):
+        return f"{mixed[1]}{{}}{mixed[2]}"
+    return "{}" if _is_template_param(segment) else segment
+
+
 def _matches_affixes(actual: str, prefix: str, suffix: str) -> bool:
     return (
         len(actual) > len(prefix) + len(suffix)

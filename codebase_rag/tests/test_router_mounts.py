@@ -154,6 +154,14 @@ app.use(auth, publicRoutes);
 const privateRoutes = express.Router();
 app.use((req, res, next) => next(), privateRoutes);
 privateRoutes.get("/account", show);
+const firstRoutes = express.Router();
+const secondRoutes = express.Router();
+app.use(firstRoutes, secondRoutes);
+firstRoutes.get("/first", show);
+secondRoutes.get("/second", show);
+app.use(computed, hiddenRoutes);
+const hiddenRoutes = express.Router();
+hiddenRoutes.get("/hidden", show);
 let router = express.Router();
 router.get("/one", show);
 app.use("/v1", router);
@@ -167,6 +175,8 @@ router.get("/two", show);
     assert {identity for _, _, identity in edges} == {
         "GET /health",
         "GET /account",
+        "GET /first",
+        "GET /second",
         "GET /v1/one",
         "GET /v2/two",
     }

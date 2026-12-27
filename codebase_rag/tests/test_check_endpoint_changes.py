@@ -6,6 +6,7 @@ from codebase_rag.capture import resolve_capture
 from codebase_rag.graph_dialects import DIALECT_SQLITE, get_dialect
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.endpoints import segment_shape
 from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.structural_delta import StructuralDelta, has_findings, observe
 
@@ -180,3 +181,69 @@ app.all("/users/:id", handler);
         "routeweb.client.remove",
         "routeweb.client.both",
     }
+
+
+def test_a_catch_all_narrowed_to_one_segment_reports_the_lost_client(
+    tmp_path: Path,
+) -> None:
+    client = """import requests
+def nested(): return requests.get("http://routesvc/files/a/b")
+def single(): return requests.get("http://routesvc/files/a")
+"""
+    handler = "export async function GET() { return Response.json({}); }\n"
+    parsers, queries = load_parsers()
+    before, after = "app/files/[...path]/route.ts", "app/files/[id]/route.ts"
+    with MemgraphIngestor(
+        host="", port=0, dialect=get_dialect(DIALECT_SQLITE), sqlite_path=":memory:"
+    ) as store:
+        store.ensure_constraints()
+        for project, files in {
+            "routeweb": {"client.py": client},
+            "routesvc": {
+                before: handler,
+                "package.json": '{"dependencies": {"next": "15"}}',
+            },
+        }.items():
+            repo = tmp_path / project
+            for file, text in files.items():
+                (repo / file).parent.mkdir(parents=True, exist_ok=True)
+                (repo / file).write_text(text, encoding="utf-8")
+            updater = GraphUpdater(
+                store,
+                repo,
+                parsers,
+                queries,
+                project_name=project,
+                capture=resolve_capture(["io"]),
+                skip_embeddings=True,
+            )
+            updater.run()
+        (repo / after).parent.mkdir(parents=True)
+        (repo / before).rename(repo / after)
+        delta = observe(
+            store.fetch_all,
+            "routesvc",
+            [before, after],
+            lambda: updater.reingest([after], deleted=[before]),
+            repo_root=repo,
+        )
+    (change,) = delta["endpoint_changes"]
+    assert change["before"] == "GET /files/{...path}"
+    assert [caller["qualified_name"] for caller in change["remote_callers"]] == [
+        "routeweb.client.nested"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("segment", "shape"),
+    [
+        ("{id}", "{}"),
+        (":id", "{}"),
+        ("user-{id}", "user-{}"),
+        ("{...path}", "{...}"),
+        ("{...path?}", "{...?}"),
+        ("files", "files"),
+    ],
+)
+def test_a_segment_shape_keeps_how_much_it_matches(segment: str, shape: str) -> None:
+    assert segment_shape(segment) == shape
