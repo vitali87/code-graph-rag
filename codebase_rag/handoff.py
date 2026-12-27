@@ -320,9 +320,8 @@ def _tsconfig_value(order: int, rules: TsconfigRules) -> JsonValue:
         "paths": [[*alias] for alias in rules.aliases],
     }
     # Only the file its folder takes them from says what they are.
-    if rules.governs_base_url:
+    if rules.governs:
         value["base_url"] = rules.base_url
-    if rules.governs_conditions:
         value["custom_conditions"] = [*sorted(rules.custom_conditions)]
     return value
 

@@ -12,7 +12,6 @@ from codebase_rag.parsers.import_processor import (
     _ConfigReader,
     _find_tsconfig_files,
     _load_tsconfig_rules,
-    _tsconfig_extends,
 )
 from codebase_rag.tests.conftest import entry_denied, needs_binding_permissions
 from codebase_rag.tests.test_symlink_policy import _make_undecodable
@@ -148,9 +147,9 @@ def test_an_extends_into_a_folder_cgr_may_not_enter_is_not_followed(
     base.write_text("{}\n", encoding="utf-8")
     cfg = tmp_path / "tsconfig.json"
     data = {"extends": "./locked/base.json"}
-    assert _tsconfig_extends(data, cfg, tmp_path) == [base]
+    assert _ConfigReader(tmp_path)._extends(data, cfg, cfg) == [base]
     with entry_denied(base.parent):
-        assert _tsconfig_extends(data, cfg, tmp_path) == []
+        assert _ConfigReader(tmp_path)._extends(data, cfg, cfg) == []
 
 
 def test_an_extends_that_climbs_past_the_root_is_not_followed(
@@ -163,7 +162,7 @@ def test_an_extends_that_climbs_past_the_root_is_not_followed(
     climb = "/".join([cs.PATH_PARENT_DIR] * (len(tmp_path.parts) + 2))
     cfg.write_text(json.dumps({"extends": climb}), encoding="utf-8")
 
-    assert _tsconfig_extends({"extends": climb}, cfg, tmp_path) == []
+    assert _ConfigReader(tmp_path)._extends({"extends": climb}, cfg, cfg) == []
     (rules,) = _load_tsconfig_rules(_ConfigReader(tmp_path))
     assert rules.base_url is None
 
@@ -177,7 +176,12 @@ def test_an_extends_naming_a_file_that_is_not_utf8_is_not_followed(
     base = _make_undecodable(tmp_path, b"base\xff.json", '{"compilerOptions": {}}')
     data = {"extends": f"./{base.name}"}
 
-    assert _tsconfig_extends(data, tmp_path / "tsconfig.json", tmp_path) == []
+    assert (
+        _ConfigReader(tmp_path)._extends(
+            data, tmp_path / "tsconfig.json", tmp_path / "tsconfig.json"
+        )
+        == []
+    )
 
 
 def test_an_alias_to_a_file_that_is_not_utf8_names_no_module(tmp_path: Path) -> None:
@@ -191,7 +195,7 @@ def test_an_alias_to_a_file_that_is_not_utf8_names_no_module(tmp_path: Path) -> 
         repo_path=tmp_path, project_name="proj", ingestor=None, function_registry=None
     )
 
-    assert processor._ts_alias_module_rel("@admin") is None
+    assert processor._js_bare_module_rel("@admin", "proj.app", require=False) is None
 
 
 def _write_configs(root: Path, configs: dict[str, dict[str, JsonValue]]) -> None:
@@ -268,10 +272,10 @@ def test_an_extends_chain_settles_the_rules_as_typescript_does(
 ) -> None:
     _write_configs(tmp_path, configs)
 
-    index = ip._load_tsconfig_index(tmp_path)
+    index = ip.load_tsconfig_index(tmp_path)
 
-    assert dict(index.base_urls)[""] == base_url
-    assert dict(index.custom_conditions)[""] == conditions
+    assert index.governing[""].base_url == base_url
+    assert index.governing[""].custom_conditions == conditions
     assert index.extended.keys == extended
 
 
@@ -303,17 +307,24 @@ def test_an_extends_entry_out_of_the_repository_is_dropped_and_an_absent_base_ke
     }
     _write_configs(root, {"tsconfig.json": config, "web/tsconfig.json": web})
 
-    index = ip._load_tsconfig_index(root)
+    index = ip.load_tsconfig_index(root)
 
-    assert dict(index.base_urls) == {"": "src/", "web/": "web/src/"}
-    assert dict(index.custom_conditions) == {"": frozenset(), "web/": frozenset()}
+    assert {
+        directory: (rules.base_url, rules.custom_conditions)
+        for directory, rules in index.governing.items()
+    } == {"": ("src/", frozenset()), "web/": ("web/src/", frozenset())}
     assert index.extended.keys == {
         "configs/base",
         "configs/base.json",
         "web/configs/base",
         "web/configs/base.json",
     }
-    assert _tsconfig_extends(config, root / "tsconfig.json", root) == []
+    assert (
+        _ConfigReader(root)._extends(
+            config, root / "tsconfig.json", root / "tsconfig.json"
+        )
+        == []
+    )
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
@@ -348,10 +359,10 @@ def test_an_extends_chain_through_folder_links_reads_each_config_once(
 
     monkeypatch.setattr(ip, "_read_jsonc", counted)
 
-    index = ip._load_tsconfig_index(tmp_path)
+    index = ip.load_tsconfig_index(tmp_path)
 
-    assert dict(index.base_urls)[""] == "src/"
-    assert dict(index.custom_conditions)[""] == frozenset()
+    assert index.governing[""].base_url == "src/"
+    assert index.governing[""].custom_conditions == frozenset()
     # The spellings the root config writes, and the file both resolve to,
     # which a sync compares edits with.
     assert {"a/base.json", "b/base.json", "base.json"} <= index.extended.keys
@@ -389,10 +400,10 @@ def test_a_config_reached_from_two_folders_names_a_base_in_each(
         },
     )
 
-    index = ip._load_tsconfig_index(tmp_path)
+    index = ip.load_tsconfig_index(tmp_path)
 
-    assert dict(index.base_urls)[""] == "y/src/"
-    assert dict(index.custom_conditions)[""] == {"x"}
+    assert index.governing[""].base_url == "y/src/"
+    assert index.governing[""].custom_conditions == {"x"}
     assert {
         "x/common.json",
         "y/common.json",
@@ -408,7 +419,7 @@ def test_a_config_link_whose_file_is_missing_names_that_file(tmp_path: Path) -> 
     # passed the link by unread (#3983 review).
     _link(tmp_path, {"web/tsconfig.json": "../templates/app.json"})
 
-    index = ip._load_tsconfig_index(tmp_path)
+    index = ip.load_tsconfig_index(tmp_path)
 
     assert _find_tsconfig_files(tmp_path) == []
     assert index.configs == ()
@@ -436,10 +447,10 @@ def test_a_base_reached_under_two_spellings_resolves_its_extends_from_each(
     )
     _link(tmp_path, {"x/link": "../a"})
 
-    index = ip._load_tsconfig_index(tmp_path)
+    index = ip.load_tsconfig_index(tmp_path)
 
-    assert dict(index.base_urls)[""] == "src/"
-    assert dict(index.custom_conditions)[""] == {"root"}
+    assert index.governing[""].base_url == "src/"
+    assert index.governing[""].custom_conditions == {"root"}
     assert {"common.json", "x/common.json"} <= index.extended.keys
 
 
@@ -466,10 +477,10 @@ def test_a_config_met_again_under_another_spelling_reads_its_bases_from_there(
     )
     _link(tmp_path, {"q/d": "../p/d"})
 
-    index = ip._load_tsconfig_index(tmp_path)
+    index = ip.load_tsconfig_index(tmp_path)
 
-    assert dict(index.base_urls)[""] == "q/src/"
-    assert dict(index.custom_conditions)[""] == {"q"}
+    assert index.governing[""].base_url == "q/src/"
+    assert index.governing[""].custom_conditions == {"q"}
     assert "q/config.json" in index.extended.keys
     assert not index.extended.cut
 
@@ -498,10 +509,10 @@ def test_a_branch_ends_at_a_folder_link_back_up_only_while_no_base_climbs_out(
     )
     _link(root, {"a": "."})
 
-    index = ip._load_tsconfig_index(root)
+    index = ip.load_tsconfig_index(root)
 
     assert index.extended.cut is cut
-    assert ("x" in dict(index.custom_conditions)[""]) is not cut
+    assert ("x" in index.governing[""].custom_conditions) is not cut
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
@@ -525,8 +536,71 @@ def test_a_config_met_again_through_a_link_elsewhere_is_read_there(
     )
     _link(tmp_path, {"x/d": "../c"})
 
-    index = ip._load_tsconfig_index(tmp_path)
+    index = ip.load_tsconfig_index(tmp_path)
 
-    assert dict(index.base_urls)[""] == "x/src/"
-    assert dict(index.custom_conditions)[""] == {"dev"}
+    assert index.governing[""].base_url == "x/src/"
+    assert index.governing[""].custom_conditions == {"dev"}
     assert "x/b.json" in index.extended.keys
+
+
+@needs_ts_grammar
+def test_paths_use_only_the_importers_nearest_config(tmp_path: Path) -> None:
+    config = '{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}'
+    user = 'import { format } from "@/util"; export function run() { return format(); }'
+    for package in ("api", "web"):
+        root = tmp_path / "packages" / package
+        (root / "src").mkdir(parents=True)
+        (root / "tsconfig.json").write_text(config, encoding="utf-8")
+        (root / "src/util.ts").write_text(
+            "export function format() {}", encoding="utf-8"
+        )
+        (root / "src/main.ts").write_text(user, encoding="utf-8")
+    (tmp_path / "packages/web.test.ts").write_text(user, encoding="utf-8")
+    (tmp_path / "packages/web/jsconfig.json").write_text(
+        '{"compilerOptions":{"paths":{"@/*":["../api/src/*"]}}}', encoding="utf-8"
+    )
+    calls = {
+        (source, target)
+        for _, source, rel, _, target in _capture(tmp_path, "proj").rels
+        if rel == "CALLS"
+    }
+    assert calls == {
+        (
+            f"proj.packages.{package}.src.main.run",
+            f"proj.packages.{package}.src.util.format",
+        )
+        for package in ("web", "api")
+    }
+
+
+@needs_ts_grammar
+def test_paths_follow_extends_and_replace_inherited_mappings(tmp_path: Path) -> None:
+    for name, text in {
+        "tsconfig.json": '{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}',
+        "src/util.ts": "export function format() {}",
+        "shared/config.json": '{"compilerOptions":{"paths":{"@/*":["./lib/*"]}}}',
+        "shared/lib/util.ts": "export function format() {}",
+        "app/tsconfig.json": '{"extends":"../shared/config"}',
+        "app/local/tsconfig.json": '{"extends":"../tsconfig", "compilerOptions":{"baseUrl":"."}}',
+        "app/local/lib/util.ts": "export function format() {}",
+        "app/reset/tsconfig.json": '{"extends":"../tsconfig", "compilerOptions":{"paths":{}}}',
+        "isolated/tsconfig.json": "{}",
+    }.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    for directory in ("src", "app", "app/local", "app/reset", "isolated"):
+        (tmp_path / directory / "main.ts").write_text(
+            'import { format } from "@/util"; export function run() { return format(); }',
+            encoding="utf-8",
+        )
+    calls = {
+        (source, target)
+        for _, source, rel, _, target in _capture(tmp_path, "proj").rels
+        if rel == "CALLS"
+    }
+    assert calls == {
+        ("proj.src.main.run", "proj.src.util.format"),
+        ("proj.app.main.run", "proj.shared.lib.util.format"),
+        ("proj.app.local.main.run", "proj.app.local.lib.util.format"),
+    }

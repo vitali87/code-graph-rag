@@ -466,9 +466,7 @@ def _is_string_array_param(param: ASTNode) -> bool:
         element = spread_element_type_node(param)
         return element is not None and _is_main_element_type(element)
     param_type = param.child_by_field_name(cs.TS_FIELD_TYPE)
-    dimensions = dimension_count(
-        param.child_by_field_name(cs.TS_JAVA_FIELD_DIMENSIONS)
-    )
+    dimensions = dimension_count(param.child_by_field_name(cs.TS_JAVA_FIELD_DIMENSIONS))
     if param_type is not None and param_type.type == cs.TS_JAVA_ARRAY_TYPE:
         dimensions += dimension_count(
             param_type.child_by_field_name(cs.TS_JAVA_FIELD_DIMENSIONS)

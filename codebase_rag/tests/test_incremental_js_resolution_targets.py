@@ -516,7 +516,7 @@ def test_unencodable_tsconfig_extends_is_ignored_without_raising(
         '{"extends": "./\\ud800", "compilerOptions": {"baseUrl": "src"}}',
         encoding="utf-8",
     )
-    index = ip._load_tsconfig_index(tmp_path)
+    index = ip.load_tsconfig_index(tmp_path)
     assert index.extended.keys == frozenset()
 
 
@@ -561,7 +561,7 @@ def test_extensionless_extends_recorded_even_after_visit_budget_exhausted(
         '{"extends": "../rules/base"}', encoding="utf-8"
     )
     monkeypatch.setattr(cs, "TSCONFIG_EXTENDS_VISIT_BUDGET", 0)
-    index = ip._load_tsconfig_index(tmp_path)
+    index = ip.load_tsconfig_index(tmp_path)
     assert index.extended.cut is True
     assert "rules/base" in index.extended.keys
 

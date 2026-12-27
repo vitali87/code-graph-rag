@@ -6,7 +6,7 @@ import stat
 import threading
 import tomllib
 from bisect import bisect_left
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum, auto
@@ -58,12 +58,14 @@ from ..utils.path_utils import (
     declaration_extension,
     is_regular_file,
     is_special_file_entry,
+    is_symlink_entry,
     is_utf8_name,
     module_extension,
     rglob_files,
     should_skip_rel_file,
     walk_eligible_files,
     walk_position,
+    walk_tree,
 )
 from ..utils.source_encoding import grammar_bytes
 from .cpp.utils import cpp_include_local_name
@@ -88,7 +90,9 @@ from .js_ts.commonjs_exports import (
     is_object_export_assignment,
 )
 from .js_ts.module_paths import (
+    JsWorkspace,
     discover_js_workspace,
+    js_workspace_configs,
     names_js_workspace_package,
     resolve_js_workspace_import,
 )
@@ -717,37 +721,43 @@ def _warn_unparseable_tsconfig(path: Path, _mtime_ns: int) -> None:
     logger.warning(ls.TSCONFIG_UNPARSEABLE, path=path)
 
 
-def _child_dirs(path: Path) -> list[Path]:
-    # Immediate subdirectories worth searching, pruning dependency/build/VCS trees
-    # at traversal time so we never stat into node_modules (thousands of package
-    # tsconfigs) or hidden dirs. A folder the walk leaves out for its name goes
-    # too: an alias into it would carry that name into the import map (#3722).
-    try:
-        return sorted(
-            child
-            for child in path.iterdir()
-            if child.is_dir()
-            and child.name not in cs.TS_ALIAS_SKIP_DIRS
-            and not child.name.startswith(cs.PATH_CURRENT_DIR)
-            and is_utf8_name(child.name)
-        )
-    except OSError:
-        return []
+def _is_tsconfig_folder(name: str) -> bool:
+    # Dependency, build and VCS trees hold configs of other projects, node_modules
+    # thousands of them. A folder the walk leaves out for its name goes too: an
+    # alias into it would carry that name into the import map (#3722).
+    return (
+        name not in cs.TS_ALIAS_SKIP_DIRS
+        and not name.startswith(cs.PATH_CURRENT_DIR)
+        and is_utf8_name(name)
+    )
 
 
 def _tsconfig_candidates(repo_path: Path) -> list[Path]:
-    # tsconfig can live at the repo root OR in a subdirectory (a monorepo's
-    # `frontend/`, `packages/*`), so search the root and up to two levels down; root
-    # first so its aliases win prefix-length ties. Every path a config may
-    # sit at, there or not.
-    search_dirs = [repo_path]
-    level = [repo_path]
-    for _depth in range(cs.TSCONFIG_SEARCH_DEPTH):
-        level = [child for parent in level for child in _child_dirs(parent)]
-        search_dirs.extend(level)
-    return [
-        directory / name for directory in search_dirs for name in cs.TSCONFIG_FILENAMES
-    ]
+    # A config can sit at the root or in any folder below it (a monorepo's
+    # `frontend/`, `packages/ui/web/`), so one walk collects them all, a folder
+    # before the ones in it. A name in the listing counts whatever it is: a
+    # link whose file is missing is one a sync watches. A folder that cannot
+    # be listed may hold every one of them. Folder links are not followed, as
+    # the indexer's walk follows none: no file it reads sits behind one.
+    candidates: list[Path] = []
+    unlisted = {str(repo_path)}
+    for folder, subdirs, filenames in walk_tree(repo_path):
+        unlisted.discard(folder)
+        subdirs[:] = sorted(name for name in subdirs if _is_tsconfig_folder(name))
+        unlisted.update(
+            path
+            for name in subdirs
+            if not is_symlink_entry(path := os.path.join(folder, name))
+        )
+        candidates.extend(
+            Path(folder, name) for name in cs.TSCONFIG_FILENAMES if name in filenames
+        )
+    candidates.extend(
+        Path(folder, name)
+        for folder in sorted(unlisted)
+        for name in cs.TSCONFIG_FILENAMES
+    )
+    return candidates
 
 
 def _find_tsconfig_files(repo_path: Path) -> list[Path]:
@@ -759,40 +769,6 @@ def _find_tsconfig_files(repo_path: Path) -> list[Path]:
         for candidate in _tsconfig_candidates(repo_path)
         if is_regular_file(candidate)
     ]
-
-
-def _parse_tsconfig_aliases(data: dict, dir_prefix: str) -> list[tuple[str, str, bool]]:
-    # Parse one tsconfig's `compilerOptions.paths` into (match_prefix,
-    # target_prefix, is_wildcard) tuples, folding baseUrl and the tsconfig's own
-    # directory into the target so targets are repo-root-relative. A `@/*`->`src/*`
-    # entry in `frontend/tsconfig.json` yields ("@/", "frontend/src/", True); an
-    # exact `~lib`->`src/lib/index.ts` yields ("~lib", ".../src/lib/index.ts",
-    # False). `extends` chains are not followed.
-    options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
-    if not isinstance(options, dict):
-        return []
-    paths = options.get(cs.TS_PATHS_KEY)
-    if not isinstance(paths, dict):
-        return []
-    base_prefix = _tsconfig_base_prefix(options)
-    aliases: list[tuple[str, str, bool]] = []
-    for pattern, targets in paths.items():
-        if not isinstance(targets, list) or not targets:
-            continue
-        target = targets[0]
-        if not isinstance(pattern, str) or not isinstance(target, str):
-            continue
-        if pattern.endswith(cs.GLOB_ALL) and cs.GLOB_ALL in target:
-            aliases.append(
-                (
-                    pattern[: -len(cs.GLOB_ALL)],
-                    dir_prefix + base_prefix + target[: target.index(cs.GLOB_ALL)],
-                    True,
-                )
-            )
-        elif cs.GLOB_ALL not in pattern:
-            aliases.append((pattern, dir_prefix + base_prefix + target, False))
-    return aliases
 
 
 def _tsconfig_base_prefix(options: dict) -> str:
@@ -817,8 +793,9 @@ def _tsconfig_dir_prefix(cfg: Path, repo_path: Path) -> str:
     return parent.relative_to(repo_path).as_posix() + cs.SEPARATOR_SLASH
 
 
-def _fs_encodable(entry: str) -> bool:
-    if not is_utf8_name(entry):
+def _names_a_path(entry: str) -> bool:
+    # Whether the system can be asked for a file of this name at all.
+    if "\x00" in entry or not is_utf8_name(entry):
         return False
     try:
         os.fsencode(entry)
@@ -827,35 +804,35 @@ def _fs_encodable(entry: str) -> bool:
     return True
 
 
-def _relative_extends(data: dict) -> list[str]:
-    # The relative `extends` entries of a config as written, in its order. A
-    # package-shipped base (`@tsconfig/node20`) lives in node_modules, which
-    # is never indexed, so only these count.
-    raw = data.get("extends")
+def _extends_entries(data: dict) -> list[str]:
+    # The `extends` entries of a config that can name a file, in its order.
+    raw = data.get(cs.TS_EXTENDS_KEY)
     entries = raw if isinstance(raw, list) else [raw]
     return [
         entry
         for entry in entries
-        if isinstance(entry, str)
-        and entry.startswith(cs.PATH_CURRENT_DIR)
-        and "\x00" not in entry
-        and _fs_encodable(entry)
+        if isinstance(entry, str) and entry and _names_a_path(entry)
     ]
 
 
-def _tsconfig_extends_entries(data: dict, cfg: Path, repo_path: Path) -> list[Path]:
-    # Each relative `extends` entry of `cfg` as the path it is written as,
-    # last (most overriding) first, if it is inside the repository: no base
-    # out of it is read, and the root (`../..` from `/tmp/project`) has no
-    # file name to add `.json` to, which raised while a sync read the rules
-    # (#3983 review). A path strictly inside the repository always has one.
-    written = (
-        Path(os.path.normpath(cfg.parent / entry))
-        for entry in reversed(_relative_extends(data))
-    )
+def _relative_extends(data: dict) -> list[str]:
+    # The entries that name a file by its path from the config. Any other
+    # names a package's (`_ConfigReader._package_configs`).
     return [
-        path for path in written if path != repo_path and path.is_relative_to(repo_path)
+        entry
+        for entry in _extends_entries(data)
+        if entry.startswith(cs.PATH_CURRENT_DIR)
     ]
+
+
+def _written_extends(entry: str, cfg: Path, repo_path: Path) -> Path | None:
+    # The path a relative `extends` entry of `cfg` is written as, if it is
+    # inside the repository: no base out of it is read, and the root (`../..`
+    # from `/tmp/project`) has no file name to add `.json` to, which raised
+    # while a sync read the rules (#3983 review). A path strictly inside the
+    # repository always has one.
+    path = Path(os.path.normpath(cfg.parent / entry))
+    return path if path != repo_path and path.is_relative_to(repo_path) else None
 
 
 def _with_tsconfig_extension(path: Path) -> Path:
@@ -874,23 +851,6 @@ def _probe_regular_file(path: Path) -> tuple[bool, bool]:
         if isinstance(exc, (FileNotFoundError, NotADirectoryError)):
             return False, False
         return False, True
-
-
-def _tsconfig_extends(data: dict, cfg: Path, repo_path: Path) -> list[Path]:
-    # The in-repo configs `cfg` extends, last (most overriding) first.
-    found: list[Path] = []
-    for target in _tsconfig_extends_entries(data, cfg, repo_path):
-        # `is_regular_file`, as in `_find_tsconfig_files`: a base in a folder
-        # cgr may not enter is not followed, where `Path.is_file` raised (#3748).
-        if not is_regular_file(target):
-            target = _with_tsconfig_extension(target)
-        if is_regular_file(target):
-            found.append(target)
-    return found
-
-
-_ts_alias_candidates = tc.ts_alias_candidates
-_ts_alias_target = tc.ts_alias_target
 
 
 class _ConfigPlace(NamedTuple):
@@ -967,13 +927,69 @@ def _climb(entry: str) -> int:
     )
 
 
+class _DeclaredPaths(NamedTuple):
+    """A `paths` table and the folder of the config declaring it, as a path
+    prefix from the repository root."""
+
+    table: dict[str, JsonValue]
+    directory: str
+
+
+class _Options(NamedTuple):
+    """The compiler options resolution reads of a config, each None where the
+    config leaves it to the ones it extends. Each is replaced whole, never
+    merged: a `paths` of the config's own, even an empty one, hides the
+    inherited table."""
+
+    base_url: str | None = None
+    custom_conditions: frozenset[str] | None = None
+    paths: _DeclaredPaths | None = None
+
+    def over(self, base: Self) -> Self:
+        own = {key: value for key, value in self._asdict().items() if value is not None}
+        return base._replace(**own)
+
+
+def _tsconfig_aliases(options: _Options) -> tuple[tuple[str, str, bool], ...]:
+    # The effective `compilerOptions.paths` as (match_prefix, target_prefix,
+    # is_wildcard) tuples, each target from the repository root. TypeScript
+    # reads the targets against the effective `baseUrl`, and against the folder
+    # of the config that declares `paths` where no config of the chain sets
+    # one. A `@/*`->`src/*` entry in `frontend/tsconfig.json` yields ("@/",
+    # "frontend/src/", True); an exact `~lib`->`src/lib/index.ts` yields
+    # ("~lib", ".../src/lib/index.ts", False).
+    if options.paths is None:
+        return ()
+    base = options.paths.directory if options.base_url is None else options.base_url
+    return tuple(
+        alias
+        for pattern, targets in options.paths.table.items()
+        if (alias := _tsconfig_alias(pattern, targets, base)) is not None
+    )
+
+
+def _tsconfig_alias(
+    pattern: str, targets: JsonValue, base: str
+) -> tuple[str, str, bool] | None:
+    if not isinstance(targets, list) or not targets:
+        return None
+    target = targets[0]
+    if not isinstance(target, str):
+        return None
+    if pattern.endswith(cs.GLOB_ALL) and cs.GLOB_ALL in target:
+        prefix = pattern[: -len(cs.GLOB_ALL)]
+        return prefix, base + target[: target.index(cs.GLOB_ALL)], True
+    if cs.GLOB_ALL not in pattern:
+        return pattern, base + target, False
+    return None
+
+
 class _ResolvedChain(NamedTuple):
     """O(1)-size effective settings resolved from a config and its `extends`
     graph, cached per pure base so shared bases never copy subchain lists or
     bypass `TSCONFIG_EXTENDS_VISIT_BUDGET` (Greptile P1/P2, #3983)."""
 
-    base_url: str | None
-    custom_conditions: frozenset[str] | None
+    options: _Options
     has_unread: bool
     climbed: bool
 
@@ -982,8 +998,7 @@ class _ResolvedChain(NamedTuple):
 class _ActiveFrame:
     path: Path
     place: _ConfigPlace
-    base_url: str | None
-    custom_conditions: frozenset[str] | None
+    options: _Options
     unread_hits: int
     climbed_hits: int
     impure_events: int
@@ -1002,37 +1017,29 @@ class _ResolveState:
     impure_events: int = 0
 
 
-def _own_base_url(config: Path, data: dict, repo_path: Path) -> str | None:
+def _own_options(config: Path, data: dict, repo_path: Path) -> _Options:
     options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
-    if isinstance(options, dict) and _declared_base_url(options) is not None:
-        return _tsconfig_dir_prefix(config, repo_path) + _tsconfig_base_prefix(options)
-    return None
+    if not isinstance(options, dict):
+        return _Options()
+    directory = _tsconfig_dir_prefix(config, repo_path)
+    base_url = None
+    if _declared_base_url(options) is not None:
+        base_url = directory + _tsconfig_base_prefix(options)
+    conditions = options.get(cs.TS_CUSTOM_CONDITIONS_KEY)
+    paths = options.get(cs.TS_PATHS_KEY)
+    return _Options(
+        base_url,
+        frozenset(c for c in conditions if isinstance(c, str))
+        if isinstance(conditions, list)
+        else None,
+        _DeclaredPaths(paths, directory) if isinstance(paths, dict) else None,
+    )
 
 
-def _own_custom_conditions(data: dict) -> frozenset[str] | None:
-    options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
-    if isinstance(options, dict) and isinstance(
-        declared := options.get(cs.TS_CUSTOM_CONDITIONS_KEY), list
-    ):
-        return frozenset(c for c in declared if isinstance(c, str))
-    return None
-
-
-def _merge_frame(
-    parent: _ActiveFrame,
-    base_url: str | None,
-    custom_conditions: frozenset[str] | None,
-    has_unread: bool,
-    climbed: bool,
-) -> None:
-    if parent.base_url is None and base_url is not None:
-        parent.base_url = base_url
-    if parent.custom_conditions is None and custom_conditions is not None:
-        parent.custom_conditions = custom_conditions
-    if has_unread:
-        parent.has_unread = True
-    if climbed:
-        parent.climbed = True
+def _merge_frame(parent: _ActiveFrame, base: _ResolvedChain) -> None:
+    parent.options = parent.options.over(base.options)
+    parent.has_unread = parent.has_unread or base.has_unread
+    parent.climbed = parent.climbed or base.climbed
 
 
 @dataclass
@@ -1041,6 +1048,9 @@ class _ConfigReader:
     it could not read, and whether an `extends` walk ran out of budget."""
 
     repo_path: Path
+    # The first-party packages a base may be named through, walked for only
+    # when an `extends` names one; None walks the repository for them.
+    workspace: Callable[[], JsWorkspace] | None = None
     unread: set[Path] = field(default_factory=set)
     cut: bool = False
     extended_keys: set[str] = field(default_factory=set)
@@ -1051,6 +1061,8 @@ class _ConfigReader:
     _resolved: dict[Path, _ResolvedChain] = field(default_factory=dict)
     _summaries: dict[Path, _ResolvedChain] = field(default_factory=dict)
     _keys_recorded: set[Path] = field(default_factory=set)
+    _packages: JsWorkspace | None = None
+    _package_bases: dict[str, tuple[Path, ...]] = field(default_factory=dict)
     _total_visits: int = 0
     _unread_hits: int = 0
 
@@ -1075,34 +1087,65 @@ class _ConfigReader:
         if path in self._keys_recorded:
             return
         self._keys_recorded.add(path)
-        for written in _tsconfig_extends_entries(data, path, self.repo_path):
-            for candidate in (written, _with_tsconfig_extension(written)):
+        for candidates in self._extends_candidates(data, path):
+            for candidate in candidates:
                 self.extended_keys.update(
                     _tsconfig_keys(candidate, self.repo_path, self._real_root)
                 )
+
+    def _extends_candidates(self, data: dict, cfg: Path) -> list[tuple[Path, ...]]:
+        # For each `extends` entry of `cfg`, last (most overriding) first, the
+        # paths TypeScript asks for in turn.
+        found: list[tuple[Path, ...]] = []
+        for entry in reversed(_extends_entries(data)):
+            if not entry.startswith(cs.PATH_CURRENT_DIR):
+                found.append(self._package_configs(entry, cfg))
+            elif (written := _written_extends(entry, cfg, self.repo_path)) is not None:
+                found.append((written, _with_tsconfig_extension(written)))
+        return found
+
+    def _package_configs(self, entry: str, cfg: Path) -> tuple[Path, ...]:
+        # The configs `entry` can name in a package of the repository; none
+        # for one from outside it (`@tsconfig/node20`), which lives in
+        # node_modules and is never indexed. Each entry is looked up once and
+        # charges the budget a visit, as a base does: a config can list any
+        # number, and each reads the `exports` of the package it names.
+        if (known := self._package_bases.get(entry)) is not None:
+            return known
+        if self._total_visits >= cs.TSCONFIG_EXTENDS_VISIT_BUDGET:
+            self.cut = True
+            _warn_extends_cut(cfg)
+            return ()
+        self._total_visits += 1
+        if self._packages is None:
+            self._packages = (
+                discover_js_workspace(self.repo_path)
+                if self.workspace is None
+                else self.workspace()
+            )
+        bases = tuple(
+            path
+            for path in js_workspace_configs(self._packages, entry)
+            if _names_a_path(str(path))
+        )
+        self._package_bases[entry] = bases
+        return bases
 
     def _extends(self, data: dict, cfg: Path, found: Path) -> list[Path]:
         # Resolve in-repo `extends` targets, recording unreadable targets
         # (e.g. a directory with denied permissions) against both the target
         # and `found` so a later sync retries once access returns (Greptile P1).
         resolved: list[Path] = []
-        for target in _tsconfig_extends_entries(data, cfg, self.repo_path):
-            is_reg, unreadable = self._probe(target)
-            if unreadable:
-                self.unread.update((target, found))
-                self._unread_hits += 1
-                continue
-            if not is_reg:
-                with_ext = _with_tsconfig_extension(target)
-                is_reg, unreadable = self._probe(with_ext)
+        for candidates in self._extends_candidates(data, cfg):
+            for candidate in candidates:
+                is_reg, unreadable = self._probe(candidate)
                 if unreadable:
-                    self.unread.update((with_ext, found))
+                    self.unread.update((candidate, found))
                     self._unread_hits += 1
-                    continue
                 if is_reg:
-                    resolved.append(with_ext)
-                continue
-            resolved.append(target)
+                    resolved.append(candidate)
+                if is_reg or unreadable:
+                    break
         return resolved
 
     def load(self, path: Path, found: Path | None = None) -> dict | None:
@@ -1133,13 +1176,10 @@ class _ConfigReader:
             del above_by_id[frame.place.identity]
         has_unread = frame.has_unread or (self._unread_hits > frame.unread_hits)
         climbed = frame.climbed or (climbed_hits > frame.climbed_hits)
+        resolved = _ResolvedChain(frame.options, has_unread, climbed)
         if impure_events == frame.impure_events:
-            self._summaries[frame.path] = _ResolvedChain(
-                frame.base_url, frame.custom_conditions, has_unread, climbed
-            )
-        _merge_frame(
-            frames[-1], frame.base_url, frame.custom_conditions, has_unread, climbed
-        )
+            self._summaries[frame.path] = resolved
+        _merge_frame(frames[-1], resolved)
 
     def _apply_summary(
         self,
@@ -1155,13 +1195,7 @@ class _ConfigReader:
             state.walk.climbed = True
             state.climbed_hits += 1
             self._note_unproven(state.walk, state.cfg)
-        _merge_frame(
-            state.frames[-1],
-            summary.base_url,
-            summary.custom_conditions,
-            summary.has_unread,
-            summary.climbed,
-        )
+        _merge_frame(state.frames[-1], summary)
 
     def _visit_extends_node(self, state: _ResolveState, current: Path) -> None:
         place = self._place(current)
@@ -1180,8 +1214,7 @@ class _ConfigReader:
             state.walk.climbed = True
             state.climbed_hits += 1
         self._note_unproven(state.walk, state.cfg)
-        cur_base_url = _own_base_url(current, cur_data, self.repo_path)
-        cur_conditions = _own_custom_conditions(cur_data)
+        own = _own_options(current, cur_data, self.repo_path)
         bases = self._extends(cur_data, current, state.cfg)
         if bases:
             state.above_by_id.setdefault(place.identity, []).append(place.folders)
@@ -1189,8 +1222,7 @@ class _ConfigReader:
                 _ActiveFrame(
                     path=current,
                     place=place,
-                    base_url=cur_base_url,
-                    custom_conditions=cur_conditions,
+                    options=own,
                     unread_hits=node_unread,
                     climbed_hits=node_climbed,
                     impure_events=node_impure,
@@ -1199,14 +1231,11 @@ class _ConfigReader:
             state.stack.append((current, True))
             state.stack.extend((base, False) for base in reversed(bases))
             return
-        leaf_unread = self._unread_hits > node_unread
-        leaf_climbed = state.climbed_hits > node_climbed
-        self._summaries[current] = _ResolvedChain(
-            cur_base_url, cur_conditions, leaf_unread, leaf_climbed
+        leaf = _ResolvedChain(
+            own, self._unread_hits > node_unread, state.climbed_hits > node_climbed
         )
-        _merge_frame(
-            state.frames[-1], cur_base_url, cur_conditions, leaf_unread, leaf_climbed
-        )
+        self._summaries[current] = leaf
+        _merge_frame(state.frames[-1], leaf)
 
     def _run_extends_walk(self, state: _ResolveState) -> None:
         while state.stack:
@@ -1235,14 +1264,11 @@ class _ConfigReader:
             child = state.frames.pop()
             _merge_frame(
                 state.frames[-1],
-                child.base_url,
-                child.custom_conditions,
-                child.has_unread,
-                child.climbed,
+                _ResolvedChain(child.options, child.has_unread, child.climbed),
             )
 
     def resolve(self, cfg: Path) -> _ResolvedChain:
-        # Effective `baseUrl` and `customConditions` of `cfg`, resolved depth
+        # Effective options (`_Options`) of `cfg`, resolved depth
         # first across `extends` (last-listed entry first). `cfg` itself is
         # always read before checking `TSCONFIG_EXTENDS_VISIT_BUDGET` so later
         # configs retain their own direct settings even after an exhausted
@@ -1253,17 +1279,16 @@ class _ConfigReader:
             return cached
         data = self.load(cfg, cfg)
         if data is None:
-            empty = _ResolvedChain(None, None, False, False)
+            empty = _ResolvedChain(_Options(), False, False)
             self._resolved[cfg] = empty
             return empty
-        own_base_url = _own_base_url(cfg, data, self.repo_path)
-        own_conditions = _own_custom_conditions(data)
+        own = _own_options(cfg, data, self.repo_path)
         self._record_keys(cfg, data)
         if self._total_visits >= cs.TSCONFIG_EXTENDS_VISIT_BUDGET:
-            if _relative_extends(data):
+            if _extends_entries(data):
                 self.cut = True
                 _warn_extends_cut(cfg)
-            direct = _ResolvedChain(own_base_url, own_conditions, False, False)
+            direct = _ResolvedChain(own, False, False)
             self._resolved[cfg] = direct
             return direct
         walk = _ExtendsWalk(visited={cfg})
@@ -1273,8 +1298,7 @@ class _ConfigReader:
         root_frame = _ActiveFrame(
             path=cfg,
             place=root_place,
-            base_url=own_base_url,
-            custom_conditions=own_conditions,
+            options=own,
             unread_hits=self._unread_hits,
             climbed_hits=climbed_hits,
             impure_events=0,
@@ -1289,10 +1313,7 @@ class _ConfigReader:
         )
         self._run_extends_walk(state)
         resolved = _ResolvedChain(
-            root_frame.base_url,
-            root_frame.custom_conditions,
-            root_frame.has_unread,
-            root_frame.climbed,
+            root_frame.options, root_frame.has_unread, root_frame.climbed
         )
         self._resolved[cfg] = resolved
         return resolved
@@ -1367,108 +1388,30 @@ def _tsconfig_keys(path: Path, repo_path: Path, real_root: Path) -> set[str]:
     }
 
 
-def _tsconfig_base_url(cfg: Path, reader: _ConfigReader) -> str | None:
-    # The repo-relative prefix `cfg`'s effective `baseUrl` names: its own, or
-    # one inherited through `extends`, which TypeScript resolves against the
-    # config that declares it (an app extending the root `tsconfig.base.json`).
-    return reader.resolve(cfg).base_url
-
-
-def _ts_base_urls(
-    rules: Iterable[TsconfigRules],
-) -> tuple[tuple[str, str | None], ...]:
-    # (config directory as a repo-relative path prefix, its effective
-    # `baseUrl` as a repo-relative path prefix or None), deepest directory
-    # first. With a `baseUrl`, TypeScript resolves a bare specifier against it
-    # before node_modules, so `widgets` names `<baseUrl>/widgets.tsx` with no
-    # `paths` entry at all; but only for files that config governs: those
-    # under its directory, the nearest config winning, so a sibling app's
-    # `baseUrl` never reaches this app's imports. The first config file found
-    # in a directory governs it (tsconfig.json before jsconfig.json). The
-    # prefix keeps its slashes, as `_ts_custom_conditions` explains.
-    governing = [
-        (rule.directory, rule.base_url) for rule in rules if rule.governs_base_url
-    ]
-    return tuple(sorted(governing, key=lambda item: -len(item[0])))
-
-
-def _tsconfig_custom_conditions(
-    cfg: Path, reader: _ConfigReader
-) -> frozenset[str] | None:
-    # `cfg`'s effective `customConditions`: its own list, or one inherited
-    # through `extends`. An array option is replaced, not merged, by the
-    # config that sets it. None when no config in the chain declares one.
-    return reader.resolve(cfg).custom_conditions
-
-
-def _ts_custom_conditions(
-    rules: Iterable[TsconfigRules],
-) -> tuple[tuple[str, frozenset[str]], ...]:
-    # (config directory as a repo-relative path prefix, its effective
-    # `customConditions`), deepest directory first, governed like `baseUrl`
-    # above: the nearest config holding a file decides which `exports`
-    # conditions that file's imports select (issue #2935). The prefix keeps
-    # its slashes so it matches whole segments: joined with dots,
-    # `packages/mylib/` would also claim the sibling `packages/mylib.extra/`.
-    governing = [
-        (rule.directory, rule.custom_conditions)
-        for rule in rules
-        if rule.governs_conditions
-    ]
-    return tuple(sorted(governing, key=lambda item: -len(item[0])))
-
-
 def _load_tsconfig_rules(reader: _ConfigReader) -> tuple[TsconfigRules, ...]:
     # Every config `_find_tsconfig_files` finds, in its order, with what
-    # resolution reads of it: the `paths` aliases of each, and the `baseUrl`
-    # and `customConditions` of the first in each directory, the file that
-    # governs it. The import processor draws its alias list and its two
-    # governing tables from these, and the project index hand-off writes
-    # them as they are, so it names the rules resolution used
-    # (docs/reports/PHASE4_JSTS.md, section 7).
+    # resolution reads of it, its own or inherited through `extends`. The
+    # first in each directory governs it (tsconfig.json before jsconfig.json).
+    # The project index hand-off writes them as they are, so it names the
+    # rules resolution used (docs/reports/PHASE4_JSTS.md, section 7).
     repo_path = reader.repo_path
     governed: set[str] = set()
     rules: list[TsconfigRules] = []
     for cfg in _find_tsconfig_files(repo_path):
         directory = _tsconfig_dir_prefix(cfg, repo_path)
-        rules.append(_tsconfig_rules(cfg, reader, directory not in governed))
+        options = reader.resolve(cfg).options
+        rules.append(
+            TsconfigRules(
+                path=cfg.relative_to(repo_path).as_posix(),
+                directory=directory,
+                aliases=_tsconfig_aliases(options),
+                governs=directory not in governed,
+                base_url=options.base_url,
+                custom_conditions=options.custom_conditions or frozenset(),
+            )
+        )
         governed.add(directory)
     return tuple(rules)
-
-
-def _tsconfig_rules(cfg: Path, reader: _ConfigReader, governs: bool) -> TsconfigRules:
-    # A file that governs no directory has its `extends` chain left unread,
-    # as the separate loaders left it: only its own aliases count.
-    directory = _tsconfig_dir_prefix(cfg, reader.repo_path)
-    data = reader.load(cfg)
-    base_url = _tsconfig_base_url(cfg, reader) if governs else None
-    conditions = _tsconfig_custom_conditions(cfg, reader) if governs else None
-    return TsconfigRules(
-        path=cfg.relative_to(reader.repo_path).as_posix(),
-        directory=directory,
-        aliases=tuple(_parse_tsconfig_aliases(data, directory)) if data else (),
-        governs_base_url=governs,
-        base_url=base_url,
-        governs_conditions=governs,
-        custom_conditions=conditions or frozenset(),
-    )
-
-
-def _load_ts_path_aliases(repo_path: Path) -> list[tuple[str, str, bool]]:
-    # Aggregate `paths` aliases from every tsconfig at or below the repo root, each
-    # target prefixed by the tsconfig's own directory so `@/util` resolves against
-    # the config that defines it (a subdir `frontend/tsconfig.json` maps `@/` to
-    # `frontend/src/`). _ts_alias_module_rel keeps only aliases whose target exists
-    # on disk, so same-prefix aliases from sibling packages do not collide.
-    aliases: list[tuple[str, str, bool]] = []
-    for cfg in _find_tsconfig_files(repo_path):
-        data = _load_jsonc(cfg)
-        if not data:
-            continue
-        aliases.extend(
-            _parse_tsconfig_aliases(data, _tsconfig_dir_prefix(cfg, repo_path))
-        )
-    return aliases
 
 
 class _ExtendedConfigs(NamedTuple):
@@ -1485,13 +1428,13 @@ class _ExtendedConfigs(NamedTuple):
     cut: bool
 
 
-class _TsconfigIndex(NamedTuple):
+class TsconfigIndex(NamedTuple):
     """What the repository's tsconfig and jsconfig files say about resolution."""
 
     configs: tuple[TsconfigRules, ...]
-    path_aliases: list[tuple[str, str, bool]]
-    base_urls: tuple[tuple[str, str | None], ...]
-    custom_conditions: tuple[tuple[str, frozenset[str]], ...]
+    # The config governing each folder that holds one, by its
+    # `TsconfigRules.directory`.
+    governing: dict[str, TsconfigRules]
     extended: _ExtendedConfigs
     # The configs there but unreadable when these were read, and the found
     # configs whose chains reached one, repo-relative: these rules are not
@@ -1500,16 +1443,34 @@ class _TsconfigIndex(NamedTuple):
     # The digest of every config these were read from.
     observed_digests: dict[str, str]
 
+    def nearest(self, folders: Sequence[str]) -> TsconfigRules | None:
+        """The config governing the files of a folder, given as its path's
+        parts from the root: TypeScript reads the nearest one's options and no
+        other's, so a sibling package's `paths` and `baseUrl` never reach it.
+        Whole parts are compared: `packages/mylib` governs nothing in
+        `packages/mylib.extra`."""
+        if not self.governing:
+            return None
+        directory = "".join(f"{part}{cs.SEPARATOR_SLASH}" for part in folders)
+        while directory:
+            if (rules := self.governing.get(directory)) is not None:
+                return rules
+            above = directory.rstrip(cs.SEPARATOR_SLASH).rpartition(cs.SEPARATOR_SLASH)
+            directory = above[0] + above[1]
+        return self.governing.get("")
 
-def _load_tsconfig_index(repo_path: Path) -> _TsconfigIndex:
-    reader = _ConfigReader(repo_path)
+
+def load_tsconfig_index(
+    repo_path: Path, workspace: Callable[[], JsWorkspace] | None = None
+) -> TsconfigIndex:
+    """Read the repository's configs, `workspace` its packages where an
+    `extends` names one."""
+    reader = _ConfigReader(repo_path, workspace)
     configs = _load_tsconfig_rules(reader)
     extended = _extended_configs(reader)
-    return _TsconfigIndex(
+    return TsconfigIndex(
         configs,
-        [alias for rules in configs for alias in rules.aliases],
-        _ts_base_urls(configs),
-        _ts_custom_conditions(configs),
+        {rules.directory: rules for rules in configs if rules.governs},
         extended,
         frozenset(
             key
@@ -1567,14 +1528,7 @@ def _is_js_resolution_config(key: str) -> bool:
     *folders, name = PurePosixPath(key).parts
     if name == cs.DEP_FILE_PACKAGE_JSON:
         return not any(folder in cs.IGNORE_PATTERNS for folder in folders)
-    return (
-        name in cs.TSCONFIG_FILENAMES
-        and len(folders) <= cs.TSCONFIG_SEARCH_DEPTH
-        and not any(
-            folder in cs.TS_ALIAS_SKIP_DIRS or folder.startswith(cs.PATH_CURRENT_DIR)
-            for folder in folders
-        )
-    )
+    return name in cs.TSCONFIG_FILENAMES and all(map(_is_tsconfig_folder, folders))
 
 
 def _has_aliased_scheme(specifier: str) -> bool:
@@ -4189,7 +4143,7 @@ class ImportProcessor:
         # after `reset_js_resolution_rules`: the watcher and the MCP server
         # hold one processor across runs, which an edit to those files must
         # reach. A project with no JS/TS reads none of them.
-        self._tsconfig_rules: _TsconfigIndex | None = None
+        self._tsconfig_rules: TsconfigIndex | None = None
         self._tsconfig_extended: _ExtendedConfigs | None = None
         self._js_workspace_packages: list[tuple[str, Path]] | None = None
         # What each of those packages' package.json held when the map was
@@ -8661,38 +8615,9 @@ class ImportProcessor:
         if published:
             self.js_export_bindings.setdefault(module_qn, {}).update(published)
 
-    def _ts_alias_paths(self, import_path: str) -> list[str]:
-        # Every repo-relative path a tsconfig `paths` alias maps the specifier
-        # to, longest matching prefix first, a file there or not. A monorepo
-        # may define `@/` in several tsconfigs pointing at different package
-        # dirs, so every matching alias is collected.
-        candidates = sorted(
-            _ts_alias_candidates(import_path, self.tsconfig_rules.path_aliases),
-            key=lambda c: c[0],
-            reverse=True,
-        )
-        return [
-            normalized
-            for _prefix_len, raw_path in candidates
-            if (normalized := _ts_alias_target(raw_path)) is not None
-        ]
-
-    def _ts_alias_module_rel(self, import_path: str) -> str | None:
-        # Resolve a tsconfig `paths` alias (`@/util` -> `src/util`) to the
-        # first-party module, so the call binds to the real file instead of
-        # being dropped as external. Precise (maps to the actual path), so no
-        # trie-fallback collision risk. The first, longest-prefix target that
-        # is a real first-party file on disk wins. The disk check both
-        # disambiguates siblings and blocks a catch-all alias
-        # (`"*": ["src/*"]`) from capturing bare package imports (`lodash` ->
-        # `proj.src.lodash`) and rebinding them to same-named locals (#580).
-        return next(
-            (
-                module_rel
-                for path in self._ts_alias_paths(import_path)
-                if (module_rel := self._js_module_rel_on_disk(path)) is not None
-            ),
-            None,
+    def _js_governing_config(self, current_module: str) -> TsconfigRules | None:
+        return self.tsconfig_rules.nearest(
+            self._js_module_directory_parts(current_module)[1:]
         )
 
     @staticmethod
@@ -8707,71 +8632,16 @@ class ImportProcessor:
                 return import_path[: -len(ext)]
         return import_path
 
-    def _js_base_url_path(self, import_path: str, current_module: str) -> str | None:
-        # The repo-relative path the importing file's own `baseUrl` maps a
-        # bare specifier to, a file there or not; None when no `baseUrl`
-        # governs the file or the path leaves the repository.
-        base = self._js_governing_base_url(current_module)
+    @staticmethod
+    def _js_base_url_path(import_path: str, base: str | None) -> str | None:
         if base is None:
             return None
-        # `"baseUrl": "./src"` or a nested config's `"../shared"` spell dot
-        # segments a module qn must not keep (#2808 review); a path that
-        # leaves the repo names no project file.
         joined = posixpath.normpath(f"{base}{import_path}")
         if joined == cs.PATH_PARENT_DIR or joined.startswith(
             f"{cs.PATH_PARENT_DIR}{cs.SEPARATOR_SLASH}"
         ):
             return None
         return joined
-
-    def _js_base_url_module_rel(
-        self, import_path: str, current_module: str
-    ) -> str | None:
-        # A bare specifier the importing file's own `baseUrl` resolves to a
-        # project file is first-party even though no `paths` alias maps it,
-        # and it names THAT module: with `"baseUrl": "src"`, `lib/format` is
-        # `src/lib/format.ts`. Keeping the bare path as the qn pointed the
-        # import at an ExternalModule `lib.format` and dropped every call
-        # through it (issue #2808).
-        joined = self._js_base_url_path(import_path, current_module)
-        return None if joined is None else self._js_module_rel_on_disk(joined)
-
-    def _js_governing_base_url(self, current_module: str) -> str | None:
-        # The `baseUrl` of the nearest tsconfig whose directory holds the
-        # module (`_js_importer_directory`).
-        importer_dir = self._js_importer_directory(current_module)
-        return next(
-            (
-                base
-                for directory, base in self.tsconfig_rules.base_urls
-                if importer_dir.startswith(directory)
-            ),
-            None,
-        )
-
-    def _js_governing_custom_conditions(self, current_module: str) -> frozenset[str]:
-        # The `customConditions` of the nearest tsconfig whose directory
-        # holds the module, read the way `_js_governing_base_url` reads its
-        # `baseUrl`.
-        importer_dir = self._js_importer_directory(current_module)
-        return next(
-            (
-                conditions
-                for directory, conditions in self.tsconfig_rules.custom_conditions
-                if importer_dir.startswith(directory)
-            ),
-            frozenset(),
-        )
-
-    def _js_importer_directory(self, current_module: str) -> str:
-        # The importer's DIRECTORY as a path prefix from the root, matched
-        # against a config's, not its qualified name: `packages/app.test.ts`
-        # is `packages.app.test`, which reads as though it sat inside
-        # `packages/app/`, and `a.b/` and `a/b/` are one dotted name.
-        return "".join(
-            f"{part}{cs.SEPARATOR_SLASH}"
-            for part in self._js_module_directory_parts(current_module)[1:]
-        )
 
     def _js_module_rel_on_disk(self, normalized: str) -> str | None:
         """The repo-relative module this path names on disk, or None.
@@ -8948,32 +8818,45 @@ class ImportProcessor:
         # the next run of a retained updater would bind the name as external
         # (#3990 review). It looks the package up afresh, once per batch of
         # its requests when it hands one in (`workspace_memo`).
+        config = self._js_governing_config(current_module)
+        for path in self._js_rule_paths(import_path, config):
+            if (module := self._js_module_rel_on_disk(path)) is not None:
+                return module
         if cached:
             lookup = self._map_js_workspace_import
         else:
             memo: JsWorkspaceMemo = {} if workspace_memo is None else workspace_memo
             lookup = partial(self._js_workspace_import_in_batch, memo)
-        return (
-            self._ts_alias_module_rel(import_path)
-            or self._js_base_url_module_rel(import_path, current_module)
-            or lookup(
-                import_path,
-                require,
-                self._js_governing_custom_conditions(current_module),
-            )
+        return lookup(
+            import_path,
+            require,
+            frozenset() if config is None else config.custom_conditions,
         )
 
-    def _js_rule_paths(self, import_path: str, current_module: str) -> list[str]:
-        # Every repo-relative path a `paths` alias or the importer's `baseUrl`
-        # maps the bare specifier to, a file there or not.
-        based = self._js_base_url_path(import_path, current_module)
-        return [*self._ts_alias_paths(import_path), *([] if based is None else [based])]
+    def _js_rule_paths(
+        self, import_path: str, config: TsconfigRules | None
+    ) -> list[str]:
+        if config is None:
+            return []
+        candidates = sorted(
+            tc.ts_alias_candidates(import_path, config.aliases),
+            key=lambda c: c[0],
+            reverse=True,
+        )
+        paths = [
+            normalized
+            for _, raw_path in candidates
+            if (normalized := tc.ts_alias_target(raw_path)) is not None
+        ]
+        if (based := self._js_base_url_path(import_path, config.base_url)) is not None:
+            paths.append(based)
+        return paths
 
     def _js_rule_names_path(self, import_path: str, current_module: str) -> bool:
         # Whether a project rule maps the bare specifier to a path in the
         # repository, a file there or not (`JsImportTarget.awaits_file`).
         return bool(
-            self._js_rule_paths(import_path, current_module)
+            self._js_rule_paths(import_path, self._js_governing_config(current_module))
         ) or names_js_workspace_package(self.js_workspace_packages, import_path)
 
     def js_packages_holding(self, modules: Collection[str]) -> list[tuple[str, Path]]:
@@ -9012,7 +8895,9 @@ class ImportProcessor:
         reachable = any(
             path in modules
             or f"{path}{cs.SEPARATOR_SLASH}{cs.JS_INDEX_STEM}" in modules
-            for path in self._js_rule_paths(specifier, module_qn)
+            for path in self._js_rule_paths(
+                specifier, self._js_governing_config(module_qn)
+            )
         ) or names_js_workspace_package(packages, specifier)
         return reachable and any(
             self._js_bare_module_rel(specifier, module_qn, require) in modules
@@ -9888,12 +9773,18 @@ class ImportProcessor:
         self._dart_packages = None
 
     @property
-    def tsconfig_rules(self) -> _TsconfigIndex:
+    def tsconfig_rules(self) -> TsconfigIndex:
         """The `paths`, `baseUrl` and `customConditions` of the repository's
         tsconfig and jsconfig files, read on first use."""
         if self._tsconfig_rules is None:
-            self._tsconfig_rules = _load_tsconfig_index(self.repo_path)
+            self._tsconfig_rules = load_tsconfig_index(
+                self.repo_path, self._js_workspace
+            )
         return self._tsconfig_rules
+
+    def _js_workspace(self) -> JsWorkspace:
+        packages = self.js_workspace_packages
+        return JsWorkspace(packages, [], self._js_workspace_manifests)
 
     @property
     def js_tsconfigs(self) -> tuple[TsconfigRules, ...]:
@@ -9919,7 +9810,9 @@ class ImportProcessor:
         if self._tsconfig_rules is not None:
             return self._tsconfig_rules.extended
         if self._tsconfig_extended is None:
-            self._tsconfig_extended = _extended_configs(_ConfigReader(self.repo_path))
+            self._tsconfig_extended = _extended_configs(
+                _ConfigReader(self.repo_path, self._js_workspace)
+            )
         return self._tsconfig_extended
 
     def js_extended_config_digests(self) -> dict[str, str]:

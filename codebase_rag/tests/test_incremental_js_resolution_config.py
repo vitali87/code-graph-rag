@@ -396,6 +396,45 @@ def test_a_config_sync_names_modules_sharing_a_name_as_a_fresh_index_does(
     assert synced == fresh, (sorted(synced[0] ^ fresh[0]), sorted(synced[1] ^ fresh[1]))
 
 
+@pytest.mark.parametrize("base_exists", [True, False])
+def test_reingest_follows_inherited_aliases_in_their_own_package(
+    temp_repo: Path, base_exists: bool
+) -> None:
+    root = temp_repo / "proj"
+    base = "packages/web/base.json"
+    files = {
+        f"packages/{package}/{name}": text
+        for package in ("api", "web")
+        for name, text in _ALIASED.items()
+    }
+    files["packages/api/tsconfig.json"] = _alias_to("one")
+    files["packages/web/tsconfig.json"] = _json({"extends": "./base"})
+    if base_exists:
+        files[base] = _alias_to("one")
+    _materialise(root, files)
+    store = _StatefulIngestor()
+    held = _updater(store, root)
+    held.run(force=True)
+
+    def calls() -> set[tuple[str, str]]:
+        return {
+            (caller, target)
+            for _, caller, rel, _, target in _snapshot(store)[1]
+            if rel == "CALLS"
+        }
+
+    api = ("proj.packages.api.src.app.main", "proj.packages.api.src.one.shared.helper")
+    web = "proj.packages.web.src.app.main"
+    expected = {api}
+    if base_exists:
+        expected.add((web, "proj.packages.web.src.one.shared.helper"))
+    assert calls() == expected
+
+    _write_after_cache(root, base, _alias_to("two"))
+    _sync(lambda: held, "reingest", base, deleted=False)
+    assert calls() == {api, (web, "proj.packages.web.src.two.shared.helper")}
+
+
 class _Reads:
     def __init__(self) -> None:
         self.tsconfig_searches: list[Path] = []
@@ -432,7 +471,7 @@ def counted_reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
             reads.workspace_walks.append(repo_path)
         return discover_workspace(repo_path)
 
-    def wrapped_tsconfig_rules(self: ip.ImportProcessor) -> ip._TsconfigIndex:
+    def wrapped_tsconfig_rules(self: ip.ImportProcessor) -> ip.TsconfigIndex:
         active.append(self)
         try:
             return orig_tsconfig_rules(self)
@@ -571,7 +610,7 @@ def test_classifying_an_unrelated_edit_does_not_load_full_tsconfig_rules(
             "full tsconfig rules should not load for an unrelated edit"
         )
 
-    monkeypatch.setattr(ip, "_load_tsconfig_index", fail_full_load)
+    monkeypatch.setattr(ip, "load_tsconfig_index", fail_full_load)
 
     assert not updater.factory.import_processor.reads_js_resolution_config("main.py")
     assert updater.factory.import_processor.reads_js_resolution_config(
@@ -1075,13 +1114,13 @@ def test_an_extends_walk_stops_at_its_budget_and_every_json_file_counts(
 
     monkeypatch.setattr(ip, "_read_jsonc", counted)
 
-    index = ip._load_tsconfig_index(root)
+    index = ip.load_tsconfig_index(root)
 
     # Each found config's own rules, and three walks of it: `baseUrl`,
     # `customConditions` and the keys a sync watches.
     assert len(reads) <= found * (1 + 3 * budget)
     assert index.extended.cut
-    assert dict(index.base_urls)[""] == "src/"
+    assert index.governing[""].base_url == "src/"
     import_processor = _updater(_StatefulIngestor(), root).factory.import_processor
     assert import_processor.reads_js_resolution_config(f"c{depth}.json")
     assert not import_processor.reads_js_resolution_config("src/app.ts")
@@ -1330,21 +1369,21 @@ def test_unreadable_extends_directory_marks_extending_config_for_retry(
 
     with monkeypatch.context() as patch:
         patch.setattr(Path, "stat", deny_base)
-        index = ip._load_tsconfig_index(root)
+        index = ip.load_tsconfig_index(root)
 
     assert "tsconfig.json" in index.unread
-    assert dict(index.base_urls)[""] is None
+    assert index.governing[""].base_url is None
 
-    recovered = ip._load_tsconfig_index(root)
+    recovered = ip.load_tsconfig_index(root)
     assert "tsconfig.json" not in recovered.unread
-    assert dict(recovered.base_urls)[""] == "node_modules/shared/src/"
+    assert recovered.governing[""].base_url == "node_modules/shared/src/"
 
 
 def test_shared_extends_chain_caches_reads_and_bounds_total_visits(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Greptile P1/P2, PR #3983: many sibling configs sharing one deep `extends`
-    # chain must read each file at most once per `_load_tsconfig_index` and
+    # chain must read each file at most once per `load_tsconfig_index` and
     # reuse the cached base subchain without re-charging the visit budget.
     root = temp_repo / "proj"
     depth = 10
@@ -1370,16 +1409,14 @@ def test_shared_extends_chain_caches_reads_and_bounds_total_visits(
     monkeypatch.setattr(ip, "_read_jsonc", counted)
     monkeypatch.setattr(cs, "TSCONFIG_EXTENDS_VISIT_BUDGET", 40)
 
-    index = ip._load_tsconfig_index(root)
+    index = ip.load_tsconfig_index(root)
 
     assert not index.extended.cut
     assert len(reads) == len(set(reads))
     assert len(reads) <= len(files)
-    base_urls = dict(index.base_urls)
-    conditions = dict(index.custom_conditions)
     for idx in range(siblings):
-        assert base_urls[f"pkg{idx}/"] == "shared/src/"
-        assert conditions[f"pkg{idx}/"] == frozenset({"shared"})
+        assert index.governing[f"pkg{idx}/"].base_url == "shared/src/"
+        assert index.governing[f"pkg{idx}/"].custom_conditions == frozenset({"shared"})
 
 
 def test_exhausted_extends_budget_keeps_later_configs_own_settings(
@@ -1410,15 +1447,13 @@ def test_exhausted_extends_budget_keeps_later_configs_own_settings(
 
     monkeypatch.setattr(cs, "TSCONFIG_EXTENDS_VISIT_BUDGET", 5)
 
-    index = ip._load_tsconfig_index(root)
+    index = ip.load_tsconfig_index(root)
 
     assert index.extended.cut
-    base_urls = dict(index.base_urls)
-    conditions = dict(index.custom_conditions)
-    assert base_urls["zzz/"] == "zzz/src/"
-    assert conditions["zzz/"] == frozenset({"local"})
-    assert base_urls["zzy/"] == "zzy/own/"
-    assert conditions["zzy/"] == frozenset({"own-cond"})
+    assert index.governing["zzz/"].base_url == "zzz/src/"
+    assert index.governing["zzz/"].custom_conditions == frozenset({"local"})
+    assert index.governing["zzy/"].base_url == "zzy/own/"
+    assert index.governing["zzy/"].custom_conditions == frozenset({"own-cond"})
 
 
 def test_cached_extends_summaries_respect_visit_budget(
@@ -1461,8 +1496,7 @@ def test_cached_extends_summaries_respect_visit_budget(
 
     assert reader.cut
     assert reader._total_visits <= budget
-    base_urls = dict(ip._ts_base_urls(rules))
-    conditions = dict(ip._ts_custom_conditions(rules))
-    assert base_urls["pkg00/"] == f"chains/src{chains - 1}/"
-    assert base_urls["zzz/"] == "zzz/own/"
-    assert conditions["zzz/"] == frozenset({"direct"})
+    governing = {rule.directory: rule for rule in rules if rule.governs}
+    assert governing["pkg00/"].base_url == f"chains/src{chains - 1}/"
+    assert governing["zzz/"].base_url == "zzz/own/"
+    assert governing["zzz/"].custom_conditions == frozenset({"direct"})

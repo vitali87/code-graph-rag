@@ -255,9 +255,6 @@ TSCONFIG_FILENAMES: tuple[str, ...] = (
     "tsconfig.base.json",
     "jsconfig.json",
 )
-# How many folders below the repository root the search for those files goes
-# (a monorepo's `frontend/` or `packages/web/`).
-TSCONFIG_SEARCH_DEPTH = 2
 # How many configs one `extends` walk reads at most. Folder links can spell
 # the files of a chain in ever more ways without a cycle, doubling the walk at
 # each level (`_ConfigReader.chain`); a real chain is a handful of files.
@@ -313,6 +310,11 @@ TS_EXTENDS_KEY = "extends"
 # (issue #2935).
 TS_CUSTOM_CONDITIONS_KEY = "customConditions"
 TSCONFIG_EXTENSION = EXT_JSON
+# What TypeScript resolves an `extends` naming a package with: the `exports`
+# conditions beside those of a `require`, and the manifest field naming the
+# package's own config.
+TSCONFIG_EXTENDS_CONDITIONS: frozenset[str] = frozenset({"node", "types"})
+JS_PACKAGE_TSCONFIG_KEY = "tsconfig"
 
 
 class SupportedLanguage(StrEnum):

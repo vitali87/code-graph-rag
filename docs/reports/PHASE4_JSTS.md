@@ -452,8 +452,8 @@ differential test.
   raising in a folder cgr may not enter (#3748), read as JSONC
   (`strip_jsonc`, a BOM allowed),
   `extends` followed with cycle detection, `paths` with wildcards, `baseUrl`
-  and `customConditions`, the governing config of each importer chosen as
-  Python chooses it.
+  and `customConditions`, chosen from the nearest config above each
+  importer. Each option replaces its inherited value in full.
 - **Relative and bare specifiers** (`_resolve_js_import_target`,
   `_resolve_js_internal_module`, `_js_module_rel_on_disk`): extension
   probing in `JS_TS_MODULE_EXTENSIONS`' order, `.js` written for a `.ts`
@@ -474,8 +474,8 @@ marks the run's JS/TS files to be read again.
 
 One difference is known before the port starts. Python reads the
 workspace packages and the tsconfig rules once per updater, when the
-factory first builds its `ImportProcessor` (`js_path_aliases`,
-`js_base_urls`, `js_custom_conditions`, `discover_js_workspace_packages`
+factory first builds its `ImportProcessor` (`js_tsconfigs`,
+`js_governing_configs`, `discover_js_workspace_packages`
 in `ImportProcessor.__init__`). The watcher and the MCP server hold one
 updater across runs, so they keep their first run's rules after a
 tsconfig or `package.json` is edited. A sync hashes both files, but

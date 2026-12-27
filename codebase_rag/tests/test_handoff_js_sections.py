@@ -115,7 +115,7 @@ TSCONFIG_ALIAS = {
     ),
     "apps/web/tsconfig.json": (
         '{"extends": "../../tsconfig.json", "compilerOptions": '
-        '{"baseUrl": "src", "paths": {"#ui/*": ["ui/*"]}}}'
+        '{"baseUrl": "src", "paths": {"#ui/*": ["ui/*"], "@/*": ["../../../src/*"]}}}'
     ),
     "apps/web/jsconfig.json": '{"compilerOptions": {"baseUrl": "lib"}}',
     "src/util/format.ts": (
@@ -296,7 +296,7 @@ class TestTheJsSections:
             'js_tsconfig\tapps/web/jsconfig.json\t{"order":3,"paths":[]}',
             'js_tsconfig\tapps/web/tsconfig.json\t{"base_url":"apps/web/src/",'
             '"custom_conditions":["source"],"order":2,'
-            '"paths":[["#ui/","apps/web/src/ui/",true]]}',
+            '"paths":[["#ui/","apps/web/src/ui/",true],["@/","apps/web/src/../../../src/",true]]}',
             'js_tsconfig\ttsconfig.base.json\t{"order":1,"paths":[]}',
             'js_tsconfig\ttsconfig.json\t{"base_url":"","custom_conditions":["source"],'
             '"order":0,"paths":[["@/","src/",true],["~config","src/config.ts",false]]}',

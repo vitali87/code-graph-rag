@@ -37,13 +37,9 @@ from typing import NamedTuple
 
 from .. import constants as cs
 from ..language_spec import get_language_for_extension
-from ..parsers.import_processor import (
-    _load_jsonc,
-    _load_ts_path_aliases,
-    _parse_tsconfig_aliases,
-    _ts_alias_candidates,
-    _ts_alias_target,
-)
+from ..parsers.import_processor import TsconfigIndex, load_tsconfig_index
+from ..types_defs import TsconfigRules
+from ..utils import tsconfig as tc
 from ..utils.path_utils import module_stem
 
 _QUOTED = re.compile(r"""(['"`])([^'"`\n]+)\1""")
@@ -263,63 +259,25 @@ def _table(manifest: dict[str, object], key: str) -> dict[str, object]:
     return table if isinstance(table, dict) else {}
 
 
-class ScriptConfig(NamedTuple):
-    """What one directory's tsconfig/jsconfig files say about specifiers."""
-
-    # `paths` as (pattern prefix, repo-relative target prefix, wildcard).
-    paths: tuple[tuple[str, str, bool], ...]
-    # `baseUrl`, repo-relative; None when unset.
-    base: tuple[str, ...] | None
-
-
 class ScriptConfigs:
-    """The project's TypeScript and JavaScript configs, read on first use.
-    tsconfig is JSONC; a file that does not parse is left out, and its
-    specifiers read as before."""
+    """The project's TypeScript and JavaScript configs as the indexer reads
+    them, read on first use."""
 
     def __init__(self, repo_root: Path) -> None:
         self.repo_root = repo_root
-        self._nearest: dict[tuple[str, ...], ScriptConfig | None] = {}
 
-    def nearest(self, directory: tuple[str, ...]) -> ScriptConfig | None:
-        """The configs of the nearest directory at or above `directory`
-        that has one; None where none has, or none of them parses."""
-        if directory not in self._nearest:
-            files = [
-                path
-                for name in cs.TSCONFIG_FILENAMES
-                if (path := self.repo_root.joinpath(*directory) / name).is_file()
-            ]
-            if files:
-                self._nearest[directory] = self._read(directory, files)
-            else:
-                self._nearest[directory] = (
-                    self.nearest(directory[:-1]) if directory else None
-                )
-        return self._nearest[directory]
+    @cached_property
+    def _index(self) -> TsconfigIndex:
+        return load_tsconfig_index(self.repo_root)
+
+    def nearest(self, directory: tuple[str, ...]) -> TsconfigRules | None:
+        """The config TypeScript reads for the files of `directory`."""
+        return self._index.nearest(directory)
 
     @cached_property
     def paths(self) -> tuple[tuple[str, str, bool], ...]:
-        """Every `paths` alias the project's configs declare, as the
-        indexer reads them: an alias any of them matches may be the
-        project's code wherever the file sits."""
-        return tuple(_load_ts_path_aliases(self.repo_root))
-
-    def _read(
-        self, directory: tuple[str, ...], files: list[Path]
-    ) -> ScriptConfig | None:
-        prefix = "".join(f"{part}/" for part in directory)
-        paths: list[tuple[str, str, bool]] = []
-        base: tuple[str, ...] | None = None
-        parsed = [data for path in files if (data := _load_jsonc(path))]
-        for data in parsed:
-            paths.extend(_parse_tsconfig_aliases(data, prefix))
-            options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
-            url = options.get(cs.TS_BASE_URL_KEY) if isinstance(options, dict) else None
-            if base is None and isinstance(url, str):
-                joined = posixpath.normpath(posixpath.join(*directory, url))
-                base = () if joined == cs.SEPARATOR_DOT else tuple(joined.split("/"))
-        return ScriptConfig(tuple(paths), base) if parsed else None
+        """Other packages' aliases signal uncertainty, never a rename target."""
+        return tuple(alias for rule in self._index.configs for alias in rule.aliases)
 
 
 class ImportReader:
@@ -494,17 +452,19 @@ class ImportReader:
         if self.scripts is None or self.language not in cs.JS_TS_LANGUAGES:
             return [package]
         config = self.scripts.nearest(self.directory)
-        if config is not None and (found := _ts_alias_candidates(spec, config.paths)):
+        if config is not None and (
+            found := tc.ts_alias_candidates(spec, config.aliases)
+        ):
             # The longest pattern wins, as TypeScript picks it.
-            target = _ts_alias_target(max(found, key=lambda pair: pair[0])[1])
+            target = tc.ts_alias_target(max(found, key=lambda pair: pair[0])[1])
             if target is not None:
                 return [self._module_at(target)]
             return [ModulePath(segments, PathKind.UNKNOWN)]
-        if config is not None and config.base is not None:
-            based = posixpath.normpath(posixpath.join(*config.base, spec))
+        if config is not None and config.base_url is not None:
+            based = posixpath.normpath(posixpath.join(config.base_url, spec))
             if not based.startswith(cs.PATH_PARENT_DIR):
                 return [self._module_at(based), package]
-        if _ts_alias_candidates(spec, self.scripts.paths):
+        if tc.ts_alias_candidates(spec, self.scripts.paths):
             return [ModulePath(segments, PathKind.UNKNOWN)]
         return [package]
 
