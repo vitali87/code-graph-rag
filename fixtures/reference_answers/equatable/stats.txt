@@ -23,7 +23,7 @@ Scoped to: equatable
 ┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
 ┃ Relationship Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
-│ CALLS               │   461 │
+│ CALLS               │   460 │
 │ INSTANTIATES        │   322 │
 │ DEFINES_METHOD      │   141 │
 │ CONTAINS_SECTION    │    97 │
@@ -34,12 +34,12 @@ Scoped to: equatable
 │ RETURNS             │    31 │
 │ IMPORTS             │    31 │
 │ CONTAINS_MODULE     │    21 │
-│ REFERENCES          │    14 │
+│ REFERENCES          │    13 │
 │ CONTAINS_FOLDER     │    11 │
 │ DEPENDS_ON_EXTERNAL │     5 │
 │ IMPLEMENTS          │     1 │
 ├─────────────────────┼───────┤
-│ Total Relationships │ 1,296 │
+│ Total Relationships │ 1,294 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...
