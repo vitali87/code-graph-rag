@@ -1047,12 +1047,41 @@ class StackManager:
 
     def _stop_containers(self, command: str, timeout: float, *services: str) -> None:
         if not self.compose_file.exists():
+            self._stop_labelled(timeout, services)
             return
         if shutil.which(cs.DOCKER_BIN) is None:
             raise StackError(cs.ERR_DOCKER_NOT_INSTALLED)
         logger.info(cs.MSG_STOPPING_STACK)
+        self._docker_stopping(self._compose_cmd(command, *services), timeout)
+
+    def _stop_labelled(self, timeout: float, services: tuple[str, ...]) -> None:
+        """Stop the project's containers without a compose file.
+
+        They were started from another CGR_HOME, or the file is gone since.
+        Docker lists them by the project's name. The file they came from is
+        not looked for: it may lie in the analysed repository.
+        """
+        if shutil.which(cs.DOCKER_BIN) is None:
+            return
+        label = cs.COMPOSE_PROJECT_LABEL.format(project=self.project_name)
+        listed = self._docker_stopping(
+            [cs.DOCKER_BIN, *cs.DOCKER_PS_SERVICES_ARGS, "--filter", label], timeout
+        )
+        rows = [line.split() for line in listed.splitlines()]
+        containers = [
+            row[0] for row in rows if row and (not services or row[-1] in services)
+        ]
+        if containers:
+            logger.info(cs.MSG_STOPPING_STACK)
+            self._docker_stopping(
+                [cs.DOCKER_BIN, cs.COMPOSE_STOP_COMMAND, *containers], timeout
+            )
+
+    @staticmethod
+    def _docker_stopping(command: list[str], timeout: float) -> str:
+        """The output of a Docker command a stop needs, or StackError."""
         result = subprocess.run(
-            self._compose_cmd(command, *services),
+            command,
             capture_output=True,
             text=True,
             encoding=root_cs.ENCODING_UTF8,
@@ -1065,6 +1094,7 @@ class StackManager:
                     detail=result.stderr.strip() or result.stdout.strip()
                 )
             )
+        return result.stdout
 
     def logs(
         self,
