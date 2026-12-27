@@ -4,51 +4,11 @@ status: 0
 [
   {
     "label": "Method",
-    "name": "AnnotationSpec",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.AnnotationSpec.AnnotationSpec.AnnotationSpec(Builder)",
-    "path": "src/main/java/com/squareup/javapoet/AnnotationSpec.java",
-    "start_line": 48,
-    "end_line": 51
-  },
-  {
-    "label": "Method",
-    "name": "Builder",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.AnnotationSpec.AnnotationSpec.Builder.Builder(TypeName)",
-    "path": "src/main/java/com/squareup/javapoet/AnnotationSpec.java",
-    "start_line": 198,
-    "end_line": 200
-  },
-  {
-    "label": "Method",
-    "name": "addMember",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.AnnotationSpec.AnnotationSpec.Builder.addMember(String,CodeBlock)",
-    "path": "src/main/java/com/squareup/javapoet/AnnotationSpec.java",
-    "start_line": 206,
-    "end_line": 210
-  },
-  {
-    "label": "Method",
-    "name": "addMember",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.AnnotationSpec.AnnotationSpec.Builder.addMember(String,String,Object...)",
-    "path": "src/main/java/com/squareup/javapoet/AnnotationSpec.java",
-    "start_line": 202,
-    "end_line": 204
-  },
-  {
-    "label": "Method",
     "name": "addMemberForValue",
     "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.AnnotationSpec.AnnotationSpec.Builder.addMemberForValue(String,Object)",
     "path": "src/main/java/com/squareup/javapoet/AnnotationSpec.java",
     "start_line": 217,
     "end_line": 237
-  },
-  {
-    "label": "Method",
-    "name": "build",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.AnnotationSpec.AnnotationSpec.Builder.build()",
-    "path": "src/main/java/com/squareup/javapoet/AnnotationSpec.java",
-    "start_line": 239,
-    "end_line": 245
   },
   {
     "label": "Method",
@@ -108,14 +68,6 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "builder",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.AnnotationSpec.AnnotationSpec.builder(ClassName)",
-    "path": "src/main/java/com/squareup/javapoet/AnnotationSpec.java",
-    "start_line": 154,
-    "end_line": 157
-  },
-  {
-    "label": "Method",
     "name": "get",
     "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.AnnotationSpec.AnnotationSpec.get(Annotation)",
     "path": "src/main/java/com/squareup/javapoet/AnnotationSpec.java",
@@ -137,14 +89,6 @@ status: 0
     "path": "src/main/java/com/squareup/javapoet/AnnotationSpec.java",
     "start_line": 142,
     "end_line": 152
-  },
-  {
-    "label": "Method",
-    "name": "toBuilder",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.AnnotationSpec.AnnotationSpec.toBuilder()",
-    "path": "src/main/java/com/squareup/javapoet/AnnotationSpec.java",
-    "start_line": 163,
-    "end_line": 169
   },
   {
     "label": "Method",
@@ -244,14 +188,6 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "add",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.CodeBlock.CodeBlock.Builder.add(CodeBlock)",
-    "path": "src/main/java/com/squareup/javapoet/CodeBlock.java",
-    "start_line": 411,
-    "end_line": 415
-  },
-  {
-    "label": "Method",
     "name": "addNamed",
     "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.CodeBlock.CodeBlock.Builder.addNamed(String,Map<String, ?>)",
     "path": "src/main/java/com/squareup/javapoet/CodeBlock.java",
@@ -276,14 +212,6 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "beginControlFlow",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.CodeBlock.CodeBlock.Builder.beginControlFlow(String,Object...)",
-    "path": "src/main/java/com/squareup/javapoet/CodeBlock.java",
-    "start_line": 367,
-    "end_line": 371
-  },
-  {
-    "label": "Method",
     "name": "clear",
     "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.CodeBlock.CodeBlock.Builder.clear()",
     "path": "src/main/java/com/squareup/javapoet/CodeBlock.java",
@@ -293,26 +221,10 @@ status: 0
   {
     "label": "Method",
     "name": "endControlFlow",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.CodeBlock.CodeBlock.Builder.endControlFlow()",
-    "path": "src/main/java/com/squareup/javapoet/CodeBlock.java",
-    "start_line": 384,
-    "end_line": 388
-  },
-  {
-    "label": "Method",
-    "name": "endControlFlow",
     "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.CodeBlock.CodeBlock.Builder.endControlFlow(String,Object...)",
     "path": "src/main/java/com/squareup/javapoet/CodeBlock.java",
     "start_line": 394,
     "end_line": 398
-  },
-  {
-    "label": "Method",
-    "name": "indent",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.CodeBlock.CodeBlock.Builder.indent()",
-    "path": "src/main/java/com/squareup/javapoet/CodeBlock.java",
-    "start_line": 417,
-    "end_line": 420
   },
   {
     "label": "Method",
@@ -329,14 +241,6 @@ status: 0
     "path": "src/main/java/com/squareup/javapoet/CodeBlock.java",
     "start_line": 377,
     "end_line": 382
-  },
-  {
-    "label": "Method",
-    "name": "unindent",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.CodeBlock.CodeBlock.Builder.unindent()",
-    "path": "src/main/java/com/squareup/javapoet/CodeBlock.java",
-    "start_line": 422,
-    "end_line": 425
   },
   {
     "label": "Method",
@@ -460,14 +364,6 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "build",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.FieldSpec.FieldSpec.Builder.build()",
-    "path": "src/main/java/com/squareup/javapoet/FieldSpec.java",
-    "start_line": 171,
-    "end_line": 173
-  },
-  {
-    "label": "Method",
     "name": "initializer",
     "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.FieldSpec.FieldSpec.Builder.initializer(CodeBlock)",
     "path": "src/main/java/com/squareup/javapoet/FieldSpec.java",
@@ -481,14 +377,6 @@ status: 0
     "path": "src/main/java/com/squareup/javapoet/FieldSpec.java",
     "start_line": 161,
     "end_line": 163
-  },
-  {
-    "label": "Method",
-    "name": "FieldSpec",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.FieldSpec.FieldSpec.FieldSpec(Builder)",
-    "path": "src/main/java/com/squareup/javapoet/FieldSpec.java",
-    "start_line": 40,
-    "end_line": 49
   },
   {
     "label": "Method",
@@ -556,14 +444,6 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "build",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.JavaFile.JavaFile.Builder.build()",
-    "path": "src/main/java/com/squareup/javapoet/JavaFile.java",
-    "start_line": 332,
-    "end_line": 334
-  },
-  {
-    "label": "Method",
     "name": "indent",
     "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.JavaFile.JavaFile.Builder.indent(String)",
     "path": "src/main/java/com/squareup/javapoet/JavaFile.java",
@@ -577,14 +457,6 @@ status: 0
     "path": "src/main/java/com/squareup/javapoet/JavaFile.java",
     "start_line": 322,
     "end_line": 325
-  },
-  {
-    "label": "Method",
-    "name": "JavaFile",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.JavaFile.JavaFile.JavaFile(Builder)",
-    "path": "src/main/java/com/squareup/javapoet/JavaFile.java",
-    "start_line": 67,
-    "end_line": 78
   },
   {
     "label": "Method",
@@ -625,14 +497,6 @@ status: 0
     "path": "src/main/java/com/squareup/javapoet/JavaFile.java",
     "start_line": 222,
     "end_line": 227
-  },
-  {
-    "label": "Method",
-    "name": "fillAlwaysQualifiedNames",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.JavaFile.JavaFile.fillAlwaysQualifiedNames(TypeSpec,Set<String>)",
-    "path": "src/main/java/com/squareup/javapoet/JavaFile.java",
-    "start_line": 80,
-    "end_line": 85
   },
   {
     "label": "Method",
@@ -740,14 +604,6 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "addCode",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.MethodSpec.MethodSpec.Builder.addCode(String,Object...)",
-    "path": "src/main/java/com/squareup/javapoet/MethodSpec.java",
-    "start_line": 438,
-    "end_line": 441
-  },
-  {
-    "label": "Method",
     "name": "addComment",
     "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.MethodSpec.MethodSpec.Builder.addComment(String,Object...)",
     "path": "src/main/java/com/squareup/javapoet/MethodSpec.java",
@@ -801,30 +657,6 @@ status: 0
     "path": "src/main/java/com/squareup/javapoet/MethodSpec.java",
     "start_line": 443,
     "end_line": 446
-  },
-  {
-    "label": "Method",
-    "name": "addParameter",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.MethodSpec.MethodSpec.Builder.addParameter(ParameterSpec)",
-    "path": "src/main/java/com/squareup/javapoet/MethodSpec.java",
-    "start_line": 399,
-    "end_line": 402
-  },
-  {
-    "label": "Method",
-    "name": "addParameter",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.MethodSpec.MethodSpec.Builder.addParameter(Type,String,Modifier...)",
-    "path": "src/main/java/com/squareup/javapoet/MethodSpec.java",
-    "start_line": 408,
-    "end_line": 410
-  },
-  {
-    "label": "Method",
-    "name": "addParameter",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.MethodSpec.MethodSpec.Builder.addParameter(TypeName,String,Modifier...)",
-    "path": "src/main/java/com/squareup/javapoet/MethodSpec.java",
-    "start_line": 404,
-    "end_line": 406
   },
   {
     "label": "Method",
@@ -1004,14 +836,6 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "Builder",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.ParameterSpec.ParameterSpec.Builder.Builder(TypeName,String)",
-    "path": "src/main/java/com/squareup/javapoet/ParameterSpec.java",
-    "start_line": 145,
-    "end_line": 148
-  },
-  {
-    "label": "Method",
     "name": "addAnnotation",
     "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.ParameterSpec.ParameterSpec.Builder.addAnnotation(AnnotationSpec)",
     "path": "src/main/java/com/squareup/javapoet/ParameterSpec.java",
@@ -1068,43 +892,11 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "addModifiers",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.ParameterSpec.ParameterSpec.Builder.addModifiers(Modifier...)",
-    "path": "src/main/java/com/squareup/javapoet/ParameterSpec.java",
-    "start_line": 182,
-    "end_line": 185
-  },
-  {
-    "label": "Method",
-    "name": "build",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.ParameterSpec.ParameterSpec.Builder.build()",
-    "path": "src/main/java/com/squareup/javapoet/ParameterSpec.java",
-    "start_line": 198,
-    "end_line": 200
-  },
-  {
-    "label": "Method",
-    "name": "ParameterSpec",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.ParameterSpec.ParameterSpec.ParameterSpec(Builder)",
-    "path": "src/main/java/com/squareup/javapoet/ParameterSpec.java",
-    "start_line": 41,
-    "end_line": 47
-  },
-  {
-    "label": "Method",
     "name": "builder",
     "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.ParameterSpec.ParameterSpec.builder(Type,String,Modifier...)",
     "path": "src/main/java/com/squareup/javapoet/ParameterSpec.java",
     "start_line": 122,
     "end_line": 124
-  },
-  {
-    "label": "Method",
-    "name": "builder",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.ParameterSpec.ParameterSpec.builder(TypeName,String,Modifier...)",
-    "path": "src/main/java/com/squareup/javapoet/ParameterSpec.java",
-    "start_line": 115,
-    "end_line": 120
   },
   {
     "label": "Method",
@@ -1121,14 +913,6 @@ status: 0
     "path": "src/main/java/com/squareup/javapoet/ParameterSpec.java",
     "start_line": 49,
     "end_line": 51
-  },
-  {
-    "label": "Method",
-    "name": "isValidParameterName",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.ParameterSpec.ParameterSpec.isValidParameterName(String)",
-    "path": "src/main/java/com/squareup/javapoet/ParameterSpec.java",
-    "start_line": 106,
-    "end_line": 113
   },
   {
     "label": "Method",
@@ -1284,30 +1068,6 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "addAnnotation",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Builder.addAnnotation(AnnotationSpec)",
-    "path": "src/main/java/com/squareup/javapoet/TypeSpec.java",
-    "start_line": 456,
-    "end_line": 460
-  },
-  {
-    "label": "Method",
-    "name": "addAnnotation",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Builder.addAnnotation(Class<?>)",
-    "path": "src/main/java/com/squareup/javapoet/TypeSpec.java",
-    "start_line": 466,
-    "end_line": 468
-  },
-  {
-    "label": "Method",
-    "name": "addAnnotation",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Builder.addAnnotation(ClassName)",
-    "path": "src/main/java/com/squareup/javapoet/TypeSpec.java",
-    "start_line": 462,
-    "end_line": 464
-  },
-  {
-    "label": "Method",
     "name": "addAnnotations",
     "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Builder.addAnnotations(Iterable<AnnotationSpec>)",
     "path": "src/main/java/com/squareup/javapoet/TypeSpec.java",
@@ -1412,46 +1172,6 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "addSuperinterface",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Builder.addSuperinterface(Type)",
-    "path": "src/main/java/com/squareup/javapoet/TypeSpec.java",
-    "start_line": 540,
-    "end_line": 542
-  },
-  {
-    "label": "Method",
-    "name": "addSuperinterface",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Builder.addSuperinterface(Type,boolean)",
-    "path": "src/main/java/com/squareup/javapoet/TypeSpec.java",
-    "start_line": 544,
-    "end_line": 553
-  },
-  {
-    "label": "Method",
-    "name": "addSuperinterface",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Builder.addSuperinterface(TypeMirror)",
-    "path": "src/main/java/com/squareup/javapoet/TypeSpec.java",
-    "start_line": 565,
-    "end_line": 567
-  },
-  {
-    "label": "Method",
-    "name": "addSuperinterface",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Builder.addSuperinterface(TypeMirror,boolean)",
-    "path": "src/main/java/com/squareup/javapoet/TypeSpec.java",
-    "start_line": 569,
-    "end_line": 578
-  },
-  {
-    "label": "Method",
-    "name": "addSuperinterface",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Builder.addSuperinterface(TypeName)",
-    "path": "src/main/java/com/squareup/javapoet/TypeSpec.java",
-    "start_line": 534,
-    "end_line": 538
-  },
-  {
-    "label": "Method",
     "name": "addSuperinterfaces",
     "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Builder.addSuperinterfaces(Iterable<? extends TypeName>)",
     "path": "src/main/java/com/squareup/javapoet/TypeSpec.java",
@@ -1489,78 +1209,6 @@ status: 0
     "path": "src/main/java/com/squareup/javapoet/TypeSpec.java",
     "start_line": 640,
     "end_line": 646
-  },
-  {
-    "label": "Method",
-    "name": "alwaysQualify",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Builder.alwaysQualify(String...)",
-    "path": "src/main/java/com/squareup/javapoet/TypeSpec.java",
-    "start_line": 658,
-    "end_line": 669
-  },
-  {
-    "label": "Method",
-    "name": "avoidClashesWithNestedClasses",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Builder.avoidClashesWithNestedClasses(Class<?>)",
-    "path": "src/main/java/com/squareup/javapoet/TypeSpec.java",
-    "start_line": 739,
-    "end_line": 752
-  },
-  {
-    "label": "Method",
-    "name": "avoidClashesWithNestedClasses",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Builder.avoidClashesWithNestedClasses(TypeElement)",
-    "path": "src/main/java/com/squareup/javapoet/TypeSpec.java",
-    "start_line": 695,
-    "end_line": 713
-  },
-  {
-    "label": "Method",
-    "name": "getRawType",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Builder.getRawType(Type)",
-    "path": "src/main/java/com/squareup/javapoet/TypeSpec.java",
-    "start_line": 555,
-    "end_line": 563
-  },
-  {
-    "label": "Method",
-    "name": "superclass",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Builder.superclass(Type)",
-    "path": "src/main/java/com/squareup/javapoet/TypeSpec.java",
-    "start_line": 497,
-    "end_line": 499
-  },
-  {
-    "label": "Method",
-    "name": "superclass",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Builder.superclass(Type,boolean)",
-    "path": "src/main/java/com/squareup/javapoet/TypeSpec.java",
-    "start_line": 501,
-    "end_line": 510
-  },
-  {
-    "label": "Method",
-    "name": "superclass",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Builder.superclass(TypeMirror)",
-    "path": "src/main/java/com/squareup/javapoet/TypeSpec.java",
-    "start_line": 512,
-    "end_line": 514
-  },
-  {
-    "label": "Method",
-    "name": "superclass",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Builder.superclass(TypeMirror,boolean)",
-    "path": "src/main/java/com/squareup/javapoet/TypeSpec.java",
-    "start_line": 516,
-    "end_line": 524
-  },
-  {
-    "label": "Method",
-    "name": "superclass",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Builder.superclass(TypeName)",
-    "path": "src/main/java/com/squareup/javapoet/TypeSpec.java",
-    "start_line": 488,
-    "end_line": 495
   },
   {
     "label": "Method",
@@ -1721,14 +1369,6 @@ status: 0
     "path": "src/main/java/com/squareup/javapoet/Util.java",
     "start_line": 36,
     "end_line": 37
-  },
-  {
-    "label": "Method",
-    "name": "immutableMultimap",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.Util.Util.immutableMultimap(Map<K, List<V>>)",
-    "path": "src/main/java/com/squareup/javapoet/Util.java",
-    "start_line": 39,
-    "end_line": 46
   },
   {
     "label": "Method",
