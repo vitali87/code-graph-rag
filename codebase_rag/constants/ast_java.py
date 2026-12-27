@@ -42,6 +42,7 @@ TS_DECIMAL_INTEGER_LITERAL = "decimal_integer_literal"
 TS_HEX_INTEGER_LITERAL = "hex_integer_literal"
 TS_OCTAL_INTEGER_LITERAL = "octal_integer_literal"
 TS_BINARY_INTEGER_LITERAL = "binary_integer_literal"
+TS_JAVA_NULL_LITERAL = "null_literal"
 TS_JAVA_INTEGER_LITERALS = frozenset(
     {
         TS_DECIMAL_INTEGER_LITERAL,
@@ -362,6 +363,8 @@ JAVA_REFERENCE_SUPERTYPES: dict[str, tuple[str, ...]] = {
     "String": ("CharSequence", "Comparable", "Serializable"),
 }
 JAVA_TYPE_OBJECT_NAME = "Object"
+# The type of the `null` literal, which every reference type takes.
+JAVA_TYPE_NULL = "null"
 # What every array type widens to besides Object (JLS 4.10.3).
 JAVA_ARRAY_SUPERTYPES = frozenset({"Cloneable", "Serializable"})
 # How a variable-arity parameter's type reads in a method signature (`m(T...)`).

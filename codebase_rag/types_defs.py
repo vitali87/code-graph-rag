@@ -817,11 +817,13 @@ class JavaSupertypes(NamedTuple):
 
 class JavaCandidateLookups(NamedTuple):
     """What ranking reads from a Java overload's declaration, only when a
-    parameter calls for it: the type variables it may name, and the types its
-    parameters name as its own file resolves them (None where unsure)."""
+    parameter calls for it: the type variables it may name, the types its
+    parameters name as its own file resolves them (None where unsure), and
+    what the element type of its trailing `T...` widens to."""
 
     type_variables: Callable[[str], frozenset[str]]
     parameter_types: Callable[[str], tuple[str | None, ...]]
+    tail_supertypes: Callable[[str], JavaSupertypes]
 
 
 class JavaMethodInfo(TypedDict):

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import abstractmethod
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from functools import cached_property
 from typing import TYPE_CHECKING
 
@@ -155,7 +155,11 @@ def _pick_declared_overload(
     return declarations[0]
 
 
-def _call_parameters(qn: str, arg_types: tuple[str | None, ...]) -> list[str]:
+def _call_parameters(
+    qn: str,
+    arg_types: tuple[str | None, ...],
+    lookups: JavaCandidateLookups | None = None,
+) -> list[str]:
     # A spread parameter occupies zero or more argument positions. With
     # one array (or null) it can instead take the array directly.
     params = _java_param_type_names(qn)
@@ -164,20 +168,30 @@ def _call_parameters(qn: str, arg_types: tuple[str | None, ...]) -> list[str]:
     count = len(arg_types) - len(params) + 1
     if count < 0:
         return params
+    expanded = _is_variable_arity_call(qn, arg_types, lookups)
     element = params.pop().removesuffix(cs.JAVA_VARARGS_SUFFIX)
-    if count == 1 and _passes_array(element, arg_types[-1]):
+    if expanded is False:
         return [*params, f"{element}{cs.JAVA_ARRAY_SUFFIX}"]
     return params + [element] * count
 
 
-def _passes_array(element: str, last: str | None) -> bool:
+def _passes_array(
+    qn: str, element: str, last: str | None, lookups: JavaCandidateLookups | None
+) -> bool | None:
+    # Whether the last argument is the spread parameter's array itself; None
+    # when its type is not known.
     if last is None:
+        return None
+    if last == cs.JAVA_TYPE_NULL:
         return True
-    arg = _simple_type_name(last)
-    return (
-        arg.endswith(cs.JAVA_ARRAY_SUFFIX)
-        and _argument_rank(arg, f"{element}{cs.JAVA_ARRAY_SUFFIX}") is not None
-    )
+    arg, array = _simple_type_name(last), f"{element}{cs.JAVA_ARRAY_SUFFIX}"
+    if not arg.endswith(cs.JAVA_ARRAY_SUFFIX):
+        return False
+    if _argument_rank(arg, array) is not None:
+        return True
+    # A `T...` takes a `String[]` as it is: T stands for its element.
+    variables = lookups.type_variables(qn) if lookups else frozenset()
+    return _type_variable_rank(arg, array, variables) is not None
 
 
 def _overload_rank(
@@ -196,13 +210,20 @@ def _overload_rank(
     # read: it is unproven, never ruled out. A parameter whose simple name
     # matches the argument's but names another type (`java.awt.List` for a
     # `java.util.List`) is no exact match; it may still be a supertype.
-    params = _call_parameters(qn, arg_types)
+    params = _call_parameters(qn, arg_types, lookups)
     if len(params) != len(arg_types):
         return None
     declaration = _CandidateDeclaration(qn, lookups)
-    unproven = conversions = distance = 0
+    # Whether a spread candidate competes as a fixed one is itself unproven
+    # while the argument at its tail has no known type.
+    unproven = int(_is_variable_arity_call(qn, arg_types, lookups) is None)
+    conversions = distance = 0
     for index, (at, pt) in enumerate(zip(arg_types, params, strict=True)):
         if at is None:
+            continue
+        if at == cs.JAVA_TYPE_NULL:
+            if pt in cs.JAVA_BOXED_TYPES:
+                return None
             continue
         known = supertypes[index] if index < len(supertypes) else _NO_SUPERTYPES
         rank = _candidate_argument_rank(
@@ -482,7 +503,7 @@ def _ranked(
     fixed = [
         (rank, match)
         for rank, match in ranked
-        if not _is_variable_arity_call(match[1], arg_types)
+        if not _is_variable_arity_call(match[1], arg_types, lookups)
     ]
     return fixed if any(not rank.unproven for rank, _ in fixed) else ranked
 
@@ -499,7 +520,9 @@ def _ranked_best(
     if not ranked:
         return []
     best = min(rank for rank, _ in ranked)
-    return [match for rank, match in ranked if rank == best]
+    return _without_wider_tails(
+        [match for rank, match in ranked if rank == best], len(arg_types), lookups
+    )
 
 
 def _best_overloads(
@@ -526,11 +549,15 @@ def _best_overloads(
     # covered by the earlier fixed-arity phase.
     signatures = {m: tuple(_java_param_type_texts(m[1])) for m in candidates}
     fixed = {s for s in signatures.values() if len(s) == arg_count}
-    return [
-        m
-        for m, params in signatures.items()
-        if len(params) != arg_count + 1 or params[:-1] not in fixed
-    ]
+    return _without_wider_tails(
+        [
+            m
+            for m, params in signatures.items()
+            if len(params) != arg_count + 1 or params[:-1] not in fixed
+        ],
+        arg_count,
+        lookups,
+    )
 
 
 def _overload_contenders(
@@ -546,19 +573,20 @@ def _overload_contenders(
     if len(matches) > 1 and any(at is not None for at in arg_types):
         if ranked := _ranked(matches, arg_types, supertypes, lookups):
             best = min(rank for rank, _ in ranked)
-            return [
+            contenders = [
                 match
                 for rank, match in ranked
                 if rank == best
                 or _may_outrank(
-                    rank, best, _is_variable_arity_call(match[1], arg_types)
+                    rank, best, _is_variable_arity_call(match[1], arg_types, lookups)
                 )
             ]
-    return _best_overloads(matches, arg_count, ())
+            return _without_wider_tails(contenders, len(arg_types), lookups)
+    return _best_overloads(matches, arg_count, (), lookups=lookups)
 
 
 def _may_outrank(
-    rank: JavaOverloadRank, best: JavaOverloadRank, variable_arity: bool
+    rank: JavaOverloadRank, best: JavaOverloadRank, variable_arity: bool | None
 ) -> bool:
     # An unproven conversion may hold, and then be as specific as a widening
     # one step up the hierarchy. A candidate that, so counted, ranks no worse
@@ -572,21 +600,87 @@ def _may_outrank(
         return True
     if variable_arity:
         return False
+    # An argument that turns out to be the spread array costs no conversion.
+    converted = rank.unproven - (variable_arity is None)
     best_case = JavaOverloadRank(
         0,
-        rank.conversions + rank.unproven * cs.JAVA_RANK_SUPERTYPE,
-        rank.distance + rank.unproven,
+        rank.conversions + converted * cs.JAVA_RANK_SUPERTYPE,
+        rank.distance + converted,
     )
     return best_case <= best
 
 
-def _is_variable_arity_call(qn: str, arg_types: tuple[str | None, ...]) -> bool:
+def _is_variable_arity_call(
+    qn: str,
+    arg_types: tuple[str | None, ...],
+    lookups: JavaCandidateLookups | None = None,
+) -> bool | None:
+    # Whether the call spreads its arguments over a trailing `T...`; None when
+    # the one argument there may be the array, which its type does not say.
     params = _java_param_type_names(qn)
     if not params or not params[-1].endswith(cs.JAVA_VARARGS_SUFFIX):
         return False
-    return len(params) != len(arg_types) or not _passes_array(
-        params[-1].removesuffix(cs.JAVA_VARARGS_SUFFIX), arg_types[-1]
-    )
+    if len(params) != len(arg_types):
+        return True
+    element = params[-1].removesuffix(cs.JAVA_VARARGS_SUFFIX)
+    passes = _passes_array(qn, element, arg_types[-1], lookups)
+    return None if passes is None else not passes
+
+
+def _without_wider_tails(
+    tied: list[tuple[str, str]],
+    arg_count: int,
+    lookups: JavaCandidateLookups | None,
+) -> list[tuple[str, str]]:
+    # `f(1)` leaves the tail of both `f(int, String...)` and
+    # `f(int, Object...)` empty. The type each tail would hold decides then:
+    # the more specific one wins (JLS 15.12.2.5).
+    if len(tied) < 2 or lookups is None:
+        return tied
+    tails = {
+        qn: (prefix, element)
+        for _, qn in tied
+        if (tail := _open_tail(qn, arg_count))
+        for prefix, element in (tail,)
+    }
+    return [
+        match
+        for match in tied
+        if match[1] not in tails
+        or not any(
+            other != match[1]
+            and tails[other][0] == tails[match[1]][0]
+            and _tail_is_narrower(other, match[1], tails, lookups)
+            for other in tails
+        )
+    ]
+
+
+def _open_tail(qn: str, arg_count: int) -> tuple[tuple[str, ...], str] | None:
+    # The parameter types a variable-arity call's arguments meet, and what
+    # the tail holds after them; None where the tail takes an argument.
+    params = _java_param_type_names(qn)
+    if len(params) != arg_count + 1 or not params[-1].endswith(cs.JAVA_VARARGS_SUFFIX):
+        return None
+    return tuple(params[:-1]), params[-1].removesuffix(cs.JAVA_VARARGS_SUFFIX)
+
+
+def _tail_is_narrower(
+    qn: str,
+    other_qn: str,
+    tails: Mapping[str, tuple[tuple[str, ...], str]],
+    lookups: JavaCandidateLookups,
+) -> bool:
+    # Subtyping alone counts here: `int` is a `long` and no `Object`.
+    element, other = tails[qn][1], tails[other_qn][1]
+    if element in cs.JAVA_BOXED_TYPES or other in cs.JAVA_BOXED_TYPES:
+        return other in cs.JAVA_WIDENING_PRIMITIVES.get(element, ())
+    known = lookups.tail_supertypes(qn)
+    declared = (lookups.parameter_types(other_qn) or (None,))[-1]
+    if element == other or declared in known.project:
+        return element != other
+    rank = _argument_rank(element, other, known)
+    return rank is not None and rank[0] != cs.JAVA_RANK_UNPROVEN
 
 
 def _pick_overload(
@@ -1514,10 +1608,12 @@ class JavaMethodResolverMixin:
         # parameter could need them: one equal to the argument's own type, or
         # Object, never does, and a primitive, boxed or String argument has no
         # supertypes beyond the fixed ones. An array walks its element type.
-        params = [_call_parameters(qn, arg_types) for _, qn in family]
+        params = [
+            _call_parameters(qn, arg_types, self._candidate_lookups) for _, qn in family
+        ]
         supertypes: list[JavaSupertypes] = []
         for index, arg_type in enumerate(arg_types):
-            if arg_type is None:
+            if arg_type is None or arg_type == cs.JAVA_TYPE_NULL:
                 supertypes.append(_NO_SUPERTYPES)
                 continue
             simple = _simple_type_name(arg_type)
@@ -1553,7 +1649,21 @@ class JavaMethodResolverMixin:
     @property
     def _candidate_lookups(self) -> JavaCandidateLookups:
         return JavaCandidateLookups(
-            self._java_type_variables, self._qualified_parameter_types
+            self._java_type_variables,
+            self._qualified_parameter_types,
+            self._tail_supertypes,
+        )
+
+    def _tail_supertypes(self, method_qn: str) -> JavaSupertypes:
+        class_qn = method_qn.split(cs.CHAR_PAREN_OPEN, 1)[0].rpartition(
+            cs.SEPARATOR_DOT
+        )[0]
+        module_qn = module_qn_for_entity(class_qn, self.module_qn_to_file_path)
+        params = _java_param_type_texts(method_qn)
+        if not module_qn or not params:
+            return _NO_SUPERTYPES
+        return self._java_supertypes(
+            _element_type_text(params[-1]), module_qn, frozenset()
         )
 
     def _qualified_parameter_types(self, method_qn: str) -> tuple[str | None, ...]:
@@ -1998,6 +2108,9 @@ class JavaMethodResolverMixin:
         arg_types: list[str | None] = []
         for child in args_node.children:
             if child.type in cs.DELIMITER_TOKENS:
+                continue
+            if child.type == cs.TS_JAVA_NULL_LITERAL:
+                arg_types.append(cs.JAVA_TYPE_NULL)
                 continue
             if child.type != cs.TS_IDENTIFIER:
                 # A literal carries its type in its node type, and a `new T()`
