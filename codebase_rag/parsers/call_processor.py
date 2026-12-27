@@ -52,6 +52,7 @@ from .cpp.function_values import (
     local_enumerator_names,
 )
 from .cpp.included_tables import TableReader
+from .cpp.macros import argument_names
 from .cpp.pointer_calls import PointerCalls, PointerFile
 from .cpp.receiver_types import projected_receiver
 from .cpp.type_inference import CppTypeInferenceEngine
@@ -8874,9 +8875,7 @@ class CallProcessor:
                 call_node,
                 ctx.module_qn,
                 callee_info,
-                partial(
-                    self._any_overload_accepts, call_arity(call_node, ctx.language)
-                ),
+                partial(self._any_overload_accepts, ctx, call_node),
             )
         return self._judge_resolved_callee(ctx, call_node, call_name, callee_info)
 
@@ -11619,10 +11618,7 @@ class CallProcessor:
             # cross the block boundary here (issue #1061). The callee in its
             # own family: another language may hold its name (#3954).
             targets = [self._defined_qn(callee_qn)]
-        if (
-            len(targets) > 1
-            and (count := call_arity(call_node, ctx.language)) is not None
-        ):
+        if len(targets) > 1 and (count := self._call_arity(ctx, call_node)) is not None:
             # Keep the conservative fan-out if no signature fits. A header
             # outside the project can supply a default the body omits.
             targets = [
@@ -11687,7 +11683,25 @@ class CallProcessor:
         self._resolution = call_resolution
         return True
 
-    def _any_overload_accepts(self, count: int | None, qn: str) -> bool:
+    def _call_arity(self, ctx: _CallScanContext, call_node: Node) -> int | None:
+        count = call_arity(call_node, ctx.language)
+        if (
+            count
+            and ctx.is_cpp
+            and not (
+                self._resolver.cpp_count_changing_macros(ctx.module_qn).isdisjoint(
+                    argument_names(call_node)
+                )
+            )
+        ):
+            # `#define ARGS 1, 2` makes `pick(ARGS)` a call with two.
+            return None
+        return count
+
+    def _any_overload_accepts(
+        self, ctx: _CallScanContext, call_node: Node, qn: str
+    ) -> bool:
+        count = self._call_arity(ctx, call_node)
         return count is None or any(
             self._overload_accepts(variant, count)
             for variant in self._resolver.function_registry.variants(qn)
@@ -11695,7 +11709,15 @@ class CallProcessor:
 
     def _overload_accepts(self, qn: str, count: int) -> bool:
         arity = self._overload_arity(qn)
-        return arity is None or arity.accepts(count)
+        if arity is None or arity.accepts(count):
+            return True
+        # Too few for the definition, but its declaration may give defaults.
+        return (
+            count < arity.required
+            and (minimum := self._resolver.cpp_default_minimum(qn, arity.maximum))
+            is not None
+            and minimum <= count
+        )
 
     def _overload_arity(self, qn: str) -> Arity | None:
         # Read only actual overloads, once per pass, and retain no syntax

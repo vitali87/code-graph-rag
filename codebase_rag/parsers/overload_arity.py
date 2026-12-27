@@ -26,6 +26,13 @@ _CPP_DEFS = frozenset(
         cs.CppNodeType.TEMPLATE_DECLARATION,
     }
 )
+# A declaration under one of these is a member or a local.
+_NO_FREE_FUNCTIONS = frozenset(
+    {
+        cs.CppNodeType.FIELD_DECLARATION_LIST,
+        cs.CppNodeType.COMPOUND_STATEMENT,
+    }
+)
 
 
 class Arity(NamedTuple):
@@ -153,6 +160,35 @@ def _header_arity(
         if node.type not in _CPP_DEFS:
             stack.extend(node.named_children)
     return None
+
+
+def default_minimums(root: Node) -> dict[tuple[str, int | None], int]:
+    """The fewest arguments each C++ free function with a default needs.
+
+    A default is written on the declaration, which has no node of its own once
+    the function is defined. Keyed by the function's path inside the file and
+    the most arguments it takes.
+    """
+    found: dict[tuple[str, int | None], int] = {}
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.type != cs.CppNodeType.DECLARATION:
+            if node.type not in _NO_FREE_FUNCTIONS:
+                stack.extend(node.named_children)
+            continue
+        params = cpp_parameter_list(node)
+        if params is None or all(
+            param.type != cs.CppNodeType.OPTIONAL_PARAMETER_DECLARATION
+            for param in params.named_children
+        ):
+            continue
+        name = cpp_utils.extract_function_name(node)
+        if name and (arity := _cpp_arity(params)):
+            path = (*cpp_utils.extract_namespace_path(node), name)
+            key = cs.SEPARATOR_DOT.join(path), arity.maximum
+            found[key] = min(arity.required, found.get(key, arity.required))
+    return found
 
 
 def declared_arity(

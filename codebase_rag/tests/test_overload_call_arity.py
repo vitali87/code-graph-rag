@@ -175,3 +175,74 @@ int Size::get(int a, int b, int c) { return a + b + c; }
             for _, src, rel, _, dst in store.edges
             if src == "ovl.call.use" and rel == "CALLS"
         } == {f"ovl.size.h.Size.{expected}"}
+
+
+def test_a_free_function_takes_the_defaults_it_is_declared_with(
+    tmp_path: Path,
+) -> None:
+    pytest.importorskip("tree_sitter_cpp")
+    _write(
+        tmp_path,
+        "pick.h",
+        """namespace app {
+int pick(int, int = 0);
+int pick(const char *);
+}
+""",
+    )
+    _write(
+        tmp_path,
+        "pick.cpp",
+        """#include "pick.h"
+namespace app {
+int pick(int a, int b) { return a + b; }
+int pick(const char *text) { return 1; }
+}
+int one() { return app::pick(1); }
+int two() { return app::pick(1, 2); }
+""",
+    )
+    graph = _index(tmp_path, MagicMock())
+    # Types would tell `one` apart; a count keeps both that fit.
+    assert _callees(graph, "pick.one") == {
+        "pick.app.pick": "overload",
+        "pick.app.pick@4": "overload",
+    }
+    assert _callees(graph, "pick.two") == {"pick.app.pick": "exact"}
+
+
+def test_a_macro_argument_can_stand_for_several(tmp_path: Path) -> None:
+    pytest.importorskip("tree_sitter_cpp")
+    _write(
+        tmp_path,
+        "macros.h",
+        """#define PAIR 1, 2
+#define ALIAS PAIR
+#define WITH_ZERO(x) x, \\
+    0
+#define NOTHING
+#define LIMIT 10
+#define SUM(a, b) ((a) + (b))
+""",
+    )
+    _write(
+        tmp_path,
+        "pick.cpp",
+        """#include "macros.h"
+int pick() { return 0; }
+int pick(int a) { return a; }
+int pick(int a, int b) { return a + b; }
+int pair() { return pick(PAIR); }
+int alias() { return pick(ALIAS); }
+int with_zero() { return pick(WITH_ZERO(1)); }
+int nothing() { return pick(NOTHING); }
+int limit() { return pick(LIMIT); }
+int sum() { return pick(SUM(1, 2)); }
+""",
+    )
+    graph = _index(tmp_path, MagicMock())
+    every = dict.fromkeys(("pick.pick", "pick.pick@3", "pick.pick@4"), "overload")
+    for caller in ("pair", "alias", "with_zero", "nothing"):
+        assert _callees(graph, f"pick.{caller}") == every, caller
+    for caller in ("limit", "sum"):
+        assert _callees(graph, f"pick.{caller}") == {"pick.pick@3": "exact"}, caller

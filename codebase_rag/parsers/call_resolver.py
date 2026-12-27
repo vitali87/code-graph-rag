@@ -26,6 +26,7 @@ from ..utils.source_encoding import grammar_bytes
 from .class_ingest.utils import bfs_mro, c3_linearize
 from .cpp import local_types as cpp_local_types
 from .cpp import utils as cpp_utils
+from .cpp.macros import MacroNames, count_changing, macro_names
 from .cpp.namespace_calls import (
     BindingsByName,
     Lookup,
@@ -59,6 +60,7 @@ from .js_ts import utils as js_ts_utils
 from .js_ts.commonjs_exports import is_js_binding_shadowed_at
 from .js_ts.reexports import js_ts_module_qn
 from .lua import utils as lua_utils
+from .overload_arity import default_minimums
 from .parameter_nodes import c_family_parameter_list
 from .php import class_names as php_class_names
 from .php.class_names import ClassPath as PhpClassPath
@@ -446,6 +448,9 @@ class CallResolver:
         "_php_composition_memo",
         "_cpp_included",
         "_cpp_header_names",
+        "_cpp_macros",
+        "_cpp_macro_names",
+        "_cpp_minimums",
         "_dart_mixin_memo",
         "_dart_local_binding_spans",
         "_php_cased_index",
@@ -487,6 +492,9 @@ class CallResolver:
         self.class_inheritance = class_inheritance
         self._cpp_included: tuple[str, BindingsByName] | None = None
         self._cpp_header_names: dict[str, tuple[NamespaceBinding, ...]] = {}
+        self._cpp_macros: tuple[str, frozenset[str]] | None = None
+        self._cpp_macro_names: dict[str, MacroNames] = {}
+        self._cpp_minimums: dict[str, dict[tuple[str, int | None], int]] = {}
         self._py_rel_to_module: dict[str, str] = {}
         self._py_module_ast_cache: dict[str, ast.Module | None] = {}
         self._py_module_line_starts_cache: dict[str, tuple[int, ...] | None] = {}
@@ -878,13 +886,9 @@ class CallResolver:
         )
         if owner is None or owner == module_qn:
             return cs.EdgeResolution.EXACT
-        if module_qn not in self._cpp_headers:
-            self._cpp_headers[module_qn] = include_closure(
-                self.import_processor, module_qn
-            )
         return (
             cs.EdgeResolution.EXACT
-            if owner in self._cpp_headers[module_qn]
+            if owner in self._cpp_unit(module_qn)
             else cs.EdgeResolution.HEURISTIC
         )
 
@@ -1079,6 +1083,9 @@ class CallResolver:
         self._cpp_headers.clear()
         self._cpp_included = None
         self._cpp_header_names.clear()
+        self._cpp_macros = None
+        self._cpp_macro_names.clear()
+        self._cpp_minimums.clear()
         # A re-parsed PHP file may have moved a class between namespaces.
         self._php_class_namespaces.clear()
         # Or changed which traits it uses and which methods it takes.
@@ -2597,7 +2604,7 @@ class CallResolver:
         # stay, and the next file mostly includes the same ones.
         if self._cpp_included is None or self._cpp_included[0] != module_qn:
             found: list[NamespaceBinding] = []
-            for header in include_closure(self.import_processor, module_qn):
+            for header in self._cpp_unit(module_qn):
                 if header != module_qn:
                     # Included above the call, wherever the header writes it.
                     found.extend(
@@ -2607,17 +2614,76 @@ class CallResolver:
             self._cpp_included = module_qn, bindings_by_name(found)
         return self._cpp_included[1]
 
+    def cpp_count_changing_macros(self, module_qn: str) -> frozenset[str]:
+        """The macros a file sees that may stand for more or fewer arguments."""
+        if self._cpp_macros is None or self._cpp_macros[0] != module_qn:
+            self._cpp_macros = (
+                module_qn,
+                count_changing(
+                    self._cpp_file_macros(unit) for unit in self._cpp_unit(module_qn)
+                ),
+            )
+        return self._cpp_macros[1]
+
+    def _cpp_file_macros(self, module_qn: str) -> MacroNames:
+        if (known := self._cpp_macro_names.get(module_qn)) is None:
+            known = macro_names(
+                self._cpp_source(module_qn).decode(cs.ENCODING_UTF8, "replace")
+            )
+            self._cpp_macro_names[module_qn] = known
+        return known
+
+    def _cpp_source(self, module_qn: str) -> bytes:
+        path = self.type_inference.module_qn_to_file_path.get(module_qn)
+        try:
+            return path.read_bytes() if path is not None else b""
+        except OSError:
+            return b""
+
+    def cpp_default_minimum(self, qn: str, maximum: int | None) -> int | None:
+        """The fewest arguments a declaration of a C++ free function asks for.
+
+        `maximum`, the most its definition takes, tells its declarations from
+        another overload's.
+        """
+        module = module_qn_for_entity(qn, self.type_inference.module_qn_to_file_path)
+        if (
+            self.function_registry.get(qn) != NodeType.FUNCTION
+            or not module
+            or self._module_language(module) != cs.SupportedLanguage.CPP
+        ):
+            return None
+        path = qn_markers.natural_qn(qn)[len(module) + 1 :]
+        return min(
+            (
+                minimum
+                for unit in self._cpp_unit(module)
+                if (minimum := self._cpp_file_minimums(unit).get((path, maximum)))
+                is not None
+            ),
+            default=None,
+        )
+
+    def _cpp_file_minimums(self, module_qn: str) -> dict[tuple[str, int | None], int]:
+        if (known := self._cpp_minimums.get(module_qn)) is None:
+            root = self._cached_module_root(module_qn)
+            known = default_minimums(root) if root is not None else {}
+            self._cpp_minimums[module_qn] = known
+        return known
+
+    def _cpp_unit(self, module_qn: str) -> set[str]:
+        # The file and every header it includes.
+        if module_qn not in self._cpp_headers:
+            self._cpp_headers[module_qn] = include_closure(
+                self.import_processor, module_qn
+            )
+        return self._cpp_headers[module_qn]
+
     def _cpp_header_bindings(self, header: str) -> tuple[NamespaceBinding, ...]:
         if (known := self._cpp_header_names.get(header)) is None:
-            path = self.type_inference.module_qn_to_file_path.get(header)
             # Most headers bind nothing, and reading one is cheaper than
             # parsing it.
-            try:
-                binds = path is not None and _CPP_NAMESPACE_BINDING.search(
-                    path.read_bytes()
-                )
-            except OSError:
-                binds = None
+            binds = _CPP_NAMESPACE_BINDING.search(self._cpp_source(header))
             root = self._cached_module_root(header) if binds else None
             known = (
                 tuple(b for b in namespace_bindings(root) if not b.local)
