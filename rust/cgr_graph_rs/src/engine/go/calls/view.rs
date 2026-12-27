@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::engine::go::builds::{all_of, any_of, decide, file_constraint, holds_wherever, Expr};
 use crate::engine::go::index::{is_test_file, stem, Location, MethodSpec};
@@ -64,11 +64,15 @@ pub struct View<'a> {
     variants: HashMap<String, Vec<String>>,
     /// Every registered name and every other language's, for the prefix
     /// lookups of the trie.
-    sorted_names: Vec<String>,
+    sorted_names: Vec<&'a str>,
     /// Other languages' definitions under the Go modules' names, by
     /// qualified name and by the names Python finds each by.
     other_labels: HashMap<String, Label>,
-    other_named: HashMap<String, Vec<String>>,
+    other_named: HashMap<String, Vec<&'a str>>,
+    /// What the names calls ask for find, and the members of the packages
+    /// they ask in, each listed at the first call that asks.
+    named_once: PerKey<Vec<Named<'a>>>,
+    members_once: PerKey<Vec<&'a str>>,
     /// Each class's parents (`class_inheritance`): the index's, then the
     /// link's interface embeds over them, in that order, with each entry's
     /// place.
@@ -89,6 +93,37 @@ pub struct View<'a> {
     free_functions: OnceLock<FreeFunctions>,
     protocol_impls: OnceLock<HashMap<String, String>>,
 }
+
+/// What each key asked for was worked out as, once a run: the threads that ask
+/// for one key together wait for the first of them, those that ask for
+/// another do not.
+type PerKey<T> = Mutex<HashMap<String, Arc<OnceLock<T>>>>;
+
+fn once_per_key<T>(kept: &PerKey<T>, key: &str) -> Arc<OnceLock<T>> {
+    let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(cell) = kept.get(key) {
+        return Arc::clone(cell);
+    }
+    let cell = Arc::new(OnceLock::new());
+    kept.insert(key.to_owned(), Arc::clone(&cell));
+    cell
+}
+
+/// A definition a name finds, with what `_nameable_candidates` and
+/// `_try_resolve_via_trie` ask of it.
+pub struct Named<'a> {
+    pub qualified_name: &'a str,
+    /// Its module's language (`module_is_go`).
+    pub go: Option<bool>,
+    /// Whether a function or a method holds it.
+    pub nested: bool,
+    pub method: bool,
+}
+
+/// Each name or package whose list of names a run read, once per read: the
+/// tests holding a run to one read count their own among the others'.
+#[cfg(test)]
+pub(super) static LISTS_READ: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 impl<'a> View<'a> {
     pub fn new(inputs: &CallInputs<'a>) -> View<'a> {
@@ -113,21 +148,22 @@ impl<'a> View<'a> {
                 .push(qn.clone());
         }
         let variants = go_variants(index);
-        let mut sorted_names: Vec<String> = index.registry.labels().keys().cloned().collect();
+        let mut sorted_names: Vec<&str> =
+            index.registry.labels().keys().map(String::as_str).collect();
         let mut other_labels: HashMap<String, Label> = HashMap::new();
-        let mut other_named: HashMap<String, Vec<String>> = HashMap::new();
+        let mut other_named: HashMap<String, Vec<&str>> = HashMap::new();
         for (qualified_name, label) in others.labelled() {
-            sorted_names.push(qualified_name.clone());
+            sorted_names.push(qualified_name);
             other_labels.insert(qualified_name.clone(), label);
             let last = last_part(qualified_name);
             for name in BTreeSet::from([last, strip_dup_marker(last)]) {
                 other_named
                     .entry(name.to_owned())
                     .or_default()
-                    .push(qualified_name.clone());
+                    .push(qualified_name);
             }
         }
-        sorted_names.sort();
+        sorted_names.sort_unstable();
         let mut implementers: HashMap<String, Vec<String>> = HashMap::new();
         for (interface, implementer) in link.proven.iter().chain(&link.guessed) {
             let held = implementers.entry(interface.clone()).or_default();
@@ -163,6 +199,8 @@ impl<'a> View<'a> {
             sorted_names,
             other_labels,
             other_named,
+            named_once: PerKey::default(),
+            members_once: PerKey::default(),
             all_parents,
             parent_at,
             implementers,
@@ -222,7 +260,7 @@ impl<'a> View<'a> {
         if suffix.contains(DOT) {
             return self.with_prefix_and_suffix("", suffix);
         }
-        let mut found: Vec<String> = self.named(suffix).cloned().collect();
+        let mut found: Vec<String> = self.named(suffix).map(str::to_owned).collect();
         found.sort();
         found
     }
@@ -230,11 +268,57 @@ impl<'a> View<'a> {
     /// The names found by `name` (`simple_name_lookup[name]`): every
     /// registered name and other language's whose last part is `name`,
     /// among others, unsorted.
-    fn named(&self, name: &str) -> impl Iterator<Item = &String> {
-        self.index
+    fn named(&self, name: &str) -> impl Iterator<Item = &'a str> + '_ {
+        let index: &'a ProjectIndex = self.index;
+        index
             .registry
             .named(name)
-            .chain(self.other_named.get(name).into_iter().flatten())
+            .map(String::as_str)
+            .chain(self.other_named.get(name).into_iter().flatten().copied())
+    }
+
+    /// The definitions `name` finds, for the calls that name nothing nearer:
+    /// a common name finds thousands, and every file that calls one asks.
+    pub fn definitions_named(&self, name: &str) -> Arc<OnceLock<Vec<Named<'a>>>> {
+        let cell = once_per_key(&self.named_once, name);
+        cell.get_or_init(|| {
+            #[cfg(test)]
+            LISTS_READ.lock().unwrap().push(name.to_owned());
+            self.named(name)
+                .map(|qualified_name| Named {
+                    qualified_name,
+                    go: self.module_is_go(qualified_name),
+                    nested: matches!(
+                        self.label(container_of_or_empty(qualified_name)),
+                        Some(Label::Function | Label::Method)
+                    ),
+                    method: self.label(qualified_name) == Some(Label::Method),
+                })
+                .collect()
+        });
+        cell
+    }
+
+    /// The names two parts under `package_qn` whose last part is `member`:
+    /// the first of them, and how many hold it. A package's are listed once,
+    /// by that last part, not read again for every call into it.
+    pub fn package_member(&self, package_qn: &str, member: &str) -> Option<(&'a str, usize)> {
+        let cell = once_per_key(&self.members_once, package_qn);
+        let members = cell.get_or_init(|| {
+            #[cfg(test)]
+            LISTS_READ.lock().unwrap().push(package_qn.to_owned());
+            let depth = package_qn.matches(DOT).count() + 2;
+            let mut members: Vec<&str> = self
+                .with_prefix(package_qn)
+                .filter(|qn| qn.matches(DOT).count() == depth)
+                .collect();
+            // Stable: the names of one member stay in the names' own order.
+            members.sort_by_key(|qn| last(qn));
+            members
+        });
+        let from = members.partition_point(|qn| last(qn) < member);
+        let count = members[from..].partition_point(|qn| last(qn) == member);
+        (count > 0).then(|| (members[from], count))
     }
 
     /// A scheduling hint only. Under a module, names with its dotted
@@ -244,23 +328,22 @@ impl<'a> View<'a> {
             return 0;
         };
         let prefix = format!("{module}{DOT}");
-        let start = self.sorted_names.partition_point(|name| name < &prefix);
+        let start = self
+            .sorted_names
+            .partition_point(|name| *name < prefix.as_str());
         self.sorted_names[start..].partition_point(|name| name.starts_with(&prefix))
     }
 
     /// `find_with_prefix`: the names at or under `prefix`, part by part.
-    pub fn with_prefix(&self, prefix: &str) -> Vec<String> {
-        if prefix.is_empty() {
-            return self.sorted_names.clone();
-        }
-        let under = format!("{prefix}{DOT}");
-        let start = self.sorted_names.partition_point(|qn| qn.as_str() < prefix);
+    pub fn with_prefix<'p>(&'p self, prefix: &'p str) -> impl Iterator<Item = &'a str> + 'p {
+        let start = self.sorted_names.partition_point(|qn| *qn < prefix);
         self.sorted_names[start..]
             .iter()
-            .take_while(|qn| qn.starts_with(prefix))
-            .filter(|qn| qn.as_str() == prefix || qn.starts_with(&under))
-            .cloned()
-            .collect()
+            .copied()
+            .take_while(move |qn| qn.starts_with(prefix))
+            .filter(move |qn| {
+                prefix.is_empty() || matches!(qn[prefix.len()..].chars().next(), None | Some(DOT))
+            })
     }
 
     /// `find_with_prefix_and_suffix`, sorted: a name ending with `.suffix`
@@ -274,9 +357,9 @@ impl<'a> View<'a> {
             .named(last(suffix))
             .filter(|qn| {
                 qn.ends_with(&tail)
-                    && (prefix.is_empty() || qn.as_str() == prefix || qn.starts_with(&under))
+                    && (prefix.is_empty() || *qn == prefix || qn.starts_with(&under))
             })
-            .cloned()
+            .map(str::to_owned)
             .collect();
         found.sort();
         found
@@ -284,7 +367,7 @@ impl<'a> View<'a> {
 
     /// `has_prefix`.
     pub fn has_prefix(&self, prefix: &str) -> bool {
-        !self.with_prefix(prefix).is_empty()
+        self.with_prefix(prefix).next().is_some()
     }
 
     // The definition processor's tables.
