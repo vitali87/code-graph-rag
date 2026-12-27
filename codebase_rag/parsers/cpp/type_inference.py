@@ -140,14 +140,23 @@ class CppTypeInferenceEngine:
             owner = owner.parent
         if owner is None:
             return {}
+        # What an enclosing lambda captured is visible here too, unless one of
+        # its own declarations hides the name.
+        visible = (
+            self.captured_object_types(owner)
+            if owner.type == cs.TS_CPP_LAMBDA_EXPRESSION
+            else {}
+        )
         declared = self.build_local_variable_type_map(owner)
+        for start, end, name, _ in self.declaration_scopes(owner, fields=False):
+            if start <= node.start_byte < end:
+                visible.pop(name, None)
+                if name in declared:
+                    visible[name] = declared[name]
         return {
-            name: declared[name]
-            for start, end, name, _ in self.declaration_scopes(owner, fields=False)
-            if start <= node.start_byte < end
-            and name in declared
-            and name not in initialized
-            and (default or name in names)
+            name: type_name
+            for name, type_name in visible.items()
+            if name not in initialized and (default or name in names)
         }
 
     def build_indirection_map(self, caller_node: Node) -> dict[str, int]:
@@ -373,10 +382,14 @@ class CppTypeInferenceEngine:
 
     def _function_declarator(self, caller_node: Node) -> Node | None:
         # The parameter_list hangs off the (possibly pointer/reference-wrapped)
-        # function_declarator in the definition's declarator chain.
+        # function_declarator in the definition's declarator chain. A lambda,
+        # which declares no name, has an abstract one.
         declarator = caller_node.child_by_field_name(cs.FIELD_DECLARATOR)
         while declarator is not None:
-            if declarator.type == cs.CppNodeType.FUNCTION_DECLARATOR:
+            if declarator.type in (
+                cs.CppNodeType.FUNCTION_DECLARATOR,
+                cs.TS_CPP_ABSTRACT_FUNCTION_DECLARATOR,
+            ):
                 return declarator
             declarator = declarator.child_by_field_name(cs.FIELD_DECLARATOR)
         return None

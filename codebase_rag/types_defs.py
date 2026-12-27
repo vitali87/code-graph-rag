@@ -889,11 +889,15 @@ class CSharpCallShape(NamedTuple):
 
 
 class LuaMemberAlias(NamedTuple):
-    """A table field naming a local function or a required module's member."""
+    """A table field naming a local function or a required module's member.
+
+    `declared` means the field holds the function declared under `name`,
+    whatever is assigned to `name` later."""
 
     module_qn: str
     name: str
     imported: bool
+    declared: bool = False
 
 
 class JavaStaticImport(NamedTuple):

@@ -302,6 +302,38 @@ void run(W& w) { auto f = [&w] { w(); }; f(); }
     )
 
 
+@pytest.mark.parametrize(
+    ("body", "reached"),
+    [
+        ("auto a = [&] { auto b = [&] { w(); }; b(); }; a();", {"W"}),
+        ("auto a = [&w] { auto b = [&w] { w(); }; b(); }; a();", {"W"}),
+        ("auto a = [&](Other& w) { w(); };", {"Other"}),
+        # The lambda between them takes, or declares, another object as `w`.
+        ("auto a = [&](Other& w) { auto b = [&] { w(); }; b(); };", {"Other"}),
+        ("auto a = [&] { Other w; auto b = [&] { w(); }; b(); }; a();", {"Other"}),
+    ],
+)
+def test_an_inner_lambda_sees_what_the_outer_one_captured(
+    tmp_path: Path, body: str, reached: set[str]
+) -> None:
+    store = _index(
+        tmp_path,
+        {
+            "x.cpp": f"""
+struct W {{ void operator()() {{}} }};
+struct Other {{ void operator()() {{}} }};
+void run(W& w) {{ {body} }}
+"""
+        },
+    )
+    suffix = f".{cs.CPP_OPERATOR_CALL_NAME}"
+    assert {
+        str(edge[4]).removesuffix(suffix).rpartition(".")[2]
+        for edge in store.keyed_edges
+        if edge[2] == cs.RelationshipType.CALLS and str(edge[4]).endswith(suffix)
+    } == reached
+
+
 def test_captureless_lambda_can_call_base_static_method(tmp_path: Path) -> None:
     store = _index(
         tmp_path,

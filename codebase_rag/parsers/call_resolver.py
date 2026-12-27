@@ -9954,8 +9954,13 @@ class CallResolver:
                 if target.imported
                 else target.name
             )
+            if target.declared:
+                break
         owner, _, leaf = name.rpartition(cs.SEPARATOR_DOT)
         owner_qn = f"{module_qn}{cs.SEPARATOR_DOT}{owner}" if owner else module_qn
+        if target is not None and target.declared:
+            names = lua_utils.member_spellings(owner_qn, leaf, cs.SEPARATOR_DOT)
+            return self._first_lua_member(names, call_name)
         return self._lua_table_member(owner_qn, leaf, cs.SEPARATOR_DOT, call_name)
 
     def resolve_lua_call(
@@ -10049,6 +10054,9 @@ class CallResolver:
                     return
                 owner = f"{module}{cs.SEPARATOR_DOT}{table}"
                 separator = cs.LUA_FIELD_SEPARATOR
+                if alias.declared:
+                    yield from lua_utils.member_spellings(owner, member, separator)
+                    return
                 continue
             yield from lua_utils.member_spellings(owner, member, separator)
             parent = imports.lua_table_parents.get(module, {}).get(table)
@@ -10064,7 +10072,14 @@ class CallResolver:
     def _lua_table_member(
         self, owner_qn: str, member: str, separator: str, call_name: str
     ) -> tuple[str, str] | None:
-        for qn in self._lua_member_names(owner_qn, member, separator):
+        return self._first_lua_member(
+            self._lua_member_names(owner_qn, member, separator), call_name
+        )
+
+    def _first_lua_member(
+        self, names: Iterable[str], call_name: str
+    ) -> tuple[str, str] | None:
+        for qn in names:
             if qn in self.function_registry:
                 logger.debug(
                     "Lua table-member resolution: {call_name} -> {qn}",
