@@ -1386,7 +1386,13 @@ class ClassIngestMixin:
         tail = entry.parent_qn[len(project_prefix) :]
         simple = tail.rsplit(cs.SEPARATOR_DOT, 1)[-1]
         suffix = f"{cs.SEPARATOR_DOT}{tail}"
-        candidates = self.function_registry.find_ending_with(simple)
+        # Matched by name alone, so another language's class of the same path
+        # is no answer (issue #4316).
+        candidates = [
+            qn
+            for qn in self.function_registry.find_ending_with(simple)
+            if self.function_registry.is_nameable_in(qn, entry.language)
+        ]
         target_kinds = bt.base_target_kinds(entry.language)
         matches = {
             qn

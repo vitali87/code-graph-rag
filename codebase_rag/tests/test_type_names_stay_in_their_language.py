@@ -310,3 +310,31 @@ def test_a_base_beside_its_subclass_is_found_under_a_name_another_language_holds
     }
     # Python's class has the same qualified name, so the label tells them apart.
     assert bases == {(str(cs.NodeLabel.INTERFACE), f"{PROJECT}.util.x.Greeter")}
+
+
+# (the importing subclass's language, its file, its text). Each names a file
+# the project holds only as `lib/gone/greeter`, in C++.
+IMPORTED = {
+    "python": (
+        L.PYTHON,
+        "app/loud.py",
+        "from gone.greeter import Greeter\n\n\nclass Loud(Greeter):\n    pass\n",
+    ),
+    "typescript": (
+        L.TS,
+        "loud.ts",
+        "import { Greeter } from './gone/greeter';\nclass Loud extends Greeter {}\n",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", IMPORTED)
+def test_an_imported_base_reaches_no_type_of_an_unrelated_language(
+    temp_repo: Path, name: str
+) -> None:
+    language, path, text = IMPORTED[name]
+    _need(language, L.CPP)
+    root = temp_repo / PROJECT
+    _materialise(root, {"lib/gone/greeter.h": CPP_TYPE, path: text})
+
+    assert _base_files(_index(root)) == set()
