@@ -37,6 +37,7 @@ from codebase_rag.parsers.go_frontend import frontend as go_frontend
 from codebase_rag.parsers.java_frontend import frontend as java_frontend
 from codebase_rag.tests.conftest import git_env
 from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
+from codebase_rag.tests.test_concurrent_sync_lock import _competing_sync
 from codebase_rag.utils.path_utils import (
     frontend_ignored_dirs,
     is_eligible_rel_file,
@@ -480,8 +481,20 @@ def test_a_capture_another_sync_replaced_gets_a_new_updater(
     )
     out_go = defex / "pkg" / "out" / "out.go"
     out_go.write_text(out_go.read_text() + 'func Edited() string { return "e" }\n')
+    rules = handler._ignore_rules
+    assert rules is not None
+    build = rules.build_updater
+    meanwhile: list[str] = []
+
+    def build_seeing_the_lock() -> GraphUpdater:
+        # No other sync can save other settings between this and the run.
+        meanwhile.append(_competing_sync(defex))
+        return build()
+
+    monkeypatch.setattr(rules, "build_updater", build_seeing_the_lock)
     handler.dispatch(FileModifiedEvent(str(out_go)))
 
+    assert meanwhile == ["refused"]
     assert handler.updater is not outdated
     assert "defex.pkg.out.out.Edited" in _functions(store)
     assert not handler._needs_full_rebuild

@@ -327,7 +327,6 @@ class CodeChangeEventHandler(FileSystemEventHandler):
         """
         logger.warning(notice)
         try:
-            self._replace_outdated_updater()
             self._full_run(force=True)
         except Exception as exc:  # noqa: BLE001
             logger.error(
@@ -345,10 +344,14 @@ class CodeChangeEventHandler(FileSystemEventHandler):
         an owed rebuild would wait for some unrelated edit (review of PR
         2512). It waits instead, as the watcher's initial scan and its scoped
         reingests do; `run` then re-enters the lock this thread holds.
+
+        An outdated updater is replaced under that lock too: one built before
+        the wait would write back the settings the running sync just changed.
         """
-        updater = self.updater
-        with repo_sync_lock(updater.repo_path, updater.project_name, wait=True):
-            _marked_run(updater, self._marker, force=force)
+        outdated = self.updater
+        with repo_sync_lock(outdated.repo_path, outdated.project_name, wait=True):
+            self._replace_outdated_updater()
+            _marked_run(self.updater, self._marker, force=force)
 
     def _is_relevant(self, path_str: str) -> bool:
         # The same predicate as the repository walk, not a restatement of it:
@@ -511,7 +514,6 @@ class CodeChangeEventHandler(FileSystemEventHandler):
     def _resync(self, changed: str) -> None:
         """Run a new updater over the checkout after a setting changed."""
         try:
-            self._replace_outdated_updater()
             self._full_run()
         except Exception as exc:  # noqa: BLE001
             # Must not escape the watchdog callback; the next change
