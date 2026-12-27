@@ -458,6 +458,9 @@ def test_dotted_class_names_skip_the_star_tier() -> None:
                 if qualified_name.endswith(class_name)
             ]
 
+        def is_nameable(self, _qualified_name: str) -> bool:
+            return True
+
     registry = _Registry({"proj.pkg.Outer": "Class"})
     import_processor = SimpleNamespace(
         import_mapping={"proj.main": {"*proj.helpers": "proj.helpers"}},
