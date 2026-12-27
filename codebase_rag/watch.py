@@ -275,10 +275,6 @@ class CodeChangeEventHandler(FileSystemEventHandler):
         # next change re-indexes the whole repository before touching it
         # (issue #1681).
         self._needs_full_rebuild = False
-        # Set while `updater` holds settings the project no longer has: the
-        # ignore rules or the capture selection moved on, and no updater for
-        # the new ones is built yet.
-        self._updater_outdated = False
         # How many times in a row each file, by its path from the root, was
         # queued again after a re-ingest deferred it (`_requeue_deferred`),
         # and the change each retry waits with, by the debounce's key.
@@ -345,12 +341,16 @@ class CodeChangeEventHandler(FileSystemEventHandler):
         2512). It waits instead, as the watcher's initial scan and its scoped
         reingests do; `run` then re-enters the lock this thread holds.
 
-        An outdated updater is replaced under that lock too: one built before
-        the wait would write back the settings the running sync just changed.
+        The run is a new updater's, built under that lock. A full run saves
+        the settings its updater holds, and those of the last one may be older
+        than the ones a sync saved since, whichever change or failure this run
+        is for. Building one reads them, which can fail: the last updater then
+        stays, and the callers note that a full run is still owed.
         """
-        outdated = self.updater
-        with repo_sync_lock(outdated.repo_path, outdated.project_name, wait=True):
-            self._replace_outdated_updater()
+        last = self.updater
+        with repo_sync_lock(last.repo_path, last.project_name, wait=True):
+            if self._ignore_rules is not None:
+                self.updater = self._ignore_rules.build_updater()
             _marked_run(self.updater, self._marker, force=force)
 
     def _is_relevant(self, path_str: str) -> bool:
@@ -482,7 +482,6 @@ class CodeChangeEventHandler(FileSystemEventHandler):
             logger.info(
                 "Ignore rules changed (.cgrignore, .gitignore or the files git tracks); re-syncing the graph under the new rules."
             )
-            self._updater_outdated = True
             if self._needs_full_rebuild:
                 self._rebuild_after_failure()
                 return
@@ -497,19 +496,7 @@ class CodeChangeEventHandler(FileSystemEventHandler):
         logger.info(
             "Another sync changed which relationships the project captures; applying this change under the new selection."
         )
-        self._updater_outdated = True
         self._resync("capture selection")
-
-    def _replace_outdated_updater(self) -> None:
-        """Build an updater for the current settings where the last is outdated.
-
-        Building one reads the project's saved settings, which can fail. The
-        flag then stays set, so the next rebuild builds it first instead of
-        running the outdated one.
-        """
-        if self._updater_outdated and self._ignore_rules is not None:
-            self.updater = self._ignore_rules.build_updater()
-            self._updater_outdated = False
 
     def _resync(self, changed: str) -> None:
         """Run a new updater over the checkout after a setting changed."""
