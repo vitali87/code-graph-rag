@@ -257,3 +257,47 @@ def test_separate_include_and_define_options_still_reach_the_parser(
         sorted(calls)
     )
     assert not (root / "geometry.o").exists()
+
+
+def test_code_for_a_target_feature_is_still_parsed(
+    tmp_path: Path, elsewhere: Path
+) -> None:
+    root = tmp_path / "cpptarget"
+    _write_geometry(root, relative=True)
+    (root / "geometry.cpp").write_text(
+        _GEOMETRY_SRC + "#ifdef __AVX2__\nint wide_area(int w) { return w; }\n#endif\n",
+        encoding="utf-8",
+    )
+    entry = _entry(
+        root, "geometry.cpp", "-Iinc", "-target", "x86_64-linux-gnu", "-mavx2"
+    )
+    (root / "compile_commands.json").write_text(json.dumps([entry]), encoding="utf-8")
+    ingestor = MagicMock()
+    run_cpp_frontend(ingestor, root, root.name, root)
+
+    functions = _functions(ingestor)
+    assert "cpptarget.geometry.wide_area" in functions, sorted(functions)
+
+
+def test_an_msvc_entry_is_refused_rather_than_parsed_without_its_options(
+    tmp_path: Path, elsewhere: Path
+) -> None:
+    # Its `/I` and `/D` are not kept, so what clang made of the file would
+    # lack every header and macro they name.
+    root = tmp_path / "cppmsvc"
+    _write_geometry(root, relative=True)
+    entry = {
+        "directory": str(root),
+        "file": "geometry.cpp",
+        "arguments": ["cl.exe", "/nologo", "/TP", "/Iinc", "-c", "geometry.cpp"],
+    }
+    (root / "compile_commands.json").write_text(json.dumps([entry]), encoding="utf-8")
+    messages: list[str] = []
+    sink = logger.add(messages.append, level="WARNING")
+    try:
+        covered = run_cpp_frontend(MagicMock(), root, root.name, root)
+    finally:
+        logger.remove(sink)
+
+    assert "geometry.cpp" not in covered
+    assert any("could not parse" in message for message in messages), messages

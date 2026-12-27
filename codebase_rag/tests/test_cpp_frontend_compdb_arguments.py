@@ -109,17 +109,40 @@ def test_parse_options_are_kept_in_both_value_forms() -> None:
         ["-ftime-trace", "-ftime-trace-granularity=1"],
         ["-fmodules", "-fmodules-cache-path=cache"],
         ["-fmodule-file=prebuilt.pcm"],
+        ["-fmemory-profile=profiles"],
+        ["-fdepscan=daemon", "-fdepscan-daemon=/tmp/daemon"],
+        ["-fcas-plugin-path=plugin.so"],
+        ["-fsome-later-option=out.txt"],
+        ["-mllvm=-load=plugin.so"],
+        ["-mthread-model", "single"],
+        ["-module-dependency-dir", "deps"],
+        ["--config=other.cfg"],
         ["-save-temps=obj"],
         ["--serialize-diagnostics", "diag.dia"],
         ["-include-pch", "prefix.pch"],
         ["-isystem-after", "late"],
         ["-working-directory", "/elsewhere"],
-        ["--driver-mode=cl"],
+        ["--driver-mode=cpp"],
         ["@response.rsp"],
     ],
 )
 def test_options_that_write_or_load_are_dropped(arguments: list[str]) -> None:
     assert parse_arguments([*arguments, "-c", "a.c"], "a.c") == ["a.c"]
+
+
+def test_feature_options_with_a_value_that_matters_are_kept() -> None:
+    arguments = [
+        "-ftemplate-depth=2048",
+        "-fms-compatibility-version=19.30",
+        "-fsanitize=address,undefined",
+        "-fvisibility=hidden",
+    ]
+    assert parse_arguments([*arguments, "-c", "a.c"], "a.c") == [*arguments, "a.c"]
+
+
+def test_target_features_are_kept() -> None:
+    arguments = ["-mavx2", "-mno-sse4.2", "-m32", "-mfloat-abi=hard"]
+    assert parse_arguments([*arguments, "-c", "a.c"], "a.c") == [*arguments, "a.c"]
 
 
 def test_a_kept_option_never_takes_an_option_as_its_value() -> None:

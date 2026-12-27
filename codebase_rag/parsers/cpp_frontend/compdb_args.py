@@ -30,7 +30,15 @@ def _kept_single(arg: str) -> list[str]:
     if arg.startswith(fc.COMPDB_WARNING_PREFIX):
         return [] if fc.COMPDB_PASSTHROUGH_SEPARATOR in arg else [arg]
     if arg.startswith(fc.COMPDB_FEATURE_PREFIX):
-        return [] if arg.startswith(fc.COMPDB_DROPPED_FEATURE_PREFIXES) else [arg]
+        name, valued, _ = arg.partition("=")
+        if arg.startswith(fc.COMPDB_DROPPED_FEATURE_PREFIXES) or (
+            valued and name not in fc.COMPDB_KEPT_FEATURE_VALUES
+        ):
+            return []
+        return [arg]
+    if arg.startswith(fc.COMPDB_TARGET_PREFIX):
+        dropped = "=" in arg or arg.startswith(fc.COMPDB_DROPPED_TARGET_PREFIXES)
+        return [] if dropped else [arg]
     return []
 
 
