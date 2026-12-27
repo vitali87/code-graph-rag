@@ -1,0 +1,15 @@
+# Routed to the structural reader in legacy/cobol.py.
+language: cobol
+ast_grep_id: cobol
+scoped_names: true
+extensions:
+  - ".cob"
+  - ".COB"
+  - ".cbl"
+  - ".CBL"
+  - ".cobol"
+  - ".COBOL"
+  - ".cpy"
+  - ".CPY"
+  - ".copy"
+  - ".COPY"

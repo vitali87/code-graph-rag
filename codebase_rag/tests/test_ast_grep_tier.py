@@ -77,7 +77,8 @@ def _rels(mock: MagicMock, rel_type: str) -> set[tuple[str, str]]:
 def test_ruby_functions_extracted(tmp_path: Path) -> None:
     mock = _run(tmp_path, {"greeter.rb": RUBY})
     names = _node_names(mock, FUNCTION)
-    assert {"greet", "build", "bare_method"} <= names, names
+    assert names == {"bare_method"}
+    assert _node_names(mock, cs.NodeLabel.METHOD.value) == {"greet", "build"}
 
 
 def test_ruby_classes_and_modules_extracted(tmp_path: Path) -> None:

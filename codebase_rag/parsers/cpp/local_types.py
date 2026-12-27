@@ -83,7 +83,9 @@ def is_positional_name(name: str) -> bool:
 
 def _written_name(type_node: Node) -> str | None:
     name_node = type_node.child_by_field_name(cs.FIELD_NAME)
-    return safe_decode_text(name_node) if name_node is not None else None
+    if name_node is not None:
+        return safe_decode_text(name_node)
+    return cpp_utils.anonymous_typedef_name(type_node)
 
 
 def _has_member_function(type_node: Node) -> bool:

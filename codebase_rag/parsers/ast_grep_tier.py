@@ -2,9 +2,8 @@
 # tree-sitter LanguageSpec, this extracts Module/Function/Class nodes and
 # DEFINES/IMPORTS edges from per-language YAML pattern configs, so adding a
 # new language is a config file rather than a hand-written tree-sitter
-# traversal. It is a BASIC structural tier: there is no call-graph
-# resolution, and names are flat unless a config opts into `scoped_names`
-# (members under their type, overloads kept apart; see ast_grep_scope).
+# traversal. Legacy readers use the same placement and import stages
+# and also report a subset of statically named calls.
 from __future__ import annotations
 
 import re
@@ -20,6 +19,10 @@ from loguru import logger
 from .. import constants as cs
 from .. import logs as ls
 from ..utils.path_utils import cached_relative_path, cached_resolve_posix
+from . import ast_grep_imports as imports
+from . import ast_grep_instances as instances
+from . import ast_grep_perl, ast_grep_ruby
+from .ast_grep_elixir import definition_head
 from .ast_grep_scope import (
     Declaration,
     DeclKind,
@@ -31,8 +34,15 @@ from .ast_grep_scope import (
 from .controller_routes import kotlin_routes
 from .endpoints import _emit_endpoint
 from .flat_module import emit_flat_module
+from .legacy import fortran
+from .legacy.index import Project as LegacyProject
+from .legacy.index import read_file as read_legacy_file
+from .legacy.model import FORTRAN
+from .legacy.model import NAMES as LEGACY_READERS
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator
+
     from ast_grep_py import SgNode
 
     from ..services import IngestorProtocol
@@ -84,6 +94,7 @@ class _Rule:
     binding_scopes: bool = False
     # Multiple equations directly inside the same binding group form one span.
     group_clauses: bool = False
+    definition_macros: tuple[str, ...] = ()
     # pattern rules only: keep just the leading identifier of the capture.
     # Elixir defs are macro calls, so the only pattern that matches a
     # zero-arg or guarded `def` captures the whole signature
@@ -118,6 +129,7 @@ def _require_selector_applies(
         ("name_head", pattern, "pattern"),
         ("has_child", kind, "kind"),
         ("binding_scopes", kind, "kind"),
+        ("definition_macros", kind, "kind"),
         ("name_child", kind, "kind"),
         ("name_paths", kind, "kind"),
         ("receiver_child", kind, "kind"),
@@ -142,6 +154,9 @@ def _parse_rule(raw: object, path_name: str, section: str) -> _Rule:
     has_child = fields.get("has_child")
     receiver_child = fields.get("receiver_child")
     name_paths = fields.get("name_paths")
+    macros = fields.get("definition_macros", [])
+    if not isinstance(macros, list) or not all(isinstance(m, str) for m in macros):
+        raise ValueError(f"{path_name}: 'definition_macros' must be a list of names")
     if fields.get("binding_scopes") and not (
         section == "functions" and name_child and has_child
     ):
@@ -158,6 +173,7 @@ def _parse_rule(raw: object, path_name: str, section: str) -> _Rule:
         has_child=str(has_child) if has_child else None,
         binding_scopes=bool(fields.get("binding_scopes")),
         group_clauses=bool(fields.get("group_clauses")),
+        definition_macros=tuple(macros),
         name_head=bool(fields.get("name_head")),
         receiver_child=str(receiver_child) if receiver_child else None,
     )
@@ -248,7 +264,7 @@ def structural_tier_extensions() -> frozenset[str]:
     """File extensions handled by this tier, for consumers that must skip them.
 
     Analyses built on the call graph (dead code) cannot say anything about a
-    language parsed here, since the tier emits no CALLS edges. Reading the
+    language parsed here, since this tier has no complete call graph. Reading the
     shipped configs keeps those consumers correct as languages are added.
     Returns empty if the [ast-grep] extra is absent, matching the disabled tier.
     """
@@ -271,6 +287,13 @@ def ast_grep_importable() -> bool:
     except ImportError:
         return False
     return True
+
+
+def grammar_available(language: str) -> bool:
+    """Check a non-bundled grammar after checking the ast-grep dependency."""
+    if language == FORTRAN:
+        return fortran.language() is not None
+    return language != ast_grep_perl.LANGUAGE or ast_grep_perl.available()
 
 
 def structural_tier_languages() -> dict[str, tuple[str, ...]]:
@@ -345,6 +368,9 @@ def _declaration(
             if child.kind() == rule.receiver_child:
                 receiver = type_path(child.text())
                 break
+    implementation = None
+    if kind == DeclKind.TYPE:
+        name, implementation = instances.instance_head(node, name)
     node_range = node.range()
     return Declaration(
         kind=kind,
@@ -356,6 +382,7 @@ def _declaration(
         start_col=node_range.start.column,
         receiver=receiver,
         binding_path=_binding_path(node, rule) if rule.binding_scopes else (),
+        implementation=implementation,
     )
 
 
@@ -384,6 +411,9 @@ class AstGrepTier:
         "_configs",
         "_languages_without_extra",
         "_unparsed",
+        "_legacy",
+        "_sources",
+        "_pending_imports",
         "module_qn_to_file_path",
     )
 
@@ -391,6 +421,9 @@ class AstGrepTier:
         self, ingestor: IngestorProtocol, repo_path: Path, project_name: str
     ) -> None:
         self._ingestor = ingestor
+        self._legacy = LegacyProject()
+        self._sources: dict[str, imports.Source] = {}
+        self._pending_imports: list[str] = []
         self._repo_path = repo_path
         self._project_name = project_name
         self._configs: dict[str, _LangConfig] = {}
@@ -423,8 +456,15 @@ class AstGrepTier:
             extension: config.language for extension, config in configs.items()
         }
 
+    def _config(self, suffix: str) -> _LangConfig | None:
+        config = self._configs.get(suffix)
+        if config is not None and not grammar_available(config.ast_grep_id):
+            self._languages_without_extra[suffix] = config.language
+            return None
+        return config
+
     def handles(self, suffix: str) -> bool:
-        return suffix in self._configs
+        return self._config(suffix) is not None
 
     def note_unparsed(self, suffix: str) -> None:
         """Count a file this tier would have parsed with the [ast-grep] extra."""
@@ -433,7 +473,10 @@ class AstGrepTier:
             self._unparsed[language] += 1
 
     def reset_unparsed(self) -> None:
+        self._legacy = LegacyProject()
         self._unparsed.clear()
+        self._sources.clear()
+        self._pending_imports.clear()
 
     def warn_unparsed(self) -> None:
         """Name, once per sync, the files left as bare File nodes.
@@ -479,6 +522,11 @@ class AstGrepTier:
         config = self._configs.get(file_path.suffix)
         if config is None:
             return
+        if not grammar_available(config.ast_grep_id):
+            return
+        if config.ast_grep_id in LEGACY_READERS:
+            self._process_legacy(file_path, structural_elements, config.ast_grep_id)
+            return
         try:
             source = file_path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
@@ -497,6 +545,8 @@ class AstGrepTier:
         absolute_path = cached_resolve_posix(file_path)
 
         declarations = self._collect_declarations(root, config, file_path)
+        if config.ast_grep_id == instances.HASKELL:
+            instances.include_signatures(root, declarations)
         placed = (
             place_declarations(declarations, module_qn)
             if config.scoped_names
@@ -507,7 +557,32 @@ class AstGrepTier:
         )
         for definition in placed:
             self._emit_definition(definition, relative_path, absolute_path)
-        self._extract_imports(root, config.imports, file_path, module_qn)
+        instances.emit_implementations(self._ingestor, placed, declarations, module_qn)
+        self._sources[relative_path] = self._source(root, config, file_path, source)
+        self._pending_imports.append(relative_path)
+
+    def _process_legacy(
+        self,
+        path: Path,
+        structural_elements: dict[Path, str | None],
+        language: str,
+    ) -> None:
+        try:
+            unit = read_legacy_file(language, path)
+        except (OSError, UnicodeDecodeError):
+            return
+        if unit is None:
+            return
+        module = self._emit_module(path, structural_elements)
+        self.module_qn_to_file_path[module] = path
+        relative = cached_relative_path(path, self._repo_path).as_posix()
+        absolute = cached_resolve_posix(path)
+        placed, self._sources[relative] = self._legacy.register(
+            language, relative, module, unit
+        )
+        for definition in placed:
+            self._emit_definition(definition, relative, absolute)
+        self._pending_imports.append(relative)
 
     def _collect_declarations(
         self, root: SgNode, config: _LangConfig, file_path: Path
@@ -522,8 +597,8 @@ class AstGrepTier:
             (DeclKind.TYPE, config.classes),
         )
         return [
-            *self._collect_group(root, functions, file_path),
-            *self._collect_group(root, types, file_path),
+            *self._collect_group(root, functions, file_path, config.ast_grep_id),
+            *self._collect_group(root, types, file_path, config.ast_grep_id),
         ]
 
     def _collect_group(
@@ -531,6 +606,7 @@ class AstGrepTier:
         root: SgNode,
         group: tuple[tuple[DeclKind, tuple[_Rule, ...]], ...],
         file_path: Path,
+        language: str,
     ) -> list[Declaration]:
         declarations: list[Declaration] = []
         clauses: dict[tuple[int, int, str], int] = {}
@@ -541,12 +617,16 @@ class AstGrepTier:
                     declaration = self._claim(kind, rule, node, claimed)
                     if declaration is None:
                         continue
+                    if language == ast_grep_ruby.LANGUAGE:
+                        declaration = ast_grep_ruby.scoped(declaration, node)
+                    elif language == ast_grep_perl.LANGUAGE:
+                        declaration = ast_grep_perl.scoped(declaration, node)
                     if rule.group_clauses and (parent := node.parent()) is not None:
                         # A where/let has its own group even inside a single
                         # equation. Using only the function name would join
                         # the two workers of two sibling lets.
                         span = parent.range()
-                        key = (span.start.index, span.end.index, declaration.name)
+                        key = (span.start.index, span.end.index, declaration.local_name)
                         if key in clauses:
                             index = clauses[key]
                             declarations[index] = _cover(
@@ -564,9 +644,15 @@ class AstGrepTier:
         node: SgNode,
         claimed: set[tuple[int, int]],
     ) -> Declaration | None:
-        name = self._definition_name(node, rule)
-        if name is None:
-            return None
+        arity = None
+        if rule.definition_macros:
+            if (head := definition_head(node, rule.definition_macros)) is None:
+                return None
+            name, arity = head
+        else:
+            name = self._definition_name(node, rule)
+            if name is None:
+                return None
         start = node.range().start
         # Keyed on (line, column), not line alone: overlapping rules for the
         # SAME declaration start at the same column, so a specific pattern
@@ -577,7 +663,10 @@ class AstGrepTier:
         if position in claimed:
             return None
         claimed.add(position)
-        return _declaration(kind, name, node, rule)
+        declaration = _declaration(kind, name, node, rule)
+        if declaration and arity is not None:
+            return declaration._replace(arity=arity)
+        return declaration
 
     def _definition_name(self, node: SgNode, rule: _Rule) -> str | None:
         """The declared name of a matched node, or None if it has none."""
@@ -617,22 +706,48 @@ class AstGrepTier:
                 return child.text()
         return None
 
+    def _source(
+        self, root: SgNode, config: _LangConfig, file_path: Path, source: str
+    ) -> imports.Source:
+        return imports.source(
+            root,
+            config.ast_grep_id,
+            self._extract_imports(root, config, file_path, source),
+        )
+
     def _extract_imports(
-        self,
-        root: SgNode,
-        rules: tuple[_Rule, ...],
-        file_path: Path,
-        module_qn: str,
-    ) -> None:
-        for rule in rules:
+        self, root: SgNode, config: _LangConfig, file_path: Path, source: str
+    ) -> Iterator[imports.Import]:
+        lines: list[str] | None = None
+        for rule in config.imports:
             for node in self._find_all(root, rule, file_path):
                 if rule.pattern is not None:
                     target_node = node.get_match(_PATH_METAVAR)
                     target = target_node.text() if target_node is not None else None
                 else:
                     target = self._definition_name(node, rule)
-                if target:
-                    self._emit_import(_strip_quotes(target), module_qn)
+                if not target:
+                    continue
+                if lines is None:
+                    lines = source.split("\n")
+                # Graph sites use byte columns. ast-grep counts characters.
+                span = node.range()
+                site = (
+                    span.start.line + 1,
+                    len(
+                        lines[span.start.line][: span.start.column].encode(
+                            cs.ENCODING_UTF8
+                        )
+                    ),
+                    span.end.line + 1,
+                    len(
+                        lines[span.end.line][: span.end.column].encode(cs.ENCODING_UTF8)
+                    ),
+                )
+                for ref in imports.imports(
+                    config.ast_grep_id, node, _strip_quotes(target)
+                ):
+                    yield ref._replace(site=site)
 
     def _find_all(self, root: SgNode, rule: _Rule, file_path: Path) -> list[SgNode]:
         try:
@@ -719,21 +834,79 @@ class AstGrepTier:
             (definition.label, cs.KEY_QUALIFIED_NAME, definition.qualified_name),
         )
 
-    def _emit_import(self, target: str, module_qn: str) -> None:
-        if not target:
-            return
-        # every require target is treated as an external module; local
-        # require_relative resolution needs path handling this tier skips.
-        self._ingestor.ensure_node_batch(
-            cs.NodeLabel.EXTERNAL_MODULE,
-            {
-                cs.KEY_NAME: target,
-                cs.KEY_QUALIFIED_NAME: target,
-                cs.KEY_PATH: target,
-            },
+    def finish_imports(self) -> None:
+        # Both ends now exist, including forward references and cycles.
+        if self._pending_imports:
+            imports.Index(self._project_name, self._sources).emit(
+                self._ingestor, self._pending_imports
+            )
+        self._legacy.emit(self._ingestor)
+        self._legacy = LegacyProject()
+        self._pending_imports.clear()
+        self._sources.clear()
+
+    def import_waiters(
+        self, keys: Iterable[str], changed: set[str], graph: IngestorProtocol
+    ) -> set[str]:
+        """Seed unchanged providers and re-parse only importers whose targets moved."""
+        if not self._configs:
+            return set()
+        languages = {
+            c.ast_grep_id for key in changed if (c := self._config(Path(key).suffix))
+        }
+        if not languages:
+            return set()
+        # A procedure can be called by name without an import. A new
+        # provider can make an old call ambiguous, even without a prior edge.
+        waiters: set[str] = set()
+        if readers := languages.intersection(LEGACY_READERS):
+            suffixes = tuple(
+                ext for ext, cfg in self._configs.items() if cfg.ast_grep_id in readers
+            )
+            keys = tuple(keys)
+            waiters.update(key for key in keys if key.endswith(suffixes))
+            languages -= readers
+            if not languages:
+                return waiters
+        extensions = [
+            suffix
+            for suffix, config in self._configs.items()
+            if config.ast_grep_id in languages
+        ]
+        previous = imports.previous_targets(
+            graph, self._project_name, extensions, changed
         )
-        self._ingestor.ensure_relationship_batch(
-            (cs.NodeLabel.MODULE, cs.KEY_QUALIFIED_NAME, module_qn),
-            cs.RelationshipType.IMPORTS,
-            (cs.NodeLabel.EXTERNAL_MODULE, cs.KEY_QUALIFIED_NAME, target),
+        suffixes = tuple(extensions)
+        for key in keys:
+            if not key.endswith(suffixes):
+                continue
+            file_path = self._repo_path / key
+            if (config := self._configs.get(file_path.suffix)) is None:
+                continue
+            # Path languages only need the importers' ASTs. The other
+            # languages expose declarations independent of file names.
+            if (
+                config.ast_grep_id not in imports.NAMED_LANGUAGES
+                and key not in previous
+            ):
+                self._sources[key] = imports.Source(config.ast_grep_id)
+                continue
+            if (facts := self._read_source(file_path, config)) is not None:
+                self._sources[key] = facts
+        return waiters | imports.Index(self._project_name, self._sources).moved(
+            previous
         )
+
+    def _read_source(
+        self, file_path: Path, config: _LangConfig
+    ) -> imports.Source | None:
+        from ast_grep_py import SgRoot
+
+        try:
+            source = imports.read_unchanged(file_path, self._repo_path)
+            if source is None:
+                return None
+            root = SgRoot(source, config.ast_grep_id).root()
+            return self._source(root, config, file_path, source)
+        except (OSError, RuntimeError, ValueError):
+            return None

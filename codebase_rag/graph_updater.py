@@ -11963,12 +11963,20 @@ class GraphUpdater:
         changed_excluded_js = (
             set() if is_full_build else self._changed_excluded_js_configs()
         )
+        structural_waiters = (
+            set()
+            if is_full_build
+            else self.ast_grep_tier.import_waiters(
+                eligible_by_key, {*present, *deleted_before_parse}, self.ingestor
+            )
+        )
         waiters = {
             # First: it reads the JS/TS resolution rules again when a config
             # changed, before any lookup below resolves a specifier by them.
             *self._js_resolution_config_waiters(
                 {*present, *deleted_before_parse, *changed_excluded_js}
             ),
+            *structural_waiters,
             *self._unresolved_importer_keys(added_keys),
             *self._unresolved_reference_waiters(added_entries, modified_entries),
             *self._dart_package_waiters({*present, *deleted_before_parse}),
@@ -12234,6 +12242,7 @@ class GraphUpdater:
             completed=first_failure is None,
         )
 
+        self.ast_grep_tier.finish_imports()
         self._delete_reconciled_files(deleted_keys, deleted_set)
 
         # Restored by `run()` after the deferred stages, not here: a Go
@@ -16856,6 +16865,12 @@ class GraphUpdater:
             # too and the stale node of the other kind is pruned below.
             flipped_dirs, flip_siblings = self._reingest_package_flip(present, gone)
             survivors.update(flip_siblings)
+            for key in self.ast_grep_tier.import_waiters(
+                (graph_paths - set(gone)) | set(present),
+                {*present, *gone},
+                self.ingestor,
+            ):
+                survivors[key] = self.repo_path / key
 
             held = self._reingest_interface_stable(
                 present, hashes, flux_stems, flipped_dirs
@@ -17031,6 +17046,7 @@ class GraphUpdater:
         )
         try:
             parsed = self._reingest_reparse(reparse, gone)
+            self.ast_grep_tier.finish_imports()
             self.factory.structure_processor.file_rows.clear()
             self._log_unparsable_manifests()
             # After BOTH seed calls and after the re-parse, so a re-parsed

@@ -61,6 +61,14 @@ class Declaration(NamedTuple):
     # The type a top-level receiver function adds itself to.
     receiver: str | None = None
     binding_path: tuple[str, ...] = ()
+    arity: int | None = None
+    implementation: tuple[str, str] | None = None
+    absolute: bool = False
+    function_only: bool = False
+
+    @property
+    def local_name(self) -> str:
+        return self.name if self.arity is None else f"{self.name}/{self.arity}"
 
 
 class PlacedDefinition(NamedTuple):
@@ -116,8 +124,13 @@ def _contains(outer: Declaration, inner: Declaration) -> bool:
 def _owner(
     decl: Declaration, open_scopes: list[tuple[Declaration, _Scope]], module_qn: str
 ) -> _Scope | None:
-    if open_scopes:
-        return open_scopes[-1][1]
+    if open_scopes and not decl.absolute:
+        enclosing, scope = open_scopes[-1]
+        # Ruby can open a named singleton inside a namespace. The
+        # receiver belongs to that namespace, e.g. Jobs.Worker.self.run.
+        if decl.receiver and decl.binding_path and decl.receiver != enclosing.name:
+            return _Scope(_join(scope.qualified_name, decl.receiver), None)
+        return scope
     # Only a top-level receiver counts: a Kotlin member extension is callable
     # only inside its class, so it stays that class's member.
     if decl.kind == DeclKind.FUNCTION and decl.receiver:
@@ -128,6 +141,9 @@ def _owner(
 def _label(decl: Declaration, owner: _Scope | None) -> cs.NodeLabel:
     if decl.kind == DeclKind.TYPE:
         return cs.NodeLabel.CLASS
+    # Elixir definitions and Perl subs remain functions in a namespace.
+    if decl.arity is not None or decl.function_only:
+        return cs.NodeLabel.FUNCTION
     if owner is not None and owner.label in _TYPE_SCOPES:
         return cs.NodeLabel.METHOD
     return cs.NodeLabel.FUNCTION
@@ -198,7 +214,7 @@ def place_declarations(
         label = _label(decl, owner)
         base = owner.qualified_name if owner else module_qn
         qualified_name = registry.register_unique_qn(
-            cs.SEPARATOR_DOT.join((base, *decl.binding_path, decl.name)),
+            cs.SEPARATOR_DOT.join((base, *decl.binding_path, decl.local_name)),
             decl.start_line,
             decl.start_col,
         )

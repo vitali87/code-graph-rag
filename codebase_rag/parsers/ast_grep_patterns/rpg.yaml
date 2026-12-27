@@ -1,0 +1,13 @@
+# Routed to the structural reader in legacy/rpg.py.
+language: rpg
+ast_grep_id: rpg
+scoped_names: true
+extensions:
+  - ".rpgle"
+  - ".RPGLE"
+  - ".sqlrpgle"
+  - ".SQLRPGLE"
+  - ".rpgleinc"
+  - ".RPGLEINC"
+  - ".rpg"
+  - ".RPG"

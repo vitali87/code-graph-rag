@@ -381,6 +381,19 @@ class _Collector:
         )
         return (fc.LABEL_METHOD, qn)
 
+    def _has_tag(self, qn: str) -> bool:
+        # In hybrid the definition pass has registered the tags. Standalone
+        # libclang buffers its classes here and emits no enum or union nodes.
+        if not self.hybrid:
+            return (fc.LABEL_CLASS, qn) in self.nodes
+        if self.function_registry is None:
+            return False
+        return self.function_registry.type_kind(qn) in (
+            NodeType.CLASS,
+            NodeType.ENUM,
+            NodeType.UNION,
+        )
+
     def _process_type(self, cursor: Cursor, rel: str, module_qn: str) -> None:
         # A `using`/`typedef` alias becomes a Type node, DEFINED by its
         # enclosing Class (member alias) or its Module (namespace/file scope),
@@ -388,6 +401,17 @@ class _Collector:
         qn = self.resolver.type_qn(cursor)
         if qn is None:
             return
+        if self._has_tag(qn):
+            # A second node for `typedef struct X {...} X` would overwrite
+            # the tag's registry entry and steal its members and returns.
+            if cursor.kind.name == fc.KIND_TYPEDEF:
+                tag = cursor.underlying_typedef_type.get_declaration()
+                if tag.kind.name in fc.TAG_KIND_NAMES and (
+                    not tag.spelling or tag.spelling == cursor.spelling
+                ):
+                    return
+            # `typedef struct X {...} *X` names a genuinely different type.
+            qn = f"{qn}{cs.DUP_QN_MARKER}{cursor.location.line}"
         self.covered.add(rel)
         self._add_module(module_qn, rel, cursor.location.file.name)
         self._add_node(
