@@ -176,3 +176,41 @@ function withCallback(cond, values) {
     calls = _calls(mock_ingestor, ".withCallback")
     assert calls["cb.Box.run"] == {"overload"}
     assert calls["cb.Box.run@3"] == {"exact", "overload"}
+
+
+@pytest.mark.parametrize("filename", ["loose.js", "loose.ts"])
+def test_this_in_plain_function_keeps_static_and_instance_variants(
+    filename: str, temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """\
+class Box {
+  static run() {}
+  run() {}
+}
+function loose() { return this.run(); }
+"""
+    _index(temp_repo, mock_ingestor, {filename: source})
+
+    calls = _calls(mock_ingestor, ".loose")
+    assert set(calls) == {"loose.Box.run", "loose.Box.run@3"}, calls
+
+
+@pytest.mark.parametrize("filename", ["mixed.js", "mixed.ts"])
+def test_this_property_read_in_plain_function_keeps_instance_reference(
+    filename: str, temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """\
+class Box {
+  static get run() { return 1; }
+  run() {}
+}
+function loose() { return this.run; }
+"""
+    _index(temp_repo, mock_ingestor, {filename: source})
+
+    refs = {
+        str(call.args[2][2]).split(".", 1)[-1]
+        for call in mock_ingestor.ensure_relationship_batch.call_args_list
+        if str(call.args[1]) == "REFERENCES" and str(call.args[0][2]).endswith(".loose")
+    }
+    assert refs == {"mixed.Box.run@3"}, refs
