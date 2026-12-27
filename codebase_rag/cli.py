@@ -1199,8 +1199,8 @@ def _cleanup_project_embeddings(
     rich_help_panel=ch.PANEL_GRAPH,
 )
 # Each parameter is one of the command's options.
-def start(  # NOSONAR
-    repo_path: str | None = typer.Option(
+def start(
+    repo_path: str | None = typer.Option(  # NOSONAR
         None, "--repo-path", help=ch.HELP_REPO_PATH_RETRIEVAL
     ),
     fail_on_call_errors: bool = typer.Option(
