@@ -20,6 +20,7 @@ _TABLE_DECL = b" _table[] = {\n"
 _TABLE_END = b"\n};"
 _COMMA = ","
 _CONTINUATION = "\\\n"
+_NAME = re.compile(r"\w+")
 _BRACES = " {}\t\n,"
 _NESTED = frozenset("(){}[]")
 type MacroSlots = dict[str, tuple[tuple[int, int], ...]]
@@ -88,6 +89,18 @@ def define_macro(node: Node, macros: MacroSlots, aliases: dict[str, str]) -> Non
         (index, positions[token])
         for index, part in enumerate(body.split(_COMMA))
         if (token := part.strip()) in positions
+    )
+
+
+def dropped_parameters(define: Node) -> frozenset[int]:
+    """The arguments a function-like macro takes and leaves out of its text."""
+    params = define.child_by_field_name(cs.FIELD_PARAMETERS)
+    value = safe_decode_text(define.child_by_field_name(cs.FIELD_VALUE)) or ""
+    names = set(_NAME.findall(value))
+    return frozenset(
+        index
+        for index, param in enumerate(params.named_children if params else ())
+        if safe_decode_text(param) not in names
     )
 
 

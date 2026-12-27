@@ -3697,8 +3697,12 @@ class CallProcessor:
             logger.error(ls.CALL_PROCESSING_FAILED, path=file_path, error=e)
 
     def finalize_callable_field_bindings(self) -> None:
-        self._pointer_calls.bind(self._c_function_value_targets)
+        self._pointer_calls.bind(self._c_function_value_targets, self._function_at)
         self._constructor_fields = self._resolver.constructor_field_names()
+
+    def _function_at(self, module_qn: str, line: int, column: int) -> str | None:
+        location = self.function_locations.get((module_qn, line, column))
+        return location.qualified_name if location else None
 
     def pointer_files(self) -> tuple[dict[str, PointerFile], dict[str, str]]:
         """What the next sync needs of each C and C++ module, and the module
@@ -7756,6 +7760,20 @@ class CallProcessor:
                     ctx.caller_spec,
                     cs.RelationshipType.CALLS,
                     (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, target),
+                )
+            if ctx.is_cpp:
+                # What the call passes on is referenced as in any other call.
+                self._ingest_argument_function_references(
+                    call_node,
+                    ctx.caller_spec,
+                    ctx.module_qn,
+                    ctx.local_var_types,
+                    ctx.class_context,
+                    ctx.resolve_func,
+                    ctx.ensure_rel,
+                    ctx.caller_qn,
+                    ctx.arg_ref_rel,
+                    ctx.language,
                 )
             return
         if self._ingest_operator(ctx, call_node):
@@ -13017,11 +13035,19 @@ class CallProcessor:
         # an exact-only editor could rewrite in the including file.
         self._site_node = None
         self._resolution = cs.EdgeResolution.HEURISTIC
-        for site, names in unit.references:
+        for site, function, names in unit.references:
+            # A table a function includes is used when that function runs.
+            line, column = function or (0, 0)
+            holder = self.function_locations.get((module, line, column))
+            source = (
+                (holder.label, holder.qualified_name)
+                if holder
+                else (cs.NodeLabel.MODULE, module)
+            )
             for name in names:
                 for target in self._c_function_value_targets(name, module)[0]:
                     self._emit_rel(
-                        (cs.NodeLabel.MODULE, cs.KEY_QUALIFIED_NAME, module),
+                        (source[0], cs.KEY_QUALIFIED_NAME, source[1]),
                         cs.RelationshipType.REFERENCES,
                         (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, target),
                         site,
@@ -13183,16 +13209,19 @@ class CallProcessor:
         owner = registry.internal_linkage_module(callee)
         if not owner or owner == module or not name.isidentifier():
             return targets
-        path = self.module_qn_to_file_path.get(owner)
-        if not path or not path.name.endswith(cs.C_CPP_SOURCE_EXTENSIONS):
+        file = self.module_qn_to_file_path.get(owner)
+        if not file or not file.name.endswith(cs.C_CPP_SOURCE_EXTENSIONS):
             return targets
         included = self._c_include_closure(module)
         if owner not in included:
             return targets
+        # A backend's `other::backend` stands in for no global `backend`.
+        path = qn_markers.natural_qn(callee)[len(owner) :]
         alternatives = {
             variant
             for qn in registry.find_ending_with(name)
             if (unit := registry.internal_linkage_module(qn)) in included
+            and qn_markers.natural_qn(qn) == f"{unit}{path}"
             and (file := self.module_qn_to_file_path.get(unit))
             and file.name.endswith(cs.C_CPP_SOURCE_EXTENSIONS)
             for variant in registry.variants(qn)

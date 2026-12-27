@@ -223,6 +223,9 @@ EXPORT_ERROR = "Export error: {error}"
 DUPLICATES_SCANNING = "Scanning project '{project_name}' for duplicated code"
 FILE_OUTSIDE_ROOT = "Security risk: Attempted to {action} file outside of project root."
 
+POINTER_TARGETS_SKIPPED = (
+    "{count} function pointers have too many targets and call sites to link"
+)
 CALL_PROCESSING_FAILED = "Failed to process calls in {path}: {error}"
 # One caller's failure is contained to that caller (issue #3173): a pathological
 # function no longer costs the rest of its file every call edge. Both keep a

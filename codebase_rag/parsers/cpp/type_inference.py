@@ -62,7 +62,7 @@ def _scope_declarations(scope: Node | None) -> list[tuple[Node, int]]:
     return found
 
 
-def _pointer_declaration(statement: Node) -> tuple[int, str] | None:
+def pointer_declaration(statement: Node) -> tuple[int, str] | None:
     # tree-sitter-cpp reads a local `void (*f)() = cb;` as a call of a
     # call, optionally on the left of an assignment. Require a built-in
     # type so a real `factory(*f)()` does not declare a local.
@@ -717,7 +717,7 @@ class CppTypeInferenceEngine:
         # spelled qualified) for each name the declarations introduce.
         for declaration, block_end in declarations:
             if declaration.type == cs.TS_EXPRESSION_STATEMENT:
-                if pointer := _pointer_declaration(declaration):
+                if pointer := pointer_declaration(declaration):
                     yield pointer[0], block_end, pointer[1], False
                 continue
             if declaration.type in _QUALIFIABLE_DECLARATION_TYPES:

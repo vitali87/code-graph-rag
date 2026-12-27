@@ -402,6 +402,8 @@ TS_CPP_CATCH_CLAUSE = "catch_clause"
 # Statements whose own header can declare a name (`for (auto x = ...;;)`,
 # `if (auto p = ...)`, `catch (E e)`): it is in scope to the statement's end,
 # not the end of the block around it.
+TS_PREPROC_CALL = "preproc_call"
+TS_CPP_CONDITION_CLAUSE = "condition_clause"
 CPP_HEADER_SCOPED_STATEMENTS = frozenset(
     {
         TS_CPP_FOR_STATEMENT,
