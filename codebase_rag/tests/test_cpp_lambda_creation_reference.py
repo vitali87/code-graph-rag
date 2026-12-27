@@ -399,3 +399,62 @@ void run(void (**items)(), Pair pair) {
         and str(edge[1]).endswith(".run")
         and ".lambda_" in str(edge[4])
     } == {9}
+
+
+def test_a_write_to_the_variable_ends_the_lambda_it_held(tmp_path: Path) -> None:
+    store = _index(
+        tmp_path,
+        {
+            "x.cpp": """#include <functional>
+void named() {}
+void run(bool c) {
+    std::function<void()> f = [] {};
+    f();
+    f = [] {};
+    f();
+    if (c) {
+        f = [] {};
+        f();
+    }
+    f();
+    std::function<void()> g = [] {};
+    g = named;
+    g();
+}
+"""
+        },
+    )
+    called = {
+        store.props_for(edge)[cs.KEY_LINE]: str(edge[4]).rpartition(".")[2]
+        for edge in store.keyed_edges
+        if edge[2] == cs.RelationshipType.CALLS and str(edge[1]).endswith(".run")
+    }
+    assert called == {5: "lambda_3_30", 7: "lambda_5_8", 10: "lambda_8_12"}
+
+
+def test_a_capture_takes_no_type_from_a_hidden_declaration(tmp_path: Path) -> None:
+    store = _index(
+        tmp_path,
+        {
+            "x.cpp": """struct A { void go() {} };
+struct B { void go() {} };
+void run(A& obj) {
+    auto known = [&] { obj.go(); };
+}
+void hide(A& obj) {
+    {
+        auto obj = B{};
+        auto unknown = [&] { obj.go(); };
+    }
+}
+"""
+        },
+    )
+    exact = {
+        store.props_for(edge)[cs.KEY_LINE]
+        for edge in store.keyed_edges
+        if edge[2] == cs.RelationshipType.CALLS
+        and str(edge[4]).endswith(".A.go")
+        and store.props_for(edge)[cs.KEY_RESOLUTION] == cs.EdgeResolution.EXACT
+    }
+    assert exact == {4}

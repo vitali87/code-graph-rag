@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterator
 
 from tree_sitter import Node
@@ -153,10 +154,19 @@ class CppTypeInferenceEngine:
             else {}
         )
         declared = self.build_local_variable_type_map(owner)
-        for start, end, name, _ in self.declaration_scopes(owner, fields=False):
+        scopes = self.declaration_scopes(owner, fields=False)
+        typed: list[tuple[str, str]] = []
+        for declaration in self._local_declarations(owner):
+            self._record_declaration(declaration, typed)
+        # The map has one type per name. Another declaration of the name
+        # whose type cannot be read (`auto obj = B{}`) may be the visible one.
+        untyped = Counter(scope[2] for scope in scopes) - Counter(
+            name for name, _ in typed
+        )
+        for start, end, name, _ in scopes:
             if start <= node.start_byte < end:
                 visible.pop(name, None)
-                if name in declared:
+                if name in declared and name not in untyped:
                     visible[name] = declared[name]
         return {
             name: type_name
@@ -529,7 +539,41 @@ class CppTypeInferenceEngine:
         for start, end, name, _ in windows:
             if name in result:
                 result[name].append((start, end, lambdas.get(start)))
+        self._end_at_writes(declarations, result)
         return result
+
+    @staticmethod
+    def _end_at_writes(
+        declarations: list[tuple[Node, int]],
+        bindings: dict[str, list[tuple[int, int, Node | None]]],
+    ) -> None:
+        # `cb = [] { ... };` replaces what `cb` holds to the end of the block
+        # it stands in. After that block, or after any other write, the
+        # variable holds no one known lambda.
+        writes: list[tuple[str, tuple[int, int, Node | None]]] = []
+        for node, block_end in declarations:
+            if node.type != cs.TS_ASSIGNMENT_EXPRESSION:
+                continue
+            target = node.child_by_field_name(cs.FIELD_LEFT)
+            if target is None or target.type != cs.CppNodeType.IDENTIFIER:
+                continue
+            name = safe_decode_text(target)
+            holding = [
+                (start, end)
+                for start, end, _ in bindings.get(name or "", ())
+                if start <= node.start_byte < end
+            ]
+            if not name or not holding:
+                continue
+            _, scope_end = max(holding)
+            value = node.child_by_field_name(cs.FIELD_RIGHT)
+            if value is not None and value.type == cs.TS_CPP_LAMBDA_EXPRESSION:
+                writes.append((name, (node.end_byte, block_end, value)))
+                writes.append((name, (block_end, scope_end, None)))
+            else:
+                writes.append((name, (node.end_byte, scope_end, None)))
+        for name, window in writes:
+            bindings[name].append(window)
 
     def _declared_names(
         self, declarations: list[tuple[Node, int]]
