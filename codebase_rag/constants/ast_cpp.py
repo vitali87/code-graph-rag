@@ -250,6 +250,7 @@ CPP_OPERATOR_SYMBOL_MAP: dict[str, str] = {
 # functor local, `Cmp{}(a, b)`, a comparator handed to std::sort): its
 # operator(), under the name the map above gives it (issue #2555).
 CPP_OPERATOR_CALL_NAME = CPP_OPERATOR_SYMBOL_MAP["()"]
+CPP_OPERATOR_SUBSCRIPT_NAME = CPP_OPERATOR_SYMBOL_MAP["[]"]
 
 # Tree-sitter C++ node types for language_spec
 TS_CPP_FUNCTION_DEFINITION = "function_definition"

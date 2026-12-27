@@ -222,10 +222,14 @@ def _written_base(node: Node) -> str | None:
     return None
 
 
-def _class_bases(root: Node) -> dict[str, ScalaClassBases]:
+def _class_members(
+    root: Node,
+) -> tuple[dict[str, ScalaClassBases], dict[str, tuple[int, str]]]:
     # Keyed the way the definition pass names a class under its module: the
     # enclosing classes, objects, traits and defs; package blocks add nothing.
     found: dict[str, ScalaClassBases] = {}
+    results: dict[str, tuple[int, str]] = {}
+    ambiguous: set[str] = set()
     stack: list[tuple[Node, tuple[str, ...]]] = [(root, ())]
     while stack:
         node, path = stack.pop()
@@ -235,6 +239,17 @@ def _class_bases(root: Node) -> dict[str, ScalaClassBases]:
                 name := scala_scope_name(child)
             ):
                 child_path = (*path, name)
+                if child.type in (
+                    cs.TS_SCALA_FUNCTION_DEFINITION,
+                    cs.TS_SCALA_FUNCTION_DECLARATION,
+                ):
+                    key = cs.SEPARATOR_DOT.join(child_path)
+                    result = _type_name(child.child_by_field_name(cs.FIELD_RETURN_TYPE))
+                    if not result or (key in results and results[key][1] != result):
+                        results.pop(key, None)
+                        ambiguous.add(key)
+                    elif key not in ambiguous:
+                        results[key] = (child.start_byte, result)
                 clause = next(
                     (c for c in child.children if c.type == cs.TS_EXTENDS_CLAUSE),
                     None,
@@ -250,19 +265,21 @@ def _class_bases(root: Node) -> dict[str, ScalaClassBases]:
                         ScalaClassBases(child.start_byte, bases),
                     )
             stack.append((child, child_path))
-    return found
+    return found, results
 
 
 def scan_scala_packages(root: Node) -> ScalaPackageScan:
     """The packages a Scala file declares, opens and the names it mentions."""
     found: dict[str, set[str]] = {}
     _collect_packages(root, "", found)
+    bases, results = _class_members(root)
     return ScalaPackageScan(
         packages={package: frozenset(names) for package, names in found.items()},
         enclosing=_enclosing_packages(root),
         mentions=_mentions(root),
         blocks=_package_blocks(root),
-        class_bases=_class_bases(root),
+        class_bases=bases,
+        method_results=results,
     )
 
 
@@ -457,6 +474,25 @@ def scala_local_def(node: Node, name: str) -> bool:
             return True
         parent = parent.parent
     return False
+
+
+def bind_infix_result(
+    node: Node, bindings: dict[str, list[ScalaBinding]], result: str
+) -> None:
+    """Type `val c = a + b` from the resolved method without widening its scope."""
+    declaration = node.parent
+    if (
+        declaration is None
+        or declaration.type not in cs.SCALA_BINDING_DEFINITIONS
+        or declaration.child_by_field_name(cs.FIELD_VALUE) != node
+    ):
+        return
+    binding = _value_binding(declaration)
+    if binding is None or binding.type_name is not None:
+        return
+    same_name = bindings.get(binding.name, [])
+    if same_name.count(binding) == 1:
+        same_name[same_name.index(binding)] = binding._replace(type_name=result)
 
 
 def scala_binding_at(
