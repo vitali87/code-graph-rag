@@ -75,6 +75,7 @@ _DEFINITION_KEYS = (
     cs.KEY_AST_BRANCH_FINGERPRINTS,
     cs.KEY_ANCHOR_HASH,
     cs.KEY_EMBEDS,
+    cs.KEY_BASE_TYPES,
     cs.KEY_FIELD_TYPES,
 )
 # A Module's: its path and its flow and generator marks are the file's.

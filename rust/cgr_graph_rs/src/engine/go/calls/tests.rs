@@ -251,10 +251,9 @@ fn an_embedded_struct_promotes_its_methods_by_name_alone() {
              type Outer struct {\n\tInner\n}\n\nfunc Use(o Outer) {\n\to.Ping()\n}\n",
         )],
     );
-    // Go's structs record no parents: only the name finds the promoted
-    // method, and a name is a guess.
+    // The embedded field identifies the promoted method exactly.
     assert!(
-        has(&found, "proj.e.Use -CALLS-> proj.e.Inner.Ping [heuristic]"),
+        has(&found, "proj.e.Use -CALLS-> proj.e.Inner.Ping [exact]"),
         "{:?}",
         edges(&found)
     );

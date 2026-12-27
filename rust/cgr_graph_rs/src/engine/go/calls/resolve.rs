@@ -466,7 +466,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
         (label != Label::Method).then_some((label, candidate))
     }
 
-    fn local_in_scope(
+    pub fn local_in_scope(
         &self,
         call_name: &str,
         caller_qn: Option<&str>,
@@ -826,14 +826,10 @@ impl<'v, 'a> Resolver<'v, 'a> {
         ) {
             return Some(found);
         }
-        if let Some(found) = self.via_import(object_name, method_name, separator, import_map) {
-            return Some(found);
+        if locals.and_then(|types| get(types, object_name)).is_some() {
+            return None;
         }
-        let found = self.registered(&format!("{module_qn}{DOT}{method_name}"));
-        if found.is_some() {
-            self.last_resolution = Resolution::Heuristic;
-        }
-        found
+        self.via_import(object_name, method_name, separator, import_map)
     }
 
     /// `_try_resolve_via_local_type`.
@@ -1012,6 +1008,15 @@ impl<'v, 'a> Resolver<'v, 'a> {
         owner_qn: &str,
         caller_module_qn: &str,
     ) -> String {
+        if self
+            .view
+            .struct_embeds(owner_qn)
+            .is_some_and(|types| types.iter().any(|ty| ty == field_type))
+        {
+            return self
+                .go_embedded_type(owner_qn, field_type)
+                .unwrap_or_default();
+        }
         let owner_module = self.module_of_entity(owner_qn);
         let module = owner_module.as_deref().unwrap_or(caller_module_qn);
         self.chain_class_qn(field_type, module)
@@ -1019,14 +1024,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
 
     /// `module_qn_for_entity`: the longest module above a definition.
     fn module_of_entity(&self, qn: &str) -> Option<String> {
-        let mut probe = qn;
-        while let Some(at) = probe.rfind(DOT) {
-            probe = &probe[..at];
-            if self.view.index.modules.contains_key(probe) {
-                return Some(probe.to_owned());
-            }
-        }
-        None
+        self.view.module_of(qn).map(str::to_owned)
     }
 
     /// `_try_resolve_same_module`.
@@ -1139,10 +1137,23 @@ impl<'v, 'a> Resolver<'v, 'a> {
         &mut self,
         call_name: &str,
         module_qn: &str,
-        _locals: Option<&Locals>,
+        locals: Option<&Locals>,
         receiverless: bool,
     ) -> Option<Callee> {
         let search_name = trie_search_name(call_name);
+        if call_name.contains(DOT) {
+            let parts: Vec<_> = call_name.split(DOT).collect();
+            // A known receiver's method set has already answered, an
+            // ambiguous promotion included: no namesake answers instead.
+            if self
+                .field_receiver(&parts, self.imports(module_qn), module_qn, locals)
+                .as_deref()
+                .and_then(|owner| self.view.label(owner))
+                == Some(Label::Class)
+            {
+                return None;
+            }
+        }
         // A bare Go name names no method (`BARE_CALL_NO_METHOD_LANGUAGES`).
         let bare = receiverless || search_name == call_name;
         let nearest = match self.nearest[usize::from(bare)].get(search_name) {
@@ -1171,9 +1182,22 @@ impl<'v, 'a> Resolver<'v, 'a> {
             |named: &&Named<'a>| caller_go.is_none() || named.go.is_none() || caller_go == named.go;
         let reachable = || listed.get().into_iter().flatten().filter(same_language);
         let any_unscoped = reachable().any(|named| !named.nested);
+        // A selector calls a method, and only a package the file is in or
+        // imports can supply one.
+        let local = self.go_file_package(module_qn);
+        let imports = self.imports(module_qn);
+        let visible = |package: &str| {
+            package == local
+                || imports.is_some_and(|map| map.values().any(|imported| imported == package))
+        };
+        let callable = |named: &&Named<'a>| match bare {
+            true => !named.method,
+            false => named.method && named.package.as_deref().is_some_and(visible),
+        };
         nearest(
             reachable()
-                .filter(|named| !(any_unscoped && named.nested) && !(bare && named.method))
+                .filter(|named| !(any_unscoped && named.nested))
+                .filter(callable)
                 .map(|named| named.qualified_name),
             module_qn,
         )
@@ -1193,8 +1217,71 @@ impl<'v, 'a> Resolver<'v, 'a> {
         if let Some(found) = self.variant_method(class_qn, method_name) {
             return Some(found);
         }
+        if self.view.struct_embeds(class_qn).is_some() {
+            return self
+                .promoted_method(class_qn, method_name)
+                .map(|qn| (Label::Method, qn));
+        }
         self.view.parents(class_qn)?;
         self.inherited_breadth_first(class_qn, method_name)
+    }
+
+    fn go_embedded_type(&self, owner: &str, written: &str) -> Option<String> {
+        let module = container_of_or_empty(owner);
+        if written.contains(DOT) {
+            self.go_written_type(written, module)
+        } else {
+            self.go_type_in_package(&self.go_file_package(module), written)
+        }
+    }
+
+    /// A unique shallowest selector. Count paths up to two so that a
+    /// diamond is ambiguous even if both paths reach the same method.
+    fn promoted_method(&self, owner: &str, name: &str) -> Option<String> {
+        let hides = |qn: &str| {
+            self.view
+                .field_types(qn)
+                .is_some_and(|fields| fields.contains_key(name))
+        };
+        if hides(owner) {
+            return None;
+        }
+        let mut layer = HashMap::from([(owner.to_owned(), 1u8)]);
+        let mut seen = HashSet::from([owner.to_owned()]);
+        while !layer.is_empty() {
+            let mut following = HashMap::<String, u8>::new();
+            for (current, paths) in layer {
+                for written in self.view.struct_embeds(&current).into_iter().flatten() {
+                    let Some(target) = self.go_embedded_type(&current, written) else {
+                        continue;
+                    };
+                    if !seen.contains(&target) {
+                        let count = following.entry(target).or_default();
+                        *count = (*count + paths).min(2);
+                    }
+                }
+            }
+            let mut found = None;
+            for (target, paths) in &following {
+                if hides(target) {
+                    return None;
+                }
+                let method = format!("{target}{DOT}{name}");
+                if self.view.label(&method) != Some(Label::Method) {
+                    continue;
+                }
+                if found.is_some() || *paths > 1 {
+                    return None;
+                }
+                found = Some(method);
+            }
+            if found.is_some() {
+                return found;
+            }
+            seen.extend(following.keys().cloned());
+            layer = following;
+        }
+        None
     }
 
     fn variant_method(&self, class_qn: &str, method_name: &str) -> Option<Callee> {
@@ -1625,8 +1712,13 @@ impl<'v, 'a> Resolver<'v, 'a> {
             }
             return None;
         };
-        let mut class_qn = self
-            .ti_resolve_class_name(base_type, module_qn)
+        let local = if base_type.contains(DOT) {
+            None
+        } else {
+            self.go_type_in_package(&self.go_file_package(module_qn), base_type)
+        };
+        let mut class_qn = local
+            .or_else(|| self.ti_resolve_class_name(base_type, module_qn))
             .unwrap_or_else(|| base_type.to_owned());
         for field_name in &segments[1..segments.len() - 1] {
             let field_type = self
@@ -1635,11 +1727,23 @@ impl<'v, 'a> Resolver<'v, 'a> {
                 .and_then(|fields| fields.get(field_name))
                 .filter(|ty| !ty.is_empty())?
                 .clone();
-            class_qn = self
-                .ti_resolve_class_name(&field_type, module_qn)
-                .unwrap_or(field_type);
+            class_qn = if self
+                .view
+                .struct_embeds(&class_qn)
+                .is_some_and(|types| types.contains(&field_type))
+            {
+                self.go_embedded_type(&class_qn, &field_type)?
+            } else {
+                self.ti_resolve_class_name(&field_type, module_qn)
+                    .unwrap_or(field_type)
+            };
         }
-        let method_qn = format!("{class_qn}{DOT}{}", segments[segments.len() - 1]);
+        let name = segments.last()?;
+        let mut method_qn = format!("{class_qn}{DOT}{name}");
+        if self.view.struct_embeds(&class_qn).is_some() && self.view.label(&method_qn).is_none() {
+            method_qn = self.promoted_method(&class_qn, name)?;
+            class_qn = container_of_or_empty(&method_qn).to_owned();
+        }
         let return_type = self.view.chain_return(&method_qn)?;
         let declaring = self
             .view
@@ -2015,7 +2119,7 @@ pub fn one_declaration(
 
 /// `_go_file_package` (`file_package_qn`): the package a module's file is
 /// in, by its folder.
-fn file_package(view: &View<'_>, module_qn: &str) -> String {
+pub(super) fn file_package(view: &View<'_>, module_qn: &str) -> String {
     match view.module_path(module_qn) {
         Some(path) => {
             let mut package = view.project.to_owned();

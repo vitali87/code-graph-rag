@@ -19,7 +19,7 @@ use crate::engine::go::link::strip_dup_marker;
 use crate::engine::merge::registry::{container_of, last_part};
 use crate::engine::merge::{Label, ProjectIndex};
 
-use super::resolve::{free_functions, protocol_impls, FreeFunctions};
+use super::resolve::{file_package, free_functions, protocol_impls, FreeFunctions};
 use super::CallInputs;
 
 pub(crate) const DOT: char = '.';
@@ -118,6 +118,8 @@ pub struct Named<'a> {
     /// Whether a function or a method holds it.
     pub nested: bool,
     pub method: bool,
+    /// The package a method's file is in; a function needs none here.
+    pub package: Option<Box<str>>,
 }
 
 /// Each name or package whose list of names a run read, once per read: the
@@ -285,14 +287,19 @@ impl<'a> View<'a> {
             #[cfg(test)]
             LISTS_READ.lock().unwrap().push(name.to_owned());
             self.named(name)
-                .map(|qualified_name| Named {
-                    qualified_name,
-                    go: self.module_is_go(qualified_name),
-                    nested: matches!(
-                        self.label(container_of_or_empty(qualified_name)),
-                        Some(Label::Function | Label::Method)
-                    ),
-                    method: self.label(qualified_name) == Some(Label::Method),
+                .map(|qualified_name| {
+                    let method = self.label(qualified_name) == Some(Label::Method);
+                    let module = method.then(|| self.module_of(qualified_name)).flatten();
+                    Named {
+                        qualified_name,
+                        go: self.module_is_go(qualified_name),
+                        nested: matches!(
+                            self.label(container_of_or_empty(qualified_name)),
+                            Some(Label::Function | Label::Method)
+                        ),
+                        method,
+                        package: module.map(|module| file_package(self, module).into()),
+                    }
                 })
                 .collect()
         });
@@ -425,6 +432,10 @@ impl<'a> View<'a> {
         self.index.go.field_types.get(class_qn)
     }
 
+    pub fn struct_embeds(&self, qn: &str) -> Option<&Vec<String>> {
+        self.index.go.struct_embeds.get(qn)
+    }
+
     /// The modules in a module's folder, the module's own included
     /// (`_package_modules`).
     pub fn folder_modules(&self, module_qn: &str) -> &[String] {
@@ -447,6 +458,18 @@ impl<'a> View<'a> {
             }
             probe = container_of(probe);
         }
+    }
+
+    /// The module a definition stands in.
+    pub fn module_of<'n>(&self, qn: &'n str) -> Option<&'n str> {
+        let mut probe = qn;
+        while let Some(at) = probe.rfind(DOT) {
+            probe = &probe[..at];
+            if self.index.modules.contains_key(probe) {
+                return Some(probe);
+            }
+        }
+        None
     }
 
     /// `_definition_language(qn, module_qn) == GO`.

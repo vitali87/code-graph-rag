@@ -500,6 +500,7 @@ class GoRecords(NamedTuple):
     locations: FunctionLocations
     return_types: MutableMapping[str, str]
     field_types: MutableMapping[str, dict[str, str]]
+    struct_embeds: MutableMapping[str, tuple[str, ...]]
     registry: FunctionRegistryTrie
 
 
@@ -513,7 +514,7 @@ def hand_back_records(
     handle records none of them."""
     if not hasattr(held, cs.EG_RUST_GO_RECORDS):
         raise RuntimeError(ex.GO_ENGINE_MISSING)
-    locations, returns, fields, params = held.go_records()
+    locations, returns, fields, params, struct_embeds = held.go_records()
     for module_qn in go_modules:
         into.locations.drop_module(module_qn)
     for key, (label, qn, container) in locations:
@@ -521,6 +522,8 @@ def hand_back_records(
     into.return_types.update(returns)
     for qn, found in fields:
         into.field_types[qn] = dict(found)
+    for qn, types in struct_embeds:
+        into.struct_embeds[qn] = tuple(types)
     for qn, found in params:
         into.registry.mark_callable_params(qn, dict(found))
 

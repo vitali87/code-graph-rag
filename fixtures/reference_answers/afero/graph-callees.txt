@@ -78,21 +78,6 @@ status: 0
     "through": "afero.ioutil.ReadFile"
   },
   {
-    "arg_count": 0,
-    "callee_path": "gcsfs/file_info.go",
-    "col": 16,
-    "depth": 1,
-    "end_col": 22,
-    "end_line": 77,
-    "kwarg_names": [],
-    "label": "Method",
-    "line": 77,
-    "path": "ioutil.go",
-    "qualified_name": "afero.gcsfs.file_info.FileInfo.Size",
-    "resolution": "heuristic",
-    "through": "afero.ioutil.ReadFile"
-  },
-  {
     "arg_count": 1,
     "callee_path": "gcsfs/fs.go",
     "col": 14,

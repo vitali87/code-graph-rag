@@ -65,19 +65,10 @@ E	CALLS	Function	"uuid.uuid.MustParse"	Function	"uuid.uuid.Parse"	{"arg_count":1
 E	CALLS	Function	"uuid.uuid.MustParse"	Method	"uuid.uuid.invalidLengthError.Error"	{"arg_count":0,"col":41,"end_col":48,"end_line":169,"kwarg_names":[],"line":169,"resolution":"heuristic"}
 E	CALLS	Function	"uuid.uuid.Parse"	Function	"uuid.util.xtob"	{"arg_count":2,"col":11,"end_col":29,"end_line":110,"kwarg_names":[],"line":110,"resolution":"exact"}
 E	CALLS	Function	"uuid.uuid.Parse"	Function	"uuid.util.xtob"	{"arg_count":2,"col":17,"end_col":39,"end_line":89,"kwarg_names":[],"line":89,"resolution":"exact"}
-E	CALLS	Function	"uuid.uuid.Parse"	Function	"uuid.version4.New"	{"arg_count":1,"col":22,"end_col":48,"end_line":101,"kwarg_names":[],"line":101,"resolution":"heuristic"}
-E	CALLS	Function	"uuid.uuid.Parse"	Function	"uuid.version4.New"	{"arg_count":1,"col":23,"end_col":49,"end_line":112,"kwarg_names":[],"line":112,"resolution":"heuristic"}
-E	CALLS	Function	"uuid.uuid.Parse"	Function	"uuid.version4.New"	{"arg_count":1,"col":24,"end_col":50,"end_line":91,"kwarg_names":[],"line":91,"resolution":"heuristic"}
 E	CALLS	Function	"uuid.uuid.ParseBytes"	Function	"uuid.util.xtob"	{"arg_count":2,"col":11,"end_col":29,"end_line":155,"kwarg_names":[],"line":155,"resolution":"exact"}
 E	CALLS	Function	"uuid.uuid.ParseBytes"	Function	"uuid.util.xtob"	{"arg_count":2,"col":19,"end_col":37,"end_line":134,"kwarg_names":[],"line":134,"resolution":"exact"}
-E	CALLS	Function	"uuid.uuid.ParseBytes"	Function	"uuid.version4.New"	{"arg_count":1,"col":22,"end_col":48,"end_line":146,"kwarg_names":[],"line":146,"resolution":"heuristic"}
-E	CALLS	Function	"uuid.uuid.ParseBytes"	Function	"uuid.version4.New"	{"arg_count":1,"col":23,"end_col":49,"end_line":157,"kwarg_names":[],"line":157,"resolution":"heuristic"}
-E	CALLS	Function	"uuid.uuid.ParseBytes"	Function	"uuid.version4.New"	{"arg_count":1,"col":24,"end_col":50,"end_line":136,"kwarg_names":[],"line":136,"resolution":"heuristic"}
 E	CALLS	Function	"uuid.uuid.Validate"	Function	"uuid.util.xtob"	{"arg_count":2,"col":12,"end_col":30,"end_line":217,"kwarg_names":[],"line":217,"resolution":"exact"}
 E	CALLS	Function	"uuid.uuid.Validate"	Function	"uuid.util.xtob"	{"arg_count":2,"col":15,"end_col":33,"end_line":233,"kwarg_names":[],"line":233,"resolution":"exact"}
-E	CALLS	Function	"uuid.uuid.Validate"	Function	"uuid.version4.New"	{"arg_count":1,"col":17,"end_col":43,"end_line":230,"kwarg_names":[],"line":230,"resolution":"heuristic"}
-E	CALLS	Function	"uuid.uuid.Validate"	Function	"uuid.version4.New"	{"arg_count":1,"col":18,"end_col":44,"end_line":219,"kwarg_names":[],"line":219,"resolution":"heuristic"}
-E	CALLS	Function	"uuid.uuid.Validate"	Function	"uuid.version4.New"	{"arg_count":1,"col":18,"end_col":44,"end_line":234,"kwarg_names":[],"line":234,"resolution":"heuristic"}
 E	CALLS	Function	"uuid.uuid_test.BenchmarkNew"	Function	"uuid.version4.New"	{"arg_count":0,"col":2,"end_col":7,"end_line":688,"kwarg_names":[],"line":688,"resolution":"exact"}
 E	CALLS	Function	"uuid.uuid_test.BenchmarkParse"	Function	"uuid.uuid.Parse"	{"arg_count":1,"col":12,"end_col":27,"end_line":642,"kwarg_names":[],"line":642,"resolution":"exact"}
 E	CALLS	Function	"uuid.uuid_test.BenchmarkParseBadLength"	Function	"uuid.uuid.Parse"	{"arg_count":1,"col":12,"end_col":24,"end_line":719,"kwarg_names":[],"line":719,"resolution":"exact"}
@@ -191,7 +182,6 @@ E	CALLS	Function	"uuid.uuid_test.TestUUID"	Function	"uuid.uuid_test.testBytes"	{
 E	CALLS	Function	"uuid.uuid_test.TestUUID"	Function	"uuid.uuid_test.testTest"	{"arg_count":3,"col":2,"end_col":24,"end_line":131,"kwarg_names":[],"line":131,"resolution":"exact"}
 E	CALLS	Function	"uuid.uuid_test.TestUUID"	Function	"uuid.uuid_test.testTest"	{"arg_count":3,"col":2,"end_col":41,"end_line":132,"kwarg_names":[],"line":132,"resolution":"exact"}
 E	CALLS	Function	"uuid.uuid_test.TestValidate"	Function	"uuid.uuid.Validate"	{"arg_count":1,"col":10,"end_col":28,"end_line":629,"kwarg_names":[],"line":629,"resolution":"exact"}
-E	CALLS	Function	"uuid.uuid_test.TestValidate"	Function	"uuid.version4.New"	{"arg_count":1,"col":42,"end_col":72,"end_line":620,"kwarg_names":[],"line":620,"resolution":"heuristic"}
 E	CALLS	Function	"uuid.uuid_test.TestValidate"	Method	"uuid.uuid.invalidLengthError.Error"	{"arg_count":0,"col":84,"end_col":91,"end_line":630,"kwarg_names":[],"line":630,"resolution":"heuristic"}
 E	CALLS	Function	"uuid.uuid_test.TestVersion1"	Function	"uuid.version1.NewUUID"	{"arg_count":0,"col":15,"end_col":24,"end_line":307,"kwarg_names":[],"line":307,"resolution":"exact"}
 E	CALLS	Function	"uuid.uuid_test.TestVersion1"	Function	"uuid.version1.NewUUID"	{"arg_count":0,"col":15,"end_col":24,"end_line":311,"kwarg_names":[],"line":311,"resolution":"exact"}
@@ -829,8 +819,8 @@ N	Module	"uuid.sql"	{"absolute_path":"<root>/sql.go","flow_covered":false,"go_pa
 N	Module	"uuid.sql_test"	{"absolute_path":"<root>/sql_test.go","flow_covered":false,"go_package":"uuid","name":"sql_test.go","path":"sql_test.go","unresolved_references":["Contains","Error","Fatal","Scan","copy","len","make"]}
 N	Module	"uuid.time"	{"absolute_path":"<root>/time.go","flow_covered":false,"go_package":"uuid","name":"time.go","path":"time.go","unresolved_references":["Lock","Uint16","Uint32","Uint64","UnixNano","Unlock","int","int64","timeNow","uint16","uint64"]}
 N	Module	"uuid.util"	{"absolute_path":"<root>/util.go","flow_covered":false,"go_package":"uuid","name":"util.go","path":"util.go","unresolved_references":["ReadFull","panic"]}
-N	Module	"uuid.uuid"	{"absolute_path":"<root>/uuid.go","flow_covered":false,"go_package":"uuid","name":"uuid.go","path":"uuid.go","unresolved_references":["Encode","EqualFold","Errorf","Lock","Sprintf","Unlock","copy","int","len","make","panic","string"]}
-N	Module	"uuid.uuid_test"	{"absolute_path":"<root>/uuid_test.go","flow_covered":false,"go_package":"uuid","name":"uuid_test.go","path":"uuid_test.go","unresolved_references":["Add","Date","Equal","Error","Errorf","Fatal","Fatalf","Fuzz","Getgid","Getuid","NewReader","Next","Now","Pointer","Run","RunParallel","String","ToUpper","Unix","byte","len","make","string","uint32"]}
+N	Module	"uuid.uuid"	{"absolute_path":"<root>/uuid.go","flow_covered":false,"go_package":"uuid","name":"uuid.go","path":"uuid.go","unresolved_references":["Encode","EqualFold","Errorf","Lock","New","Sprintf","Unlock","copy","int","len","make","panic","string"]}
+N	Module	"uuid.uuid_test"	{"absolute_path":"<root>/uuid_test.go","flow_covered":false,"go_package":"uuid","name":"uuid_test.go","path":"uuid_test.go","unresolved_references":["Add","Date","Equal","Error","Errorf","Fatal","Fatalf","Fuzz","Getgid","Getuid","New","NewReader","Next","Now","Pointer","Run","RunParallel","String","ToUpper","Unix","byte","len","make","string","uint32"]}
 N	Module	"uuid.version1"	{"absolute_path":"<root>/version1.go","flow_covered":false,"go_package":"uuid","name":"version1.go","path":"version1.go","unresolved_references":["Lock","PutUint16","PutUint32","Unlock","copy","uint16","uint32"]}
 N	Module	"uuid.version4"	{"absolute_path":"<root>/version4.go","flow_covered":false,"go_package":"uuid","name":"version4.go","path":"version4.go","unresolved_references":["Lock","ReadFull","String","Unlock","copy"]}
 N	Module	"uuid.version6"	{"absolute_path":"<root>/version6.go","flow_covered":false,"go_package":"uuid","name":"version6.go","path":"version6.go","unresolved_references":["Lock","PutUint16","PutUint64","Unlock","copy","uint64"]}

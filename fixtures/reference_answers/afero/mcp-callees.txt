@@ -89,23 +89,6 @@ isError: false
   },
   {
     "label": "Method",
-    "qualified_name": "afero.gcsfs.file_info.FileInfo.Size",
-    "path": "ioutil.go",
-    "callee_path": "gcsfs/file_info.go",
-    "line": 77,
-    "col": 16,
-    "col_char": 16,
-    "end_line": 77,
-    "end_col": 22,
-    "end_col_char": 22,
-    "arg_count": 0,
-    "kwarg_names": [],
-    "resolution": "heuristic",
-    "depth": 1,
-    "through": "afero.ioutil.ReadFile"
-  },
-  {
-    "label": "Method",
     "qualified_name": "afero.gcsfs.fs.Fs.Open",
     "path": "ioutil.go",
     "callee_path": "gcsfs/fs.go",
