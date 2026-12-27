@@ -41,7 +41,7 @@ def c_function_value_identifiers(
 ) -> Iterator[Node]:
     """Identifiers under `scope` that stand where a function pointer value
     goes. Whether one names a function is for the caller to resolve."""
-    stack = list(scope.children)
+    stack = list(scope.named_children)
     if stored_only:
         # A declaration can also hold an initialized pointer or table.
         boundary_types = boundary_types - {cs.TS_CPP_DECLARATION}
@@ -53,11 +53,11 @@ def c_function_value_identifiers(
             cs.TS_ARGUMENT_LIST,
             cs.TS_RETURN_STATEMENT,
         ):
-            stack.extend(node.children)
+            stack.extend(node.named_children)
             continue
         for value in _value_slots(node):
             yield from designated_identifiers(value)
-        stack.extend(node.children)
+        stack.extend(node.named_children)
 
 
 def _value_slots(node: Node) -> list[Node]:

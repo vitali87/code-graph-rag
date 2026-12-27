@@ -414,7 +414,8 @@ CPP_TEMPLATE_LIST_DELIMITERS = frozenset({"<", ">"})
 # A number ending in an exponent letter (`0x1E`, or `1_E` whose suffix is a
 # token of its own) runs on into a following sign as one preprocessing
 # number: `0x1E+1`. A string's suffix matches too, and only gains a space.
-CPP_PP_NUMBER_TOKEN_TYPES = frozenset({"number_literal", "literal_suffix"})
+TS_CPP_NUMBER_LITERAL = "number_literal"
+CPP_PP_NUMBER_TOKEN_TYPES = frozenset({TS_CPP_NUMBER_LITERAL, "literal_suffix"})
 CPP_PP_NUMBER_EXPONENTS = frozenset("eEpP")
 CPP_PP_NUMBER_SIGNS = frozenset("+-")
 TS_CPP_COMPOUND_STATEMENT = "compound_statement"

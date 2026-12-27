@@ -40,6 +40,34 @@ _IDENTIFIERS = frozenset(
         cs.CppNodeType.TYPE_IDENTIFIER,
     }
 )
+# Kinds without a named child, that say nothing on their own.
+_LEAVES = _IDENTIFIERS | {
+    cs.TS_COMMENT,
+    cs.TS_CPP_NUMBER_LITERAL,
+    cs.CppNodeType.PRIMITIVE_TYPE,
+    cs.TS_CPP_STORAGE_CLASS_SPECIFIER,
+}
+# The kinds `_Unit._read` takes something from.
+_READ = cs.CPP_PREPROC_DEFINE_TYPES | {
+    cs.CppNodeType.TYPE_DEFINITION,
+    cs.CppNodeType.ALIAS_DECLARATION,
+    cs.TS_CPP_DECLARATION,
+    cs.TS_EXPRESSION_STATEMENT,
+    cs.TS_CPP_CONDITION_CLAUSE,
+    cs.TS_CPP_ASSIGNMENT_EXPRESSION,
+    cs.TS_CPP_CALL_EXPRESSION,
+    cs.TS_PREPROC_CALL,
+    cs.TS_PREPROC_INCLUDE,
+    cs.TS_ERROR,
+}
+# The kinds `_Unit._entered` opens a scope for.
+_ENTERED = cs.CPP_HEADER_SCOPED_STATEMENTS | {
+    cs.CppNodeType.NAMESPACE_DEFINITION,
+    cs.TS_CPP_FUNCTION_DEFINITION,
+    cs.TS_STRUCT_SPECIFIER,
+    cs.CppNodeType.CLASS_SPECIFIER,
+    cs.TS_CPP_COMPOUND_STATEMENT,
+}
 
 
 class PointerFile(NamedTuple):
@@ -251,19 +279,22 @@ class _Unit:
             # pointer. Only the body sees the item, even without braces.
             if range_bodies and (loop := range_bodies.pop(node, None)) is not None:
                 self._declaration(loop, scope)
-            if node.type == cs.TS_CPP_LAMBDA_EXPRESSION:
+            kind = node.type
+            # Nearly half of a file's nodes are these.
+            if kind in _LEAVES:
+                continue
+            if kind == cs.TS_CPP_LAMBDA_EXPRESSION:
                 stack.extend(self._lambda_parts(node, scope))
                 continue
-            if node.type in (cs.TS_PREPROC_INCLUDE, cs.TS_ERROR):
-                if reader and (literal := include_literal(node)):
-                    self._include(literal, reader, scope)
-            elif node.type == cs.TS_CPP_FOR_RANGE_LOOP and (
+            if kind in _READ:
+                self._read(node, scope, reader)
+            elif kind == cs.TS_CPP_FOR_RANGE_LOOP and (
                 body := node.child_by_field_name(cs.FIELD_BODY)
             ):
                 range_bodies[body] = node
-            self._read(node, scope)
-            scope = self._entered(node, scope)
-            stack.extend((child, scope) for child in reversed(node.named_children))
+            if kind in _ENTERED:
+                scope = self._entered(node, scope)
+            stack.extend([(child, scope) for child in reversed(node.named_children)])
 
     def _lambda_parts(self, node: Node, scope: _Scope) -> Iterator[tuple[Node, _Scope]]:
         # Initializers see the enclosing scope, while the body sees the newly
@@ -303,9 +334,12 @@ class _Unit:
                 return scope.inner()
         return scope
 
-    def _read(self, node: Node, scope: _Scope) -> None:
-        """Take in what a declaration, store, call or macro says."""
+    def _read(self, node: Node, scope: _Scope, reader: TableReader | None) -> None:
+        """Take in what a declaration, store, call, macro or include says."""
         match node.type:
+            case cs.TS_PREPROC_INCLUDE | cs.TS_ERROR:
+                if reader and (literal := include_literal(node)):
+                    self._include(literal, reader, scope)
             case cs.CppNodeType.TYPE_DEFINITION | cs.CppNodeType.ALIAS_DECLARATION:
                 self._alias(node, scope)
             case cs.TS_CPP_DECLARATION:
