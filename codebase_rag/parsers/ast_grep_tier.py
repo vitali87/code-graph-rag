@@ -18,6 +18,7 @@ from loguru import logger
 
 from .. import constants as cs
 from .. import logs as ls
+from ..language_spec import parser_extension
 from ..utils.path_utils import cached_relative_path, cached_resolve_posix
 from . import ast_grep_imports as imports
 from . import ast_grep_instances as instances
@@ -573,7 +574,7 @@ class AstGrepTier:
     def process_file(
         self, file_path: Path, structural_elements: dict[Path, str | None]
     ) -> None:
-        config = self._configs.get(file_path.suffix)
+        config = self._configs.get(parser_extension(file_path))
         if config is None:
             return
         if not grammar_available(config.ast_grep_id):

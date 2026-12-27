@@ -32,6 +32,19 @@ Run `cgr language list-languages` to see every language below, its tier, and whe
 | SQL (PostgreSQL) | In Development | .sql | ✓ | - | ✓ | - | Stored functions (CREATE FUNCTION), each one a dead-code root, schema-qualified names, invocations between routines, and the DDL that runs a routine by name (trigger EXECUTE FUNCTION, aggregate SFUNC/FINALFUNC, cast WITH FUNCTION, operator FUNCTION, type INPUT/OUTPUT, HANDLER/VALIDATOR, SUPPORT). CREATE PROCEDURE and in-depth PL/pgSQL bodies await upstream grammar support: the published grammar parses plain SQL statements only |
 <!-- /SECTION:supported_languages -->
 
+## Scripts without a recognized extension
+
+For a regular file such as `scripts/report`, a first line like
+`#!/usr/bin/env -S python3.12 -u` selects the Python parser. The module
+keeps the name `scripts.report`. Indexing, watch updates and structural
+search recognize Python and PyPy, Node.js, Lua and LuaJIT, PHP, Ruby and
+the shell interpreters sh, bash, dash, zsh and ksh. Ruby and shell scripts
+require the ast-grep extra for structural indexing.
+
+The interpreter must fit on the first line within 256 bytes. A recognized
+file extension takes precedence. If the next 4 KiB contain a NUL byte, the
+indexer skips the file as binary. The indexer never runs the script.
+
 ## Python Stubs and Source Encodings
 
 **Type stubs (`.pyi`).** A stub is parsed as Python and indexed under the
