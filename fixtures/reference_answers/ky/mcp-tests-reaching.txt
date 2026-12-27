@@ -4,15 +4,15 @@ isError: false
 [
   {
     "label": "Module",
-    "qualified_name": "ky.test.headers",
-    "path": "test/headers.ts",
-    "depth": 1,
-    "through": "ky.source.utils.timeout.timeout"
+    "qualified_name": "ky.test.fetch",
+    "path": "test/fetch.ts",
+    "depth": 5,
+    "through": "ky.source.index.createInstance.ky"
   },
   {
     "label": "Module",
-    "qualified_name": "ky.test.fetch",
-    "path": "test/fetch.ts",
+    "qualified_name": "ky.test.headers",
+    "path": "test/headers.ts",
     "depth": 5,
     "through": "ky.source.index.createInstance.ky"
   },
