@@ -456,7 +456,7 @@ def _java_spread_slot(child: Node) -> ParamSlot:
 def java_param_slots(
     func_node: Node, *, require_list_type: bool = False
 ) -> list[ParamSlot] | None:
-    params = _param_list(func_node, "formal_parameters", require_list_type)
+    params = _param_list(func_node, cs.TS_FORMAL_PARAMETERS, require_list_type)
     if params is None:
         return None
     slots: list[ParamSlot] = []
@@ -638,7 +638,7 @@ def php_param_slots(
     require_list_type: bool = False,
     include_comments: bool = False,
 ) -> list[ParamSlot] | None:
-    params = _param_list(func_node, "formal_parameters", require_list_type)
+    params = _param_list(func_node, cs.TS_FORMAL_PARAMETERS, require_list_type)
     if params is None:
         return None
     slots: list[ParamSlot] = []
