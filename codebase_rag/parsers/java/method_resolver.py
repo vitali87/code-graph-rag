@@ -2381,6 +2381,9 @@ class JavaMethodResolverMixin:
         if (created := self._created_receiver(call_node)) is not None:
             return True, self._created_type_qn(created, module_qn, local_var_types)
         receiver = call_node.child_by_field_name(cs.FIELD_OBJECT)
+        if receiver is not None and receiver.type == cs.TS_JAVA_ARRAY_ACCESS:
+            # `nodes[0].value()`: the element's type is the caller's to read.
+            return True, None
         if (
             receiver is None
             or receiver.type != cs.TS_FIELD_ACCESS

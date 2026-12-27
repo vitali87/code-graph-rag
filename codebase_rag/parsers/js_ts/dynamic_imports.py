@@ -2,25 +2,15 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
 from collections.abc import Callable, Mapping
-from functools import lru_cache
 from typing import NamedTuple
 
 from tree_sitter import Node
 
 from ... import constants as cs
 from ..utils import safe_decode_text
-from .utils import js_ts_pattern_names
+from .utils import js_ts_writes
 
-_WRITES = frozenset(
-    {
-        cs.TS_JS_ASSIGNMENT_EXPRESSION,
-        cs.TS_JS_AUGMENTED_ASSIGNMENT_EXPRESSION,
-        cs.TS_JS_UPDATE_EXPRESSION,
-        cs.TS_JS_FOR_IN_STATEMENT,
-    }
-)
 _RUNS_AGAIN = frozenset(
     {
         *cs.JS_TS_FUNCTION_NODES,
@@ -30,8 +20,6 @@ _RUNS_AGAIN = frozenset(
         cs.TS_DO_STATEMENT,
     }
 )
-# The functions holding the variables of the file being read, nested ones too.
-_WRITE_INDEX_CACHE_SIZE = 64
 
 Introduction = Callable[[Node, str], tuple[str, Node | None] | None]
 
@@ -95,35 +83,6 @@ def _owner(node: Node) -> Node:
     return node
 
 
-def _written_target(write: Node) -> Node | None:
-    if write.type == cs.TS_JS_UPDATE_EXPRESSION:
-        return write.child_by_field_name(cs.TS_JS_FIELD_ARGUMENT)
-    if (
-        write.type == cs.TS_JS_FOR_IN_STATEMENT
-        and write.child_by_field_name(cs.FIELD_KIND) is not None
-    ):
-        return None
-    return write.child_by_field_name(cs.FIELD_LEFT)
-
-
-@lru_cache(maxsize=_WRITE_INDEX_CACHE_SIZE)
-def _writes(owner: Node) -> Mapping[str, tuple[Node, ...]]:
-    """The targets `owner` and the functions in it write each name through,
-    in source order."""
-    found: defaultdict[str, list[Node]] = defaultdict(list)
-    stack = [owner]
-    while stack:
-        node = stack.pop()
-        if node.type in _WRITES and (target := _written_target(node)) is not None:
-            for name in js_ts_pattern_names(target):
-                found[name].append(target)
-        stack.extend(node.named_children)
-    return {
-        name: tuple(sorted(targets, key=lambda target: target.start_byte))
-        for name, targets in found.items()
-    }
-
-
 def _always_ran(target: Node, around: set[int]) -> bool:
     """Whether `target = value` is a statement of a block in `around`."""
     write = target.parent
@@ -150,7 +109,7 @@ def _held_at(
     owner = _owner(value)
     writes = [
         target
-        for target in _writes(owner).get(name, ())
+        for target in js_ts_writes(owner).get(name, ())
         if (found := introduction(target, name)) is not None and found[1] == value
     ]
     if not writes:

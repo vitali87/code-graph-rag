@@ -1333,6 +1333,69 @@ func Draw(nodes []Node) { nodes[0].Render() }
 }
 
 #[test]
+fn type_arguments_and_elements_follow_the_visible_declaration() {
+    let found = calls(
+        "visible_types",
+        &[(
+            "w.go",
+            r#"package w
+type Widget struct{}
+func (Widget) Render() {}
+type Other struct{}
+func (Other) Render() {}
+type T struct{}
+func (T) Render() {}
+type Box[T any] struct{ item T }
+func (b Box[T]) Get() T { return b.item }
+type Case[T any] struct{ item T }
+func (b Case[T]) Get() T { return b.item }
+func Outer(b Box[Widget]) { b.Get().Render() }
+func Inner(b Box[Widget]) {
+	{
+		b := Case[Other]{}
+		b.Get().Render()
+	}
+}
+func Var(b Box[Widget]) {
+	{
+		var b *Case[Other]
+		w := b.Get()
+		w.Render()
+	}
+}
+func Unknown[T any](b Box[T]) { b.Get().Render() }
+func (b Box[T]) Own(c Box[T]) { c.Get().Render() }
+func Element(xs []Widget) {
+	if true {
+		xs := []Other{{}}
+		xs[0].Render()
+	}
+}
+func Untyped(xs []Widget) {
+	for _, xs := range load() {
+		xs[0].Render()
+	}
+}
+func Generic[T any](xs []T) { xs[0].Render() }
+"#,
+        )],
+    );
+    let found: Vec<_> = edges(&found)
+        .into_iter()
+        .filter(|edge| edge.contains(".Render ") && edge.contains("[exact]"))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "proj.w.Outer -CALLS-> proj.w.Widget.Render [exact]",
+            "proj.w.Inner -CALLS-> proj.w.Other.Render [exact]",
+            "proj.w.Var -CALLS-> proj.w.Other.Render [exact]",
+            "proj.w.Element -CALLS-> proj.w.Other.Render [exact]",
+        ]
+    );
+}
+
+#[test]
 fn a_short_heavy_call_batch_uses_the_pool_in_walk_order() {
     let engine = Engine::new(4).unwrap();
     let counts = [40, 30, 36, 26];
@@ -1515,7 +1578,7 @@ fn a_bare_call_takes_no_method_from_a_name_listed_for_a_selector() {
         &[
             (
                 "app/run.go",
-                "package app\nfunc Run() {\n\tn := 1\n\tx := Unknown[n]\n\tx.OnlyAMethod()\n\tOnlyAMethod()\n}\n",
+                "package app\nimport \"example.com/m/lib\"\nfunc Run() {\n\tn := 1\n\tx := Unknown[n]\n\tx.OnlyAMethod()\n\tOnlyAMethod()\n}\n",
             ),
             (
                 "lib/t.go",
@@ -1724,7 +1787,10 @@ fn a_file_chooses_a_name_s_nearest_definition_once() {
     let found = calls(
         "chosen_once",
         &[
-            ("chosen/run.go", &format!("package chosen\n{bodies}")),
+            (
+                "chosen/run.go",
+                &format!("package chosen\nimport \"example.com/m/lib\"\n{bodies}"),
+            ),
             (
                 "lib/t.go",
                 "package lib\ntype T struct{}\nfunc (t T) ChosenOnce() {}\n",
@@ -1759,7 +1825,7 @@ fn a_repeated_choice_is_still_the_guess_it_was() {
         &[
             (
                 "app/run.go",
-                "package app\nfunc Own() {}\nfunc Run(n int) {\n\tx := Unknown[n]\n\tx.Repeated()\n\tOwn()\n\tx.Repeated()\n\tx.Nowhere()\n\tOwn()\n}\n",
+                "package app\nimport \"example.com/m/lib\"\nfunc Own() {}\nfunc Run(n int) {\n\tx := Unknown[n]\n\tx.Repeated()\n\tOwn()\n\tx.Repeated()\n\tx.Nowhere()\n\tOwn()\n}\n",
             ),
             (
                 "lib/t.go",
@@ -1811,7 +1877,7 @@ fn a_definition_a_function_holds_gives_way_to_one_no_function_does() {
             ),
             (
                 "app/use.go",
-                "package app\nfunc Use(n int) {\n\tx := Unknown[n]\n\tx.Inner()\n\tx.Only()\n}\n",
+                "package app\nimport \"example.com/m/lib/far\"\nfunc Use(n int) {\n\tx := Unknown[n]\n\tx.Inner()\n\tx.Only()\n}\n",
             ),
             (
                 "lib/far/t.go",
@@ -1833,30 +1899,27 @@ fn a_definition_a_function_holds_gives_way_to_one_no_function_does() {
 #[test]
 fn definitions_as_far_from_a_call_go_by_name() {
     // The two of `AsFar` stand four parts from the caller, one of them by its
-    // own depth. The two of `Beside` stand together, and the first by name is
-    // another language's, listed after Go's own.
+    // own depth. The two of `Beside` do too, and the first by name is another
+    // language's, listed after Go's own.
     let found = calls_holding(
         2,
         "as_far",
         &[
             ("m/p/q/r.go", "package q\nfunc AsFar() {}\n"),
-            (
-                "a/f.go",
-                "package a\nfunc AsFar() {}\ntype B struct{}\nfunc (b B) Beside() {}\n",
-            ),
+            ("a/f.go", "package a\nfunc AsFar() {}\nfunc Beside() {}\n"),
             (
                 "m/b/c/run.go",
-                "package c\nfunc Run(n int) {\n\tAsFar()\n\tx := Unknown[n]\n\tx.Beside()\n}\n",
+                "package c\nfunc Run() {\n\tAsFar()\n\tBeside()\n}\n",
             ),
         ],
         &SiteFacts::default(),
-        &[("proj.a.f.A.Beside", "Method")],
+        &[("proj.A.f.Beside", "Function")],
     );
     assert_eq!(
         edges(&found),
         [
             "proj.m.b.c.run.Run -CALLS-> proj.a.f.AsFar [heuristic]",
-            "proj.m.b.c.run.Run -CALLS-> proj.a.f.A.Beside [heuristic]",
+            "proj.m.b.c.run.Run -CALLS-> proj.A.f.Beside [heuristic]",
         ]
     );
 }

@@ -261,3 +261,110 @@ struct Group { void render(External* children) {
         src == dst and rel == "CALLS" and src.endswith(".Group.render")
         for src, rel, dst, _ in graph.edges
     )
+
+
+def _renders(root: Path, filename: str, source: str) -> set[tuple[str, str]]:
+    """The classes whose `render` each function calls exactly."""
+    _write(root, filename, source)
+    graph = _index(root, MagicMock())
+    return {
+        (src.split("(")[0].split(".")[-1], dst.split("(")[0].split(".")[-2])
+        for src, rel, dst, p in graph.edges
+        if rel == "CALLS"
+        and dst.split("(")[0].split(".")[-1].lower() == "render"
+        and p["resolution"] == "exact"
+    }
+
+
+def test_a_hidden_class_gives_an_array_no_element(tmp_path: Path) -> None:
+    assert _renders(
+        tmp_path,
+        "app.js",
+        """
+class Box { render() {} }
+function given(Box) { const items = [new Box()]; items[0].render(); }
+function walked(Box) { for (const item of [new Box()]) item.render(); }
+function block() {
+    { const Box = pick(); const items = [new Box()]; items[0].render(); }
+}
+function own() { const items = [new Box()]; items[0].render(); }
+""",
+    ) == {("own", "Box")}
+
+
+def test_a_local_hides_the_parameter_it_is_named_after(tmp_path: Path) -> None:
+    assert _renders(
+        tmp_path,
+        "app.ts",
+        """
+class Node { render() {} }
+class Leaf { render() {} }
+class T { render() {} }
+function given(nodes: Node[]) { nodes[0].render(); }
+function hidden(nodes: Node[]) { { const nodes = load(); nodes[0].render(); } }
+function typed(nodes: Node[]) { { const nodes = [new Leaf()]; nodes[0].render(); } }
+function after(nodes: Node[]) { { const nodes = load(); } nodes[0].render(); }
+function written(nodes: Node[]) { nodes = load(); nodes[0].render(); }
+function open<T>(items: T[]) { items[0].render(); }
+function callback(nodes: Node[]) { each(nodes => nodes[0].render()); }
+""",
+    ) == {
+        ("given", "Node"),
+        ("typed", "Leaf"),
+        ("after", "Node"),
+        # A write leaves the annotation the parameter's type.
+        ("written", "Node"),
+    }
+
+
+def test_only_java_and_dart_read_a_bare_name_as_a_field(tmp_path: Path) -> None:
+    assert (
+        _renders(
+            tmp_path,
+            "app.py",
+            """
+nodes = load()
+class Node:
+    def render(self): ...
+class Group:
+    def __init__(self):
+        self.nodes: list[Node] = []
+    def run(self):
+        nodes[0].render()
+""",
+        )
+        == set()
+    )
+    java = tmp_path / "java"
+    assert _renders(
+        java,
+        "App.java",
+        """class Node { void render() {} }
+class Leaf { void render() {} }
+class Group {
+    Node[] nodes;
+    class Inner { Leaf[] nodes; void inner() { nodes[0].render(); } }
+    void field() { nodes[0].render(); }
+    void hidden() { var nodes = load(); nodes[0].render(); }
+    void rest(Object... nodes) { nodes[0].render(); }
+}
+""",
+    ) == {("inner", "Leaf"), ("field", "Node")}
+
+
+def test_an_indexed_property_reads_its_indexer(tmp_path: Path) -> None:
+    assert _renders(
+        tmp_path,
+        "App.cs",
+        """
+namespace App;
+public class Worker { public void Render() {} }
+public class Workers { public Worker this[int at] => null; }
+public class Base { protected Workers Held; }
+public class Pool : Base {
+    public Workers Items { get; set; }
+    void Own() { this.Items[0].Render(); }
+    void Inherited() { this.Held[0].Render(); }
+}
+""",
+    ) == {("Own", "Worker"), ("Inherited", "Worker")}

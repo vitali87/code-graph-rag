@@ -315,6 +315,12 @@ def returned_local_function(factory: ASTNode) -> str | None:
             or ut.declaring_block(binding) != body
         ):
             return None
+        if any(
+            ut.enclosing_value_declaration(target, name) == binding
+            for target in ut.js_ts_writes(factory).get(name, ())
+        ):
+            # `inner = replacement` returns another function than declared.
+            return None
         if binding.type != cs.TS_FUNCTION_DECLARATION and not (
             binding.type == cs.TS_VARIABLE_DECLARATOR
             and _const_declaration(binding.parent)
@@ -550,7 +556,7 @@ class JsTypeInferenceEngine:
 
         # After declarators so a loop over an already-typed variable can read
         # its container marker.
-        self._seed_for_of_variables(caller_node, local_var_types, module_qn)
+        self._seed_for_of_variables(caller_node, local_var_types, module_qn, language)
 
         logger.debug(
             "Built JS variable type map with {count} variables (found {declarator_count} declarators total)",
@@ -858,10 +864,24 @@ class JsTypeInferenceEngine:
         # member gate, which cannot choose between the interface method and its
         # implementations. A named object alias also owns signatures (#3603).
         # Leave aliases without members to the underlying class lookup.
-        local_var_types.update(self._interface_parameter_types(caller_node, module_qn))
-        params = caller_node.child_by_field_name(cs.FIELD_PARAMETERS)
-        if not params:
-            return
+        local_var_types.update(self._parameter_types(caller_node, module_qn))
+
+    def _parameter_types(
+        self, callable_node: ASTNode, module_qn: str
+    ) -> dict[str, str]:
+        """The types a callable's own annotations give its parameters: the
+        first-party interface each names, or the marker of a container."""
+        params = callable_node.child_by_field_name(cs.FIELD_PARAMETERS)
+        if params is None:
+            return {}
+        types = {
+            name: interface_qn
+            for name, type_name in ut.annotated_parameter_types(callable_node)
+            if (interface_qn := self._first_party_interface_qn(type_name, module_qn))
+            # `use<Remote>(c: Remote)` reads its own type parameter, not the
+            # module's alias of that name.
+            and ut.enclosing_type_declaration(params, type_name) is None
+        }
         for param in params.named_children:
             pattern = param.child_by_field_name(cs.TS_FIELD_PATTERN)
             annotation = param.child_by_field_name(cs.FIELD_TYPE)
@@ -870,16 +890,8 @@ class JsTypeInferenceEngine:
             name = safe_decode_text(pattern)
             marker = self._annotation_type(annotation, module_qn)
             if name and marker and _container_element(marker):
-                local_var_types[name] = marker
-
-    def _interface_parameter_types(
-        self, callable_node: ASTNode, module_qn: str
-    ) -> dict[str, str]:
-        return {
-            name: interface_qn
-            for name, type_name in ut.annotated_parameter_types(callable_node)
-            if (interface_qn := self._first_party_interface_qn(type_name, module_qn))
-        }
+                types[name] = marker
+        return types
 
     def collect_scoped_declarations(
         self,
@@ -1124,12 +1136,12 @@ class JsTypeInferenceEngine:
                         return cs.UNTYPED_SPAN_BINDING
                     return _container_element(container_type)
                 return self._for_of_element_type(
-                    right, names.local_var_types, names.module_qn
+                    right, names.local_var_types, names.module_qn, names.language
                 )
             case cs.TS_JS_CATCH_CLAUSE:
                 return None
             case _:
-                return self._interface_parameter_types(node, names.module_qn).get(name)
+                return self._parameter_types(node, names.module_qn).get(name)
 
     def _assigned_value_type(
         self, assignment: ASTNode, names: _ScopedNames
@@ -1456,13 +1468,17 @@ class JsTypeInferenceEngine:
         return f"list[{element}]"
 
     def _seed_for_of_variables(
-        self, caller_node: ASTNode, local_var_types: dict[str, str], module_qn: str
+        self,
+        caller_node: ASTNode,
+        local_var_types: dict[str, str],
+        module_qn: str,
+        language: cs.SupportedLanguage | None,
     ) -> None:
         stack: list[ASTNode] = [caller_node]
         while stack:
             node = stack.pop()
             if node.type == cs.TS_JS_FOR_IN_STATEMENT:
-                self._seed_one_for_of(node, local_var_types, module_qn)
+                self._seed_one_for_of(node, local_var_types, module_qn, language)
             stack.extend(
                 c for c in reversed(node.named_children) if c.named_child_count > 0
             )
@@ -1485,12 +1501,16 @@ class JsTypeInferenceEngine:
         return (loop_var, right) if loop_var else None
 
     def _seed_one_for_of(
-        self, node: ASTNode, local_var_types: dict[str, str], module_qn: str
+        self,
+        node: ASTNode,
+        local_var_types: dict[str, str],
+        module_qn: str,
+        language: cs.SupportedLanguage | None,
     ) -> None:
         if (binding := self._for_of_binding(node)) is None:
             return
         loop_var, right = binding
-        element = self._for_of_element_type(right, local_var_types, module_qn)
+        element = self._for_of_element_type(right, local_var_types, module_qn, language)
         # The map is function-wide while the loop binding is block-scoped: the
         # header REBINDS the name, so an entry that disagrees with the loop's
         # element (or an element the engine cannot type) would emit wrong
@@ -1504,7 +1524,11 @@ class JsTypeInferenceEngine:
             logger.debug(ls.JS_VAR_INFERRED, var_name=loop_var, var_type=element)
 
     def _for_of_element_type(
-        self, right: ASTNode, local_var_types: Mapping[str, str], module_qn: str
+        self,
+        right: ASTNode,
+        local_var_types: Mapping[str, str],
+        module_qn: str,
+        language: cs.SupportedLanguage | None,
     ) -> str | None:
         if right.type == cs.TS_IDENTIFIER:
             name = safe_decode_text(right)
@@ -1513,11 +1537,14 @@ class JsTypeInferenceEngine:
             # A scalar return is not an element type; only the marker unwraps.
             return _container_element(self._call_return_type(right, module_qn))
         if right.type == cs.TS_ARRAY:
-            return self._array_literal_element_type(right, module_qn)
+            return self._array_literal_element_type(right, module_qn, language)
         return None
 
     def _array_literal_element_type(
-        self, array_node: ASTNode, module_qn: str
+        self,
+        array_node: ASTNode,
+        module_qn: str,
+        language: cs.SupportedLanguage | None,
     ) -> str | None:
         """`[new Widget(), new Widget()]` names its element; a literal whose
         elements construct different classes, or mix constructions with other
@@ -1527,7 +1554,9 @@ class JsTypeInferenceEngine:
             if child.type != cs.TS_NEW_EXPRESSION:
                 return None
             class_name = ut.extract_constructor_name(child)
-            if not class_name:
+            if not class_name or self._js_bound_by_enclosing_scope(
+                child, class_name, language
+            ):
                 return None
             resolved = self._resolve_js_class_name(class_name, module_qn) or class_name
             if element is None:
@@ -1832,7 +1861,7 @@ class JsTypeInferenceEngine:
         )
         if value_node.type == cs.TS_ARRAY:
             return self._element_marker(
-                self._array_literal_element_type(value_node, module_qn)
+                self._array_literal_element_type(value_node, module_qn, language)
             )
 
         if value_node.type == cs.TS_NEW_EXPRESSION:

@@ -172,3 +172,20 @@ const items = function* values() { function make() { return 2; } yield make(); }
     assert _targets(sink, "scope.outer") == {"scope.outer.bound"}
     assert _targets(sink, "scope.outer.bound") == {"scope.outer.bound.nested"}
     assert _targets(sink, "scope.items") == {"scope.items.make"}
+
+
+def test_a_private_name_handed_on_is_the_expressions_own(tmp_path: Path) -> None:
+    sink = _index(
+        tmp_path / "proj",
+        {
+            "a.js": """function impl() {}
+const run = function impl() { setTimeout(impl, 0); return { impl }; };
+const other = function impl(x) { return later(() => { const impl = x; use(impl); }); };
+""",
+        },
+    )
+    reached = _targets(sink, "a.run") | _targets(
+        sink, "a.run", cs.RelationshipType.REFERENCES
+    )
+    assert "a.run" in reached
+    assert "a.impl" not in reached

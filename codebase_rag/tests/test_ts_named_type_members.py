@@ -111,3 +111,30 @@ function untyped(c) { c.send("test"); }
     )
     run_updater(temp_repo, mock_ingestor)
     assert not get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+
+
+def test_a_type_parameter_hides_the_named_type(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    (temp_repo / "app.ts").write_text(
+        """type Remote = { get(url: string): string };
+export function named(c: Remote) { return c.get('/a'); }
+export function own<Remote extends { get(u: string): number }>(c: Remote) {
+  return c.get('/a');
+}
+export class Box<Remote extends { get(u: string): number }> {
+  read(c: Remote) { return c.get('/a'); }
+}
+""",
+        encoding="utf-8",
+    )
+    run_updater(temp_repo, mock_ingestor)
+    module = f"{temp_repo.name}.app"
+    exact = {
+        edge.args[0][2]
+        for edge in get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+        if edge.args[2][2] == f"{module}.Remote.get"
+        and edge.kwargs["properties"][cs.KEY_RESOLUTION]
+        == cs.EdgeResolution.EXACT.value
+    }
+    assert exact == {f"{module}.named"}

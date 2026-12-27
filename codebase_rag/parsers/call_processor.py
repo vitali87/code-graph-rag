@@ -2967,6 +2967,27 @@ _JS_BINDING_SCOPES = (*cs.JS_TS_FUNCTION_NODES, cs.TS_CLASS_STATIC_BLOCK)
 _JS_FUNCTION_INDEX_CACHE_SIZE = 8
 
 
+def _dart_element_call_name(call_node: Node) -> str | None:
+    """`children[].render` for `children[0].render()`."""
+    if call_node.type != cs.TS_DART_SELECTOR:
+        return None
+    selected = indexed_receivers.dart_access(call_node)
+    return f"{selected.container}[].{selected.member}" if selected else None
+
+
+def _js_module_binding_rewritten(function: Node, function_qn: str) -> bool:
+    """Whether the module gives the name of its own `function` another value
+    (`function build() {} build = other`)."""
+    root = function
+    while root.parent is not None:
+        root = root.parent
+    name = function_qn.rpartition(cs.SEPARATOR_DOT)[2]
+    return any(
+        js_ts_utils.enclosing_value_declaration(target, name) is None
+        for target in js_ts_utils.js_ts_writes(root).get(name, ())
+    )
+
+
 def _js_own_named_class(receiver: Node, name: str) -> Node | None:
     """The class expression around `receiver` binding `name` to the class the
     module knows by that name: `const Api = class Api { ... }` at top level."""
@@ -6276,7 +6297,8 @@ class CallProcessor:
         # containing span wins for nested scopes.
         if local_var_types is None or cs.SEPARATOR_DOT not in call_name:
             return local_var_types
-        base = call_name.split(cs.SEPARATOR_DOT, 1)[0]
+        # `nodes[0].render()` reads the binding of `nodes`.
+        base = call_name.partition(cs.SEPARATOR_DOT)[0].partition("[")[0]
         bound_type = self._narrowest_span_binding(
             base, call_node.start_byte, span_bindings, by_name
         )
@@ -8342,38 +8364,43 @@ class CallProcessor:
             )
 
     def _scan_call_name(self, ctx: _CallScanContext, call_node: Node) -> str | None:
+        cache = ctx.call_name_cache
+        if cache is None:
+            return self._read_call_name(ctx, call_node)
         node_id = id(call_node)
-        if ctx.call_name_cache is not None and node_id in ctx.call_name_cache:
-            call_name = ctx.call_name_cache[node_id]
-        else:
-            call_name = self._get_call_target_name(call_node, ctx.language)
-            if not call_name and ctx.is_python:
-                func = call_node.child_by_field_name(cs.FIELD_FUNCTION)
-                if func and func.type == cs.TS_PY_SUBSCRIPT:
-                    spelling = safe_decode_text(func)
-                    if spelling and self._generic_types.receiver(
-                        spelling, ctx.module_qn
-                    ):
-                        base = func.child_by_field_name(cs.FIELD_VALUE)
-                        call_name = safe_decode_text(base) if base else None
-            if (
-                not call_name
-                and ctx.language == cs.SupportedLanguage.DART
-                and call_node.type == cs.TS_DART_SELECTOR
-            ):
-                if selected := indexed_receivers.dart_access(call_node):
-                    call_name = f"{selected.container}[].{selected.member}"
-            if call_name is not None and ctx.is_js_ts:
-                call_name = self._ts_utility_cast_call_name(ctx, call_node, call_name)
-            if (
-                call_name is None
-                and ctx.is_csharp
-                and call_node.type == cs.TS_CSHARP_IMPLICIT_OBJECT_CREATION_EXPRESSION
-            ):
-                call_name = self._csharp_argument_target_name(ctx, call_node)
-            if ctx.call_name_cache is not None:
-                ctx.call_name_cache[node_id] = call_name
+        if node_id not in cache:
+            cache[node_id] = self._read_call_name(ctx, call_node)
+        return cache[node_id]
+
+    def _read_call_name(self, ctx: _CallScanContext, call_node: Node) -> str | None:
+        call_name = self._get_call_target_name(call_node, ctx.language)
+        if not call_name and ctx.is_python:
+            return self._python_parameterized_name(ctx, call_node) or call_name
+        if ctx.language == cs.SupportedLanguage.DART:
+            return call_name or _dart_element_call_name(call_node) or call_name
+        if call_name is not None and ctx.is_js_ts:
+            return self._ts_utility_cast_call_name(ctx, call_node, call_name)
+        if (
+            call_name is None
+            and ctx.is_csharp
+            and call_node.type == cs.TS_CSHARP_IMPLICIT_OBJECT_CREATION_EXPRESSION
+        ):
+            return self._csharp_argument_target_name(ctx, call_node)
         return call_name
+
+    def _python_parameterized_name(
+        self, ctx: _CallScanContext, call_node: Node
+    ) -> str | None:
+        # `Box[Widget](...)` constructs the generic class `Box`.
+        func = call_node.child_by_field_name(cs.FIELD_FUNCTION)
+        if func is None or func.type != cs.TS_PY_SUBSCRIPT:
+            return None
+        spelling = safe_decode_text(func)
+        reader = generic_receivers.Reader(ctx.module_qn)
+        if not spelling or not self._generic_types.receiver(spelling, reader):
+            return None
+        base = func.child_by_field_name(cs.FIELD_VALUE)
+        return safe_decode_text(base) if base else None
 
     def _ts_utility_cast_call_name(
         self, ctx: _CallScanContext, call_node: Node, call_name: str
@@ -8709,6 +8736,30 @@ class CallProcessor:
             call_node, ctx.language, call_name, call_var_types
         )
 
+    def _generic_call_types(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        call_name: str,
+        call_var_types: dict[str, str] | None,
+    ) -> dict[str, str] | None:
+        """Read the caller's generic receivers, and give a Python call the
+        class its receiver applies."""
+        if ctx.generics is None:
+            ctx.generics = generic_receivers.caller_generics(
+                self._generic_types,
+                ctx.caller_node,
+                ctx.module_qn,
+                ctx.language,
+                ctx.class_context,
+            )
+        base = call_name.partition(cs.SEPARATOR_DOT)[0]
+        if ctx.is_python and (
+            generic := ctx.generics.receiver(base, call_node.start_byte)
+        ):
+            return {**(call_var_types or {}), base: generic.owner}
+        return call_var_types
+
     def _ingest_named_call(
         self, ctx: _CallScanContext, call_node: Node, call_name: str
     ) -> None:
@@ -8717,15 +8768,9 @@ class CallProcessor:
             ctx.language in generic_receivers.LANGUAGES
             and cs.SEPARATOR_DOT in call_name
         ):
-            if ctx.generics is None:
-                ctx.generics = generic_receivers.caller_generics(
-                    self._generic_types, ctx.caller_node, ctx.module_qn, ctx.language
-                )
-            base = call_name.partition(cs.SEPARATOR_DOT)[0]
-            if ctx.is_python and (
-                generic := ctx.generics.receiver(base, call_node.start_byte)
-            ):
-                call_var_types = {**(call_var_types or {}), base: generic.owner}
+            call_var_types = self._generic_call_types(
+                ctx, call_node, call_name, call_var_types
+            )
 
         if ctx.is_cpp:
             self._emit_cpp_template_dispatch(ctx, call_name, call_var_types)
@@ -8918,6 +8963,80 @@ class CallProcessor:
             and self._resolver.last_resolution == cs.EdgeResolution.EXACT
         )
 
+    def _element_callee(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        call_name: str,
+        call_var_types: dict[str, str] | None,
+        callee_info: tuple[str, str] | None,
+    ) -> tuple[str, str] | None:
+        """`children[0].render()` calls the element type's method, not the
+        one of whatever holds the children."""
+        if "[" not in call_name and not ctx.is_cpp:
+            return callee_info
+        selection = indexed_receivers.access(call_node, ctx.language)
+        if not selection or self._has_compiler_target(ctx, call_node):
+            return callee_info
+        element = self._elements.element(
+            selection,
+            call_node,
+            ctx.caller_node,
+            ctx.class_context,
+            ctx.language,
+            call_var_types or {},
+        )
+        if element:
+            return self._exact_member(
+                ctx,
+                call_node,
+                call_var_types,
+                self._element_owner(ctx, element),
+                selection.member,
+            )
+        if (
+            callee_info
+            and callee_info[1] == ctx.caller_qn
+            and self._resolver.last_resolution == cs.EdgeResolution.HEURISTIC
+        ):
+            return None
+        return callee_info
+
+    def _generic_result_callee(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        call_name: str,
+        call_var_types: dict[str, str] | None,
+        callee_info: tuple[str, str] | None,
+    ) -> tuple[str, str] | None:
+        """`b.get().render()` on a `Box<Widget>` calls `Widget.render`."""
+        if ctx.generics is None or (
+            callee_info
+            and self._resolver.last_resolution != cs.EdgeResolution.HEURISTIC
+        ):
+            return callee_info
+        receiver, _, member = call_name.rpartition(cs.SEPARATOR_DOT)
+        target = ctx.generics.result(receiver, call_node.start_byte)
+        if target is None or self._has_compiler_target(ctx, call_node):
+            return callee_info
+        return self._exact_member(ctx, call_node, call_var_types, target, member)
+
+    def _exact_member(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        call_var_types: dict[str, str] | None,
+        target: str,
+        member: str,
+    ) -> tuple[str, str] | None:
+        callee_info = self._generic_member(
+            ctx, call_node, call_var_types, target, member
+        )
+        if callee_info:
+            self._resolver.last_resolution = cs.EdgeResolution.EXACT
+        return callee_info
+
     def _ingest_call_with_types(
         self,
         ctx: _CallScanContext,
@@ -8944,43 +9063,12 @@ class CallProcessor:
         ):
             return
 
-        if (
-            ("[" in call_name or ctx.is_cpp)
-            and (selection := indexed_receivers.access(call_node, ctx.language))
-            and not self._has_compiler_target(ctx, call_node)
-        ):
-            element = self._elements.element(
-                selection,
-                ctx.caller_node,
-                ctx.class_context,
-                ctx.language,
-                call_var_types or {},
-            )
-            if element:
-                target = self._element_owner(ctx, element)
-                callee_info = self._generic_member(
-                    ctx, call_node, call_var_types, target, selection.member
-                )
-                if callee_info:
-                    self._resolver.last_resolution = cs.EdgeResolution.EXACT
-            elif (
-                callee_info
-                and callee_info[1] == ctx.caller_qn
-                and self._resolver.last_resolution == cs.EdgeResolution.HEURISTIC
-            ):
-                callee_info = None
-        if ctx.generics and (
-            not callee_info
-            or self._resolver.last_resolution == cs.EdgeResolution.HEURISTIC
-        ):
-            receiver, _, member = call_name.rpartition(cs.SEPARATOR_DOT)
-            target = ctx.generics.result(receiver, call_node.start_byte)
-            if target is not None and not self._has_compiler_target(ctx, call_node):
-                callee_info = self._generic_member(
-                    ctx, call_node, call_var_types, target, member
-                )
-                if callee_info:
-                    self._resolver.last_resolution = cs.EdgeResolution.EXACT
+        callee_info = self._element_callee(
+            ctx, call_node, call_name, call_var_types, callee_info
+        )
+        callee_info = self._generic_result_callee(
+            ctx, call_node, call_name, call_var_types, callee_info
+        )
 
         if not callee_info and ctx.is_python and cs.SEPARATOR_DOT in call_name:
             self._record_field_call(ctx, call_node, call_name, (call_var_types,))
@@ -15470,8 +15558,14 @@ class CallProcessor:
                 or self._resolver.last_resolution != cs.EdgeResolution.HEURISTIC
             )
         start = max(entry[0] for entry in entries)
+        file, bare = self._resolver.js_bare_bindings
+        # `const { run } = require('./api')` in a function binds an import.
+        required = file == module_qn and any(
+            binding.imported and binding.start == start
+            for binding in bare.get(name, ())
+        )
         return any(
-            fn is not None or (imported and owner.parent is None)
+            fn is not None or (imported and (required or owner.parent is None))
             for pos, fn, owner in entries
             if pos == start
         )
@@ -15526,6 +15620,18 @@ class CallProcessor:
         if not arg_text:
             return
         if self._is_c_shadowed_arg(arg_node, module_qn, language):
+            return
+        if (
+            language in _JS_TS_LANGUAGES
+            and arg_node.type in (cs.TS_IDENTIFIER, cs.TS_SHORTHAND_PROPERTY_IDENTIFIER)
+            and (own := self._js_private_function(arg_node, arg_text, module_qn))
+        ):
+            # `const run = function impl() { setTimeout(impl, 0) }`
+            ensure_rel(
+                source_spec,
+                rel_type,
+                (own.label, cs.KEY_QUALIFIED_NAME, own.qualified_name),
+            )
             return
         if language == cs.SupportedLanguage.CSHARP:
             # `Callback<int>` passes the method group with explicit type
@@ -20029,7 +20135,7 @@ class CallProcessor:
                 module_factory_constants(entry[0]) if entry else {}
             )
         factory = self._js_factory_constants[module].get(local)
-        if not factory or inference.js_type_inference._js_bound_by_enclosing_callable(
+        if not factory or inference.js_type_inference._js_bound_by_enclosing_scope(
             call, name, ctx.language
         ):
             return None
@@ -20046,7 +20152,9 @@ class CallProcessor:
             node = self._js_function_node_by_qn(factory)
             self._js_factory_functions[factory] = (
                 returned_local_function(node)
-                if node is not None and js_ts_utils.declaring_block(node) is None
+                if node is not None
+                and js_ts_utils.declaring_block(node) is None
+                and not _js_module_binding_rewritten(node, factory)
                 else None
             )
         if name := self._js_factory_functions[factory]:
@@ -20377,7 +20485,13 @@ class CallProcessor:
         callee = site.child_by_field_name(cs.FIELD_FUNCTION)
         if callee is None or callee.type != cs.TS_IDENTIFIER:
             return None
-        entries = self._js_bindings_at(site, name, module_qn)
+        return self._js_private_function(callee, name, module_qn)
+
+    def _js_private_function(
+        self, read: Node, name: str, module_qn: str
+    ) -> FunctionLocation | None:
+        # The function whose private name the identifier `read` reads.
+        entries = self._js_bindings_at(read, name, module_qn)
         for fn, owner in entries:
             if fn is None or owner != fn:
                 continue

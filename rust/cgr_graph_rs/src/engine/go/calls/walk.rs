@@ -14,7 +14,7 @@ use super::infer::{
     DeclaredTypes, SpanBinding, ValueType, UNTYPED,
 };
 use super::io::{flow_call_name, flow_calls, parameter_slots, site_key, IoCaller};
-use super::resolve::{Callee, Locals, Resolution, Resolver};
+use super::resolve::{Callee, Locals, Resolution, Resolver, EXTERNAL_RESULT};
 use super::view::{container_of_or_empty, last, View, DOT};
 use super::{Property, Row};
 use crate::engine::go::syntax::{
@@ -139,7 +139,8 @@ struct Caller<'t> {
     class_context: Option<String>,
     locals: Option<Locals>,
     spans: Vec<SpanBinding>,
-    type_arguments: HashMap<String, Vec<String>>,
+    /// The caller's own declarations, with where each is in scope.
+    bindings: Bindings<'t>,
     /// The caller's parameter names (`caller_params`).
     params: Vec<String>,
     /// `x := factory(...)` bindings, read at the first bare call left
@@ -496,7 +497,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             class_context: None,
             locals: None,
             spans: Vec::new(),
-            type_arguments: HashMap::new(),
+            bindings: Bindings::default(),
             params: Vec::new(),
             factory_aliases: None,
         };
@@ -553,7 +554,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             class_context,
             locals: None,
             spans: Vec::new(),
-            type_arguments: HashMap::new(),
+            bindings: Bindings::default(),
             params: Vec::new(),
             factory_aliases: None,
         }
@@ -639,6 +640,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 self.resolver.local_scopes.insert(caller.qn.clone(), scopes);
             }
         }
+        caller.bindings = bindings;
         // Where Python runs the I/O group's walks on the caller.
         if self.io {
             let listed = self.io_caller(&caller, label);
@@ -713,7 +715,6 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 locals = merged;
             }
         }
-        caller.type_arguments = infer::type_arguments(caller.node, self.source);
         // `_enrich_go_call_locals`.
         let mut scopes: Option<HashMap<String, Vec<(usize, usize)>>> = None;
         for (name, segments, call_point) in call_var_bindings(caller.node, self.source) {
@@ -727,7 +728,9 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 }
             }
             let concrete = match segments.as_slice() {
-                [base, method] => self.specialized_result(caller, &locals, base, method),
+                [base, method] => {
+                    self.specialized_result(caller.node, bindings, base, method, call_point)
+                }
                 _ => None,
             };
             if let Some(return_type) = concrete.or_else(|| {
@@ -766,7 +769,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             class_context: None,
             locals: None,
             spans: Vec::new(),
-            type_arguments: HashMap::new(),
+            bindings: Bindings::default(),
             params: Vec::new(),
             factory_aliases: None,
         };
@@ -1665,28 +1668,43 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
     /// A return of T on Box[T] names the argument on this receiver only.
     fn specialized_result(
         &self,
-        caller: &Caller<'_>,
-        locals: &Locals,
+        caller: Node<'_>,
+        bindings: &Bindings<'_>,
         base: &str,
         method: &str,
+        point: usize,
     ) -> Option<String> {
-        let args = caller.type_arguments.get(base)?;
+        let (generic, args) = infer::applied_type(bindings, base, point, self.source)?;
+        let generic = self
+            .resolver
+            .go_written_type(&generic, &self.module_qn)
+            .unwrap_or_else(|| last(&generic).to_owned());
         let owner = self
             .resolver
-            .resolve_class_name(infer::get(locals, base)?, &self.module_qn)?;
+            .resolve_class_name(&generic, &self.module_qn)?;
         let pos = self
             .view()
             .method_spec(&format!("{owner}{DOT}{method}"))?
             .result_parameter?;
-        self.resolver
-            .go_written_type(args.get(pos)?, &self.module_qn)
+        let written = args.get(pos)?;
+        if infer::is_type_parameter(caller, written, self.source) {
+            return Some(EXTERNAL_RESULT.to_owned());
+        }
+        self.resolver.go_written_type(written, &self.module_qn)
     }
 
-    /// `_go_value_receiver_callee`: (decided, callee).
+    /// The element type of the slice, array or field `receiver` indexes.
     fn indexed_receiver_type(&mut self, caller: &Caller<'_>, receiver: Node<'_>) -> Option<String> {
         let indexed = field(receiver, FIELD_OPERAND)?;
         if indexed.kind() == IDENTIFIER {
-            return infer::indexed_parameter(caller.node, &text(indexed, self.source), self.source);
+            let name = text(indexed, self.source);
+            return infer::visible_element(
+                &caller.bindings,
+                &name,
+                indexed.start_byte(),
+                self.source,
+            )
+            .filter(|element| !infer::is_type_parameter(caller.node, element, self.source));
         }
         let owner = last(caller.class_context.as_deref()?);
         let base = field(indexed, FIELD_OPERAND)?;
@@ -1702,8 +1720,10 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             .get_or_insert_with(|| infer::indexed_fields(caller.node, self.source))
             .get(&(owner.to_owned(), name))
             .cloned()
+            .filter(|element| !infer::is_type_parameter(caller.node, element, self.source))
     }
 
+    /// `_go_value_receiver_callee`: (decided, callee).
     fn value_receiver_callee(
         &mut self,
         caller: &Caller<'_>,
@@ -1713,18 +1733,13 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         let Some((root, methods)) = call_receiver_chain(call, self.source) else {
             return (false, None);
         };
-        if !caller.type_arguments.is_empty() && root.kind() == CALL_EXPRESSION {
-            if let (Some(segments), Some(variables)) = (callee_segments(root, self.source), locals)
-            {
-                if let ([base, method], [member]) = (segments.as_slice(), methods.as_slice()) {
-                    if let Some(ty) = self.specialized_result(caller, variables, base, method) {
-                        let found = self
-                            .resolver
-                            .resolve_class_name(&ty, &self.module_qn)
-                            .and_then(|qn| self.resolver.try_resolve_method(&qn, member));
-                        return (true, found);
-                    }
-                }
+        if let [member] = methods.as_slice() {
+            if let Some(ty) = self.specialized_root(caller, root) {
+                let found = self
+                    .resolver
+                    .resolve_class_name(&ty, &self.module_qn)
+                    .and_then(|qn| self.resolver.try_resolve_method(&qn, member));
+                return (true, found);
             }
         }
         let (owned, mut class_qn) =
@@ -1754,6 +1769,24 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             .as_deref()
             .and_then(|class_qn| self.resolver.try_resolve_method(class_qn, method));
         (owned || callee.is_some(), callee)
+    }
+
+    /// What `b.Get()`, the root of a chain, gives a receiver `b Box[Widget]`.
+    fn specialized_root(&self, caller: &Caller<'_>, root: Node<'_>) -> Option<String> {
+        if root.kind() != CALL_EXPRESSION {
+            return None;
+        }
+        let segments = callee_segments(root, self.source)?;
+        let [base, method] = segments.as_slice() else {
+            return None;
+        };
+        self.specialized_result(
+            caller.node,
+            &caller.bindings,
+            base,
+            method,
+            root.start_byte(),
+        )
     }
 
     /// `_go_resolved_root_class`.

@@ -50,7 +50,8 @@ const PAREN_OPEN: char = '(';
 const PAREN_CLOSE: char = ')';
 const UNION: char = '|';
 const NONE: &str = "None";
-const EXTERNAL_RESULT: &str = "<external>";
+/// A type no definition of the project is.
+pub(super) const EXTERNAL_RESULT: &str = "<external>";
 const GLOB_ALL: &str = "*";
 const BUILTIN_PREFIX: &str = "builtin";
 const PROTOTYPE: &str = ".prototype.";

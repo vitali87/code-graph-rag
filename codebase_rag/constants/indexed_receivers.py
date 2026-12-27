@@ -2,7 +2,6 @@
 
 import re
 
-ABSTRACT_CLASS = "abstract_class_declaration"
 SEQUENCE = re.compile(r"(?:List|Array|ReadonlyArray|Vec)\s*<\s*([\w.]+)\s*>")
 PY_LIST = re.compile(r"(?:typing\.)?(?:list|List|Sequence)\[\s*([\w.]+)\s*\]")
 ARRAY = re.compile(r"([\w.]+)\s*\[\s*\]")

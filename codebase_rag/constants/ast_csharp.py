@@ -206,6 +206,7 @@ CSHARP_OBJECT_VIRTUALS = frozenset(
 )
 TS_CSHARP_LAMBDA_EXPRESSION = "lambda_expression"
 TS_CSHARP_BLOCK = "block"
+TS_CSHARP_LOCAL_DECLARATION = "local_declaration_statement"
 TS_CSHARP_PRIMARY_CONSTRUCTOR_BASE_TYPE = "primary_constructor_base_type"
 
 # A `modifier` child wraps a single keyword (`public`, `override`, `new`,

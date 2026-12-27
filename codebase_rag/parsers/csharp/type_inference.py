@@ -3915,13 +3915,12 @@ class CSharpTypeInferenceEngine:
         elif expr.type == cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
             owner = expr.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
             name = safe_decode_text(expr.child_by_field_name(cs.FIELD_NAME))
+            own = owner is not None and owner.type == cs.TS_CSHARP_THIS and name
+            # The class body names a field as written, `List<Worker>`; a
+            # property, a parent's or another part's is a member like any.
             written = (
-                self._field_type_text(expr, name)
-                if owner and owner.type == cs.TS_CSHARP_THIS and name
-                else self._member_field_type(
-                    expr, local_var_types, module_qn, caller_qn
-                )
-            )
+                self._field_type_text(expr, name) if own else None
+            ) or self._member_field_type(expr, local_var_types, module_qn, caller_qn)
         else:
             return _IndexChoice()
         if not written:

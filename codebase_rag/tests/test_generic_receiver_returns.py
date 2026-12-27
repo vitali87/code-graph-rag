@@ -1,5 +1,6 @@
 """Substitute class type arguments at the call site, not on the declaration (#3151)."""
 
+import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -7,6 +8,7 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag import graph_updater as gu
+from codebase_rag.parsers import receiver_scopes
 from codebase_rag.tests.test_rename_op import _index, _write
 
 SOURCES = {
@@ -277,3 +279,165 @@ function run() {
         for _, rel, dst, p in graph.edges
         if rel == "CALLS" and dst.endswith(".render")
     } == {(6, "Widget", "exact"), (7, "Other", "exact")}
+
+
+def _renders(root: Path, filename: str, source: str) -> set[tuple[str, str]]:
+    """The classes whose `render` each function calls exactly."""
+    _write(root, filename, source)
+    graph = _index(root, MagicMock())
+    return {
+        (src.split("(")[0].split(".")[-1], dst.split("(")[0].split(".")[-2])
+        for src, rel, dst, p in graph.edges
+        if rel == "CALLS"
+        and dst.split("(")[0].split(".")[-1].lower() == "render"
+        and p["resolution"] == "exact"
+    }
+
+
+TWO = """
+class Widget { render() {} }
+class Other { render() {} }
+class T { render() {} }
+class Box<T> { constructor(private item: T) {} get(): T { return this.item; } }
+"""
+
+
+def test_a_type_parameter_of_the_caller_is_no_class(tmp_path: Path) -> None:
+    assert _renders(
+        tmp_path,
+        "demo.ts",
+        TWO
+        + """
+function named(b: Box<Widget>) { b.get().render(); }
+function open<T>(b: Box<T>) { b.get().render(); }
+class Holder<T> { hold(b: Box<T>) { b.get().render(); } }
+class Sub<T> extends Box<T> {}
+function raw(b: Sub) { b.get().render(); }
+""",
+    ) == {("named", "Widget")}
+
+
+def test_an_impl_names_the_structs_parameters_by_position(tmp_path: Path) -> None:
+    _write(tmp_path, "Cargo.toml", '[package]\nname="demo"\nversion="0.1.0"\n')
+    assert _renders(
+        tmp_path,
+        "src/lib.rs",
+        """pub struct Widget;
+impl Widget { pub fn render(&self) {} }
+pub struct Other;
+impl Other { pub fn render(&self) {} }
+impl<A, B> Pair<B, A> { pub fn get(&self) -> &A { &self.b } }
+pub struct Pair<K, V> { a: K, b: V }
+impl Pair<Other, Widget> { pub fn own(&self) -> &Other { &self.a } }
+pub fn second(p: &Pair<Other, Widget>) { p.get().render() }
+pub fn first(p: &Pair<Widget, Other>) { p.get().render() }
+""",
+    ) == {("second", "Widget"), ("first", "Other")}
+
+
+def test_an_assignment_lasts_as_long_as_its_variable(tmp_path: Path) -> None:
+    assert _renders(
+        tmp_path,
+        "demo.ts",
+        TWO
+        + """
+function block(a: Box<Widget>, b: Box<Other>) {
+    let w = a.get(); { w = b.get(); } w.render();
+}
+function maybe(a: Box<Widget>, b: Box<Other>, c: boolean) {
+    let w = a.get(); if (c) { w = b.get(); } w.render();
+}
+function branch(a: Box<Widget>, b: Box<Other>, c: boolean) {
+    let w = a.get(); if (c) { w = b.get(); w.render(); }
+}
+function inner(a: Box<Widget>, b: Box<Other>) {
+    const w = a.get(); { const w = b.get(); } w.render();
+}
+function hoisted(b: Box<Other>) { { var w = b.get(); } w.render(); }
+function callback(b: Box<Widget>, xs: any) { xs.each(b => b.get().render()); }
+""",
+    ) == {
+        ("block", "Other"),
+        ("branch", "Other"),
+        ("inner", "Widget"),
+        ("hoisted", "Other"),
+    }
+
+
+def test_python_names_outlive_the_block_they_are_written_in(tmp_path: Path) -> None:
+    assert _renders(
+        tmp_path,
+        "demo.py",
+        """from typing import Generic, TypeVar
+K = TypeVar("K")
+class Widget:
+    def render(self): ...
+class Other:
+    def render(self): ...
+class Box(Generic[K]):
+    def get(self) -> K: ...
+def held(a: Box[Widget], lock):
+    with lock:
+        w = a.get()
+    w.render()
+def either(a: Box[Widget], b: Box[Other], c):
+    if c:
+        w = a.get()
+    else:
+        w = b.get()
+    w.render()
+""",
+    ) == {("held", "Widget")}
+
+
+@pytest.mark.parametrize(
+    ("filename", "source"),
+    [
+        (
+            "Demo.java",
+            """class Widget { void render(){} }
+class Other { void render(){} }
+class Pair<K,V> { K get(){return null;} }
+class Outer {
+    static class Pair<K,V> { V get(){return null;} }
+    void inner(Pair<Other,Widget> p) { p.get().render(); }
+}
+class Demo {
+    void named(Outer.Pair<Other,Widget> p) { p.get().render(); }
+    void top(Pair<Widget,Other> p) { p.get().render(); }
+}
+""",
+        ),
+        (
+            "Demo.cs",
+            """namespace Shop.Core;
+class Widget { public void render(){} }
+class Other { public void render(){} }
+class Pair<K,V> { public K get() => default; }
+class Outer {
+    public class Pair<K,V> { public V get() => default; }
+    void inner(Pair<Other,Widget> p) { p.get().render(); }
+}
+class Demo {
+    void named(Outer.Pair<Other,Widget> p) { p.get().render(); }
+    void top(Pair<Widget,Other> p) { p.get().render(); }
+}
+""",
+        ),
+    ],
+)
+def test_a_nested_class_has_its_own_returns(
+    tmp_path: Path, filename: str, source: str
+) -> None:
+    assert _renders(tmp_path, filename, source) == {
+        ("inner", "Widget"),
+        ("named", "Widget"),
+        ("top", "Widget"),
+    }
+
+
+def test_a_long_base_name_is_read_once() -> None:
+    header = "A" * 200_000
+    started = time.process_time()
+    assert list(receiver_scopes.APPLIED.finditer(f"({header}, {header}<")) == []
+    assert time.process_time() - started < 5

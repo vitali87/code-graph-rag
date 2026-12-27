@@ -1,3 +1,4 @@
+from collections import defaultdict
 from collections.abc import Mapping
 from functools import lru_cache
 from typing import TYPE_CHECKING, NamedTuple
@@ -1041,6 +1042,47 @@ def js_ts_own_scope_names(func_node: Node) -> frozenset[str]:
         if node.type not in cs.JS_TS_FUNCTION_NODES:
             stack.extend(c for c in node.named_children if c.named_child_count > 0)
     return frozenset(names)
+
+
+_NAME_WRITES = frozenset(
+    {
+        cs.TS_JS_ASSIGNMENT_EXPRESSION,
+        cs.TS_JS_AUGMENTED_ASSIGNMENT_EXPRESSION,
+        cs.TS_JS_UPDATE_EXPRESSION,
+        cs.TS_JS_FOR_IN_STATEMENT,
+    }
+)
+# The functions holding the variables of the file being read, nested ones too.
+_WRITE_INDEX_CACHE_SIZE = 64
+
+
+def _written_target(write: Node) -> Node | None:
+    if write.type == cs.TS_JS_UPDATE_EXPRESSION:
+        return write.child_by_field_name(cs.TS_JS_FIELD_ARGUMENT)
+    if (
+        write.type == cs.TS_JS_FOR_IN_STATEMENT
+        and write.child_by_field_name(cs.FIELD_KIND) is not None
+    ):
+        return None
+    return write.child_by_field_name(cs.FIELD_LEFT)
+
+
+@lru_cache(maxsize=_WRITE_INDEX_CACHE_SIZE)
+def js_ts_writes(owner: Node) -> Mapping[str, tuple[Node, ...]]:
+    """The targets that `owner`, a function or a module, and the functions in
+    it write each name through after its declaration, in source order."""
+    found: defaultdict[str, list[Node]] = defaultdict(list)
+    stack = [owner]
+    while stack:
+        node = stack.pop()
+        if node.type in _NAME_WRITES and (target := _written_target(node)) is not None:
+            for name in js_ts_pattern_names(target):
+                found[name].append(target)
+        stack.extend(node.named_children)
+    return {
+        name: tuple(sorted(targets, key=lambda target: target.start_byte))
+        for name, targets in found.items()
+    }
 
 
 def js_ts_assigned_names(func_node: Node) -> frozenset[str]:
