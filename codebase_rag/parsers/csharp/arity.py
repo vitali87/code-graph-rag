@@ -11,12 +11,13 @@ apart by the arity each declares.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from typing import NamedTuple
 
 from ... import constants as cs
 from ...types_defs import FunctionRegistryTrieProtocol, NodeType
 from ...utils import qn_markers
+from ..utils import nearest_qns
 from . import utils as csharp_utils
 
 TYPE_DECLS = (NodeType.CLASS, NodeType.INTERFACE, NodeType.ENUM)
@@ -58,7 +59,7 @@ class CSharpArityIndex(NamedTuple):
         }
         return (
             csharp_utils.unique_carrier(
-                _nearest(carriers, type_qn), self.partial_groups
+                nearest_qns(carriers, type_qn), self.partial_groups
             )
             or type_qn
         )
@@ -86,23 +87,3 @@ def spellings(simple_name: str, arity: int | None) -> list[str]:
         f"{simple_name}{cs.CSHARP_GENERIC_ARITY_MARKER}{arity}",
         simple_name,
     ]
-
-
-def _nearest(carriers: set[str], anchor: str) -> set[str]:
-    # Two projects may each declare the name; the one sharing the longest
-    # qualified-name prefix with what the lookup found is the same project.
-    if len(carriers) < 2:
-        return carriers
-    anchor_parts = anchor.split(cs.SEPARATOR_DOT)
-    shared = {qn: _shared_prefix(anchor_parts, qn) for qn in carriers}
-    best = max(shared.values())
-    return {qn for qn, depth in shared.items() if depth == best}
-
-
-def _shared_prefix(anchor_parts: Iterable[str], qn: str) -> int:
-    depth = 0
-    for mine, theirs in zip(anchor_parts, qn.split(cs.SEPARATOR_DOT), strict=False):
-        if mine != theirs:
-            break
-        depth += 1
-    return depth

@@ -358,6 +358,8 @@ int cast_test(Shape const* s) {
 int cast_shared(std::shared_ptr<Shape> s) {
     return std::dynamic_pointer_cast<Gadget>(s)->draw();
 }
+int c_cast(void* p) { return ((Widget*)p)->draw(); }
+int c_cast_result(void* p) { return ((Box*)p)->inner()->draw(); }
 int built() { return Widget().draw(); }
 int braced() { return Gadget{}.draw(); }
 """,
@@ -369,6 +371,8 @@ int braced() { return Gadget{}.draw(); }
         ("cast", "Widget"),
         ("cast_test", "Gadget"),
         ("cast_shared", "Gadget"),
+        ("c_cast", "Widget"),
+        ("c_cast_result", "Widget"),
         ("built", "Widget"),
         ("braced", "Gadget"),
     )

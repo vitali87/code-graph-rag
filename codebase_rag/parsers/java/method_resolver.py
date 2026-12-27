@@ -20,6 +20,7 @@ from ...types_defs import (
 from ..utils import (
     method_signature_arity,
     module_qn_for_entity,
+    nearest_qns,
     safe_decode_text,
     strip_angle_type_arguments,
 )
@@ -1907,7 +1908,8 @@ class JavaMethodResolverMixin:
         # Nested types are not package members, even with a unique name.
         if module_qn not in self.module_qn_to_file_path:
             return None
-        found: str | None = None
+        package = self._declared_java_package(module_qn)
+        found: set[str] = set()
         other_package = False
         for qn in self.simple_name_lookup.get(type_name, ()):
             if self.function_registry.get(qn) not in _JAVA_TYPE_NODE_TYPES:
@@ -1919,22 +1921,20 @@ class JavaMethodResolverMixin:
                 or self.module_qn_to_file_path[owner].suffix != cs.EXT_JAVA
             ):
                 continue
-            if self._declared_java_package(owner) != self._declared_java_package(
-                module_qn
-            ):
+            if self._declared_java_package(owner) == package:
+                found.add(qn)
+            else:
                 other_package = True
-                continue
-            if found is not None and found != qn:
-                return None
-            found = qn
-        if found is None and other_package:
+        if not found and other_package:
             # The type can move into this package without gaining a single
             # simple name. Wait for that declaration as well as the callee.
             self.import_processor.note_unresolved(
-                module_qn,
-                package_member_key(self._declared_java_package(module_qn), type_name),
+                module_qn, package_member_key(package, type_name)
             )
-        return found
+        # A repository can hold the package twice, as two libraries. A file
+        # sees the type of its own one.
+        nearest = nearest_qns(found, module_qn)
+        return nearest.pop() if len(nearest) == 1 else None
 
     def _java_type_declaration(self, type_qn: str, owner: str) -> ASTNode | None:
         # A registered type's declaration, top-level or nested

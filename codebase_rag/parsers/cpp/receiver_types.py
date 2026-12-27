@@ -90,6 +90,10 @@ def _written_type(
             return _member_type(expr, types, lookup, depth)
         case cs.TS_CPP_SUBSCRIPT_EXPRESSION:
             return _indexed_type(expr, types, lookup, depth)
+        case cs.TS_CPP_CAST_EXPRESSION:
+            written = expr.child_by_field_name(cs.FIELD_TYPE)
+            named = written and written.child_by_field_name(cs.FIELD_TYPE)
+            return utils.held_type(named) if named else None
         case cs.TS_CPP_ASSIGNMENT_EXPRESSION:
             return expression_type(
                 expr.child_by_field_name(cs.FIELD_LEFT), types, lookup, depth + 1

@@ -324,6 +324,7 @@ CPP_NAMESPACE_SCOPE_TYPES = frozenset(
 TS_CPP_CALL_EXPRESSION = "call_expression"
 TS_CPP_COMPOUND_LITERAL_EXPRESSION = "compound_literal_expression"
 TS_CPP_ASSIGNMENT_EXPRESSION = "assignment_expression"
+TS_CPP_CAST_EXPRESSION = "cast_expression"
 TS_CPP_FIELD_EXPRESSION = "field_expression"
 TS_CPP_SUBSCRIPT_EXPRESSION = "subscript_expression"
 TS_CPP_NEW_EXPRESSION = "new_expression"

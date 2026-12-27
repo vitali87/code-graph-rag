@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from functools import lru_cache
+from itertools import takewhile
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -2892,3 +2893,23 @@ def method_signature_arity(method_name: str) -> int | None:
         elif ch == "," and depth == 0:
             count += 1
     return count
+
+
+def nearest_qns(qns: set[str], anchor: str) -> set[str]:
+    """Those of `qns` that share the longest path with `anchor`.
+
+    Two projects of a repository may each declare the name; the one with the
+    longest common prefix is in the same project.
+    """
+    if len(qns) < 2:
+        return qns
+    parts = anchor.split(cs.SEPARATOR_DOT)
+    shared = {qn: _shared_segments(parts, qn) for qn in qns}
+    best = max(shared.values())
+    return {qn for qn, depth in shared.items() if depth == best}
+
+
+def _shared_segments(parts: list[str], qn: str) -> int:
+    theirs = qn.split(cs.SEPARATOR_DOT)
+    pairs = zip(parts, theirs, strict=False)
+    return sum(1 for _ in takewhile(lambda pair: pair[0] == pair[1], pairs))
