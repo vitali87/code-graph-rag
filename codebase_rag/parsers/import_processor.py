@@ -11734,27 +11734,40 @@ class ImportProcessor:
         imports: dict[str, str] = {}
         writes = lua_utils.chunk_writes(root)
         pending = next(writes, None)
-        for key, value in lua_utils.module_members(root):
-            while pending and pending[0] <= value.start_byte:
+        for members in lua_utils.member_statements(root):
+            while pending and pending[0] <= members[0][1].start_byte:
                 self._update_lua_requires(imports, pending[1], pending[2], module_qn)
                 pending = next(writes, None)
-            if target := self._lua_alias_target(value, module_qn, imports):
-                # Field assignment copies the function currently stored there.
-                if not target.imported:
-                    target = aliases.get(
-                        target.name,
-                        target._replace(declared=target.name in declared),
-                    )
-                aliases[key] = target
+            # Every value is read before any field of the statement is written.
+            targets = [
+                self._stored_lua_alias(
+                    self._lua_alias_target(value, module_qn, imports), aliases, declared
+                )
+                for _, value in members
+            ]
+            for (key, value), target in zip(members, targets, strict=True):
+                aliases.pop(key, None)
                 declared.discard(key)
-                continue
-            aliases.pop(key, None)
-            if value.type in cs.SPEC_LUA_FUNCTION_TYPES:
-                declared.add(key)
-            else:
-                declared.discard(key)
+                if target:
+                    aliases[key] = target
+                elif value.type in cs.SPEC_LUA_FUNCTION_TYPES:
+                    declared.add(key)
         if aliases:
             self.lua_member_aliases[module_qn] = aliases
+
+    @staticmethod
+    def _stored_lua_alias(
+        target: LuaMemberAlias | None,
+        aliases: Mapping[str, LuaMemberAlias],
+        declared: Collection[str],
+    ) -> LuaMemberAlias | None:
+        """What a copied field holds now: field assignment copies the function
+        currently stored there, not the name it was read by."""
+        if target is None or target.imported:
+            return target
+        return aliases.get(
+            target.name, target._replace(declared=target.name in declared)
+        )
 
     def _lua_alias_target(
         self, value: Node, module_qn: str, imports: Mapping[str, str]

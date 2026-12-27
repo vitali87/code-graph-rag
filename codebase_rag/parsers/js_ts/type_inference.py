@@ -810,7 +810,7 @@ class JsTypeInferenceEngine:
             ):
                 assigned.setdefault(name, []).append((node, owner))
             elif node.type == cs.TS_BINARY_EXPRESSION:
-                if regions := self._instanceof_bindings(node, module_qn):
+                if regions := self._instanceof_bindings(node, module_qn, language):
                     narrowed.append(regions)
             else:
                 self._scoped_binding(node, owner, found)
@@ -831,22 +831,32 @@ class JsTypeInferenceEngine:
             bindings.extend(_narrowed_bindings(regions, names))
         return bindings
 
-    def _instanceof_bindings(self, node: ASTNode, module_qn: str) -> list[SpanBinding]:
+    def _instanceof_bindings(
+        self,
+        node: ASTNode,
+        module_qn: str,
+        language: cs.SupportedLanguage | None,
+    ) -> list[SpanBinding]:
         if (
             safe_decode_text(node.child_by_field_name(cs.FIELD_OPERATOR))
             != "instanceof"
         ):
             return []
         left = node.child_by_field_name(cs.FIELD_LEFT)
-        if left is None or left.type != cs.TS_IDENTIFIER:
+        right = node.child_by_field_name(cs.FIELD_RIGHT)
+        if left is None or left.type != cs.TS_IDENTIFIER or right is None:
             return []
         name = safe_decode_text(left)
-        written = safe_decode_text(node.child_by_field_name(cs.FIELD_RIGHT))
-        if (
-            not name
-            or not written
-            or not (bound := self._scoped_class(node, written, module_qn))
-        ):
+        written = safe_decode_text(right)
+        if not name or not written:
+            return []
+        # The right side is a value: a parameter of that name can hold any class.
+        bound = (
+            self._value_class(right, written, module_qn, language)
+            if right.type == cs.TS_IDENTIFIER
+            else self._scoped_class(node, written, module_qn)
+        )
+        if not bound:
             return []
         return [(start, end, name, bound) for start, end in guarded_regions(node)]
 
@@ -1639,13 +1649,23 @@ class JsTypeInferenceEngine:
         )
         if constructor is None or not name:
             return self._infer_js_variable_type_from_value(value, module_qn, language)
+        return self._value_class(constructor, name, module_qn, language)
+
+    def _value_class(
+        self,
+        site: ASTNode,
+        name: str,
+        module_qn: str,
+        language: cs.SupportedLanguage | None,
+    ) -> str | None:
+        """The class that `name` holds where `site` reads it as a value."""
         # A value position: the nearest value binding of the name wins. The
         # block walk finds the nearest declaration; a parameter, hoisted
-        # `var`, catch or loop binding in a callable between the call and
+        # `var`, catch or loop binding in a callable between the read and
         # that declaration is nearer still, and is no class.
-        declaration = ut.enclosing_value_declaration(constructor, name)
+        declaration = ut.enclosing_value_declaration(site, name)
         limit = ut.declaring_block(declaration) if declaration is not None else None
-        if self._js_bound_by_enclosing_callable(value, name, language, limit):
+        if self._js_bound_by_enclosing_callable(site, name, language, limit):
             return None
         if declaration is None:
             return self._resolve_js_class_name(name, module_qn)

@@ -189,3 +189,29 @@ local function latest() lib.run() end
     assert _callees(calls, "main.walk") == {"lib.M:walk": "exact"}
     assert _callees(calls, "main.stop") == {"lib.M.stop": "exact"}
     assert _callees(calls, "main.latest") == {"lib.second": "exact"}
+
+
+def test_a_statement_reads_every_value_before_it_writes(tmp_path: Path) -> None:
+    calls = _calls(
+        tmp_path,
+        {
+            "lib.lua": """local function first() end
+local function second() end
+local M = { run = first, late = first }
+M.run, M.saved = second, M.run
+M.late = second
+M.after = M.late
+return M
+""",
+            "main.lua": """local lib = require("lib")
+local function saved() lib.saved() end
+local function run() lib.run() end
+local function after() lib.after() end
+return { saved, run, after }
+""",
+        },
+        "lua",
+    )
+    assert _callees(calls, "main.saved") == {"lib.first": "exact"}
+    assert _callees(calls, "main.run") == {"lib.second": "exact"}
+    assert _callees(calls, "main.after") == {"lib.second": "exact"}
