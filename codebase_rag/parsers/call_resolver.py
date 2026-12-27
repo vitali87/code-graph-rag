@@ -833,7 +833,9 @@ class CallResolver:
             return self._resolve_rust_class_qn(var_type, module_qn)
         if cs.SEPARATOR_DOT in var_type:
             return self._follow_reexports(var_type)
-        if var_type in import_map:
+        if var_type in import_map and not self._is_included_header(
+            import_map[var_type], module_qn
+        ):
             # A Rust import target is a raw `::`-path (`crate::parse::Parse`) that
             # is not a registry qn; resolve it to the real type node so both
             # local-type dispatch and the external-receiver guard see it as
@@ -848,6 +850,15 @@ class CallResolver:
         if (scoped := self._rust_glob_imported_type(var_type, module_qn)) is not None:
             return scoped
         return self._resolve_class_name(var_type, module_qn) or ""
+
+    def _is_included_header(self, target: str, module_qn: str) -> bool:
+        # `#include "Utils.h"` maps `Utils` to the header, a file. A receiver
+        # declared `Utils utils;` names the class, which that header or
+        # another one defines.
+        return (
+            target not in self.function_registry
+            and self._module_language(module_qn) == cs.SupportedLanguage.CPP
+        )
 
     def _rust_glob_imported_type(self, name: str, module_qn: str) -> str | None:
         # A Rust type the module brings in by a glob (`use crate::cmd::*;`)
@@ -8772,8 +8783,10 @@ class CallResolver:
         parent, _, alias = owner.rpartition(cs.SEPARATOR_DOT)
         module = imports.get(parent, {}).get(alias)
         if not module or module not in imports:
-            return None
-        return f"{module}{cs.SEPARATOR_DOT}{item}"
+            # `loom::sync::Mutex` where `loom` has its `sync` by `pub use
+            # self::std::*;`: the parent's globs lead to the module.
+            module = self._rust_module_glob_head(alias, parent)
+        return f"{module}{cs.SEPARATOR_DOT}{item}" if module else None
 
     def _follow_rust_scope_walk(
         self,

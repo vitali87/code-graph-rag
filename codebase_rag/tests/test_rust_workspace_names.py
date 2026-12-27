@@ -211,3 +211,42 @@ pub fn run() { Lock::new(); }
     found = _callees(calls, "src.user.run")
     assert found and set(found) <= {"src.std_lock.Lock.new", "src.mock_lock.Lock.new"}
     assert set(found.values()) == {"heuristic"}
+
+
+def test_a_module_reached_through_a_glob_is_followed(tmp_path: Path) -> None:
+    lock = """pub struct Lock {}
+impl Lock {
+    pub fn new() -> Self { Lock {} }
+    pub fn lock(&self) {}
+}
+"""
+    calls = _calls(
+        tmp_path,
+        {
+            "Cargo.toml": '[package]\nname = "tk"\nversion = "0.1.0"\n',
+            "src/lib.rs": "mod loom;\npub mod sync;\nmod user;\n",
+            "src/loom/mod.rs": """#[cfg(not(loom))]
+mod std;
+#[cfg(not(loom))]
+pub(crate) use self::std::*;
+#[cfg(loom)]
+mod mocked;
+#[cfg(loom)]
+pub(crate) use self::mocked::*;
+""",
+            "src/loom/std/mod.rs": "mod lock;\n"
+            "pub(crate) mod sync { pub(crate) use crate::loom::std::lock::Lock; }\n",
+            "src/loom/std/lock.rs": lock,
+            "src/loom/mocked.rs": f"pub(crate) mod sync {{\n{lock}}}\n",
+            "src/sync/mod.rs": "mod lock;\npub use lock::Lock;\n",
+            "src/sync/lock.rs": lock,
+            "src/user.rs": """use crate::loom::sync::Lock;
+fn run() { let held = Lock::new(); held.lock(); }
+""",
+        },
+        "rust",
+    )
+    assert _callees(calls, "src.user.run") == {
+        "src.loom.std.lock.Lock.new": "exact",
+        "src.loom.std.lock.Lock.lock": "exact",
+    }
