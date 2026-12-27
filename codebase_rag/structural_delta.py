@@ -143,10 +143,10 @@ class _HttpRoute(NamedTuple):
 
     @property
     def shape(self) -> tuple[str, ...]:
-        from .parsers.endpoints import _is_template_param
+        from .parsers.endpoints import segment_shape
 
         return tuple(
-            "" if _is_template_param(part) else part
+            segment_shape(part)
             for part in self.template.split(cs.SEPARATOR_SLASH)
             if part
         )

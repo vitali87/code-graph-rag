@@ -172,8 +172,15 @@ class RouterMounts:
     def _middleware(self, arg: Node) -> bool:
         if arg.type == cs.TS_PY_IDENTIFIER:
             binding = self._bindings.get(self._key(arg))
-            return binding is not None and binding.type in rm.FUNCTIONS
-        return arg.type in rm.FUNCTIONS
+            return binding is not None and self._middleware_value(binding)
+        return self._middleware_value(arg)
+
+    def _middleware_value(self, value: Node) -> bool:
+        # A router is itself middleware, so `use(first, second)` has no path.
+        return (
+            value.type in rm.FUNCTIONS
+            or er._factory_callee(value) in er._JS_FRAMEWORK_FACTORIES
+        )
 
     def finish(self) -> None:
         # Most modules contain no mount. Only resolve declarations for
