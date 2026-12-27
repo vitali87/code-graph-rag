@@ -334,6 +334,28 @@ void run(W& w) {{ {body} }}
     } == reached
 
 
+def test_a_type_alias_hides_an_outer_lambda_of_its_name(tmp_path: Path) -> None:
+    store = _index(
+        tmp_path,
+        {
+            "x.cpp": """struct Thing { Thing() {} };
+void run() {
+    auto f = [] {};
+    { using f = Thing; f(); }
+    { typedef Thing f; f(); }
+    f();
+}
+"""
+        },
+    )
+    lines: dict[bool, set[object]] = {True: set(), False: set()}
+    for edge in store.keyed_edges:
+        if edge[2] == cs.RelationshipType.CALLS and str(edge[1]).endswith(".run"):
+            is_lambda = ".lambda_" in str(edge[4])
+            lines[is_lambda].add(store.props_for(edge)[cs.KEY_LINE])
+    assert lines == {True: {6}, False: {4, 5}}
+
+
 def test_captureless_lambda_can_call_base_static_method(tmp_path: Path) -> None:
     store = _index(
         tmp_path,

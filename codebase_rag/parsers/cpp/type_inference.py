@@ -20,6 +20,11 @@ _QUALIFIABLE_DECLARATION_TYPES = frozenset(
 )
 
 
+_TYPE_ALIAS_DECLARATIONS = frozenset(
+    {cs.CppNodeType.ALIAS_DECLARATION, cs.CppNodeType.TYPE_DEFINITION}
+)
+
+
 def _scope_declarations(scope: Node | None) -> list[tuple[Node, int]]:
     # Every node under `scope` outside the nested scopes (lambdas, local
     # classes, nested functions) it holds, with the end byte of the innermost
@@ -271,18 +276,19 @@ class CppTypeInferenceEngine:
         if type_node is None or declarator is None:
             return None
         underlying = self._bare_type_name(type_node)
+        alias = self._alias_name(declarator)
+        if underlying and alias and alias != underlying:
+            return (alias, underlying)
+        return None
+
+    def _alias_name(self, declarator: Node) -> str | None:
         # A plain `typedef X Y;` declarator is a bare type_identifier (the new
         # type name); pointer/array/function typedefs wrap it, so fall back to
         # the variable declarator-unwrap. Only the bare-name form types a class
         # receiver, so the unwrap returning None for the rest is fine.
-        alias = (
-            safe_decode_text(declarator)
-            if declarator.type == cs.CppNodeType.TYPE_IDENTIFIER
-            else self._declarator_name(declarator)
-        )
-        if underlying and alias and alias != underlying:
-            return (alias, underlying)
-        return None
+        if declarator.type == cs.CppNodeType.TYPE_IDENTIFIER:
+            return safe_decode_text(declarator)
+        return self._declarator_name(declarator)
 
     def _using_pair(self, node: Node) -> tuple[str, str] | None:
         name_node = node.child_by_field_name(cs.FIELD_NAME)
@@ -508,6 +514,14 @@ class CppTypeInferenceEngine:
                     if name := safe_decode_text(
                         part.child_by_field_name(cs.FIELD_NAME)
                     ):
+                        windows.append((node.end_byte, end, name, False))
+            elif node.type in _TYPE_ALIAS_DECLARATIONS:
+                named = node.child_by_field_name(cs.FIELD_NAME)
+                for part in (
+                    *([named] if named else ()),
+                    *node.children_by_field_name(cs.FIELD_DECLARATOR),
+                ):
+                    if name := self._alias_name(part):
                         windows.append((node.end_byte, end, name, False))
         result: dict[str, list[tuple[int, int, Node | None]]] = {
             name: [] for start, _, name, _ in windows if start in lambdas
