@@ -5755,14 +5755,10 @@ class CallResolver:
         """What a type or trait path names in `caller`; with `declared`, in
         the caller's signature, which a `use` in its body does not reach."""
         if caller:
-            scoped = (
-                self._rust_inline_path_type(path, module, caller)
-                if cs.SEPARATOR_DOUBLE_COLON in path
-                else self._rust_signature_type(path, module, caller)
-                if declared
-                else self._rust_scoped_type(path, module, caller)
-            )
-            if scoped is not None:
+            in_scope = self._rust_signature_type if declared else self._rust_scoped_type
+            if cs.SEPARATOR_DOUBLE_COLON in path:
+                in_scope = self._rust_inline_path_type
+            if (scoped := in_scope(path, module, caller)) is not None:
                 return scoped
         # Even when one side is a primitive or a prelude trait, a local
         # impl on that type or of that trait can own the method.

@@ -32,10 +32,19 @@ XML_DTD = "Document type declarations are not supported in Maven manifests"
 
 # Keep comments and string literals opaque, including multiline decoys.
 SCRIPT_TOKEN = re.compile(
-    r'//[^\r\n]*|/\*.*?(?:\*/|\Z)|"{3}.*?(?:"{3}|\Z)|'
-    r"'{3}.*?(?:'{3}|\Z)|"
-    r""""(?:\\.|[^"\\\n])*+"|'(?:\\.|[^'\\\n])*+'|"""
-    r"\w+|%{1,3}|\+{1,2}=|:=|\S",
+    "|".join(
+        (
+            r"//[^\r\n]*",
+            r"/\*.*?(?:\*/|\Z)",
+            r'"{3}.*?(?:"{3}|\Z)',
+            r"'{3}.*?(?:'{3}|\Z)",
+            r'"(?:\\.|[^"\\\n])*+"',
+            r"'(?:\\.|[^'\\\n])*+'",
+            r"\w+",
+            r"%{1,3}|\+{1,2}=|:=",
+            r"\S",
+        )
+    ),
     re.DOTALL,
 )
 COMMENTS = ("//", "/*")
@@ -55,10 +64,14 @@ CATALOG_REQUIRE = "require"
 CATALOG_STRICT = "strictly"
 CATALOG_ALIAS_SEPARATOR = re.compile(r"[-_.]+")
 GRADLE_VARIABLE = re.compile(r"\$(?:\{([\w.]+)\}|(\w+))")
+_GRADLE_CONFIGS = (
+    *("implementation", "api", "compile", "compileOnly", "compileOnlyApi"),
+    *("runtime", "runtimeOnly", "annotationProcessor", "kapt", "ksp"),
+    *("classpath", "lintChecks", "provided", "testFixtures"),
+)
+# A source set's or a variant's own is prefixed with its name: `testApi`.
 GRADLE_CONFIG = re.compile(
-    r"(?:[a-z]\w*)?(?:implementation|api|compile(?:Only(?:Api)?)?|runtime(?:Only)?|"
-    r"annotationProcessor|kapt|ksp|classpath|lintChecks|provided|testFixtures)",
-    re.IGNORECASE,
+    rf"(?:[a-z]\w*)?(?:{'|'.join(_GRADLE_CONFIGS)})", re.IGNORECASE
 )
 # Blocks that run what they hold as part of the block around them.
 GRADLE_FLOW = frozenset(

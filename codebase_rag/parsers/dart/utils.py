@@ -527,18 +527,18 @@ def _walk_chain(
     return list(reversed(parts_rev))
 
 
-def _typed_chain_base(node: Node, allow_ambiguous: bool) -> tuple[str, ...]:
+def _typed_chain_base(node: Node, allow_ambiguous: bool) -> list[str]:
     """The parts, last first, of a receiver that says its own type: a
     literal, a construction or a cast. Nothing further to walk is behind it."""
     if literal := cs.DART_LITERAL_TYPES.get(node.type):
-        return (f"{cs.DART_LITERAL_PREFIX}{literal}",)
+        return [f"{cs.DART_LITERAL_PREFIX}{literal}"]
     if _selector_has_argument_part(node):
-        return ()
+        return []
     if class_name := _construction_receiver_class(node, allow_ambiguous):
-        return (_CALL_HOP, class_name)
+        return [_CALL_HOP, class_name]
     if cast := _cast_type(node):
-        return (cast,)
-    return ()
+        return [cast]
+    return []
 
 
 def _cast_type(node: Node) -> str | None:
