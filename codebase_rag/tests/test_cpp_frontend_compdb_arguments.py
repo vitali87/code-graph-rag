@@ -161,3 +161,54 @@ def test_an_entry_file_named_like_an_option_stays_a_file() -> None:
     assert parse_arguments(["-c", "-MD.c"], "-MD.c") == [
         os.path.join(os.curdir, "-MD.c")
     ]
+
+
+def test_header_search_options_are_kept_in_both_value_forms() -> None:
+    arguments = [
+        "-iprefix",
+        "/project/",
+        "-iwithprefixinc",
+        "-iwithprefixbefore",
+        "first",
+        "-iwithsysroot",
+        "/usr/include",
+        "-cxx-isystem",
+        "sys",
+        "-stdlib++-isystemlibcxx",
+        "-resource-dir",
+        "/clang/18",
+        "-resource-dir=/clang/19",
+    ]
+    assert parse_arguments([*arguments, "-c", "a.cpp"], "a.cpp") == [
+        "-iprefix/project/",
+        "-iwithprefixinc",
+        "-iwithprefixbeforefirst",
+        "-iwithsysroot/usr/include",
+        "-cxx-isystemsys",
+        "-stdlib++-isystemlibcxx",
+        "-resource-dir=/clang/18",
+        "-resource-dir=/clang/19",
+        "a.cpp",
+    ]
+
+
+def test_a_value_does_not_turn_its_option_into_a_longer_one() -> None:
+    # Joined, clang would read `-iwithprefixbefore` with the value `hand`.
+    arguments = ["-iwithprefix", "beforehand", "-c", "a.c"]
+    assert parse_arguments(arguments, "a.c") == ["-iwithprefix", "beforehand", "a.c"]
+
+
+@pytest.mark.parametrize("end", [[], ["--"]])
+def test_an_unknown_option_s_value_is_not_taken_for_the_entry_file(
+    end: list[str],
+) -> None:
+    arguments = ["-later-option", "/unused", "-x", "c++", "-c", *end, "src/a.h"]
+    assert parse_arguments(arguments, "/project/src/a.h") == [
+        "-xc++",
+        "/project/src/a.h",
+    ]
+
+
+def test_an_entry_file_the_command_spells_otherwise_goes_last() -> None:
+    arguments = ["-later-option", "/unused", "-x", "c++", "-c", "link.h"]
+    assert parse_arguments(arguments, "a.h") == ["-xc++", "a.h"]

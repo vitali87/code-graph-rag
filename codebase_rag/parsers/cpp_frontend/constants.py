@@ -36,6 +36,12 @@ COMPDB_KEPT_VALUE_OPTIONS: tuple[str, ...] = (
     "-iquote",
     "-idirafter",
     "-iframework",
+    "-iprefix",
+    "-iwithprefix",
+    "-iwithprefixbefore",
+    "-iwithsysroot",
+    "-cxx-isystem",
+    "-stdlib++-isystem",
     "-include",
     "-imacros",
     "-isysroot",
@@ -45,13 +51,14 @@ COMPDB_KEPT_VALUE_OPTIONS: tuple[str, ...] = (
 # Kept with the next argument as their value; clang's driver takes these
 # options only in the separate form (the joined forms are listed below).
 COMPDB_KEPT_SEPARATE_OPTIONS: frozenset[str] = frozenset(
-    {"-target", "--sysroot", "-arch"}
+    {"-target", "--sysroot", "-resource-dir", "-arch"}
 )
 # clang's driver spells these with `=` too, and the joined form is a single
 # argument, so nothing after it can be taken for its value.
 COMPDB_JOINED_SPELLINGS: dict[str, str] = {
     "-target": "--target=",
     "--sysroot": "--sysroot=",
+    "-resource-dir": "-resource-dir=",
 }
 # Kept flags with no value. libclang's database loader adds the driver mode
 # the compiler's name implies (`c++` -> g++, which parses a .c file as C++).
@@ -84,6 +91,7 @@ COMPDB_KEPT_JOINED_PREFIXES: tuple[str, ...] = (
     "-stdlib=",
     "--target=",
     "--sysroot=",
+    "-resource-dir=",
     "--gcc-toolchain=",
     "-march=",
     "-mcpu=",
@@ -210,12 +218,7 @@ COMPDB_DROPPED_SEPARATE_OPTIONS: frozenset[str] = frozenset(
         "-dependency-dot",
         "--serialize-diagnostics",
         "-ivfsoverlay",
-        "-iprefix",
-        "-iwithprefix",
-        "-iwithprefixbefore",
-        "-iwithsysroot",
         "-isystem-after",
-        "-cxx-isystem",
         "-L",
         "-l",
         "-T",

@@ -46,9 +46,25 @@ def _kept_with_value(option: str, value: str) -> list[str]:
     if not _usable_value(value):
         return []
     if option in fc.COMPDB_KEPT_VALUE_OPTIONS:
-        return [option + value]
-    joined = fc.COMPDB_JOINED_SPELLINGS.get(option)
-    return [joined + value] if joined else [option, value]
+        joined = option + value
+        # `-iwithprefix before` joined is another option's name.
+        named = next(name for name in _KEPT_VALUE_OPTIONS if joined.startswith(name))
+        return [joined] if named == option else [option, value]
+    spelling = fc.COMPDB_JOINED_SPELLINGS.get(option)
+    return [spelling + value] if spelling else [option, value]
+
+
+def _place_of(source: str, inputs: Sequence[tuple[str, int]], end: int) -> int:
+    """Where among the kept arguments `source` goes: at its own place, so a
+    preceding `-x` still applies to it.
+
+    The value of an option this filter does not know looks like an input too,
+    and so do the files of a link. The entry's own is therefore found by its
+    name, and is the last of them when the command spells it otherwise.
+    """
+    name = os.path.basename(source)
+    own = (at for given, at in inputs if os.path.basename(given) == name)
+    return next(own, inputs[-1][1] if inputs else end)
 
 
 def parse_arguments(arguments: Sequence[str], source: str) -> list[str]:
@@ -64,21 +80,20 @@ def parse_arguments(arguments: Sequence[str], source: str) -> list[str]:
 
     Every kept option with a value comes back as one joined argument where
     clang allows it, so no kept argument can be taken as another option's
-    value. The entry's inputs are replaced by ``source``, at the place the
-    first one stood so a preceding ``-x`` still applies to it.
+    value. ``source`` replaces the command's inputs.
     """
     # A file named like an option would be read as one.
     if source.startswith(fc.CLANG_OPTION_PREFIX):
         source = os.path.join(os.curdir, source)
     kept: list[str] = []
-    source_at: int | None = None
+    inputs: list[tuple[str, int]] = []
     pending = iter(arguments)
     for arg in pending:
         if arg == fc.CLANG_END_OF_OPTIONS:
+            inputs.extend((given, len(kept)) for given in pending)
             break
         if not arg.startswith(fc.CLANG_OPTION_PREFIX) or arg == fc.CLANG_OPTION_PREFIX:
-            if source_at is None:
-                source_at = len(kept)
+            inputs.append((arg, len(kept)))
             continue
         if arg in fc.COMPDB_DROPPED_SEPARATE_OPTIONS or arg.startswith(
             fc.COMPDB_DROPPED_SEPARATE_PREFIXES
@@ -93,5 +108,5 @@ def parse_arguments(arguments: Sequence[str], source: str) -> list[str]:
             continue
         kept.extend(_kept_single(arg))
     if source:
-        kept.insert(len(kept) if source_at is None else source_at, source)
+        kept.insert(_place_of(source, inputs, len(kept)), source)
     return kept
