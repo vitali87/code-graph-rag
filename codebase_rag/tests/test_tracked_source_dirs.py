@@ -533,6 +533,31 @@ def test_an_updater_that_cannot_be_built_is_built_by_the_next_change(
     assert "defex.pkg.out.out.Edited" in _functions(store)
 
 
+def test_each_owed_rebuild_takes_the_settings_of_its_own_time(
+    defex: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, handler = _start_watcher(defex, monkeypatch)
+    out_go = defex / "pkg" / "out" / "out.go"
+    used: list[GraphUpdater] = []
+
+    def dies(updater: GraphUpdater, force: bool = False) -> None:
+        used.append(updater)
+        raise RuntimeError("rebuild died")
+
+    handler._needs_full_rebuild = True
+    with monkeypatch.context() as patched:
+        patched.setattr(GraphUpdater, "run", dies)
+        for _ in range(2):
+            handler.dispatch(FileModifiedEvent(str(out_go)))
+    assert handler._needs_full_rebuild
+    out_go.write_text(out_go.read_text() + 'func Edited() string { return "e" }\n')
+    handler.dispatch(FileModifiedEvent(str(out_go)))
+    # A run writes back what its updater holds, so none is used twice.
+    assert len({id(updater) for updater in (*used, handler.updater)}) == 3
+    assert not handler._needs_full_rebuild
+    assert "defex.pkg.out.out.Edited" in _functions(store)
+
+
 def test_rules_change_rebuild_flag_transitions(tmp_path: Path) -> None:
     class _ChangedRules:
         def __init__(self, repo: Path, built: MagicMock) -> None:
