@@ -448,17 +448,17 @@ def _sent_elsewhere(
     def from_dotenv(name: str) -> bool:
         return name in config.model_fields_set and name not in exported
 
+    provider, endpoint = "CGR_EMBEDDING_PROVIDER", "OPENAI_EMBEDDING_BASE_URL"
     found: dict[str, str | None] = {}
     for name, use in cs.DESTINATION_SETTINGS.items():
         value = getattr(config, name)
         if not from_dotenv(name) or value is None or _on_this_machine(name, value):
             continue
-        if str(value).rstrip("/") == cs.OPENAI_DEFAULT_ENDPOINT:
+        if name == endpoint and str(value).rstrip("/") == cs.OPENAI_DEFAULT_ENDPOINT:
             continue
         in_use = use is None or getattr(config, use[0]) == use[1]
         found[name] = ex.DOTENV_DESTINATION.format(name=name) if in_use else None
 
-    provider, endpoint = "CGR_EMBEDDING_PROVIDER", "OPENAI_EMBEDDING_BASE_URL"
     if (
         config.EMBEDDING_PROVIDER == cs.EmbeddingProvider.OPENAI
         and provider not in exported

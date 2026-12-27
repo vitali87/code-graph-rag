@@ -144,6 +144,9 @@ def test_a_server_on_this_machine_still_comes_from_the_dotenv(
         (_QDRANT, "QDRANT_URL", r"http://vectors.example\@localhost"),
         (_QDRANT, "QDRANT_URL", "http://vectors.example/localhost"),
         (_QDRANT, "QDRANT_URL", "http://vectors.example#@localhost"),
+        # OpenAI's address is the default of its own setting, and of no other.
+        (_QDRANT, "QDRANT_URL", cs.OPENAI_DEFAULT_ENDPOINT),
+        (_MILVUS, "MILVUS_URI", cs.OPENAI_DEFAULT_ENDPOINT),
         (_MILVUS, "MILVUS_URI", "http://vectors.example/x.db"),
         # URL parsers drop the line break and find a server.
         (_MILVUS, "MILVUS_URI", "http:/\n/vectors.example/x.db"),
