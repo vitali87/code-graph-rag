@@ -124,3 +124,4 @@ Found 57 duplicate group(s) in project 'zustand' (largest first; each function i
    - zustand.tests.persistAsync.test.createStore@865  tests/persistAsync.test.tsx:865-875
    - zustand.tests.persistSync.test.createStore@695  tests/persistSync.test.tsx:695-705
 ... 37 more group(s); raise limit to see them.
+46 symbol(s) had no structural fingerprint and were not analyzed.

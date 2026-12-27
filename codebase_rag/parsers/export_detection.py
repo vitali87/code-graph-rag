@@ -758,7 +758,7 @@ def _java_exported(node: Node) -> bool:
     parent = node.parent
     return (
         parent is not None
-        and parent.type == "interface_body"
+        and parent.type == cs.TS_INTERFACE_BODY
         and parent.parent is not None
         and parent.parent.type == cs.TS_INTERFACE_DECLARATION
     )

@@ -3,12 +3,132 @@ status: 0
 --- stdout
 [
   {
+    "label": "Method",
+    "name": "inc",
+    "qualified_name": "zustand.examples.starter.src.index.Store.inc",
+    "path": "examples/starter/src/index.tsx",
+    "start_line": 11,
+    "end_line": 11
+  },
+  {
     "label": "Function",
     "name": "anonymous_92_15",
     "qualified_name": "zustand.rollup.config.anonymous_92_15",
     "path": "rollup.config.mjs",
     "start_line": 93,
     "end_line": 105
+  },
+  {
+    "label": "Method",
+    "name": "func",
+    "qualified_name": "zustand.src.middleware.devtools.ActionCreatorObject.func",
+    "path": "src/middleware/devtools.ts",
+    "start_line": 115,
+    "end_line": 115
+  },
+  {
+    "label": "Method",
+    "name": "dispatch",
+    "qualified_name": "zustand.src.middleware.devtools.WithDispatch.dispatch",
+    "path": "src/middleware/devtools.ts",
+    "start_line": 29,
+    "end_line": 29
+  },
+  {
+    "label": "Method",
+    "name": "replacer",
+    "qualified_name": "zustand.src.middleware.persist.JsonStorageOptions.replacer",
+    "path": "src/middleware/persist.ts",
+    "start_line": 28,
+    "end_line": 28
+  },
+  {
+    "label": "Method",
+    "name": "reviver",
+    "qualified_name": "zustand.src.middleware.persist.JsonStorageOptions.reviver",
+    "path": "src/middleware/persist.ts",
+    "start_line": 27,
+    "end_line": 27
+  },
+  {
+    "label": "Method",
+    "name": "merge",
+    "qualified_name": "zustand.src.middleware.persist.PersistOptions.merge",
+    "path": "src/middleware/persist.ts",
+    "start_line": 110,
+    "end_line": 110
+  },
+  {
+    "label": "Method",
+    "name": "migrate",
+    "qualified_name": "zustand.src.middleware.persist.PersistOptions.migrate",
+    "path": "src/middleware/persist.ts",
+    "start_line": 102,
+    "end_line": 105
+  },
+  {
+    "label": "Method",
+    "name": "onRehydrateStorage",
+    "qualified_name": "zustand.src.middleware.persist.PersistOptions.onRehydrateStorage",
+    "path": "src/middleware/persist.ts",
+    "start_line": 90,
+    "end_line": 92
+  },
+  {
+    "label": "Method",
+    "name": "partialize",
+    "qualified_name": "zustand.src.middleware.persist.PersistOptions.partialize",
+    "path": "src/middleware/persist.ts",
+    "start_line": 84,
+    "end_line": 84
+  },
+  {
+    "label": "Method",
+    "name": "getItem",
+    "qualified_name": "zustand.src.middleware.persist.PersistStorage.getItem",
+    "path": "src/middleware/persist.ts",
+    "start_line": 19,
+    "end_line": 21
+  },
+  {
+    "label": "Method",
+    "name": "removeItem",
+    "qualified_name": "zustand.src.middleware.persist.PersistStorage.removeItem",
+    "path": "src/middleware/persist.ts",
+    "start_line": 23,
+    "end_line": 23
+  },
+  {
+    "label": "Method",
+    "name": "getItem",
+    "qualified_name": "zustand.src.middleware.persist.StateStorage.getItem",
+    "path": "src/middleware/persist.ts",
+    "start_line": 8,
+    "end_line": 8
+  },
+  {
+    "label": "Method",
+    "name": "removeItem",
+    "qualified_name": "zustand.src.middleware.persist.StateStorage.removeItem",
+    "path": "src/middleware/persist.ts",
+    "start_line": 10,
+    "end_line": 10
+  },
+  {
+    "label": "Method",
+    "name": "setItem",
+    "qualified_name": "zustand.src.middleware.persist.StateStorage.setItem",
+    "path": "src/middleware/persist.ts",
+    "start_line": 9,
+    "end_line": 9
+  },
+  {
+    "label": "Method",
+    "name": "dispatch",
+    "qualified_name": "zustand.src.middleware.redux.StoreRedux.dispatch",
+    "path": "src/middleware/redux.ts",
+    "start_line": 9,
+    "end_line": 9
   },
   {
     "label": "Function",
@@ -33,6 +153,30 @@ status: 0
     "path": "src/middleware/ssrSafe.ts",
     "start_line": 19,
     "end_line": 21
+  },
+  {
+    "label": "Method",
+    "name": "getInitialState",
+    "qualified_name": "zustand.src.vanilla.StoreApi.getInitialState",
+    "path": "src/vanilla.ts",
+    "start_line": 12,
+    "end_line": 12
+  },
+  {
+    "label": "Method",
+    "name": "getState",
+    "qualified_name": "zustand.src.vanilla.StoreApi.getState",
+    "path": "src/vanilla.ts",
+    "start_line": 11,
+    "end_line": 11
+  },
+  {
+    "label": "Method",
+    "name": "subscribe",
+    "qualified_name": "zustand.src.vanilla.StoreApi.subscribe",
+    "path": "src/vanilla.ts",
+    "start_line": 13,
+    "end_line": 13
   }
 ]
 --- stderr

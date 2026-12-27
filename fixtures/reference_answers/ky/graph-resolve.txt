@@ -3,6 +3,13 @@ status: 0
 --- stdout
 [
   {
+    "end_line": 59,
+    "label": "Method",
+    "path": "source/types/options.ts",
+    "qualified_name": "ky.source.types.options.KyOptions.parseJson",
+    "start_line": 59
+  },
+  {
     "end_line": 314,
     "label": "Function",
     "path": "test/hooks.ts",

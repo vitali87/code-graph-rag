@@ -76,3 +76,4 @@ Found 31 duplicate group(s) in project 'ky' (largest first; each function is in 
    - ky.test.retry.anonymous_558_10  test/retry.ts:559-566
    - ky.test.retry.anonymous_573_10  test/retry.ts:574-581
 ... 11 more group(s); raise limit to see them.
+22 symbol(s) had no structural fingerprint and were not analyzed.
