@@ -1,3 +1,4 @@
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Mapping
 from functools import lru_cache
@@ -696,17 +697,23 @@ def _assigned_kinds(node: Node) -> dict[str, bool]:
     )
 
 
+class Assignment(NamedTuple):
+    start_byte: int
+    node: Node
+    is_function: bool
+
+
 @lru_cache(maxsize=_ASSIGNMENT_INDEX_CACHE_SIZE)
-def _assignments_in(root: Node) -> Mapping[str, tuple[tuple[Node, bool], ...]]:
+def _assignments_in(root: Node) -> Mapping[str, tuple[Assignment, ...]]:
     """Every assignment in a file by the name it assigns, in source order,
     with whether it stores a function. Built once per file: every read of a
     local asks for the assignments ahead of it."""
-    found: defaultdict[str, list[tuple[Node, bool]]] = defaultdict(list)
+    found: defaultdict[str, list[Assignment]] = defaultdict(list)
     stack = [root]
     while stack:
         node = stack.pop()
         for name, is_function in _assigned_kinds(node).items():
-            found[name].append((node, is_function))
+            found[name].append(Assignment(node.start_byte, node, is_function))
         stack.extend(reversed(node.named_children))
     return MappingProxyType({name: tuple(nodes) for name, nodes in found.items()})
 
@@ -718,11 +725,16 @@ def _last_assignment(
     `after` and `before` of the file `root` stores: True for a function, False
     for another value, None when there is none. That assignment, not the
     binding, is what the read at `before` sees."""
-    for node, is_function in reversed(_assignments_in(root).get(name, ())):
-        if node.start_byte >= before:
-            continue
+    assignments = _assignments_in(root).get(name, ())
+    # From the read backwards: a file of many small functions assigns the same
+    # few names in each, and the later ones' say nothing about this read.
+    ahead = bisect_left(
+        assignments, before, key=lambda assignment: assignment.start_byte
+    )
+    for index in range(ahead - 1, -1, -1):
+        start_byte, node, is_function = assignments[index]
         # What comes before the binding belongs to another one.
-        if node.start_byte < after:
+        if start_byte < after:
             return None
         # A nested block's own `local name`, or a nested function's
         # parameter `name`, takes the assignment instead (CodeRabbit,

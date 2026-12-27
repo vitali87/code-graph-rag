@@ -7,7 +7,8 @@ file to find it: half of the samples of Neovim's index.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from typing import SupportsIndex
 
 import pytest
 from tree_sitter import Node, Parser
@@ -62,6 +63,15 @@ def _nested(reads: int) -> str:
     return block * reads + "end\n" * reads
 
 
+def _apart(reads: int) -> str:
+    return 'do\nlocal view = "home"\nview = make()\nshow(view)\nend\n' * reads
+
+
+def _after_others(reads: int) -> str:
+    others = 'do\nlocal view = "home"\nview = make()\nend\n' * reads
+    return others + 'do\nlocal view = "home"\nshow(view)\nend\n' * reads
+
+
 def _assignments_read(
     parser: Parser, source: str, monkeypatch: pytest.MonkeyPatch
 ) -> int:
@@ -88,6 +98,57 @@ def test_work_grows_with_the_reads_and_not_their_square(
     many = _assignments_read(parser, source(80), monkeypatch)
     assert few > 0
     assert many < 5 * few
+
+
+class _Counted(tuple[lua_utils.Assignment, ...]):
+    """A name's assignments, counting each one a search looks at."""
+
+    looked_at = 0
+
+    def __getitem__(self, index: SupportsIndex) -> lua_utils.Assignment:
+        type(self).looked_at += 1
+        return super().__getitem__(index)
+
+
+def _assignments_looked_at(
+    parser: Parser, source: str, monkeypatch: pytest.MonkeyPatch
+) -> int:
+    root = _root(parser, source)
+    counted = {
+        name: _Counted(assignments)
+        for name, assignments in lua_utils._assignments_in(root).items()
+    }
+
+    def listed(_: Node) -> Mapping[str, _Counted]:
+        return counted
+
+    _Counted.looked_at = 0
+    with monkeypatch.context() as patch:
+        patch.setattr(lua_utils, "_assignments_in", listed)
+        assert all(lua_utils.is_local_value(node) for node in _shown(root))
+    return _Counted.looked_at
+
+
+@pytest.mark.parametrize("source", [_in_a_row, _nested, _apart, _after_others])
+def test_a_read_looks_at_no_assignment_far_from_it(
+    parser: Parser, monkeypatch: pytest.MonkeyPatch, source: Callable[[int], str]
+) -> None:
+    few = _assignments_looked_at(parser, source(20), monkeypatch)
+    many = _assignments_looked_at(parser, source(80), monkeypatch)
+    assert few > 0
+    # Four times the reads, each a little deeper into the list: 16 times the
+    # work would be every read passing every assignment on one side of it.
+    assert many < 8 * few
+
+
+def test_an_assignment_does_not_decide_the_name_it_starts_with(parser: Parser) -> None:
+    root = _root(parser, f'local view = "a"\nview = {_FUNCTION}\nshow(view)\n')
+    assigned = root.named_children[1]
+    target = assigned.named_descendant_for_byte_range(
+        assigned.start_byte, assigned.start_byte + len("view")
+    )
+    assert target is not None and target.type == cs.TS_IDENTIFIER
+    assert lua_utils.is_local_value(target)
 
 
 def test_the_last_assignment_before_each_read_decides(parser: Parser) -> None:
