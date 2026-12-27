@@ -556,13 +556,13 @@ def _identifier(raw: RawNodeId) -> NodeIdentifier:
 
 
 @dataclass(frozen=True, slots=True)
-class _AsRead[Raw, Row](Sequence[Row]):
+class _AsRead[Held, Row](Sequence[Row]):
     """The engine's rows, each made a `Row` when it is read and not before:
     the engine holds a whole repository's in a fraction of what they take as
     Python objects."""
 
-    raw: Sequence[Raw]
-    made: Callable[[Raw], Row]
+    raw: Sequence[Held]
+    made: Callable[[Held], Row]
 
     def __len__(self) -> int:
         return len(self.raw)
