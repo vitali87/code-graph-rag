@@ -1017,21 +1017,29 @@ def script_args(argv: Sequence[str]) -> list[str]:
 
 
 def _initial_scan(
-    updater: GraphUpdater,
+    build_updater: Callable[[], GraphUpdater],
+    repo_path: Path,
+    project_name: str,
     marker: WriteMarker | None = None,
     prepare_graph: Callable[[], None] | None = None,
-) -> None:
+) -> GraphUpdater:
     """Build the context for real-time updates with a full scan.
 
     A watcher started while a sync of the checkout is running waits for it
     and then scans the graph it finished, as its later reingests do, rather
     than refusing to start (issue #2441). `prepare_graph` runs under the
     scan's marker before it writes, as `cgr start` ensures its constraints.
+
+    The updater is built under the lock too: it reads the project's saved
+    settings and the scan writes them back, so one built before the wait
+    would undo what the running sync saves.
     """
     logger.info("Performing initial full codebase scan...")
-    with repo_sync_lock(updater.repo_path, updater.project_name, wait=True):
+    with repo_sync_lock(repo_path, project_name, wait=True):
+        updater = build_updater()
         _marked_run(updater, marker, before_run=prepare_graph)
     logger.success("Initial scan complete. Starting real-time watcher.")
+    return updater
 
 
 def _run_watcher_loop(
@@ -1058,8 +1066,9 @@ def _run_watcher_loop(
             project_named,
         ),
     )
-    updater = ignore_rules.build_updater()
-    _initial_scan(updater, marker, prepare_graph)
+    updater = _initial_scan(
+        ignore_rules.build_updater, repo_path_obj, project_name, marker, prepare_graph
+    )
 
     event_handler = CodeChangeEventHandler(
         updater,

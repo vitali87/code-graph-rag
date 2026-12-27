@@ -2449,7 +2449,8 @@ class GraphUpdater:
     the configured ingestor.
     """
 
-    def __init__(
+    # Each parameter is one input of a run, and `replica` copies them by name.
+    def __init__(  # NOSONAR
         self,
         ingestor: IngestorProtocol,
         repo_path: Path,

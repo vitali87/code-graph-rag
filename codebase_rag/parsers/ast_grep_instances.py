@@ -95,7 +95,9 @@ def include_signatures(root: SgNode, declarations: list[Declaration]) -> None:
         for i, d in enumerate(declarations)
         if d.kind == DeclKind.FUNCTION
     }
-    names_by_start = {offset: name for offset, name in functions}
+    names_by_start = {
+        d.start: d.name for d in declarations if d.kind == DeclKind.FUNCTION
+    }
     defaults = {
         body.range().start.index: {
             name

@@ -9,7 +9,15 @@ from dataclasses import dataclass
 from .model import COBOL, PLI, RPG, Token
 
 _TOKEN = re.compile(
-    r"""'(?:''|[^'])*(?:'|$)|"(?:""|[^"])*(?:"|$)|/\*|\*/|//|\*>|[\w@$#-]+|\S"""
+    "|".join(
+        (
+            # A string doubles its own quote, and an unclosed one runs on.
+            r"'(?:''|[^'])*(?:'|$)",
+            r'"(?:""|[^"])*(?:"|$)',
+            r"/\*|\*/|//|\*>",
+            r"[\w@$#-]+|\S",
+        )
+    )
 )
 _NAME = re.compile(r"[\w@$#][\w@$#-]*")
 _FIXED = re.compile(r"^[ \d]{6}[ */dD-]")

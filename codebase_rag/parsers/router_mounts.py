@@ -22,6 +22,11 @@ if TYPE_CHECKING:
 
     _Key = tuple[Node, str]
 
+# The prefixes of a receiver no router mounts: only the empty one. A receiver
+# whose mounts cannot be read has none, so its routes are left out.
+_UNMOUNTED: tuple[str, ...] = ("",)
+_UNRESOLVED: tuple[str, ...] = ()
+
 
 def _parameters(function: Node) -> Iterator[Node]:
     single = function.child_by_field_name(cs.TS_FIELD_PARAMETER)
@@ -245,18 +250,18 @@ class RouterMounts:
         self, receiver: Node | None, seen: frozenset[_Key] = frozenset(), depth: int = 0
     ) -> tuple[str, ...]:
         if depth > er._CHAIN_DEPTH_LIMIT:
-            return ()
+            return _UNRESOLVED
         if receiver is None:
-            return ("",)
+            return _UNMOUNTED
         if receiver.type == cs.TS_CALL_EXPRESSION:
             return self._call_prefixes(receiver, seen, depth)
         if receiver.type != cs.TS_PY_IDENTIFIER or not self._mounts:
-            return ("",)
+            return _UNMOUNTED
         key = self._key(receiver)
         if key not in self._mounts:
-            return ("",)
+            return _UNMOUNTED
         if key in seen:
-            return ()
+            return _UNRESOLVED
         if (key, depth) not in self._cache:
             self._cache[key, depth] = self._mounted_prefixes(key, seen, depth)
         return self._cache[key, depth]
@@ -267,13 +272,13 @@ class RouterMounts:
         parent, member = _member(call)
         if not self._go:
             chained = member == er._JS_ROUTE_CHAIN or member in er._JS_VERBS
-            return self._prefixes(parent, seen, depth + 1) if chained else ("",)
+            return self._prefixes(parent, seen, depth + 1) if chained else _UNMOUNTED
         if member != rm.GROUP:
-            return ("",)
+            return _UNMOUNTED
         args = er._call_args(call)
         prefix = _prefix(args[0] if args else None, True)
         if prefix is None:
-            return ()
+            return _UNRESOLVED
         return tuple(p + prefix for p in self._prefixes(parent, seen, depth + 1))
 
     def _mounted_prefixes(

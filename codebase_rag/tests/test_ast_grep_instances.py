@@ -50,7 +50,8 @@ def _definitions(
         if c.args[0] == cs.NodeLabel.MODULE:
             continue
         name = _short(d[cs.KEY_QUALIFIED_NAME], module)
-        assert name and name not in definitions
+        assert name
+        assert name not in definitions
         definitions[name] = str(c.args[0]), d[cs.KEY_START_LINE], d[cs.KEY_END_LINE]
     links = {
         (a, b)

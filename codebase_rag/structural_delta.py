@@ -3663,23 +3663,18 @@ def _signature_changes(
     # A handler that only turned `async` or back serves the same route with
     # the same parameters, so its remote callers are not broken by the flip
     # (Greptile, PR #2951); only a parameter change is looked up for them.
-    remote = (
-        before.remote
-        if before.remote is not None
-        else (
-            _remote_callers(
-                fetch_all,
-                project_name,
-                [
-                    qn
-                    for qn in changed
-                    if _params_moved(before.definitions[qn], after.definitions[qn])
-                ],
-            )
-            if fetch_all is not None
-            else {}
+    remote = before.remote
+    if remote is None and fetch_all is not None:
+        remote = _remote_callers(
+            fetch_all,
+            project_name,
+            [
+                qn
+                for qn in changed
+                if _params_moved(before.definitions[qn], after.definitions[qn])
+            ],
         )
-    )
+    remote = remote or {}
     for qn in changed:
         old, new = before.definitions[qn], after.definitions[qn]
         async_change = _async_change(old, new)
