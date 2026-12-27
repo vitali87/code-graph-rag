@@ -773,9 +773,9 @@ class JavaMethodResolverMixin:
     _family_picks: dict[str, list[tuple[str, str]]]
     _return_types: dict[tuple[str, str, tuple[str, ...]], str | None]
     # What ranking an overload reads from its declaration, by its qn.
-    _candidate_variables: dict[str, frozenset[str]]
     _candidate_parameters: dict[str, tuple[str | None, ...]]
     _spread_supertypes: dict[str, JavaSupertypes]
+    _type_variables: dict[str, frozenset[str]]
     _class_methods: dict[str, dict[str, list[tuple[str, str]]]]
 
     @abstractmethod
@@ -1688,7 +1688,7 @@ class JavaMethodResolverMixin:
     @property
     def _candidate_lookups(self) -> JavaCandidateLookups:
         return JavaCandidateLookups(
-            self._memoized(self._candidate_variables, self._java_type_variables),
+            self._java_type_variables,
             self._memoized(self._candidate_parameters, self._qualified_parameter_types),
             self._memoized(self._spread_supertypes, self._tail_supertypes),
         )
@@ -1854,7 +1854,14 @@ class JavaMethodResolverMixin:
 
     def _java_type_variables(self, method_qn: str) -> frozenset[str]:
         # The type variables a method's parameters may name: its own and
-        # those of the classes around its declaration.
+        # those of the classes around its declaration. Every call weighs each
+        # overload of the name, so a method's are read once.
+        if (known := self._type_variables.get(method_qn)) is None:
+            known = self._read_java_type_variables(method_qn)
+            self._type_variables[method_qn] = known
+        return known
+
+    def _read_java_type_variables(self, method_qn: str) -> frozenset[str]:
         class_qn = method_qn.split(cs.CHAR_PAREN_OPEN, 1)[0].rpartition(
             cs.SEPARATOR_DOT
         )[0]
