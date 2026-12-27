@@ -600,3 +600,31 @@ def test_axios_factory_must_name_the_import(tmp_path: Path) -> None:
         "javascript",
     )
     assert not _urls(js, "make")
+
+
+def test_axios_request_config_and_changed_defaults(tmp_path: Path) -> None:
+    js = _accesses(
+        tmp_path,
+        {
+            "client.js": """import axios from "axios";
+const api = axios.create({baseURL: "https://svc/v1"});
+const edited = axios.create({baseURL: "https://svc/v1"});
+edited.defaults.baseURL = "https://svc/v2";
+function post(payload) { api.post("/jobs", payload, {baseURL: "https://svc/v2"}); }
+function read() { api.get("/jobs", {"baseURL": "https://other"}); }
+function remove() { api.delete("/jobs", {baseURL: "https://svc/v3"}); }
+function send() { api.put("/jobs", {baseURL: "https://data"}); }
+function unknown(opts) { api.patch("/jobs", {}, {...opts}); }
+function untouched() { api.get("/jobs", {timeout: 5}); }
+function changed() { edited.post("/jobs", {}); }
+function overridden() { edited.post("/jobs", {}, {baseURL: "https://other"}); }
+"""
+        },
+        "javascript",
+    )
+    assert _urls(js, "post") == {"https://svc/v2/jobs"}
+    assert _urls(js, "read") == {"https://other/jobs"}
+    assert _urls(js, "remove") == {"https://svc/v3/jobs"}
+    assert _urls(js, "send") == _urls(js, "untouched") == {"https://svc/v1/jobs"}
+    assert _urls(js, "unknown") == _urls(js, "changed") == {DYNAMIC_TARGET}
+    assert _urls(js, "overridden") == {"https://other/jobs"}

@@ -29,9 +29,11 @@ from ..utils import safe_decode_text
 from .constants import (
     DYNAMIC_TARGET,
     JS_AXIOS_CREATE,
+    JS_AXIOS_DATA_VERBS,
     JS_AXIOS_DEFAULT_CREATE,
     JS_BASE_URL,
     JS_CREATE,
+    JS_DEFAULTS,
     URL_CONCAT_OPERATOR,
     URL_NETWORK_PATH,
     URL_PLACEHOLDER_START,
@@ -436,7 +438,38 @@ def client_url(
     )
 
 
-def axios_clients(root: Node, imports: dict[str, str]) -> dict[str, tuple[Node, Node]]:
+def _changed_defaults(node: Node) -> str | None:
+    if node.type not in (
+        cs.TS_JS_ASSIGNMENT_EXPRESSION,
+        cs.TS_JS_AUGMENTED_ASSIGNMENT_EXPRESSION,
+    ):
+        return None
+    target = node.child_by_field_name(cs.TS_FIELD_LEFT)
+    if target is None or target.type not in (
+        cs.TS_MEMBER_EXPRESSION,
+        cs.TS_SUBSCRIPT_EXPRESSION,
+    ):
+        return None
+    # A const client still has mutable defaults. A write inside a callback
+    # can precede any later request, regardless of source order.
+    while target.type in (cs.TS_MEMBER_EXPRESSION, cs.TS_SUBSCRIPT_EXPRESSION):
+        obj = target.child_by_field_name(cs.TS_FIELD_OBJECT)
+        if obj is None:
+            return None
+        if obj.type == cs.TS_PY_IDENTIFIER:
+            key = target.child_by_field_name(
+                cs.FIELD_PROPERTY
+            ) or target.child_by_field_name(cs.TS_FIELD_INDEX)
+            if (safe_decode_text(key) or "").strip("\"'") == JS_DEFAULTS:
+                return safe_decode_text(obj)
+            return None
+        target = obj
+    return None
+
+
+def axios_clients(
+    root: Node, imports: dict[str, str]
+) -> dict[str, tuple[Node, Node | None]]:
     """Single const bindings, with their lexical scope and baseURL expression."""
     factories = {
         name
@@ -446,10 +479,13 @@ def axios_clients(root: Node, imports: dict[str, str]) -> dict[str, tuple[Node, 
     }
     if not factories:
         return {}
-    clients: dict[str, tuple[Node, Node]] = {}
+    clients: dict[str, tuple[Node, Node | None]] = {}
+    changed: set[str] = set()
     counts: Counter[str] = Counter()
     for node in _walk(root):
         counts.update(_js_names_bound_by(node))
+        if updated := _changed_defaults(node):
+            changed.add(updated)
         if node.type != cs.TS_VARIABLE_DECLARATOR or not (
             binding := _js_declarator_binding(node)
         ):
@@ -473,18 +509,22 @@ def axios_clients(root: Node, imports: dict[str, str]) -> dict[str, tuple[Node, 
             or normalise(raw, imports) not in (JS_AXIOS_CREATE, JS_AXIOS_DEFAULT_CREATE)
         ):
             continue
-        if base := _axios_base(value):
+        if base := _axios_base(target_arg_node(value, 0), None):
             clients[name] = scope, base
     if any(counts[name] > 1 for name in factories):
         return {}
-    return {name: binding for name, binding in clients.items() if counts[name] == 1}
+    return {
+        name: (scope, None if name in changed else base)
+        for name, (scope, base) in clients.items()
+        if counts[name] == 1
+    }
 
 
-def _axios_base(call: Node) -> Node | None:
-    options = target_arg_node(call, 0)
-    if not options or options.type != cs.TS_OBJECT:
+def _axios_base(options: Node | None, base: Node | None) -> Node | None:
+    if options is None:
+        return base
+    if options.type != cs.TS_OBJECT:
         return None
-    base = None
     for field in options.named_children:
         if field.type == cs.TS_SPREAD_ELEMENT:
             base = None
@@ -493,9 +533,15 @@ def _axios_base(call: Node) -> Node | None:
             and safe_decode_text(field) == JS_BASE_URL
         ):
             base = field
-        if (
-            field.type == cs.TS_PAIR
-            and safe_decode_text(field.child_by_field_name(cs.FIELD_KEY)) == JS_BASE_URL
-        ):
-            base = field.child_by_field_name(cs.FIELD_VALUE)
+        if field.type == cs.TS_PAIR:
+            key = field.child_by_field_name(cs.FIELD_KEY)
+            if key is not None and key.type == cs.TS_JS_COMPUTED_PROPERTY_NAME:
+                base = None
+            elif (safe_decode_text(key) or "").strip("\"'") == JS_BASE_URL:
+                base = field.child_by_field_name(cs.FIELD_VALUE)
     return base
+
+
+def axios_request_base(call: Node, verb: str, base: Node | None) -> Node | None:
+    config_index = 2 if verb in JS_AXIOS_DATA_VERBS else 1
+    return _axios_base(target_arg_node(call, config_index), base)
