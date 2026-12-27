@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -18,6 +19,7 @@ from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.frontends.protocol import empty_facts
 from codebase_rag.parsers.frontends.registry import FRONTENDS
 from codebase_rag.services import QueryingIngestorProtocol
+from codebase_rag.sync_lock import SyncInProgressError, repo_sync_lock
 from codebase_rag.tests.test_go_engine_index import _embedded_graph
 
 
@@ -173,6 +175,18 @@ def test_cacheless_scoped_edit_requires_saved_settings(tmp_path: Path) -> None:
     before_write.assert_not_called()
 
 
+def _sync_is_locked_out(root: Path) -> bool:
+    def attempt() -> bool:
+        try:
+            with repo_sync_lock(root, "competitor"):
+                return False
+        except SyncInProgressError:
+            return True
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(attempt).result(timeout=10)
+
+
 def test_a_scoped_edit_refuses_a_capture_another_sync_replaced(tmp_path: Path) -> None:
     root = tmp_path / "proj"
     root.mkdir()
@@ -211,7 +225,12 @@ def test_a_scoped_edit_refuses_a_capture_another_sync_replaced(tmp_path: Path) -
         assert calls() == 1
 
         # A new updater takes the saved selection; one given its own keeps it.
-        updater().reingest([source])
+        # No other sync can save another one between the check and the write.
+        locked: list[bool] = []
+        updater().reingest(
+            [source], before_write=lambda: locked.append(_sync_is_locked_out(root))
+        )
+        assert locked == [True]
         assert calls() == 2
         chosen.reingest([source])
         assert calls() == 0

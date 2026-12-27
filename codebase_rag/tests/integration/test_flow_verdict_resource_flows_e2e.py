@@ -429,6 +429,41 @@ def test_a_forwarded_body_reaches_only_the_method_it_is_sent_on_with(
     assert verdict("store.db.show") != FLOW_VERDICT_FOUND
 
 
+@pytest.mark.parametrize("server", [_FORWARDER, _FORWARDER_BY_WRAPPER])
+@pytest.mark.parametrize(
+    ("sent", "proven"),
+    [
+        (("json=", "headers="), {"store.db.save"}),
+        (("json=", "params="), {"store.db.save"}),
+        # Which verb a request takes at run time proves no single route.
+        (("requests.put(", "requests.request(verb, "), set()),
+    ],
+)
+def test_a_value_sent_on_beside_the_body_keeps_the_verb(
+    ingestor: MemgraphIngestor,
+    tmp_path: Path,
+    server: str,
+    sent: tuple[str, str],
+    proven: set[str],
+) -> None:
+    _index(ingestor, _project(tmp_path, "store", "db.py", _STORE), "store")
+    graph = _services(ingestor, tmp_path, server.replace(*sent))
+    sinks = ("store.db.save", "store.db.show", STDOUT)
+    found = {
+        sink: flow_reachability_verdict(graph.fetch_all, "client", CLIENT_TOKEN, sink)
+        for sink in sinks
+    }
+    # What the store prints comes from its body, which the value is not in.
+    assert {
+        sink for sink, r in found.items() if r.verdict == FLOW_VERDICT_FOUND
+    } == proven
+    assert all(
+        r.verdict == FLOW_VERDICT_UNKNOWN
+        for sink, r in found.items()
+        if sink not in proven
+    )
+
+
 def test_a_body_sent_through_wrappers_keeps_its_method(
     ingestor: MemgraphIngestor, tmp_path: Path
 ) -> None:

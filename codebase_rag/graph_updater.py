@@ -35,9 +35,9 @@ from loguru import logger
 from rich.progress import Progress, SpinnerColumn, TaskID, TextColumn
 from tree_sitter import Node, Parser, QueryCursor
 
+from . import call_failures, engine_frame, go_engine, js_ts_engine
 from . import constants as cs
 from . import cypher_queries as cq
-from . import engine_frame, go_engine, js_ts_engine
 from . import exceptions as ex
 from . import logs as ls
 from .analyzers import FindingAnalyzer
@@ -5697,11 +5697,12 @@ class GraphUpdater:
         # its bytes are unchanged so a second strict sync cannot pass
         # merely because it found the first run's cache (#3173).
         cache_path, new_hashes = self._pending_hash_cache
-        # An unreadable file had no opportunity to repair its missing
-        # calls. Keep the warning until a successful read or deletion.
-        for key in self._previous_call_failures:
-            if new_hashes.get(key) == cs.HASH_CACHE_UNREADABLE:
-                self.factory.call_processor.failed_call_files.add(self.repo_path / key)
+        waiting = self._settle_call_failures(new_hashes)
+        # A single-file run answers for its own file alone.
+        if self._single_file is None:
+            self.factory.call_processor.failed_call_files.update(
+                self.repo_path / key for key in waiting
+            )
         self._mark_for_retry(self._failed_call_keys())
         self._pending_hash_cache = None
         # A single-file run may UPDATE an existing cache but must never
@@ -5734,6 +5735,23 @@ class GraphUpdater:
                 cache_path, _unconfirmed(new_hashes), observed_at
             )
         return _publish_hash_cache(cache_path, new_hashes, observed_at)
+
+    def _settle_call_failures(self, hashes: FileHashCache) -> set[str]:
+        """Record every file whose calls are missing, before the cache that
+        has them read again; return those an earlier run left missing.
+
+        An unreadable file had no opportunity to repair its missing calls. It
+        stays recorded until a successful read or deletion, whether or not
+        the graph took the earlier run's list.
+        """
+        path = self.state_dir / cs.CALL_FAILURES_STATE
+        waiting = {
+            key
+            for key in self._previous_call_failures | call_failures.read(path)
+            if hashes.get(key) == cs.HASH_CACHE_UNREADABLE
+        }
+        call_failures.write(path, waiting.union(self._failed_call_keys()))
+        return waiting
 
     def _prepare_pending_flow_state(self) -> None:
         if self._single_file is not None and self._pending_hash_cache is None:
@@ -16686,6 +16704,7 @@ class GraphUpdater:
         # finish has its files read again by the next run, as a run's do.
         self._mark_go_types_degraded_for_retry(hashes)
         self._mark_reingested_for_retry(hashes)
+        self._settle_call_failures(hashes)
         if self._exposes_map_kept:
             # As at the batch commit: the cache owes the skipped cleanup.
             hashes = _unconfirmed(hashes)
@@ -16785,7 +16804,6 @@ class GraphUpdater:
             if key.startswith(prefix + "/")
         ]
 
-    @holds_sync_lock(wait=True)
     def _require_current_capture(self) -> None:
         """Refuse a re-ingest under a selection the project no longer has."""
         if not self._capture_inherited:
@@ -16807,6 +16825,7 @@ class GraphUpdater:
                 ls.REINGEST_CAPTURE_CHANGED.format(project=self.project_name)
             )
 
+    @holds_sync_lock(wait=True)
     def reingest(
         self,
         paths: Iterable[Path | str],

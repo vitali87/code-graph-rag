@@ -291,6 +291,9 @@ PARSER_FINGERPRINT_FILENAME = ".cgr-parser-fingerprint"
 GO_TYPES_OWED_STATE = ".cgr-go-types-owed.json"
 # The record's layout; a record of another version reads as owing nothing.
 GO_TYPES_OWED_VERSION = 1
+# The files whose calls a sync could not finish (call_failures.py), named and
+# kept like the record above.
+CALL_FAILURES_STATE = ".cgr-call-failures.json"
 
 
 class GoTypesOwedKey(StrEnum):
