@@ -3,8 +3,9 @@
 The variable map walked its scope once per kind of declaration, a lookup of a
 name in a file walked the whole file again for each name, and a nested type was
 found by listing every definition of the module. A method's return type was read
-from its file again for every call to it. The bounds below count nodes and rows,
-never time, so they hold on any machine.
+from its file again for every call to it, and an overload's type variables for
+every call it was weighed for. The bounds below count nodes and rows, never
+time, so they hold on any machine.
 """
 
 from __future__ import annotations
@@ -222,6 +223,58 @@ def test_a_return_type_an_edit_changed_is_read_again(tmp_path: Path) -> None:
     engine.reset_resolution_memos()
 
     assert engine._find_method_return_type(till, "change", ("int",)) == "Token"
+
+
+GENERIC = """
+class Box<T> {
+  <U> void put(U item) { }
+  void put(int count) { }
+  class Lid<V> { <W> void shut(W with) { } }
+}
+"""
+
+
+def test_a_candidates_type_variables_are_read_from_its_file_once(
+    tmp_path: Path,
+) -> None:
+    counted = _Counted(_Tree(GENERIC).root)
+    engine, _, _ = _engine(tmp_path, {MODULE: counted})
+    put = f"{MODULE}.Box.put(U)"
+    absent = f"{MODULE}.Crate.put(U)"
+    assert engine._java_type_variables(put) == {"T", "U"}
+    assert engine._java_type_variables(absent) == frozenset()
+    counted.reset()
+
+    assert engine._java_type_variables(put) == {"T", "U"}
+    # That a method has none is remembered too.
+    assert engine._java_type_variables(absent) == frozenset()
+
+    assert counted.opened == 0
+
+
+def test_type_variables_are_not_another_overloads_or_another_files(
+    tmp_path: Path,
+) -> None:
+    other = _Tree("class Box<K> { void put(U item) { } }")
+    engine, _, _ = _engine(tmp_path, {MODULE: _Tree(GENERIC).root, OTHER: other.root})
+    names = engine._java_type_variables
+    assert names(f"{MODULE}.Box.put(U)") == {"T", "U"}
+
+    assert names(f"{MODULE}.Box.put(int)") == {"T"}
+    assert names(f"{MODULE}.Box.Lid.shut(W)") == {"T", "V", "W"}
+    assert names(f"{OTHER}.Box.put(U)") == {"K"}
+
+
+def test_type_variables_an_edit_changed_are_read_again(tmp_path: Path) -> None:
+    engine, _, loaded = _engine(tmp_path, {MODULE: _Tree(GENERIC).root})
+    put = f"{MODULE}.Box.put(U)"
+    assert engine._java_type_variables(put) == {"T", "U"}
+
+    (path,) = loaded
+    loaded[path] = _Tree(GENERIC.replace("Box<T>", "Box<S>")).root
+    engine.reset_resolution_memos()
+
+    assert engine._java_type_variables(put) == {"S", "U"}
 
 
 def _register(registry: FunctionRegistryTrie, **kinds: NodeType) -> None:
