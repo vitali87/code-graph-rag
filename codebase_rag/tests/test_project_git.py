@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from codebase_rag import structural_check
 from codebase_rag.config import git_index_path, load_ignore_patterns
 from codebase_rag.graph_query import _clean_git_env, _git_clean_worktree
 from codebase_rag.graph_updater import GraphUpdater
@@ -336,3 +337,19 @@ def test_a_check_refuses_a_base_it_cannot_read_before_it_writes(
         run_check(repo, base, "project", store, {}, {})
 
     assert written == ([] if refused else [["new.py"]])
+
+
+def test_a_check_of_a_partial_clone_keeps_to_the_base_it_read_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _partial_clone(tmp_path)
+    (repo / "app.py").write_bytes(b"x = 3\n")
+
+    def observe(*_args: object, **options: Callable[[str], object]) -> object:
+        # The name moves on while the check runs.
+        _git(repo, "commit", "-qam", "three")
+        return options["base_source"]("app.py")
+
+    monkeypatch.setattr(structural_check, "observe", observe)
+
+    assert run_check(repo, "HEAD", "project", MagicMock(), {}, {}) == b"x = 2\n"

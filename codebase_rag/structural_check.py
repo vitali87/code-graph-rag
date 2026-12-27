@@ -503,11 +503,17 @@ def run_check(  # NOSONAR
 
     changed = [p for p in normalise_paths(changed, repo_root) if indexed(p)]
     deleted = [p for p in normalise_paths(deleted, repo_root) if indexed(p)]
+    held: dict[str, bytes | None] = {}
     if _is_partial_clone(repo_root):
         # The delta reads the base once the graph has moved on. One the clone
         # lacks is refused here, or a second run would find nothing changed.
-        for path in [*changed, *deleted]:
-            base_content(repo_root, base, path)
+        held = {
+            path: base_content(repo_root, base, path) for path in [*changed, *deleted]
+        }
+
+    def base_source(path: str) -> bytes | None:
+        return held[path] if path in held else base_content(repo_root, base, path)
+
     updater = GraphUpdater(
         ingestor=ingestor,
         repo_path=repo_root,
@@ -532,7 +538,7 @@ def run_check(  # NOSONAR
             [*changed, *deleted],
             apply,
             repo_root=repo_root,
-            base_source=lambda path: base_content(repo_root, base, path),
+            base_source=base_source,
             include_generated=include_generated,
         )
 
