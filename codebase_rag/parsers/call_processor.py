@@ -16024,7 +16024,7 @@ class CallProcessor:
         current = read_node.parent
         while current is not None:
             node_type = current.type
-            if node_type == "class_static_block":
+            if node_type == cs.TS_CLASS_STATIC_BLOCK:
                 return True
             if (
                 node_type == cs.TS_METHOD_DEFINITION
