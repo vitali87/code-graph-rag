@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator, Mapping
 from functools import lru_cache
+from itertools import chain
 from typing import NamedTuple
 
 from tree_sitter import Node
@@ -11,103 +13,302 @@ from ... import constants as cs
 from ..utils import safe_decode_text
 from .utils import extract_namespace_path
 
+_Path = tuple[str, ...]
 
-class _Binding(NamedTuple):
-    scope: tuple[str, ...]
+
+class NamespaceBinding(NamedTuple):
+    """A namespace alias, a using-declaration or a using-directive."""
+
+    scope: _Path
     start: int
     end: int
     name: str | None  # A using-directive brings in a namespace, not a name.
     target: str
+    # A block-local one: no part of the namespace the block stands in.
+    local: bool
+    alias: bool
+
+
+# The bindings of one file or of several, by the name each one binds.
+BindingsByName = Mapping[str | None, tuple[NamespaceBinding, ...]]
+
+
+class Level(NamedTuple):
+    """The functions one scope offers, found together or not at all."""
+
+    # Each entry is one declaration's target. A relative one may start in any
+    # enclosing namespace, innermost first, and names the first that exists.
+    targets: tuple[tuple[str, ...], ...]
+    # The scope declares the name, so the search ends here even when the
+    # project does not define what it stands for (`using std::swap;`).
+    closed: bool
 
 
 class Lookup(NamedTuple):
     name: str
-    direct: tuple[str, ...]
-    directives: tuple[tuple[str, ...], ...]
-    qualified: bool
+    written: str
+    levels: tuple[Level, ...]
+    # The call names its scope, or a declaration names the function: no
+    # function outside `levels` can be the one called.
+    explicit: bool
     missing_scope: bool
 
 
+def _joined(path: _Path) -> str:
+    return cs.SEPARATOR_DOT.join(path)
+
+
+def _split(written: str) -> _Path:
+    return tuple(part for part in written.split(cs.SEPARATOR_DOUBLE_COLON) if part)
+
+
 @lru_cache(maxsize=1)
-def _bindings(root: Node) -> tuple[_Binding, ...]:
-    # Keep only the current tree. A namespace can be reopened later in the
-    # file, whereas a block declaration ends at its closing brace.
-    found: list[_Binding] = []
+def _file_bindings(root: Node) -> BindingsByName:
+    # Keep only the current tree.
+    return bindings_by_name(namespace_bindings(root))
+
+
+def bindings_by_name(bindings: Iterable[NamespaceBinding]) -> BindingsByName:
+    """Index bindings by name, the latest and innermost of each first."""
+    ordered = sorted(bindings, key=lambda b: (len(b.scope), b.start), reverse=True)
+    found: dict[str | None, list[NamespaceBinding]] = {}
+    for binding in ordered:
+        found.setdefault(binding.name, []).append(binding)
+    return {name: tuple(named) for name, named in found.items()}
+
+
+def namespace_bindings(root: Node) -> tuple[NamespaceBinding, ...]:
+    """Every binding the file makes."""
+    # A namespace can be reopened later in the file, whereas a block
+    # declaration ends at its closing brace.
+    found: list[NamespaceBinding] = []
     pending = [root]
     while pending:
         node = pending.pop()
-        if node.type not in (
+        if node.type in (
             cs.TS_CPP_NAMESPACE_ALIAS_DEFINITION,
             cs.TS_CPP_USING_DECLARATION,
         ):
-            pending.extend(node.named_children)
-            continue
-        parent = node.parent
-        while parent is not None and parent.type not in (
-            cs.CppNodeType.COMPOUND_STATEMENT,
-            cs.CppNodeType.FIELD_DECLARATION_LIST,
-        ):
-            parent = parent.parent
-        if parent is not None and parent.type == cs.CppNodeType.FIELD_DECLARATION_LIST:
-            continue
-        if not node.named_child_count:
-            continue
-        target = "".join((safe_decode_text(node.named_children[-1]) or "").split())
-        if not target:
-            continue
-        name: str | None
-        if node.type == cs.TS_CPP_NAMESPACE_ALIAS_DEFINITION:
-            name = safe_decode_text(node.child_by_field_name(cs.FIELD_NAME))
-            if not name:
-                continue
-        elif any(child.type == cs.CPP_KEYWORD_NAMESPACE for child in node.children):
-            name = None
+            binding = _written_binding(node, root)
         else:
-            name = target.rsplit(cs.SEPARATOR_DOUBLE_COLON, 1)[-1]
-        found.append(
-            _Binding(
-                tuple(extract_namespace_path(node)),
-                node.end_byte,
-                (parent or root).end_byte,
-                name,
-                target,
-            )
-        )
-    return tuple(sorted(found, key=lambda b: (len(b.scope), b.start), reverse=True))
+            pending.extend(node.named_children)
+            if node.type != cs.CppNodeType.NAMESPACE_DEFINITION:
+                continue
+            binding = _inline_namespace(node, root)
+        if binding is not None:
+            found.append(binding)
+    return tuple(found)
 
 
-def _paths(
-    written: str, scope: tuple[str, ...], position: int, bindings: tuple[_Binding, ...]
-) -> tuple[str, ...]:
-    # Each hop starts at the alias declaration. A later block-local alias
-    # cannot change what an earlier alias meant.
-    for _ in range(cs.CPP_MAX_ALIAS_HOPS):
-        if written.startswith(cs.SEPARATOR_DOUBLE_COLON):
-            scope = ()
-            written = written.removeprefix(cs.SEPARATOR_DOUBLE_COLON)
-        first, sep, rest = written.partition(cs.SEPARATOR_DOUBLE_COLON)
-        binding = next(
-            (
-                b
-                for b in bindings
-                if b.name == first
-                and b.start <= position < b.end
-                and scope[: len(b.scope)] == b.scope
-            ),
-            None,
-        )
-        if binding is None:
-            break
-        written = binding.target + sep + rest
-        scope, position = binding.scope, binding.start - 1
-    name = written.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
-    return tuple(
-        cs.SEPARATOR_DOT.join((*scope[:depth], name))
-        for depth in range(len(scope), -1, -1)
+def _inline_namespace(node: Node, root: Node) -> NamespaceBinding | None:
+    # The members of `inline namespace v1` are members of the namespace
+    # around it too, which is what a using-directive there does for a call.
+    name = safe_decode_text(node.child_by_field_name(cs.FIELD_NAME))
+    if not name or all(child.type != "inline" for child in node.children):
+        return None
+    scope = tuple(extract_namespace_path(node))
+    target = cs.SEPARATOR_DOUBLE_COLON.join(("", *scope, name))
+    return NamespaceBinding(
+        scope, node.start_byte, root.end_byte, None, target, False, False
     )
 
 
-def namespace_lookup(call: Node) -> Lookup | None:
+def _written_binding(node: Node, root: Node) -> NamespaceBinding | None:
+    parent = node.parent
+    while parent is not None and parent.type not in (
+        cs.CppNodeType.COMPOUND_STATEMENT,
+        cs.CppNodeType.FIELD_DECLARATION_LIST,
+    ):
+        parent = parent.parent
+    if parent is not None and parent.type == cs.CppNodeType.FIELD_DECLARATION_LIST:
+        return None
+    if not node.named_child_count:
+        return None
+    target = "".join((safe_decode_text(node.named_children[-1]) or "").split())
+    if not target:
+        return None
+    name: str | None
+    alias = node.type == cs.TS_CPP_NAMESPACE_ALIAS_DEFINITION
+    if alias:
+        name = safe_decode_text(node.child_by_field_name(cs.FIELD_NAME))
+        if not name:
+            return None
+    elif any(child.type == cs.CPP_KEYWORD_NAMESPACE for child in node.children):
+        name = None
+    else:
+        name = target.rsplit(cs.SEPARATOR_DOUBLE_COLON, 1)[-1]
+    return NamespaceBinding(
+        tuple(extract_namespace_path(node)),
+        node.end_byte,
+        (parent or root).end_byte,
+        name,
+        target,
+        parent is not None,
+        alias,
+    )
+
+
+class _Scope(NamedTuple):
+    """A point of a file and the bindings that may reach it."""
+
+    path: _Path
+    position: int
+    # This file's, then those of the headers it includes.
+    bindings: tuple[BindingsByName, ...]
+
+    def _named(self, name: str | None) -> Iterator[NamespaceBinding]:
+        return chain.from_iterable(found.get(name, ()) for found in self.bindings)
+
+    def visible(self, name: str | None) -> Iterator[NamespaceBinding]:
+        return (
+            b
+            for b in self._named(name)
+            if b.start <= self.position < b.end and self.path[: len(b.scope)] == b.scope
+        )
+
+    def absolute(self, written: str) -> tuple[_Path, ...]:
+        """The paths from the root `written` may name, innermost first."""
+        scope = self
+        for _ in range(cs.CPP_MAX_ALIAS_HOPS):
+            rooted = written.startswith(cs.SEPARATOR_DOUBLE_COLON)
+            first, sep, rest = written.removeprefix(
+                cs.SEPARATOR_DOUBLE_COLON
+            ).partition(cs.SEPARATOR_DOUBLE_COLON)
+            binding = next(
+                (
+                    b
+                    for b in scope.visible(first)
+                    if not (rooted and (b.local or b.scope))
+                ),
+                None,
+            )
+            if binding is None:
+                break
+            written = binding.target + sep + rest
+            scope = scope._at(binding)
+        path = _split(written)
+        if written.startswith(cs.SEPARATOR_DOUBLE_COLON):
+            return (path,)
+        return tuple(
+            (*scope.path[:depth], *path) for depth in range(len(scope.path), -1, -1)
+        )
+
+    def _at(self, binding: NamespaceBinding) -> _Scope:
+        # What a binding's own target means is settled where it stands: a
+        # later block-local alias cannot change what an earlier one meant.
+        # Those of a header all stand before the file, in no known order.
+        return _Scope(binding.scope, max(binding.start - 1, -1), self.bindings)
+
+    def targets(self, binding: NamespaceBinding) -> tuple[_Path, ...]:
+        return self._at(binding).absolute(binding.target)
+
+    def target_names(self, binding: NamespaceBinding) -> tuple[str, ...]:
+        return tuple(map(_joined, self.targets(binding)))
+
+    def nominated(self) -> list[tuple[NamespaceBinding, _Path]]:
+        """The namespaces the using-directives in scope name, chains included."""
+        found: dict[_Path, NamespaceBinding] = {}
+        pending = list(self.visible(None))
+        while pending:
+            binding = pending.pop()
+            for path in self.targets(binding):
+                if path not in found:
+                    found[path] = binding
+                    pending.extend(self._inside(path, None))
+        return [(binding, path) for path, binding in found.items()]
+
+    def _inside(self, namespace: _Path, name: str | None) -> Iterator[NamespaceBinding]:
+        return (
+            b
+            for b in self._named(name)
+            if b.scope == namespace and not b.local and b.start <= self.position
+        )
+
+    def members(self, namespace: _Path, name: str) -> list[Level]:
+        """Where a call qualified with `namespace` looks for `name`."""
+        # What a namespace declares itself hides what its using-directives
+        # bring in. Those may name one another, so visit each once.
+        levels: list[Level] = []
+        seen = {namespace}
+        current = [namespace]
+        while current:
+            declared = [
+                b for path in current for b in self._inside(path, name) if not b.alias
+            ]
+            direct = [(_joined((*path, name)),) for path in current]
+            levels.append(
+                Level((*direct, *map(self.target_names, declared)), bool(declared))
+            )
+            following = dict.fromkeys(
+                target
+                for path in current
+                for directive in self._inside(path, None)
+                for target in self.targets(directive)
+                if target not in seen
+            )
+            seen.update(following)
+            current = list(following)
+        return levels
+
+
+def _shared_depth(left: _Path, right: _Path) -> int:
+    depth = 0
+    for one, other in zip(left, right, strict=False):
+        if one != other:
+            break
+        depth += 1
+    return depth
+
+
+def _bare_levels(name: str, scope: _Scope) -> tuple[list[Level], bool]:
+    """Where a call that names no scope looks, and if a declaration names it."""
+    declared = [b for b in scope.visible(name) if not b.alias]
+    if local := [b for b in declared if b.local]:
+        # Using-declarations of one block form one overload set, and hide
+        # every function outside the block.
+        end = min(b.end for b in local)
+        innermost = (b for b in local if b.end == end)
+        return [Level(tuple(map(scope.target_names, innermost)), True)], True
+    nominated = scope.nominated()
+    if not declared and not nominated:
+        return [], False
+    levels: list[Level] = []
+    for depth in range(len(scope.path), -1, -1):
+        here = [b for b in declared if len(b.scope) == depth]
+        # A directive's namespace is searched as part of the innermost
+        # namespace around both it and the directive.
+        brought = [
+            (_joined((*path, name)),)
+            for binding, path in nominated
+            if _shared_depth(binding.scope, path) == depth
+        ]
+        direct = (_joined((*scope.path[:depth], name)),)
+        levels.append(
+            Level((direct, *map(scope.target_names, here), *brought), bool(here))
+        )
+    return levels, bool(declared)
+
+
+def _qualified_levels(written: str, scope: _Scope) -> list[Level]:
+    qualifier, _, name = written.rpartition(cs.SEPARATOR_DOUBLE_COLON)
+    if not qualifier:
+        return scope.members((), name)
+    namespaces = list(scope.absolute(qualifier))
+    if not qualifier.startswith(cs.SEPARATOR_DOUBLE_COLON):
+        namespaces += [
+            (*path, *_split(qualifier)) for _binding, path in scope.nominated()
+        ]
+    return [
+        level
+        for namespace in dict.fromkeys(namespaces)
+        for level in scope.members(namespace, name)
+    ]
+
+
+def namespace_lookup(
+    call: Node, included: BindingsByName | None = None
+) -> Lookup | None:
+    """The scopes a call searches; `included` are its headers' bindings."""
     func = call.child_by_field_name(cs.FIELD_FUNCTION)
     if func is None:
         return None
@@ -120,7 +321,7 @@ def namespace_lookup(call: Node) -> Lookup | None:
     root = call
     while root.parent is not None:
         root = root.parent
-    bindings = _bindings(root)
+    bindings = _file_bindings(root)
     if not qualified and not bindings:
         return None
     written = "".join((safe_decode_text(func) or "").split())
@@ -130,36 +331,23 @@ def namespace_lookup(call: Node) -> Lookup | None:
             return None
         written = written.partition(cs.CHAR_ANGLE_OPEN)[0]
     name = written.rsplit(cs.SEPARATOR_DOUBLE_COLON, 1)[-1]
-    scope = tuple(extract_namespace_path(call))
-    visible = [
-        b
-        for b in bindings
-        if b.start <= call.start_byte < b.end
-        and scope[: len(b.scope)] == b.scope
-        and (b.name is None or b.name == name)
-    ]
-    if not qualified and not visible:
-        return None
-    explicit = qualified or any(b.name == name for b in visible)
-    direct = _paths(written, scope, call.start_byte, bindings)
-    directives = (
-        ()
-        if written.startswith(cs.SEPARATOR_DOUBLE_COLON)
-        else tuple(
-            _paths(
-                b.target + cs.SEPARATOR_DOUBLE_COLON + written,
-                b.scope,
-                b.start - 1,
-                bindings,
-            )
-            for b in visible
-            if b.name is None
-        )
+    scope = _Scope(
+        tuple(extract_namespace_path(call)),
+        call.start_byte,
+        (bindings, included) if included else (bindings,),
     )
+    if qualified:
+        levels, explicit = _qualified_levels(written, scope), True
+    else:
+        levels, explicit = _bare_levels(name, scope)
+        if not levels:
+            return None
     missing_scope = (
         qualified
-        and not scope
+        and not scope.path
         and root.has_error
         and not written.startswith(cs.SEPARATOR_DOUBLE_COLON)
     )
-    return Lookup(name, direct, directives, explicit, missing_scope)
+    return Lookup(
+        name, _joined(_split(written)), tuple(levels), explicit, missing_scope
+    )

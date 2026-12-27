@@ -26,7 +26,14 @@ from ..utils.source_encoding import grammar_bytes
 from .class_ingest.utils import bfs_mro, c3_linearize
 from .cpp import local_types as cpp_local_types
 from .cpp import utils as cpp_utils
-from .cpp.namespace_calls import namespace_lookup
+from .cpp.namespace_calls import (
+    BindingsByName,
+    Lookup,
+    NamespaceBinding,
+    bindings_by_name,
+    namespace_bindings,
+    namespace_lookup,
+)
 from .cpp.visibility import include_closure, visible_candidates
 from .csharp import utils as csharp_utils
 from .csharp.overloads import (
@@ -103,6 +110,11 @@ _RustBlockScope = tuple[
 ]
 _SEARCH_NAME_CACHE: dict[str, str] = {}
 _CHAINED_METHOD_PATTERN = re.compile(r"\.([^.()]+)$")
+# A namespace alias, an inline namespace, a using-directive or -declaration.
+_CPP_NAMESPACE_BINDING = re.compile(
+    rb"\bnamespace\s+\w+\s*=|\binline\s+namespace\b"
+    rb"|\busing\s+(?:namespace\b|[\w:\s]+;)"
+)
 # Chain bases whose value depends on the member they are written in.
 _JS_THIS_RECEIVERS = frozenset({cs.TS_THIS, cs.KEYWORD_SUPER})
 _JS_RECEIVER_MARKERS = frozenset({cs.JS_RECEIVER_INSTANCE, cs.JS_RECEIVER_CLASS})
@@ -432,6 +444,8 @@ class CallResolver:
         "go_package_names",
         "_php_class_namespaces",
         "_php_composition_memo",
+        "_cpp_included",
+        "_cpp_header_names",
         "_dart_mixin_memo",
         "_dart_local_binding_spans",
         "_php_cased_index",
@@ -471,6 +485,8 @@ class CallResolver:
         self.import_processor = import_processor
         self.type_inference = type_inference
         self.class_inheritance = class_inheritance
+        self._cpp_included: tuple[str, BindingsByName] | None = None
+        self._cpp_header_names: dict[str, tuple[NamespaceBinding, ...]] = {}
         self._py_rel_to_module: dict[str, str] = {}
         self._py_module_ast_cache: dict[str, ast.Module | None] = {}
         self._py_module_line_starts_cache: dict[str, tuple[int, ...] | None] = {}
@@ -816,8 +832,45 @@ class CallResolver:
             if sep and (
                 target := self.type_aliases.get(f"{owner}{cs.SEPARATOR_DOT}{head}")
             ):
+                target = target.rstrip(cs.CPP_FIELD_INDIRECTION)
                 return f"{target}{cs.SEPARATOR_DOT}{nested}"
         return name
+
+    def cpp_alias_is_indirect(self, name: str) -> bool:
+        """Whether an alias names a pointer or a reference, not the class."""
+        seen: set[str] = set()
+        while name not in seen and (target := self.type_aliases.get(name)):
+            if target[-1] in cs.CPP_FIELD_INDIRECTION:
+                return True
+            seen.add(name)
+            name = target
+        return False
+
+    def cpp_constructed_class(
+        self, written: str, scope_qn: str, module_qn: str
+    ) -> str | None:
+        """The class an object declared `written` inside `scope_qn` is built from.
+
+        A type of the class around the declaration, or of one it inherits
+        from, hides a type of the same name outside. None when the name stands
+        for a pointer or a reference: declaring one builds nothing.
+        """
+        name = written.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
+        scope = scope_qn
+        while scope and scope != module_qn and not name.startswith(cs.SEPARATOR_DOT):
+            for owner in self._mro(scope):
+                nested = f"{owner}{cs.SEPARATOR_DOT}{name}"
+                if self.function_registry.get(nested) == cs.NodeLabel.CLASS:
+                    return nested
+                member = f"{owner.rpartition(cs.SEPARATOR_DOT)[2]}"
+                alias = f"{member}{cs.SEPARATOR_DOT}{name}"
+                if alias in self.type_aliases:
+                    name, scope = alias, ""
+                    break
+            scope = scope.rpartition(cs.SEPARATOR_DOT)[0]
+        if self.cpp_alias_is_indirect(name):
+            return None
+        return self._resolve_type_to_class_qn(name, module_qn)
 
     def cpp_class_resolution(self, class_qn: str, module_qn: str) -> cs.EdgeResolution:
         owner = module_qn_for_entity(
@@ -844,9 +897,8 @@ class CallResolver:
         # local class, even inside an overloaded function.
         if self.function_registry.get(name) == cs.NodeLabel.CLASS:
             return [name]
-        spelling = self._dealias_type(name).replace(
-            cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT
-        )
+        written = name.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
+        spelling = self._dealias_type(written)
         local = f"{module_qn}{cs.SEPARATOR_DOT}{spelling}"
         if self.function_registry.get(local) == cs.NodeLabel.CLASS:
             return [local]
@@ -854,9 +906,15 @@ class CallResolver:
         # where Table aliases SkipList) keeps that scope before leaf lookup.
         owner, _, leaf = spelling.rpartition(cs.SEPARATOR_DOT)
         names = [spelling]
+        if spelling != written and (within := written.rpartition(cs.SEPARATOR_DOT)[0]):
+            # What an alias stands for is written from the alias's own scope.
+            names.insert(0, f"{within}{cs.SEPARATOR_DOT}{spelling}")
         if owner:
             target = self._dealias_type(owner)
-            names.extend((f"{target}{cs.SEPARATOR_DOT}{leaf}", leaf))
+            names.append(f"{target}{cs.SEPARATOR_DOT}{leaf}")
+            if (aliased := self._dealias_type(leaf)) != leaf:
+                names.extend((f"{owner}{cs.SEPARATOR_DOT}{aliased}", aliased))
+            names.append(leaf)
         for candidate in dict.fromkeys(names):
             matches = [
                 qn
@@ -1019,6 +1077,8 @@ class CallResolver:
         self._c_includers_cache = None
         self._c_unit_reach_cache.clear()
         self._cpp_headers.clear()
+        self._cpp_included = None
+        self._cpp_header_names.clear()
         # A re-parsed PHP file may have moved a class between namespaces.
         self._php_class_namespaces.clear()
         # Or changed which traits it uses and which methods it takes.
@@ -2445,43 +2505,40 @@ class CallResolver:
         return next(iter(choices)) if len(choices) == 1 else None
 
     def cpp_namespace_callee(
-        self, call: Node, module_qn: str, previous: tuple[str, str] | None
+        self,
+        call: Node,
+        module_qn: str,
+        previous: tuple[str, str] | None,
+        takes: Callable[[str], bool],
     ) -> tuple[str, str] | None:
+        """The function a call names through its namespaces, else `previous`.
+
+        `takes` tells whether a function accepts as many arguments as the
+        call passes.
+        """
         lookup = namespace_lookup(call)
         if lookup is None or (
-            not lookup.qualified and previous and previous[0] != cs.NodeLabel.FUNCTION
+            not lookup.explicit and previous and previous[0] != cs.NodeLabel.FUNCTION
         ):
             return previous
-        registry = self.function_registry
-        candidates = self._linkable_from(
-            self._trie_candidates(lookup.name, module_qn, call.start_byte), module_qn
-        )
-        by_path: dict[str, set[str]] = defaultdict(set)
-        for qn in candidates:
-            if registry[qn] != cs.NodeLabel.FUNCTION:
-                continue
-            module = module_qn_for_entity(
-                qn, self.type_inference.module_qn_to_file_path
-            )
-            if module is not None:
-                natural = qn_markers.natural_qn(qn)
-                by_path[natural[len(module) + 1 :]].add(natural)
-        # Each using-directive can bring one overload set into scope. Two
-        # different sets need argument types to disambiguate the name.
-        paths: set[str] = set()
-        if direct := next((p for p in lookup.direct if p in by_path), None):
-            paths.add(direct)
-        else:
-            for alternatives in lookup.directives:
-                for path in alternatives:
-                    if path in by_path:
-                        paths.add(path)
-                        break
+        by_path = self._cpp_functions_by_path(lookup.name, module_qn, call.start_byte)
+        paths = self._cpp_first_level(lookup, by_path)
+        rejected = lookup.explicit and previous and previous[0] == cs.NodeLabel.FUNCTION
+        if (
+            not paths
+            and rejected
+            and not lookup.written.startswith(cs.CPP_STD_NAMESPACE + cs.SEPARATOR_DOT)
+            and (included := self._cpp_included_bindings(module_qn))
+            and (lookup := namespace_lookup(call, included) or lookup)
+        ):
+            # A header can bring the name in: `namespace t = app;` there makes
+            # `t::f()` here a call of `app::f`.
+            paths = self._cpp_first_level(lookup, by_path)
         if not paths and lookup.missing_scope:
             # A preprocessor branch can end the enclosing namespace early
             # in an error tree (aria2, download_helper.cc). Require the
             # entire written suffix, and keep this inference heuristic.
-            suffix = cs.SEPARATOR_DOT + lookup.direct[-1]
+            suffix = cs.SEPARATOR_DOT + lookup.written
             recovered = [p for p in by_path if p.endswith(suffix)]
             if len(recovered) == 1:
                 self.last_resolution = cs.EdgeResolution.HEURISTIC
@@ -2489,11 +2546,12 @@ class CallResolver:
                     sorted(by_path[recovered[0]]), module_qn
                 )
         if not paths:
-            if lookup.qualified and previous and previous[0] == cs.NodeLabel.FUNCTION:
-                return None
-            return previous
+            return None if rejected else previous
         if len(paths) > 1:
-            return None
+            # Several declarations brought one function each into the scope.
+            paths = {p for p in paths if any(map(takes, by_path[p]))}
+            if len(paths) != 1:
+                return None
         # Pass the natural name on so the usual arity check sees each overload.
         matches = sorted(by_path[paths.pop()])
         self.last_resolution = (
@@ -2502,6 +2560,72 @@ class CallResolver:
             else cs.EdgeResolution.HEURISTIC
         )
         return cs.NodeLabel.FUNCTION, self._best_trie_candidate(matches, module_qn)
+
+    def _cpp_functions_by_path(
+        self, name: str, module_qn: str, point: int
+    ) -> dict[str, set[str]]:
+        # The functions a call may link to, by their path inside their file.
+        candidates = self._linkable_from(
+            self._trie_candidates(name, module_qn, point), module_qn
+        )
+        by_path: dict[str, set[str]] = defaultdict(set)
+        for qn in candidates:
+            if self.function_registry[qn] != cs.NodeLabel.FUNCTION:
+                continue
+            module = module_qn_for_entity(
+                qn, self.type_inference.module_qn_to_file_path
+            )
+            if module is not None:
+                natural = qn_markers.natural_qn(qn)
+                by_path[natural[len(module) + 1 :]].add(natural)
+        return by_path
+
+    @staticmethod
+    def _cpp_first_level(lookup: Lookup, by_path: Mapping[str, set[str]]) -> set[str]:
+        for level in lookup.levels:
+            paths = {
+                path
+                for target in level.targets
+                if (path := next((p for p in target if p in by_path), None))
+            }
+            if paths or level.closed:
+                return paths
+        return set()
+
+    def _cpp_included_bindings(self, module_qn: str) -> BindingsByName:
+        # Kept for the file being resolved alone: its headers' own bindings
+        # stay, and the next file mostly includes the same ones.
+        if self._cpp_included is None or self._cpp_included[0] != module_qn:
+            found: list[NamespaceBinding] = []
+            for header in include_closure(self.import_processor, module_qn):
+                if header != module_qn:
+                    # Included above the call, wherever the header writes it.
+                    found.extend(
+                        b._replace(start=-1, end=sys.maxsize)
+                        for b in self._cpp_header_bindings(header)
+                    )
+            self._cpp_included = module_qn, bindings_by_name(found)
+        return self._cpp_included[1]
+
+    def _cpp_header_bindings(self, header: str) -> tuple[NamespaceBinding, ...]:
+        if (known := self._cpp_header_names.get(header)) is None:
+            path = self.type_inference.module_qn_to_file_path.get(header)
+            # Most headers bind nothing, and reading one is cheaper than
+            # parsing it.
+            try:
+                binds = path is not None and _CPP_NAMESPACE_BINDING.search(
+                    path.read_bytes()
+                )
+            except OSError:
+                binds = None
+            root = self._cached_module_root(header) if binds else None
+            known = (
+                tuple(b for b in namespace_bindings(root) if not b.local)
+                if root is not None
+                else ()
+            )
+            self._cpp_header_names[header] = known
+        return known
 
     def cpp_destructor_targets(self, class_qn: str) -> set[tuple[str, str]]:
         # Constructing a C++ object guarantees `~X` runs at end of
@@ -13325,7 +13449,7 @@ class CallResolver:
         seen: set[str] = set()
         while type_name in self.type_aliases and type_name not in seen:
             seen.add(type_name)
-            type_name = self.type_aliases[type_name]
+            type_name = self.type_aliases[type_name].rstrip(cs.CPP_FIELD_INDIRECTION)
         return type_name
 
     def _resolve_class_name(self, class_name: str, module_qn: str) -> str | None:

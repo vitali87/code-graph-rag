@@ -8871,7 +8871,12 @@ class CallProcessor:
                     self._cpp_this_class(ctx) if _is_this_receiver(func) else None,
                 )
             return self._resolver.cpp_namespace_callee(
-                call_node, ctx.module_qn, callee_info
+                call_node,
+                ctx.module_qn,
+                callee_info,
+                partial(
+                    self._any_overload_accepts, call_arity(call_node, ctx.language)
+                ),
             )
         return self._judge_resolved_callee(ctx, call_node, call_name, callee_info)
 
@@ -10491,6 +10496,7 @@ class CallProcessor:
                 ctx.caller_node
             )
         lookup_name = call_name
+        indirect = self._resolver.cpp_alias_is_indirect(call_name)
         # Declaration-ordered AND lexically-scoped lookup: a call
         # BEFORE the body-local alias's declaration or AFTER its
         # enclosing block/lambda closes can never mean it; among
@@ -10503,7 +10509,11 @@ class CallProcessor:
                 and decl_end > best_decl_end
             ):
                 lookup_name = underlying
+                indirect = underlying[-1] in cs.CPP_FIELD_INDIRECTION
                 best_decl_end = decl_end
+        if indirect:
+            # `LogPtr(raw)` casts to a pointer.
+            return None
         if (lookup_name != call_name or call_name in self._resolver.type_aliases) and (
             aliased_qn := self._resolver._resolve_class_name(lookup_name, ctx.module_qn)
         ):
@@ -11676,6 +11686,12 @@ class CallProcessor:
             self._emit_callee_target(ctx, callee_type, target_qn)
         self._resolution = call_resolution
         return True
+
+    def _any_overload_accepts(self, count: int | None, qn: str) -> bool:
+        return count is None or any(
+            self._overload_accepts(variant, count)
+            for variant in self._resolver.function_registry.variants(qn)
+        )
 
     def _overload_accepts(self, qn: str, count: int) -> bool:
         arity = self._overload_arity(qn)
@@ -13285,8 +13301,8 @@ class CallProcessor:
                     if field_type[-1] in cs.CPP_FIELD_INDIRECTION:
                         continue
                     module = module_qn_for_entity(owner, self.module_qn_to_file_path)
-                    if class_qn := self._resolver._resolve_type_to_class_qn(
-                        field_type, module or module_qn
+                    if class_qn := self._resolver.cpp_constructed_class(
+                        field_type, owner, module or module_qn
                     ):
                         self._emit_cpp_construction_edges(
                             caller_spec, class_qn, include_destructor=False
@@ -13430,11 +13446,12 @@ class CallProcessor:
             sites = self._cpp_stack_constructions(node)
             if not sites or not (type_name := self._cpp_declaration_type_name(node)):
                 continue
-            type_name = self._resolver.cpp_member_alias(
-                type_name, caller_spec[2].rpartition(cs.SEPARATOR_DOT)[0]
-            )
-            if class_qn := self._resolver._resolve_type_to_class_qn(
-                type_name, module_qn
+            owner = caller_spec[2].rpartition(cs.SEPARATOR_DOT)[0]
+            # A type written in the function's own body comes first.
+            if class_qn := self._cpp_local_type_under(
+                self._cpp_local_anchors(node, module_qn), type_name
+            ) or self._resolver.cpp_constructed_class(
+                self._resolver.cpp_member_alias(type_name, owner), owner, module_qn
             ):
                 self._resolution = self._resolver.cpp_class_resolution(
                     class_qn, module_qn

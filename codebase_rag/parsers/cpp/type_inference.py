@@ -8,7 +8,7 @@ from tree_sitter import Node
 from ... import constants as cs
 from ...types_defs import CppParameterType
 from ..cpp.receiver_types import element_type, expression_type
-from ..cpp.utils import std_receiver_type
+from ..cpp.utils import extract_namespace_path, std_receiver_type
 from ..utils import safe_decode_text
 from . import local_types
 
@@ -22,6 +22,18 @@ _QUALIFIABLE_DECLARATION_TYPES = frozenset(
     }
 )
 
+
+# What a name declared through one of these stands for is no object.
+_INDIRECT_DECLARATORS = frozenset(
+    {
+        cs.CppNodeType.POINTER_DECLARATOR,
+        cs.CppNodeType.ABSTRACT_POINTER_DECLARATOR,
+        cs.CppNodeType.REFERENCE_DECLARATOR,
+        "abstract_reference_declarator",
+        cs.CppNodeType.FUNCTION_DECLARATOR,
+        cs.TS_CPP_ABSTRACT_FUNCTION_DECLARATOR,
+    }
+)
 
 _TYPE_ALIAS_DECLARATIONS = frozenset(
     {cs.CppNodeType.ALIAS_DECLARATION, cs.CppNodeType.TYPE_DEFINITION}
@@ -211,13 +223,20 @@ class CppTypeInferenceEngine:
                 continue
             match child.type:
                 case cs.CppNodeType.TYPE_DEFINITION:
-                    self._record_alias(self._typedef_pair(child), aliases, conflicts)
+                    pair = self._typedef_pair(child)
                 case cs.CppNodeType.ALIAS_DECLARATION:
-                    self._record_alias(self._using_pair(child), aliases, conflicts)
+                    pair = self._using_pair(child)
                 case _:
                     # typedef/using appear at file scope and inside namespaces
                     # (and extern "C" blocks), so recurse to reach nested ones.
                     self.collect_type_aliases(child, aliases, conflicts)
+                    continue
+            self._record_alias(pair, aliases, conflicts)
+            if pair and (namespaces := extract_namespace_path(child)):
+                # Named with its namespace, an alias stays apart from one of
+                # its name elsewhere.
+                qualified = cs.SEPARATOR_DOT.join((*namespaces, pair[0]))
+                self._record_alias((qualified, pair[1]), aliases, conflicts)
 
     def _collect_member_aliases(
         self, node: Node, aliases: dict[str, str], conflicts: set[str]
@@ -314,8 +333,21 @@ class CppTypeInferenceEngine:
         underlying = self._bare_type_name(type_node)
         alias = self._alias_name(declarator)
         if underlying and alias and alias != underlying:
-            return (alias, underlying)
+            return (alias, underlying + self._alias_indirection(declarator))
         return None
+
+    @staticmethod
+    def _alias_indirection(declarator: Node | None) -> str:
+        # `using LogPtr = Log*;`: a LogPtr reaches a Log's members, but
+        # declaring one builds no Log. Marked as an indirect field's type is.
+        # An array of Logs does build them.
+        while declarator is not None:
+            if declarator.type in _INDIRECT_DECLARATORS:
+                return cs.CPP_POINTER_DECLARATOR
+            declarator = declarator.child_by_field_name(cs.FIELD_DECLARATOR) or next(
+                (c for c in declarator.named_children if "declarator" in c.type), None
+            )
+        return ""
 
     def _alias_name(self, declarator: Node) -> str | None:
         # A plain `typedef X Y;` declarator is a bare type_identifier (the new
@@ -331,14 +363,18 @@ class CppTypeInferenceEngine:
         type_node = node.child_by_field_name(cs.FIELD_TYPE)
         if name_node is None or type_node is None:
             return None
+        indirection = ""
         # `using Y = X;` wraps X in a type_descriptor whose `type` child is the type.
         if type_node.type == cs.CppNodeType.TYPE_DESCRIPTOR:
+            indirection = self._alias_indirection(
+                type_node.child_by_field_name(cs.FIELD_DECLARATOR)
+            )
             inner = type_node.child_by_field_name(cs.FIELD_TYPE)
             type_node = inner if inner is not None else type_node
         underlying = self._bare_type_name(type_node)
         alias = safe_decode_text(name_node)
         if underlying and alias and alias != underlying:
-            return (alias, underlying)
+            return (alias, underlying + indirection)
         return None
 
     def collect_template_param_names(self, caller_node: Node) -> frozenset[str]:
