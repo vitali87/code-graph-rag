@@ -387,7 +387,28 @@ def _tool_versions(
 
         selection = go_setting(cs.GO_ENV_GOTOOLCHAIN, str(repo_path or os.curdir))
         versions.append(f"{cs.GO_ENV_GOTOOLCHAIN}={selection!a}")
+        versions.extend(_requested_toolchains(repo_path, values["GO_VERSION"]))
     return versions
+
+
+def _requested_toolchains(repo_path: Path | None, installed: str) -> list[str]:
+    """`GO_TOOLCHAIN:module=version` for each module that has Go run a newer
+    toolchain than the `installed` one: its `toolchain` line, or its
+    workspace's, moves the build tags of files the edit does not touch."""
+    from .parsers.go.module_paths import discover_go_module_paths
+    from .parsers.go_frontend.toolchain import requested_toolchain
+
+    if repo_path is None:
+        return []
+    try:
+        anchors = sorted({anchor for *_, anchor in discover_go_module_paths(repo_path)})
+    except OSError:
+        return []
+    return [
+        f"GO_TOOLCHAIN:{anchor.relative_to(repo_path).as_posix()}={version}"
+        for anchor in anchors
+        if (version := requested_toolchain(str(anchor), installed))
+    ]
 
 
 def compute_parser_fingerprint(

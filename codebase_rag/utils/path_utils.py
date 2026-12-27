@@ -766,9 +766,13 @@ def base_module_qn(rel_path: Path, project_name: str) -> str:
     """Module qualified name before collision disambiguation, shared by indexers (#1025).
 
     `__init__.py`, `__init__.pyi`, and `mod.rs` name their package and drop their filename.
+    A script without an extension (`tool`) is `tool.script`: no import can load
+    it, so `tool` belongs to `tool.py`, whether or not one exists yet.
     """
     if rel_path.name in (*cs.PY_PACKAGE_INIT_FILES, cs.MOD_RS):
         parts = rel_path.parent.parts
+    elif not rel_path.suffix:
+        parts = (*rel_path.parts, cs.SCRIPT_MODULE_SEGMENT)
     else:
         parts = (*rel_path.parent.parts, module_stem(rel_path.name))
     return cs.SEPARATOR_DOT.join([project_name, *parts])

@@ -209,6 +209,9 @@ DIRECTORY_MODULE_STEM_BY_EXT: dict[str, str] = {
     ".cts": "index",
 }
 MOD_RS = "mod.rs"
+# The last segment of a script's module, whose file has no extension to add
+# (`bin/tool` is `project.bin.tool.script`).
+SCRIPT_MODULE_SEGMENT = "script"
 LIB_RS = "lib.rs"
 MAIN_RS = "main.rs"
 SEPARATOR_DOUBLE_COLON = "::"

@@ -654,9 +654,8 @@ class DefinitionProcessor(
         existing = self.module_qn_to_file_path.get(module_qn)
         if existing is None or existing == file_path:
             return module_qn
-        return (
-            f"{module_qn}{cs.SEPARATOR_DOT}{file_path.suffix.lstrip(cs.SEPARATOR_DOT)}"
-        )
+        own = file_path.suffix.lstrip(cs.SEPARATOR_DOT) or cs.SCRIPT_MODULE_SEGMENT
+        return f"{module_qn}{cs.SEPARATOR_DOT}{own}"
 
     def resolve_python_properties(self) -> None:
         # The descriptor class may be in a later file. Persist the decision

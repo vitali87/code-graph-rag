@@ -569,3 +569,47 @@ def test_go_analysis_toolchain_changes_only_active_fingerprints(
     inactive = compute_parser_fingerprint(repo_path=tmp_path)
     monkeypatch.setenv("GOTOOLCHAIN", "path")
     assert compute_parser_fingerprint(repo_path=tmp_path) == inactive
+
+
+def test_a_toolchain_a_module_or_its_workspace_asks_for_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(go_fe, "go_frontend_available", lambda: True)
+    monkeypatch.setattr(config.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
+    monkeypatch.setattr(
+        pf,
+        "_probe_version",
+        lambda *_args: "go version go1.24.3 linux/amd64",
+    )
+    monkeypatch.setenv("GOENV", "off")
+    monkeypatch.delenv("GOWORK", raising=False)
+    monkeypatch.setenv("GOTOOLCHAIN", "auto")
+    repo = tmp_path / "repo"
+    module = repo / "sub" / "go.mod"
+    module.parent.mkdir(parents=True)
+
+    def stamp(manifest: Path, lines: str) -> str:
+        manifest.write_text(f"{lines}\n")
+        return compute_parser_fingerprint(repo_path=repo)
+
+    head = "module example.com/m\n\ngo 1.22"
+    base = stamp(module, head)
+    # The installed Go runs what an older version asks for.
+    assert stamp(module, f"{head}\ntoolchain go1.24.3") == base
+    newer = stamp(module, f"{head}\ntoolchain go1.25.1")
+    assert newer != base
+    assert stamp(module, f"{head}\ntoolchain go1.25.2") != newer
+    assert stamp(module, "module example.com/m\n\ngo 1.25.1 // now") == newer
+    monkeypatch.setenv("GOTOOLCHAIN", "local")
+    local = compute_parser_fingerprint(repo_path=repo)
+    assert stamp(module, head) == local
+
+    # A workspace above the repository chooses for the modules in it.
+    monkeypatch.setenv("GOTOOLCHAIN", "auto")
+    workspace = tmp_path / "go.work"
+    assert stamp(workspace, "go 1.22\n\nuse ./repo/sub") == base
+    assert stamp(workspace, "go 1.22\ntoolchain go1.25.1") == newer
+    monkeypatch.setenv("GOWORK", "off")
+    assert compute_parser_fingerprint(repo_path=repo) == base
+    monkeypatch.setenv("GOWORK", str(workspace))
+    assert compute_parser_fingerprint(repo_path=repo) == newer

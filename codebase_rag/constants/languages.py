@@ -193,6 +193,7 @@ GO_WORK_EDIT_JSON_ARGS = ("work", "edit", "-json")
 GO_ENV_GOWORK_ARGS = ("env", "GOWORK")
 GO_QUERY_TIMEOUT_S = 30
 GO_ENV_GOWORK = "GOWORK"
+GO_WORK_FILENAME = "go.work"
 GO_WORK_OFF = "off"
 # The GOWORK values that have Go look for a go.work in the folders above.
 GO_WORK_SEARCH = frozenset({"", "auto"})

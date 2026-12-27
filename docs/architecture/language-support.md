@@ -35,8 +35,9 @@ Run `cgr language list-languages` to see every language below, its tier, and whe
 ## Scripts without a recognized extension
 
 For a regular file such as `scripts/report`, a first line like
-`#!/usr/bin/env -S python3.12 -u` selects the Python parser. The module
-keeps the name `scripts.report`. Indexing, watch updates and structural
+`#!/usr/bin/env -S python3.12 -u` selects the Python parser. The module is
+named `scripts.report.script`, so a `scripts/report.py` beside it, now or
+later, keeps `scripts.report`. Indexing, watch updates and structural
 search recognize Python and PyPy, Node.js, Lua and LuaJIT, PHP, Ruby and
 the shell interpreters sh, bash, dash, zsh and ksh. Ruby and shell scripts
 require the ast-grep extra for structural indexing.
