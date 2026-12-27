@@ -14,6 +14,8 @@ TS_GO_TYPE_ASSERTION_EXPRESSION = "type_assertion_expression"
 # package (`package p_test`) that shares a directory with `package p` but is
 # distinct, so it must be excluded from same-directory fan-out.
 GO_TEST_FILE_SUFFIX = "_test"
+# A known external result needs a type that cannot name a Go declaration.
+GO_EXTERNAL_RESULT = "<external>"
 TS_GO_FIELD_DECLARATION_LIST = "field_declaration_list"
 TS_GO_FIELD_DECLARATION = "field_declaration"
 TS_GO_FIELD_IDENTIFIER = "field_identifier"
