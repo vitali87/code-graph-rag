@@ -70,7 +70,15 @@ def _is_callable(node: Node) -> bool:
     return (
         node.type in _CALLABLE_TYPES
         and node.child_by_field_name(cs.FIELD_BODY) is not None
+        and not _is_namespace_read_as_c(node)
     )
+
+
+def _is_namespace_read_as_c(node: Node) -> bool:
+    # A C file's `#ifdef __cplusplus` / `namespace x {` block, which the C
+    # grammar reads as a function `x` of type `namespace` around the file.
+    written = node.child_by_field_name(cs.FIELD_TYPE)
+    return written is not None and safe_decode_text(written) == cs.CPP_KEYWORD_NAMESPACE
 
 
 def positional_name(node: Node) -> str:
