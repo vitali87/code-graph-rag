@@ -483,7 +483,7 @@ class PythonTypeInferenceEngine(
         return local_var_types
 
     @staticmethod
-    def _shadows_typevar(caller: Node, annotation: str) -> bool:
+    def _shadows_module_name(caller: Node, annotation: str) -> bool:
         scope = caller.parent
         while scope is not None:
             if scope.type in (cs.TS_PY_FUNCTION_DEFINITION, cs.TS_PY_CLASS_DEFINITION):
@@ -508,7 +508,7 @@ class PythonTypeInferenceEngine(
             if annotation in inline:
                 bound = inline[annotation]
             else:
-                if self._shadows_typevar(caller, annotation):
+                if self._shadows_module_name(caller, annotation):
                     continue
                 tree = root
                 if mapped := local.get(annotation):
@@ -562,6 +562,8 @@ class PythonTypeInferenceEngine(
             return None
         imports = self.import_processor.import_mapping
         if annotation.isidentifier():
+            if self._shadows_module_name(scope, annotation):
+                return None
             # A result name in an alias belongs to the file defining the
             # alias, even when the caller has a different class of that name.
             mapped = imports.get(module_qn, {}).get(annotation)

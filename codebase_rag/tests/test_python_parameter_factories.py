@@ -174,3 +174,26 @@ def build(make: Callable[..., Client], obj):
         managers=False,
     )
     assert "c" not in types("build")
+
+
+def test_an_enclosing_scope_hides_a_module_factory_alias(tmp_path: Path) -> None:
+    _, types = _analyze(
+        tmp_path,
+        """from typing import Callable
+from pkg import Client
+class Other: pass
+Build = Callable[..., Client]
+
+def outer():
+    Build = Callable[..., Other]
+    def hidden(make: Build):
+        c = make()
+
+def outer_without_alias():
+    def visible(make: Build):
+        c = make()
+""",
+        managers=False,
+    )
+    assert "c" not in types("hidden")
+    assert types("visible").get("c") == CLIENT
