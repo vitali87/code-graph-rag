@@ -179,7 +179,7 @@ def collection_arguments(
 
 
 def indexed_element(call: ASTNode, is_library: LibraryType) -> ASTNode | None:
-    """The result of a standard list get(i) or an optional get()."""
+    """The result of List.get(i), Map.get(key) or Optional.get()."""
     if (
         safe_decode_text(call.child_by_field_name(cs.FIELD_NAME))
         != cs.JAVA_GETTER_PATTERN
@@ -192,6 +192,10 @@ def indexed_element(call: ASTNode, is_library: LibraryType) -> ASTNode | None:
     declared = collection_declaration(obj)
     if not declared:
         return None
+    if args.named_child_count:
+        mapping = collection_arguments(declared, cs.JAVA_MAP_TYPES, is_library)
+        if len(mapping) == 2:
+            return mapping[1]
     owners = cs.JAVA_LISTS if args.named_child_count else cs.JAVA_OPTIONAL_TYPES
     parts = collection_arguments(declared, owners, is_library)
     return parts[0] if len(parts) == 1 else None

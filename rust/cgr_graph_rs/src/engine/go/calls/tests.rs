@@ -1299,6 +1299,40 @@ func Local(b *Pair[Widget, Other]) { w := b.Get(); w.Render() }
 }
 
 #[test]
+fn indexed_children_call_the_element_interface_not_the_parent() {
+    let found = calls(
+        "indexed_children",
+        &[(
+            "w.go",
+            r#"package w
+type Node interface { Render() }
+type Group struct { children []Node }
+func (g Group) Render() { g.children[0].Render() }
+type Leaf struct{}
+func (Leaf) Render() {}
+func Draw(nodes []Node) { nodes[0].Render() }
+"#,
+        )],
+    );
+    assert!(
+        has(
+            &found,
+            "proj.w.Group.Render -CALLS-> proj.w.Node.Render [exact]"
+        ),
+        "{:?}",
+        edges(&found)
+    );
+    assert!(
+        has(&found, "proj.w.Draw -CALLS-> proj.w.Node.Render [exact]"),
+        "{:?}",
+        edges(&found)
+    );
+    assert!(!edges(&found)
+        .iter()
+        .any(|edge| edge.contains("proj.w.Group.Render -CALLS-> proj.w.Group.Render")));
+}
+
+#[test]
 fn a_short_heavy_call_batch_uses_the_pool_in_walk_order() {
     let engine = Engine::new(4).unwrap();
     let counts = [40, 30, 36, 26];
