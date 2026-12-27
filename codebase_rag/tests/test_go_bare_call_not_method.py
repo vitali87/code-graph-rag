@@ -87,6 +87,23 @@ FILES = {
     "layer/cache.go": CACHE,
     "layer/dot.go": DOT,
     "store/load.go": STORE,
+    "app.go": """package proj
+
+type Server struct {
+    handler func(string) string
+    flush func()
+}
+type Router struct{}
+func (r Router) handler(s string) string { return s }
+func (r Router) flush() {}
+func (s Server) Serve(r string) string { s.flush(); return s.handler(r) }
+func Handle(r Router) string { r.flush(); return r.handler("ok") }
+func each(i int) {}
+func Apply(each func(int)) { each(2) }
+func Run() { each(3) }
+func Parse() { atoi := func(n int){}; atoi(4) }
+""",
+    "conv/conv.go": "package conv\nfunc atoi(n int) {}\n",
 }
 
 METHOD = "proj.layer.cache.Cache.copyToLayer"
@@ -164,3 +181,35 @@ def test_a_local_function_value_named_like_the_method_is_not_the_method(
     assert not any(caller == "proj.layer.cache.Cache.Version" for caller, _ in calls), (
         calls
     )
+
+
+def test_function_values_do_not_call_unrelated_functions_or_methods(
+    calls: dict[tuple[str, str], set[str]],
+) -> None:
+    assert not {
+        (caller, callee)
+        for caller, callee in calls
+        if caller in {"proj.app.Server.Serve", "proj.app.Apply", "proj.app.Parse"}
+    }
+    assert calls[("proj.app.Run", "proj.app.each")] == {cs.EdgeResolution.EXACT}
+    for name in ("flush", "handler"):
+        assert calls[("proj.app.Handle", f"proj.app.Router.{name}")] == {
+            cs.EdgeResolution.EXACT
+        }
+
+
+def test_go_types_marks_variable_calls_as_having_no_direct_target(
+    temp_repo: Path,
+) -> None:
+    needs_go_type_checker()
+    root = temp_repo / "proj"
+    _write(root)
+    facts, _events = engine_go_run(root)
+    if not facts.call_sites:
+        pytest.skip("gotypes frontend could not build in this environment")
+    assert {name for file, _, _, name in facts.external_sites if file == "app.go"} == {
+        "each",
+        "atoi",
+        "flush",
+        "handler",
+    }

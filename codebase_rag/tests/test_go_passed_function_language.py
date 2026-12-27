@@ -6,8 +6,8 @@ rules Go gives a bare name were skipped and the edge said something no call of
 the same name would:
 
 1. A local hides the package function (#2571): in `func authors(authors
-   []string)`, `len(authors)` passes the parameter, so the edge the name trie
-   finds to the function is a guess, not `exact`.
+   []string)`, `len(authors)` passes the parameter. Even a heuristic edge
+   to the function would be wrong (#3141).
 2. A function of a sibling file in the package is the one the name means
    (#2703's Go counterpart): `sort.Slice(xs, handler)` binds it `exact`, as
    the call `handler(1, 2)` does, not as a `heuristic` guess.
@@ -240,19 +240,15 @@ REFERENCES = str(cs.RelationshipType.REFERENCES)
 
 
 def test_a_passed_local_named_like_its_function_is_a_guess(edges: Edges) -> None:
-    # `len(authors)` and `kept := names` pass the parameter (heuristic);
-    # unshadowed `Use` stays exact; table entry shadowed by param is heuristic
-    # while unshadowed table entry stays exact.
-    assert edges[(CALLS, AUTHORS, AUTHORS)] == {cs.EdgeResolution.HEURISTIC}, edges
-    assert edges[(REFERENCES, NAMES, NAMES)] == {cs.EdgeResolution.HEURISTIC}, edges
+    # A passed parameter rules out even a name-only guess (#3141).
+    assert (CALLS, AUTHORS, AUTHORS) not in edges, edges
+    assert (REFERENCES, NAMES, NAMES) not in edges, edges
     use = "proj.local.local.Use"
     assert edges[(CALLS, use, AUTHORS)] == {cs.EdgeResolution.EXACT}, edges
     assert edges[(CALLS, use, NAMES)] == {cs.EdgeResolution.EXACT}, edges
     table_param = "proj.sorted.sorted.TableParam"
     table_pkg = "proj.sorted.sorted.TablePkg"
-    assert edges[(CALLS, table_param, HANDLER_QN)] == {cs.EdgeResolution.HEURISTIC}, (
-        edges
-    )
+    assert (CALLS, table_param, HANDLER_QN) not in edges, edges
     assert edges[(CALLS, table_pkg, HANDLER_QN)] == {cs.EdgeResolution.EXACT}, edges
 
 
@@ -303,7 +299,7 @@ def test_a_passed_name_outside_the_block_of_its_local_is_the_function(
 ) -> None:
     # Passed name before/after a shadowing inner block (including first-party
     # callee `run(helper)`, factory call `f := factory(); f(1, 2)`, and table
-    # entries) stays exact outside shadowing scopes and heuristic inside them.
+    # entries) stays exact outside shadowing scopes and cannot bind inside them.
     _, edges, ingestor = indexed
     for caller in ("Before", "After"):
         caller_qn = f"{SHADOW_QN}.{caller}"
@@ -318,9 +314,7 @@ def test_a_passed_name_outside_the_block_of_its_local_is_the_function(
     assert edges[(CALLS, f"{SHADOW_QN}.run", HELPER)] == {cs.EdgeResolution.EXACT}, (
         edges
     )
-    assert edges[(CALLS, f"{SHADOW_QN}.Inside", HELPER)] == {
-        cs.EdgeResolution.HEURISTIC
-    }, edges
+    assert (CALLS, f"{SHADOW_QN}.Inside", HELPER) not in edges, edges
     alias, factory = f"{SHADOW_QN}.Alias", f"{SHADOW_QN}.factory"
     assert edges[(CALLS, alias, factory)] == {cs.EdgeResolution.EXACT}, edges
     kept = [
@@ -331,7 +325,5 @@ def test_a_passed_name_outside_the_block_of_its_local_is_the_function(
     assert kept == [{cs.KEY_RESOLUTION: cs.EdgeResolution.EXACT}], kept
     table_param = "proj.sorted.sorted.TableParam"
     table_pkg = "proj.sorted.sorted.TablePkg"
-    assert edges[(CALLS, table_param, HANDLER_QN)] == {cs.EdgeResolution.HEURISTIC}, (
-        edges
-    )
+    assert (CALLS, table_param, HANDLER_QN) not in edges, edges
     assert edges[(CALLS, table_pkg, HANDLER_QN)] == {cs.EdgeResolution.EXACT}, edges
