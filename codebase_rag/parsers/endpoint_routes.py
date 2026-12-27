@@ -33,7 +33,7 @@ bare identifier names a function of the registering scope or the module
 (issue #2521).
 
 Ceilings (each simply yields nothing, never a wrong template): sub-router
-mounting (``app.use('/prefix', router)``), a gorilla mux ``.Methods()``
+mounts with computed prefixes or in different modules, a gorilla mux ``.Methods()``
 argument that is not a literal verb or an ``http.Method<Verb>`` constant,
 factories and consts bound in a different module. A JS handler referenced
 through an import or an attribute, and a Go function literal (not a graph
@@ -54,7 +54,9 @@ if TYPE_CHECKING:
 
     from tree_sitter import Node
 
-METHOD_ANY = "ANY"
+    from .router_mounts import RouterMounts
+
+METHOD_ANY = cs.ENDPOINT_METHOD_ANY
 
 # Modules whose route registrations this pass can read.
 ROUTE_CALL_LANGUAGES = frozenset(
@@ -71,6 +73,12 @@ ROUTE_CALL_LANGUAGES = frozenset(
 ROUTE_MODULE_EXTENSIONS = (
     tuple(cs.JS_TS_ALL_EXTENSIONS) + tuple(cs.GO_EXTENSIONS) + tuple(cs.PHP_EXTENSIONS)
 )
+
+# Java and C# share the registration pass for controller annotations.
+CONTROLLER_LANGUAGES = frozenset(
+    {cs.SupportedLanguage.JAVA, cs.SupportedLanguage.CSHARP}
+)
+ROUTE_MODULE_EXTENSIONS += (*cs.JAVA_EXTENSIONS, *cs.CS_EXTENSIONS)
 
 CYPHER_PROJECT_MODULES = (
     "MATCH (m:Module) WHERE m.qualified_name STARTS WITH $project_prefix "
@@ -205,6 +213,7 @@ class _ModuleEvidence:
     wrapper_bindings: frozenset[tuple[str, str, tuple[int, int] | None]]
     # (receiver type name, method name) for every module method declaration.
     module_methods: frozenset[tuple[str, str]]
+    mounts: RouterMounts
 
 
 def _literal_path(
@@ -270,6 +279,8 @@ def _receiver_is_framework(fn: Node, evidence: _ModuleEvidence) -> bool:
     receiver = fn.child_by_field_name(cs.TS_FIELD_OBJECT) or fn.child_by_field_name(
         cs.FIELD_OPERAND
     )
+    if receiver is not None and evidence.mounts.mounted(receiver):
+        return True
     if receiver is None or receiver.type not in (
         cs.TS_PY_IDENTIFIER,
         cs.TS_GO_IDENTIFIER,
@@ -900,9 +911,13 @@ def _collect_evidence(root: Node, language: cs.SupportedLanguage) -> _ModuleEvid
     methods: set[tuple[str, str]] = set()
     net_http = False
     stack = [root]
+    from .router_mounts import RouterMounts
+
     is_go = language is cs.SupportedLanguage.GO
+    mounts = RouterMounts(is_go)
     while stack:
         node = stack.pop()
+        mounts.observe(node)
         if is_go:
             net_http = (
                 _go_evidence(
@@ -920,6 +935,7 @@ def _collect_evidence(root: Node, language: cs.SupportedLanguage) -> _ModuleEvid
         for name, type_name, span in composites
         if type_name in types
     )
+    mounts.finish()
     return _ModuleEvidence(
         frozenset(declared),
         frozenset(receivers),
@@ -927,6 +943,7 @@ def _collect_evidence(root: Node, language: cs.SupportedLanguage) -> _ModuleEvid
         consts,
         wrappers,
         frozenset(methods),
+        mounts,
     )
 
 
@@ -940,7 +957,11 @@ def _child_scope(scope: str, node: Node) -> str:
 def collect_route_registrations(
     root: Node, language: cs.SupportedLanguage
 ) -> list[RouteRegistration]:
-    """All call-registered routes in one module AST."""
+    """Collect call registrations and controller actions in one module AST."""
+    from .controller_routes import controller_routes, nest_routes
+
+    if language in CONTROLLER_LANGUAGES:
+        return list(controller_routes(root, language))
     evidence = _collect_evidence(root, language)
     if language is cs.SupportedLanguage.GO:
         scope_types = _GO_SCOPE_TYPES
@@ -959,6 +980,8 @@ def collect_route_registrations(
             stack.extend((child, inner) for child in node.named_children)
             continue
         if node.type == call_type:
-            out.extend(extract(node, scope, evidence))
+            out.extend(evidence.mounts.apply(node, extract(node, scope, evidence)))
+        elif node.type == cs.TS_CLASS_DECLARATION and language in cs.JS_TS_LANGUAGES:
+            out.extend(nest_routes(node))
         stack.extend((child, scope) for child in node.named_children)
     return out

@@ -1,0 +1,92 @@
+"""HTTP payload evidence for the Python flow walk."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from ... import constants as cs
+from ..endpoints import parse_route_decorator
+from ..io_access.extract import call_name, normalise
+from ..py.utils import annotated_arguments
+from ..utils import safe_decode_text
+from .constants import FASTAPI_BODY_FACTORIES, PY_HTTP_BODY_CHANNELS
+
+if TYPE_CHECKING:
+    from tree_sitter import Node
+
+
+def body_channel(verb: str | None, via: str) -> str:
+    if verb in cs.HTTP_WRITE_VERBS and via in PY_HTTP_BODY_CHANNELS:
+        return f"{cs.HTTP_BODY_VIA_PREFIX}{verb}"
+    return ""
+
+
+def _body_call(value: Node | None, imports: dict[str, str]) -> Node | None:
+    if value is None:
+        return None
+    if value.type == cs.TS_PY_TYPE and value.named_child_count == 1:
+        value = value.named_children[0]
+    if value.type != cs.TS_PY_CALL:
+        return None
+    return (
+        value
+        if normalise(call_name(value), imports) in FASTAPI_BODY_FACTORIES
+        else None
+    )
+
+
+def _may_embed(call: Node) -> bool:
+    # A keyed field cannot be treated as the whole payload. A dynamic
+    # embed flag or keyword expansion can select that layout at runtime.
+    arguments = call.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
+    if arguments is None:
+        return False
+    for arg in arguments.named_children:
+        if arg.type == cs.TS_PY_DICTIONARY_SPLAT:
+            return True
+        if (
+            arg.type == cs.TS_PY_KEYWORD_ARGUMENT
+            and safe_decode_text(arg.child_by_field_name(cs.FIELD_NAME)) == "embed"
+        ):
+            value = arg.child_by_field_name(cs.FIELD_VALUE)
+            if value is None or value.type not in (cs.TS_PY_FALSE, cs.TS_PY_NONE):
+                return True
+    return False
+
+
+def request_body_parameter(caller: Node, imports: dict[str, str]) -> str | None:
+    """Only an explicit, single body binding identifies the request value.
+
+    A route can take query, path, header and dependency arguments as well.
+    Two Body parameters split the payload by key, which this walk cannot see.
+    """
+    parent = caller.parent
+    if parent is None or parent.type != cs.TS_PY_DECORATED_DEFINITION:
+        return None
+    if not any(
+        child.type == cs.TS_DECORATOR
+        and parse_route_decorator(safe_decode_text(child) or "")
+        for child in parent.named_children
+    ):
+        return None
+    parameters = caller.child_by_field_name(cs.FIELD_PARAMETERS)
+    if parameters is None:
+        return None
+    body = None
+    for param in parameters.named_children:
+        annotation = param.child_by_field_name(cs.FIELD_TYPE)
+        metadata = annotated_arguments(annotation)[1:] if annotation is not None else ()
+        calls = [
+            call
+            for value in (param.child_by_field_name(cs.FIELD_VALUE), *metadata)
+            if (call := _body_call(value, imports)) is not None
+        ]
+        if not calls:
+            continue
+        if body is not None or len(calls) != 1 or _may_embed(calls[0]):
+            return None
+        name = param.child_by_field_name(cs.FIELD_NAME) or param.named_children[0]
+        if name.type != cs.TS_PY_IDENTIFIER:
+            return None
+        body = safe_decode_text(name)
+    return body

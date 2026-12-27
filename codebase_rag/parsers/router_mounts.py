@@ -1,0 +1,247 @@
+"""Resolve module-local router mounts before emitting endpoint templates.
+
+A router can be mounted after its handlers, and at several paths. Use the
+lexical binding of the receiver, including callback parameters, as its key.
+An unmounted router has one empty prefix. An unresolved mount has none.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import TYPE_CHECKING
+
+from .. import constants as cs
+from ..constants import router_mounts as rm
+from . import endpoint_routes as er
+from .endpoint_prefixes import UNKNOWN_LEAD, _decode
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from tree_sitter import Node
+
+    _Key = tuple[Node, str]
+
+
+def _parameters(function: Node) -> Iterator[Node]:
+    single = function.child_by_field_name(cs.TS_FIELD_PARAMETER)
+    if single is not None:
+        yield single
+    params = function.child_by_field_name(cs.FIELD_PARAMETERS)
+    if params is None:
+        return
+    for arg in params.named_children:
+        if arg.type == cs.TS_COMMENT:
+            continue
+        if arg.type in cs.JS_TS_TYPED_PARAMETER_TYPES:
+            arg = arg.child_by_field_name(cs.TS_FIELD_PATTERN) or arg
+        elif arg.type == cs.TS_GO_PARAMETER_DECLARATION:
+            arg = arg.child_by_field_name(cs.TS_FIELD_NAME) or arg
+        yield arg
+
+
+def _scopes(node: Node) -> Iterator[Node]:
+    while node.parent is not None:
+        node = node.parent
+        if node.type in rm.SCOPES or node.parent is None:
+            yield node
+
+
+def _member(call: Node) -> tuple[Node | None, str | None]:
+    fn = call.child_by_field_name(cs.FIELD_FUNCTION)
+    if fn is None:
+        return None, None
+    if fn.type == cs.TS_GO_SELECTOR_EXPRESSION:
+        return fn.child_by_field_name(cs.FIELD_OPERAND), _decode(
+            fn.child_by_field_name(cs.FIELD_FIELD)
+        )
+    if fn.type == cs.TS_MEMBER_EXPRESSION:
+        return fn.child_by_field_name(cs.TS_FIELD_OBJECT), _decode(
+            fn.child_by_field_name(cs.FIELD_PROPERTY)
+        )
+    return None, None
+
+
+def _prefix(arg: Node | None, go: bool) -> str | None:
+    value = er._literal_path(arg, er._GO_PATH_LITERALS if go else er._JS_PATH_LITERALS)
+    if value is None or (value and not value.startswith("/")):
+        return None
+    return value.rstrip("/")
+
+
+def _plugin_prefix(opts: Node | None) -> str | None:
+    if opts is None:
+        return ""
+    if opts.type != cs.TS_OBJECT or any(
+        child.type == cs.TS_SPREAD_ELEMENT for child in opts.named_children
+    ):
+        return None
+    path = er._object_entries(opts).get(rm.PREFIX)
+    return _prefix(path, False) if path is not None else ""
+
+
+class RouterMounts:
+    def __init__(self, go: bool) -> None:
+        self._go = go
+        self._bindings: dict[_Key, Node | None] = {}
+        self._mounts: dict[_Key, list[tuple[Node, str | None]]] = {}
+        self._pending: list[tuple[Node, str, list[Node]]] = []
+        self._cache: dict[tuple[_Key, int], tuple[str, ...]] = {}
+        self._declarations: list[Node] = []
+        self._groups = False
+
+    def observe(self, node: Node) -> None:
+        if node.type == cs.TS_CALL_EXPRESSION:
+            receiver, member = _member(node)
+            if receiver and member in (rm.GO_MOUNTS if self._go else rm.JS_MOUNTS):
+                self._pending.append((receiver, member, er._call_args(node)))
+            elif self._go and member == rm.GROUP:
+                self._groups = True
+        elif node.type in rm.DECLARATIONS:
+            self._declarations.append(node)
+
+    def _declare(self, node: Node) -> None:
+        scope = next(_scopes(node), node)
+        if node.type in rm.FUNCTIONS:
+            if node.type == cs.TS_FUNCTION_DECLARATION:
+                name = _decode(node.child_by_field_name(cs.TS_FIELD_NAME))
+                if name:
+                    self._bindings[scope, name] = node
+            for param in _parameters(node):
+                if param.type == cs.TS_PY_IDENTIFIER and (name := _decode(param)):
+                    self._bindings[node, name] = None
+        elif node.type == cs.TS_VARIABLE_DECLARATOR:
+            name = er._handler_identifier(
+                node.child_by_field_name(cs.TS_FIELD_NAME), cs.TS_PY_IDENTIFIER
+            )
+            if name:
+                self._bindings[scope, name] = node.child_by_field_name(cs.FIELD_VALUE)
+        elif node.type in (cs.TS_GO_SHORT_VAR_DECLARATION, cs.TS_GO_VAR_SPEC):
+            names, value = er._go_bound_names_and_value(node)
+            for name in names:
+                key = scope, name
+                self._bindings[key] = value
+                if len(names) == 1 and value and value.type == cs.TS_GO_CALL_EXPRESSION:
+                    receiver, method = _member(value)
+                    if receiver and method == rm.GROUP:
+                        args = er._call_args(value)
+                        self._mounts[key] = [
+                            (receiver, _prefix(args[0] if args else None, True))
+                        ]
+
+    def _key(self, ident: Node) -> _Key:
+        name = _decode(ident) or ""
+        for scope in _scopes(ident):
+            key = scope, name
+            # In a Go short declaration the new binding starts *after*
+            # its initializer: sub := sub.Group("/more") reads the outer sub.
+            value = self._bindings.get(key)
+            if (
+                self._go
+                and value
+                and value.start_byte <= ident.start_byte < value.end_byte
+            ):
+                continue
+            if key in self._bindings or scope.parent is None:
+                return key
+        return ident, name
+
+    def finish(self) -> None:
+        # Most modules contain no mount. Only resolve declarations for
+        # modules that actually need the name-to-receiver map.
+        if self._pending or self._groups:
+            for node in self._declarations:
+                self._declare(node)
+        self._declarations.clear()
+        for receiver, method, args in self._pending:
+            if not args:
+                continue
+            if method in (rm.REGISTER, rm.ROUTE):
+                if method == rm.ROUTE and len(args) != 2:
+                    continue
+                callback = args[0] if method == rm.REGISTER else args[1]
+                if callback.type == cs.TS_PY_IDENTIFIER:
+                    callback = self._bindings.get(self._key(callback))
+                if callback is None or callback.type not in rm.FUNCTIONS:
+                    continue
+                param = next(_parameters(callback), None)
+                if param is None or param.type != cs.TS_PY_IDENTIFIER:
+                    continue
+                path = (
+                    _prefix(args[0], True)
+                    if self._go
+                    else _plugin_prefix(args[1] if len(args) > 1 else None)
+                )
+                self._mounts.setdefault(self._key(param), []).append((receiver, path))
+            else:
+                # Express permits middleware between the prefix and sub-router.
+                path = _prefix(args[0], self._go) if len(args) > 1 else ""
+                for child in args[1:] if len(args) > 1 else args:
+                    if child.type == cs.TS_PY_IDENTIFIER:
+                        self._mounts.setdefault(self._key(child), []).append(
+                            (receiver, path)
+                        )
+
+    def mounted(self, receiver: Node) -> bool:
+        if receiver.type == cs.TS_GO_CALL_EXPRESSION and self._go:
+            return _member(receiver)[1] == rm.GROUP
+        return (
+            bool(self._mounts)
+            and receiver.type == cs.TS_PY_IDENTIFIER
+            and self._key(receiver) in self._mounts
+        )
+
+    def _prefixes(
+        self, receiver: Node | None, seen: frozenset[_Key] = frozenset(), depth: int = 0
+    ) -> tuple[str, ...]:
+        if depth > er._CHAIN_DEPTH_LIMIT:
+            return ()
+        if receiver is None:
+            return ("",)
+        if receiver.type == cs.TS_CALL_EXPRESSION:
+            parent, member = _member(receiver)
+            if self._go and member == rm.GROUP:
+                args = er._call_args(receiver)
+                prefix = _prefix(args[0] if args else None, True)
+                if prefix is None:
+                    return ()
+                return tuple(
+                    p + prefix for p in self._prefixes(parent, seen, depth + 1)
+                )
+            if not self._go and (
+                member == er._JS_ROUTE_CHAIN or member in er._JS_VERBS
+            ):
+                return self._prefixes(parent, seen, depth + 1)
+        if receiver.type != cs.TS_PY_IDENTIFIER or not self._mounts:
+            return ("",)
+        key = self._key(receiver)
+        if key not in self._mounts:
+            return ("",)
+        if key in seen:
+            return ()
+        if (key, depth) in self._cache:
+            return self._cache[key, depth]
+        paths: dict[str, None] = {}
+        for parent, path in self._mounts[key]:
+            if path is None:
+                continue
+            for prefix in self._prefixes(parent, seen | {key}, depth + 1):
+                paths[prefix + path] = None
+                if len(paths) > rm.MAX_PREFIXES:
+                    self._cache[key, depth] = ()
+                    return ()
+        self._cache[key, depth] = tuple(paths)
+        return self._cache[key, depth]
+
+    def apply(
+        self, call: Node, routes: list[er.RouteRegistration]
+    ) -> Iterator[er.RouteRegistration]:
+        if not routes:
+            return
+        receiver, _ = _member(call)
+        for prefix in self._prefixes(receiver):
+            for route in routes:
+                if not prefix:
+                    yield route
+                elif not route.path.startswith(UNKNOWN_LEAD):
+                    yield replace(route, path=prefix + route.path)

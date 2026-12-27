@@ -122,6 +122,7 @@ from .parsers.endpoint_prefixes import (
     imported_module_qns,
 )
 from .parsers.endpoint_routes import (
+    CONTROLLER_LANGUAGES,
     CYPHER_DELETE_MODULE_EXPOSES,
     CYPHER_MODULE_FUNCTION_STARTS,
     CYPHER_PROJECT_MODULES,
@@ -142,6 +143,7 @@ from .parsers.field_nodes import (
     add_callable_fields,
     drop_callable_fields,
 )
+from .parsers.file_routes import FileRoutes
 from .parsers.flow_access import PriorResourceFlow
 from .parsers.frontends import (
     EMITTING_FRONTENDS,
@@ -6205,6 +6207,11 @@ class GraphUpdater:
             # Kept in the cleanup above, skipped for emission (#910).
             if not self._is_test_module(path)
         }
+        file_routes = FileRoutes(self.repo_path, self.parsers)
+        for module_qn, routes in registrations.items():
+            root, language, path = modules[module_qn]
+            if language in cs.JS_TS_LANGUAGES:
+                routes.extend(file_routes.registrations(path, root))
         inline = self._inline_route_handlers(registrations)
         for module_qn, module_registrations in registrations.items():
             for registration in module_registrations:
@@ -6399,6 +6406,7 @@ class GraphUpdater:
             prefetched_php_paths=prefetched_php_paths,
         )
         engine_read = self._go_route_digests(files.values())
+        languages = ROUTE_CALL_LANGUAGES | cs.JS_TS_LANGUAGES | CONTROLLER_LANGUAGES
         out: dict[str, tuple[Node, cs.SupportedLanguage, Path]] = {}
         apart: list[str] = []
         for qn, path in files.items():
@@ -6408,7 +6416,7 @@ class GraphUpdater:
                 if path.suffix.lower() in cs.PHP_EXTENSIONS:
                     php_complete = False
                 continue
-            if entry[1] in ROUTE_CALL_LANGUAGES:
+            if entry[1] in languages:
                 out[qn] = (entry[0], entry[1], path)
         self._go_route_sources.clear()
         self._mark_unreadable_for_retry(sorted(apart))

@@ -2082,6 +2082,13 @@ KEY_CHILD_QN = "child_qn"
 KEY_BASE_QN = "base_qn"
 KEY_BASE_INDEX = "base_index"
 KEY_CLASS_QN = "class_qn"
+KEY_HTTP_METHOD = "method"
+KEY_SENDS_BODY = "sends_body"
+ENDPOINT_METHOD_ANY = "ANY"
+KEY_VIA = "via"
+FLOW_KIND_REQUEST = "request"
+HTTP_BODY_VIA_PREFIX = "body:"
+HTTP_WRITE_VERBS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 KEY_METHOD_QN = "method_qn"
 # Result columns of the location-rehydration and module-count queries. Named
 # so the readers and the eval double cannot drift apart on the spelling, which
@@ -2239,11 +2246,15 @@ FAILED_REL_ROWS_SHOWN = 10
 # Rel types where multiple semantically-distinct edges may exist between the
 # same node pair; these props join the MERGE key so parallel edges are not
 # collapsed at write time (issue #722). Props absent from a batch's rows are
-# dropped from the key at flush time, so resource-level FLOWS_TO (no `via`)
+# dropped from the key at flush time, so a resource-level FLOWS_TO without a `via`
 # dedups on its endpoints and its `scope`: one edge per function that
 # produced the flow, so each goes away with its own owner (issue #2746).
 MERGE_KEY_PROPS_BY_REL: dict[str, tuple[str, ...]] = {
     RelationshipType.FLOWS_TO.value: ("via", "kind", "scope"),
+    # One caller can PUT and DELETE the same URL. An unknown method stays
+    # on its own edge alongside those identified requests.
+    RelationshipType.READS_FROM.value: (KEY_HTTP_METHOD,),
+    RelationshipType.WRITES_TO.value: (KEY_HTTP_METHOD,),
     # One edge per call/reference/instantiation site (issue #1522); a row
     # without a site lands on the pair's site-less edge (issue #2879).
     RelationshipType.CALLS.value: (KEY_LINE, KEY_COL),

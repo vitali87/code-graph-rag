@@ -243,3 +243,144 @@ def test_handler_printing_constant_is_also_unknown(
     )
     assert result.verdict == FLOW_VERDICT_UNKNOWN
     assert result.gaps == (HANDLER,)
+
+
+_BODY_SERVER = """from typing import Annotated
+from fastapi import Body as Input, FastAPI
+
+app = FastAPI()
+
+
+@app.post("/items")
+def create_item(item: Annotated[str, Input()], verbose: bool = False):
+    value = item
+    print(value)
+"""
+
+
+@pytest.mark.parametrize(
+    ("server", "client", "sender"),
+    [
+        (_BODY_SERVER, CLIENT, "push_plain"),
+        (_BODY_SERVER.replace("Input()", "Input(embed=False)"), CLIENT, "push_plain"),
+        (
+            _BODY_SERVER.replace("print(value)", "relay(data=value)")
+            + "\ndef relay(data): show(data)\ndef show(value): print(value)\n",
+            CLIENT,
+            "push_plain",
+        ),
+        (
+            _BODY_SERVER.replace(
+                "item: Annotated[str, Input()]", "item: str = Input(...)"
+            ),
+            CLIENT_RELAY,
+            "caller",
+        ),
+    ],
+)
+def test_http_body_reaches_only_its_handler_parameter_sink(
+    ingestor: MemgraphIngestor,
+    tmp_path: Path,
+    server: str,
+    client: str,
+    sender: str,
+) -> None:
+    graph = _services(ingestor, tmp_path, server, client)
+    for source in (CLIENT_TOKEN, f"client.client.{sender}"):
+        result = flow_reachability_verdict(graph.fetch_all, "client", source, STDOUT)
+        assert result.verdict == FLOW_VERDICT_FOUND
+        assert result.path == (source, NETWORK, HANDLER, STDOUT)
+        assert result.remote_hops == ((NETWORK, HANDLER),)
+
+
+@pytest.mark.parametrize(
+    ("server", "client"),
+    [
+        (_BODY_SERVER.replace("print(value)", 'print("ok")'), CLIENT),
+        (_BODY_SERVER.replace("print(value)", "print(verbose)"), CLIENT),
+        (
+            _BODY_SERVER.replace("Input()", "Input(embed=True)"),
+            CLIENT.replace(
+                'os.getenv("CLIENT_TOKEN")',
+                '{"item": "safe", "secret": os.getenv("CLIENT_TOKEN")}',
+            ),
+        ),
+        (_BODY_SERVER.replace("Input()", "Input(embed=flag)"), CLIENT),
+        (_BODY_SERVER.replace("Input()", "Input(**options)"), CLIENT),
+        (
+            _BODY_SERVER.replace(
+                "verbose: bool = False", "second: str = Input(embed=True)"
+            ),
+            CLIENT,
+        ),
+        (
+            _BODY_SERVER.replace("verbose: bool = False", "second: str = Input(...)"),
+            CLIENT,
+        ),
+        (
+            _BODY_SERVER.replace("print(value)", "relay(value, verbose)")
+            + "\ndef relay(data, debug): print(debug)\n",
+            CLIENT,
+        ),
+        (
+            _BODY_SERVER.replace("print(value)", 'value = "ok"\n    print(value)'),
+            CLIENT,
+        ),
+        (
+            _BODY_SERVER.replace(
+                "from fastapi import Body as Input", "from other import Body as Input"
+            ),
+            CLIENT,
+        ),
+        (_BODY_SERVER, CLIENT.replace("json=", "headers=")),
+        (_BODY_SERVER, CLIENT.replace("json=", "params=")),
+        (
+            _BODY_SERVER.replace("@app.post", "@app.put"),
+            CLIENT + f'\ndef put(): requests.put("{URL}", json="unrelated")\n',
+        ),
+    ],
+)
+def test_http_request_alone_does_not_prove_a_body_flow(
+    ingestor: MemgraphIngestor, tmp_path: Path, server: str, client: str
+) -> None:
+    graph = _services(ingestor, tmp_path, server, client)
+    result = flow_reachability_verdict(graph.fetch_all, "client", CLIENT_TOKEN, STDOUT)
+    assert result.verdict != FLOW_VERDICT_FOUND
+
+
+def test_http_sender_can_supply_a_body_without_reading_a_resource(
+    ingestor: MemgraphIngestor, tmp_path: Path
+) -> None:
+    client = f'''import requests
+
+def send():
+    requests.post("{URL}", json="hello")
+
+def ping():
+    requests.post("{URL}", headers={{"X-Id": "hello"}})
+'''
+    graph = _services(ingestor, tmp_path, _BODY_SERVER, client)
+    sender = "client.client.send"
+    sent = flow_reachability_verdict(graph.fetch_all, "client", sender, STDOUT)
+    assert sent.path == (sender, NETWORK, HANDLER, STDOUT)
+    ping = flow_reachability_verdict(
+        graph.fetch_all, "client", "client.client.ping", STDOUT
+    )
+    assert ping.verdict == FLOW_VERDICT_UNKNOWN
+
+
+def test_http_headers_and_body_do_not_share_a_channel(
+    ingestor: MemgraphIngestor, tmp_path: Path
+) -> None:
+    client = f'''import os
+import requests
+
+def push():
+    session = requests.Session()
+    session.post("{URL}", headers={{"X-T": os.getenv("OTHER_TOKEN")}}, json=os.getenv("CLIENT_TOKEN"))
+'''
+    graph = _services(ingestor, tmp_path, _BODY_SERVER, client)
+    payload = flow_reachability_verdict(graph.fetch_all, "client", CLIENT_TOKEN, STDOUT)
+    assert payload.path == (CLIENT_TOKEN, NETWORK, HANDLER, STDOUT)
+    header = flow_reachability_verdict(graph.fetch_all, "client", OTHER, STDOUT)
+    assert header.verdict == FLOW_VERDICT_UNKNOWN
