@@ -5,7 +5,7 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from functools import lru_cache, wraps
+from functools import lru_cache, partial, wraps
 from pathlib import Path
 from types import MappingProxyType
 from typing import Concatenate, NamedTuple
@@ -9716,8 +9716,8 @@ class CallProcessor:
         self, ctx: _CallScanContext, node: Node, name: str
     ) -> _ScalaCallee | None:
         if not ctx.class_context or not (
-            inherited := self._resolver.scala_super_member(
-                ctx.class_context, name, None
+            found := self._resolver.scala_member(
+                ctx.class_context, name, self._scala_overload_choice(node)
             )
         ):
             return None
@@ -9726,12 +9726,12 @@ class CallProcessor:
         if scala_utils.scala_binding_at(ctx.scala_bindings, name, node.start_byte):
             return _ScalaCallee(True, None)
         local = f"{ctx.class_context}{cs.SEPARATOR_DOT}{name}"
-        kind = self._resolver.function_registry.get(local)
-        if kind == cs.NodeLabel.METHOD or (
-            kind == cs.NodeLabel.FUNCTION and scala_utils.scala_local_def(node, name)
+        if found[1] == local or (
+            self._resolver.function_registry.get(local) == cs.NodeLabel.FUNCTION
+            and scala_utils.scala_local_def(node, name)
         ):
             return None
-        return _ScalaCallee(True, inherited)
+        return _ScalaCallee(True, found)
 
     def _scala_member_call(
         self, ctx: _CallScanContext, node: Node
@@ -9758,7 +9758,12 @@ class CallProcessor:
         if is_super:
             return _ScalaCallee(
                 True,
-                self._resolver.scala_super_member(ctx.class_context, member, parent),
+                self._resolver.scala_super_member(
+                    ctx.class_context,
+                    member,
+                    parent,
+                    self._scala_overload_choice(node),
+                ),
             )
         if receiver.type in (cs.TS_SCALA_IDENTIFIER, cs.TS_SCALA_FIELD_EXPRESSION):
             if name := safe_decode_text(receiver):
@@ -9769,7 +9774,12 @@ class CallProcessor:
             return _ScalaCallee(
                 True,
                 self._resolver.resolve_scala_selection(
-                    type_name, member, ctx.module_qn, ctx.class_context, node.start_byte
+                    type_name,
+                    member,
+                    ctx.module_qn,
+                    ctx.class_context,
+                    node.start_byte,
+                    choose=self._scala_overload_choice(node),
                 ),
             )
         return _ScalaCallee(True, None)
@@ -9788,7 +9798,9 @@ class CallProcessor:
         if receiver_type is None:
             return None
         if receiver == cs.KEYWORD_SUPER:
-            return self._resolver.scala_super_member(ctx.class_context, member, None)
+            return self._resolver.scala_super_member(
+                ctx.class_context, member, None, self._scala_overload_choice(node)
+            )
         return self._resolver.resolve_scala_selection(
             receiver_type,
             member,
@@ -9797,7 +9809,30 @@ class CallProcessor:
             node.start_byte,
             object_scope=ctx.caller_qn if binding is None else None,
             called=node.type == cs.TS_SCALA_CALL_EXPRESSION,
+            choose=self._scala_overload_choice(node),
         )
+
+    def _scala_overload_choice(self, node: Node) -> Callable[[list[str]], str] | None:
+        count = call_arity(node, cs.SupportedLanguage.SCALA)
+        return None if count is None else partial(self._scala_overload, count)
+
+    def _scala_overload(self, count: int, found: list[str]) -> str:
+        """The method of `found`, listed in lookup order, `count` arguments call.
+
+        An override inherits the defaults of the method it overrides and need
+        not repeat them. So when only the overridden method seems to take the
+        call, the override is what runs.
+        """
+        refused: dict[int | None, str] = {}
+        for qn in found:
+            for variant in self._resolver.function_registry.variants(qn):
+                arity = self._overload_arity(variant)
+                if arity is None:
+                    return qn
+                if arity.accepts(count):
+                    return refused.get(arity.maximum, qn)
+                refused.setdefault(arity.maximum, qn)
+        return found[0]
 
     def _resolve_php_class_callee(
         self, ctx: _CallScanContext, call_node: Node, call_name: str
@@ -11643,11 +11678,15 @@ class CallProcessor:
         return True
 
     def _overload_accepts(self, qn: str, count: int) -> bool:
+        arity = self._overload_arity(qn)
+        return arity is None or arity.accepts(count)
+
+    def _overload_arity(self, qn: str) -> Arity | None:
         # Read only actual overloads, once per pass, and retain no syntax
         # trees. The location index also covers unchanged files on sync.
         if qn not in self._overload_arities:
             if not isinstance(self.function_locations, FunctionLocations):
-                return True
+                return None
             self._overload_arities[qn] = declared_arity(
                 qn,
                 self._resolver.function_registry.overload_signature(qn),
@@ -11655,8 +11694,7 @@ class CallProcessor:
                 self.module_qn_to_file_path,
                 self._resolver.type_inference.ast_cache,
             )
-        arity = self._overload_arities[qn]
-        return arity is None or arity.accepts(count)
+        return self._overload_arities[qn]
 
     def _emit_callee_target(
         self, ctx: _CallScanContext, callee_type: str, target_qn: str

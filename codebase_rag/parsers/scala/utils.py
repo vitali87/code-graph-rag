@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Container
+from collections.abc import Container, Iterator
 from itertools import pairwise
 
 from tree_sitter import Node
@@ -22,6 +22,8 @@ from ..utils import safe_decode_text
 # package NAME only: a `package a { ... }` clause holds its whole body.
 _NOT_MENTIONS = frozenset({cs.TS_SCALA_IMPORT_DECLARATION, "package_identifier"})
 _MENTION_TYPES = frozenset({cs.TS_SCALA_IDENTIFIER, cs.TS_SCALA_TYPE_IDENTIFIER})
+# The children of a def, a lambda and a `for` that name what they bind.
+_BINDER_LISTS = frozenset({cs.FIELD_PARAMETERS, "bindings", "enumerators"})
 
 
 def _dotted_name(node: Node | None) -> str | None:
@@ -452,13 +454,38 @@ def scala_bindings(caller_node: Node) -> dict[str, list[ScalaBinding]]:
                 bindings.setdefault(binding.name, []).append(binding)
                 qualified = f"{cs.SCALA_THIS}{cs.SEPARATOR_DOT}{binding.name}"
                 bindings.setdefault(qualified, []).append(binding)
-    stack = [caller_node]
+    for binding in (*_captured_bindings(caller_node), *_bindings_in(caller_node)):
+        bindings.setdefault(binding.name, []).append(binding)
+    return bindings
+
+
+def _bindings_in(root: Node) -> Iterator[ScalaBinding]:
+    stack = [root]
     while stack:
         node = stack.pop()
         stack.extend(node.children)
         if (binding := _binding(node)) is not None:
-            bindings.setdefault(binding.name, []).append(binding)
-    return bindings
+            yield binding
+
+
+def _captured_bindings(caller_node: Node) -> Iterator[ScalaBinding]:
+    # What a nested def sees of the code around it, up to the class body: the
+    # parameters, patterns and vals of each enclosing def, lambda, `case` and
+    # `for`. Each hides a field of its name. Sibling bodies are not read.
+    inner, outer = caller_node, caller_node.parent
+    while outer is not None and outer.type != cs.TS_SCALA_TEMPLATE_BODY:
+        if (binding := _binding(outer)) is not None:
+            yield binding
+        pattern = outer.child_by_field_name(cs.TS_FIELD_PATTERN)
+        for child in outer.named_children:
+            if child.id == inner.id:
+                continue
+            if child.type in cs.SCALA_BINDING_DEFINITIONS:
+                if (binding := _binding(child)) is not None:
+                    yield binding
+            elif child.type in _BINDER_LISTS or child == pattern:
+                yield from _bindings_in(child)
+        inner, outer = outer, outer.parent
 
 
 def scala_local_def(node: Node, name: str) -> bool:

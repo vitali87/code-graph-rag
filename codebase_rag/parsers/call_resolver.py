@@ -5,7 +5,7 @@ import bisect
 import re
 import sys
 from collections import defaultdict, deque
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -11048,13 +11048,16 @@ class CallResolver:
         return result
 
     def scala_companion_callable(
-        self, companion_qn: str, member: str
+        self,
+        companion_qn: str,
+        member: str,
+        choose: Callable[[list[str]], str] | None = None,
     ) -> tuple[str, str] | None:
         # Nested constructors and methods can both be called through an object.
         qualified = f"{companion_qn}{cs.SEPARATOR_DOT}{member}"
         if self.function_registry.get(qualified) == NodeType.CLASS:
             return cs.NodeLabel.CLASS, qualified
-        return self.scala_member(companion_qn, member)
+        return self.scala_member(companion_qn, member, choose)
 
     def resolve_scala_selection(
         self,
@@ -11066,6 +11069,7 @@ class CallResolver:
         *,
         object_scope: str | None = None,
         called: bool = False,
+        choose: Callable[[list[str]], str] | None = None,
     ) -> tuple[str, str] | None:
         """Resolve a Scala selection with or without an argument list.
 
@@ -11082,35 +11086,92 @@ class CallResolver:
                 receiver_type, module_qn, position, object_scope
             )
             if called and class_qn and class_qn.endswith(cs.SCALA_COMPANION_SUFFIX):
-                return self.scala_companion_callable(class_qn, member)
+                return self.scala_companion_callable(class_qn, member, choose)
         elif self.function_registry.get(receiver_type) == NodeType.CLASS:
             class_qn = receiver_type
         else:
             class_qn = self.scala_class_qn(receiver_type, module_qn, position)
         if class_qn is None:
             return None
-        return self.scala_member(class_qn, member)
+        return self.scala_member(class_qn, member, choose)
 
-    def scala_member(self, class_qn: str, member: str) -> tuple[str, str] | None:
-        qualified = f"{class_qn}{cs.SEPARATOR_DOT}{member}"
-        if self.function_registry.get(qualified) == NodeType.METHOD:
-            return cs.NodeLabel.METHOD, qualified
-        return self.scala_super_member(class_qn, member, None)
+    def scala_member(
+        self,
+        class_qn: str,
+        member: str,
+        choose: Callable[[list[str]], str] | None = None,
+    ) -> tuple[str, str] | None:
+        """The method `member` names on an instance of `class_qn`.
+
+        `choose` picks by the call's arguments among the methods found, listed
+        in lookup order: what each parent defines are overloads of one another,
+        so the first one found need not be the one called.
+        """
+        return self._scala_first_member(
+            self._scala_linearization(class_qn), member, choose
+        )
 
     def scala_super_member(
-        self, class_qn: str | None, member: str, parent: str | None
+        self,
+        class_qn: str | None,
+        member: str,
+        parent: str | None,
+        choose: Callable[[list[str]], str] | None = None,
     ) -> tuple[str, str] | None:
         if not class_qn:
             return None
-        # Scala mixes in the rightmost parent last. A qualified super
-        # selects one direct parent and cannot fall back to another.
-        for base in reversed(self.class_inheritance.get(class_qn, [])):
-            if parent and base.rpartition(cs.SEPARATOR_DOT)[2] != parent:
+        if parent is None:
+            owners = self._scala_linearization(class_qn)[1:]
+        else:
+            # A qualified super selects one direct parent and cannot fall
+            # back to another.
+            owners = next(
+                (
+                    self._scala_linearization(base)
+                    for base in self.class_inheritance.get(class_qn, [])
+                    if base.rpartition(cs.SEPARATOR_DOT)[2] == parent
+                ),
+                [],
+            )
+        return self._scala_first_member(owners, member, choose)
+
+    def _scala_linearization(self, class_qn: str) -> list[str]:
+        # The class, then its ancestors in the order Scala searches them: the
+        # rightmost parent first, and an ancestor two parents share after both
+        # of them, since either may override it. That is a post-order walk
+        # over the parents as written, read backwards.
+        order: list[str] = []
+        seen = {class_qn}
+        stack = [(class_qn, iter(self.class_inheritance.get(class_qn, ())))]
+        while stack:
+            current, bases = stack[-1]
+            base = next((b for b in bases if b not in seen), None)
+            if base is None:
+                order.append(current)
+                stack.pop()
                 continue
-            found = self._try_resolve_method(base, member)
-            if found and found[0] == NodeType.METHOD:
-                return found
-        return None
+            seen.add(base)
+            stack.append((base, iter(self.class_inheritance.get(base, ()))))
+        order.reverse()
+        return order
+
+    def _scala_first_member(
+        self,
+        owners: list[str],
+        member: str,
+        choose: Callable[[list[str]], str] | None,
+    ) -> tuple[str, str] | None:
+        found = [
+            qn
+            for owner in owners
+            if self.function_registry.get(qn := f"{owner}{cs.SEPARATOR_DOT}{member}")
+            == NodeType.METHOD
+        ]
+        if not found:
+            return None
+        if choose is None or len(found) == 1:
+            return cs.NodeLabel.METHOD, found[0]
+        return cs.NodeLabel.METHOD, choose(found)
 
     def scala_object_qn(
         self, name: str, module_qn: str, position: int, scope: str
