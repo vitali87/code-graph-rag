@@ -141,7 +141,7 @@ from .constants import (
     VIA_RETURN,
     FlowKind,
 )
-from .http_body import body_channel, request_body_parameter, sent_body
+from .http_body import body_channel, request_body_parameter, sent_request
 
 _BUILTIN_QN_PREFIX = f"{cs.BUILTIN_PREFIX}{cs.SEPARATOR_DOT}"
 # The Dart `=` assignment token node type (no dedicated constant); the flow walk
@@ -364,8 +364,9 @@ def _merge_taint(a: Taint, b: Taint) -> Taint:
 # Live taint state threaded through the walk: variable -> its Taint.
 type _TaintMap = dict[str, Taint]
 # (function, parameter) -> what its value reaches: the sink's kind and
-# identity, and the channel it enters by (`body:PUT`), or "".
-type _ParamSinks = dict[tuple[str, str], set[tuple[ResourceKind, str, str]]]
+# identity, the channel it enters by (`body:PUT`) and the verb of the request
+# that carries it, in its body or not. Either of the last two may be "".
+type _ParamSinks = dict[tuple[str, str], set[tuple[ResourceKind, str, str, str]]]
 # Python handle bindings ride the taint map under a non-identifier prefix so
 # branch copies and MAY joins preserve path-sensitive handles automatically.
 _PY_HANDLE_KEY = "<handle>"
@@ -2556,6 +2557,7 @@ class FlowProcessor:
         identity: str,
         caller_qn: str,
         via: str = "",
+        verb: str | None = None,
     ) -> None:
         # A tainted value reaching a write sink: emit resolved origins now, defer
         # pending callee returns to the fixpoint.
@@ -2568,7 +2570,7 @@ class FlowProcessor:
         # A parameter reaching the sink is a parameter-to-sink
         # summary (issue #1169), composed at finalize like the _js_call branch.
         for pname in taint.params:
-            self._param_sinks[(caller_qn, pname)].add((kind, identity, via))
+            self._param_sinks[(caller_qn, pname)].add((kind, identity, via, verb or ""))
 
     def _flow_macro(self, node: Node, tainted: _TaintMap, jc: _JsCtx) -> None:
         # A Rust macro sink (`println!(secret)`) writes STDOUT (identity <dynamic>,
@@ -3879,6 +3881,7 @@ class FlowProcessor:
                     binding.identity,
                     ctx.caller_qn,
                     body_channel(verb, via),
+                    verb,
                 )
         return bool(writes)
 
@@ -3981,7 +3984,7 @@ class FlowProcessor:
         for kind, dst_identity in targets:
             for taint, channel in data_taints:
                 self._emit_taint_to_sink(
-                    taint, kind, dst_identity, ctx.caller_qn, channel
+                    taint, kind, dst_identity, ctx.caller_qn, channel, verb
                 )
 
     def _write_sink_targets(
@@ -4373,7 +4376,13 @@ class FlowProcessor:
                 if param is not None
                 for sink in self._param_sinks.get((qn, param), ())
             }
-            for kind, identity, channel in sorted(sinks):
+            # One edge per request, whether the value is in its body, beside
+            # it or both.
+            in_body: dict[tuple[ResourceKind, str, str], bool] = {}
+            for kind, identity, channel, verb in sorted(sinks):
+                sent = (kind, identity, verb)
+                in_body[sent] = in_body.get(sent, False) or bool(channel)
+            for (kind, identity, verb), sends_body in in_body.items():
                 dst = self._ensure_resource(kind, identity)
                 self.ingestor.ensure_relationship_batch(
                     caller_spec,
@@ -4382,7 +4391,7 @@ class FlowProcessor:
                     properties={
                         KEY_KIND: FlowKind.REQUEST.value,
                         KEY_VIA: name,
-                        **sent_body(channel),
+                        **sent_request(verb, sends_body),
                     },
                 )
 
@@ -4533,8 +4542,11 @@ class FlowProcessor:
             through = self._param_chain(callee_qn, via, handoffs) | self._return_chain(
                 arg_taint.pending
             )
+            entered = {
+                (kind, identity, channel) for kind, identity, channel, _ in reached
+            }
             for origin in origins:
-                for sink_kind, sink_identity, channel in reached:
+                for sink_kind, sink_identity, channel in entered:
                     self._compose_flow(
                         origin, sink_kind, sink_identity, scope, through, channel
                     )

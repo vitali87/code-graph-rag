@@ -487,6 +487,39 @@ def test_a_capture_another_sync_replaced_gets_a_new_updater(
     assert not handler._needs_full_rebuild
 
 
+def test_an_updater_that_cannot_be_built_is_built_by_the_next_change(
+    defex: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, handler = _start_watcher(defex, monkeypatch)
+    outdated = handler.updater
+    rules = handler._ignore_rules
+    assert rules is not None
+    out_go = defex / "pkg" / "out" / "out.go"
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            outdated,
+            "_require_current_capture",
+            lambda: (_ for _ in ()).throw(CaptureChangedError("capture changed")),
+        )
+        patched.setattr(
+            rules,
+            "build_updater",
+            lambda: (_ for _ in ()).throw(RuntimeError("settings unavailable")),
+        )
+        out_go.write_text(out_go.read_text() + 'func Edited() string { return "e" }\n')
+        handler.dispatch(FileModifiedEvent(str(out_go)))
+        assert handler._needs_full_rebuild
+        # A rebuild by the outdated updater would settle nothing.
+        handler.dispatch(FileModifiedEvent(str(out_go)))
+        assert handler._needs_full_rebuild
+        assert "defex.pkg.out.out.Edited" not in _functions(store)
+
+    handler.dispatch(FileModifiedEvent(str(out_go)))
+    assert handler.updater is not outdated
+    assert not handler._needs_full_rebuild
+    assert "defex.pkg.out.out.Edited" in _functions(store)
+
+
 def test_rules_change_rebuild_flag_transitions(tmp_path: Path) -> None:
     class _ChangedRules:
         def __init__(self, repo: Path, built: MagicMock) -> None:

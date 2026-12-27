@@ -66,6 +66,10 @@ RETURN DISTINCT f.qualified_name AS source, b.qualified_name AS target,
 """
 
 _RESOURCE_QN_PREFIX = cs.RESOURCE_QN_FORMAT.partition("{")[0]
+_NETWORK_QN_PREFIX = cs.RESOURCE_QN_FORMAT.format(kind="NETWORK", identity="")
+# The verb of a request whose flow names none: only a route that takes every
+# verb is sure to take it.
+_UNNAMED_VERB = "?"
 
 # Inline `mod` blocks mint Module nodes with synthetic inline paths and no
 # coverage property of their own; their coverage IS their file module's, so
@@ -103,7 +107,10 @@ class _Step(NamedTuple):
     project: str
     # A request body and an arbitrary write to the same URL are distinct
     # visits. Only the former can continue through a handler parameter.
-    body_method: str = ""
+    in_body: bool = False
+    # The verb the value is sent with, where the flow says. It enters only
+    # the handlers of that verb.
+    method: str = ""
 
 
 @dataclass(slots=True)
@@ -362,12 +369,12 @@ def _resource_successors(
         project = (
             current.project if _is_resource(target) else _project_of(target, projects)
         )
-        method = current.body_method
+        method = current.method
         if method:
             routes = graph.routes.get((current.qn, target), ())
             if method not in routes and cs.ENDPOINT_METHOD_ANY not in routes:
                 continue
-        out.append(_Step(target, project, method))
+        out.append(_Step(target, project, current.in_body, method))
     out.extend(graph.owned.get((current.project, current.qn), ()))
     return out
 
@@ -385,7 +392,7 @@ def _successors(
     # Only a body carried through a matching HTTP route can enter the
     # handler's request-parameter flows. Other writes may be unrelated.
     out: list[_Step] = []
-    if current.body_method:
+    if current.in_body:
         out.extend(graph.request_sinks.get(qn, ()))
     if _is_resource(source_qn):
         return out
@@ -432,16 +439,22 @@ def _load_project(
         _add_edges(graph, fetch_all(query, params), project, projects, every_write)
 
 
-def _body_method(row: ResultRow) -> str:
+def _sent(row: ResultRow, target: str) -> tuple[bool, str]:
+    """Whether the row's value is in a request body, and the request's verb."""
     # A function can post a literal. A resource value can continue only
     # when its own flow (not just the surrounding call) carries the body.
     method = row.get(cs.KEY_HTTP_METHOD)
     if row.get(cs.KEY_SENDS_BODY) is True and isinstance(method, str):
-        return method
+        return True, method
     via = row.get(cs.KEY_VIA)
     if isinstance(via, str) and via.startswith(cs.HTTP_BODY_VIA_PREFIX):
-        return via.removeprefix(cs.HTTP_BODY_VIA_PREFIX)
-    return ""
+        return True, via.removeprefix(cs.HTTP_BODY_VIA_PREFIX)
+    if row.get(cs.KEY_KIND) == cs.FLOW_KIND_REQUEST and target.startswith(
+        _NETWORK_QN_PREFIX
+    ):
+        # A value sent on beside the body still goes with one verb.
+        return False, method if isinstance(method, str) else _UNNAMED_VERB
+    return False, ""
 
 
 def _add_write(graph: _FlowGraph, row: ResultRow, source: str, step: _Step) -> None:
@@ -467,17 +480,17 @@ def _add_edges(
         if not isinstance(source, str) or not isinstance(target, str):
             continue
         scope = row.get("scope")
-        method = _body_method(row)
+        sent = _sent(row, target)
         if isinstance(scope, str):
             if _project_of(scope, projects) == project:
                 graph.owned.setdefault((project, source), []).append(
-                    _Step(target, project, method)
+                    _Step(target, project, *sent)
                 )
         elif not _is_resource(target) or _is_resource(source):
             graph.shared.setdefault(source, []).append(target)
         elif every_write or _project_of(source, projects) == project:
             _add_write(
-                graph, row, source, _Step(target, _project_of(source, projects), method)
+                graph, row, source, _Step(target, _project_of(source, projects), *sent)
             )
 
 

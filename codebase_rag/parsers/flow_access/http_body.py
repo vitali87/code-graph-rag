@@ -23,15 +23,15 @@ def body_channel(verb: str | None, via: str) -> str:
     return ""
 
 
-def sent_body(channel: str) -> PropertyDict:
-    """What a request flow records of the body it is sent on in, if any.
+def sent_request(verb: str, in_body: bool) -> PropertyDict:
+    """What a request flow records of the request the value is sent on in.
 
     Its `via` already names the handler's parameter.
     """
-    method = channel.removeprefix(cs.HTTP_BODY_VIA_PREFIX)
-    if not method or method == channel:
-        return {}
-    return {cs.KEY_HTTP_METHOD: method, cs.KEY_SENDS_BODY: True}
+    props: PropertyDict = {cs.KEY_HTTP_METHOD: verb} if verb else {}
+    if in_body:
+        props[cs.KEY_SENDS_BODY] = True
+    return props
 
 
 def _body_call(value: Node | None, imports: dict[str, str]) -> Node | None:

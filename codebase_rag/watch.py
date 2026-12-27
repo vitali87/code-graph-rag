@@ -275,6 +275,10 @@ class CodeChangeEventHandler(FileSystemEventHandler):
         # next change re-indexes the whole repository before touching it
         # (issue #1681).
         self._needs_full_rebuild = False
+        # Set while `updater` holds settings the project no longer has: the
+        # ignore rules or the capture selection moved on, and no updater for
+        # the new ones is built yet.
+        self._updater_outdated = False
         # How many times in a row each file, by its path from the root, was
         # queued again after a re-ingest deferred it (`_requeue_deferred`),
         # and the change each retry waits with, by the debounce's key.
@@ -323,6 +327,7 @@ class CodeChangeEventHandler(FileSystemEventHandler):
         """
         logger.warning(notice)
         try:
+            self._replace_outdated_updater()
             self._full_run(force=True)
         except Exception as exc:  # noqa: BLE001
             logger.error(
@@ -474,13 +479,13 @@ class CodeChangeEventHandler(FileSystemEventHandler):
             logger.info(
                 "Ignore rules changed (.cgrignore, .gitignore or the files git tracks); re-syncing the graph under the new rules."
             )
-            self.updater = rules.build_updater()
+            self._updater_outdated = True
             if self._needs_full_rebuild:
                 self._rebuild_after_failure()
                 return
             self._resync("ignore rules")
 
-    def _sync_under_new_capture(self, rules: IgnoreRules) -> None:
+    def _sync_under_new_capture(self) -> None:
         """Sync a change with an updater for the capture another sync saved.
 
         That sync read every file under its selection, so an incremental run
@@ -489,12 +494,24 @@ class CodeChangeEventHandler(FileSystemEventHandler):
         logger.info(
             "Another sync changed which relationships the project captures; applying this change under the new selection."
         )
-        self.updater = rules.build_updater()
+        self._updater_outdated = True
         self._resync("capture selection")
 
+    def _replace_outdated_updater(self) -> None:
+        """Build an updater for the current settings where the last is outdated.
+
+        Building one reads the project's saved settings, which can fail. The
+        flag then stays set, so the next rebuild builds it first instead of
+        running the outdated one.
+        """
+        if self._updater_outdated and self._ignore_rules is not None:
+            self.updater = self._ignore_rules.build_updater()
+            self._updater_outdated = False
+
     def _resync(self, changed: str) -> None:
-        """Run the new updater over the checkout after a setting changed."""
+        """Run a new updater over the checkout after a setting changed."""
         try:
+            self._replace_outdated_updater()
             self._full_run()
         except Exception as exc:  # noqa: BLE001
             # Must not escape the watchdog callback; the next change
@@ -724,7 +741,7 @@ class CodeChangeEventHandler(FileSystemEventHandler):
                 self._rebuild_unfinished_sync()
                 return
             if isinstance(exc, CaptureChangedError) and self._ignore_rules is not None:
-                self._sync_under_new_capture(self._ignore_rules)
+                self._sync_under_new_capture()
                 return
             logger.warning(f"Re-ingest refused for {path}: {exc}")
             return
