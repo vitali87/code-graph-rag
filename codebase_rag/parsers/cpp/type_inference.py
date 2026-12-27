@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
+from functools import lru_cache
 from typing import NamedTuple
 
 from tree_sitter import Node
@@ -41,7 +42,9 @@ _TYPE_ALIAS_DECLARATIONS = frozenset(
 )
 
 
-def _scope_declarations(scope: Node | None) -> list[tuple[Node, int]]:
+# Each kind of declaration is read by a walk of its own over one function.
+@lru_cache(maxsize=2)
+def _scope_declarations(scope: Node | None) -> tuple[tuple[Node, int], ...]:
     # Every node under `scope` outside the nested scopes (lambdas, local
     # classes, nested functions) it holds, with the end byte of the innermost
     # block it sits in: a local is visible from its declaration to there.
@@ -60,7 +63,7 @@ def _scope_declarations(scope: Node | None) -> list[tuple[Node, int]]:
             if child.type not in cs.CPP_NESTED_SCOPE_NODE_TYPES:
                 found.append((child, block_end))
                 pending.append((child, block_end))
-    return found
+    return tuple(found)
 
 
 class _VisibleTypes:
@@ -149,7 +152,7 @@ def pointer_declaration(statement: Node) -> tuple[int, str] | None:
     return None
 
 
-def _lambda_values(declarations: list[tuple[Node, int]]) -> dict[int, Node]:
+def _lambda_values(declarations: Sequence[tuple[Node, int]]) -> dict[int, Node]:
     """Each lambda a declarator is initialized with, by where its name ends."""
     lambdas: dict[int, Node] = {}
     for node, _ in declarations:
@@ -687,7 +690,7 @@ class CppTypeInferenceEngine:
             if fields
             and members is not None
             and members.type == cs.TS_CPP_FIELD_DECLARATION_LIST
-            else []
+            else ()
         )
         scopes = [(*whole, name, q) for _, _, name, q in self._declared_names(params)]
         hidden = {scope[2] for scope in scopes}
@@ -766,7 +769,7 @@ class CppTypeInferenceEngine:
 
     @staticmethod
     def _end_at_writes(
-        declarations: list[tuple[Node, int]],
+        declarations: Sequence[tuple[Node, int]],
         bindings: dict[str, list[tuple[int, int, Node | None]]],
     ) -> None:
         # `cb = [] { ... };` replaces what `cb` holds to the end of the block
@@ -798,7 +801,7 @@ class CppTypeInferenceEngine:
             bindings[name].append(window)
 
     def _declared_names(
-        self, declarations: list[tuple[Node, int]]
+        self, declarations: Sequence[tuple[Node, int]]
     ) -> Iterator[tuple[int, int, str, bool]]:
         # (declarator end, block end, name, whether its declared type is
         # spelled qualified) for each name the declarations introduce.

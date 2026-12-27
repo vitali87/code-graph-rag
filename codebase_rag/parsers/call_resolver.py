@@ -114,6 +114,8 @@ _RustBlockScope = tuple[
 ]
 _SEARCH_NAME_CACHE: dict[str, str] = {}
 _CHAINED_METHOD_PATTERN = re.compile(r"\.([^.()]+)$")
+# How many files' reachable headers are remembered at once.
+_CPP_UNITS_KEPT = 512
 # A namespace alias, an inline namespace, a using-directive or -declaration.
 _CPP_NAMESPACE_BINDING = re.compile(
     rb"\bnamespace\s+\w+\s*=|\binline\s+namespace\b"
@@ -1073,7 +1075,7 @@ class CallResolver:
         return visible_candidates(
             candidates,
             module_qn,
-            self.import_processor,
+            self._cpp_unit,
             self.type_inference.module_qn_to_file_path,
         )
 
@@ -2753,7 +2755,7 @@ class CallResolver:
         # Prefer the current file, then included headers, to other programs.
         if local := matches.get(module_qn):
             return next(iter(local)) if len(local) == 1 else None
-        visible = matches.keys() & include_closure(self.import_processor, module_qn)
+        visible = matches.keys() & self._cpp_unit(module_qn)
         choices = {qn for key in visible or matches.keys() for qn in matches[key]}
         return next(iter(choices)) if len(choices) == 1 else None
 
@@ -2926,11 +2928,14 @@ class CallResolver:
 
     def _cpp_unit(self, module_qn: str) -> set[str]:
         # The file and every header it includes.
-        if module_qn not in self._cpp_headers:
-            self._cpp_headers[module_qn] = include_closure(
-                self.import_processor, module_qn
-            )
-        return self._cpp_headers[module_qn]
+        if (unit := self._cpp_headers.get(module_qn)) is None:
+            # The calls of one file follow one another, so a large project
+            # need not keep every file's headers.
+            if len(self._cpp_headers) >= _CPP_UNITS_KEPT:
+                self._cpp_headers.clear()
+            unit = include_closure(self.import_processor, module_qn)
+            self._cpp_headers[module_qn] = unit
+        return unit
 
     def _cpp_header_bindings(self, header: str) -> tuple[NamespaceBinding, ...]:
         if (known := self._cpp_header_names.get(header)) is None:
@@ -10370,7 +10375,7 @@ class CallResolver:
         }
         if not private:
             return candidates
-        units = include_closure(self.import_processor, module_qn)
+        units = self._cpp_unit(module_qn)
         if any(unit not in units for unit in private.values()):
             # A header is compiled inside each file that includes it: a
             # `wrap()` in util.h may call the `static helper()` main.c
@@ -10408,11 +10413,7 @@ class CallResolver:
                 if includer not in units:
                     units.add(includer)
                     pending.append(includer)
-        reach = frozenset(
-            reached
-            for unit in units
-            for reached in include_closure(self.import_processor, unit)
-        )
+        reach = frozenset(reached for unit in units for reached in self._cpp_unit(unit))
         self._c_unit_reach_cache[module_qn] = reach
         return reach
 
@@ -13396,12 +13397,7 @@ class CallResolver:
         if not matches:
             return None
         if self._module_language(module_qn) in cs.C_FAMILY_LANGUAGES:
-            visible = visible_candidates(
-                matches,
-                module_qn,
-                self.import_processor,
-                self.type_inference.module_qn_to_file_path,
-            )
+            visible = self._cpp_visible(matches, module_qn)
             return visible[0] if len(visible) == 1 else None
         matches.sort(key=lambda qn: (len(qn), qn))
         return matches[0]

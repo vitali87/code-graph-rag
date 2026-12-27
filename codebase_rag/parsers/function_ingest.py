@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from collections.abc import Iterator, Mapping
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
@@ -882,7 +883,7 @@ class FunctionIngestMixin:
         candidates = visible_candidates(
             list(self._cpp_classes_ending_with(class_name_normalized, exclude_qn)),
             module_qn,
-            self.import_processor,
+            partial(include_closure, self.import_processor),
             self.module_qn_to_file_path,
         )
         if len(candidates) == 1:
@@ -940,7 +941,7 @@ class FunctionIngestMixin:
             matches = visible_candidates(
                 list(self._cpp_classes_ending_with(candidate)),
                 module_qn,
-                self.import_processor,
+                partial(include_closure, self.import_processor),
                 self.module_qn_to_file_path,
             )
             for class_qn in matches:
@@ -988,7 +989,7 @@ class FunctionIngestMixin:
                 matches = visible_candidates(
                     found[path],
                     module_qn,
-                    self.import_processor,
+                    partial(include_closure, self.import_processor),
                     self.module_qn_to_file_path,
                 )
                 return matches[0] if len(matches) == 1 else None
