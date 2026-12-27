@@ -5367,18 +5367,18 @@ class CallResolver:
         targets: set[str] = set()
         spellings = [trait] if trait is not None else bounds[owner]
         for spelling in spellings:
-            bound = self._rust_associated_type(spelling, module, caller)
+            bound = self._rust_associated_type(
+                spelling, module, caller, declared=trait is None
+            )
             if not bound:
                 continue
             if trait is not None and owner not in bounds:
                 concrete = (
-                    class_context
+                    self._rust_self_types(caller, class_context)
                     if owner == cs.RS_SELF_TYPE
-                    else self._rust_associated_type(owner, module, caller)
+                    else {self._rust_self_type(owner, module, caller)}
                 )
-                if concrete and (
-                    methods := self._rust_qualified_impl(concrete, bound, item)
-                ):
+                if methods := self._rust_qualified_impl(concrete, bound, item):
                     return methods
             if registry.get(bound) != NodeType.INTERFACE:
                 continue
@@ -5394,12 +5394,21 @@ class CallResolver:
         return sorted(targets)
 
     def _rust_associated_type(
-        self, path: str, module: str, caller: str | None = None
+        self,
+        path: str,
+        module: str,
+        caller: str | None = None,
+        *,
+        declared: bool = False,
     ) -> str | None:
+        """What a type or trait path names in `caller`; with `declared`, in
+        the caller's signature, which a `use` in its body does not reach."""
         if caller:
             scoped = (
                 self._rust_inline_path_type(path, module, caller)
                 if cs.SEPARATOR_DOUBLE_COLON in path
+                else self._rust_signature_type(path, module, caller)
+                if declared
                 else self._rust_scoped_type(path, module, caller)
             )
             if scoped is not None:
@@ -5410,26 +5419,76 @@ class CallResolver:
             path if path in cs.RS_PRELUDE_NAMES else None
         )
 
-    def _rust_qualified_impl(self, concrete: str, trait: str, item: str) -> list[str]:
+    def _rust_signature_type(self, name: str, module: str, caller: str) -> str | None:
+        effective = self.rust_function_modules.get(caller, module)
+        for scope in self._rust_enclosing_scopes(module, caller):
+            # A function in another's body sees the outer body's `use`.
+            uses = self.import_processor.rust_fn_scope_imports.get(scope, {})
+            if (target := uses.get(name)) is not None:
+                return self._rust_scoped_use_type(target, effective, module)
+        return self._rust_enclosing_scope_type(name, module, caller, effective)
+
+    def _rust_self_type(
+        self,
+        path: str,
+        module: str,
+        caller: str | None = None,
+        parameters: frozenset[str] = frozenset(),
+    ) -> str | tuple[str, ...] | None:
+        """The type a path names; an array or tuple as its tokens, each name
+        in them as the type it names."""
+        if path[:1] not in ("(", "["):
+            return self._rust_associated_type(path, module, caller)
+        return tuple(
+            token
+            if token in parameters or not token[0].isidentifier()
+            else self._rust_associated_type(token, module, caller) or token
+            for token in rs_utils.type_tokens(path)
+        )
+
+    def _rust_self_types(
+        self, caller: str, class_context: str | None
+    ) -> set[str | tuple[str, ...] | None]:
+        # `impl Thing` beside a `use` of Thing registers under its own
+        # module, so the type is read from the block's written path.
+        written = self.import_processor.rust_impl_self_paths
+        paths = written.get(caller) or written.get(class_context or "")
+        if class_context is None or not paths:
+            return {class_context}
+        module = class_context.rpartition(cs.SEPARATOR_DOT)[0]
+        return {self._rust_self_type(path, module) for path in paths}
+
+    def _rust_qualified_impl(
+        self, concrete: set[str | tuple[str, ...] | None], trait: str, item: str
+    ) -> list[str]:
         # An inherent method or a second trait's override can share the
         # same owner AND method name. Match both paths on each impl, even
         # for methods in a different module, before considering a default.
+        concrete = concrete - {None}
+        if not concrete:
+            return []
         registry = self.function_registry
-        paths = self.import_processor.rust_impl_trait_paths
+        imports = self.import_processor
         targets: set[str] = set()
         for qn in registry.find_ending_with(item):
             owner = qn.rpartition(cs.SEPARATOR_DOT)[0]
             module = owner.rpartition(cs.SEPARATOR_DOT)[0]
             for variant in registry.variants(qn):
-                if (
-                    (written := paths.get(variant))
-                    and self._rust_associated_type(written, module) == trait
-                    and any(
-                        self._rust_associated_type(path, module) == concrete
-                        for path in self.import_processor.rust_impl_self_paths.get(
-                            variant, ()
-                        )
+                written = imports.rust_impl_trait_paths.get(variant)
+                if not written or self._rust_associated_type(written, module) != trait:
+                    continue
+                parameters = imports.rust_impl_parameters.get(variant, frozenset())
+                if any(
+                    impl == own
+                    or (
+                        parameters
+                        and isinstance(impl, tuple)
+                        and isinstance(own, tuple)
+                        and rs_utils.aggregate_matches(impl, own, parameters)
                     )
+                    for path in imports.rust_impl_self_paths.get(variant, ())
+                    if (impl := self._rust_self_type(path, module, None, parameters))
+                    for own in concrete
                 ):
                     targets.add(variant)
         return sorted(targets)

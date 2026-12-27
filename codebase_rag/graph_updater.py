@@ -1598,6 +1598,8 @@ def _captured_includers(rows: Iterable[ResultRow]) -> dict[str, set[str]]:
 
 # Where a quoted include's path splits into the segments it resolves by.
 _INCLUDE_PATH_SEPARATORS = re.compile('["/\\\\]')
+# The item of `<Type as Trait>::item`, in code and in macro arguments.
+_RUST_TRAIT_ITEM = re.compile(r"\bas\b[^;{}]{0,500}?>\s*::\s*((?:r#)?\w+)")
 
 
 def _project_root_for_single_file(target: Path) -> Path:
@@ -5118,7 +5120,9 @@ class GraphUpdater:
         # A block away from its type needs its written self path. Even a
         # local block needs its trait path for operator syntax: a method
         # named add might be inherent, or one of several Add impls.
+        # The same goes for one a re-parsed file names with its trait.
         modules: set[str] = set()
+        qualified: set[str] | None = None
         rehydrated = self.factory.definition_processor.rehydrated_definition_paths
         for qn, path in rehydrated.items():
             if (
@@ -5127,9 +5131,29 @@ class GraphUpdater:
             ):
                 continue
             owner, _, method = _natural_qn(qn).rpartition(cs.SEPARATOR_DOT)
-            if owner not in self.function_registry or method in cs.RS_OPERATOR_METHODS:
+            if qualified is None:
+                qualified = self._rust_trait_qualified_items()
+            if (
+                owner not in self.function_registry
+                or method in cs.RS_OPERATOR_METHODS
+                or method in qualified
+            ):
                 modules.add(self._recorded_module_qn(path))
         return modules
+
+    def _rust_trait_qualified_items(self) -> set[str]:
+        """The items the re-parsed Rust files call as `<Type as Trait>::item`."""
+        items: set[str] = set()
+        module_paths = self.factory.definition_processor.module_qn_to_file_path
+        for module_qn in self.factory.import_processor.import_mapping:
+            path = module_paths.get(module_qn)
+            if path is None or path.suffix != cs.EXT_RS:
+                continue
+            if (entry := self.ast_cache.load(path)) and (source := entry[0].text):
+                items.update(
+                    _RUST_TRAIT_ITEM.findall(source.decode(cs.ENCODING_UTF8, "replace"))
+                )
+        return items
 
     def _restore_requeued_imports(self, module_qn: str) -> None:
         """Parse the imports of an unchanged module for its requeued

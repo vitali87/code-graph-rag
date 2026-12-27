@@ -2379,9 +2379,15 @@ class ClassIngestMixin:
         trait_path = rs_utils.extract_impl_trait_path(class_node)
         if written_path:
             borrowed = rs_utils.borrowed_trait_argument(class_node)
+            parameters = rs_utils.aggregate_impl_parameters(class_node)
             for method_qn in impl_method_qns:
                 self.import_processor.record_rust_impl_self_path(
-                    module_qn, method_qn, written_path, trait_path, borrowed=borrowed
+                    module_qn,
+                    method_qn,
+                    written_path,
+                    trait_path,
+                    borrowed=borrowed,
+                    parameters=parameters,
                 )
 
         # The PATH decides, not the name: `extract_impl_trait` reads no name
@@ -2422,11 +2428,17 @@ class ClassIngestMixin:
             record(module_qn, class_qn, written_path)
             trait_path = rs_utils.extract_impl_trait_path(class_node)
             borrowed = rs_utils.borrowed_trait_argument(class_node)
+            parameters = rs_utils.aggregate_impl_parameters(class_node)
             for method_qn in self._read_back_impl_method_qns(
                 class_node, class_qn, lang_queries, lang_config
             ):
                 record(
-                    module_qn, method_qn, written_path, trait_path, borrowed=borrowed
+                    module_qn,
+                    method_qn,
+                    written_path,
+                    trait_path,
+                    borrowed=borrowed,
+                    parameters=parameters,
                 )
             written.append(
                 RustWrittenPath(path=written_path, module_qn=owner_module_qn)

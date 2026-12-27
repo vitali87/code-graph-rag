@@ -27,6 +27,7 @@ TS_RS_CLOSURE_EXPRESSION = "closure_expression"
 TS_RS_UNION_ITEM = "union_item"
 TS_RS_TYPE_PARAMETERS = "type_parameters"
 TS_RS_TYPE_PARAMETER = "type_parameter"
+TS_RS_LIFETIME_PARAMETER = "lifetime_parameter"
 # Items whose generic parameter lists and where clauses put trait bounds in
 # scope for the calls beneath them.
 RS_GENERIC_SCOPE_ITEMS = (TS_RS_FUNCTION_ITEM, TS_RS_IMPL_ITEM, TS_RS_TRAIT_ITEM)

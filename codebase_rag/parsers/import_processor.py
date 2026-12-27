@@ -3913,6 +3913,7 @@ class ImportProcessor:
         "rust_impl_self_paths",
         "rust_impl_trait_paths",
         "rust_borrowed_trait_args",
+        "rust_impl_parameters",
         "_rust_impl_self_path_keys",
         "_rust_pending_fn_scope_uses",
         "rust_fn_scope_imports",
@@ -4072,6 +4073,8 @@ class ImportProcessor:
         self.rust_impl_self_paths: dict[str, set[str]] = {}
         self.rust_impl_trait_paths: dict[str, str] = {}
         self.rust_borrowed_trait_args: set[str] = set()
+        # The type parameters of each impl on an array or a tuple.
+        self.rust_impl_parameters: dict[str, frozenset[str]] = {}
         self._rust_impl_self_path_keys: dict[str, set[str]] = {}
         # Queued Rust fn-body uses (bool=weak mod-level fan-out) until fn qns register.
         self._rust_pending_fn_scope_uses: dict[
@@ -10056,6 +10059,7 @@ class ImportProcessor:
             self.rust_impl_self_paths.pop(key, None)
             self.rust_impl_trait_paths.pop(key, None)
             self.rust_borrowed_trait_args.discard(key)
+            self.rust_impl_parameters.pop(key, None)
 
     def record_rust_impl_self_path(
         self,
@@ -10065,9 +10069,12 @@ class ImportProcessor:
         trait: str | None = None,
         *,
         borrowed: bool = False,
+        parameters: frozenset[str] = frozenset(),
     ) -> None:
         if borrowed:
             self.rust_borrowed_trait_args.add(impl_qn)
+        if parameters:
+            self.rust_impl_parameters[impl_qn] = parameters
         if trait:
             self.rust_impl_trait_paths[impl_qn] = trait
         self.rust_impl_self_paths.setdefault(impl_qn, set()).add(written_path)

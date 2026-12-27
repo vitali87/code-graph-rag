@@ -14,6 +14,9 @@ from ..utils import safe_decode_text
 # wrapper is conditional and no single target speaks for it.
 _RS_PATH_ATTRIBUTE = re.compile(r'^#\[\s*path\s*=\s*"([^"]+)"\s*\]$')
 
+# A lifetime, a path or number, or one mark of punctuation.
+_TYPE_TOKEN = re.compile(r"'\w+|[\w:]+|[^\w\s]")
+
 
 def path_attribute_target(decorators: Iterable[object]) -> str | None:
     """The file a `#[path = "..."]` attribute points the declaration at."""
@@ -481,6 +484,52 @@ def extract_impl_trait(impl_node: Node) -> str | None:
     # simple name (issue #1080).
     path = extract_impl_trait_path(impl_node)
     return path.rsplit(cs.SEPARATOR_DOUBLE_COLON, 1)[-1] if path else None
+
+
+def aggregate_impl_parameters(impl_node: Node) -> frozenset[str]:
+    """The parameters of an impl on an array or a tuple: `N` and `T` in
+    `impl<const N: usize, T> Value for [T; N]`."""
+    target = impl_node.child_by_field_name(cs.FIELD_TYPE)
+    params = impl_node.child_by_field_name(cs.TS_RS_TYPE_PARAMETERS)
+    if (
+        target is None
+        or params is None
+        or target.type not in (cs.TS_RS_ARRAY_TYPE, cs.TS_RS_TUPLE_TYPE)
+    ):
+        return frozenset()
+    names = (
+        safe_decode_text(param.child_by_field_name(cs.FIELD_NAME))
+        for param in params.named_children
+        if param.type != cs.TS_RS_LIFETIME_PARAMETER
+    )
+    return frozenset(filter(None, names))
+
+
+def type_tokens(written: str) -> list[str]:
+    """The names, numbers and punctuation of a written type, lifetimes aside."""
+    return [token for token in _TYPE_TOKEN.findall(written) if token[0] != "'"]
+
+
+def aggregate_matches(
+    impl: Sequence[str], written: Sequence[str], parameters: frozenset[str]
+) -> bool:
+    """Whether `written` is the impl's type for some choice of its parameters."""
+    bound: dict[str, Sequence[str]] = {}
+    at = 0
+    for token in impl:
+        end = at + 1
+        if token in parameters:
+            depth = 0
+            end = at
+            while end < len(written) and (depth or written[end] not in ",;)]>"):
+                depth += (written[end] in "([<") - (written[end] in ")]>")
+                end += 1
+            if end == at or bound.setdefault(token, written[at:end]) != written[at:end]:
+                return False
+        elif at == len(written) or written[at] != token:
+            return False
+        at = end
+    return at == len(written)
 
 
 def borrowed_trait_argument(impl_node: Node) -> bool:
