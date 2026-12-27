@@ -8,7 +8,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::infer::{get, UNTYPED};
 use super::view::{
-    container_of_or_empty, file_stem, folder, is_identifier, last, natural, View, DOT, TEST_SUFFIX,
+    container_of_or_empty, file_stem, folder, is_identifier, last, natural, Named, View, DOT,
+    TEST_SUFFIX,
 };
 use crate::engine::go::builds::{all_of, holds_wherever, possible, Expr};
 use crate::engine::go::interfaces::compatible;
@@ -60,6 +61,12 @@ const JS_BUILTIN_TYPES: [&str; 12] = [
 ];
 const TYPE_LABELS: [Label; 3] = [Label::Class, Label::Type, Label::Interface];
 
+/// Each (module, name) a nearest definition was chosen for, once per choice:
+/// the test holding a file to one choice counts its own among the others'.
+#[cfg(test)]
+pub(super) static NAMES_CHOSEN: std::sync::Mutex<Vec<(String, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
 pub struct Resolver<'v, 'a> {
     pub view: &'v View<'a>,
     pub last_resolution: Resolution,
@@ -67,6 +74,10 @@ pub struct Resolver<'v, 'a> {
     cache: HashMap<String, (Option<Callee>, Resolution)>,
     /// The same memo for what the I/O group's flow walk asks (`for_flow`).
     flow_cache: HashMap<String, (Option<Callee>, Resolution)>,
+    /// The nearest definition of each name a call asked for by name alone,
+    /// selectors' apart from bare names' (`via_trie`): of the file's module,
+    /// whatever the caller and its locals.
+    nearest: [HashMap<String, Option<&'a str>>; 2],
     /// `go_local_scopes`: each caller's local names and their spans.
     pub local_scopes: HashMap<String, HashMap<String, Vec<(usize, usize)>>>,
 }
@@ -82,6 +93,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
             last_resolution: Resolution::Exact,
             cache: HashMap::new(),
             flow_cache: HashMap::new(),
+            nearest: Default::default(),
             local_scopes: HashMap::new(),
         }
     }
@@ -90,6 +102,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
     pub fn start_file(&mut self) {
         self.cache.clear();
         self.flow_cache.clear();
+        self.nearest.iter_mut().for_each(HashMap::clear);
     }
 
     /// `resolve` as the I/O group's flow walk asks it of a call
@@ -1112,24 +1125,38 @@ impl<'v, 'a> Resolver<'v, 'a> {
         let search_name = trie_search_name(call_name);
         // A bare Go name names no method (`BARE_CALL_NO_METHOD_LANGUAGES`).
         let bare = receiverless || search_name == call_name;
+        let nearest = match self.nearest[usize::from(bare)].get(search_name) {
+            Some(nearest) => *nearest,
+            None => {
+                let nearest = self.nearest_named(search_name, module_qn, bare);
+                self.nearest[usize::from(bare)].insert(search_name.to_owned(), nearest);
+                nearest
+            }
+        }?;
+        self.last_resolution = Resolution::Heuristic;
+        self.registered(nearest)
+    }
+
+    fn nearest_named(&self, name: &str, module_qn: &str, bare: bool) -> Option<&'a str> {
+        #[cfg(test)]
+        NAMES_CHOSEN
+            .lock()
+            .unwrap()
+            .push((module_qn.to_owned(), name.to_owned()));
         let caller_go = self.view.module_is_go(module_qn);
-        let listed = self.view.definitions_named(search_name);
+        let listed = self.view.definitions_named(name);
         // `_nameable_candidates`: of the caller's language, and none a
         // function holds while there is another.
-        let reachable = || {
-            listed.get().into_iter().flatten().filter(|named| {
-                caller_go.is_none() || named.go.is_none() || caller_go == named.go
-            })
-        };
+        let same_language =
+            |named: &&Named<'a>| caller_go.is_none() || named.go.is_none() || caller_go == named.go;
+        let reachable = || listed.get().into_iter().flatten().filter(same_language);
         let any_unscoped = reachable().any(|named| !named.nested);
-        let best = nearest(
+        nearest(
             reachable()
                 .filter(|named| !(any_unscoped && named.nested) && !(bare && named.method))
                 .map(|named| named.qualified_name),
             module_qn,
-        )?;
-        self.last_resolution = Resolution::Heuristic;
-        self.registered(best)
+        )
     }
 
     // Inherited methods (`_resolve_inherited_method` and Go's variants).

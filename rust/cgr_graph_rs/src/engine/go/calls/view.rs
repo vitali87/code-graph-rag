@@ -328,7 +328,9 @@ impl<'a> View<'a> {
             return 0;
         };
         let prefix = format!("{module}{DOT}");
-        let start = self.sorted_names.partition_point(|name| *name < prefix.as_str());
+        let start = self
+            .sorted_names
+            .partition_point(|name| *name < prefix.as_str());
         self.sorted_names[start..].partition_point(|name| name.starts_with(&prefix))
     }
 
