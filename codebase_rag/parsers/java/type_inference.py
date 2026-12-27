@@ -427,9 +427,14 @@ class JavaTypeInferenceEngine(
     def _lambda_declarations(self, lam: ASTNode, module_qn: str) -> dict[str, str]:
         types: dict[str, str] = {}
         self._analyze_java_parameters(lam, types, module_qn)
-        for name, element in inferred_lambda_parameters(lam).items():
+        inferred = inferred_lambda_parameters(
+            lam, lambda written: self._is_library_type(written, module_qn)
+        )
+        for name, element in inferred.items():
             types[name] = (
-                self._resolve_java_type_name(element, module_qn)
+                self._resolve_java_type_name(
+                    safe_decode_text(element) or "", module_qn, element
+                )
                 if element
                 else cs.UNTYPED_SPAN_BINDING
             )

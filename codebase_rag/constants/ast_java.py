@@ -16,6 +16,10 @@ TS_JAVA_EXTENDS_INTERFACES = "extends_interfaces"
 
 TS_JAVA_CAST_EXPRESSION = "cast_expression"
 TS_JAVA_INSTANCEOF = "instanceof_expression"
+# The nodes that can bind a pattern variable.
+JAVA_PATTERN_NODES = frozenset(
+    {TS_JAVA_INSTANCEOF, "type_pattern", "record_pattern_component"}
+)
 
 # `Type::m`, `expr::m`, `this::m`, `super::m`, `Type::new` (issue #2546). The
 # grammar gives the node no fields: the receiver is its first child and the
@@ -65,9 +69,12 @@ TS_JAVA_SWITCH_BLOCK_STATEMENT_GROUP = "switch_block_statement_group"
 # fields exactly like a variable_declarator.
 TS_JAVA_RESOURCE = "resource"
 TS_JAVA_RESOURCE_SPECIFICATION = "resource_specification"
+TS_JAVA_TRY_WITH_RESOURCES = "try_with_resources_statement"
+FIELD_JAVA_RESOURCES = "resources"
 # A catch clause's parameter: its type lives in a `catch_type` child (a
 # `catch_type` holds one type, or several `|`-separated types for a
 # multi-catch), never in a `type` field.
+TS_CATCH_CLAUSE = "catch_clause"
 TS_CATCH_FORMAL_PARAMETER = "catch_formal_parameter"
 TS_JAVA_CONSTRUCTOR_BODY = "constructor_body"
 TS_JAVA_SWITCH_BLOCK = "switch_block"

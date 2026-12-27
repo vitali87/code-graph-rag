@@ -23,6 +23,7 @@ from ..utils import (
     safe_decode_text,
     strip_angle_type_arguments,
 )
+from .element_types import indexed_element
 from .type_resolver import JAVA_TYPE_DECL_NODE_TYPES, JavaCallScope
 from .utils import (
     declared_package,
@@ -30,7 +31,6 @@ from .utils import (
     extract_class_info,
     extract_method_call_info,
     extract_method_info,
-    indexed_element,
     java_written_supertype_count,
     method_reference_receiver_text,
     package_member,
@@ -221,13 +221,13 @@ def _overload_rank(
     for index, (at, pt) in enumerate(zip(arg_types, params, strict=True)):
         if at is None:
             continue
-        if at == cs.JAVA_TYPE_NULL:
-            if pt in cs.JAVA_BOXED_TYPES:
-                return None
-            continue
         known = supertypes[index] if index < len(supertypes) else _NO_SUPERTYPES
-        rank = _candidate_argument_rank(
-            _simple_type_name(at), pt, index, known, declaration
+        rank = (
+            _null_rank(pt)
+            if at == cs.JAVA_TYPE_NULL
+            else _candidate_argument_rank(
+                _simple_type_name(at), pt, index, known, declaration
+            )
         )
         if rank is None:
             return None
@@ -238,6 +238,13 @@ def _overload_rank(
             conversions += conversion
             distance += depth
     return JavaOverloadRank(unproven, conversions, distance)
+
+
+def _null_rank(param_type: str) -> tuple[int, int] | None:
+    # `null` is a value of every reference type and of no primitive one.
+    if param_type in cs.JAVA_BOXED_TYPES:
+        return None
+    return cs.JAVA_RANK_EXACT, 0
 
 
 class _CandidateDeclaration:
@@ -761,6 +768,9 @@ class JavaMethodResolverMixin:
     def _resolve_java_type_name(
         self, type_name: str, module_qn: str, scope: ASTNode | None = None
     ) -> str: ...
+
+    @abstractmethod
+    def _is_library_type(self, written: ASTNode, module_qn: str) -> bool: ...
 
     @abstractmethod
     def _infer_java_type_from_expression(
@@ -2151,9 +2161,14 @@ class JavaMethodResolverMixin:
             receiver, local_var_types, module_qn
         )
         if not resolved:
-            if element := indexed_element(receiver):
-                return self._resolve_java_type_name(element, module_qn)
-            return None
+            element = indexed_element(
+                receiver, lambda written: self._is_library_type(written, module_qn)
+            )
+            if element is None:
+                return None
+            return self._resolve_java_type_name(
+                safe_decode_text(element) or "", module_qn, element
+            )
         return self._declared_return_type_of(resolved[1])
 
     def _value_field_type(

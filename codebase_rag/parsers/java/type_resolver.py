@@ -401,18 +401,7 @@ class JavaTypeResolverMixin:
             return "Object"
 
         if cs.SEPARATOR_DOT in type_name:
-            # A receiver can be read in another file (holder.token). Bind
-            # the enclosing type where the declaration's imports are visible.
-            if self.function_registry.get(type_name) in JAVA_TYPE_DECL_NODE_TYPES:
-                return type_name
-            outer, _, member = type_name.partition(cs.SEPARATOR_DOT)
-            owner = (
-                scope is not None and self._scoped_member_type(outer, module_qn, scope)
-            ) or self._instance_type_ref(outer, module_qn)
-            nested = f"{owner}{cs.SEPARATOR_DOT}{member}"
-            if self.function_registry.get(nested) in JAVA_TYPE_DECL_NODE_TYPES:
-                return nested
-            return type_name
+            return self._qualified_type_name(type_name, module_qn, scope)
 
         if type_name in cs.JAVA_PRIMITIVE_TYPES:
             return type_name
@@ -444,6 +433,29 @@ class JavaTypeResolverMixin:
             or self.same_package_type_qn(type_name, module_qn)
             or type_name
         )
+
+    def _qualified_type_name(
+        self, type_name: str, module_qn: str, scope: ASTNode | None
+    ) -> str:
+        # A receiver can be read in another file (holder.token). Bind
+        # the enclosing type where the declaration's imports are visible.
+        if self.function_registry.get(type_name) in JAVA_TYPE_DECL_NODE_TYPES:
+            return type_name
+        outer, _, member = type_name.partition(cs.SEPARATOR_DOT)
+        owner = (
+            scope is not None and self._scoped_member_type(outer, module_qn, scope)
+        ) or self._instance_type_ref(outer, module_qn)
+        nested = f"{owner}{cs.SEPARATOR_DOT}{member}"
+        if self.function_registry.get(nested) in JAVA_TYPE_DECL_NODE_TYPES:
+            return nested
+        return type_name
+
+    def _is_library_type(self, written: ASTNode, module_qn: str) -> bool:
+        """Whether a written type is none the project declares."""
+        resolved = self._resolve_java_type_name(
+            safe_decode_text(written) or "", module_qn, written
+        )
+        return self.function_registry.get(resolved) not in JAVA_TYPE_DECL_NODE_TYPES
 
     def _module_local_type(self, type_name: str, module_qn: str) -> str | None:
         # An enum is a type declaration like a class or an interface: a
