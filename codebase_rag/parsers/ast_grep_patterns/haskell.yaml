@@ -1,6 +1,7 @@
 # ast-grep pattern config for Haskell (issue #1352).
 language: haskell
 ast_grep_id: haskell
+scoped_names: true
 extensions:
   - ".hs"
 functions:
@@ -17,6 +18,7 @@ functions:
       - infix/infix_id/variable
       - infix/operator
     has_child: match
+    group_clauses: true
   - kind: bind
     name_child: variable
     name_paths:
@@ -24,6 +26,7 @@ functions:
       - infix/infix_id/variable
       - infix/operator
     has_child: match
+    group_clauses: true
 classes:
   - kind: data_type
   - kind: newtype

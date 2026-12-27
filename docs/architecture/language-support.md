@@ -194,9 +194,11 @@ attribute sets supply names without adding class nodes. Functions nested
 in a lambda belong to that function, and repeated names in anonymous
 scopes get a location suffix.
 
-The other languages here keep flat
-`<module>.<name>` names: an Elixir multi-clause `def` or a Haskell equation
-per pattern is one function, which a per-line suffix would split. It requires the `ast-grep`
+Haskell equations in the same binding group form a single function
+spanning all its clauses. Helpers in a `where` or `let` belong to their
+enclosing function, so `total.go` and `count.go` remain separate.
+
+The other languages here keep flat `<module>.<name>` names. The structural tier requires the `ast-grep`
 extra (`pip install 'code-graph-rag[ast-grep]'`).
 
 A module's qualified name carries its extension: `app.rb` becomes
