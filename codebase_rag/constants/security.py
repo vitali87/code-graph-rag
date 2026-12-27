@@ -1,6 +1,7 @@
 # Cypher query guard and sensitive-path tables.
 
 import os
+import re
 
 CYPHER_SEMICOLON = ";"
 CYPHER_BACKTICK = "`"
@@ -356,3 +357,40 @@ GIT_FILTER_OFF = {"clean": "", "smudge": "", "process": "", "required": "false"}
 # Where the user's own settings come from, as `git config --show-scope` says.
 GIT_USER_CONFIG_SCOPES = frozenset({"system", "global", "command"})
 GIT_CONFIG_COUNT = "GIT_CONFIG_COUNT"
+
+# The settings that say where the graph, the vectors or the source go, each
+# with the setting and the value that put it to use, or None when it always
+# is. `.env` in the working directory, usually the analysed repository's, may
+# name only what is on this machine (`config.load_settings`).
+DESTINATION_SETTINGS: dict[str, tuple[str, str] | None] = {
+    "MEMGRAPH_HOST": ("GRAPH_BACKEND", "memgraph"),
+    "NEO4J_URI": ("GRAPH_BACKEND", "neo4j"),
+    "ARCADEDB_URI": ("GRAPH_BACKEND", "arcadedb"),
+    "SQLITE_GRAPH_PATH": ("GRAPH_BACKEND", "sqlite"),
+    "QDRANT_URL": ("VECTOR_STORE_BACKEND", "qdrant"),
+    "QDRANT_DB_PATH": ("VECTOR_STORE_BACKEND", "qdrant"),
+    "MILVUS_URI": ("VECTOR_STORE_BACKEND", "milvus"),
+    "SQLITE_VECTOR_PATH": ("VECTOR_STORE_BACKEND", "sqlite"),
+    "OPENAI_EMBEDDING_BASE_URL": ("EMBEDDING_PROVIDER", "openai"),
+    "CGR_HOME": None,
+}
+DESTINATION_FILES = frozenset(
+    {"SQLITE_GRAPH_PATH", "SQLITE_VECTOR_PATH", "QDRANT_DB_PATH", "CGR_HOME"}
+)
+# The addresses cgr, and the stack it starts, answer on.
+LISTEN_SETTINGS = frozenset({"MCP_HTTP_HOST", "CGR_STACK_BIND_HOST"})
+# A loopback host, alone or in a URL. Written out in full rather than taken
+# from a URL parser, since the clients that get the value parse it their own
+# way: nothing that two of them could read differently matches.
+LOOPBACK_ADDRESS = re.compile(
+    r"(?:[a-z][a-z0-9+.-]*://)?"
+    r"(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d{1,5})?(?:/[\w./-]*)?"
+    r"|::1",
+    re.ASCII | re.IGNORECASE,
+)
+# What Milvus Lite opens in cgr's own process. No colon but a drive's, so it
+# cannot be a URL.
+MILVUS_LITE_FILE = re.compile(r"(?:[a-z]:(?=[\\/]))?[^:]*\.db", re.IGNORECASE)
+# A path Windows opens on the machine it names, `\\host\share`, or by a device
+# name that can lead to one.
+NETWORK_PATH = re.compile(r"[\\/](?:[\\/]|\?\?[\\/])")

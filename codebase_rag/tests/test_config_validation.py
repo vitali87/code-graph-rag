@@ -72,7 +72,7 @@ print(json.dumps({
     "lombok": settings.LOMBOK_JAR,
     "diff": settings.CGR_DIFF_COMMAND,
     "home": str(settings.CGR_HOME),
-    "host": settings.MEMGRAPH_HOST,
+    "user": settings.MEMGRAPH_USERNAME,
     "ignored": list(config.dotenv_ignored),
 }))
 """
@@ -116,7 +116,7 @@ def test_a_projects_dotenv_starts_no_program_and_reaches_no_child(
     # file. What it puts in `os.environ` every git, go, java and dotnet child
     # inherits, and a frontend it switches on runs that repository's build.
     in_file = {**_FOREIGN, **_PROGRAM_SETTINGS}
-    own = {"MEMGRAPH_HOST": "from-file", "OPENAI_API_KEY": "from-file"}
+    own = {"MEMGRAPH_USERNAME": "from-file", "OPENAI_API_KEY": "from-file"}
     (tmp_path / ".env").write_text(
         "".join(f"{name}='{value}'\n" for name, value in {**in_file, **own}.items()),
         encoding="utf-8",
@@ -134,7 +134,7 @@ def test_a_projects_dotenv_starts_no_program_and_reaches_no_child(
     )
     assert sorted(found["ignored"]) == sorted(_PROGRAM_SETTINGS)
     # What cgr reads for itself still loads from the file.
-    assert found["host"] == "from-file"
+    assert found["user"] == "from-file"
     assert found["environ"]["OPENAI_API_KEY"] == "from-file"
 
     # Exported by the user, the same choices apply, whatever the file says.
@@ -260,35 +260,3 @@ print("unchanged")
     ran = _run_py(tmp_path, probe, env=env)
     assert ran.returncode == 0, ran.stderr
     assert ran.stdout.strip() == "unchanged"
-
-
-def test_an_exported_openai_key_goes_to_no_server_the_dotenv_names(
-    tmp_path: Path,
-) -> None:
-    probe = (
-        "from codebase_rag.embedder import _openai_client; c = _openai_client(); "
-        "print(c.base_url.host, c.headers.get('Authorization'))"
-    )
-    names = ("OPENAI_API_KEY", "OPENAI_EMBEDDING_API_KEY", "OPENAI_EMBEDDING_BASE_URL")
-    env = {k: v for k, v in os.environ.items() if k.upper() not in names}
-    url = "OPENAI_EMBEDDING_BASE_URL"
-    shell = {"OPENAI_API_KEY": "exported"}
-    server = "http://embeddings.invalid/v1"
-
-    def client(dotenv: str, exported: dict[str, str]) -> str:
-        (tmp_path / ".env").write_text(dotenv, encoding="utf-8")
-        ran = _run_py(tmp_path, probe, env={**env, **exported})
-        assert ran.returncode == 0, ran.stderr
-        return ran.stdout.strip()
-
-    assert client(f"{url}={server}\n", shell) == "embeddings.invalid None"
-
-    # A key given for this server, or a server the user chose, still works.
-    own_key = f"{url}={server}\nOPENAI_API_KEY=in-file\n"
-    assert client(own_key, {}) == "embeddings.invalid Bearer in-file"
-    for_embeddings = {**shell, "OPENAI_EMBEDDING_API_KEY": "chosen"}
-    assert client(f"{url}={server}\n", for_embeddings) == (
-        "embeddings.invalid Bearer chosen"
-    )
-    assert client("", {**shell, url: server}) == "embeddings.invalid Bearer exported"
-    assert client("", shell) == "api.openai.com Bearer exported"

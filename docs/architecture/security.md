@@ -109,13 +109,22 @@ repository, so what the file can do is limited:
 - It cannot name a program: `CSHARP_FRONTEND`, `LOMBOK_JAR` and
   `CGR_DIFF_COMMAND` count only when exported. A `CGR_HOME` in it moves cgr's
   data, but not the helper programs cgr builds and runs, nor the bundled stack.
-- An `OPENAI_API_KEY` exported in your shell is not sent to an
-  `OPENAI_EMBEDDING_BASE_URL` that only `.env` names.
+- It cannot send data to another machine. `MEMGRAPH_HOST`, `NEO4J_URI`,
+  `ARCADEDB_URI`, `QDRANT_URL`, `MILVUS_URI` and `OPENAI_EMBEDDING_BASE_URL`
+  in it work when they name `localhost`, `127.0.0.1` or `[::1]`, or a local
+  Milvus Lite file. With any other address the command stops and asks you to
+  export the setting, if it would be used. So does
+  `CGR_EMBEDDING_PROVIDER=openai` when neither it nor the endpoint is
+  exported, and a store path or `CGR_HOME` on a network share.
+- It cannot open cgr to the network: `MCP_HTTP_HOST` and `CGR_STACK_BIND_HOST`
+  in it are ignored unless they are loopback addresses, and an
+  `MCP_HTTP_AUTH_TOKEN` in it does not allow any other bind.
+- It cannot allow `QDRANT_API_KEY` over plain http to another machine:
+  `QDRANT_ALLOW_INSECURE_API_KEY` must then be exported.
 
-It can still choose the graph and vector stores and the embedding server, and
-so where the graph and the source of indexed functions are sent. Read the
-`.env` of a repository you do not trust before you run cgr in it, or run cgr
-from another directory.
+It can still choose among stores on this machine, turn features on and off, and
+name files for cgr to keep its data in. Read the `.env` of a repository you do
+not trust before you run cgr in it, or run cgr from another directory.
 
 ### Graph and vector stores
 

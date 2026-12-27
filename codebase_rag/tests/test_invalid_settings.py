@@ -371,13 +371,13 @@ def test_os_refused_dotenv_settings(
     _write_dotenv(
         clean_env,
         f"MEMGRAPH_PORT={_TOO_LONG_FOR_WINDOWS}",
-        "MEMGRAPH_HOST=db.internal",
+        "MEMGRAPH_HOST=127.0.0.1",
     )
     loaded, errors = config.load_settings(
         frozenset(os.environ), {"MEMGRAPH_PORT": os_msg}
     )
     assert errors == (os_msg,)
-    assert loaded.MEMGRAPH_HOST == "db.internal"
+    assert loaded.MEMGRAPH_HOST == "127.0.0.1"
 
     # OS-refused valid .env falls back to default and coexists with other validation errors.
     _write_dotenv(clean_env, "MEMGRAPH_PORT=7688")

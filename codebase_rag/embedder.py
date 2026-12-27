@@ -15,7 +15,7 @@ from loguru import logger
 
 from . import constants as cs
 from . import exceptions as ex
-from .config import is_exported, normalised_credential, settings
+from .config import normalised_credential, settings
 from .utils.dependencies import has_torch, has_transformers
 
 if TYPE_CHECKING:
@@ -127,27 +127,11 @@ def clear_embedding_cache() -> None:
         _embedding_cache = None
 
 
-def _server_from_dotenv() -> bool:
-    name = "OPENAI_EMBEDDING_BASE_URL"
-    return (
-        name in settings.model_fields_set
-        and not is_exported(name)
-        and settings.OPENAI_EMBEDDING_BASE_URL.rstrip("/") != cs.OPENAI_DEFAULT_ENDPOINT
-    )
-
-
 def _openai_client() -> httpx.Client:
     headers: dict[str, str] = {}
-    api_key = normalised_credential(settings.OPENAI_EMBEDDING_API_KEY)
-    if api_key is None:
-        api_key = normalised_credential(os.environ.get(cs.ENV_OPENAI_API_KEY))
-        # Exported for OpenAI, not for whichever server the analysed
-        # repository's own `.env` names.
-        if api_key and is_exported(cs.ENV_OPENAI_API_KEY) and _server_from_dotenv():
-            logger.warning(
-                "OPENAI_EMBEDDING_BASE_URL is set in ./.env, so the OPENAI_API_KEY exported in your shell is not sent to it. Set OPENAI_EMBEDDING_API_KEY, or export the URL as well."
-            )
-            api_key = None
+    api_key = normalised_credential(
+        settings.OPENAI_EMBEDDING_API_KEY
+    ) or normalised_credential(os.environ.get(cs.ENV_OPENAI_API_KEY))
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     return httpx.Client(
