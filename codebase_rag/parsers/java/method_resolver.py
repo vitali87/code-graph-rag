@@ -30,7 +30,6 @@ from .utils import (
     extract_method_call_info,
     extract_method_info,
     extract_package_name,
-    get_class_context_from_qn,
     java_written_supertype_count,
     method_reference_receiver_text,
 )
@@ -1935,51 +1934,26 @@ class JavaMethodResolverMixin:
             return None
 
         key = (class_qn, method_name, param_types)
-        if key in self._return_types:
-            return self._return_types[key]
-        ctx = get_class_context_from_qn(
-            class_qn, self.module_qn_to_file_path, self.ast_cache
-        )
-        return_type = self._return_types[key] = (
-            self._find_method_return_type_in_ast(
-                ctx.root_node,
-                ctx.target_class_name,
-                method_name,
-                ctx.module_qn,
-                param_types,
+        if key not in self._return_types:
+            self._return_types[key] = self._declared_return_type(
+                class_qn, method_name, param_types
             )
-            if ctx
-            else None
-        )
-        return return_type
+        return self._return_types[key]
 
-    def _find_method_return_type_in_ast(
-        self,
-        node: ASTNode,
-        class_name: str,
-        method_name: str,
-        module_qn: str,
-        param_types: tuple[str, ...] = (),
+    def _declared_return_type(
+        self, class_qn: str, method_name: str, param_types: tuple[str, ...]
     ) -> str | None:
-        # Interfaces, enums and records declare methods too, and instance-method
-        # lookup already binds through them, so a chain whose inner call is
-        # declared on one must be typeable the same way.
-        if node.type in cs.JAVA_CLASS_NODE_TYPES:
-            if (
-                name_node := node.child_by_field_name(cs.KEY_NAME)
-            ) and safe_decode_text(name_node) == class_name:
-                if body_node := node.child_by_field_name(cs.FIELD_BODY):
-                    return self._search_methods_in_class_body(
-                        body_node, method_name, module_qn, param_types
-                    )
-
-        for child in node.children:
-            if result := self._find_method_return_type_in_ast(
-                child, class_name, method_name, module_qn, param_types
-            ):
-                return result
-
-        return None
+        # A nested class's immediate parent is another class. Find the
+        # owning file and follow the full declaration path (#3043).
+        owner = module_qn_for_entity(class_qn, self.module_qn_to_file_path)
+        if owner is None:
+            return None
+        declaration = self._java_type_declaration(class_qn, owner)
+        if declaration is None or not (
+            body := declaration.child_by_field_name(cs.FIELD_BODY)
+        ):
+            return None
+        return self._search_methods_in_class_body(body, method_name, owner, param_types)
 
     def _search_methods_in_class_body(
         self,
