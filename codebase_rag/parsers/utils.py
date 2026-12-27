@@ -2206,6 +2206,16 @@ def _go_chain_return_props(method_node: ASTNode) -> PropertyDict:
     return {}
 
 
+def dart_chain_return_props(node: ASTNode) -> PropertyDict:
+    """The class a Dart call continues on, stored for the same reason."""
+    # Local import, like type_facts': the Dart helpers import this module.
+    from .dart.utils import dart_return_type_name
+
+    if chain := dart_return_type_name(node):
+        return {cs.KEY_CHAIN_RETURN_TYPE: chain}
+    return {}
+
+
 def _method_positional_params_props(
     method_node: ASTNode, language: cs.SupportedLanguage
 ) -> PropertyDict:
@@ -2249,6 +2259,8 @@ def _language_method_props(
             return {cs.KEY_IS_PROGRAM_MAIN: True}
     if language == cs.SupportedLanguage.GO:
         return _go_chain_return_props(method_node)
+    if language == cs.SupportedLanguage.DART:
+        return dart_chain_return_props(method_node)
     return {}
 
 

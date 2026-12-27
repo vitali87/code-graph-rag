@@ -6857,12 +6857,13 @@ class GraphUpdater:
         if node_type not in (NodeType.FUNCTION, NodeType.METHOD):
             return
         return_type = row.get(cs.KEY_RETURN_TYPE)
-        if path.endswith(cs.EXT_DART) and isinstance(return_type, str) and return_type:
+        chain = row.get(cs.KEY_CHAIN_RETURN_TYPE)
+        if path.endswith(cs.EXT_DART) and isinstance(chain, str) and chain:
             # Restore the same facts as the declaration pass. A static
             # factory can return the class too, but only a constructor
             # creates an INSTANTIATES edge at the call site.
             definitions = self.factory.definition_processor
-            definitions.method_return_types.setdefault(qn, return_type)
+            definitions.method_return_types.setdefault(qn, chain)
             if (
                 node_type == NodeType.METHOD
                 and cs.KEYWORD_CONSTRUCTOR in _stored_strings(row.get(cs.KEY_MODIFIERS))

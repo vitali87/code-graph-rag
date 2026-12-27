@@ -924,24 +924,77 @@ def dart_cascade_access(section: Node) -> DartAccess | None:
     )
 
 
-def dart_return_type_name(node: Node) -> str | None:
-    """The declared return type of a Dart signature, or None.
+def dart_return_type_node(node: Node) -> Node | None:
+    """The type a Dart signature declares it returns, or None.
 
     A constructor "returns" its class (its FIRST identifier); a method or
     function signature's leading type_identifier before the name is its
     return type; void, inferred, and getter-less shapes record nothing.
     """
     if node.type in cs.DART_CONSTRUCTOR_SIGNATURE_TYPES:
-        for child in node.named_children:
-            if child.type == cs.TS_DART_IDENTIFIER and child.text:
-                return decode_node_text(child.text)
-        return None
+        identifiers = (
+            c for c in node.named_children if c.type == cs.TS_DART_IDENTIFIER
+        )
+        return next(identifiers, None)
     for child in node.named_children:
-        if child.type == cs.TS_DART_TYPE_IDENTIFIER and child.text:
-            return decode_node_text(child.text)
+        if child.type == cs.TS_DART_TYPE_IDENTIFIER:
+            return child
         if child.type == cs.TS_DART_IDENTIFIER:
             return None
     return None
+
+
+def _in_scope_type_parameters(node: Node) -> Iterator[str]:
+    scope: Node | None = node
+    while scope is not None:
+        for params in scope.named_children:
+            if params.type == cs.TS_DART_TYPE_PARAMETERS:
+                yield from filter(None, map(_first_type_name, params.named_children))
+        scope = scope.parent
+
+
+def _first_type_name(node: Node) -> str | None:
+    names = (c for c in node.named_children if c.type == cs.TS_DART_TYPE_IDENTIFIER)
+    name = next(names, None)
+    return decode_node_text(name.text) if name is not None and name.text else None
+
+
+def dart_return_type_name(node: Node) -> str | None:
+    """The class a call of this signature gives, for typing what is called on it.
+
+    A type parameter stands for the call's own type argument: a class that
+    shares its name is not what the call returns.
+    """
+    returned = dart_return_type_node(node)
+    if returned is None or not returned.text:
+        return None
+    name = decode_node_text(returned.text)
+    if returned.type == cs.TS_DART_TYPE_IDENTIFIER:
+        return None if name in _in_scope_type_parameters(node) else name
+    return name
+
+
+def dart_member_signature(root: Node, owner: str, member: str) -> Node | None:
+    """The signature that declares `member` in the type `owner` of one file."""
+    wrappers = (
+        wrapper
+        for declaration in root.named_children
+        if declaration.type in cs.DART_TYPE_DECLARATION_NODE_TYPES
+        and dart_get_name(declaration) == owner
+        for body in declaration.named_children
+        for wrapper in body.named_children
+        if wrapper.type in cs.DART_SIGNATURE_WRAPPERS
+    )
+    return next(
+        (
+            signature
+            for wrapper in wrappers
+            for signature in wrapper.named_children
+            if signature.type in cs.DART_SIGNATURE_TYPES
+            and dart_get_name(signature) == member
+        ),
+        None,
+    )
 
 
 def dart_extract_uri(node: Node) -> str | None:

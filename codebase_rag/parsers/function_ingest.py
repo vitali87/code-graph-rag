@@ -68,6 +68,7 @@ from .rs import utils as rs_utils
 from .type_facts import extract_type_facts, queue_type_facts, type_facts_props
 from .utils import (
     callable_parameter_indices,
+    dart_chain_return_props,
     decorated_start_props,
     extract_modifiers_and_decorators,
     function_span_key,
@@ -2088,8 +2089,10 @@ class FunctionIngestMixin:
         elif (declared := declared_positional_params(func_node, language)) is not None:
             props[cs.KEY_POSITIONAL_PARAMS] = declared
         props.update(type_facts_props(extract_type_facts(func_node, language)))
-        if language == cs.SupportedLanguage.DART and dart_is_top_level_main(func_node):
-            props[cs.KEY_IS_PROGRAM_MAIN] = True
+        if language == cs.SupportedLanguage.DART:
+            props.update(dart_chain_return_props(func_node))
+            if dart_is_top_level_main(func_node):
+                props[cs.KEY_IS_PROGRAM_MAIN] = True
         if language == cs.SupportedLanguage.GO:
             props.update(go_utils.return_type_props(func_node))
         if language == cs.SupportedLanguage.RUST:

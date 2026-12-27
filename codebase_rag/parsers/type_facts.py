@@ -40,7 +40,7 @@ from . import param_slots as ps
 from .cpp import utils as cpp_utils
 from .csharp import arity as csharp_arity
 from .csharp import utils as csharp_utils
-from .dart.utils import dart_return_type_name
+from .dart.utils import dart_return_type_node
 from .utils import safe_decode_with_fallback
 
 # Identifiers, dotted paths and Rust `::` paths inside an annotation. Generic
@@ -217,14 +217,18 @@ def _type_param_names_from_list(tp: Node | None) -> set[str]:
     }
 
 
+_TYPE_PARAMETER_LISTS = ("type_parameter_list", "type_parameters")
+
+
 def _enclosing_type_params(node: Node) -> frozenset[str]:
     names: set[str] = set()
     cur = node.parent
     while cur is not None:
         tp = cur.child_by_field_name("type_parameters")
         if tp is None:
+            # C# lists them outside any field, and so does a Dart function.
             tp = next(
-                (c for c in cur.named_children if c.type == "type_parameter_list"),
+                (c for c in cur.named_children if c.type in _TYPE_PARAMETER_LISTS),
                 None,
             )
         names.update(_type_param_names_from_list(tp))
@@ -512,7 +516,8 @@ def _extract_c_type_facts(node: Node) -> TypeFacts:
 def _extract_dart_type_facts(node: Node) -> TypeFacts:
     # A Dart constructor produces its owning class, including a factory
     # whose implementation returns a subtype.
-    return TypeFacts(dart_return_type_name(node), None)
+    returned = dart_return_type_node(node)
+    return TypeFacts(_text(returned) or None, None, _node_span(returned), None)
 
 
 _EXTRACTORS = {

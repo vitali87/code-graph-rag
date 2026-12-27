@@ -183,6 +183,7 @@ TS_DART_PART_OF_DIRECTIVE = "part_of_directive"
 # Inheritance clause nodes: `extends A`, `with M`, `implements I`, `on T`.
 TS_DART_SUPERCLASS = "superclass"
 TS_DART_TYPE_IDENTIFIER = "type_identifier"
+TS_DART_TYPE_PARAMETERS = "type_parameters"
 
 
 DART_SCHEME_PACKAGE = "package:"
