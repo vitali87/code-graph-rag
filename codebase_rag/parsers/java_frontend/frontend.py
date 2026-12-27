@@ -28,7 +28,7 @@ from loguru import logger
 
 from ... import constants as cs
 from ... import logs as ls
-from ...config import settings
+from ...config import operator_cgr_home, settings
 from ..build_lock import build_cached_artifact, toolchain_runs
 from ..frontend_mode import resolve_frontend_mode
 from ..frontends.protocol import CallSiteKey
@@ -92,7 +92,7 @@ def resolve_java_frontend() -> cs.JavaFrontend:
 
 
 def _cache_dir() -> Path:
-    return settings.CGR_HOME.expanduser() / "java_javac"
+    return operator_cgr_home() / "java_javac"
 
 
 def _class_fresh(out_dir: Path) -> bool:

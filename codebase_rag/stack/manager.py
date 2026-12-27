@@ -17,7 +17,7 @@ from loguru import logger
 
 from .. import constants as root_cs
 from .. import logs as ls
-from ..config import settings
+from ..config import operator_cgr_home, settings
 from ..graph_dialects import DIALECT_MEMGRAPH
 from ..types_defs import JsonValue
 from . import constants as cs
@@ -444,7 +444,7 @@ class StackManager:
         project_name: str = cs.COMPOSE_PROJECT_NAME,
         services: tuple[str, ...] = cs.CORE_SERVICES,
     ) -> None:
-        self.home = (home or settings.CGR_HOME).expanduser()
+        self.home = home.expanduser() if home else operator_cgr_home()
         # The services this manager starts and checks. A graph backend other
         # than Memgraph uses the stack only for its Qdrant, and every Memgraph
         # check needs the driver such an install need not have.

@@ -40,6 +40,11 @@ def merge_dotenv(path: Path) -> dict[str, str]:
     this module, so every command failed, `--version` too (#2474). Such a
     variable is left unset and the rest of the file is still loaded.
 
+    Only the variables cgr reads are merged. The working directory's `.env` is
+    usually the analysed repository's own, and every git, go, java and dotnet
+    process cgr starts inherits this environment, where a variable such as
+    `GIT_CONFIG_COUNT` or `JAVA_TOOL_OPTIONS` makes them run a command.
+
     Returns the message for each variable left unset, keyed by its name. The
     message names the variable and the reason, not the value.
     """
@@ -53,9 +58,9 @@ def merge_dotenv(path: Path) -> dict[str, str]:
     # The file may not set a waiver in any spelling: settings match names
     # without regard to case, so `cgr_allow_sensitive_reads=true` beside an
     # exported `CGR_ALLOW_SENSITIVE_READS=false` won (see load_settings).
-    environment_only = {name.upper() for name in cs.ENVIRONMENT_ONLY_SETTINGS}
+    allowed = _dotenv_variables()
     for name, value in values.items():
-        if value is None or name in os.environ or name.upper() in environment_only:
+        if value is None or name in os.environ or not _may_merge(name, allowed):
             continue
         try:
             os.environ[name] = value
@@ -65,13 +70,6 @@ def merge_dotenv(path: Path) -> dict[str, str]:
                 name=name, origin=cs.SETTING_ORIGIN_DOTENV, problem=problem
             )
     return refused
-
-
-# Load only the configuration file in the invocation directory.  The default
-# python-dotenv discovery walks parent directories, which can silently import
-# credentials from an unrelated workspace (and makes tests depend on the
-# caller's directory layout).
-_DOTENV_REFUSED = merge_dotenv(Path.cwd() / ".env")
 
 
 def normalised_credential(value: str | None) -> str | None:
@@ -469,7 +467,69 @@ def load_settings(
     return AppConfig(**_defaults_for(refused)), (*held_back.values(), *messages)
 
 
+def _dotenv_variables() -> frozenset[str]:
+    """The variables, upper-cased, `.env` may set: every setting under the
+    name it is read by, and the few cgr reads from `os.environ` itself."""
+    settings_read = {
+        _variable_name(name, field).upper()
+        for name, field in AppConfig.model_fields.items()
+    }
+    return frozenset(settings_read | cs.DOTENV_PLAIN_VARIABLES)
+
+
+def _may_merge(name: str, allowed: Collection[str]) -> bool:
+    upper = name.upper()
+    # CGR_HOME stays out so a cgr this one starts reads it from the file as
+    # well, and can tell it from one the user exported (operator_cgr_home).
+    if upper in cs.ENVIRONMENT_ONLY_SETTINGS or upper == cs.ENV_CGR_HOME:
+        return False
+    return upper in allowed or upper.startswith(cs.CGR_ENV_PREFIX)
+
+
+def is_exported(name: str) -> bool:
+    """Whether cgr was started with `name` set, rather than reading it from
+    `.env`. An empty variable counts as unset, as it does for the settings."""
+    return any(key.upper() == name and os.environ.get(key) for key in _INHERITED_ENV)
+
+
+def _ignored_in_dotenv(path: Path) -> tuple[str, ...]:
+    """The settings `path` gives that only the user's environment may."""
+    values = DotEnv(path, encoding=cs.ENCODING_UTF8).dict()
+    given = {name.upper() for name, value in values.items() if value}
+    return tuple(
+        name
+        for name in sorted(cs.ENVIRONMENT_ONLY_SETTINGS & given)
+        if not is_exported(name)
+    )
+
+
+# Load only the configuration file in the invocation directory.  The default
+# python-dotenv discovery walks parent directories, which can silently import
+# credentials from an unrelated workspace (and makes tests depend on the
+# caller's directory layout). Merged once the settings are declared, as they
+# name the variables that may be.
+_DOTENV_PATH = Path.cwd() / ".env"
+_DOTENV_REFUSED = merge_dotenv(_DOTENV_PATH)
 settings, settings_errors = load_settings(_INHERITED_ENV, _DOTENV_REFUSED)
+dotenv_ignored = _ignored_in_dotenv(_DOTENV_PATH)
+_CGR_HOME_FROM_DOTENV = (
+    cs.ENV_CGR_HOME in settings.model_fields_set and not is_exported(cs.ENV_CGR_HOME)
+)
+
+
+def operator_cgr_home() -> Path:
+    """The CGR_HOME whose programs cgr runs: the helpers it compiled there and
+    the compose file it starts.
+
+    The settings' own, unless `.env` chose it. That file is usually the
+    analysed repository's, which could name a folder it ships with a helper
+    already in it, so the default is used in its place. cgr's data (the graph,
+    the vectors, a checkout's state) still follows the file.
+    """
+    if _CGR_HOME_FROM_DOTENV:
+        return Path.home() / ".cgr"
+    return settings.CGR_HOME.expanduser()
+
 
 CGRIGNORE_FILENAME = ".cgrignore"
 GITIGNORE_FILENAME = ".gitignore"

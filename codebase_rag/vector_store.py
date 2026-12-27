@@ -194,19 +194,19 @@ def _milvus_uri_shown_to_pymilvus_only_if_a_server() -> Generator[None]:
     pymilvus reads as unset. Empty rather than removed, and when it is not
     set too: the import also loads a `.env` of its own, the working
     directory's or one in a folder above pymilvus's install, which would
-    set it again.
+    set it again. Every variable that load adds is taken out again, as the
+    processes cgr starts would inherit it (see `config.merge_dotenv`).
     """
+    before = frozenset(os.environ)
     uri = os.environ.get(cs.ENV_MILVUS_URI)
-    if uri is not None and urlsplit(uri).scheme in cs.MILVUS_SERVER_URI_SCHEMES:
-        yield
-        return
-    os.environ[cs.ENV_MILVUS_URI] = ""
+    if uri is None or urlsplit(uri).scheme not in cs.MILVUS_SERVER_URI_SCHEMES:
+        os.environ[cs.ENV_MILVUS_URI] = ""
     try:
         yield
     finally:
-        if uri is None:
-            os.environ.pop(cs.ENV_MILVUS_URI, None)
-        else:
+        for name in frozenset(os.environ) - before:
+            del os.environ[name]
+        if uri is not None:
             os.environ[cs.ENV_MILVUS_URI] = uri
 
 

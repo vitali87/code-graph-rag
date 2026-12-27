@@ -262,6 +262,29 @@ def test_merge_dotenv_semantics_and_os_refusals(
     assert os.environ["CGR_TEST_DOTENV_LAST"] == "two"
 
 
+def test_merge_dotenv_passes_on_only_the_variables_cgr_reads(
+    scratch_environ: Path,
+) -> None:
+    foreign = ("GIT_CONFIG_COUNT", "GIT_DIR", "GOFLAGS", "PATH_CGR_TEST", "HF_TOKEN")
+    kept = ("OPENAI_API_KEY", "CGR_QUIET", "QDRANT_HTTP_PORT", "MCP_WORKSPACE")
+    for name in (*foreign, *kept):
+        os.environ.pop(name, None)
+    dotenv = _write_dotenv(
+        scratch_environ,
+        *(f"{name}=from-file" for name in (*foreign, *kept)),
+        "memgraph_host=from-file",
+        "CGR_TEST_DOTENV_FIRST=one",
+    )
+
+    assert config.merge_dotenv(dotenv) == {}
+
+    assert [name for name in foreign if name in os.environ] == []
+    assert [os.environ.get(name) for name in kept] == ["from-file"] * len(kept)
+    # A setting in any case, and cgr's own namespace.
+    assert os.environ["memgraph_host"] == "from-file"
+    assert os.environ["CGR_TEST_DOTENV_FIRST"] == "one"
+
+
 def test_empty_host_values_use_default(
     clean_env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
