@@ -2082,6 +2082,22 @@ def _include_path_suffix(include_path: str) -> str:
     return "/".join(parts)
 
 
+def _file_segments(dotted_path: str) -> str:
+    # `Name.h` of `.src.dir.Name.h`.
+    return cs.SEPARATOR_DOT.join(dotted_path.rsplit(cs.SEPARATOR_DOT, 2)[-2:])
+
+
+def _nearest_header(matches: list[str], includer: str) -> str:
+    # Prefer, deterministically, the header sharing the longest path prefix
+    # with the includer (the same source tree). commonpath (not commonprefix)
+    # so sibling dirs with a shared name prefix (src/ast vs src/ast_new) rank
+    # by whole components.
+    return min(
+        matches,
+        key=lambda rel: (-len(os.path.commonpath([rel, includer])), rel),
+    )
+
+
 def _dotted_include_path(include_path: str) -> str:
     """An include path as dotted module segments: `sys/types.h` -> `sys.types.h`.
 
@@ -3869,6 +3885,8 @@ class ImportProcessor:
         "_map_js_workspace_import",
         "_cpp_module_qn_map",
         "_cpp_qn_to_rel",
+        "_cpp_headers_by_name",
+        "_cpp_angle_headers",
         "_julia_file_stems",
         "_julia_declared",
         "_julia_scope_declared",
@@ -3998,6 +4016,9 @@ class ImportProcessor:
         # Lazy C++ repo-wide file map, built on first `#include`.
         self._cpp_module_qn_map: dict[str, str] | None = None
         self._cpp_qn_to_rel: dict[str, str] = {}
+        # Each header's dotted path and repo path, by its last two segments.
+        self._cpp_headers_by_name: dict[str, list[tuple[str, str]]] | None = None
+        self._cpp_angle_headers: dict[tuple[str, str], str] = {}
         # Julia file -> nested-scope map key -> bindings written; parse record (survives layout cache resets, #3787).
         self._julia_scope_bindings: dict[str, dict[str, dict[str, str]]] = {}
         # Lean project-wide names (lazy), non-public module imports, and decl qn -> owning module.
@@ -4992,6 +5013,8 @@ class ImportProcessor:
         self.drop_module_import_state(module_qn)
         self._cpp_module_qn_map = None
         self._cpp_qn_to_rel.clear()
+        self._cpp_headers_by_name = None
+        self._cpp_angle_headers.clear()
 
     def requeue_csharp_import_edges(self) -> None:
         """Re-queue every parsed C# module's using entries for a fresh flush.
@@ -10737,15 +10760,8 @@ class ImportProcessor:
             elif import_node.type == cs.TS_DECLARATION:
                 self._parse_cpp_module_declaration(import_node, module_qn)
 
-    def _resolve_cpp_include_target(
-        self, include_path: str, module_qn: str
-    ) -> str | None:
-        """Resolve a quoted #include to the module qn of a real repo file.
-
-        Tries the includer's directory, then the repo root, then a unique
-        path-suffix match (covers -I style includes written relative to a
-        source root). Returns None for headers outside the repo.
-        """
+    def _cpp_module_qns(self) -> dict[str, str]:
+        """The repository's modules by path, read once per run."""
         if self._cpp_module_qn_map is None:
             self._cpp_module_qn_map = build_module_qn_map(
                 self.repo_path,
@@ -10756,6 +10772,56 @@ class ImportProcessor:
             self._cpp_qn_to_rel = {
                 qn: rel for rel, qn in self._cpp_module_qn_map.items()
             }
+        return self._cpp_module_qn_map
+
+    def cpp_visible_module(self, module_qn: str, target: str) -> str:
+        """The repository header behind a C++ file's `<dir/Name.h>`, else `target`.
+
+        Only the build knows which directory such an include is read from, so
+        its IMPORTS edge names an external module. The file still sees what
+        the project's own header of that path declares.
+        """
+        if not target.startswith(cs.IMPORT_STD_PREFIX):
+            return target
+        module_qns = self._cpp_module_qns()
+        includer = self._cpp_qn_to_rel.get(module_qn, "")
+        if not includer.endswith(cs.CPP_EXTENSIONS):
+            return target
+        key = (includer.rpartition(cs.SEPARATOR_SLASH)[0], target)
+        if (found := self._cpp_angle_headers.get(key)) is None:
+            written = f"{cs.SEPARATOR_DOT}{target.removeprefix(cs.IMPORT_STD_PREFIX)}"
+            matches = [
+                rel
+                for dotted, rel in self._cpp_headers_named(written)
+                if dotted.endswith(written)
+            ]
+            found = (
+                module_qns[_nearest_header(matches, includer)] if matches else target
+            )
+            self._cpp_angle_headers[key] = found
+        return found
+
+    def _cpp_headers_named(self, written: str) -> list[tuple[str, str]]:
+        if self._cpp_headers_by_name is None:
+            self._cpp_headers_by_name = {}
+            for rel in self._cpp_module_qns():
+                if rel.endswith(cs.CPP_EXTENSIONS):
+                    dotted = f"{cs.SEPARATOR_DOT}{_dotted_include_path(rel)}"
+                    self._cpp_headers_by_name.setdefault(
+                        _file_segments(dotted), []
+                    ).append((dotted, rel))
+        return self._cpp_headers_by_name.get(_file_segments(written), [])
+
+    def _resolve_cpp_include_target(
+        self, include_path: str, module_qn: str
+    ) -> str | None:
+        """Resolve a quoted #include to the module qn of a real repo file.
+
+        Tries the includer's directory, then the repo root, then a unique
+        path-suffix match (covers -I style includes written relative to a
+        source root). Returns None for headers outside the repo.
+        """
+        module_qns = self._cpp_module_qns()
         normalized = os.path.normpath(include_path).replace(os.sep, cs.SEPARATOR_SLASH)
 
         includer_rel = self._cpp_qn_to_rel.get(module_qn)
@@ -10763,28 +10829,19 @@ class ImportProcessor:
             candidate = os.path.normpath(
                 str(Path(includer_rel).parent / normalized)
             ).replace(os.sep, cs.SEPARATOR_SLASH)
-            if qn := self._cpp_module_qn_map.get(candidate):
+            if qn := module_qns.get(candidate):
                 return qn
 
-        if qn := self._cpp_module_qn_map.get(normalized):
+        if qn := module_qns.get(normalized):
             return qn
 
         suffix = f"{cs.SEPARATOR_SLASH}{normalized}"
-        matches = sorted(rel for rel in self._cpp_module_qn_map if rel.endswith(suffix))
+        matches = sorted(rel for rel in module_qns if rel.endswith(suffix))
         if not matches:
             return None
         if len(matches) > 1 and includer_rel is not None:
-            # Prefer, deterministically, the header sharing the longest path prefix
-            # with the includer (the same source tree). commonpath (not
-            # commonprefix) so sibling dirs with a shared name prefix (src/ast vs
-            # src/ast_new) rank by whole components.
-            matches.sort(
-                key=lambda rel: (
-                    -len(os.path.commonpath([rel, includer_rel])),
-                    rel,
-                )
-            )
-        return self._cpp_module_qn_map[matches[0]]
+            return module_qns[_nearest_header(matches, includer_rel)]
+        return module_qns[matches[0]]
 
     def cpp_included_file(
         self, include_path: str, module_qn: str

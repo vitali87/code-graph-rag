@@ -95,6 +95,8 @@ class _Member(NamedTuple):
 type _Place = int | _Member
 type _Value = int | str
 type _Slot = tuple[str, int | tuple[str, str]]
+# A call through a pointer: its module, start and end byte.
+type _Site = tuple[str, int, int]
 # Where a function starts: a recorded line and a column.
 type _Start = tuple[int, int]
 
@@ -182,6 +184,32 @@ def _values(value: Node, scope: _Scope) -> Iterator[_Value]:
             yield name if place is None else place
 
 
+def _initial_values(part: Node) -> Iterator[Node]:
+    """What a declarator starts with: its value, or an array's elements."""
+    value = part.child_by_field_name(cs.FIELD_VALUE)
+    if value is None:
+        return
+    if value.type == cs.TS_CPP_INITIALIZER_LIST and any(
+        n.type == cs.CppNodeType.ARRAY_DECLARATOR for n in _declarator_chain(part)
+    ):
+        yield from _elements(value)
+    else:
+        yield value
+
+
+def _field_name(place: _Member, fields: tuple[str, ...]) -> str | None:
+    """The field a place names, by name or by its position in the record."""
+    key = place.field
+    if isinstance(key, str):
+        if not place.offset:
+            return key
+        if key not in fields:
+            return None
+        key = fields.index(key)
+    key += place.offset
+    return fields[key] if key < len(fields) else None
+
+
 @dataclass(slots=True)
 class _Unit:
     # Records and aliases by name, the namespaces and classes around included.
@@ -223,69 +251,79 @@ class _Unit:
             # pointer. Only the body sees the item, even without braces.
             if range_bodies and (loop := range_bodies.pop(node, None)) is not None:
                 self._declaration(loop, scope)
-            match node.type:
-                case cs.TS_PREPROC_INCLUDE | cs.TS_ERROR:
-                    if reader and (literal := include_literal(node)):
-                        self._include(literal, reader, scope)
-                case cs.CppNodeType.NAMESPACE_DEFINITION:
-                    # Reopening a namespace brings back what it declared.
-                    opened = scope.inner(_step(_field(node, cs.FIELD_NAME)))
-                    scope = self.namespaces.setdefault(opened.path, opened)
-                case cs.TS_CPP_FUNCTION_DEFINITION:
-                    start = node.start_point
-                    # A local type is another function's in the next one.
-                    scope = scope.inner(
-                        f"{_member_scope(node)}{_step(f'{start.row}:{start.column}')}"
-                    )
-                    scope.function = scope.function or (start.row + 1, start.column)
-                    scope.local = True
-                    self._parameters(node, scope)
-                case cs.TS_CPP_LAMBDA_EXPRESSION:
-                    # Initializers see the enclosing scope, while the body
-                    # sees the newly captured values and lambda parameters.
-                    body = node.child_by_field_name(cs.KEY_BODY)
-                    inner = self._lambda_scope(node, scope)
-                    stack.extend(
-                        (child, inner if child == body else scope)
-                        for child in reversed(node.named_children)
-                    )
-                    continue
-                case cs.TS_CPP_FOR_RANGE_LOOP:
-                    # A C++20 init-statement binds names in the range and
-                    # body, but must leave the enclosing scope untouched.
-                    scope = scope.inner()
-                    if body := node.child_by_field_name(cs.FIELD_BODY):
-                        range_bodies[body] = node
-                case cs.TS_CPP_COMPOUND_STATEMENT:
-                    scope = scope.inner()
-                case kind if kind in cs.CPP_HEADER_SCOPED_STATEMENTS:
-                    # `if (auto fp = pick(); fp)` hides an outer `fp` until
-                    # its last branch ends.
-                    scope = scope.inner()
-                case cs.CppNodeType.TYPE_DEFINITION | cs.CppNodeType.ALIAS_DECLARATION:
-                    self._alias(node, scope)
-                case cs.TS_STRUCT_SPECIFIER | cs.CppNodeType.CLASS_SPECIFIER:
-                    if name := _field(node, cs.FIELD_NAME):
-                        self._record(name, node, scope)
-                        scope = scope.inner(_step(name))
-                case cs.TS_CPP_DECLARATION:
-                    self._declaration(node, scope)
-                case cs.TS_EXPRESSION_STATEMENT | cs.TS_CPP_CONDITION_CLAUSE:
-                    self._misread_declaration(node, scope)
-                case cs.TS_CPP_ASSIGNMENT_EXPRESSION:
-                    left = self._place(node.child_by_field_name(cs.FIELD_LEFT), scope)
-                    right = node.child_by_field_name(cs.FIELD_RIGHT)
-                    if left is not None and right is not None:
-                        self._store(left, right, scope)
-                case cs.TS_CPP_CALL_EXPRESSION:
-                    self._call(node, scope)
-                case kind if kind in cs.CPP_PREPROC_DEFINE_TYPES:
-                    define_macro(node, self.macros, self.spellings)
-                    self._drop_arguments(node)
-                case cs.TS_PREPROC_CALL:
-                    if _field(node, "directive") == "#undef":
-                        self.dropped.pop((_field(node, "argument") or "").strip(), None)
+            if node.type == cs.TS_CPP_LAMBDA_EXPRESSION:
+                stack.extend(self._lambda_parts(node, scope))
+                continue
+            if node.type in (cs.TS_PREPROC_INCLUDE, cs.TS_ERROR):
+                if reader and (literal := include_literal(node)):
+                    self._include(literal, reader, scope)
+            elif node.type == cs.TS_CPP_FOR_RANGE_LOOP and (
+                body := node.child_by_field_name(cs.FIELD_BODY)
+            ):
+                range_bodies[body] = node
+            self._read(node, scope)
+            scope = self._entered(node, scope)
             stack.extend((child, scope) for child in reversed(node.named_children))
+
+    def _lambda_parts(self, node: Node, scope: _Scope) -> Iterator[tuple[Node, _Scope]]:
+        # Initializers see the enclosing scope, while the body sees the newly
+        # captured values and lambda parameters.
+        body = node.child_by_field_name(cs.KEY_BODY)
+        inner = self._lambda_scope(node, scope)
+        for child in reversed(node.named_children):
+            yield child, inner if child == body else scope
+
+    def _entered(self, node: Node, scope: _Scope) -> _Scope:
+        """The scope the children of `node` stand in."""
+        match node.type:
+            case cs.CppNodeType.NAMESPACE_DEFINITION:
+                # Reopening a namespace brings back what it declared.
+                opened = scope.inner(_step(_field(node, cs.FIELD_NAME)))
+                return self.namespaces.setdefault(opened.path, opened)
+            case cs.TS_CPP_FUNCTION_DEFINITION:
+                start = node.start_point
+                # A local type is another function's in the next one.
+                scope = scope.inner(
+                    f"{_member_scope(node)}{_step(f'{start.row}:{start.column}')}"
+                )
+                scope.function = scope.function or (start.row + 1, start.column)
+                scope.local = True
+                self._parameters(node, scope)
+            case cs.TS_STRUCT_SPECIFIER | cs.CppNodeType.CLASS_SPECIFIER:
+                if name := _field(node, cs.FIELD_NAME):
+                    self._record(name, node, scope)
+                    return scope.inner(_step(name))
+            case kind if (
+                kind == cs.TS_CPP_COMPOUND_STATEMENT
+                or kind in cs.CPP_HEADER_SCOPED_STATEMENTS
+            ):
+                # `if (auto fp = pick(); fp)` hides an outer `fp` until its
+                # last branch ends. A C++20 `for` init-statement binds names
+                # in the range and body, but leaves the enclosing scope be.
+                return scope.inner()
+        return scope
+
+    def _read(self, node: Node, scope: _Scope) -> None:
+        """Take in what a declaration, store, call or macro says."""
+        match node.type:
+            case cs.CppNodeType.TYPE_DEFINITION | cs.CppNodeType.ALIAS_DECLARATION:
+                self._alias(node, scope)
+            case cs.TS_CPP_DECLARATION:
+                self._declaration(node, scope)
+            case cs.TS_EXPRESSION_STATEMENT | cs.TS_CPP_CONDITION_CLAUSE:
+                self._misread_declaration(node, scope)
+            case cs.TS_CPP_ASSIGNMENT_EXPRESSION:
+                left = self._place(node.child_by_field_name(cs.FIELD_LEFT), scope)
+                right = node.child_by_field_name(cs.FIELD_RIGHT)
+                if left is not None and right is not None:
+                    self._store(left, right, scope)
+            case cs.TS_CPP_CALL_EXPRESSION:
+                self._call(node, scope)
+            case kind if kind in cs.CPP_PREPROC_DEFINE_TYPES:
+                define_macro(node, self.macros, self.spellings)
+                self._drop_arguments(node)
+            case cs.TS_PREPROC_CALL if _field(node, "directive") == "#undef":
+                self.dropped.pop((_field(node, "argument") or "").strip(), None)
 
     def _include(self, literal: Node, reader: TableReader, scope: _Scope) -> None:
         key = reader.key(literal)
@@ -482,15 +520,8 @@ class _Unit:
                 if static:
                     # It keeps its value from one call to the next.
                     self.locals.discard(part.start_byte)
-                if value := part.child_by_field_name(cs.FIELD_VALUE):
-                    if value.type == cs.TS_CPP_INITIALIZER_LIST and any(
-                        n.type == cs.CppNodeType.ARRAY_DECLARATOR
-                        for n in _declarator_chain(part)
-                    ):
-                        for element in _elements(value):
-                            self._store(part.start_byte, element, scope)
-                    else:
-                        self._store(part.start_byte, value, scope)
+                for value in _initial_values(part):
+                    self._store(part.start_byte, value, scope)
 
     def _place(self, node: Node | None, scope: _Scope) -> _Place | None:
         node = _strip(node)
@@ -709,15 +740,29 @@ class PointerCalls:
     def _slot(self, module: str, place: _Place) -> _Slot | None:
         if isinstance(place, int):
             typ = self.units[module].types[place]
-            return (
-                (module, place)
-                if self._definition(module, typ)[1] == _FUNCTION
-                else None
-            )
-        key = place.field
+            named = self._definition(module, typ)[1]
+            return (module, place) if named == _FUNCTION else None
+        if (record := self._record_of(module, place)) is None:
+            return None
+        module, owner = record
+        fields = self.units[module].records.get(owner)
+        key = _field_name(place, tuple(fields or ()))
+        if (
+            not fields
+            or key not in fields
+            or self._definition(module, fields[key])[1] != _FUNCTION
+        ):
+            return None
+        return module, (owner, key)
+
+    def _record_of(self, module: str, place: _Member) -> tuple[str, str] | None:
+        """The module and name of the record a member place reads."""
         if place.owner:
             module, owner = self._definition(module, place.owner)
-        elif isinstance(key, str) and len(owners := self._owners.get(key, ())) == 1:
+        elif (
+            isinstance(place.field, str)
+            and len(owners := self._owners.get(place.field, ())) == 1
+        ):
             module, owner = next(iter(owners))
         else:
             return None
@@ -726,21 +771,7 @@ class PointerCalls:
             if not typ:
                 return None
             module, owner = self._definition(module, typ)
-        fields = self.units[module].records.get(owner)
-        if not fields:
-            return None
-        if place.offset and isinstance(key, str):
-            if key not in fields:
-                return None
-            key = tuple(fields).index(key)
-        if isinstance(key, int):
-            key += place.offset
-            if key >= len(fields):
-                return None
-            key = tuple(fields)[key]
-        if key not in fields or self._definition(module, fields[key])[1] != _FUNCTION:
-            return None
-        return module, (owner, key)
+        return module, owner
 
     def bind(self, resolve: _Lookup, located: _Located) -> None:
         for module, unit in self.units.items():
@@ -888,22 +919,64 @@ class _Stores:
         return found
 
     def _targets(
-        self, sites: dict[tuple[str, int, int], tuple[_Slot, bool]]
-    ) -> dict[tuple[str, int, int], list[str]]:
-        reached: dict[tuple[str, int, int], list[_Slot]] = {}
-        chains: dict[_Slot, list[_Slot]] = {}
-        uses: dict[_Slot, int] = defaultdict(int)
+        self, sites: dict[_Site, tuple[_Slot, bool]]
+    ) -> dict[_Site, list[str]]:
+        reached = self._reached(sites)
+        crowded = self._crowded(sites, reached)
+        names: dict[_Slot, set[str]] = {}
+        shared: dict[_Slot, list[str]] = {}
+        found: dict[_Site, list[str]] = {}
+        for site, (point, chain) in reached.items():
+            slot = sites[site][0]
+            targets = shared.get(slot) if point is None else None
+            if targets is None:
+                parts = [part for part in chain if part not in crowded]
+                held = self._held(parts, names)
+                if point is None:
+                    targets = shared[slot] = sorted(held)
+                else:
+                    own = self._named(slot, point) if slot not in crowded else set()
+                    targets = sorted(held | own)
+            if targets:
+                found[site] = targets
+        return found
+
+    def _held(self, parts: list[_Slot], names: dict[_Slot, set[str]]) -> set[str]:
+        """What the slots hold together; `names` keeps each slot's answer."""
+        held: set[str] = set()
+        for part in parts:
+            if part not in names:
+                names[part] = self._named(part, None)
+            held |= names[part]
+        return held
+
+    def _reached(
+        self, sites: dict[_Site, tuple[_Slot, bool]]
+    ) -> dict[_Site, tuple[int | None, list[_Slot]]]:
+        """Per call, the last store before it and the slots it may read."""
+        whole: dict[_Slot, list[_Slot]] = {}
+        reached: dict[_Site, tuple[int | None, list[_Slot]]] = {}
         for site, (slot, _member) in sites.items():
             point = self._last_store(slot, site[1])
-            if point is None:
-                if slot not in chains:
-                    chains[slot] = self._chain([slot])
-                chain = chains[slot]
-            else:
+            if point is not None:
                 copies = self._copies.get(slot, {})
                 chain = self._chain([s for s, at in copies.items() if at <= point])
-                uses[slot] += 1
-            reached[site] = chain
+            else:
+                if slot not in whole:
+                    whole[slot] = self._chain([slot])
+                chain = whole[slot]
+            reached[site] = point, chain
+        return reached
+
+    def _crowded(
+        self,
+        sites: dict[_Site, tuple[_Slot, bool]],
+        reached: dict[_Site, tuple[int | None, list[_Slot]]],
+    ) -> set[_Slot]:
+        uses: dict[_Slot, int] = defaultdict(int)
+        for site, (point, chain) in reached.items():
+            if point is not None:
+                uses[sites[site][0]] += 1
             for part in chain:
                 uses[part] += 1
         crowded = {
@@ -913,30 +986,7 @@ class _Stores:
         }
         if crowded:
             logger.warning(ls.POINTER_TARGETS_SKIPPED, count=len(crowded))
-        names: dict[_Slot, set[str]] = {}
-        shared: dict[_Slot, list[str]] = {}
-        found: dict[tuple[str, int, int], list[str]] = {}
-        for site, chain in reached.items():
-            slot = sites[site][0]
-            point = self._last_store(slot, site[1])
-            if point is None and slot in shared:
-                targets = shared[slot]
-            else:
-                parts = [part for part in chain if part not in crowded]
-                for part in parts:
-                    if part not in names:
-                        names[part] = self._named(part, None)
-                own = (
-                    self._named(slot, point)
-                    if point is not None and slot not in crowded
-                    else set()
-                )
-                targets = sorted(own.union(*(names[part] for part in parts)))
-                if point is None:
-                    shared[slot] = targets
-            if targets:
-                found[site] = targets
-        return found
+        return crowded
 
     def _last_store(self, slot: _Slot, point: int) -> int | None:
         # Only a function's own variable is stored in source order: any other

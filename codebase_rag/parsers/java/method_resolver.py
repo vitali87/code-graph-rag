@@ -2318,6 +2318,27 @@ class JavaMethodResolverMixin:
             class_qn, method_name, tuple(_java_param_type_names(method_qn))
         )
 
+    def _value_receiver_type(
+        self, call_node: ASTNode, local_var_types: dict[str, str], module_qn: str
+    ) -> tuple[bool, str | None]:
+        """Whether a call is made on a value written in place, and its type:
+        `new Box(3).value()` or a field of a call's result, `make().box.value()`.
+
+        An unregistered type is a third-party one, and the call is never
+        `this.value()` (issue #2700).
+        """
+        if (created := self._created_receiver(call_node)) is not None:
+            return True, self._created_type_qn(created, module_qn, local_var_types)
+        receiver = call_node.child_by_field_name(cs.FIELD_OBJECT)
+        if (
+            receiver is None
+            or receiver.type != cs.TS_FIELD_ACCESS
+            or cs.CHAR_PAREN_OPEN not in (safe_decode_text(receiver) or "")
+        ):
+            return False, None
+        field_type = self._value_field_type(receiver, local_var_types, module_qn)
+        return True, field_type or None
+
     @depth_guard(
         max_depth=cs.JAVA_MAX_INFERENCE_DEPTH,
         guard_name=cs.GUARD_JAVA_INFERENCE_DEPTH,
@@ -2370,30 +2391,15 @@ class JavaMethodResolverMixin:
             logger.debug(ls.JAVA_OBJ_TYPE_UNKNOWN, object=method_name)
             return None
 
-        if (created := self._created_receiver(call_node)) is not None:
-            # `new Box(3).value()`: the receiver's type is the class it
-            # creates (issue #2700). An unregistered type is a third-party
-            # one, and the call is never `this.value()`.
-            created_type = self._created_type_qn(created, module_qn, local_var_types)
-            if created_type is None:
+        is_value, value_type = self._value_receiver_type(
+            call_node, local_var_types, module_qn
+        )
+        if is_value:
+            if value_type is None:
                 return None
             return self._resolve_instance_method(
-                created_type, str(method_name), module_qn, arg_count, arg_types
+                value_type, str(method_name), module_qn, arg_count, arg_types
             )
-
-        if (
-            object_ref
-            and cs.CHAR_PAREN_OPEN in str(object_ref)
-            and (receiver := call_node.child_by_field_name(cs.FIELD_OBJECT)) is not None
-            and receiver.type == cs.TS_FIELD_ACCESS
-        ):
-            if field_type := self._value_field_type(
-                receiver, local_var_types, module_qn
-            ):
-                return self._resolve_instance_method(
-                    field_type, str(method_name), module_qn, arg_count, arg_types
-                )
-            return None
 
         if not object_ref:
             return self._resolve_unqualified_java_call(

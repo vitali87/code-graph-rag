@@ -49,32 +49,38 @@ def expression_type(
     """The type produced by a constructor, factory or standard accessor."""
     if expr is None or depth >= cs.MAX_RECEIVER_CHAIN_HOPS:
         return None
-    if expr.type == cs.TS_IDENTIFIER:
-        return types.get(safe_decode_text(expr) or "")
-    if expr.type in (cs.TS_CPP_NEW_EXPRESSION, cs.TS_CPP_COMPOUND_LITERAL_EXPRESSION):
-        node = expr.child_by_field_name(cs.FIELD_TYPE)
-        return utils.new_expression_class_path(node) if node is not None else None
-    if expr.type == cs.TS_PARENTHESIZED_EXPRESSION and expr.named_child_count == 1:
-        return expression_type(expr.named_children[0], types, lookup, depth + 1)
-    if (
-        expr.type == cs.TS_CPP_POINTER_EXPRESSION
-        and safe_decode_text(expr.child_by_field_name(cs.FIELD_OPERATOR)) == "*"
-    ):
-        operand = expression_type(
-            expr.child_by_field_name(cs.TS_FIELD_ARGUMENT), types, lookup, depth + 1
-        )
-        return element_type(operand, cs.CPP_STD_INDIRECT) or operand
-    if expr.type != cs.TS_CPP_CALL_EXPRESSION:
-        return None
-    func = expr.child_by_field_name(cs.FIELD_FUNCTION)
+    match expr.type:
+        case cs.TS_IDENTIFIER:
+            return types.get(safe_decode_text(expr) or "")
+        case cs.TS_CPP_NEW_EXPRESSION | cs.TS_CPP_COMPOUND_LITERAL_EXPRESSION:
+            node = expr.child_by_field_name(cs.FIELD_TYPE)
+            return utils.new_expression_class_path(node) if node is not None else None
+        case cs.TS_PARENTHESIZED_EXPRESSION if expr.named_child_count == 1:
+            return expression_type(expr.named_children[0], types, lookup, depth + 1)
+        case cs.TS_CPP_POINTER_EXPRESSION if (
+            safe_decode_text(expr.child_by_field_name(cs.FIELD_OPERATOR)) == "*"
+        ):
+            operand = expression_type(
+                expr.child_by_field_name(cs.TS_FIELD_ARGUMENT), types, lookup, depth + 1
+            )
+            return element_type(operand, cs.CPP_STD_INDIRECT) or operand
+        case cs.TS_CPP_CALL_EXPRESSION:
+            return _call_type(expr, types, lookup, depth)
+    return None
+
+
+def _call_type(
+    call: Node, types: NameTypes, lookup: ReceiverLookup, depth: int
+) -> str | None:
+    func = call.child_by_field_name(cs.FIELD_FUNCTION)
     if func is None:
         return None
     if func.type == cs.TS_CPP_FIELD_EXPRESSION:
-        return _accessor_result(expr, func, types, lookup, depth)
+        return _accessor_result(call, func, types, lookup, depth)
     if func.type == cs.TS_IDENTIFIER and safe_decode_text(func) in types:
         # A call through a local can hide a same-named factory.
         return None
-    return utils.std_receiver_type(func) or lookup.factory(expr)
+    return utils.std_receiver_type(func) or lookup.factory(call)
 
 
 def _accessor_result(
@@ -119,24 +125,7 @@ def projected_receiver(
     expr = member.child_by_field_name(cs.TS_FIELD_ARGUMENT)
     if expr is None:
         return None
-    if expr.type == cs.TS_CPP_FIELD_EXPRESSION:
-        result = _member_type(expr, types, lookup)
-    elif expr.type == cs.TS_CPP_SUBSCRIPT_EXPRESSION:
-        base = expr.child_by_field_name(cs.TS_FIELD_ARGUMENT)
-        collection = expression_type(base, types, lookup)
-        result = element_type(collection, cs.CPP_STD_RANGES)
-        if result is None and collection and base is not None:
-            result = lookup.indexed(collection, base)
-    else:
-        result = expression_type(expr, types, lookup)
-        if expr.type == cs.TS_CPP_CALL_EXPRESSION and not element_type(
-            result, cs.CPP_STD_INDIRECT
-        ):
-            func = expr.child_by_field_name(cs.FIELD_FUNCTION)
-            if func is None or func.type != cs.TS_CPP_FIELD_EXPRESSION:
-                # A bare factory may be inherited or shadowed. Keep the
-                # normal chain lookup for non-wrapper return types.
-                return None
+    result = _receiver_result(expr, types, lookup)
     if (
         safe_decode_text(member.child_by_field_name(cs.FIELD_OPERATOR))
         == cs.CPP_MEMBER_ARROW
@@ -146,3 +135,27 @@ def projected_receiver(
     # Plain locals still take the usual typed receiver path. Do not
     # dispatch wrapper methods like p.reset() on the payload.
     return result if expr.type != cs.TS_IDENTIFIER else None
+
+
+def _receiver_result(
+    expr: Node, types: NameTypes, lookup: ReceiverLookup
+) -> str | None:
+    if expr.type == cs.TS_CPP_FIELD_EXPRESSION:
+        return _member_type(expr, types, lookup)
+    if expr.type == cs.TS_CPP_SUBSCRIPT_EXPRESSION:
+        base = expr.child_by_field_name(cs.TS_FIELD_ARGUMENT)
+        collection = expression_type(base, types, lookup)
+        result = element_type(collection, cs.CPP_STD_RANGES)
+        if result is None and collection and base is not None:
+            return lookup.indexed(collection, base)
+        return result
+    result = expression_type(expr, types, lookup)
+    if expr.type != cs.TS_CPP_CALL_EXPRESSION or element_type(
+        result, cs.CPP_STD_INDIRECT
+    ):
+        return result
+    # A bare factory may be inherited or shadowed. Keep the normal chain
+    # lookup for its non-wrapper return type.
+    func = expr.child_by_field_name(cs.FIELD_FUNCTION)
+    accessor = func is not None and func.type == cs.TS_CPP_FIELD_EXPRESSION
+    return result if accessor else None

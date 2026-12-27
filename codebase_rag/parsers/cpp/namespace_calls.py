@@ -305,6 +305,13 @@ def _qualified_levels(written: str, scope: _Scope) -> list[Level]:
     ]
 
 
+def _written_callee(func: Node) -> str | None:
+    written = "".join((safe_decode_text(func) or "").split())
+    name, _, arguments = written.partition(cs.CHAR_ANGLE_OPEN)
+    # A template class qualifier is a member lookup.
+    return None if cs.SEPARATOR_DOUBLE_COLON in arguments else name
+
+
 def namespace_lookup(
     call: Node, included: BindingsByName | None = None
 ) -> Lookup | None:
@@ -324,12 +331,8 @@ def namespace_lookup(
     bindings = _file_bindings(root)
     if not qualified and not bindings:
         return None
-    written = "".join((safe_decode_text(func) or "").split())
-    if cs.CHAR_ANGLE_OPEN in written:
-        # A template class qualifier is a member lookup.
-        if cs.SEPARATOR_DOUBLE_COLON in written.partition(cs.CHAR_ANGLE_OPEN)[2]:
-            return None
-        written = written.partition(cs.CHAR_ANGLE_OPEN)[0]
+    if (written := _written_callee(func)) is None:
+        return None
     name = written.rsplit(cs.SEPARATOR_DOUBLE_COLON, 1)[-1]
     scope = _Scope(
         tuple(extract_namespace_path(call)),

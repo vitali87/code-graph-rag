@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterator
+from typing import NamedTuple
 
 from tree_sitter import Node
 
@@ -89,6 +90,25 @@ class _VisibleTypes:
         if self.inferred(name):
             return self._scopes[name][-1][1]
         return self._declared.get(name)
+
+
+class _Declared(NamedTuple):
+    """One name a declaration, parameter or range loop declares."""
+
+    node: Node
+    typ: Node
+    declarator: Node
+    name: str
+
+
+def _auto_type(
+    node: Node, decl: Node, visible: _VisibleTypes, lookup: ReceiverLookup
+) -> str | None:
+    if node.type != cs.TS_CPP_FOR_RANGE_LOOP:
+        value = decl.child_by_field_name(cs.FIELD_VALUE)
+        return expression_type(value, visible, lookup)
+    ranged = expression_type(node.child_by_field_name(cs.FIELD_RIGHT), visible, lookup)
+    return element_type(ranged, cs.CPP_STD_RANGES)
 
 
 def pointer_declaration(statement: Node) -> tuple[int, str] | None:
@@ -581,38 +601,40 @@ class CppTypeInferenceEngine:
             if typ is None:
                 continue
             visible.point = node.start_byte
-            declared = std_receiver_type(typ)
-            loop = node.type == cs.TS_CPP_FOR_RANGE_LOOP
-            auto = typ.type == cs.TS_CPP_PLACEHOLDER_TYPE
             for decl in node.children_by_field_name(cs.FIELD_DECLARATOR):
-                name = self._declarator_name(decl)
-                if not name:
-                    continue
-                hides = visible.inferred(name)
-                if not (declared or loop or auto or hides):
-                    continue
-                start = decl.end_byte
-                if loop:
-                    block = node.child_by_field_name(cs.FIELD_BODY)
-                    if block is None:
-                        continue
-                    start, end = block.start_byte, block.end_byte
-                if auto:
-                    result = expression_type(
-                        node.child_by_field_name(cs.FIELD_RIGHT)
-                        if loop
-                        else decl.child_by_field_name(cs.FIELD_VALUE),
-                        visible,
-                        lookup,
+                if name := self._declarator_name(decl):
+                    self._bind_receiver(
+                        _Declared(node, typ, decl, name), end, visible, lookup
                     )
-                    if loop:
-                        result = element_type(result, cs.CPP_STD_RANGES)
-                else:
-                    result = declared or self._receiver_type_name(typ)
-                # A declaration of unknown type still hides the outer one.
-                if result or hides or (auto and name in types):
-                    visible.bind(start, end, name, result or "")
         return visible.bindings
+
+    def _bind_receiver(
+        self,
+        declared: _Declared,
+        end: int,
+        visible: _VisibleTypes,
+        lookup: ReceiverLookup,
+    ) -> None:
+        node, typ, decl, name = declared
+        written = std_receiver_type(typ)
+        loop = node.type == cs.TS_CPP_FOR_RANGE_LOOP
+        auto = typ.type == cs.TS_CPP_PLACEHOLDER_TYPE
+        hides = visible.inferred(name)
+        if not (written or loop or auto or hides):
+            return
+        start = decl.end_byte
+        if loop:
+            block = node.child_by_field_name(cs.FIELD_BODY)
+            if block is None:
+                return
+            start, end = block.start_byte, block.end_byte
+        if auto:
+            result = _auto_type(node, decl, visible, lookup)
+        else:
+            result = written or self._receiver_type_name(typ)
+        # A declaration of unknown type still hides the outer one.
+        if result or hides or (auto and name in visible):
+            visible.bind(start, end, name, result or "")
 
     def declaration_scopes(
         self, caller_node: Node, *, fields: bool = True

@@ -1,6 +1,6 @@
 """Arity of a C++ or Scala overload and of a call to it (#3048)."""
 
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -118,17 +118,23 @@ def _at(
         if language == cs.SupportedLanguage.CPP and node.type in _CPP_DEFS:
             if signature and signature != cpp_overload_signature(node):
                 return None
-            params = cpp_parameter_list(node)
-            return _cpp_arity(params) if params and not params.has_error else None
+            return _read_arity(cpp_parameter_list(node), _cpp_arity)
         if (
             language == cs.SupportedLanguage.SCALA
             and node.type in cs.SPEC_SCALA_FUNCTION_TYPES
         ):
             # The inner call f(a) of f(a)(b) supplies the first list.
-            params = node.child_by_field_name(cs.FIELD_PARAMETERS)
-            return _scala_arity(params) if params and not params.has_error else None
+            return _read_arity(
+                node.child_by_field_name(cs.FIELD_PARAMETERS), _scala_arity
+            )
         node = node.parent
     return None
+
+
+def _read_arity(
+    params: Node | None, read: Callable[[Node], Arity | None]
+) -> Arity | None:
+    return read(params) if params and not params.has_error else None
 
 
 def _header_arity(
@@ -142,24 +148,34 @@ def _header_arity(
     while stack:
         node = stack.pop()
         if node.type == cs.CppNodeType.FIELD_DECLARATION_LIST:
-            for child in node.named_children:
-                if (
-                    child.type in _CPP_DEFS
-                    and cpp_utils.extract_function_name(child) == name
-                    and cpp_overload_signature(child) == signature
-                    and (params := cpp_parameter_list(child))
-                    and not params.has_error
-                ):
-                    return _cpp_arity(params)
-            continue
-        if node.type in cs.CPP_CLASS_TYPES:
-            name_node = node.child_by_field_name(cs.FIELD_NAME)
-            leaf = cpp_utils.type_name_text(name_node) if name_node else None
-            if not leaf or cpp_utils.build_qualified_name(node, module, leaf) != owner:
-                continue
-        if node.type not in _CPP_DEFS:
+            if arity := _member_arity(node, name, signature):
+                return arity
+        elif node.type not in _CPP_DEFS and _may_hold(node, module, owner):
             stack.extend(node.named_children)
     return None
+
+
+def _member_arity(
+    class_body: Node, name: str, signature: OverloadSignature
+) -> Arity | None:
+    for child in class_body.named_children:
+        if (
+            child.type in _CPP_DEFS
+            and cpp_utils.extract_function_name(child) == name
+            and cpp_overload_signature(child) == signature
+            and (arity := _read_arity(cpp_parameter_list(child), _cpp_arity))
+        ):
+            return arity
+    return None
+
+
+def _may_hold(node: Node, module: str, owner: str) -> bool:
+    # Any node but a class other than `owner`.
+    if node.type not in cs.CPP_CLASS_TYPES:
+        return True
+    name_node = node.child_by_field_name(cs.FIELD_NAME)
+    leaf = cpp_utils.type_name_text(name_node) if name_node else None
+    return bool(leaf) and cpp_utils.build_qualified_name(node, module, leaf) == owner
 
 
 def default_minimums(root: Node) -> dict[tuple[str, int | None], int]:

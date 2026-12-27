@@ -20,10 +20,11 @@ def include_closure(imports: ImportProcessor, module_qn: str) -> set[str]:
     pending = [module_qn]
     while pending:
         current = pending.pop()
-        for target in (
+        for written in (
             *(import_mapping.get(current) or {}).values(),
             *displaced.get(current, ()),
         ):
+            target = imports.cpp_visible_module(current, written)
             # `export module foo;` binds the name `foo` but includes nothing.
             if target not in seen and not imports.declares_cpp_module(current, target):
                 seen.add(target)

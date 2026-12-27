@@ -261,6 +261,33 @@ class _PhpClassCallee(NamedTuple):
     callee: tuple[str, str] | None
 
 
+def _cpp_member_access(call_node: Node) -> Node | None:
+    """The `receiver.member` or `receiver->member` a C++ call is made on."""
+    func = call_node.child_by_field_name(cs.TS_FIELD_FUNCTION)
+    if func is None or func.type != cs.TS_CPP_FIELD_EXPRESSION:
+        return None
+    return func
+
+
+def _scala_operation(node: Node) -> tuple[str | None, Node | None]:
+    """The member an infix operation or a call runs, and what it runs on."""
+    if node.type != cs.TS_SCALA_INFIX_EXPRESSION:
+        return cs.SCALA_APPLY, node.child_by_field_name(cs.TS_FIELD_FUNCTION)
+    member = safe_decode_text(node.child_by_field_name(cs.FIELD_OPERATOR)) or ""
+    # A colon-ending infix name selects the operand on the right.
+    field = cs.FIELD_RIGHT if member.endswith(cs.CHAR_COLON) else cs.FIELD_LEFT
+    return member, node.child_by_field_name(field)
+
+
+def _hides_function(ident: Node, name: str, cpp: bool) -> bool:
+    """Whether a parameter, a local or a local enumerator takes the name."""
+    if cpp and ident.type != cs.TS_CPP_IDENTIFIER:
+        return False
+    return name in cpp_utils.cpp_enclosing_function_value_names(
+        ident, exclude_functions=not cpp
+    ) or name in local_enumerator_names(ident)
+
+
 def _python_run_calls(
     caller: Node, calls: list[Node], queries: LanguageQueries
 ) -> list[Node]:
@@ -6989,6 +7016,46 @@ class CallProcessor:
             if callee is not None and callee[1] in self._resolver.function_registry:
                 self._ingest_resolved_call(ctx, manager, call_name, callee)
 
+    def _cpp_typed_locals(
+        self,
+        caller_node: Node,
+        module_qn: str,
+        class_context: str | None,
+        types: dict[str, str],
+    ) -> tuple[dict[str, str], list[tuple[int, int, str, str]]]:
+        if caller_node.type == cs.TS_CPP_LAMBDA_EXPRESSION:
+            captured = CppTypeInferenceEngine().captured_object_types(caller_node)
+            types = {**captured, **types}
+        if class_context:
+            types = {
+                key: self._resolver.cpp_member_alias(value, class_context)
+                for key, value in types.items()
+            }
+        spans = (
+            self._bind_cpp_local_types(caller_node, module_qn, types) if types else []
+        )
+        engine = self._resolver.type_inference.cpp_type_inference
+        spans.extend(
+            engine.receiver_bindings(
+                caller_node,
+                types,
+                self._cpp_receivers(caller_node, module_qn, class_context),
+            )
+        )
+        return types, spans
+
+    def _dart_pattern_types(
+        self, caller_node: Node, module_qn: str
+    ) -> Iterator[tuple[int, int, str, str]]:
+        body = dart_utils.dart_body_node(caller_node) or caller_node
+        for start, end, name, written in dart_patterns(body):
+            typed = (
+                self._resolver.resolve_dart_written_type(written, module_qn)
+                if written != cs.UNTYPED_SPAN_BINDING
+                else written
+            )
+            yield start, end, name, typed
+
     def _caller_local_types(
         self,
         caller_node: Node,
@@ -7017,30 +7084,10 @@ class CallProcessor:
                     caller_node, module_qn, language, class_context
                 )
             )
-            if (
-                language == cs.SupportedLanguage.CPP
-                and caller_node.type == cs.TS_CPP_LAMBDA_EXPRESSION
-            ):
-                captured = CppTypeInferenceEngine().captured_object_types(caller_node)
-                for name, declared in captured.items():
-                    local_var_types.setdefault(name, declared)
             cpp_spans: list[tuple[int, int, str, str]] = []
-            if language == cs.SupportedLanguage.CPP and local_var_types:
-                if class_context:
-                    local_var_types = {
-                        key: self._resolver.cpp_member_alias(value, class_context)
-                        for key, value in local_var_types.items()
-                    }
-                cpp_spans = self._bind_cpp_local_types(
-                    caller_node, module_qn, local_var_types
-                )
             if language == cs.SupportedLanguage.CPP:
-                cpp_spans.extend(
-                    self._resolver.type_inference.cpp_type_inference.receiver_bindings(
-                        caller_node,
-                        local_var_types or {},
-                        self._cpp_receivers(caller_node, module_qn, class_context),
-                    )
+                local_var_types, cpp_spans = self._cpp_typed_locals(
+                    caller_node, module_qn, class_context, local_var_types
                 )
             # Rust match arms and iterator-adaptor closures both reuse one
             # binding name for different types at different byte ranges (`cmd`
@@ -7055,19 +7102,7 @@ class CallProcessor:
                 local_var_types,
             )
             if language == cs.SupportedLanguage.DART:
-                span_bindings.extend(
-                    (
-                        start,
-                        end,
-                        name,
-                        self._resolver.resolve_dart_written_type(written, module_qn)
-                        if written != cs.UNTYPED_SPAN_BINDING
-                        else written,
-                    )
-                    for start, end, name, written in dart_patterns(
-                        dart_utils.dart_body_node(caller_node) or caller_node
-                    )
-                )
+                span_bindings.extend(self._dart_pattern_types(caller_node, module_qn))
         except Exception as e:
             # A walk that still fails on some shape costs this caller its local
             # types, not the file its calls: they resolve untyped (#3173).
@@ -7769,45 +7804,53 @@ class CallProcessor:
         ):
             return self._ingest_scala_operator(ctx, node)
         if ctx.is_cpp and node.type == cs.TS_CPP_SUBSCRIPT_EXPRESSION:
-            argument = node.child_by_field_name(cs.TS_FIELD_ARGUMENT)
-            owner = self._cpp_operand_class(ctx, argument, ctx.local_var_types)
             name = cs.CPP_OPERATOR_SUBSCRIPT_NAME
-            if owner and (method := self._resolver.cpp_member_operator(name, owner)):
-                self._ingest_resolved_call(ctx, node, name, method)
-            return True
-        if ctx.is_csharp and node.type in cs.CSHARP_OPERATOR_EXPRESSIONS:
+            method = self._cpp_subscript_operator(ctx, node)
+        elif ctx.is_csharp and node.type in cs.CSHARP_OPERATOR_EXPRESSIONS:
             engine = self._resolver.type_inference.csharp_type_inference
-            if target := engine.operator_target(
+            target = engine.operator_target(
                 node, ctx.module_qn, ctx.local_var_types or {}, ctx.caller_qn
-            ):
-                name = target.rpartition(cs.SEPARATOR_DOT)[2]
-                self._ingest_resolved_call(
-                    ctx, node, name, (cs.NodeLabel.METHOD, target)
-                )
-            return True
-        if (
+            )
+            name = (target or "").rpartition(cs.SEPARATOR_DOT)[2]
+            method = (cs.NodeLabel.METHOD, target) if target else None
+        elif (
             ctx.language == cs.SupportedLanguage.RUST
             and node.type in cs.RS_OPERATOR_EXPRESSIONS
         ):
-            if operator := rs_utils.operator_receiver(node):
-                receiver, trait, method_name = operator
-                local = self._call_var_types_for_node(ctx, node, receiver)
-                if (
-                    local
-                    and (typed := local.get(receiver))
-                    and (
-                        resolved := self._resolver.rust_operator_method(
-                            typed,
-                            trait,
-                            method_name,
-                            ctx.module_qn,
-                            node.child_by_field_name(cs.FIELD_RIGHT),
-                        )
-                    )
-                ):
-                    self._ingest_resolved_call(ctx, node, method_name, resolved)
-            return True
-        return False
+            name, method = self._rust_operator(ctx, node)
+        else:
+            return False
+        if method:
+            self._ingest_resolved_call(ctx, node, name, method)
+        return True
+
+    def _cpp_subscript_operator(
+        self, ctx: _CallScanContext, node: Node
+    ) -> tuple[str, str] | None:
+        argument = node.child_by_field_name(cs.TS_FIELD_ARGUMENT)
+        owner = self._cpp_operand_class(ctx, argument, ctx.local_var_types)
+        if not owner:
+            return None
+        return self._resolver.cpp_member_operator(cs.CPP_OPERATOR_SUBSCRIPT_NAME, owner)
+
+    def _rust_operator(
+        self, ctx: _CallScanContext, node: Node
+    ) -> tuple[str, tuple[str, str] | None]:
+        """The method name a Rust operator stands for, and what it calls."""
+        operator = rs_utils.operator_receiver(node)
+        if operator is None:
+            return "", None
+        receiver, trait, method_name = operator
+        local = self._call_var_types_for_node(ctx, node, receiver) or {}
+        if not (typed := local.get(receiver)):
+            return method_name, None
+        return method_name, self._resolver.rust_operator_method(
+            typed,
+            trait,
+            method_name,
+            ctx.module_qn,
+            node.child_by_field_name(cs.FIELD_RIGHT),
+        )
 
     def _ingest_nameless_call(self, ctx: _CallScanContext, call_node: Node) -> bool:
         """Bind a call the name lookup must not see; True when it was bound."""
@@ -7835,6 +7878,82 @@ class CallProcessor:
         )
         return True
 
+    def _ingest_pointer_call(self, ctx: _CallScanContext, call_node: Node) -> bool:
+        """Link a C or C++ call through a function pointer to its targets."""
+        if (
+            ctx.language not in _C_FAMILY_LANGUAGES
+            or call_node.type != cs.TS_CPP_CALL_EXPRESSION
+        ):
+            return False
+        targets = self._pointer_calls.targets.get(
+            (ctx.module_qn, call_node.start_byte, call_node.end_byte)
+        )
+        if not targets:
+            return False
+        self._resolution = cs.EdgeResolution.HEURISTIC
+        row, col = call_node.start_point
+        for target in targets:
+            self._pointer_calls.dispatched.add((ctx.caller_qn, target, row + 1, col))
+            self._emit_rel(
+                ctx.caller_spec,
+                cs.RelationshipType.CALLS,
+                (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, target),
+            )
+        if ctx.is_cpp:
+            # What the call passes on is referenced as in any other call.
+            self._reference_arguments(ctx, call_node, ctx.arg_ref_rel)
+        return True
+
+    def _ingest_unnamed_callee(self, ctx: _CallScanContext, call_node: Node) -> None:
+        # A callee that is itself a call (`wraps(view_func)(_view_wrapper)`)
+        # or otherwise yields no name still consumes its arguments through
+        # whatever callable it produced; reference first-party functions
+        # passed to it or dead-code flags every django-style view
+        # decorator wrapper. REFERENCES (not arg_ref_rel) is
+        # deliberate and predates the C# split: with no callee name
+        # there is no invocation to assert, for ANY language.
+        if ctx.is_arg_ref_lang:
+            self._reference_arguments(
+                ctx, call_node, cs.RelationshipType.REFERENCES, ctx.py_caller
+            )
+        self._record_python_chained_call(ctx, call_node)
+
+    def _ingest_functor_call(self, ctx: _CallScanContext, call_node: Node) -> bool:
+        # `enter_state(n)` on a functor local, `Cmp{}(a, b)` on a temporary:
+        # a call on an object of class type runs that type's operator(),
+        # which no name lookup of the callee text reaches (issue #2555).
+        if call_node.type != cs.TS_CPP_CALL_EXPRESSION:
+            return False
+        callee = call_node.child_by_field_name(cs.TS_FIELD_FUNCTION)
+        functor = callee and self._cpp_functor_operator(
+            callee, ctx.module_qn, ctx.local_var_types
+        )
+        if not functor:
+            return False
+        self._ingest_resolved_call(ctx, call_node, cs.CPP_OPERATOR_CALL_NAME, functor)
+        return True
+
+    def _reference_arguments(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        rel_type: cs.RelationshipType,
+        caller_node: Node | None = None,
+    ) -> None:
+        self._ingest_argument_function_references(
+            call_node,
+            ctx.caller_spec,
+            ctx.module_qn,
+            ctx.local_var_types,
+            ctx.class_context,
+            ctx.resolve_func,
+            ctx.ensure_rel,
+            ctx.caller_qn,
+            rel_type,
+            ctx.language,
+            caller_node=caller_node,
+        )
+
     def _ingest_call_node(self, ctx: _CallScanContext, call_node: Node) -> None:
         if _exceeds_receiver_chain_cap(call_node):
             # Left unresolved: resolving it would re-read the whole chain.
@@ -7849,43 +7968,10 @@ class CallProcessor:
         self._resolver.last_resolution = cs.EdgeResolution.EXACT
         self._resolver.last_bound_member = None
         if (
-            ctx.language in _C_FAMILY_LANGUAGES
-            and call_node.type == cs.TS_CPP_CALL_EXPRESSION
-            and (
-                targets := self._pointer_calls.targets.get(
-                    (ctx.module_qn, call_node.start_byte, call_node.end_byte)
-                )
-            )
+            self._ingest_pointer_call(ctx, call_node)
+            or self._ingest_operator(ctx, call_node)
+            or self._ingest_nameless_call(ctx, call_node)
         ):
-            self._resolution = cs.EdgeResolution.HEURISTIC
-            row, col = call_node.start_point
-            for target in targets:
-                self._pointer_calls.dispatched.add(
-                    (ctx.caller_qn, target, row + 1, col)
-                )
-                self._emit_rel(
-                    ctx.caller_spec,
-                    cs.RelationshipType.CALLS,
-                    (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, target),
-                )
-            if ctx.is_cpp:
-                # What the call passes on is referenced as in any other call.
-                self._ingest_argument_function_references(
-                    call_node,
-                    ctx.caller_spec,
-                    ctx.module_qn,
-                    ctx.local_var_types,
-                    ctx.class_context,
-                    ctx.resolve_func,
-                    ctx.ensure_rel,
-                    ctx.caller_qn,
-                    ctx.arg_ref_rel,
-                    ctx.language,
-                )
-            return
-        if self._ingest_operator(ctx, call_node):
-            return
-        if self._ingest_nameless_call(ctx, call_node):
             return
         call_name = self._scan_call_name(ctx, call_node)
         if (
@@ -7901,22 +7987,7 @@ class CallProcessor:
         # one the syntax hides.
         if self._string_call_specs and call_name:
             self._emit_string_call_edges(ctx, call_node, call_name)
-        # `enter_state(n)` on a functor local, `Cmp{}(a, b)` on a temporary:
-        # a call on an object of class type runs that type's operator(),
-        # which no name lookup of the callee text reaches (issue #2555).
-        if (
-            ctx.is_cpp
-            and call_node.type == cs.TS_CPP_CALL_EXPRESSION
-            and (callee := call_node.child_by_field_name(cs.TS_FIELD_FUNCTION))
-            and (
-                functor := self._cpp_functor_operator(
-                    callee, ctx.module_qn, ctx.local_var_types
-                )
-            )
-        ):
-            self._ingest_resolved_call(
-                ctx, call_node, cs.CPP_OPERATOR_CALL_NAME, functor
-            )
+        if ctx.is_cpp and self._ingest_functor_call(ctx, call_node):
             return
         # An inline function ARGUMENT is handed to the callee regardless of
         # whether the callee resolves: an external/param callee
@@ -7928,38 +7999,14 @@ class CallProcessor:
         if ctx.is_js_ts and call_node.type == cs.TS_CALL_EXPRESSION:
             call_name = self._ingest_js_call_site(ctx, call_node, call_name)
         if not call_name:
-            # A callee that is itself a call (`wraps(view_func)(_view_wrapper)`)
-            # or otherwise yields no name still consumes its arguments through
-            # whatever callable it produced; reference first-party functions
-            # passed to it or dead-code flags every django-style view
-            # decorator wrapper. REFERENCES (not arg_ref_rel) is
-            # deliberate and predates the C# split: with no callee name
-            # there is no invocation to assert, for ANY language.
-            if ctx.is_arg_ref_lang:
-                self._ingest_argument_function_references(
-                    call_node,
-                    ctx.caller_spec,
-                    ctx.module_qn,
-                    ctx.local_var_types,
-                    ctx.class_context,
-                    ctx.resolve_func,
-                    ctx.ensure_rel,
-                    ctx.caller_qn,
-                    cs.RelationshipType.REFERENCES,
-                    ctx.language,
-                    caller_node=ctx.py_caller,
-                )
-            self._record_python_chained_call(ctx, call_node)
-            return
-        if (
-            ctx.language == cs.SupportedLanguage.RUST
-            and self._ingest_rust_associated_call(ctx, call_node, call_name)
-        ):
-            return
-        if ctx.language == cs.SupportedLanguage.SQL:
+            self._ingest_unnamed_callee(ctx, call_node)
+        elif ctx.language == cs.SupportedLanguage.SQL:
             self._ingest_sql_routine_call(ctx, call_name)
-            return
-        self._ingest_named_call(ctx, call_node, call_name)
+        elif (
+            ctx.language != cs.SupportedLanguage.RUST
+            or not self._ingest_rust_associated_call(ctx, call_node, call_name)
+        ):
+            self._ingest_named_call(ctx, call_node, call_name)
 
     def _ingest_rust_associated_call(
         self, ctx: _CallScanContext, node: Node, call_name: str
@@ -8141,34 +8188,23 @@ class CallProcessor:
 
     def _ingest_scala_operator(self, ctx: _CallScanContext, node: Node) -> bool:
         infix = node.type == cs.TS_SCALA_INFIX_EXPRESSION
-        if infix:
-            member = safe_decode_text(node.child_by_field_name(cs.FIELD_OPERATOR))
-            if not member:
-                return True
-            # A colon-ending infix name selects the operand on the right.
-            field = cs.FIELD_RIGHT if member.endswith(cs.CHAR_COLON) else cs.FIELD_LEFT
-            operand = node.child_by_field_name(field)
-        else:
-            member = cs.SCALA_APPLY
-            operand = node.child_by_field_name(cs.TS_FIELD_FUNCTION)
-        if operand is None:
+        member, operand = _scala_operation(node)
+        if not member or operand is None:
             return infix
         if ctx.scala_bindings is None:
             ctx.scala_bindings = scala_utils.scala_bindings(ctx.caller_node)
+        method = None
         if operand.type == cs.TS_SCALA_IDENTIFIER and (
             receiver := safe_decode_text(operand)
         ):
             # A bare name can be a def or a companion factory. Leave those
             # to ordinary call resolution, including construction edges.
-            if not infix and not scala_utils.scala_binding_at(
+            if infix or scala_utils.scala_binding_at(
                 ctx.scala_bindings, receiver, node.start_byte
             ):
-                return False
-            method = self._scala_named_selection(ctx, node, receiver, member)
+                method = self._scala_named_selection(ctx, node, receiver, member)
         elif infix and (owner := self._scala_operand_class(ctx, operand)):
             method = self._resolver.scala_member(owner, member)
-        else:
-            return infix
         if not method:
             return infix
         if infix and (result := self._scala_result_type(method[1])):
@@ -8902,55 +8938,11 @@ class CallProcessor:
         call_name: str,
         call_var_types: dict[str, str] | None,
     ) -> tuple[str, str] | None:
-        if ctx.is_cpp and (
-            callback := self._cpp_local_lambda(ctx, call_node, call_name)
-        ):
-            return callback
-        if (
-            ctx.language == cs.SupportedLanguage.DART
-            and cs.SEPARATOR_DOT not in call_name
-            and not _dart_through_this(call_node)
-            and self._resolver._dart_prefix_is_shadowed(
-                call_name, ctx.module_qn, call_node.start_byte
-            )
-        ):
-            return None
-        if (
-            ctx.language == cs.SupportedLanguage.SCALA
-            and (scala := self._resolve_scala_callee(ctx, call_node, call_name)).decided
-        ):
-            return scala.callee
-        handled, result = self._resolve_language_specific_callee(
+        handled, result = self._resolve_by_syntax(
             ctx, call_node, call_name, call_var_types
         )
         if handled:
             return result
-        if (
-            ctx.language == cs.SupportedLanguage.PHP
-            and (
-                php := self._resolve_php_class_callee(ctx, call_node, call_name)
-            ).decided
-        ):
-            return php.callee
-        if (
-            ctx.is_cpp
-            and (member := call_node.child_by_field_name(cs.FIELD_FUNCTION)) is not None
-            and member.type == cs.TS_CPP_FIELD_EXPRESSION
-            and (method := safe_decode_text(member.child_by_field_name(cs.FIELD_FIELD)))
-            and (
-                owner := projected_receiver(
-                    member,
-                    call_var_types or {},
-                    self._receivers_of(ctx),
-                )
-            )
-        ):
-            projected = self._resolver.cpp_projected_member(
-                owner, method, ctx.module_qn
-            )
-            # A function-pointer field still uses callable-field lookup.
-            if projected or method not in self._resolver.cpp_callable_fields:
-                return projected
         callee_info = ctx.resolve_func(
             call_name,
             ctx.module_qn,
@@ -8968,36 +8960,99 @@ class CallProcessor:
             receiver=self._call_receiver(ctx, call_node, call_name),
         )
         if ctx.language == cs.SupportedLanguage.CPP:
-            if (
-                callee_info
-                and (
-                    callee_info[0] == cs.NodeLabel.FUNCTION
-                    or (
-                        callee_info[0] == cs.NodeLabel.METHOD
-                        and self._resolver.last_resolution
-                        == cs.EdgeResolution.HEURISTIC
-                    )
-                )
-                and (func := call_node.child_by_field_name(cs.TS_FIELD_FUNCTION))
-                is not None
-                and func.type == cs.TS_CPP_FIELD_EXPRESSION
-                and (field := func.child_by_field_name(cs.FIELD_FIELD)) is not None
-                and (name := safe_decode_text(field))
-            ):
-                return self._resolver.cpp_member_callee(
-                    name,
-                    ctx.module_qn,
-                    call_node.start_byte,
-                    callee_info,
-                    self._cpp_this_class(ctx) if _is_this_receiver(func) else None,
-                )
-            return self._resolver.cpp_namespace_callee(
-                call_node,
-                ctx.module_qn,
-                callee_info,
-                partial(self._any_overload_accepts, ctx, call_node),
-            )
+            return self._settle_cpp_callee(ctx, call_node, callee_info)
         return self._judge_resolved_callee(ctx, call_node, call_name, callee_info)
+
+    def _resolve_by_syntax(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        call_name: str,
+        call_var_types: dict[str, str] | None,
+    ) -> tuple[bool, tuple[str, str] | None]:
+        """Whether the call's own syntax decides its callee, and the callee."""
+        if ctx.is_cpp and (
+            callback := self._cpp_local_lambda(ctx, call_node, call_name)
+        ):
+            return True, callback
+        if (
+            ctx.language == cs.SupportedLanguage.DART
+            and cs.SEPARATOR_DOT not in call_name
+            and not _dart_through_this(call_node)
+            and self._resolver._dart_prefix_is_shadowed(
+                call_name, ctx.module_qn, call_node.start_byte
+            )
+        ):
+            return True, None
+        if ctx.language == cs.SupportedLanguage.SCALA:
+            scala = self._resolve_scala_callee(ctx, call_node, call_name)
+            if scala.decided:
+                return scala
+        handled, result = self._resolve_language_specific_callee(
+            ctx, call_node, call_name, call_var_types
+        )
+        if handled:
+            return True, result
+        if ctx.language == cs.SupportedLanguage.PHP:
+            return self._resolve_php_class_callee(ctx, call_node, call_name)
+        if ctx.is_cpp:
+            return self._resolve_cpp_projection(ctx, call_node, call_var_types)
+        return False, None
+
+    def _resolve_cpp_projection(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        call_var_types: dict[str, str] | None,
+    ) -> tuple[bool, tuple[str, str] | None]:
+        """The member a C++ call names on an element, a smart pointer's
+        object or a factory's result."""
+        member = _cpp_member_access(call_node)
+        method = member and safe_decode_text(member.child_by_field_name(cs.FIELD_FIELD))
+        if member is None or not method:
+            return False, None
+        owner = projected_receiver(
+            member, call_var_types or {}, self._receivers_of(ctx)
+        )
+        if not owner:
+            return False, None
+        projected = self._resolver.cpp_projected_member(owner, method, ctx.module_qn)
+        # A function-pointer field still uses callable-field lookup.
+        decided = projected or method not in self._resolver.cpp_callable_fields
+        return bool(decided), projected
+
+    def _settle_cpp_callee(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        callee_info: tuple[str, str] | None,
+    ) -> tuple[str, str] | None:
+        member = _cpp_member_access(call_node)
+        name = member and safe_decode_text(member.child_by_field_name(cs.FIELD_FIELD))
+        if callee_info and member and name and self._is_cpp_name_guess(callee_info):
+            return self._resolver.cpp_member_callee(
+                name,
+                ctx.module_qn,
+                call_node.start_byte,
+                callee_info,
+                self._cpp_this_class(ctx) if _is_this_receiver(member) else None,
+            )
+        return self._resolver.cpp_namespace_callee(
+            call_node,
+            ctx.module_qn,
+            callee_info,
+            partial(self._any_overload_accepts, ctx, call_node),
+        )
+
+    def _is_cpp_name_guess(self, callee_info: tuple[str, str]) -> bool:
+        # Bound by its name alone: a free function, or a method no receiver
+        # type named.
+        label, callee_qn = callee_info
+        return label == cs.NodeLabel.FUNCTION or (
+            label == cs.NodeLabel.METHOD
+            and self._resolver.cpp_typed_member != callee_qn
+            and self._resolver.last_resolution == cs.EdgeResolution.HEURISTIC
+        )
 
     @staticmethod
     def _call_receiver(
@@ -13195,33 +13250,19 @@ class CallProcessor:
             name = safe_decode_text(ident)
             if not name:
                 continue
-            if cpp:
-                if ident.type == cs.TS_CPP_IDENTIFIER and (
-                    name in cpp_utils.cpp_enclosing_function_value_names(ident)
-                    or name in local_enumerator_names(ident)
-                ):
-                    continue
-                targets, resolution = self._cpp_stored_targets(
+            targets, resolution = (
+                self._cpp_stored_targets(
                     ident, name, module_qn, class_context, caller_spec[2]
                 )
-                if targets:
-                    self._emit_stored_function_targets(
-                        ident, caller_spec, targets, resolution
-                    )
-                continue
-            targets, resolution = self._c_function_value_targets(name, module_qn)
+                if cpp
+                else self._c_function_value_targets(name, module_qn)
+            )
             # A parameter, local or local enumeration constant of that name
             # hides the function.
-            if (
-                not targets
-                or name
-                in cpp_utils.cpp_enclosing_function_value_names(
-                    ident, exclude_functions=True
+            if targets and not _hides_function(ident, name, cpp):
+                self._emit_stored_function_targets(
+                    ident, caller_spec, targets, resolution
                 )
-                or name in local_enumerator_names(ident)
-            ):
-                continue
-            self._emit_stored_function_targets(ident, caller_spec, targets, resolution)
 
     def _emit_stored_function_targets(
         self,
@@ -13258,25 +13299,39 @@ class CallProcessor:
         # Keep the written qualifier. A missing Win::WndProc must never
         # reference a different class's WndProc, or a same-named free fn.
         scope = cpp_utils.extract_namespace_path(site)
-        if qualified or scope:
-            written = "".join(name.split())
-            absolute = written.startswith(cs.SEPARATOR_DOUBLE_COLON)
-            if absolute:
-                scope = []
-                written = written.removeprefix(cs.SEPARATOR_DOUBLE_COLON)
-            suffix = written.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
-            if qualified and not absolute:
-                # A local class is nested under the enclosing function.
-                local = f"{caller_qn}{cs.SEPARATOR_DOT}{suffix}"
-                if registry.get(local) == NodeType.METHOD:
-                    return self._cpp_stored_variants(local, module_qn)
-            for depth in range(len(scope), -1, -1):
-                path = cs.SEPARATOR_DOT.join((*scope[:depth], suffix))
-                if target := self._resolver.cpp_stored_target(path, module_qn):
-                    return self._cpp_stored_variants(target, module_qn)
-            if qualified:
-                return [], cs.EdgeResolution.EXACT
+        if (qualified or scope) and (
+            target := self._cpp_scoped_target(
+                "".join(name.split()),
+                scope,
+                module_qn,
+                caller_qn if qualified else None,
+            )
+        ):
+            return self._cpp_stored_variants(target, module_qn)
+        if qualified:
+            return [], cs.EdgeResolution.EXACT
         return self._c_function_value_targets(name, module_qn)
+
+    def _cpp_scoped_target(
+        self, written: str, scope: list[str], module_qn: str, caller_qn: str | None
+    ) -> str | None:
+        """The function a spelling names from the namespaces around it;
+        `caller_qn` is the function a qualified one is written in."""
+        absolute = written.startswith(cs.SEPARATOR_DOUBLE_COLON)
+        if absolute:
+            scope = []
+            written = written.removeprefix(cs.SEPARATOR_DOUBLE_COLON)
+        suffix = written.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
+        if caller_qn and not absolute:
+            # A local class is nested under the enclosing function.
+            local = f"{caller_qn}{cs.SEPARATOR_DOT}{suffix}"
+            if self._resolver.function_registry.get(local) == NodeType.METHOD:
+                return local
+        for depth in range(len(scope), -1, -1):
+            path = cs.SEPARATOR_DOT.join((*scope[:depth], suffix))
+            if target := self._resolver.cpp_stored_target(path, module_qn):
+                return target
+        return None
 
     def _cpp_stored_variants(self, qn: str, module_qn: str) -> tuple[list[str], str]:
         targets = self._resolver.linkable_variants(
@@ -13458,30 +13513,33 @@ class CallProcessor:
         # Its type belongs to the class declaration, often in another file.
         owner = caller_spec[2].rpartition(cs.SEPARATOR_DOT)[0]
         fields = self._resolver.type_inference.class_field_types.get(owner, {})
+        for initializer, name in self._cpp_member_initializers(caller_node):
+            self._site_node = initializer
+            if not (field_type := fields.get(name)):
+                if class_qn := self._resolver._resolve_type_to_class_qn(
+                    name, module_qn
+                ):
+                    self._emit_cpp_ctor_calls(caller_spec, class_qn)
+                continue
+            if field_type[-1] in cs.CPP_FIELD_INDIRECTION:
+                continue
+            module = module_qn_for_entity(owner, self.module_qn_to_file_path)
+            if class_qn := self._resolver.cpp_constructed_class(
+                field_type, owner, module or module_qn
+            ):
+                self._emit_cpp_construction_edges(
+                    caller_spec, class_qn, include_destructor=False
+                )
+
+    def _cpp_member_initializers(self, caller_node: Node) -> Iterator[tuple[Node, str]]:
         for init_list in caller_node.children:
             if init_list.type != cs.CppNodeType.FIELD_INITIALIZER_LIST:
                 continue
             for initializer in init_list.named_children:
-                if initializer.type != cs.CppNodeType.FIELD_INITIALIZER:
-                    continue
-                name = self._cpp_member_init_head_name(initializer)
-                if not name:
-                    continue
-                self._site_node = initializer
-                if field_type := fields.get(name):
-                    if field_type[-1] in cs.CPP_FIELD_INDIRECTION:
-                        continue
-                    module = module_qn_for_entity(owner, self.module_qn_to_file_path)
-                    if class_qn := self._resolver.cpp_constructed_class(
-                        field_type, owner, module or module_qn
-                    ):
-                        self._emit_cpp_construction_edges(
-                            caller_spec, class_qn, include_destructor=False
-                        )
-                elif class_qn := self._resolver._resolve_type_to_class_qn(
-                    name, module_qn
+                if initializer.type == cs.CppNodeType.FIELD_INITIALIZER and (
+                    name := self._cpp_member_init_head_name(initializer)
                 ):
-                    self._emit_cpp_ctor_calls(caller_spec, class_qn)
+                    yield initializer, name
 
     def _ingest_cpp_implicit_base_lifecycle_calls(
         self,
@@ -15911,6 +15969,22 @@ class CallProcessor:
                 language=language,
             )
 
+    def _cpp_passed_parameters(
+        self,
+        call_node: Node,
+        caller_qn: str | None,
+        language: cs.SupportedLanguage | None,
+    ) -> Sequence[str]:
+        # When a namespace-qualified callee stays external, a parameter
+        # such as size in ::crc32c::Extend(..., size) still names the
+        # caller's parameter, never an unrelated size() callback.
+        if language != cs.SupportedLanguage.CPP or not caller_qn:
+            return ()
+        func = call_node.child_by_field_name(cs.FIELD_FUNCTION)
+        if func is None or func.type != cs.CppNodeType.QUALIFIED_IDENTIFIER:
+            return ()
+        return self._flow_param_names.get(caller_qn, ())
+
     @_preserves_verdict
     def _ingest_argument_function_references(
         self,
@@ -15933,17 +16007,7 @@ class CallProcessor:
         # External/builtin callees keep the CALLS edge; first-party callees
         # record the pass as REFERENCES (the precise invocation edge, if any,
         # comes from callable-param flow).
-        # When a namespace-qualified callee stays external, a parameter
-        # such as size in ::crc32c::Extend(..., size) still names the
-        # caller's parameter, never an unrelated size() callback.
-        parameters = (
-            self._flow_param_names.get(caller_qn, ())
-            if language == cs.SupportedLanguage.CPP
-            and caller_qn
-            and (func := call_node.child_by_field_name(cs.FIELD_FUNCTION)) is not None
-            and func.type == cs.CppNodeType.QUALIFIED_IDENTIFIER
-            else ()
-        )
+        parameters = self._cpp_passed_parameters(call_node, caller_qn, language)
         positional, keyword = self._parse_call_arguments(call_node)
         for arg_node in (*positional, *keyword.values()):
             if parameters and safe_decode_text(arg_node) in parameters:

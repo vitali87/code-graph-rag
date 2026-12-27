@@ -59,3 +59,21 @@ def test_a_receiver_of_a_class_named_like_its_header_keeps_its_calls(
         "src.Utils.lambda_5_6": {"src.Utils.h.sol.Utils.allocate": "exact"},
         "src.Utils.other": {"src.Utils.h.sol.Utils.allocate": "exact"},
     }
+
+
+def test_a_typed_receiver_keeps_its_member_when_its_header_is_not_known(
+    tmp_path: Path,
+) -> None:
+    calls = _calls(
+        tmp_path,
+        {
+            "src/Utils.h": _HEADER,
+            "src/use.cpp": """#include <generated/all.h>
+using namespace sol;
+void use(Context& given) { Utils utils(given); utils.allocate(1); }
+""",
+        },
+        "cpp",
+    )
+    callees = _callees(calls, "src.use.use")
+    assert callees["src.Utils.sol.Utils.allocate"] == "heuristic"

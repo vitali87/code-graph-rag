@@ -232,6 +232,25 @@ def _class_members(
     found: dict[str, ScalaClassBases] = {}
     results: dict[str, tuple[int, str]] = {}
     ambiguous: set[str] = set()
+    for node, path in _named_scopes(root):
+        key = cs.SEPARATOR_DOT.join(path)
+        if node.type in (
+            cs.TS_SCALA_FUNCTION_DEFINITION,
+            cs.TS_SCALA_FUNCTION_DECLARATION,
+        ):
+            result = _type_name(node.child_by_field_name(cs.FIELD_RETURN_TYPE))
+            if not result or (key in results and results[key][1] != result):
+                results.pop(key, None)
+                ambiguous.add(key)
+            elif key not in ambiguous:
+                results[key] = (node.start_byte, result)
+        if bases := _written_bases(node):
+            found.setdefault(key, ScalaClassBases(node.start_byte, bases))
+    return found, results
+
+
+def _named_scopes(root: Node) -> Iterator[tuple[Node, tuple[str, ...]]]:
+    """Every class, object, trait and def, with the names down to it."""
     stack: list[tuple[Node, tuple[str, ...]]] = [(root, ())]
     while stack:
         node, path = stack.pop()
@@ -241,33 +260,15 @@ def _class_members(
                 name := scala_scope_name(child)
             ):
                 child_path = (*path, name)
-                if child.type in (
-                    cs.TS_SCALA_FUNCTION_DEFINITION,
-                    cs.TS_SCALA_FUNCTION_DECLARATION,
-                ):
-                    key = cs.SEPARATOR_DOT.join(child_path)
-                    result = _type_name(child.child_by_field_name(cs.FIELD_RETURN_TYPE))
-                    if not result or (key in results and results[key][1] != result):
-                        results.pop(key, None)
-                        ambiguous.add(key)
-                    elif key not in ambiguous:
-                        results[key] = (child.start_byte, result)
-                clause = next(
-                    (c for c in child.children if c.type == cs.TS_EXTENDS_CLAUSE),
-                    None,
-                )
-                bases = (
-                    tuple(b for c in clause.children if (b := _written_base(c)))
-                    if clause is not None
-                    else ()
-                )
-                if bases:
-                    found.setdefault(
-                        cs.SEPARATOR_DOT.join(child_path),
-                        ScalaClassBases(child.start_byte, bases),
-                    )
+                yield child, child_path
             stack.append((child, child_path))
-    return found, results
+
+
+def _written_bases(node: Node) -> tuple[str, ...]:
+    clause = next((c for c in node.children if c.type == cs.TS_EXTENDS_CLAUSE), None)
+    if clause is None:
+        return ()
+    return tuple(base for c in clause.children if (base := _written_base(c)))
 
 
 def scan_scala_packages(root: Node) -> ScalaPackageScan:
@@ -478,14 +479,17 @@ def _captured_bindings(caller_node: Node) -> Iterator[ScalaBinding]:
             yield binding
         pattern = outer.child_by_field_name(cs.TS_FIELD_PATTERN)
         for child in outer.named_children:
-            if child.id == inner.id:
-                continue
-            if child.type in cs.SCALA_BINDING_DEFINITIONS:
-                if (binding := _binding(child)) is not None:
-                    yield binding
-            elif child.type in _BINDER_LISTS or child == pattern:
-                yield from _bindings_in(child)
+            if child.id != inner.id:
+                yield from _child_bindings(child, child == pattern)
         inner, outer = outer, outer.parent
+
+
+def _child_bindings(child: Node, is_pattern: bool) -> Iterator[ScalaBinding]:
+    if child.type in cs.SCALA_BINDING_DEFINITIONS:
+        if (binding := _binding(child)) is not None:
+            yield binding
+    elif is_pattern or child.type in _BINDER_LISTS:
+        yield from _bindings_in(child)
 
 
 def scala_local_def(node: Node, name: str) -> bool:

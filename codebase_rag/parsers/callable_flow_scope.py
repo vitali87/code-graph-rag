@@ -26,7 +26,7 @@ the receivers it hands a function to (`FlowCallees`).
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import NamedTuple
@@ -248,6 +248,46 @@ class FlowNames:
 NO_FLOW = FlowNames({}, {}, frozenset())
 
 
+def _flow_functions(
+    function_nodes: Iterable[Node],
+    language: cs.SupportedLanguage,
+    aliases: Mapping[str, str],
+) -> Iterator[_Function]:
+    reads_returns = language in _RETURN_LANGUAGES
+    parameter_names = _PARAMETER_NAMES.get(language)
+    spec = LANGUAGE_SPECS.get(language)
+    # A nested scope's returns are its own, as the call pass reads them
+    # (`_flow_scope_boundaries`).
+    scopes = frozenset(
+        {
+            cs.TS_PY_DECORATED_DEFINITION,
+            *(spec.function_node_types if spec else ()),
+            *(spec.class_node_types if spec else ()),
+        }
+    )
+    # A C++ definition names itself in its declarator and a JS/TS arrow
+    # function through the variable it is bound to.
+    handler = get_handler(language)
+    for func_node in function_nodes:
+        name = handler.extract_function_name(func_node)
+        if not name:
+            continue
+        parameters = tuple(parameter_names(func_node)) if parameter_names else ()
+        returned, called = (
+            _returned_names(func_node, scopes, aliases, language)
+            if reads_returns
+            else (frozenset(), frozenset())
+        )
+        yield _Function(
+            name,
+            parameters,
+            frozenset(callable_parameter_indices(func_node, language).values()),
+            _forwards(func_node, parameters, aliases),
+            returned,
+            called,
+        )
+
+
 class FileFlowFunctions:
     """The functions of one file that invoke a parameter, and those that may
     hand one on: forward a parameter into such a function, or return one.
@@ -272,43 +312,8 @@ class FileFlowFunctions:
         root: Node,
         class_nodes: Iterable[Node] = (),
     ) -> None:
-        functions: list[_Function] = []
         aliases = _import_aliases(root) if language in _ALIASING_LANGUAGES else {}
-        reads_returns = language in _RETURN_LANGUAGES
-        parameter_names = _PARAMETER_NAMES.get(language)
-        spec = LANGUAGE_SPECS.get(language)
-        # A nested scope's returns are its own, as the call pass reads them
-        # (`_flow_scope_boundaries`).
-        scopes = frozenset(
-            {
-                cs.TS_PY_DECORATED_DEFINITION,
-                *(spec.function_node_types if spec else ()),
-                *(spec.class_node_types if spec else ()),
-            }
-        )
-        # A C++ definition names itself in its declarator and a JS/TS arrow
-        # function through the variable it is bound to.
-        handler = get_handler(language)
-        for func_node in function_nodes:
-            name = handler.extract_function_name(func_node)
-            if not name:
-                continue
-            parameters = tuple(parameter_names(func_node)) if parameter_names else ()
-            returned, called = (
-                _returned_names(func_node, scopes, aliases, language)
-                if reads_returns
-                else (frozenset(), frozenset())
-            )
-            functions.append(
-                _Function(
-                    name,
-                    parameters,
-                    frozenset(callable_parameter_indices(func_node, language).values()),
-                    _forwards(func_node, parameters, aliases),
-                    returned,
-                    called,
-                )
-            )
+        functions = list(_flow_functions(function_nodes, language, aliases))
         classes: set[str] = set()
         ctor_specs: dict[str, _CtorSpec] = {}
         for node in class_nodes:
@@ -316,16 +321,16 @@ class FileFlowFunctions:
             if name_node is None or not (name := safe_decode_text(name_node)):
                 continue
             classes.add(name)
-            if language != cs.SupportedLanguage.PYTHON:
+            body = node.child_by_field_name(cs.FIELD_BODY)
+            if language != cs.SupportedLanguage.PYTHON or body is None:
                 continue
-            if body := node.child_by_field_name(cs.FIELD_BODY):
-                params, attrs = constructor_fields(body)
-                if params or has_init_method(body):
-                    ctor_specs[name] = (params, tuple(sorted(attrs.items())))
-                if invoked := invoked_constructor_slots(body, params, attrs):
-                    functions.append(
-                        _Function(name, params, invoked, (), frozenset(), frozenset())
-                    )
+            params, attrs = constructor_fields(body)
+            if params or has_init_method(body):
+                ctor_specs[name] = (params, tuple(sorted(attrs.items())))
+            if invoked := invoked_constructor_slots(body, params, attrs):
+                functions.append(
+                    _Function(name, params, invoked, (), frozenset(), frozenset())
+                )
         self.functions = tuple(functions)
         self.classes = frozenset(classes)
         self.ctor_specs = ctor_specs

@@ -461,6 +461,7 @@ class CallResolver:
         "_simple_resolution_cache",
         "last_resolution",
         "last_bound_member",
+        "cpp_typed_member",
         "go_engine_callees",
         "_resolution_labels",
         "_wildcard_cache",
@@ -650,6 +651,8 @@ class CallResolver:
         # (`a.go()` -> a's `go`, issue #2763): that one member, not the
         # same-key members of other objects that share its `@line` group.
         self.last_bound_member: str | None = None
+        # The C++ member the last call reached through its receiver's type.
+        self.cpp_typed_member: str | None = None
         # The callees of the Go caller the I/O group's walks are on, while
         # the Rust engine walks Go's calls (engine_io_view.py): a Go call is
         # answered from them, not from Go's analysis here.
@@ -944,6 +947,25 @@ class CallResolver:
         local = f"{module_qn}{cs.SEPARATOR_DOT}{spelling}"
         if self.function_registry.get(local) == cs.NodeLabel.CLASS:
             return [local]
+        for candidate in self._cpp_type_spellings(written, spelling):
+            matches = self._cpp_classes_ending(candidate)
+            if not matches:
+                continue
+            visible = self._cpp_visible(matches, module_qn)
+            if len(visible) > 1 and cs.SEPARATOR_DOT not in spelling:
+                # An unqualified spelling does not name another
+                # class's nested type.
+                direct = [
+                    qn
+                    for qn in visible
+                    if self.function_registry.get(qn.rpartition(cs.SEPARATOR_DOT)[0])
+                    != cs.NodeLabel.CLASS
+                ]
+                return direct or visible
+            return visible
+        return None
+
+    def _cpp_type_spellings(self, written: str, spelling: str) -> list[str]:
         # A nested class named through an alias (e.g. Table::Iterator
         # where Table aliases SkipList) keeps that scope before leaf lookup.
         owner, _, leaf = spelling.rpartition(cs.SEPARATOR_DOT)
@@ -957,35 +979,24 @@ class CallResolver:
             if (aliased := self._dealias_type(leaf)) != leaf:
                 names.extend((f"{owner}{cs.SEPARATOR_DOT}{aliased}", aliased))
             names.append(leaf)
-        for candidate in dict.fromkeys(names):
-            matches = [
-                qn
-                for qn in self.function_registry.find_ending_with(candidate)
-                if self.function_registry.get(qn) == cs.NodeLabel.CLASS
-                and self._module_language(qn) in cs.C_FAMILY_LANGUAGES
-            ]
-            if matches:
-                visible = visible_candidates(
-                    matches,
-                    module_qn,
-                    self.import_processor,
-                    self.type_inference.module_qn_to_file_path,
-                )
-                if len(visible) > 1 and not owner:
-                    # An unqualified spelling does not name another
-                    # class's nested type.
-                    direct = [
-                        qn
-                        for qn in visible
-                        if self.function_registry.get(
-                            qn.rpartition(cs.SEPARATOR_DOT)[0]
-                        )
-                        != cs.NodeLabel.CLASS
-                    ]
-                    if direct:
-                        return direct
-                return visible
-        return None
+        return list(dict.fromkeys(names))
+
+    def _cpp_classes_ending(self, spelling: str) -> list[str]:
+        """The C and C++ classes whose qualified name ends in `spelling`."""
+        return [
+            qn
+            for qn in self.function_registry.find_ending_with(spelling)
+            if self.function_registry.get(qn) == cs.NodeLabel.CLASS
+            and self._module_language(qn) in cs.C_FAMILY_LANGUAGES
+        ]
+
+    def _cpp_visible(self, candidates: list[str], module_qn: str) -> list[str]:
+        return visible_candidates(
+            candidates,
+            module_qn,
+            self.import_processor,
+            self.type_inference.module_qn_to_file_path,
+        )
 
     def _resolve_class_qn_from_type(
         self,
@@ -1207,6 +1218,7 @@ class CallResolver:
         `require_bound_receiver` to stop before external or untyped guesses."""
         self.last_resolution = cs.EdgeResolution.EXACT
         self.last_bound_member = None
+        self.cpp_typed_member = None
         if (
             language == cs.SupportedLanguage.GO
             and (held := self.go_engine_callees) is not None
@@ -2467,26 +2479,24 @@ class CallResolver:
             return []
         while scope_qn != module_qn:
             if registry.get(scope_qn) == cs.NodeLabel.CLASS:
-                for owner in self._mro(scope_qn):
-                    nested = f"{owner}{cs.SEPARATOR_DOT}{name}"
-                    if registry.get(nested) == cs.NodeLabel.CLASS:
-                        return [nested]
+                found = self._cpp_nested_class(scope_qn, name)
             else:
                 path = scope_qn[len(module_qn) + 1 :]
-                spelled = [
-                    qn
-                    for qn in registry.find_ending_with(
-                        f"{path}{cs.SEPARATOR_DOT}{name}"
-                    )
-                    if registry.get(qn) == cs.NodeLabel.CLASS
-                    and self._module_language(qn) in cs.C_FAMILY_LANGUAGES
-                ]
-                if visible := visible_candidates(
-                    spelled, module_qn, self.import_processor, paths
-                ):
-                    return visible
+                found = self._cpp_visible(
+                    self._cpp_classes_ending(f"{path}{cs.SEPARATOR_DOT}{name}"),
+                    module_qn,
+                )
+            if found:
+                return found
             scope_qn = scope_qn.rpartition(cs.SEPARATOR_DOT)[0]
         return self._cpp_type_candidates(name, module_qn) or []
+
+    def _cpp_nested_class(self, class_qn: str, name: str) -> list[str]:
+        for owner in self._mro(class_qn):
+            nested = f"{owner}{cs.SEPARATOR_DOT}{name}"
+            if self.function_registry.get(nested) == cs.NodeLabel.CLASS:
+                return [nested]
+        return []
 
     def _cpp_agreed_result(
         self, callees: Iterable[str], takes: Callable[[str], bool]
@@ -2672,19 +2682,9 @@ class CallResolver:
             # A header can bring the name in: `namespace t = app;` there makes
             # `t::f()` here a call of `app::f`.
             paths = self._cpp_first_level(lookup, by_path)
-        if not paths and lookup.missing_scope:
-            # A preprocessor branch can end the enclosing namespace early
-            # in an error tree (aria2, download_helper.cc). Require the
-            # entire written suffix, and keep this inference heuristic.
-            suffix = cs.SEPARATOR_DOT + lookup.written
-            recovered = [p for p in by_path if p.endswith(suffix)]
-            if len(recovered) == 1:
-                self.last_resolution = cs.EdgeResolution.HEURISTIC
-                return cs.NodeLabel.FUNCTION, self._best_trie_candidate(
-                    sorted(by_path[recovered[0]]), module_qn
-                )
         if not paths:
-            return None if rejected else previous
+            recovered = self._cpp_recovered_callee(lookup, by_path, module_qn)
+            return recovered or (None if rejected else previous)
         if len(paths) > 1:
             # Several declarations brought one function each into the scope.
             paths = {p for p in paths if any(map(takes, by_path[p]))}
@@ -2698,6 +2698,23 @@ class CallResolver:
             else cs.EdgeResolution.HEURISTIC
         )
         return cs.NodeLabel.FUNCTION, self._best_trie_candidate(matches, module_qn)
+
+    def _cpp_recovered_callee(
+        self, lookup: Lookup, by_path: Mapping[str, Collection[str]], module_qn: str
+    ) -> tuple[str, str] | None:
+        # A preprocessor branch can end the enclosing namespace early in an
+        # error tree (aria2, download_helper.cc). Require the entire written
+        # suffix, and keep this inference heuristic.
+        if not lookup.missing_scope:
+            return None
+        suffix = cs.SEPARATOR_DOT + lookup.written
+        recovered = [path for path in by_path if path.endswith(suffix)]
+        if len(recovered) != 1:
+            return None
+        self.last_resolution = cs.EdgeResolution.HEURISTIC
+        return cs.NodeLabel.FUNCTION, self._best_trie_candidate(
+            sorted(by_path[recovered[0]]), module_qn
+        )
 
     def _cpp_functions_by_path(
         self, name: str, module_qn: str, point: int
@@ -4671,23 +4688,11 @@ class CallResolver:
         self, call: _CallSite
     ) -> tuple[bool, tuple[str, str] | None]:
         call_name, module_qn = call.call_name, call.module_qn
-        if call.language == cs.SupportedLanguage.DART:
-            receiver, _, member = call_name.partition(cs.SEPARATOR_DOT)
-            if receiver.startswith(cs.DART_LITERAL_PREFIX):
-                literal = receiver.removeprefix(cs.DART_LITERAL_PREFIX)
-                return True, self._dart_extension_member(literal, member, module_qn)
-            # A typed scalar with no applicable extension cannot call an
-            # unrelated free function of the same name. A project class
-            # shadowing a core type still takes the ordinary lookup path.
-            written = self._two_part_receiver_type(call_name, call.local_var_types)
-            if written and (
-                written.startswith(cs.DART_LITERAL_PREFIX)
-                or (
-                    written in cs.DART_CORE_MEMBERS
-                    and not self._dart_visible_type(written, module_qn)
-                )
-            ):
-                return True, self._dart_extension_member(written, member, module_qn)
+        if call.language == cs.SupportedLanguage.DART and (
+            core := self._dart_core_receiver(call)
+        ):
+            member = call_name.partition(cs.SEPARATOR_DOT)[2]
+            return True, self._dart_extension_member(core, member, module_qn)
         # A member call whose receiver has a known FIRST-PARTY class type that
         # defines no such method (own or inherited) is a known non-edge, not an
         # unknown one. The chained and inline receiver paths already drop this
@@ -4701,10 +4706,35 @@ class CallResolver:
             call_name, module_qn, call.local_var_types, call.language
         ):
             return True, None
+        if call.language == cs.SupportedLanguage.CSHARP:
+            return self._resolve_csharp_name(call)
+        return False, None
 
-        if call.language == cs.SupportedLanguage.CSHARP and (
-            cs.SEPARATOR_DOUBLE_COLON in call_name or cs.SEPARATOR_DOT in call_name
+    def _dart_core_receiver(self, call: _CallSite) -> str | None:
+        """The core type a Dart call is made on: a literal's, or a variable's
+        when no project class of that name shadows it."""
+        receiver = call.call_name.partition(cs.SEPARATOR_DOT)[0]
+        if receiver.startswith(cs.DART_LITERAL_PREFIX):
+            return receiver.removeprefix(cs.DART_LITERAL_PREFIX)
+        # A typed scalar with no applicable extension cannot call an
+        # unrelated free function of the same name. A project class
+        # shadowing a core type still takes the ordinary lookup path.
+        written = self._two_part_receiver_type(call.call_name, call.local_var_types)
+        if written and (
+            written.startswith(cs.DART_LITERAL_PREFIX)
+            or (
+                written in cs.DART_CORE_MEMBERS
+                and not self._dart_visible_type(written, call.module_qn)
+            )
         ):
+            return written
+        return None
+
+    def _resolve_csharp_name(
+        self, call: _CallSite
+    ) -> tuple[bool, tuple[str, str] | None]:
+        call_name, module_qn = call.call_name, call.module_qn
+        if cs.SEPARATOR_DOUBLE_COLON in call_name or cs.SEPARATOR_DOT in call_name:
             result, decided = self._resolve_csharp_qualified_call(
                 call_name, module_qn, call.local_var_types
             )
@@ -4715,13 +4745,9 @@ class CallResolver:
         # `new W(1)` under `using W = Zeta.Widget;` names no registered type
         # by its written name, so the trie has no `W` to offer; the type
         # lookup expands the alias to its target (issue #2002).
-        if (
-            call.language == cs.SupportedLanguage.CSHARP
-            and call.constructing
-            and (
-                type_qn := self.type_inference.csharp_type_inference._type_name_to_qn(
-                    call_name, module_qn
-                )
+        if call.constructing and (
+            type_qn := self.type_inference.csharp_type_inference._type_name_to_qn(
+                call_name, module_qn
             )
         ):
             return True, (self.function_registry[type_qn], type_qn)
@@ -4731,53 +4757,25 @@ class CallResolver:
         self, call: _CallSite, cache_key: _ResolutionKey | None
     ) -> tuple[bool, tuple[str, str] | None]:
         call_name, module_qn = call.call_name, call.module_qn
-        # Dart's class and inherited members were checked in caller scope.
-        # A remaining bare name must be a declaration visible to its library.
         if call.language == cs.SupportedLanguage.DART:
-            prefix, _, name = call_name.rpartition(cs.SEPARATOR_DOT)
-            if not prefix or (
-                self._dart_prefix_targets(prefix, module_qn)
-                and not (call.local_var_types and prefix in call.local_var_types)
-            ):
-                hit = self._dart_top_level(module_qn, prefix or None, name)
-                return True, (hit[2], hit[1]) if hit else None
-        if result := self._try_resolve_via_imports(
-            call_name,
-            module_qn,
-            call.local_var_types,
-            call.language,
-            call.caller_qn,
-            call.call_point,
-        ):
-            self._remember_cacheable(cache_key, result)
-            return True, result
-
-        if result := self._try_resolve_same_module(
-            call_name, module_qn, call.call_point
-        ):
-            self._remember_cacheable(cache_key, result)
-            return True, result
-
-        # `new Range(5, 1)` naming a top-level type of a sibling file in the
-        # same package: visible without an import, so it is that type, not a
-        # bare-name guess (issue #2703).
-        if result := self._try_resolve_java_same_package_type(call):
-            self._remember_cacheable(cache_key, result)
-            return True, result
-
-        if (
-            call.language == cs.SupportedLanguage.GO
-            and cs.SEPARATOR_DOT not in call_name
-            and (result := self._try_resolve_go_same_package(call_name, module_qn))
-        ):
-            self._remember_cacheable(cache_key, result)
-            return True, result
-
-        # The same probe for a Lua table member spelled with the other
-        # separator than its definition (`Account.deposit` for
-        # `function Account:deposit`), in a file the import probe skipped.
-        if call.language == cs.SupportedLanguage.LUA and (
-            result := self._try_resolve_lua_same_module_member(call_name, module_qn)
+            handled, hit = self._resolve_dart_library_name(call)
+            if handled:
+                return True, hit
+        if result := (
+            self._try_resolve_via_imports(
+                call_name,
+                module_qn,
+                call.local_var_types,
+                call.language,
+                call.caller_qn,
+                call.call_point,
+            )
+            or self._try_resolve_same_module(call_name, module_qn, call.call_point)
+            # `new Range(5, 1)` naming a top-level type of a sibling file in
+            # the same package: visible without an import, so it is that
+            # type, not a bare-name guess (issue #2703).
+            or self._try_resolve_java_same_package_type(call)
+            or self._try_resolve_package_or_table_member(call)
         ):
             self._remember_cacheable(cache_key, result)
             return True, result
@@ -4810,6 +4808,37 @@ class CallResolver:
         if held is not None:
             self._remember_cacheable(cache_key, held)
         return held is not None, held
+
+    def _resolve_dart_library_name(
+        self, call: _CallSite
+    ) -> tuple[bool, tuple[str, str] | None]:
+        # Dart's class and inherited members were checked in caller scope.
+        # A remaining bare name must be a declaration visible to its library.
+        prefix, _, name = call.call_name.rpartition(cs.SEPARATOR_DOT)
+        if prefix and (
+            not self._dart_prefix_targets(prefix, call.module_qn)
+            or (call.local_var_types and prefix in call.local_var_types)
+        ):
+            return False, None
+        hit = self._dart_top_level(call.module_qn, prefix or None, name)
+        return True, (hit[2], hit[1]) if hit else None
+
+    def _try_resolve_package_or_table_member(
+        self, call: _CallSite
+    ) -> tuple[str, str] | None:
+        if (
+            call.language == cs.SupportedLanguage.GO
+            and cs.SEPARATOR_DOT not in call.call_name
+        ):
+            return self._try_resolve_go_same_package(call.call_name, call.module_qn)
+        # The same probe for a Lua table member spelled with the other
+        # separator than its definition (`Account.deposit` for
+        # `function Account:deposit`), in a file the import probe skipped.
+        if call.language == cs.SupportedLanguage.LUA:
+            return self._try_resolve_lua_same_module_member(
+                call.call_name, call.module_qn
+            )
+        return None
 
     def _held_by_module_variable(self, call: _CallSite) -> tuple[str, str] | None:
         if call.language == cs.SupportedLanguage.PYTHON:
@@ -5250,25 +5279,41 @@ class CallResolver:
     def _rust_trait_default(self, class_qn: str, method: str) -> tuple[str, str] | None:
         # An explicit impl or an inherent method already won on the type.
         # Multiple traits providing the same name need further qualification.
+        defaults = [
+            candidate
+            for trait in self._rust_traits_of(class_qn)
+            if self.function_registry.get(
+                candidate := f"{trait}{cs.SEPARATOR_DOT}{method}"
+            )
+            == NodeType.METHOD
+        ]
+        return (cs.NodeLabel.METHOD, defaults[0]) if len(defaults) == 1 else None
+
+    def _rust_traits_of(self, class_qn: str) -> set[str]:
         if self._rust_traits_by_type is None:
-            self._rust_traits_by_type = {}
+            traits: dict[str, set[str]] = {}
             for source in (
                 self.interface_implementers,
                 self.rehydrated_interface_implementers,
             ):
                 for trait, implementers in source.items():
                     for implementer in implementers:
-                        self._rust_traits_by_type.setdefault(implementer, set()).add(
-                            trait
-                        )
-        target = None
-        for trait in self._rust_traits_by_type.get(class_qn, set()):
-            candidate = f"{trait}{cs.SEPARATOR_DOT}{method}"
-            if self.function_registry.get(candidate) == NodeType.METHOD:
-                if target is not None:
-                    return None
-                target = candidate
-        return (cs.NodeLabel.METHOD, target) if target else None
+                        traits.setdefault(implementer, set()).add(trait)
+            self._rust_traits_by_type = traits
+        return self._rust_traits_by_type.get(class_qn, set())
+
+    def _rust_implements_operator(self, method_qn: str, trait: str) -> bool:
+        """Whether the method is written in an `impl` of the std operator
+        trait, however the file spells the trait."""
+        written = self.import_processor.rust_impl_trait_paths.get(method_qn)
+        if not written:
+            return False
+        module = method_qn.rsplit(cs.SEPARATOR_DOT, 2)[0]
+        head, sep, tail = written.partition(cs.SEPARATOR_DOUBLE_COLON)
+        imports = self.import_processor.import_mapping.get(module, {})
+        path = imports.get(head, head) + sep + tail
+        crate, _, name = path.rpartition(cs.SEPARATOR_DOUBLE_COLON)
+        return crate in cs.RS_OPS_MODULES and name == trait
 
     def rust_operator_method(
         self,
@@ -5298,17 +5343,9 @@ class CallResolver:
         names = frozenset({owner.rpartition(cs.SEPARATOR_DOT)[2]})
         candidates: list[str] = []
         for qn in self.function_registry.find_ending_with(method):
-            written = self.import_processor.rust_impl_trait_paths.get(qn)
-            if not written or not self._rust_method_owner_matches(
-                qn, owners, names, owner
-            ):
-                continue
-            module = qn.rsplit(cs.SEPARATOR_DOT, 2)[0]
-            head, sep, tail = written.partition(cs.SEPARATOR_DOUBLE_COLON)
-            imports = self.import_processor.import_mapping.get(module, {})
-            path = imports.get(head, head) + sep + tail
-            crate, _, name = path.rpartition(cs.SEPARATOR_DOUBLE_COLON)
-            if crate not in cs.RS_OPS_MODULES or name != trait:
+            if not self._rust_implements_operator(
+                qn, trait
+            ) or not self._rust_method_owner_matches(qn, owners, names, owner):
                 continue
             if (
                 right is not None
@@ -5471,7 +5508,7 @@ class CallResolver:
         if trait is None and owner not in bounds:
             return None
 
-        registry = self.function_registry
+        # Several bounds can also reach the very same declaration.
         targets: set[str] = set()
         spellings = [trait] if trait is not None else bounds[owner]
         for spelling in spellings:
@@ -5480,7 +5517,7 @@ class CallResolver:
             )
             if not bound:
                 continue
-            if trait is not None and owner not in bounds:
+            if owner not in bounds:
                 concrete = (
                     self._rust_self_types(caller, class_context)
                     if owner == cs.RS_SELF_TYPE
@@ -5488,18 +5525,23 @@ class CallResolver:
                 )
                 if methods := self._rust_qualified_impl(concrete, bound, item):
                     return methods
-            if registry.get(bound) != NodeType.INTERFACE:
-                continue
-            # A bound such as Key: Value can inherit the requested item.
-            # Several bounds can also reach the very same declaration.
-            for ancestor in self._mro(bound):
-                candidate = f"{ancestor}{cs.SEPARATOR_DOT}{item}"
-                if (
-                    registry.get(ancestor) == NodeType.INTERFACE
-                    and registry.get(candidate) == NodeType.METHOD
-                ):
-                    targets.update(registry.variants(candidate))
+            targets |= self._rust_trait_items(bound, item)
         return sorted(targets)
+
+    def _rust_trait_items(self, trait_qn: str, item: str) -> set[str]:
+        """The declarations of `item` in a trait and the traits it extends:
+        a bound such as `Key: Value` can inherit the requested item."""
+        registry = self.function_registry
+        if registry.get(trait_qn) != NodeType.INTERFACE:
+            return set()
+        return {
+            variant
+            for ancestor in self._mro(trait_qn)
+            if registry.get(ancestor) == NodeType.INTERFACE
+            and registry.get(candidate := f"{ancestor}{cs.SEPARATOR_DOT}{item}")
+            == NodeType.METHOD
+            for variant in registry.variants(candidate)
+        }
 
     def _rust_associated_type(
         self,
@@ -10265,7 +10307,8 @@ class CallResolver:
             includers: dict[str, set[str]] = {}
             displaced = imports.displaced_include_targets()
             for module_qn, mapping in imports.import_mapping.items():
-                for target in (*mapping.values(), *displaced.get(module_qn, ())):
+                for written in (*mapping.values(), *displaced.get(module_qn, ())):
+                    target = imports.cpp_visible_module(module_qn, written)
                     if not imports.declares_cpp_module(module_qn, target):
                         includers.setdefault(target, set()).add(module_qn)
             self._c_includers_cache = includers
@@ -10591,6 +10634,24 @@ class CallResolver:
             return self.function_registry[method_qn], method_qn
         return self._resolve_inherited_method(class_qn, method_name)
 
+    def _method_beside_class(
+        self,
+        class_qn: str,
+        method_name: str,
+        module_qn: str,
+        language: cs.SupportedLanguage | None,
+    ) -> tuple[str, str] | None:
+        """A method the class has without declaring it: a Rust trait's
+        default, a Go build copy's, a Dart extension's."""
+        match language:
+            case cs.SupportedLanguage.RUST:
+                return self._rust_trait_default(class_qn, method_name)
+            case cs.SupportedLanguage.GO:
+                return self._go_build_copy_method(class_qn, method_name, module_qn)
+            case cs.SupportedLanguage.DART:
+                return self._dart_extension_member(class_qn, method_name, module_qn)
+        return None
+
     def _try_resolve_via_local_type(
         self,
         object_name: str,
@@ -10623,24 +10684,18 @@ class CallResolver:
                     language == cs.SupportedLanguage.CPP
                     and self.last_resolution == cs.EdgeResolution.EXACT
                 ):
+                    # The written type names the class, so the member stands
+                    # even when no header this file includes is known to
+                    # declare it.
+                    self.cpp_typed_member = result[1]
                     self.last_resolution = self.cpp_class_resolution(
                         class_qn, module_qn
                     )
                 return result
-            if language == cs.SupportedLanguage.RUST and (
-                default := self._rust_trait_default(class_qn, method_name)
-            ):
-                return default
-            if language == cs.SupportedLanguage.GO and (
-                found := self._go_build_copy_method(class_qn, method_name, module_qn)
+            if found := self._method_beside_class(
+                class_qn, method_name, module_qn, language
             ):
                 return found
-            if language == cs.SupportedLanguage.DART and (
-                extension := self._dart_extension_member(
-                    class_qn, method_name, module_qn
-                )
-            ):
-                return extension
 
         elif language == cs.SupportedLanguage.DART and var_type != cs.DART_DYNAMIC_TYPE:
             # SDK classes have no project node. The extension's `on` type
@@ -12748,6 +12803,21 @@ class CallResolver:
         spans = self.import_processor.dart_prefix_shadows.get(module_qn, {})
         return any(lo <= call_point < hi for lo, hi in spans.get(prefix, ()))
 
+    def _import_prefix_targets(
+        self,
+        prefix: str,
+        name: str,
+        module_qn: str,
+        language: cs.SupportedLanguage | None,
+    ) -> list[str]:
+        """The modules `prefix.name` can name through the file's imports."""
+        if language == cs.SupportedLanguage.DART:
+            return self._dart_prefix_targets(
+                prefix, module_qn, name.partition(cs.SEPARATOR_DOT)[0]
+            )
+        imported = self.import_processor.import_mapping.get(module_qn, {}).get(prefix)
+        return [imported] if imported else []
+
     def _fold_import_prefix_hop(
         self,
         parts: list[str],
@@ -12802,15 +12872,7 @@ class CallResolver:
         if local_var_types and prefix in local_var_types:
             return None
         name = hop.split(cs.CHAR_PAREN_OPEN, 1)[0]
-        if language == cs.SupportedLanguage.DART:
-            targets = self._dart_prefix_targets(
-                prefix, module_qn, name.partition(cs.SEPARATOR_DOT)[0]
-            )
-        else:
-            imported = self.import_processor.import_mapping.get(module_qn, {}).get(
-                prefix
-            )
-            targets = [imported] if imported else []
+        targets = self._import_prefix_targets(prefix, name, module_qn, language)
         hit = self._unique_prefixed_definition(targets, name)
         if hit is None:
             return None

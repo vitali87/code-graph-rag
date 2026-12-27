@@ -398,16 +398,7 @@ def _written_type(type_node: Node | None) -> str | None:
 def associated_call(node: Node, call_name: str) -> tuple[str, str | None, str] | None:
     """The type, optional trait and item of T::m or <Type as Trait>::m."""
     if node.type == cs.TS_IDENTIFIER:
-        # Inside a macro the callee comes from the reconstructed token path.
-        head, sep, leaf = call_name.partition(cs.SEPARATOR_DOUBLE_COLON)
-        if (
-            sep
-            and head != cs.RS_SELF_TYPE
-            and head.isidentifier()
-            and leaf.isidentifier()
-        ):
-            return head, None, leaf
-        return None
+        return _macro_associated_call(call_name)
     callee = node.child_by_field_name(cs.TS_FIELD_FUNCTION)
     if callee and callee.type == cs.TS_GENERIC_FUNCTION:
         callee = callee.child_by_field_name(cs.TS_FIELD_FUNCTION)
@@ -415,20 +406,25 @@ def associated_call(node: Node, call_name: str) -> tuple[str, str | None, str] |
         return None
     path = callee.child_by_field_name(cs.TS_RS_FIELD_PATH)
     item = safe_decode_text(callee.child_by_field_name(cs.FIELD_NAME))
-    if not path or not item:
+    if path and path.type == "bracketed_type":
+        path = next(iter(path.named_children), None)
+    if path is None or not item:
         return None
-    if path.type == "bracketed_type":
-        inner = next(iter(path.named_children), None)
-        if not inner:
-            return None
-        if trait := inner.child_by_field_name(cs.FIELD_ALIAS):
-            owner = _written_type(inner.child_by_field_name(cs.FIELD_TYPE))
-            return owner or "", _written_type(trait) or "", item
-        path = inner
+    if trait := path.child_by_field_name(cs.FIELD_ALIAS):
+        owner = _written_type(path.child_by_field_name(cs.FIELD_TYPE))
+        return owner or "", _written_type(trait) or "", item
     if path.type not in (cs.TS_IDENTIFIER, cs.TS_TYPE_IDENTIFIER):
         return None
     name = safe_decode_text(path)
     return (name, None, item) if name and name != cs.RS_SELF_TYPE else None
+
+
+def _macro_associated_call(call_name: str) -> tuple[str, str | None, str] | None:
+    # Inside a macro the callee comes from the reconstructed token path.
+    head, _, leaf = call_name.partition(cs.SEPARATOR_DOUBLE_COLON)
+    if head == cs.RS_SELF_TYPE or not (head.isidentifier() and leaf.isidentifier()):
+        return None
+    return head, None, leaf
 
 
 def _is_mutable_place(node: Node) -> bool:
@@ -466,27 +462,26 @@ def operator_receiver(node: Node) -> tuple[str, str, str] | None:
         )
     ):
         operand = next(iter(operand.named_children), None)
-    if (
-        not operand
-        or operand.type not in (cs.TS_IDENTIFIER, cs.TS_RS_SELF)
-        or not (name := safe_decode_text(operand))
-    ):
+    if not operand or operand.type not in (cs.TS_IDENTIFIER, cs.TS_RS_SELF):
         return None
+    name = safe_decode_text(operand)
+    trait = _operator_trait(node)
+    return (name, *trait) if name and trait else None
+
+
+def _operator_trait(node: Node) -> tuple[str, str] | None:
     if node.type == cs.TS_RS_INDEX_EXPRESSION:
-        trait = cs.RS_INDEX_MUT_TRAIT if _is_mutable_place(node) else cs.RS_INDEX_TRAIT
-    else:
-        token = node.child_by_field_name(cs.FIELD_OPERATOR) or next(
-            (c for c in node.children if not c.is_named), None
-        )
-        if not (symbol := safe_decode_text(token)):
-            return None
-        if node.type == cs.TS_RS_UNARY_EXPRESSION:
-            trait = cs.RS_UNARY_OPERATOR_TRAITS.get(symbol)
-        elif node.type == cs.TS_RS_COMPOUND_ASSIGNMENT:
-            trait = cs.RS_ASSIGN_OPERATOR_TRAITS.get(symbol)
-        else:
-            trait = cs.RS_OPERATOR_TRAITS.get(symbol)
-    return (name, *trait) if trait else None
+        return cs.RS_INDEX_MUT_TRAIT if _is_mutable_place(node) else cs.RS_INDEX_TRAIT
+    token = node.child_by_field_name(cs.FIELD_OPERATOR) or next(
+        (c for c in node.children if not c.is_named), None
+    )
+    symbol = safe_decode_text(token) or ""
+    match node.type:
+        case cs.TS_RS_UNARY_EXPRESSION:
+            return cs.RS_UNARY_OPERATOR_TRAITS.get(symbol)
+        case cs.TS_RS_COMPOUND_ASSIGNMENT:
+            return cs.RS_ASSIGN_OPERATOR_TRAITS.get(symbol)
+    return cs.RS_OPERATOR_TRAITS.get(symbol)
 
 
 def extract_impl_trait(impl_node: Node) -> str | None:
@@ -666,21 +661,26 @@ def local_binder(site: Node, name: str) -> Node | None:
         return None
     child = site
     while (parent := child.parent) is not None:
-        if parent.type == cs.TS_RS_BLOCK:
-            if declaration := _earlier_let(child, name):
-                return declaration
-        if _control_pattern_binds(parent, child, name):
-            return parent
-        if parent.type == cs.TS_RS_MATCH_ARM and _pattern_binds(
-            parent.child_by_field_name(cs.TS_FIELD_PATTERN), name
-        ):
-            return parent
-        if parent.type in (cs.TS_RS_FUNCTION_ITEM, cs.TS_RS_CLOSURE_EXPRESSION):
-            if parameter := _binding_parameter(parent, name):
-                return parameter
-            if parent.type == cs.TS_RS_FUNCTION_ITEM:
-                break
+        if binder := _binder_in(parent, child, name):
+            return binder
+        if parent.type == cs.TS_RS_FUNCTION_ITEM:
+            break
         child = parent
+    return None
+
+
+def _binder_in(parent: Node, child: Node, name: str) -> Node | None:
+    """What binds `name` in `parent` for the code in its `child`."""
+    if _control_pattern_binds(parent, child, name):
+        return parent
+    match parent.type:
+        case cs.TS_RS_BLOCK:
+            return _earlier_let(child, name)
+        case cs.TS_RS_MATCH_ARM:
+            pattern = parent.child_by_field_name(cs.TS_FIELD_PATTERN)
+            return parent if _pattern_binds(pattern, name) else None
+        case cs.TS_RS_FUNCTION_ITEM | cs.TS_RS_CLOSURE_EXPRESSION:
+            return _binding_parameter(parent, name)
     return None
 
 

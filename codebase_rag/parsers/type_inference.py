@@ -678,6 +678,18 @@ class TypeInferenceEngine:
             )
         return self._python_type_inference
 
+    @staticmethod
+    def _type_rust_self(
+        local: dict[str, str], class_context: str, fields: Mapping[str, str]
+    ) -> None:
+        # Rust member calls carry the explicit `self` receiver: type `self`
+        # to the impl target (so `self.accept()` dispatches) and each
+        # `self.<field>` to its field type (`self.shutdown.is_shutdown()`
+        # hops through it). setdefault: a same-named local wins.
+        local.setdefault(cs.KEYWORD_SELF, class_context)
+        for field, ftype in fields.items():
+            local.setdefault(f"{cs.KEYWORD_SELF}{cs.SEPARATOR_DOT}{field}", ftype)
+
     def build_local_variable_type_map(
         self,
         caller_node: ASTNode,
@@ -712,15 +724,7 @@ class TypeInferenceEngine:
             self._enrich_go_call_locals(caller_node, module_qn, local)
         elif language == cs.SupportedLanguage.RUST:
             if class_context:
-                # Rust member calls carry the explicit `self` receiver: type `self`
-                # to the impl target (so `self.accept()` dispatches) and each
-                # `self.<field>` to its field type (`self.shutdown.is_shutdown()`
-                # hops through it). setdefault: a same-named local wins.
-                local.setdefault(cs.KEYWORD_SELF, class_context)
-                for field, ftype in fields.items():
-                    local.setdefault(
-                        f"{cs.KEYWORD_SELF}{cs.SEPARATOR_DOT}{field}", ftype
-                    )
+                self._type_rust_self(local, class_context, fields)
             # Substitute BEFORE enrichment: params, lets, and fields spell
             # generic names from the caller's own scope chain, but an
             # enriched call-return type (`let x = Maker::make()` with
