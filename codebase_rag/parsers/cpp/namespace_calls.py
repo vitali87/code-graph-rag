@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Iterator, Mapping
 from functools import lru_cache
 from itertools import chain
@@ -64,6 +65,11 @@ _NAMESPACE_CONTAINERS = frozenset(
     }
 )
 
+_WRITTEN_BINDINGS = frozenset(
+    {cs.TS_CPP_NAMESPACE_ALIAS_DEFINITION, cs.TS_CPP_USING_DECLARATION}
+)
+_BINDING_WORD = re.compile(rb"\b(?:using|namespace)\b")
+
 
 def _joined(path: _Path) -> str:
     return cs.SEPARATOR_DOT.join(path)
@@ -92,23 +98,26 @@ def namespace_bindings(root: Node) -> tuple[NamespaceBinding, ...]:
     """Every binding the file makes."""
     # A namespace can be reopened later in the file, whereas a block
     # declaration ends at its closing brace.
-    found: list[NamespaceBinding] = []
-    pending = [root]
-    while pending:
-        node = pending.pop()
-        if node.type in (
-            cs.TS_CPP_NAMESPACE_ALIAS_DEFINITION,
-            cs.TS_CPP_USING_DECLARATION,
-        ):
-            binding = _written_binding(node, root)
-        else:
-            pending.extend(node.named_children)
-            if node.type != cs.CppNodeType.NAMESPACE_DEFINITION:
-                continue
-            binding = _inline_namespace(node, root)
-        if binding is not None:
-            found.append(binding)
-    return tuple(found)
+    found: dict[int, NamespaceBinding | None] = {}
+    for node in _binding_nodes(root):
+        if node.id in found:
+            continue
+        if node.type == cs.CppNodeType.NAMESPACE_DEFINITION:
+            found[node.id] = _inline_namespace(node, root)
+        elif node.type in _WRITTEN_BINDINGS:
+            found[node.id] = _written_binding(node, root)
+    return tuple(binding for binding in found.values() if binding is not None)
+
+
+def _binding_nodes(root: Node) -> Iterator[Node]:
+    """What holds each `using` and `namespace` of the file. Walking down to
+    them would visit every statement of every function."""
+    for word in _BINDING_WORD.finditer(root.text or b""):
+        token = root.descendant_for_byte_range(
+            root.start_byte + word.start(), root.start_byte + word.end()
+        )
+        if token is not None and token.parent is not None:
+            yield token.parent
 
 
 def _opened(root: Node) -> Iterator[tuple[_Path, Node | None]]:

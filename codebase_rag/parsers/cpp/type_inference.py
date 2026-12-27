@@ -64,7 +64,7 @@ def _scope_declarations(scope: Node | None) -> tuple[tuple[Node, int], ...]:
             or node.type in cs.CPP_HEADER_SCOPED_STATEMENTS
         ):
             block_end = node.end_byte
-        for child in node.children:
+        for child in node.named_children:
             if child.type not in cs.CPP_NESTED_SCOPE_NODE_TYPES:
                 found.append((child, block_end))
                 pending.append((child, block_end))
@@ -170,6 +170,20 @@ def _lambda_values(declarations: Sequence[tuple[Node, int]]) -> dict[int, Node]:
     return lambdas
 
 
+class _OwnerNames(NamedTuple):
+    types: dict[str, str]
+    # Where each name is visible: first and last byte, name, if it is qualified.
+    scopes: list[tuple[int, int, str, bool]]
+    # Names with a declaration whose type cannot be read.
+    untyped: frozenset[str]
+
+
+@lru_cache(maxsize=2)
+def _owner_names(owner: Node) -> _OwnerNames:
+    # Each lambda of a function asks for the names declared around it.
+    return CppTypeInferenceEngine().owner_names(owner)
+
+
 class CppTypeInferenceEngine:
     # Maps local variable / parameter names to their C++ type name in a
     # function body, so the resolver binds a member-dispatch call
@@ -250,7 +264,16 @@ class CppTypeInferenceEngine:
             if owner.type == cs.TS_CPP_LAMBDA_EXPRESSION
             else {}
         )
-        declared = self.build_local_variable_type_map(owner)
+        declared, scopes, untyped = _owner_names(owner)
+        for start, end, name, _ in scopes:
+            if start <= point < end:
+                visible.pop(name, None)
+                if name in declared and name not in untyped:
+                    visible[name] = declared[name]
+        return visible
+
+    def owner_names(self, owner: Node) -> _OwnerNames:
+        """What `owner` declares, as the lambdas inside it see it."""
         scopes = self.declaration_scopes(owner, fields=False)
         typed: list[tuple[str, str]] = []
         for declaration in self._local_declarations(owner):
@@ -260,12 +283,9 @@ class CppTypeInferenceEngine:
         untyped = Counter(scope[2] for scope in scopes) - Counter(
             name for name, _ in typed
         )
-        for start, end, name, _ in scopes:
-            if start <= point < end:
-                visible.pop(name, None)
-                if name in declared and name not in untyped:
-                    visible[name] = declared[name]
-        return visible
+        return _OwnerNames(
+            self.build_local_variable_type_map(owner), scopes, frozenset(untyped)
+        )
 
     def build_indirection_map(self, caller_node: Node) -> dict[str, int]:
         # The type map strips `*` and `[]` so `p->m()` dispatches on the

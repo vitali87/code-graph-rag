@@ -13567,20 +13567,7 @@ class CallProcessor:
         # A lambda body is skipped: its returns are not the caller's.
         # Revive-only: nothing is emitted unless the return type resolves to a
         # registered first-party class.
-        has_braced_return = False
-        stack: list[Node] = list(caller_node.children)
-        while stack:
-            node = stack.pop()
-            if node.type == cs.TS_CPP_LAMBDA_EXPRESSION:
-                continue
-            if node.type == cs.TS_RETURN_STATEMENT and any(
-                child.type == cs.TS_CPP_INITIALIZER_LIST
-                for child in node.named_children
-            ):
-                has_braced_return = True
-                break
-            stack.extend(node.children)
-        if not has_braced_return:
+        if (node := cpp_utils.braced_return(caller_node)) is None:
             return
         class_qn = self._resolver.cpp_braced_return_class(caller_qn, module_qn)
         if class_qn is None:

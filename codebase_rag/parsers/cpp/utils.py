@@ -1,3 +1,4 @@
+import re
 from collections.abc import Iterator
 
 from tree_sitter import Node
@@ -1264,3 +1265,26 @@ def cpp_declaration_has_internal_linkage(decl_node: Node) -> bool:
                 return True
         current = current.parent
     return False
+
+
+# What a braced return starts with: a brace, or a comment before it.
+_BRACED_RETURN = re.compile(rb"\breturn\s*[{/]")
+
+
+def braced_return(function: Node) -> Node | None:
+    """A `return {...};` of the function's own, not of a lambda inside it."""
+    # Few functions have one, and the search costs a small part of the walk.
+    if not _BRACED_RETURN.search(function.text or b""):
+        return None
+    stack = list(function.named_children)
+    while stack:
+        node = stack.pop()
+        if node.type == cs.TS_CPP_LAMBDA_EXPRESSION:
+            continue
+        children = node.named_children
+        if node.type == cs.TS_RETURN_STATEMENT and any(
+            child.type == cs.TS_CPP_INITIALIZER_LIST for child in children
+        ):
+            return node
+        stack.extend(children)
+    return None
