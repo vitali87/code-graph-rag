@@ -100,3 +100,45 @@ void write() { typedef struct { int y; } item; }
     run_updater(temp_repo, mock_ingestor)
 
     assert _names(mock_ingestor, "Class") == {"local.read.item", "local.write.item"}
+
+
+def test_c_local_types_do_not_take_the_names_of_the_file(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    (temp_repo / "local.c").write_text(
+        """\
+void read(void) { typedef struct { int x; } item; item i; }
+void write(void) { struct item { int y; } i; enum mode { FAST } m; }
+struct item { int z; };
+struct item make(void) { struct item i; return i; }
+""",
+        encoding="utf-8",
+    )
+    run_updater(temp_repo, mock_ingestor)
+
+    assert _names(mock_ingestor, "Class") == {
+        "local.read.item",
+        "local.write.item",
+        "local.item",
+    }
+    assert _names(mock_ingestor, "Enum") == {"local.write.mode"}
+    assert [
+        (call.args[0][2].split(".", 1)[1], call.args[2][2].split(".", 1)[1])
+        for call in get_relationships(mock_ingestor, "RETURNS")
+    ] == [("local.make", "local.item")]
+
+
+@pytest.mark.parametrize("extension", ["c", "cpp"])
+def test_a_type_inside_a_local_union_is_defined_by_the_function(
+    temp_repo: Path, mock_ingestor: MagicMock, extension: str
+) -> None:
+    (temp_repo / f"local.{extension}").write_text(
+        "void read(void) { union u { struct in { int x; } s; } w; }\n",
+        encoding="utf-8",
+    )
+    run_updater(temp_repo, mock_ingestor)
+
+    assert ("local.read", "local.read.u.in") in {
+        (call.args[0][2].split(".", 1)[1], call.args[2][2].split(".", 1)[1])
+        for call in get_relationships(mock_ingestor, "DEFINES")
+    }

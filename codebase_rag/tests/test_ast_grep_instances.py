@@ -140,3 +140,65 @@ outer xs = go xs where
     assert definitions["outer.go"] == (FUNCTION, 7, 9)
     assert len(definitions) == 5
     assert not links
+
+
+def test_a_function_between_two_clauses_is_not_nested_in_them(tmp_path: Path) -> None:
+    definitions, _ = _definitions(
+        tmp_path,
+        "m.ex",
+        """defmodule M do
+  def f(0), do: 0
+  def g(x), do: x
+  def f(x), do: x
+  def h(x), do: x
+end
+""",
+    )
+    assert definitions == {
+        "M": (CLASS, 1, 6),
+        "M.f/1": (FUNCTION, 2, 4),
+        "M.g/1": (FUNCTION, 3, 3),
+        "M.h/1": (FUNCTION, 5, 5),
+    }
+
+
+def test_every_clause_owns_its_local_bindings(tmp_path: Path) -> None:
+    definitions, _ = _definitions(
+        tmp_path,
+        "M.hs",
+        """module M where
+f 0 = a where
+  a = 1
+f n = go n where
+  go 0 = 0
+  go m = h m where
+    h x = x
+g = 1
+""",
+    )
+    assert definitions == {
+        "f": (FUNCTION, 2, 7),
+        "f.a": (FUNCTION, 3, 3),
+        "f.go": (FUNCTION, 5, 7),
+        "f.go.h": (FUNCTION, 7, 7),
+        "g": (FUNCTION, 8, 8),
+    }
+
+
+def test_a_nested_protocol_is_implemented_where_it_is_declared(tmp_path: Path) -> None:
+    protocol = "defprotocol Shape do\n  def area(s)\nend\n"
+    implementation = "defimpl Shape, for: Circle do\n  def area(s), do: s.r\nend\n"
+    _, links = _definitions(
+        tmp_path,
+        "o.ex",
+        f"defmodule Outer do\n{protocol}{implementation}end\n"
+        f"defmodule Alone do\n{implementation}end\n"
+        f"{protocol}{implementation}"
+        "defimpl Outer.Shape, for: Square do\n  def area(s), do: 1\nend\n",
+    )
+    assert links == {
+        ("Outer.Shape.Circle", "Outer.Shape"),
+        ("Alone.Shape.Circle", "Shape"),
+        ("Shape.Circle", "Shape"),
+        ("Outer.Shape.Square", "Outer.Shape"),
+    }

@@ -214,3 +214,22 @@ def test_site_columns_are_bytes_even_after_leading_whitespace(tmp_path: Path) ->
         cs.KEY_COL: len(prefix.encode()),
         cs.KEY_END_COL: len(line.encode()),
     }
+
+
+def test_haskell_imports_without_names_keep_their_module(tmp_path: Path) -> None:
+    edges = _imports(
+        tmp_path,
+        {
+            "App.hs": (
+                "module App where\nimport Orphans ()\nimport Data.List ()\n"
+                "import Util hiding (ping)\n"
+            ),
+            "Orphans.hs": "module Orphans where\n",
+            "Util.hs": "module Util where\nping = 1\npong = 2\n",
+        },
+    )
+    assert edges == {
+        ("demo.App_hs", "Module", "demo.Orphans_hs", ""),
+        ("demo.App_hs", "Module", "demo.Util_hs", ""),
+        ("demo.App_hs", "ExternalModule", "Data.List", ""),
+    }

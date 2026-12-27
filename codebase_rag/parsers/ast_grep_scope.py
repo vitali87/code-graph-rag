@@ -25,8 +25,10 @@ extension itself emits no node, so it can no longer overwrite T's location.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections.abc import Iterable
 from enum import StrEnum
+from operator import itemgetter
 from typing import NamedTuple
 
 from .. import constants as cs
@@ -66,6 +68,10 @@ class Declaration(NamedTuple):
     absolute: bool = False
     function_only: bool = False
     package_sub: bool = False
+    # Each clause of a function written in several, in source order. The
+    # function's own span runs from the first to the last, over whatever
+    # stands between them, and that is not nested in it.
+    clauses: tuple[tuple[int, int], ...] = ()
 
     @property
     def local_name(self) -> str:
@@ -114,11 +120,17 @@ def _join(scope_qn: str, name: str) -> str:
 
 
 def _contains(outer: Declaration, inner: Declaration) -> bool:
+    start, end = outer.start, outer.end
+    if outer.clauses:
+        index = bisect_right(outer.clauses, inner.start, key=itemgetter(0)) - 1
+        if index < 0:
+            return False
+        start, end = outer.clauses[index]
     # Two rules matching one span are one declaration, not a nesting.
     return (
-        outer.start <= inner.start
-        and inner.end <= outer.end
-        and (outer.start, outer.end) != (inner.start, inner.end)
+        start <= inner.start
+        and inner.end <= end
+        and (start, end) != (inner.start, inner.end)
     )
 
 
@@ -216,16 +228,22 @@ def place_declarations(
 ) -> list[PlacedDefinition]:
     """Name and parent every declaration of one file, in document order."""
     registry = FunctionRegistryTrie()
-    open_scopes: list[tuple[Declaration, _Scope]] = []
+    unfinished: list[tuple[Declaration, _Scope]] = []
     placed: list[PlacedDefinition] = []
     unsettled: list[tuple[int, str]] = []
     for decl in sorted(declarations, key=lambda d: (d.start, -d.end)):
-        while open_scopes and not _contains(open_scopes[-1][0], decl):
-            open_scopes.pop()
+        # A function between two of its clauses is unfinished without
+        # holding `decl`: a later clause can still hold others.
+        while unfinished and not (
+            _contains(unfinished[-1][0], decl)
+            or (unfinished[-1][0].clauses and decl.start < unfinished[-1][0].end)
+        ):
+            unfinished.pop()
+        open_scopes = [scope for scope in unfinished if _contains(scope[0], decl)]
         if decl.kind == DeclKind.EXTENSION:
             # Swift allows an extension only at file scope, so its type is
             # named from the module.
-            open_scopes.append((decl, _Scope(_join(module_qn, decl.name), None)))
+            unfinished.append((decl, _Scope(_join(module_qn, decl.name), None)))
             continue
         owner = _owner(decl, open_scopes, module_qn)
         label = _label(decl, owner)
@@ -237,7 +255,7 @@ def place_declarations(
             and decl.kind == DeclKind.TYPE
             and registry.get(natural) == NodeType.CLASS
         ):
-            open_scopes.append((decl, _Scope(natural, cs.NodeLabel.CLASS)))
+            unfinished.append((decl, _Scope(natural, cs.NodeLabel.CLASS)))
             continue
         qualified_name = registry.register_unique_qn(
             natural,
@@ -266,7 +284,7 @@ def place_declarations(
         )
         # A def inside a Ruby method still defines a method of the class.
         if not ruby or decl.kind == DeclKind.TYPE:
-            open_scopes.append((decl, _Scope(qualified_name, label)))
+            unfinished.append((decl, _Scope(qualified_name, label)))
     return _settle_extension_members(placed, unsettled, module_qn)
 
 

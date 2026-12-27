@@ -127,22 +127,49 @@ def include_signatures(root: SgNode, declarations: list[Declaration]) -> None:
             )
 
 
+def _visible_class(name: str, scope: str, classes: set[str]) -> str | None:
+    """The class `name` means inside `scope`: the nearest one around it."""
+    while scope:
+        qualified_name = cs.SEPARATOR_DOT.join((scope, name))
+        if qualified_name in classes:
+            return qualified_name
+        scope = scope.rpartition(cs.SEPARATOR_DOT)[0]
+    return None
+
+
 def emit_implementations(
     ingestor: IngestorProtocol,
     placed: list[PlacedDefinition],
     declarations: list[Declaration],
     module_qn: str,
 ) -> None:
-    links = {d.implementation for d in declarations if d.implementation}
-    if not links:
+    implementations = {
+        d.start: (d.name, d.implementation) for d in declarations if d.implementation
+    }
+    if not implementations:
         return
     classes = {d.qualified_name for d in placed if d.label == cs.NodeLabel.CLASS}
-    for source, target in sorted(links):
-        source_qn = cs.SEPARATOR_DOT.join((module_qn, source))
-        target_qn = cs.SEPARATOR_DOT.join((module_qn, target))
-        if source_qn in classes and target_qn in classes:
-            ingestor.ensure_relationship_batch(
-                (cs.NodeLabel.CLASS, cs.KEY_QUALIFIED_NAME, source_qn),
-                cs.RelationshipType.IMPLEMENTS,
-                (cs.NodeLabel.CLASS, cs.KEY_QUALIFIED_NAME, target_qn),
-            )
+    links: set[tuple[str, str]] = set()
+    for definition in placed:
+        if definition.label != cs.NodeLabel.CLASS or not (
+            found := implementations.get(definition.start_index)
+        ):
+            continue
+        name, (source, target) = found
+        # Written in `Outer`, both ends can be `Outer`'s own.
+        scope = definition.qualified_name.removeprefix(module_qn)
+        scope = module_qn + scope[: scope.rfind(cs.SEPARATOR_DOT + name)]
+        source_qn = (
+            definition.qualified_name
+            if source == name
+            else _visible_class(source, scope, classes)
+        )
+        target_qn = _visible_class(target, scope, classes)
+        if source_qn and target_qn:
+            links.add((source_qn, target_qn))
+    for source_qn, target_qn in sorted(links):
+        ingestor.ensure_relationship_batch(
+            (cs.NodeLabel.CLASS, cs.KEY_QUALIFIED_NAME, source_qn),
+            cs.RelationshipType.IMPLEMENTS,
+            (cs.NodeLabel.CLASS, cs.KEY_QUALIFIED_NAME, target_qn),
+        )

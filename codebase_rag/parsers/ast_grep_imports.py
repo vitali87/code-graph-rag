@@ -39,6 +39,7 @@ NAMED_LANGUAGES = frozenset({ELIXIR, HASKELL, KOTLIN})
 _RUBY_LIB = "lib"
 _RUBY_TEST_ROOTS = frozenset({"spec", "test"})
 _EXPAND_PATH = re.compile(r"""File\.expand_path\(\s*(['"])([^'"]+)\1,\s*__dir__\s*\)""")
+_HIDING = "hiding"
 _IMPORT_LIST = "import_list"
 _IMPORT_NAME = "import_name"
 _RUBY_EXT = ".rb"
@@ -253,12 +254,20 @@ def imports(language: str, node: SgNode, target: str) -> Iterator[Import]:
                         renamed = value.text()
             yield Import(target, target.rsplit(".", 1)[-1], renamed)
         case "haskell" if listing := _child(node, _IMPORT_LIST):
-            for item in listing.children():
-                if item.kind() == _IMPORT_NAME:
-                    name = next(
-                        (n.text() for n in item.children() if n.is_named()), None
-                    )
-                    yield Import(target, name)
+            # `hiding (x)` lists what is left out. `import Orphans ()`
+            # names nothing, but still brings in the module's instances.
+            named = (
+                []
+                if any(child.kind() == _HIDING for child in node.children())
+                else [n for n in listing.children() if n.kind() == _IMPORT_NAME]
+            )
+            if not named:
+                yield Import(target)
+            for item in named:
+                yield Import(
+                    target,
+                    next((n.text() for n in item.children() if n.is_named()), None),
+                )
         case "swift":
             module, _, symbol = target.partition(".")
             yield Import(module, symbol or None)

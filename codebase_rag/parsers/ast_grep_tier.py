@@ -614,6 +614,7 @@ class AstGrepTier:
     ) -> list[Declaration]:
         declarations: list[Declaration] = []
         clauses: dict[tuple[int, int, str], int] = {}
+        spans: dict[int, list[tuple[int, int]]] = {}
         claimed: set[tuple[int, int]] = set()
         for kind, rules in group:
             for rule in rules:
@@ -633,12 +634,18 @@ class AstGrepTier:
                         key = (span.start.index, span.end.index, declaration.local_name)
                         if key in clauses:
                             index = clauses[key]
-                            declarations[index] = _cover(
-                                declarations[index], declaration
+                            first = declarations[index]
+                            spans.setdefault(index, [(first.start, first.end)]).append(
+                                (declaration.start, declaration.end)
                             )
+                            declarations[index] = _cover(first, declaration)
                             continue
                         clauses[key] = len(declarations)
                     declarations.append(declaration)
+        for index, found in spans.items():
+            declarations[index] = declarations[index]._replace(
+                clauses=tuple(sorted(found))
+            )
         return declarations
 
     def _claim(

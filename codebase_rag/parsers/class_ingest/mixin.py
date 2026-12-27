@@ -1789,8 +1789,9 @@ class ClassIngestMixin:
         # A type written in a function body is that function's, not the
         # module's: two functions' local `Checker`s must not collide, and an
         # unnamed functor needs a name for its operator() to hang off
-        # (issue #2555).
-        if language != cs.SupportedLanguage.CPP:
+        # (issue #2555). A C function's local type is out of scope after it
+        # too, and must not take the name of the file's own type.
+        if language not in (cs.SupportedLanguage.C, cs.SupportedLanguage.CPP):
             return None
         return cpp_local_types.local_type_qn(
             class_node, module_qn, self.function_locations
@@ -1816,12 +1817,20 @@ class ClassIngestMixin:
         # type must bind to that overload, not a same-named twin.
         owner_qn = local_qn.rsplit(cs.SEPARATOR_DOT, 1)[0]
         parent = cpp_local_types.local_type_parent(class_node)
-        if parent is None or parent.type in cs.CPP_COMPOUND_TYPES:
+        if parent is None:
             return cs.NodeLabel.CLASS, owner_qn, None
+        if parent.type in cs.CPP_COMPOUND_TYPES:
+            outer_qn = cpp_local_types.local_type_qn(
+                parent, module_qn, self.function_locations
+            )
+            return cs.NodeLabel.CLASS, outer_qn or owner_qn, None
         span = function_span_key(module_qn, parent)
         recorded = self.function_locations.get(span)
         label = recorded.label if recorded is not None else cs.NodeLabel.METHOD
-        return label, owner_qn, span
+        anchor = cpp_local_types.callable_anchor_qn(
+            parent, module_qn, self.function_locations
+        )
+        return label, anchor or owner_qn, span
 
     def _defer_forward_declaration(
         self,

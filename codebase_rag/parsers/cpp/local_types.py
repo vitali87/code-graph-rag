@@ -479,11 +479,15 @@ def local_type_qn(
 
 def local_type_parent(type_node: Node) -> Node | None:
     """The node a local type is defined by: its callable when written straight
-    in the body, else the local type it is nested in."""
+    in the body, else the local type it is nested in. A Union defines no
+    types in the graph, so one written in it goes to what defines the union."""
     if (scope := _local_scope(type_node)) is None:
         return None
     callable_node, scopes = scope
-    return scopes[-1] if scopes else callable_node
+    return next(
+        (outer for outer in reversed(scopes) if outer.type != cs.TS_UNION_SPECIFIER),
+        callable_node,
+    )
 
 
 def in_nested_callable(node: Node, owner: Node) -> bool:
