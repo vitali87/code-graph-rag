@@ -7,7 +7,7 @@ Scoped to: anyhow
 ┃ Node Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━╇━━━━━━━┩
 │ Function    │   270 │
-│ Method      │   137 │
+│ Method      │   139 │
 │ File        │    52 │
 │ Module      │    44 │
 │ Class       │    36 │
@@ -19,32 +19,32 @@ Scoped to: anyhow
 │ Package     │     2 │
 │ Project     │     1 │
 ├─────────────┼───────┤
-│ Total Nodes │   584 │
+│ Total Nodes │   586 │
 └─────────────┴───────┘
 
     Relationship Statistics    
 ┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
 ┃ Relationship Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
-│ CALLS               │   743 │
-│ DEFINES             │   388 │
+│ CALLS               │   745 │
+│ DEFINES             │   390 │
 │ IMPORTS             │   204 │
 │ REFERENCES          │   122 │
 │ DEFINES_METHOD      │    91 │
-│ RETURNS             │    85 │
+│ RETURNS             │    87 │
 │ ACCEPTS             │    57 │
 │ CONTAINS_FILE       │    52 │
 │ IMPLEMENTS          │    47 │
 │ CONTAINS_MODULE     │    37 │
+│ OVERRIDES           │    14 │
 │ INSTANTIATES        │    14 │
-│ OVERRIDES           │    12 │
 │ INHERITS            │     9 │
 │ DEPENDS_ON_EXTERNAL │     7 │
 │ CONTAINS_FOLDER     │     7 │
 │ CONTAINS_SECTION    │     6 │
 │ CONTAINS_PACKAGE    │     2 │
 ├─────────────────────┼───────┤
-│ Total Relationships │ 1,883 │
+│ Total Relationships │ 1,891 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

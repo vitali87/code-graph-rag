@@ -165,6 +165,22 @@ status: 0
   {
     "label": "Method",
     "name": "__dispatch_ensure",
+    "qualified_name": "anyhow.src.ensure.(A, B).__dispatch_ensure",
+    "path": "src/ensure.rs",
+    "start_line": 19,
+    "end_line": 21
+  },
+  {
+    "label": "Method",
+    "name": "__dispatch_ensure",
+    "qualified_name": "anyhow.src.ensure.(A, B).__dispatch_ensure@30",
+    "path": "src/ensure.rs",
+    "start_line": 30,
+    "end_line": 32
+  },
+  {
+    "label": "Method",
+    "name": "__dispatch_ensure",
     "qualified_name": "anyhow.src.ensure.BothDebug.__dispatch_ensure",
     "path": "src/ensure.rs",
     "start_line": 11,

@@ -18,9 +18,6 @@ status: 0
 │ Function │ anyhow.src.backtrace.capture.anonymous_357_60          │ src/backtrace.rs │ 358-361 │
 │ Method   │ anyhow.src.context.ContextError.provide                │ src/context.rs   │ 147-149 │
 │ Method   │ anyhow.src.context.ContextError.provide@161            │ src/context.rs   │ 161-163 │
-│ Method   │ anyhow.src.ensure.Buf.as_str                           │ src/ensure.rs    │   48-55 │
-│ Method   │ anyhow.src.ensure.Buf.new                              │ src/ensure.rs    │   41-46 │
-│ Function │ anyhow.src.ensure.render                               │ src/ensure.rs    │  81-101 │
 │ Function │ anyhow.src.error.context_backtrace                     │ src/error.rs     │ 918-926 │
 │ Function │ anyhow.src.error.context_chain_downcast                │ src/error.rs     │ 857-870 │
 │ Function │ anyhow.src.error.context_chain_downcast_mut            │ src/error.rs     │ 874-887 │
@@ -38,5 +35,5 @@ status: 0
 │ Function │ anyhow.src.error.object_ref                            │ src/error.rs     │ 707-722 │
 │ Method   │ anyhow.src.wrapper.BoxedError.provide                  │ src/wrapper.rs   │   81-83 │
 └──────────┴────────────────────────────────────────────────────────┴──────────────────┴─────────┘
-32 candidate(s) for review.
+29 candidate(s) for review.
 --- stderr
