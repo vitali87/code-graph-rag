@@ -2028,14 +2028,6 @@ status: 0
   },
   {
     "label": "Function",
-    "name": "Value",
-    "qualified_name": "leveldb.util.crc32c.h.leveldb.crc32c.Value",
-    "path": "util/crc32c.h",
-    "start_line": 20,
-    "end_line": 20
-  },
-  {
-    "label": "Function",
     "name": "RoundUp",
     "qualified_name": "leveldb.util.crc32c.leveldb.crc32c.RoundUp",
     "path": "util/crc32c.cc",
@@ -2329,14 +2321,6 @@ status: 0
     "path": "util/testutil.cc",
     "start_line": 34,
     "end_line": 48
-  },
-  {
-    "label": "Function",
-    "name": "RandomKey",
-    "qualified_name": "leveldb.util.testutil.leveldb.test.RandomKey",
-    "path": "util/testutil.cc",
-    "start_line": 22,
-    "end_line": 32
   },
   {
     "label": "Method",

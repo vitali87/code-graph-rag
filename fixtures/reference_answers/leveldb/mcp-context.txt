@@ -156,16 +156,16 @@ isError: false
   "omitted": [
     "leveldb.util.env_posix.leveldb.PosixEnv.NewLogger (direct callee: its signature)",
     "leveldb.db.autocompact_test.leveldb.AutoCompactTest.AutoCompactTest (test reaching it at depth 3 through leveldb.include.leveldb.db.leveldb.DB.Open)",
+    "leveldb.db.corruption_test.leveldb.CorruptionTest.RepairDB (test reaching it at depth 3 through leveldb.db.repair.leveldb.RepairDB)",
     "leveldb.db.corruption_test.leveldb.CorruptionTest.TryReopen (test reaching it at depth 3 through leveldb.include.leveldb.db.leveldb.DB.Open)",
     "leveldb.db.db_test.leveldb.BM_LogAndApply (test reaching it at depth 3 through leveldb.include.leveldb.db.leveldb.DB.Open)",
     "leveldb.db.db_test.leveldb.DBTest.TryReopen (test reaching it at depth 3 through leveldb.include.leveldb.db.leveldb.DB.Open)",
     "leveldb.db.fault_injection_test.leveldb.FaultInjectionTest.OpenDB (test reaching it at depth 3 through leveldb.include.leveldb.db.leveldb.DB.Open)",
     "leveldb.db.recovery_test.leveldb.RecoveryTest.OpenWithStatus (test reaching it at depth 3 through leveldb.include.leveldb.db.leveldb.DB.Open)",
     "leveldb.table.table_test.leveldb.DBConstructor.NewDB (test reaching it at depth 3 through leveldb.include.leveldb.db.leveldb.DB.Open)",
-    "leveldb.db.c_test.main (test reaching it at depth 4 through leveldb.db.c.leveldb_open)",
-    "leveldb.db.corruption_test.leveldb.CorruptionTest.Reopen (test reaching it at depth 4 through leveldb.db.corruption_test.leveldb.CorruptionTest.TryReopen)"
+    "leveldb.db.c_test.main (test reaching it at depth 4 through leveldb.db.c.leveldb_open)"
   ],
-  "omitted_count": 24,
+  "omitted_count": 25,
   "truncated": false,
   "source_unavailable": false,
   "warning": null
