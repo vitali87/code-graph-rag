@@ -12,6 +12,7 @@ use super::view::{
     TEST_SUFFIX,
 };
 use crate::engine::go::builds::{all_of, holds_wherever, possible, Expr};
+use crate::engine::go::index::MethodSpec;
 use crate::engine::go::interfaces::compatible;
 use crate::engine::merge::Label;
 
@@ -1227,13 +1228,42 @@ impl<'v, 'a> Resolver<'v, 'a> {
         self.inherited_breadth_first(class_qn, method_name)
     }
 
+    /// `go_embedded_type`: the type a struct embeds, whatever alias it is
+    /// written by.
     fn go_embedded_type(&self, owner: &str, written: &str) -> Option<String> {
-        let module = container_of_or_empty(owner);
-        if written.contains(DOT) {
-            self.go_written_type(written, module)
-        } else {
-            self.go_type_in_package(&self.go_file_package(module), written)
+        let mut type_qn = self.go_type_named(container_of_or_empty(owner), written)?;
+        let mut seen = HashSet::new();
+        while let Some(aliased) = self.view.aliased(&type_qn) {
+            if !seen.insert(type_qn.clone()) {
+                break;
+            }
+            type_qn = self.go_type_named(container_of_or_empty(&type_qn), aliased)?;
         }
+        Some(type_qn)
+    }
+
+    /// `_go_declared_method`: a type's method, or the one an interface takes
+    /// from another it embeds.
+    fn declared_method(&self, type_qn: &str, name: &str) -> Option<String> {
+        let mut pending = vec![type_qn.to_owned()];
+        let mut seen = HashSet::from([type_qn.to_owned()]);
+        let mut at = 0;
+        while let Some(current) = pending.get(at).cloned() {
+            at += 1;
+            let method = format!("{current}{DOT}{name}");
+            if self.view.label(&method) == Some(Label::Method) {
+                return Some(method);
+            }
+            if self.view.label(&current) != Some(Label::Interface) {
+                continue;
+            }
+            for parent in self.view.parents(&current).into_iter().flatten() {
+                if seen.insert(parent.clone()) {
+                    pending.push(parent.clone());
+                }
+            }
+        }
+        None
     }
 
     /// A unique shallowest selector. Count paths up to two so that a
@@ -1267,10 +1297,9 @@ impl<'v, 'a> Resolver<'v, 'a> {
                 if hides(target) {
                     return None;
                 }
-                let method = format!("{target}{DOT}{name}");
-                if self.view.label(&method) != Some(Label::Method) {
+                let Some(method) = self.declared_method(target, name) else {
                     continue;
-                }
+                };
                 if found.is_some() || *paths > 1 {
                     return None;
                 }
@@ -1662,15 +1691,43 @@ impl<'v, 'a> Resolver<'v, 'a> {
             .filter(|target| !target.is_empty())
     }
 
-    fn go_type_in_package(&self, package_qn: &str, name: &str) -> Option<String> {
-        let declared = self.package_level(name, &TYPE_LABELS, |qn| {
-            self.go_imported_file(container_of_or_empty(qn), package_qn)
-        });
-        one_declaration(&declared, &self.view.declaration_variants)
+    /// `_go_type_named`: the type a Go file names by `written`.
+    fn go_type_named(&self, module_qn: &str, written: &str) -> Option<String> {
+        if written.contains(DOT) {
+            self.go_written_type(written, module_qn)
+        } else {
+            self.go_type_in_scope(module_qn, written)
+        }
     }
 
-    fn go_imported_file(&self, module_qn: &str, package_qn: &str) -> bool {
-        self.go_file_package(module_qn) == package_qn && !self.go_external_test(module_qn)
+    /// `_go_type_in_scope`: the one type a bare name is in a Go file, its own
+    /// package's, which for an external test file is `p_test`.
+    fn go_type_in_scope(&self, module_qn: &str, name: &str) -> Option<String> {
+        let package_qn = self.go_file_package(module_qn);
+        self.go_one_type(&package_qn, name, self.view.package(module_qn))
+    }
+
+    fn go_type_in_package(&self, package_qn: &str, name: &str) -> Option<String> {
+        self.go_one_type(package_qn, name, None)
+    }
+
+    /// `_go_one_type`: the one type `name` a folder's files under `clause`
+    /// declare, or with none, its files an import reaches.
+    fn go_one_type(&self, package_qn: &str, name: &str, clause: Option<&str>) -> Option<String> {
+        let key = format!("{package_qn}\n{name}\n{}", clause.unwrap_or("\n"));
+        self.view.one_type(
+            &key,
+            package_qn,
+            name,
+            &TYPE_LABELS,
+            |module_qn| match clause {
+                None => !self.go_external_test(module_qn),
+                Some(clause) => self
+                    .view
+                    .package(module_qn)
+                    .is_none_or(|other| other == clause),
+            },
+        )
     }
 
     /// `_go_file_package` (`file_package_qn`).
@@ -1716,7 +1773,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
         let local = if base_type.contains(DOT) {
             None
         } else {
-            self.go_type_in_package(&self.go_file_package(module_qn), base_type)
+            self.go_type_in_scope(module_qn, base_type)
         };
         let mut class_qn = local
             .or_else(|| self.ti_resolve_class_name(base_type, module_qn))
@@ -1740,18 +1797,57 @@ impl<'v, 'a> Resolver<'v, 'a> {
             };
         }
         let name = segments.last()?;
-        let mut method_qn = format!("{class_qn}{DOT}{name}");
+        let method_qn = format!("{class_qn}{DOT}{name}");
         if self.view.struct_embeds(&class_qn).is_some() && self.view.label(&method_qn).is_none() {
-            method_qn = self.promoted_method(&class_qn, name)?;
-            class_qn = container_of_or_empty(&method_qn).to_owned();
+            return self.go_method_result(&self.promoted_method(&class_qn, name)?);
         }
-        let return_type = self.view.chain_return(&method_qn)?;
-        let declaring = self
-            .view
-            .method_spec(&method_qn)
-            .and_then(|spec| self.view.path_to_module.get(&spec.file))
-            .map_or_else(|| container_of_or_empty(&class_qn), String::as_str);
-        self.go_declared_result(return_type, declaring)
+        self.go_method_result(&method_qn)
+    }
+
+    /// `_go_method_result`: what a method returns, read where it is
+    /// declared, each build variant's result with its own file's imports;
+    /// none where the builds disagree.
+    fn go_method_result(&self, method_qn: &str) -> Option<String> {
+        let written = self.view.chain_return(method_qn)?;
+        let owner_module = container_of_or_empty(container_of_or_empty(method_qn));
+        let module_of = |spec: &MethodSpec| {
+            self.view
+                .path_to_module
+                .get(&spec.file)
+                .map_or(owner_module, String::as_str)
+                .to_owned()
+        };
+        let variants = self.view.variants(method_qn);
+        let builds: Vec<&MethodSpec> = variants
+            .iter()
+            .filter_map(|qn| self.view.method_spec(qn))
+            .collect();
+        if builds.len() < 2 {
+            let declaring = builds
+                .first()
+                .map_or_else(|| owner_module.to_owned(), |spec| module_of(spec));
+            return self.go_result_type(written, &declaring);
+        }
+        let mut result = None;
+        for spec in builds {
+            let name = single_result_name(&spec.signature.results)?;
+            let ty = self.go_result_type(name, &module_of(spec))?;
+            if result.as_ref().is_some_and(|other| *other != ty) {
+                return None;
+            }
+            result = Some(ty);
+        }
+        result
+    }
+
+    /// `_go_result_type`: a bare name is its own package's type, which the
+    /// caller's file can hold another of.
+    fn go_result_type(&self, written: &str, declaring: &str) -> Option<String> {
+        if written.contains(DOT) {
+            return self.go_declared_result(written, declaring);
+        }
+        self.go_type_in_scope(declaring, written)
+            .or_else(|| Some(written.to_owned()))
     }
 
     fn go_external_package(&self, package_qn: &str) -> bool {
@@ -2099,6 +2195,21 @@ pub fn resolve_class_name(
 fn ends_with_segments(qn: &str, wanted: &[&str]) -> bool {
     let parts: Vec<&str> = qn.split(DOT).collect();
     parts.len() >= wanted.len() && parts[parts.len() - wanted.len()..] == *wanted
+}
+
+/// `single_result_name`: `chain_return` of a method its signature alone is
+/// held of.
+fn single_result_name(results: &[String]) -> Option<&str> {
+    let [written] = results else { return None };
+    let written = written.trim_start_matches('*');
+    let (name, arguments) = written.split_at(written.find('[').unwrap_or(written.len()));
+    let parts: Vec<&str> = name.split(DOT).collect();
+    let named = parts.len() <= 2
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        && !matches!(name, "map" | "chan" | "func" | "struct" | "interface");
+    (named && (arguments.is_empty() || arguments.ends_with(']'))).then_some(name)
 }
 
 /// `one_declaration`.

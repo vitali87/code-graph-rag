@@ -19,7 +19,9 @@ use crate::engine::go::link::strip_dup_marker;
 use crate::engine::merge::registry::{container_of, last_part};
 use crate::engine::merge::{Label, ProjectIndex};
 
-use super::resolve::{file_package, free_functions, protocol_impls, FreeFunctions};
+use super::resolve::{
+    file_package, free_functions, one_declaration, protocol_impls, FreeFunctions,
+};
 use super::CallInputs;
 
 pub(crate) const DOT: char = '.';
@@ -91,6 +93,9 @@ pub struct View<'a> {
     /// that asks and read by every file after (`free_functions`,
     /// `protocol_impls`).
     free_functions: OnceLock<FreeFunctions>,
+    /// The types of each name by package, and the one type a name is there.
+    types_named: PerKey<HashMap<String, Vec<String>>>,
+    one_types: PerKey<Option<String>>,
     protocol_impls: OnceLock<HashMap<String, String>>,
 }
 
@@ -221,6 +226,8 @@ impl<'a> View<'a> {
                 .collect(),
             decided: Mutex::new(HashMap::new()),
             free_functions: OnceLock::new(),
+            types_named: PerKey::default(),
+            one_types: PerKey::default(),
             protocol_impls: OnceLock::new(),
         }
     }
@@ -228,6 +235,45 @@ impl<'a> View<'a> {
     /// Go's free functions by package and name, with their first results.
     pub fn free_functions(&self) -> &FreeFunctions {
         self.free_functions.get_or_init(|| free_functions(self))
+    }
+
+    /// The one type `name` a package's files that `admits` lets through
+    /// declare (`_go_one_type`). Kept by `key`, which holds all it depends
+    /// on, with every type of a name by its package: a call into N files that
+    /// each return an N times declared type asked N times about each.
+    pub fn one_type(
+        &self,
+        key: &str,
+        package_qn: &str,
+        name: &str,
+        labels: &[Label],
+        admits: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        let cell = once_per_key(&self.one_types, key);
+        cell.get_or_init(|| {
+            let types = once_per_key(&self.types_named, name);
+            let packages = types.get_or_init(|| {
+                #[cfg(test)]
+                LISTS_READ.lock().unwrap().push(format!("type {name}"));
+                let mut packages: HashMap<String, Vec<String>> = HashMap::new();
+                for qn in self.ending_with(name) {
+                    if self.label(&qn).is_some_and(|label| labels.contains(&label)) {
+                        let package = file_package(self, container_of_or_empty(&qn));
+                        packages.entry(package).or_default().push(qn);
+                    }
+                }
+                packages
+            });
+            let declared: Vec<String> = packages
+                .get(package_qn)
+                .into_iter()
+                .flatten()
+                .filter(|qn| admits(container_of_or_empty(qn)))
+                .cloned()
+                .collect();
+            one_declaration(&declared, &self.declaration_variants)
+        })
+        .clone()
     }
 
     /// The protocol each class implements by name.
@@ -430,6 +476,11 @@ impl<'a> View<'a> {
 
     pub fn field_types(&self, class_qn: &str) -> Option<&BTreeMap<String, String>> {
         self.index.go.field_types.get(class_qn)
+    }
+
+    /// The type an alias is written for.
+    pub fn aliased(&self, qn: &str) -> Option<&String> {
+        self.index.go.aliases.get(qn)
     }
 
     pub fn struct_embeds(&self, qn: &str) -> Option<&Vec<String>> {

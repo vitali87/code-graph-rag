@@ -1283,6 +1283,7 @@ class CallResolver:
         # must retire the sole-implementer companion edge, exactly as a
         # fresh full run would.
         self._simple_resolution_cache.clear()
+        self.type_inference.reset_resolution_caches()
         self._wildcard_cache.clear()
         self._rust_traits_by_type = None
         self._interface_impl_cache = None

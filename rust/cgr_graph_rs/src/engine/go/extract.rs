@@ -154,6 +154,8 @@ pub struct GoFile {
     /// Each struct's named fields and their types (`build_field_type_map`).
     pub fields: Vec<(usize, Vec<(String, String)>)>,
     pub struct_embeds: Vec<(usize, Vec<String>)>,
+    /// Each alias's type as written (`type_aliases`).
+    pub aliases: Vec<(usize, String)>,
     /// Each free function's parameters its body calls, with their places
     /// (`callable_parameter_indices`).
     pub callable_params: Vec<(usize, Vec<(String, usize)>)>,
@@ -223,6 +225,7 @@ pub fn extract_members(
             chain_returns: Vec::new(),
             fields: Vec::new(),
             struct_embeds: Vec::new(),
+            aliases: Vec::new(),
             callable_params: Vec::new(),
             props: rules.map(|_| FileProps {
                 docstring: super::docs::module_docstring(root, source),
@@ -460,6 +463,10 @@ impl Extracted {
             parents: Vec::new(),
             append: false,
         });
+        if node.kind() == TYPE_ALIAS {
+            let aliased = underlying.and_then(|written| return_type_identifier(written, source));
+            self.go.aliases.extend(aliased.map(|name| (index, name)));
+        }
         if label == Label::Class {
             let StructFields { fields, embeds } = field_types(node, source);
             if !embeds.is_empty() {

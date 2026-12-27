@@ -9063,6 +9063,9 @@ class CallProcessor:
             and go_instantiated_callee(call_node)
             and not self._exact_go_function(callee_info)
         ):
+            # `slices.SortFunc[[]int](xs, compare)`: what it calls is unknown,
+            # what it is given is not.
+            self._ingest_unnamed_callee(ctx, call_node)
             return
 
         callee_info = self._element_callee(

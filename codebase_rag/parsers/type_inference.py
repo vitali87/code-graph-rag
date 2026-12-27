@@ -323,6 +323,10 @@ class TypeInferenceEngine:
         "_go_type_inference",
         "_go_free_fn_index",
         "_go_free_fn_index_size",
+        "_go_types_named",
+        "_go_one_types",
+        "_go_types_size",
+        "_go_file_aliases",
         "_rust_type_inference",
         "_cpp_type_inference",
         "_dart_type_inference",
@@ -446,6 +450,12 @@ class TypeInferenceEngine:
         # spelling the same alias may import different packages.
         self._go_free_fn_index: dict[tuple[str, str], list[tuple[str, str]]] = {}
         self._go_free_fn_index_size = -1
+        # {name: {package: types}}, the one type a (package, name, clause)
+        # is, and the size of the registry both were read at.
+        self._go_types_named: dict[str, dict[str, list[str]]] = {}
+        self._go_one_types: dict[tuple[str, str, str | None], str | None] = {}
+        self._go_types_size = -1
+        self._go_file_aliases: dict[str, dict[str, str]] = {}
         # The own-scope types of each enclosing function, for the module
         # whose callers are being walked: every nested caller of a function
         # reads the same map, which would otherwise be rebuilt per caller.
@@ -1389,10 +1399,35 @@ class TypeInferenceEngine:
                 var_types[name] = return_type
 
     def go_embedded_type(self, owner: str, written: str) -> str | None:
-        module = owner.rpartition(cs.SEPARATOR_DOT)[0]
-        if cs.SEPARATOR_DOT in written:
-            return self._go_written_type(written, module)
-        return self._go_type_in_package(self._go_file_package(module), written)
+        """The type a struct embeds, whatever alias it is written by."""
+        module_qn = owner.rpartition(cs.SEPARATOR_DOT)[0]
+        type_qn = self._go_type_named(module_qn, written)
+        seen: set[str] = set()
+        while (
+            type_qn
+            and type_qn not in seen
+            and self.function_registry.get(type_qn) == NodeType.TYPE
+        ):
+            seen.add(type_qn)
+            module_qn, _, name = type_qn.rpartition(cs.SEPARATOR_DOT)
+            aliased = self._go_aliases_in(module_qn).get(strip_dup_marker(name))
+            if aliased is None:
+                break
+            type_qn = self._go_type_named(module_qn, aliased)
+        return type_qn
+
+    def _go_aliases_in(self, module_qn: str) -> dict[str, str]:
+        """{alias: type written for it} of a Go file's package block."""
+        if (aliases := self._go_file_aliases.get(module_qn)) is None:
+            path = self.module_qn_to_file_path.get(module_qn)
+            entry = self.ast_cache.load(path) if path else None
+            aliases = (
+                go_utils.type_aliases(entry[0])
+                if entry and entry[1] == cs.SupportedLanguage.GO
+                else {}
+            )
+            self._go_file_aliases[module_qn] = aliases
+        return aliases
 
     def go_promoted_method(self, owner: str, name: str) -> str | None:
         # Go selects the unique shallowest path to a field or method.
@@ -1400,32 +1435,51 @@ class TypeInferenceEngine:
         # Collapse each layer to distinct owners so a repeated diamond
         # cannot make the walk exponential. A pointer cycle ends at seen.
         fields = self.class_field_types
-        embeds = self.go_struct_embeds
         if name in fields.get(owner, {}):
             return None
         layer = {owner: 1}
         seen = {owner}
         while layer:
-            following: dict[str, int] = {}
-            for current, paths in layer.items():
-                for written in embeds.get(current, ()):
-                    target = self.go_embedded_type(current, written)
-                    if target and target not in seen:
-                        following[target] = min(2, following.get(target, 0) + paths)
-            found = None
-            for target, paths in following.items():
-                if name in fields.get(target, {}):
-                    return None
-                method = f"{target}{cs.SEPARATOR_DOT}{name}"
-                if self.function_registry.get(method) != NodeType.METHOD:
-                    continue
-                if found is not None or paths > 1:
-                    return None
-                found = method
-            if found is not None:
-                return found
-            seen.update(following)
-            layer = following
+            layer = self._go_embedded_layer(layer, seen)
+            if any(name in fields.get(target, {}) for target in layer):
+                return None
+            found = [
+                (method, paths)
+                for target, paths in layer.items()
+                if (method := self._go_declared_method(target, name))
+            ]
+            if found:
+                method, paths = found[0]
+                return method if len(found) == 1 and paths == 1 else None
+            seen.update(layer)
+        return None
+
+    def _go_embedded_layer(
+        self, layer: dict[str, int], seen: set[str]
+    ) -> dict[str, int]:
+        """The types a layer's structs embed, each with its paths up to two."""
+        following: dict[str, int] = {}
+        for current, paths in layer.items():
+            for written in self.go_struct_embeds.get(current, ()):
+                target = self.go_embedded_type(current, written)
+                if target and target not in seen:
+                    following[target] = min(2, following.get(target, 0) + paths)
+        return following
+
+    def _go_declared_method(self, type_qn: str, name: str) -> str | None:
+        """A type's method, or the one an interface takes from another: its
+        method set holds those of the interfaces it embeds."""
+        pending = [type_qn]
+        seen = {type_qn}
+        for current in pending:
+            method = f"{current}{cs.SEPARATOR_DOT}{name}"
+            if self.function_registry.get(method) == NodeType.METHOD:
+                return method
+            if self.function_registry.get(current) != NodeType.INTERFACE:
+                continue
+            parents = self.class_inheritance.get(current, ())
+            pending.extend(parent for parent in parents if parent not in seen)
+            seen.update(parents)
         return None
 
     def _infer_go_call_return_type(
@@ -1436,61 +1490,91 @@ class TypeInferenceEngine:
         # A plain function (`['f']`) types from the free-fn return map: same-module
         # first, then a same-package sibling file (Go package scope spans the
         # directory, viper's remote.go shape).
-        if len(segments) == 1:
-            return self._go_free_fn_return_type(segments[0], module_qn)
-        if len(segments) < 2:
+        if not segments:
             return None
-        base_type = var_types.get(segments[0])
-        if not base_type:
-            if len(segments) == 2:
-                return self._go_package_call_return_type(
-                    segments[0], segments[1], module_qn
-                )
-            return None
+        base, *hops = segments
+        if not hops:
+            return self._go_free_fn_return_type(base, module_qn)
+        *fields, method = hops
+        if not (base_type := var_types.get(base)):
+            return (
+                None
+                if fields
+                else self._go_package_call_return_type(base, method, module_qn)
+            )
         # A package type outranks an arbitrary namesake, even a method
         # with the same name in a subpackage (Gin's StructValidator.Engine).
-        local = (
-            None
-            if cs.SEPARATOR_DOT in base_type
-            else self._go_type_in_package(self._go_file_package(module_qn), base_type)
-        )
-        class_qn = local or self._resolve_class_name(base_type, module_qn) or base_type
-        for field in segments[1:-1]:
-            field_type = self.class_field_types.get(class_qn, {}).get(field)
-            if not field_type:
+        class_qn: str | None = self._go_class(base_type, module_qn)
+        for field in fields:
+            if not (class_qn := self._go_field_class(class_qn, field, module_qn)):
                 return None
-            if field_type in self.go_struct_embeds.get(class_qn, ()):
-                if not (embedded := self.go_embedded_type(class_qn, field_type)):
-                    return None
-                class_qn = embedded
-            else:
-                class_qn = self._resolve_class_name(field_type, module_qn) or field_type
-        method_qn = f"{class_qn}{cs.SEPARATOR_DOT}{segments[-1]}"
+        method_qn = f"{class_qn}{cs.SEPARATOR_DOT}{method}"
         if (
             class_qn in self.go_struct_embeds
             and method_qn not in self.function_registry
         ):
-            if not (promoted := self.go_promoted_method(class_qn, segments[-1])):
+            if not (promoted := self.go_promoted_method(class_qn, method)):
                 return None
             method_qn = promoted
-            class_qn = method_qn.rpartition(cs.SEPARATOR_DOT)[0]
-        return_type = self.method_return_types.get(method_qn)
-        if return_type and cs.SEPARATOR_DOT in return_type:
-            # Methods are filed under the receiver, which can live in a
-            # different file with entirely different import aliases.
-            declaring = class_qn.rpartition(cs.SEPARATOR_DOT)[0]
-            if spec := self.go_methods.get(method_qn):
-                declaring = (
-                    module_qn_for_rel_file(
-                        spec.file,
-                        self.module_qn_to_file_path,
-                        self.repo_path,
-                        self.go_type_inference._rel_to_module,
-                    )
-                    or declaring
-                )
-            return self._go_declared_result(return_type, declaring)
-        return return_type
+        return self._go_method_result(method_qn)
+
+    def _go_class(self, type_name: str, module_qn: str) -> str:
+        own = (
+            None
+            if cs.SEPARATOR_DOT in type_name
+            else self._go_type_in_scope(module_qn, type_name)
+        )
+        return own or self._resolve_class_name(type_name, module_qn) or type_name
+
+    def _go_field_class(self, class_qn: str, field: str, module_qn: str) -> str | None:
+        field_type = self.class_field_types.get(class_qn, {}).get(field)
+        if not field_type:
+            return None
+        if field_type in self.go_struct_embeds.get(class_qn, ()):
+            return self.go_embedded_type(class_qn, field_type)
+        return self._resolve_class_name(field_type, module_qn) or field_type
+
+    def _go_method_result(self, method_qn: str) -> str | None:
+        """What a Go method returns, read where it is declared.
+
+        Methods are filed under the receiver, which can live in a file with
+        entirely different import aliases, and a build variant's result under
+        the first one's name: each is read with its own file's imports, and
+        no result stands where the builds disagree.
+        """
+        if not (written := self.method_return_types.get(method_qn)):
+            return None
+        owner_module = method_qn.rsplit(cs.SEPARATOR_DOT, 2)[0]
+        builds = [
+            spec
+            for qn in self.function_registry.variants(method_qn)
+            if (spec := self.go_methods.get(qn))
+        ]
+        if len(builds) < 2:
+            declaring = self._go_spec_module(builds[0]) if builds else None
+            return self._go_result_type(written, declaring or owner_module)
+        results = {
+            self._go_result_type(name, self._go_spec_module(spec) or owner_module)
+            if (name := go_utils.single_result_name(spec.signature.results))
+            else None
+            for spec in builds
+        }
+        return results.pop() if len(results) == 1 else None
+
+    def _go_spec_module(self, spec: GoMethodSpec) -> str | None:
+        return module_qn_for_rel_file(
+            spec.file,
+            self.module_qn_to_file_path,
+            self.repo_path,
+            self.go_type_inference._rel_to_module,
+        )
+
+    def _go_result_type(self, written: str, declaring: str) -> str | None:
+        """A method's result: a bare name is its own package's type, which
+        the caller's file can hold another of."""
+        if cs.SEPARATOR_DOT in written:
+            return self._go_declared_result(written, declaring)
+        return self._go_type_in_scope(declaring, written) or written
 
     def _go_external_package(self, package_qn: str) -> bool:
         # Only imports resolved through a local go.mod have a project qn.
@@ -1773,27 +1857,71 @@ class TypeInferenceEngine:
             qualifier
         )
 
+    def _go_type_named(self, module_qn: str, written: str) -> str | None:
+        """The type Go file `module_qn` names by `written`."""
+        if cs.SEPARATOR_DOT in written:
+            return self._go_written_type(written, module_qn)
+        return self._go_type_in_scope(module_qn, written)
+
+    def _go_type_in_scope(self, module_qn: str, name: str) -> str | None:
+        """The one type a bare `name` is in Go file `module_qn`: its own
+        package's, which for an external test file is `p_test`."""
+        return self._go_one_type(
+            self._go_file_package(module_qn), name, self.go_package_names.get(module_qn)
+        )
+
     def _go_type_in_package(self, package_qn: str, name: str) -> str | None:
         # The one type `name` of the package an import binds `package_qn`
         # names: a type whose file sits in its directory and is no external
         # test file, the same test its functions pass.
-        declared = go_utils.package_level_definitions(
-            self.function_registry,
-            name,
-            go_utils.TYPE_DECLARATION_TYPES,
-            lambda qn: self._go_imported_file(
-                qn.rpartition(cs.SEPARATOR_DOT)[0], package_qn
-            ),
-        )
-        return go_utils.one_declaration(declared, self.go_declaration_variants)
+        return self._go_one_type(package_qn, name, None)
 
-    def _go_imported_file(self, module_qn: str, package_qn: str) -> bool:
-        # Whether Go file `module_qn` is a file of the package an import
-        # binding `package_qn` names: in its directory, and not in the
-        # external test package `p_test` that `go test` builds beside it.
-        return self._go_file_package(module_qn) == package_qn and not (
-            self._go_external_test(module_qn)
+    def _go_one_type(
+        self, package_qn: str, name: str, clause: str | None
+    ) -> str | None:
+        """The one type `name` a directory's files under `clause` declare, or
+        with none, its files an import reaches.
+
+        Kept, with every type of a name by its package: a call into N files
+        that each return an N times declared type asked N times about each.
+        """
+        size = len(self.function_registry)
+        if size != self._go_types_size:
+            self._forget_go_types()
+            self._go_types_size = size
+        key = (package_qn, name, clause)
+        if key in self._go_one_types:
+            return self._go_one_types[key]
+        if (packages := self._go_types_named.get(name)) is None:
+            packages = self._go_types_named[name] = {}
+            for qn in self.function_registry.find_ending_with(name):
+                if self.function_registry.get(qn) in go_utils.TYPE_DECLARATION_TYPES:
+                    package = self._go_file_package(qn.rpartition(cs.SEPARATOR_DOT)[0])
+                    packages.setdefault(package, []).append(qn)
+        declared = [
+            qn
+            for qn in packages.get(package_qn, ())
+            if self._go_file_admitted(qn.rpartition(cs.SEPARATOR_DOT)[0], clause)
+        ]
+        found = go_utils.one_declaration(declared, self.go_declaration_variants)
+        self._go_one_types[key] = found
+        return found
+
+    def _go_file_admitted(self, module_qn: str, clause: str | None) -> bool:
+        if clause is None:
+            return not self._go_external_test(module_qn)
+        return go_utils.shares_package_clause(
+            clause, self.go_package_names.get(module_qn)
         )
+
+    def _forget_go_types(self) -> None:
+        self._go_types_named.clear()
+        self._go_one_types.clear()
+
+    def reset_resolution_caches(self) -> None:
+        """Forget what was read off the registry and the parsed files."""
+        self._forget_go_types()
+        self._go_file_aliases.clear()
 
     def _go_external_test(self, module_qn: str) -> bool:
         # Whether Go file `module_qn` is in its directory's external test

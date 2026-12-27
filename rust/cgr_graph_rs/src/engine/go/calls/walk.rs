@@ -1500,6 +1500,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 .as_ref()
                 .is_some_and(|target| self.exact_function(target))
         {
+            self.argument_references(caller, label, call, REFERENCES);
             return;
         }
         match callee {

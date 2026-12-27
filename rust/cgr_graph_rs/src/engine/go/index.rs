@@ -103,6 +103,8 @@ pub struct GoIndex {
     /// Each struct's fields and their types (`class_field_types`).
     pub field_types: BTreeMap<String, BTreeMap<String, String>>,
     pub struct_embeds: BTreeMap<String, Vec<String>>,
+    /// Each alias and the type it is written for (`_go_aliases_in`).
+    pub aliases: BTreeMap<String, String>,
     /// Each function's and method's parameters its body calls, with their
     /// places (`callable_params`).
     pub callable_params: BTreeMap<String, Vec<(String, usize)>>,
@@ -271,6 +273,11 @@ impl GoIndex {
         for (at, embeds) in go.struct_embeds {
             if let Some(qn) = names.get(at) {
                 self.struct_embeds.insert(qn.clone(), embeds);
+            }
+        }
+        for (at, written) in go.aliases {
+            if let Some(qn) = names.get(at) {
+                self.aliases.insert(qn.clone(), written);
             }
         }
         for (at, fields) in go.fields {
