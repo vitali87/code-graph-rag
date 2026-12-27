@@ -446,14 +446,15 @@ differential test.
   tsconfig `customConditions` (#2935); then `main`, `module`, `types`; then
   a build output folder (`dist`, `build`, `out`, `lib`) mapped back to its
   source (`_source_module`).
-- **tsconfig** (`_find_tsconfig_files` and the loaders):
+- **tsconfig** (`_find_tsconfig_files` and `_ConfigReader`):
   `tsconfig.json`, `tsconfig.base.json` and `jsconfig.json` at any depth,
-  skipping `TS_ALIAS_SKIP_DIRS` and dot folders and never
-  raising in a folder cgr may not enter (#3748), read as JSONC
-  (`strip_jsonc`, a BOM allowed),
-  `extends` followed with cycle detection, `paths` with wildcards, `baseUrl`
-  and `customConditions`, chosen from the nearest config above each
-  importer. Each option replaces its inherited value in full.
+  skipping `TS_ALIAS_SKIP_DIRS` and dot folders, never raising in a folder
+  cgr may not enter (#3748) and never following a link out of the
+  repository, read as JSONC (`strip_jsonc`, a BOM allowed). `extends` is
+  followed with cycle detection, to a relative path or to a config of a
+  workspace package, and each option replaces its inherited value in full:
+  `paths` with wildcards, `baseUrl` and `customConditions`. The nearest
+  config above an importer is the only one its specifiers are read by.
 - **Relative and bare specifiers** (`_resolve_js_import_target`,
   `_resolve_js_internal_module`, `_js_module_rel_on_disk`): extension
   probing in `JS_TS_MODULE_EXTENSIONS`' order, `.js` written for a `.ts`

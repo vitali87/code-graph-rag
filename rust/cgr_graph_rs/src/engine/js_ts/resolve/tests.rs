@@ -374,6 +374,182 @@ fn a_package_maps_a_subpath_through_its_exports() {
 }
 
 #[test]
+fn of_two_patterns_with_one_prefix_the_longer_key_maps_alone() {
+    let scratch = tree(
+        "longest-key",
+        &[
+            (
+                "packages/sdk/package.json",
+                r#"{"name": "sdk", "exports": {"./*": "./old/*.js", "./*.js": "./new/*.js"}}"#,
+            ),
+            ("packages/sdk/old/a.ts", ""),
+            ("packages/sdk/old/a.js.ts", ""),
+            ("packages/sdk/old/b.js.ts", ""),
+            ("packages/sdk/new/a.ts", ""),
+        ],
+    );
+    let root = &scratch.0;
+    assert_eq!(module(root, "main.ts", "sdk/a"), "demo.packages.sdk.old.a");
+    assert_eq!(
+        module(root, "main.ts", "sdk/a.js"),
+        "demo.packages.sdk.new.a"
+    );
+    // Not the shorter key's file, though it is there.
+    assert_eq!(module(root, "main.ts", "sdk/b.js"), "sdk.b.js");
+}
+
+#[test]
+fn only_the_nearest_config_maps_an_importers_specifiers() {
+    let alias = r#"{"compilerOptions": {"paths": {"@/*": ["./src/*"]}}}"#;
+    let scratch = tree(
+        "nearest-config",
+        &[
+            ("tsconfig.json", alias),
+            ("src/util.ts", ""),
+            ("a/b/c/web/tsconfig.json", alias),
+            ("a/b/c/web/src/util.ts", ""),
+            ("a/b/api/tsconfig.json", alias),
+            ("a/b/bare/tsconfig.json", "{}"),
+            // Inherited, a table is read from the folder declaring it; an
+            // empty one of the config's own replaces it.
+            (
+                "a/b/heir/tsconfig.json",
+                r#"{"extends": "../c/web/tsconfig.json"}"#,
+            ),
+            (
+                "a/b/none/tsconfig.json",
+                r#"{"extends": "../c/web/tsconfig.json", "compilerOptions": {"paths": {}}}"#,
+            ),
+            ("node_modules/dep/tsconfig.json", alias),
+        ],
+    );
+    let root = &scratch.0;
+    assert_eq!(module(root, "main.ts", "@/util"), "demo.src.util");
+    assert_eq!(module(root, "a/b/main.ts", "@/util"), "demo.src.util");
+    let web = "demo.a.b.c.web.src.util";
+    assert_eq!(module(root, "a/b/c/web/x/main.ts", "@/util"), web);
+    assert_eq!(module(root, "a/b/heir/main.ts", "@/util"), web);
+    for sibling in ["api", "bare", "none"] {
+        let importer = format!("a/b/{sibling}/main.ts");
+        assert_eq!(module(root, &importer, "@/util"), "@.util", "{sibling}");
+    }
+    // A path the nearest config maps to no file waits for one.
+    assert!(
+        resolved(root, "a/b/api/main.ts", "@/util", false)
+            .target
+            .unresolved
+    );
+    let resolver = Resolver::load(root, PROJECT);
+    let found: Vec<&str> = resolver
+        .tsconfigs()
+        .iter()
+        .map(|rules| rules.directory.as_str())
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "",
+            "a/b/api/",
+            "a/b/bare/",
+            "a/b/c/web/",
+            "a/b/heir/",
+            "a/b/none/"
+        ]
+    );
+}
+
+#[test]
+fn an_extends_naming_a_package_reads_its_config() {
+    let alias = |to: &str| format!(r#"{{"compilerOptions": {{"baseUrl": "{to}"}}}}"#);
+    let extends = |entry: &str| format!(r#"{{"extends": "{entry}"}}"#);
+    let scratch = tree(
+        "package-base",
+        &[
+            (
+                "plain/package.json",
+                r#"{"name": "plain", "tsconfig": "./own"}"#,
+            ),
+            ("plain/own.json", &alias("own")),
+            ("plain/base.json", &alias("base")),
+            ("plain/lib/tsconfig.json", &alias("in")),
+            (
+                "strict/package.json",
+                r#"{"name": "@org/strict", "exports": {"./*": {"require": "./*.json"}, "./up": "../plain/own.json"}}"#,
+            ),
+            ("strict/base.json", &alias("base")),
+            ("a/tsconfig.json", &extends("plain")),
+            ("b/tsconfig.json", &extends("plain/base")),
+            ("c/tsconfig.json", &extends("plain/lib")),
+            ("d/tsconfig.json", &extends("@org/strict/base")),
+            ("e/tsconfig.json", &extends("@org/strict/base.json")),
+            ("f/tsconfig.json", &extends("@org/strict/up")),
+            ("g/tsconfig.json", &extends("plain/../strict/base")),
+            ("h/tsconfig.json", &extends("@tsconfig/node20")),
+        ],
+    );
+    let resolver = Resolver::load(&scratch.0, PROJECT);
+    let bases: HashMap<&str, Option<&str>> = resolver
+        .tsconfigs()
+        .iter()
+        .map(|rules| (rules.directory.as_str(), rules.base_url.as_deref()))
+        .collect();
+    let expected = [
+        ("a/", Some("plain/own/")),
+        ("b/", Some("plain/base/")),
+        ("c/", Some("plain/lib/in/")),
+        ("d/", Some("strict/base/")),
+        ("e/", None),
+        ("f/", None),
+        ("g/", None),
+        ("h/", None),
+    ];
+    for (directory, base) in expected {
+        assert_eq!(bases[directory], base, "{directory}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_config_a_link_takes_out_of_the_root_sets_no_rule() {
+    use std::os::unix::fs::symlink;
+
+    let base = r#"{"compilerOptions": {"baseUrl": "src"}}"#;
+    let scratch = tree(
+        "outside-config",
+        &[
+            ("outside.json", base),
+            ("repo/shared/inside.json", base),
+            ("repo/c/tsconfig.json", r#"{"extends": "./base.json"}"#),
+            ("repo/a/x.ts", ""),
+            ("repo/b/x.ts", ""),
+        ],
+    );
+    let root = scratch.0.join("repo");
+    let outside = scratch.0.join("outside.json");
+    symlink(&outside, root.join("a/tsconfig.json")).unwrap();
+    symlink(
+        root.join("shared/inside.json"),
+        root.join("b/tsconfig.json"),
+    )
+    .unwrap();
+    symlink(&outside, root.join("c/base.json")).unwrap();
+
+    let resolver = Resolver::load(&root, PROJECT);
+    let read: Vec<(&str, Option<&str>)> = resolver
+        .tsconfigs()
+        .iter()
+        .map(|rules| (rules.path.as_str(), rules.base_url.as_deref()))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("b/tsconfig.json", Some("b/src/")),
+            ("c/tsconfig.json", None)
+        ]
+    );
+}
+
+#[test]
 fn an_extends_cycle_and_a_climb_past_the_root_end() {
     let climb = vec![".."; 64].join("/");
     let scratch = tree(

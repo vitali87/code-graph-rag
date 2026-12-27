@@ -291,9 +291,9 @@ class TestTheEngineResolvesAsPython:
         sys.platform == cs.PLATFORM_WINDOWS, reason="links need privileges on Windows"
     )
     def test_on_links(self, tmp_path: Path) -> None:
-        # The package walk lists a link to a folder but does not enter it and
-        # refuses a manifest that is a link; the tsconfig search follows a
-        # link to a folder.
+        # Neither walk enters a link to a folder. A manifest that is a link is
+        # refused; a config that is one is read where it resolves to, if that
+        # is inside the repository, and so is a base.
         _engine_or_skip()
         files = {
             "real/package.json": json.dumps({"name": "real"}),
@@ -303,12 +303,30 @@ class TestTheEngineResolvesAsPython:
             ),
             "other/index.ts": "export const o = 1;\n",
             "main.ts": "import 'real';\n",
+            "in/util.ts": "export const u = 1;\n",
+            "out/util.ts": "export const u = 1;\n",
+            "base/util.ts": "export const u = 1;\n",
+            "base/tsconfig.json": json.dumps({"extends": ["./in.json", "./out"]}),
+            "shared/here.json": json.dumps({"compilerOptions": {"baseUrl": "."}}),
         }
         repo = _write(tmp_path / "repo", files)
+        _write(
+            tmp_path,
+            {"beside.json": json.dumps({"compilerOptions": {"baseUrl": "."}})},
+        )
+        for link, target in (
+            ("in/tsconfig.json", repo / "shared" / "here.json"),
+            ("out/tsconfig.json", tmp_path / "beside.json"),
+            ("base/in.json", repo / "shared" / "here.json"),
+            ("base/out.json", tmp_path / "beside.json"),
+        ):
+            (repo / link).symlink_to(target)
         (repo / "linked").symlink_to(repo / "real", target_is_directory=True)
         (repo / "other" / "package.json").symlink_to(repo / "real" / "package.json")
 
-        _assert_resolved_alike(repo, _every_request(files, ["real", "@r", "other"]))
+        _assert_resolved_alike(
+            repo, _every_request(files, ["real", "@r", "other", "util"])
+        )
 
     def test_two_configs_of_one_folder_the_first_governs(self, tmp_path: Path) -> None:
         _engine_or_skip()
@@ -324,6 +342,72 @@ class TestTheEngineResolvesAsPython:
         repo = _write(tmp_path / "repo", files)
 
         _assert_resolved_alike(repo, _every_request(files, ["util", "#/util"]))
+
+    def test_on_configs_at_any_depth_and_bases_in_packages(
+        self, tmp_path: Path
+    ) -> None:
+        _engine_or_skip()
+        alias = {"@/*": ["./src/*"]}
+        files = {
+            "config/package.json": json.dumps(
+                {
+                    "name": "@acme/config",
+                    "exports": {
+                        "./*": "./src/*",
+                        "./*.json": {"types": "./src/*.json"},
+                    },
+                }
+            ),
+            "config/src/base.json": json.dumps({"compilerOptions": {"paths": alias}}),
+            "config/src/src/util.ts": "export const c = 1;\n",
+            "legacy/package.json": json.dumps(
+                {"name": "legacy", "tsconfig": "./own.json"}
+            ),
+            "legacy/own.json": json.dumps(
+                {"extends": "@acme/config/base.json", "compilerOptions": {"paths": {}}}
+            ),
+            "legacy/lib/tsconfig.json": json.dumps(
+                {"compilerOptions": {"baseUrl": "."}}
+            ),
+            "a/b/c/d/tsconfig.json": json.dumps({"extends": "@acme/config/base.json"}),
+            "a/b/c/d/src/util.ts": "export const d = 1;\n",
+            "a/b/c/tsconfig.json": json.dumps(
+                {"extends": ["@acme/config/base.json", "legacy"]}
+            ),
+            "a/b/tsconfig.json": json.dumps({"extends": ["legacy/lib", "@none/x"]}),
+            "a/tsconfig.json": json.dumps({"compilerOptions": {"paths": alias}}),
+            "a/src/util.ts": "export const a = 1;\n",
+            "a/main.ts": "import '@/util';\n",
+            "a/b/main.ts": "import '@/util';\n",
+            "a/b/c/main.ts": "import '@/util';\n",
+            "a/b/c/d/main.ts": "import '@/util';\n",
+            "legacy/lib/x.ts": "export const x = 1;\n",
+        }
+        repo = _write(tmp_path / "repo", files)
+
+        _assert_resolved_alike(repo, _every_request(files, ["@/util", "x", "legacy"]))
+
+        answers, _lines = _python(
+            repo,
+            [
+                (f"{folder}/main.ts", specifier, False)
+                for folder in ("a", "a/b", "a/b/c", "a/b/c/d")
+                for specifier in ("@/util", "x")
+            ],
+        )
+        # `a` maps the alias itself, `a/b` only inherits a `baseUrl`, `a/b/c`
+        # inherits the empty table of the base listed last, and `a/b/c/d` the
+        # alias of the package's config, by its longest matching `exports` key.
+        assert [answer.module_qn for answer in answers] == [
+            f"{_PROJECT}.a.src.util",
+            "x",
+            "@.util",
+            f"{_PROJECT}.legacy.lib.x",
+            "@.util",
+            "x",
+            f"{_PROJECT}.config.src.src.util",
+            "x",
+        ]
 
     def test_each_file_read_carries_the_md5_of_its_bytes(self, tmp_path: Path) -> None:
         _engine_or_skip()

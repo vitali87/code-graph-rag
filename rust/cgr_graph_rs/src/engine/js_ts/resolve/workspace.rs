@@ -14,9 +14,9 @@
 //!   prefix of it and whose manifest maps the rest to a source file.
 //! - **The manifest** (`_manifest_targets`, `_exports_matches`,
 //!   `_leaf_targets`): an `exports` string or an object of conditions alone
-//!   maps the root; otherwise the exact key, else the patterns with the
-//!   longest literal prefix, every one of those kept, `*` put in each
-//!   target. Conditions are chosen in the manifest's order from the module
+//!   maps the root; otherwise the exact key, else the pattern with the
+//!   longest literal prefix, the longest key among those of one prefix, its
+//!   `*` put in each target. Conditions are chosen in the manifest's order from the module
 //!   system's (`import`, `module`, `default`, or `require`, `default`) and
 //!   the importer's `customConditions`, a branch offering nothing passed
 //!   over, a list's items each read, walked on a stack of its own. An
@@ -29,13 +29,19 @@
 //!   of them through an ignored folder; each a source file of exactly that
 //!   spelling in its folder, else a folder holding an `index` one. A path
 //!   holding a lone surrogate names no file.
+//! - **A tsconfig's base** (`js_workspace_configs`): what an `extends` entry
+//!   naming a package can mean, its `exports` read as a `require` of a JSON
+//!   file with TypeScript's own conditions.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::files::Files;
-use super::paths::{holds_surrogate, joined, length, normpath, pure, CURRENT, PARENT, SLASH};
+use super::paths::{
+    holds_surrogate, joined, length, lexical, normpath, pure, CURRENT, PARENT, SLASH,
+};
+use super::tsconfig;
 use super::value::{self, get, members, text};
 use super::{INDEX_STEM, MODULE_EXTENSIONS};
 use crate::engine::ignore::BUILTIN_IGNORED_DIRS;
@@ -58,6 +64,13 @@ pub const JS_REQUIRE_CONDITIONS: [&str; 2] = ["default", "require"];
 /// `cs.JS_BUILD_OUTPUT_DIRS` and `cs.JS_SOURCE_DIR`.
 pub const JS_BUILD_OUTPUT_DIRS: [&str; 4] = ["build", "dist", "lib", "out"];
 pub const JS_SOURCE_DIR: &str = "src";
+
+/// `cs.JS_PACKAGE_TSCONFIG_KEY`: the manifest field naming the package's own
+/// tsconfig.
+pub const JS_PACKAGE_TSCONFIG_KEY: &str = "tsconfig";
+/// `cs.TSCONFIG_EXTENDS_CONDITIONS`: what an `extends` selects beside a
+/// `require`'s conditions.
+pub const TSCONFIG_EXTENDS_CONDITIONS: [&str; 2] = ["node", "types"];
 
 /// One first-party package: its name, its folder from the root (empty for
 /// the root) and its manifest.
@@ -105,53 +118,66 @@ fn sort_path(directory: &str) -> String {
 /// Each folder, from the root, of the walk that lists a `package.json`
 /// that is no folder.
 fn walked_manifests(root: &Path, walk_root: &WalkRoot) -> Vec<String> {
+    let enters = |name: &str| !BUILTIN_IGNORED_DIRS.contains(&name);
     let mut found = Vec::new();
     let mut stack: Vec<(PathBuf, String)> = vec![(root.to_path_buf(), String::new())];
     while let Some((folder, directory)) = stack.pop() {
-        let Some((holds_manifest, below)) = listed(&folder, &directory, walk_root) else {
+        let Some(listing) = listed(&folder, walk_root, &[DEP_FILE_PACKAGE_JSON], enters) else {
             continue;
         };
-        if holds_manifest {
+        for name in listing.below {
+            stack.push((folder.join(&name), joined(&directory, &name)));
+        }
+        if !listing.files.is_empty() {
             found.push(directory);
         }
-        stack.extend(below);
     }
     found
 }
 
-/// One folder of the walk: whether it lists a `package.json` that is no
-/// folder, and the folders below it the walk enters; None for one it
-/// cannot list to the end, which `os.walk` passes over whole.
-fn listed(
+/// One folder of a walk: the wanted names it lists that are no folder's, and
+/// the folders in it the walk enters.
+pub(super) struct Listing {
+    pub(super) files: Vec<String>,
+    pub(super) below: Vec<String>,
+}
+
+/// `folder` as `walk_tree` lists it, its files those `wanted` names and its
+/// folders those `enters` holds for; None for one it cannot list to the end,
+/// which `os.walk` passes over whole.
+pub(super) fn listed(
     folder: &Path,
-    directory: &str,
     walk_root: &WalkRoot,
-) -> Option<(bool, Vec<(PathBuf, String)>)> {
-    let mut holds_manifest = false;
+    wanted: &[&str],
+    enters: impl Fn(&str) -> bool,
+) -> Option<Listing> {
+    let mut files = Vec::new();
     let mut below = Vec::new();
     for entry in fs::read_dir(folder).ok()? {
         let entry = entry.ok()?;
         let name = entry.file_name();
-        // A name that is not UTF-8 is pruned as a folder and is no
-        // manifest's (#3722).
+        // A name that is not UTF-8 is pruned as a folder and is no wanted
+        // file's (#3722).
         let Some(name) = name.to_str() else {
             continue;
         };
         let path = entry.path();
         if !fs::metadata(&path).is_ok_and(|found| found.is_dir()) {
-            holds_manifest |= name == DEP_FILE_PACKAGE_JSON;
+            if wanted.contains(&name) {
+                files.push(name.to_owned());
+            }
             continue;
         }
         // Listed as a folder, a link to one is not entered.
-        if BUILTIN_IGNORED_DIRS.contains(&name)
+        if !enters(name)
             || is_junction_left_out(&path, walk_root)
             || lstat_kind(&path) == Some(Kind::Link)
         {
             continue;
         }
-        below.push((path, joined(directory, name)));
+        below.push(name.to_owned());
     }
-    Some((holds_manifest, below))
+    Some(Listing { files, below })
 }
 
 /// `_read_workspace_package_name`: a contained manifest that is no link,
@@ -206,6 +232,55 @@ pub fn names_package(packages: &[Package], specifier: &str) -> bool {
     packages
         .iter()
         .any(|package| package_subpath(&package.name, specifier).is_some())
+}
+
+/// `js_workspace_configs`: the files a tsconfig's `extends` entry can name in
+/// a first-party package, in the order TypeScript asks for them; none when
+/// it names no such package.
+pub fn configs(packages: &[Package], files: &Files, entry: &str) -> Vec<PathBuf> {
+    let Some((package, subpath)) = packages
+        .iter()
+        .find_map(|package| Some((package, package_subpath(&package.name, entry)?)))
+    else {
+        return Vec::new();
+    };
+    let folder = absolute(files, &package.directory);
+    config_targets(&package.manifest, &subpath)
+        .iter()
+        .filter(|target| !holds_surrogate(target) && !target.contains('\0'))
+        .map(|target| lexical(&folder.join(target)))
+        .filter(|path| *path != folder && path.starts_with(&folder))
+        .collect()
+}
+
+/// `_config_targets`.
+fn config_targets(manifest: &Node, subpath: &str) -> Vec<String> {
+    if let Some(exports) = get(manifest, JS_PACKAGE_EXPORTS_KEY) {
+        let selecting = Selecting {
+            require: true,
+            conditions: &TSCONFIG_EXTENDS_CONDITIONS.map(str::to_owned).into(),
+        };
+        let (mut targets, _) = exports_matches(Some(exports), subpath, &selecting);
+        targets.retain(|target| {
+            target.starts_with(CURRENT) && target.ends_with(tsconfig::TSCONFIG_EXTENSION)
+        });
+        return targets;
+    }
+    let written = if subpath == CURRENT {
+        get(manifest, JS_PACKAGE_TSCONFIG_KEY).and_then(text)
+    } else {
+        Some(subpath)
+    };
+    let mut targets = Vec::new();
+    if let Some(written) = written {
+        targets.push(written.to_owned());
+        targets.push(format!("{written}{}", tsconfig::TSCONFIG_EXTENSION));
+    }
+    targets.push(format!(
+        "{subpath}{SLASH}{}",
+        tsconfig::TSCONFIG_FILENAMES[0]
+    ));
+    targets
 }
 
 /// `resolve_js_workspace_import`: the module path from the root, without
@@ -283,6 +358,7 @@ fn is_root_only(exports: &Node) -> bool {
 /// How an `exports` key matches a subpath (`_KeyMatch`).
 struct KeyMatch<'a> {
     exact: bool,
+    prefix: usize,
     length: usize,
     value: &'a Node,
     star: Option<&'a str>,
@@ -309,29 +385,20 @@ fn exports_matches(
     let Some(written) = members(exports) else {
         return (Vec::new(), false);
     };
-    let mut matched: Vec<KeyMatch<'_>> = written
+    // The best match wins alone: no two keys rank alike (`_exports_matches`).
+    let Some(best) = written
         .into_iter()
         .filter_map(|(key, value)| key_match(key, value, subpath))
-        .collect();
-    let Some(best) = matched
-        .iter()
-        .map(|found| (found.exact, found.length))
-        .max()
+        .max_by_key(|found| (found.exact, found.prefix, found.length))
     else {
         return (Vec::new(), false);
     };
-    matched.retain(|found| (found.exact, found.length) == best);
-    let paths = matched
-        .iter()
-        .flat_map(|found| {
-            leaf_targets(found.value, selecting)
-                .into_iter()
-                .map(move |target| match found.star {
-                    Some(star) => target.replace(JS_EXPORTS_WILDCARD, star),
-                    None => target,
-                })
-        })
-        .collect();
+    let mut paths = leaf_targets(best.value, selecting);
+    if let Some(star) = best.star {
+        for target in &mut paths {
+            *target = target.replace(JS_EXPORTS_WILDCARD, star);
+        }
+    }
     (paths, true)
 }
 
@@ -340,6 +407,7 @@ fn key_match<'a>(key: &'a str, value: &'a Node, subpath: &'a str) -> Option<KeyM
     if key == subpath {
         return Some(KeyMatch {
             exact: true,
+            prefix: length(key),
             length: length(key),
             value,
             star: None,
@@ -361,7 +429,8 @@ fn key_match<'a>(key: &'a str, value: &'a Node, subpath: &'a str) -> Option<KeyM
     };
     Some(KeyMatch {
         exact: false,
-        length: length(prefix),
+        prefix: length(prefix),
+        length: length(key),
         value,
         star: Some(subpath.get(prefix.len()..end).unwrap_or_default()),
     })

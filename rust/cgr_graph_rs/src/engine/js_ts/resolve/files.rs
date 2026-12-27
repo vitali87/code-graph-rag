@@ -72,6 +72,14 @@ impl Files {
         })
     }
 
+    /// Whether `path` is a regular file that resolves inside the root: a
+    /// config a link takes out of the repository sets no rule
+    /// (`_stays_inside`).
+    pub fn is_file_inside(&self, path: &Path) -> bool {
+        self.is_regular_file(path)
+            && fs::canonicalize(path).is_ok_and(|real| real.starts_with(&self.real_root))
+    }
+
     /// `os.path.isdir(path)`.
     pub fn is_dir(&self, path: &Path) -> bool {
         cached(&self.folders, &path.to_path_buf(), || {
