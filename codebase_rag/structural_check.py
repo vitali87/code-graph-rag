@@ -36,6 +36,7 @@ from .check_isolation import GraphStore, IsolationGuard
 from .checkout_state import state_file
 from .config import load_ignore_patterns
 from .graph_updater import GraphUpdater, _load_exclusion_state, _load_project_stamps
+from .project_git import project_git
 from .services import QueryingIngestorProtocol
 from .structural_delta import StructuralDelta, normalise_paths, observe
 from .sync_guard import run_owner
@@ -63,9 +64,13 @@ def changed_since(repo_root: Path, base: str) -> tuple[list[str], list[str]]:
     # A range (`HEAD~1..HEAD`, `main...HEAD`) makes `git diff` compare its
     # endpoints instead of a commit with the working tree, silently leaving
     # the current edits out; only a value naming one commit is a base.
+    command, env = project_git(
+        repo_root, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"
+    )
     verified = subprocess.run(
-        [cs.SHELL_CMD_GIT, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"],
+        command,
         cwd=repo_root,
+        env=env,
         capture_output=True,
         encoding=cs.ENCODING_UTF8,
         check=False,
@@ -75,30 +80,36 @@ def changed_since(repo_root: Path, base: str) -> tuple[list[str], list[str]]:
             f"--base must name one commit to compare the working tree against, not a range or an unknown revision: {base!r}"
         )
     try:
+        # `--relative`: paths relative to `repo_root`, which may sit below
+        # the git toplevel; `ls-files --others` is already cwd-relative.
+        # `-z`: NUL-delimited, unquoted paths, so a name holding a tab or
+        # a newline is not C-quoted into something that does not exist.
+        command, env = project_git(
+            repo_root,
+            "diff",
+            "--name-status",
+            "--no-renames",
+            "--relative",
+            "-z",
+            base,
+            "--",
+        )
         status = subprocess.run(
-            # `--relative`: paths relative to `repo_root`, which may sit below
-            # the git toplevel; `ls-files --others` is already cwd-relative.
-            # `-z`: NUL-delimited, unquoted paths, so a name holding a tab or
-            # a newline is not C-quoted into something that does not exist.
-            [
-                cs.SHELL_CMD_GIT,
-                "diff",
-                "--name-status",
-                "--no-renames",
-                "--relative",
-                "-z",
-                base,
-                "--",
-            ],
+            command,
             cwd=repo_root,
+            env=env,
             capture_output=True,
             encoding=cs.ENCODING_UTF8,
             errors=cs.DECODE_ERRORS_SURROGATEESCAPE,
             check=True,
         ).stdout
+        command, env = project_git(
+            repo_root, "ls-files", "--others", "--exclude-standard", "-z"
+        )
         untracked = subprocess.run(
-            [cs.SHELL_CMD_GIT, "ls-files", "--others", "--exclude-standard", "-z"],
+            command,
             cwd=repo_root,
+            env=env,
             capture_output=True,
             encoding=cs.ENCODING_UTF8,
             errors=cs.DECODE_ERRORS_SURROGATEESCAPE,
@@ -418,13 +429,23 @@ def base_content(repo_root: Path, base: str, path: str) -> bytes | None:
     `./` makes git read the path relative to `repo_root`, which may sit below
     the git toplevel, as `changed_since` lists it (issue #3232).
     """
+    named = f"{base}:./{path}"
+    command, env = project_git(repo_root, "show", named)
     shown = subprocess.run(
-        [cs.SHELL_CMD_GIT, "show", f"{base}:./{path}"],
-        cwd=repo_root,
-        capture_output=True,
-        check=False,
+        command, cwd=repo_root, env=env, capture_output=True, check=False
     )
-    return shown.stdout if shown.returncode == 0 else None
+    if shown.returncode == 0:
+        return shown.stdout
+    command, env = project_git(repo_root, "rev-parse", "--verify", "--quiet", named)
+    listed = subprocess.run(
+        command, cwd=repo_root, env=env, capture_output=True, check=False
+    )
+    if listed.returncode == 0:
+        # Read as absent, the file would be reported as new.
+        raise CheckError(
+            f"{path} is part of {base}, but this clone does not hold its content. In a partial clone, run `git diff --stat {base}` to fetch it, then check again."
+        )
+    return None
 
 
 def run_check(  # NOSONAR

@@ -470,6 +470,40 @@ fn ignore_root(name: &str, cgrignore: &[u8], gitignore: &[u8]) -> std::path::Pat
     root
 }
 
+/// `git` in `folder`, on none of the developer's own settings.
+fn git(folder: &std::path::Path, args: &[&str]) {
+    let done = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(args)
+        .current_dir(folder)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{args:?}: {done:?}");
+}
+
+#[test]
+fn the_rescue_runs_nothing_the_repository_s_config_names() {
+    let root = ignore_root("monitor", b"", b"");
+    let marker = root.join("ran");
+    std::fs::create_dir(root.join("bin")).unwrap();
+    std::fs::write(root.join("bin/tool.py"), "x = 1\n").unwrap();
+    git(&root, &["init", "-q"]);
+    git(&root, &["add", "-A"]);
+    let monitor = format!("touch '{}'; false", marker.display()).replace('\\', "/");
+    git(&root, &["config", "core.fsmonitor", &monitor]);
+
+    let found = tracked::tracked_source_rescue(&root);
+    let ran_by_the_rescue = marker.exists();
+    // The same listing without the rescue's own arguments does run it.
+    git(&root, &["ls-files", "-z"]);
+    let ran_by_plain_git = marker.exists();
+    let _ = std::fs::remove_dir_all(&root);
+
+    assert_eq!(found.rescued, set(&["/bin/tool.py"]));
+    assert!(!ran_by_the_rescue);
+    assert!(ran_by_plain_git);
+}
+
 fn set(items: &[&str]) -> BTreeSet<String> {
     items.iter().map(|item| (*item).to_owned()).collect()
 }

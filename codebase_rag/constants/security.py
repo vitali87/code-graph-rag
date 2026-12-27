@@ -1,5 +1,7 @@
 # Cypher query guard and sensitive-path tables.
 
+import os
+
 CYPHER_SEMICOLON = ";"
 CYPHER_BACKTICK = "`"
 # A scoped query must return something a project filter can judge. Matched
@@ -331,3 +333,26 @@ GIT_LOCATE_DIR_TIMEOUT_S = 5
 # `GIT_DIR` or `GIT_CONFIG_PARAMETERS` the project set cannot steer or break
 # the answer. Only the repository's own config is read.
 GIT_ENV_PREFIX = "GIT_"
+# For git on an analysed repository (`project_git.py`): it starts no program
+# the repository's config names and writes nothing, and a git directory that
+# is an ordinary folder of the repository is not taken for one (git 2.38).
+GIT_RUN_NOTHING_ARGS = (
+    "--no-optional-locks",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    f"core.hooksPath={os.devnull}",
+    "-c",
+    "safe.bareRepository=explicit",
+)
+# A partial clone lacks objects, and fetching one runs the transport the
+# repository names. The first stops the fetch from git 2.45, the second
+# allows no transport in any version.
+GIT_RUN_NOTHING_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+# These read changed files, and so run the filters of `.gitattributes`.
+GIT_COMPARING_SUBCOMMANDS = frozenset({"diff", "status"})
+# What a filter can set, and the value that leaves it out.
+GIT_FILTER_OFF = {"clean": "", "smudge": "", "process": "", "required": "false"}
+# Where the user's own settings come from, as `git config --show-scope` says.
+GIT_USER_CONFIG_SCOPES = frozenset({"system", "global", "command"})
+GIT_CONFIG_COUNT = "GIT_CONFIG_COUNT"

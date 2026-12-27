@@ -23,6 +23,7 @@ from . import exceptions as ex
 from . import logs
 from .graph_dialects import DIALECT_SQLITE, available_dialects
 from .index_engine import parse_index_engine
+from .project_git import project_git
 from .types_defs import CgrignorePatterns
 from .utils.path_utils import ignore_line_error, ordered_ignore_block
 
@@ -832,9 +833,11 @@ def _tracked_source_dirs(repo_path: Path) -> frozenset[str]:
     git checkout, or if git cannot answer, nothing is rescued.
     """
     try:
+        command, env = project_git(repo_path, "ls-files", "-z")
         listing = subprocess.run(
-            [cs.SHELL_CMD_GIT, "ls-files", "-z"],
+            command,
             cwd=repo_path,
+            env=env,
             capture_output=True,
             encoding=cs.ENCODING_UTF8,
             errors="replace",
@@ -890,9 +893,13 @@ def git_index_path(repo_path: Path) -> Path | None:
     git checkout, or when git cannot answer.
     """
     try:
+        command, env = project_git(
+            repo_path, "rev-parse", "--git-path", cs.GIT_INDEX_FILENAME
+        )
         answer = subprocess.run(
-            [cs.SHELL_CMD_GIT, "rev-parse", "--git-path", cs.GIT_INDEX_FILENAME],
+            command,
             cwd=repo_path,
+            env=env,
             capture_output=True,
             encoding=cs.ENCODING_UTF8,
             errors="replace",
