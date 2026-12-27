@@ -494,6 +494,15 @@ def _walk_chain(
             parts_rev.append(_CALL_HOP)
             parts_rev.append(class_name)
             break
+        if allow_calls and node.type == cs.TS_DART_PARENTHESIZED_EXPRESSION:
+            inner = node.named_children
+            if len(inner) == 1 and inner[0].type == "type_cast_expression":
+                cast = inner[0].named_children[-1]
+                if cast.named_child_count >= 2 and (
+                    text := cast.named_children[1].text
+                ):
+                    parts_rev.append(decode_node_text(text))
+                    break
         part = _chain_part(node)
         if part is None:
             return None
