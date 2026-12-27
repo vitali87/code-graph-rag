@@ -12,6 +12,13 @@ from .utils import safe_decode_text
 _BRANCHES = frozenset(
     {cs.TS_GUARD_IF, cs.TS_JS_TERNARY_EXPRESSION, "conditional_expression"}
 )
+_JAVA_PATTERN_OWNERS = frozenset(
+    {
+        cs.TS_JAVA_SWITCH_RULE,
+        cs.TS_JAVA_SWITCH_BLOCK_STATEMENT_GROUP,
+        cs.TS_JAVA_INSTANCEOF,
+    }
+)
 _BLOCKS = frozenset({cs.TS_STATEMENT_BLOCK, cs.TS_JAVA_BLOCK})
 
 
@@ -21,33 +28,40 @@ def _exits(branch: Node) -> bool:
     return branch.type in (cs.TS_RETURN_STATEMENT, "throw_statement")
 
 
+def _keeps_truth(parent: Node, positive: bool) -> bool:
+    """Whether the tested operand must hold wherever `parent` takes the branch."""
+    if parent.type == cs.TS_BINARY_EXPRESSION:
+        expected = cs.JS_OPERATOR_LOGICAL_AND if positive else cs.JS_OPERATOR_LOGICAL_OR
+        operator = parent.child_by_field_name(cs.FIELD_OPERATOR)
+        return safe_decode_text(operator) == expected
+    if parent.type == "logical_and_expression":
+        return positive
+    return parent.type == cs.TS_PARENTHESIZED_EXPRESSION
+
+
+def _tested_operand(parent: Node, current: Node) -> tuple[int, int] | None:
+    """What `parent` evaluates only after `current` passed."""
+    if parent.type == cs.TS_PARENTHESIZED_EXPRESSION or (
+        parent.type == cs.TS_BINARY_EXPRESSION
+        and current != parent.child_by_field_name(cs.FIELD_LEFT)
+    ):
+        return None
+    return current.end_byte, parent.end_byte
+
+
 def guarded_regions(test: Node, positive: bool = True) -> Iterator[tuple[int, int]]:
     """Follow a test only while its truth is required to take the branch."""
     current = test
     while (parent := current.parent) is not None:
-        if parent.type == cs.TS_PARENTHESIZED_EXPRESSION:
-            current = parent
-            continue
-        if parent.type == cs.TS_JS_UNARY_EXPRESSION and parent.children[0].type == "!":
-            positive = not positive
-        elif parent.type == cs.TS_BINARY_EXPRESSION:
-            expected = (
-                cs.JS_OPERATOR_LOGICAL_AND if positive else cs.JS_OPERATOR_LOGICAL_OR
-            )
-            if (
-                safe_decode_text(parent.child_by_field_name(cs.FIELD_OPERATOR))
-                != expected
-            ):
-                return
-            if current == parent.child_by_field_name(cs.FIELD_LEFT):
-                yield current.end_byte, parent.end_byte
-        elif parent.type == "logical_and_expression" and positive:
-            yield current.end_byte, parent.end_byte
-        elif parent.type in _BRANCHES:
+        if parent.type in _BRANCHES:
             yield from _branch_regions(parent, current, positive)
             return
-        else:
+        if parent.type == cs.TS_JS_UNARY_EXPRESSION and parent.children[0].type == "!":
+            positive = not positive
+        elif not _keeps_truth(parent, positive):
             return
+        elif region := _tested_operand(parent, current):
+            yield region
         current = parent
 
 
@@ -77,37 +91,35 @@ def _branch_regions(
         yield parent.end_byte, block.end_byte
 
 
-def java_pattern(node: Node) -> Iterator[SpanBinding]:
-    """A Java pattern binds in the matching rule, including its when guard."""
+def _java_binding(node: Node) -> tuple[Node | None, Node | None, Node | None]:
+    """A pattern's name, its type, and the test or switch rule it is part of."""
     if node.type == cs.TS_JAVA_INSTANCEOF:
-        name = safe_decode_text(node.child_by_field_name(cs.FIELD_NAME))
-        written = safe_decode_text(node.child_by_field_name(cs.FIELD_RIGHT))
-        if name and written:
-            for start, end in guarded_regions(node):
-                yield start, end, name, written
-        return
+        name = node.child_by_field_name(cs.FIELD_NAME)
+        return name, node.child_by_field_name(cs.FIELD_RIGHT), node
     children = node.named_children
     if len(children) < 2 or children[-1].type != cs.TS_IDENTIFIER:
-        return
-    name, written = safe_decode_text(children[-1]), safe_decode_text(children[0])
-    if not name or not written:
-        return
+        return None, None, None
     owner = node.parent
-    while owner is not None:
-        if owner.type in (
-            cs.TS_JAVA_SWITCH_RULE,
-            cs.TS_JAVA_SWITCH_BLOCK_STATEMENT_GROUP,
-        ):
-            yield node.end_byte, owner.end_byte, name, written
-            return
-        if owner.type == cs.TS_JAVA_INSTANCEOF:
-            for start, end in guarded_regions(owner):
-                yield start, end, name, written
-            return
+    while owner is not None and owner.type not in _JAVA_PATTERN_OWNERS:
         owner = owner.parent
+    return children[-1], children[0], owner
 
 
-def dart_patterns(root: Node) -> Iterator[SpanBinding]:
+def java_pattern(node: Node) -> Iterator[SpanBinding]:
+    """A Java pattern binds in the matching rule, including its when guard."""
+    bound, typed, owner = _java_binding(node)
+    name, written = safe_decode_text(bound), safe_decode_text(typed)
+    if owner is None or not name or not written:
+        return
+    if owner.type != cs.TS_JAVA_INSTANCEOF:
+        yield node.end_byte, owner.end_byte, name, written
+        return
+    for start, end in guarded_regions(owner):
+        yield start, end, name, written
+
+
+def _dart_bindings(root: Node) -> tuple[list[SpanBinding], dict[str, list[int]]]:
+    """Every pattern's binding, and where each name is assigned."""
     bindings: list[SpanBinding] = []
     writes: dict[str, list[int]] = {}
     stack = [root]
@@ -122,7 +134,11 @@ def dart_patterns(root: Node) -> Iterator[SpanBinding]:
         ):
             writes.setdefault(target, []).append(node.start_byte)
         stack.extend(child for child in node.named_children if child.named_child_count)
+    return bindings, writes
 
+
+def dart_patterns(root: Node) -> Iterator[SpanBinding]:
+    bindings, writes = _dart_bindings(root)
     shadows = dart_binding_spans(root, frozenset(binding[2] for binding in bindings))
     for start, end, name, written in bindings:
         for pos in writes.get(name, ()):
