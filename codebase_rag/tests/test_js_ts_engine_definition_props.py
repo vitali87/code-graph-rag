@@ -409,6 +409,28 @@ FOLD_CORNERS: dict[str, dict[str, str | bytes]] = {
             "class Z extends Base {}\nclass W extends Missing {}\nclass E extends Error {}\n"
         ),
     },
+    # A Python class holds a name under `util/x.ts` and a C# one under
+    # `core/x.ts`, each around its `y.ts`: a base there is JS/TS's or none.
+    "bases_enclosed_by_other_languages": {
+        "util.py": "class x:\n    class Base:\n        pass\n",
+        "core.cs": "namespace x {\n    public class Shape {}\n}\n",
+        "util/x.ts": "export function f() {}\n",
+        "util/x/y.ts": "class A extends Base {}\n",
+        "core/x.ts": "export function f() {}\n",
+        "core/x/y.ts": "class B extends Shape {}\n",
+        "zlib/shape.ts": "export class Shape {}\n",
+    },
+    # An import whose path the project spells under another folder, once in
+    # Python alone and once beside a TypeScript file.
+    "imported_bases_in_other_languages": {
+        "lib/gone/a.py": "class Base:\n    pass\n",
+        "lib/gone/b.py": "class Shape:\n    pass\n",
+        "zlib/gone/b.ts": "export class Shape {}\n",
+        "app.ts": (
+            "import { Base } from './gone/a';\nimport { Shape } from './gone/b';\n"
+            "class A extends Base {}\nclass B extends Shape {}\n"
+        ),
+    },
     "bases_through_barrels": {
         "lib/index.ts": (
             "export * from './a';\nexport { Animal as AnimalBase } from './b';\n"

@@ -60,6 +60,7 @@ class FunctionRegistryTrie:
         "_overloads",
         "_declared_overloads",
         "_type_twins",
+        "_twin_languages",
         "_properties",
         "_property_names",
         "_setters",
@@ -110,6 +111,10 @@ class FunctionRegistryTrie:
         # call fans out onto it, and out of `_entries`, so a call binds the
         # value; only a type position asks for it, through `type_kind`.
         self._type_twins: dict[QualifiedName, NodeType] = {}
+        # The languages of both holders of such a name, None for one whose
+        # file did not say. `_languages` keeps one, and a TypeScript interface
+        # sharing a Python class's name can be named from both.
+        self._twin_languages: dict[QualifiedName, set[cs.SupportedLanguage | None]] = {}
         self._properties: set[QualifiedName] = set()
         self._property_names: set[str] = set()
         self._setters: set[QualifiedName] = set()
@@ -200,12 +205,32 @@ class FunctionRegistryTrie:
         language's under the same module name."""
         return self._languages.get(qualified_name)
 
+    def is_nameable(self, qualified_name: QualifiedName) -> bool:
+        """Whether source of the family `in_language` resolves for can name
+        `qualified_name`. A definition of unknown language stays, as in
+        `variants`, and outside `in_language` everything does."""
+        return self._family is None or self._held_in(qualified_name, self._family)
+
+    def is_nameable_in(
+        self, qualified_name: QualifiedName, language: cs.SupportedLanguage
+    ) -> bool:
+        """`is_nameable` for source in `language`, whatever is resolving."""
+        return self._held_in(qualified_name, language_family(language))
+
+    def _held_in(self, qualified_name: QualifiedName, family: LanguageFamily) -> bool:
+        languages = self._twin_languages.get(qualified_name) or (
+            self._languages.get(qualified_name),
+        )
+        return any(language is None or language in family for language in languages)
+
     def mark_language(
         self, qualified_name: QualifiedName, language: cs.SupportedLanguage
     ) -> None:
         """Record the language of a definition registered outside
         `in_language`: one read back from the graph, or another engine's."""
         self._languages[qualified_name] = language
+        if (twins := self._twin_languages.get(qualified_name)) is not None:
+            twins.add(language)
 
     def mark_callable_params(
         self, qualified_name: QualifiedName, params: dict[str, int]
@@ -588,6 +613,10 @@ class FunctionRegistryTrie:
         if incoming_is_type == (held in TYPE_SPACE_KINDS):
             return False
         self._type_twins[natural_qn] = kind if incoming_is_type else held
+        languages = {self._languages.get(natural_qn)}
+        if self._language is not None:
+            languages.add(self._language)
+        self._twin_languages[natural_qn] = languages
         return True
 
     def type_kind(self, qualified_name: QualifiedName) -> NodeType | None:
@@ -818,6 +847,7 @@ class FunctionRegistryTrie:
         self._invalidate_lua_modules(qualified_name)
         self._duplicates.pop(qualified_name, None)
         self._type_twins.pop(qualified_name, None)
+        self._twin_languages.pop(qualified_name, None)
         # The line this variant claimed is free again, so the next definition
         # written there takes the plain `@line` rather than inheriting a column
         # from something the graph no longer holds. Without this the name a
