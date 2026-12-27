@@ -15,7 +15,7 @@ from . import cobol, fortran, pli, rpg
 from .model import COBOL, FORTRAN, PLI, RPG, Kind, Reference, Token, Unit
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Sequence
     from pathlib import Path
 
     from ...services import IngestorProtocol
@@ -61,6 +61,17 @@ class _Call(NamedTuple):
 
 def _site(site: Token) -> tuple[int, int, int, int]:
     return site.line, site.col, site.line, site.col + site.end - site.start
+
+
+def _import(ref: Reference) -> Import:
+    included = ref.kind == Kind.INCLUDE
+    name = ref.site.name.casefold()
+    return Import(
+        ref.site.name,
+        site=_site(ref.site),
+        load_path=name if included else _MODULE + name,
+        relative=included,
+    )
 
 
 def _use_name(ref: Reference, name: str) -> str | None:
@@ -161,19 +172,10 @@ class Project:
                     )
                     ends.append(declarations[i].end)
                 i += 1
+            if ref.kind == Kind.USE:
+                self.uses[scopes[-1].target.qn].append(ref)
             if ref.kind in (Kind.INCLUDE, Kind.USE):
-                name = token.name.casefold()
-                if ref.kind == Kind.USE:
-                    self.uses[scopes[-1].target.qn].append(ref)
-                    name = _MODULE + name
-                imports.append(
-                    Import(
-                        token.name,
-                        site=_site(token),
-                        load_path=name,
-                        relative=ref.kind == Kind.INCLUDE,
-                    )
-                )
+                imports.append(_import(ref))
             else:
                 self.calls.append(_Call(language, scopes[-1], ref))
         return imports
@@ -182,48 +184,44 @@ class Project:
         name = call.ref.site.name.casefold()
         if call.ref.kind != Kind.EXTERNAL:
             for owner in call.scope.owners():
-                if name in self.parameters.get(owner.qn, ()):
-                    # A Fortran dummy procedure is supplied by the caller.
-                    return None
-                if targets := self.children.get((owner.qn, name)):
-                    return (
-                        (targets[0], cs.EdgeResolution.EXACT)
-                        if len(targets) == 1
-                        else None
-                    )
-                if call.ref.kind == Kind.LOCAL and owner.qn in self.programs:
-                    # PERFORM can cross sections, but never a program boundary.
-                    nearby = self.paragraphs.get((owner.qn, name), ())
-                    return (
-                        (nearby[0], cs.EdgeResolution.EXACT)
-                        if len(nearby) == 1
-                        else None
-                    )
-                matches: set[_Target] = set()
-                for use in self.uses.get(owner.qn, ()):
-                    if symbol := _use_name(use, name):
-                        modules = self.modules.get(use.site.key, ())
-                        providers = (
-                            self.children.get((modules[0], symbol), ())
-                            if len(modules) == 1
-                            else ()
-                        )
-                        if not providers and (use.only or name != symbol):
-                            # An explicit binding shadows an unrelated external,
-                            # even when its provider is missing.
-                            return None
-                        matches.update(providers)
-                if matches:
-                    return (
-                        (next(iter(matches)), cs.EdgeResolution.EXACT)
-                        if len(matches) == 1
-                        else None
-                    )
+                found = self._bound(owner.qn, name, call.ref.kind)
+                if found is not None:
+                    unique = len(found) == 1
+                    return (found[0], cs.EdgeResolution.EXACT) if unique else None
         if call.ref.kind != Kind.LOCAL:
-            candidates = self.external.get((call.language, name))
-            if candidates and len(candidates) == 1:
+            candidates = self.external.get((call.language, name), ())
+            if len(candidates) == 1:
                 return candidates[0], cs.EdgeResolution.HEURISTIC
         return None
+
+    def _bound(self, owner: str, name: str, kind: Kind) -> Sequence[_Target] | None:
+        """What a name can mean in one scope, which is nothing when an unknown
+        target is bound to it. None when the scope does not bind the name."""
+        if name in self.parameters.get(owner, ()):
+            # A Fortran dummy procedure is supplied by the caller.
+            return ()
+        if targets := self.children.get((owner, name)):
+            return targets
+        if kind == Kind.LOCAL and owner in self.programs:
+            # PERFORM can cross sections, but never a program boundary.
+            return self.paragraphs.get((owner, name), ())
+        return self._used(owner, name)
+
+    def _used(self, owner: str, name: str) -> Sequence[_Target] | None:
+        matches: set[_Target] = set()
+        for use in self.uses.get(owner, ()):
+            if not (symbol := _use_name(use, name)):
+                continue
+            modules = self.modules.get(use.site.key, ())
+            providers = (
+                self.children.get((modules[0], symbol), ()) if len(modules) == 1 else ()
+            )
+            if not providers and (use.only or name != symbol):
+                # An explicit binding shadows an unrelated external,
+                # even when its provider is missing.
+                return ()
+            matches.update(providers)
+        return tuple(matches) or None
 
     def emit(self, sink: IngestorProtocol) -> None:
         for call in self.calls:

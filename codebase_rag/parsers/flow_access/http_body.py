@@ -54,6 +54,16 @@ def _may_embed(call: Node) -> bool:
     return False
 
 
+def _body_calls(param: Node, imports: dict[str, str]) -> list[Node]:
+    annotation = param.child_by_field_name(cs.FIELD_TYPE)
+    metadata = annotated_arguments(annotation)[1:] if annotation is not None else ()
+    return [
+        call
+        for value in (param.child_by_field_name(cs.FIELD_VALUE), *metadata)
+        if (call := _body_call(value, imports)) is not None
+    ]
+
+
 def request_body_parameter(caller: Node, imports: dict[str, str]) -> str | None:
     """Only an explicit, single body binding identifies the request value.
 
@@ -72,21 +82,15 @@ def request_body_parameter(caller: Node, imports: dict[str, str]) -> str | None:
     parameters = caller.child_by_field_name(cs.FIELD_PARAMETERS)
     if parameters is None:
         return None
-    body = None
-    for param in parameters.named_children:
-        annotation = param.child_by_field_name(cs.FIELD_TYPE)
-        metadata = annotated_arguments(annotation)[1:] if annotation is not None else ()
-        calls = [
-            call
-            for value in (param.child_by_field_name(cs.FIELD_VALUE), *metadata)
-            if (call := _body_call(value, imports)) is not None
-        ]
-        if not calls:
-            continue
-        if body is not None or len(calls) != 1 or _may_embed(calls[0]):
-            return None
-        name = param.child_by_field_name(cs.FIELD_NAME) or param.named_children[0]
-        if name.type != cs.TS_PY_IDENTIFIER:
-            return None
-        body = safe_decode_text(name)
-    return body
+    bodies = [
+        (param, calls)
+        for param in parameters.named_children
+        if (calls := _body_calls(param, imports))
+    ]
+    if len(bodies) != 1:
+        return None
+    param, calls = bodies[0]
+    if len(calls) != 1 or _may_embed(calls[0]):
+        return None
+    name = param.child_by_field_name(cs.FIELD_NAME) or param.named_children[0]
+    return safe_decode_text(name) if name.type == cs.TS_PY_IDENTIFIER else None

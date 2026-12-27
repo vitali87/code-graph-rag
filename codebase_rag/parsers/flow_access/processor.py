@@ -2029,12 +2029,11 @@ class FlowProcessor:
             node, raw, jc.descriptor.url_grammar, jc.flow.import_map
         ):
             direction, identity, _ = request
-            if direction != IODirection.READ:
-                for _, taint in args:
-                    if taint:
-                        self._emit_taint_to_sink(
-                            taint, ResourceKind.NETWORK, identity, jc.flow.caller_qn
-                        )
+            sent = args if direction != IODirection.READ else []
+            for taint in filter(None, (taint for _, taint in sent)):
+                self._emit_taint_to_sink(
+                    taint, ResourceKind.NETWORK, identity, jc.flow.caller_qn
+                )
             return
         if (sink := self._js_match_sink(raw, jc.flow.write_sinks, jc)) is not None:
             self._js_emit_sink_flows(node, sink, args, jc)

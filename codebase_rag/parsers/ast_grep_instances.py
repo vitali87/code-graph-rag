@@ -39,26 +39,26 @@ def instance_head(node: SgNode, name: str) -> tuple[str, tuple[str, str] | None]
             constructor = _CONSTRUCTOR.match(types)
             return scope, (constructor[1], name) if constructor else None
     elif (target := node.field(_TARGET)) and target.text() == _DEFIMPL:
-        for arg in node.children():
-            if arg.kind() != cs.TS_ARGUMENTS:
-                continue
-            protocol = next(
-                (n.text() for n in arg.children() if n.kind() == _ALIAS), None
-            )
-            if not protocol:
-                break
-            for pair in arg.find_all(kind=cs.TS_PAIR):
-                key = pair.field(cs.FIELD_KEY)
-                value = pair.field(cs.FIELD_VALUE)
-                if (
-                    key
-                    and key.text().strip() == _FOR
-                    and value
-                    and value.kind() == _ALIAS
-                ):
-                    scope = cs.SEPARATOR_DOT.join((protocol, value.text()))
-                    return scope, (scope, protocol)
+        for args in node.children():
+            if args.kind() == cs.TS_ARGUMENTS and (found := _implemented(args)):
+                protocol, implementer = found
+                scope = cs.SEPARATOR_DOT.join((protocol, implementer))
+                return scope, (scope, protocol)
     return name, None
+
+
+def _implemented(args: SgNode) -> tuple[str, str] | None:
+    """The protocol and the type of `defimpl Protocol, for: Type`."""
+    protocol = next((n.text() for n in args.children() if n.kind() == _ALIAS), None)
+    if not protocol:
+        return None
+    for pair in args.find_all(kind=cs.TS_PAIR):
+        key = pair.field(cs.FIELD_KEY)
+        value = pair.field(cs.FIELD_VALUE)
+        names_type = value and value.kind() == _ALIAS
+        if key and value and names_type and key.text().strip() == _FOR:
+            return protocol, value.text()
+    return None
 
 
 def _signature_names(node: SgNode) -> list[str]:
@@ -74,6 +74,19 @@ def _signature_names(node: SgNode) -> list[str]:
             name.text().strip("()").replace(cs.SEPARATOR_DOT, cs.CPP_TEMPLATE_ARG_DOT)
         ]
     return []
+
+
+def _signed_function(
+    sig: SgNode, names: list[str], functions: dict[tuple[int, str], int]
+) -> int | None:
+    """The function whose equations follow its signature directly."""
+    following = sig.next()
+    if len(names) != 1 or not following:
+        return None
+    start = following.range().start
+    if start.line > sig.range().end.line + 1:
+        return None
+    return functions.get((start.index, names[0]))
 
 
 def include_signatures(root: SgNode, declarations: list[Declaration]) -> None:
@@ -94,37 +107,34 @@ def include_signatures(root: SgNode, declarations: list[Declaration]) -> None:
     for sig in root.find_all(kind=_SIGNATURE):
         span = sig.range()
         names = _signature_names(sig)
-        following = sig.next()
-        if len(names) == 1 and following:
-            start = following.range().start
-            index = functions.get((start.index, names[0]))
-            if index is not None and start.line <= span.end.line + 1:
-                declarations[index] = declarations[index]._replace(
-                    start=span.start.index,
-                    start_line=span.start.line + 1,
-                    start_col=span.start.column,
-                )
-                continue
+        index = _signed_function(sig, names, functions)
+        if index is not None:
+            declarations[index] = declarations[index]._replace(
+                start=span.start.index,
+                start_line=span.start.line + 1,
+                start_col=span.start.column,
+            )
+            continue
         # A class may declare its methods without providing defaults.
         # A detached default already supplies a node. Widening it across
         # unrelated methods would make them look nested inside that default.
         parent = sig.parent()
         if not parent or parent.kind() != _CLASS_BODY:
             continue
-        for name in names:
-            if name in defaults.get(parent.range().start.index, set()):
-                continue
-            declarations.append(
-                Declaration(
-                    DeclKind.FUNCTION,
-                    name,
-                    span.start.index,
-                    span.end.index,
-                    span.start.line + 1,
-                    span.end.line + 1,
-                    span.start.column,
-                )
+        implemented = defaults.get(parent.range().start.index, set())
+        declarations.extend(
+            Declaration(
+                DeclKind.FUNCTION,
+                name,
+                span.start.index,
+                span.end.index,
+                span.start.line + 1,
+                span.end.line + 1,
+                span.start.column,
             )
+            for name in names
+            if name not in implemented
+        )
 
 
 def _visible_class(name: str, scope: str, classes: set[str]) -> str | None:

@@ -401,6 +401,60 @@ def _strip_quotes(text: str) -> str:
     return text
 
 
+def _scoped(language: str, declaration: Declaration, node: SgNode) -> Declaration:
+    if language == ast_grep_ruby.LANGUAGE:
+        return ast_grep_ruby.scoped(declaration, node)
+    if language == ast_grep_perl.LANGUAGE:
+        return ast_grep_perl.scoped(declaration, node)
+    return declaration
+
+
+class _Clauses:
+    """The functions of one file that are written as several clauses."""
+
+    def __init__(self, declarations: list[Declaration]) -> None:
+        self._declarations = declarations
+        self._first: dict[tuple[int, int, str], int] = {}
+        self._spans: dict[int, list[tuple[int, int]]] = {}
+
+    def join(self, declaration: Declaration, node: SgNode) -> bool:
+        """Whether an earlier clause's declaration now covers this one too."""
+        if (parent := node.parent()) is None:
+            return False
+        # A where/let has its own group even inside a single
+        # equation. Using only the function name would join
+        # the two workers of two sibling lets.
+        span = parent.range()
+        key = (span.start.index, span.end.index, declaration.local_name)
+        if key not in self._first:
+            self._first[key] = len(self._declarations)
+            return False
+        index = self._first[key]
+        first = self._declarations[index]
+        self._spans.setdefault(index, [(first.start, first.end)]).append(
+            (declaration.start, declaration.end)
+        )
+        self._declarations[index] = _cover(first, declaration)
+        return True
+
+    def finish(self) -> None:
+        for index, found in self._spans.items():
+            self._declarations[index] = self._declarations[index]._replace(
+                clauses=tuple(sorted(found))
+            )
+
+
+def _written_site(node: SgNode, lines: list[str]) -> tuple[int, int, int, int]:
+    # Graph sites use byte columns. ast-grep counts characters.
+    start, end = node.range().start, node.range().end
+    return (
+        start.line + 1,
+        len(lines[start.line][: start.column].encode(cs.ENCODING_UTF8)),
+        end.line + 1,
+        len(lines[end.line][: end.column].encode(cs.ENCODING_UTF8)),
+    )
+
+
 class AstGrepTier:
     """Structural extractor for languages without a tree-sitter LanguageSpec."""
 
@@ -613,8 +667,7 @@ class AstGrepTier:
         language: str,
     ) -> list[Declaration]:
         declarations: list[Declaration] = []
-        clauses: dict[tuple[int, int, str], int] = {}
-        spans: dict[int, list[tuple[int, int]]] = {}
+        clauses = _Clauses(declarations)
         claimed: set[tuple[int, int]] = set()
         for kind, rules in group:
             for rule in rules:
@@ -622,30 +675,10 @@ class AstGrepTier:
                     declaration = self._claim(kind, rule, node, claimed)
                     if declaration is None:
                         continue
-                    if language == ast_grep_ruby.LANGUAGE:
-                        declaration = ast_grep_ruby.scoped(declaration, node)
-                    elif language == ast_grep_perl.LANGUAGE:
-                        declaration = ast_grep_perl.scoped(declaration, node)
-                    if rule.group_clauses and (parent := node.parent()) is not None:
-                        # A where/let has its own group even inside a single
-                        # equation. Using only the function name would join
-                        # the two workers of two sibling lets.
-                        span = parent.range()
-                        key = (span.start.index, span.end.index, declaration.local_name)
-                        if key in clauses:
-                            index = clauses[key]
-                            first = declarations[index]
-                            spans.setdefault(index, [(first.start, first.end)]).append(
-                                (declaration.start, declaration.end)
-                            )
-                            declarations[index] = _cover(first, declaration)
-                            continue
-                        clauses[key] = len(declarations)
-                    declarations.append(declaration)
-        for index, found in spans.items():
-            declarations[index] = declarations[index]._replace(
-                clauses=tuple(sorted(found))
-            )
+                    declaration = _scoped(language, declaration, node)
+                    if not rule.group_clauses or not clauses.join(declaration, node):
+                        declarations.append(declaration)
+        clauses.finish()
         return declarations
 
     def _claim(
@@ -729,36 +762,24 @@ class AstGrepTier:
     def _extract_imports(
         self, root: SgNode, config: _LangConfig, file_path: Path, source: str
     ) -> Iterator[imports.Import]:
-        lines: list[str] | None = None
+        lines: list[str] = []
         for rule in config.imports:
             for node in self._find_all(root, rule, file_path):
-                if rule.pattern is not None:
-                    target_node = node.get_match(_PATH_METAVAR)
-                    target = target_node.text() if target_node is not None else None
-                else:
-                    target = self._definition_name(node, rule)
+                target = self._import_target(node, rule)
                 if not target:
                     continue
-                if lines is None:
-                    lines = source.split("\n")
-                # Graph sites use byte columns. ast-grep counts characters.
-                span = node.range()
-                site = (
-                    span.start.line + 1,
-                    len(
-                        lines[span.start.line][: span.start.column].encode(
-                            cs.ENCODING_UTF8
-                        )
-                    ),
-                    span.end.line + 1,
-                    len(
-                        lines[span.end.line][: span.end.column].encode(cs.ENCODING_UTF8)
-                    ),
-                )
+                lines = lines or source.split("\n")
+                site = _written_site(node, lines)
                 for ref in imports.imports(
                     config.ast_grep_id, node, _strip_quotes(target)
                 ):
                     yield ref._replace(site=site)
+
+    def _import_target(self, node: SgNode, rule: _Rule) -> str | None:
+        if rule.pattern is None:
+            return self._definition_name(node, rule)
+        target = node.get_match(_PATH_METAVAR)
+        return target.text() if target is not None else None
 
     def _find_all(self, root: SgNode, rule: _Rule, file_path: Path) -> list[SgNode]:
         try:

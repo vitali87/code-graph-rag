@@ -11872,6 +11872,26 @@ class GraphUpdater:
                 java_paths.discard(scan.single_gone_key)
         self.factory.import_processor.reset_java_path_caches(java_paths)
 
+    def _structural_waiters(
+        self, eligible: Mapping[str, Path], present: set[str], moved: set[str]
+    ) -> set[str]:
+        """The unchanged files whose structural imports the `moved` files settle."""
+        if self._single_file is None:
+            if self._is_full_build:
+                return set()
+            return self.ast_grep_tier.import_waiters(eligible, moved, self.ingestor)
+        # The walk found only the target, and what it imports and calls
+        # is unchanged: read from the files the graph holds.
+        if self.ast_grep_tier.handles(self._single_file.suffix):
+            self.ast_grep_tier.seed_unchanged(
+                {*(self._existing_module_paths() or ()), *present}, moved, self.ingestor
+            )
+        return set()
+
+    def _remember_note_places(self, hashes: FileHashCache) -> None:
+        if self._is_full_build or self._parser_changed:
+            self._note_places = self._read_note_places(hashes)
+
     def _process_files(self, force: bool = False) -> None:
         self.factory.import_processor.reset_rust_path_caches()
         self.factory.import_processor.reset_julia_path_caches()
@@ -11965,20 +11985,9 @@ class GraphUpdater:
         changed_excluded_js = (
             set() if is_full_build else self._changed_excluded_js_configs()
         )
-        structural_waiters: set[str] = set()
-        if self._single_file is not None:
-            # The walk found only the target, and what it imports and calls
-            # is unchanged: read from the files the graph holds.
-            if self.ast_grep_tier.handles(self._single_file.suffix):
-                self.ast_grep_tier.seed_unchanged(
-                    {*(self._existing_module_paths() or ()), *present},
-                    {*present, *deleted_before_parse},
-                    self.ingestor,
-                )
-        elif not is_full_build:
-            structural_waiters = self.ast_grep_tier.import_waiters(
-                eligible_by_key, {*present, *deleted_before_parse}, self.ingestor
-            )
+        structural_waiters = self._structural_waiters(
+            eligible_by_key, present, {*present, *deleted_before_parse}
+        )
         waiters = {
             # First: it reads the JS/TS resolution rules again when a config
             # changed, before any lookup below resolves a specifier by them.
@@ -12111,8 +12120,7 @@ class GraphUpdater:
             eligible_files, scan, is_full_build, deleted_keys | deleted_set
         )
         captured_inbound = self._captured_inbound_edges(reindexed_keys, deleted_set)
-        if is_full_build or self._parser_changed:
-            self._note_places = self._read_note_places(scan.new_hashes)
+        self._remember_note_places(scan.new_hashes)
         self._captured_trace_edges = [
             *self._capture_trace_edges((*reindexed_keys, *deleted_before_parse)),
             *self._resumed_trace_edges(),
@@ -16613,6 +16621,18 @@ class GraphUpdater:
         self.ingestor.flush_all()
         self._reanchor_glosses()
 
+    def _mark_reingested_for_retry(self, hashes: FileHashCache) -> None:
+        for key in self._failed_call_keys():
+            if key in hashes:
+                hashes[key] = cs.HASH_CACHE_UNREADABLE
+        # Re-parsed, then out of reach when a later stage read it again
+        # (`_mark_unreadable_for_retry`): its rows are missing, so the next
+        # run reads it again, as it does a file a sync marks.
+        if retry := sorted(self._unreadable_for_retry & hashes.keys()):
+            for key in retry:
+                hashes[key] = cs.HASH_CACHE_UNREADABLE
+            logger.warning(ls.INCREMENTAL_UNREADABLE_RETRY, count=len(retry))
+
     def _reingest_update_hashes(
         self,
         cache_path: Path,
@@ -16650,16 +16670,7 @@ class GraphUpdater:
         # The re-ingest ran the type checker again: a module it did not
         # finish has its files read again by the next run, as a run's do.
         self._mark_go_types_degraded_for_retry(hashes)
-        for key in self._failed_call_keys():
-            if key in hashes:
-                hashes[key] = cs.HASH_CACHE_UNREADABLE
-        # Re-parsed, then out of reach when a later stage read it again
-        # (`_mark_unreadable_for_retry`): its rows are missing, so the next
-        # run reads it again, as it does a file a sync marks.
-        if retry := sorted(self._unreadable_for_retry & hashes.keys()):
-            for key in retry:
-                hashes[key] = cs.HASH_CACHE_UNREADABLE
-            logger.warning(ls.INCREMENTAL_UNREADABLE_RETRY, count=len(retry))
+        self._mark_reingested_for_retry(hashes)
         if self._exposes_map_kept:
             # As at the batch commit: the cache owes the skipped cleanup.
             hashes = _unconfirmed(hashes)
@@ -16881,12 +16892,12 @@ class GraphUpdater:
             # too and the stale node of the other kind is pruned below.
             flipped_dirs, flip_siblings = self._reingest_package_flip(present, gone)
             survivors.update(flip_siblings)
-            for key in self.ast_grep_tier.import_waiters(
+            waiting = self.ast_grep_tier.import_waiters(
                 (graph_paths - set(gone)) | set(present),
                 {*present, *gone},
                 self.ingestor,
-            ):
-                survivors[key] = self.repo_path / key
+            )
+            survivors.update({key: self.repo_path / key for key in waiting})
 
             held = self._reingest_interface_stable(
                 present, hashes, flux_stems, flipped_dirs

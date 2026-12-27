@@ -3,7 +3,7 @@
 from tree_sitter import Node
 
 from ... import constants as cs
-from ..go.utils import declaration_at, local_bindings
+from ..go.utils import GoLocalBindings, declaration_at, local_bindings
 from ..utils import safe_decode_text
 from .constants import (
     GO_HTTP_CLIENT,
@@ -82,29 +82,34 @@ def sent_request(
     if not _http_client(client, receiver, imports):
         return None
     declaration = declaration_at(bindings, name, node.start_byte)
-    if (
-        declaration is None
-        or not (call := _constructor(declaration, name))
-        or call.type != cs.TS_GO_CALL_EXPRESSION
-    ):
+    call = _constructor(declaration, name)
+    if declaration is None or call is None:
         return None
-    constructor = call_name(call)
-    if not constructor or declaration_at(
-        bindings, constructor.partition(cs.SEPARATOR_DOT)[0], call.start_byte
-    ):
-        return None
-    index = GO_HTTP_REQUESTS.get(normalise(constructor, imports) or "")
+    index = _constructor_url_index(call, bindings, imports)
     if index is None or _rewritten(scope, declaration, node, name):
         return None
     url = target_arg_node(call, index)
     if not url:
         return None
-    raw_verb = safe_decode_text(target_arg_node(call, index - 1)) or ""
-    resolved = normalise(raw_verb, imports) or ""
-    if resolved.startswith(GO_HTTP_METHOD_PREFIX):
-        verb = resolved.removeprefix(GO_HTTP_METHOD_PREFIX).upper()
-    elif raw_verb.startswith(('"', "`")):
-        verb = raw_verb[1:-1].upper()
-    else:
-        verb = ""
+    verb = _written_verb(target_arg_node(call, index - 1), imports)
     return (verb if verb in HTTP_VERB_DIRECTIONS else None), url
+
+
+def _constructor_url_index(
+    call: Node, bindings: GoLocalBindings, imports: dict[str, str]
+) -> int | None:
+    """Where net/http's own request constructor takes its URL."""
+    if call.type != cs.TS_GO_CALL_EXPRESSION or not (constructor := call_name(call)):
+        return None
+    root = constructor.partition(cs.SEPARATOR_DOT)[0]
+    if declaration_at(bindings, root, call.start_byte):
+        return None
+    return GO_HTTP_REQUESTS.get(normalise(constructor, imports) or "")
+
+
+def _written_verb(node: Node | None, imports: dict[str, str]) -> str:
+    raw = safe_decode_text(node) or ""
+    resolved = normalise(raw, imports) or ""
+    if resolved.startswith(GO_HTTP_METHOD_PREFIX):
+        return resolved.removeprefix(GO_HTTP_METHOD_PREFIX).upper()
+    return raw[1:-1].upper() if raw.startswith(('"', "`")) else ""

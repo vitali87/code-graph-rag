@@ -2272,6 +2272,19 @@ def _mark_registered_method(
         function_registry.mark_abstract(method_qn)
 
 
+def _route_decorators(
+    decorators: PropertyValue, language: cs.SupportedLanguage
+) -> PropertyValue:
+    if language not in cs.JS_TS_LANGUAGES or not isinstance(decorators, list):
+        return decorators
+    # NestJS decorators need the class prefix, applied by controller_routes.
+    return [
+        d
+        for d in decorators
+        if not (isinstance(d, str) and d.startswith(NEST_DECORATORS))
+    ]
+
+
 def ingest_method(
     method_node: ASTNode,
     container_qn: str,
@@ -2419,19 +2432,11 @@ def ingest_method(
         method_props,
         has_receiver=not _is_static_decorator(decorators),
     )
-    route_decorators = method_props.get(cs.KEY_DECORATORS)
-    if language in cs.JS_TS_LANGUAGES and isinstance(route_decorators, list):
-        # NestJS decorators need the class prefix, applied by controller_routes.
-        route_decorators = [
-            d
-            for d in route_decorators
-            if not (isinstance(d, str) and d.startswith(NEST_DECORATORS))
-        ]
     _ingest_method_endpoints(
         ingestor,
         pending_endpoints,
         method_qn,
-        route_decorators,
+        _route_decorators(method_props.get(cs.KEY_DECORATORS), language),
         module_qn,
     )
     function_registry[method_qn] = NodeType.METHOD

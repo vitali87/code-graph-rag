@@ -3582,6 +3582,19 @@ def _endpoint_changes(before: Snapshot, after: Snapshot) -> list[EndpointChange]
     return changes
 
 
+def _can_request(direction: str, endpoint: str) -> bool:
+    """Whether a caller's request can mean the endpoint.
+
+    A GET and a DELETE can share one URL resource. Check the individual
+    caller's method, or its direction where the method is unknown, before
+    attributing that URL.
+    """
+    from .parsers.endpoints import _direction_compatible
+
+    method = endpoint.partition(" ")[0]
+    return not direction or _direction_compatible(frozenset({direction}), method)
+
+
 def _remote_callers(
     fetch_all: QueryFn,
     project_name: str,
@@ -3590,52 +3603,43 @@ def _remote_callers(
     directions: set[tuple[str, str, str]] | None = None,
 ) -> dict[str, list[RemoteCaller]]:
     """Callers in other projects reaching the given handlers, one read per shape."""
-    from .parsers.endpoints import _direction_compatible
-
     found: dict[str, list[RemoteCaller]] = {}
     if not handlers:
         return found
     # Each query is DISTINCT within itself; a caller the two shapes both
     # return is one caller (bot review on PR #1978).
     seen: set[tuple[str, str, str, str, str, str]] = set()
-    for query in (
+    asked = {cs.KEY_QNS: handlers, cs.KEY_PROJECT_PREFIX: _prefix(project_name)}
+    queries = (
         cq.CYPHER_DELTA_REMOTE_CALLERS_OF,
         cq.CYPHER_DELTA_REMOTE_DIRECT_CALLERS_OF,
-    ):
-        for row in fetch_all(
-            query,
-            {cs.KEY_QNS: handlers, cs.KEY_PROJECT_PREFIX: _prefix(project_name)},
-        ):
-            handler = _text(row.get(cs.KEY_HANDLER))
-            # A GET and a DELETE can share one URL resource. Check the
-            # individual caller's method, or its direction where the method
-            # is unknown, before attributing that URL.
-            direction = _text(row.get(cs.KEY_DIRECTION))
-            endpoint = _text(row.get(cs.KEY_ENDPOINT))
-            if direction and not _direction_compatible(
-                frozenset({direction}), endpoint.partition(" ")[0]
-            ):
-                continue
-            caller = RemoteCaller(
-                qualified_name=_text(row.get(cs.KEY_QUALIFIED_NAME)),
-                label=_text(row.get(cs.KEY_LABEL)),
-                path=_text(row.get(cs.KEY_PATH)),
-                url=_text(row.get(cs.KEY_URL)),
-                endpoint=endpoint,
-            )
-            key = (
-                handler,
-                caller["qualified_name"],
-                caller["label"],
-                caller["path"],
-                caller["url"],
-                caller["endpoint"],
-            )
-            if handler and direction and directions is not None:
-                directions.add((caller["qualified_name"], caller["url"], direction))
-            if handler and key not in seen:
-                seen.add(key)
-                found.setdefault(handler, []).append(caller)
+    )
+    for row in (row for query in queries for row in fetch_all(query, asked)):
+        handler = _text(row.get(cs.KEY_HANDLER))
+        direction = _text(row.get(cs.KEY_DIRECTION))
+        endpoint = _text(row.get(cs.KEY_ENDPOINT))
+        if not handler or not _can_request(direction, endpoint):
+            continue
+        caller = RemoteCaller(
+            qualified_name=_text(row.get(cs.KEY_QUALIFIED_NAME)),
+            label=_text(row.get(cs.KEY_LABEL)),
+            path=_text(row.get(cs.KEY_PATH)),
+            url=_text(row.get(cs.KEY_URL)),
+            endpoint=endpoint,
+        )
+        key = (
+            handler,
+            caller["qualified_name"],
+            caller["label"],
+            caller["path"],
+            caller["url"],
+            caller["endpoint"],
+        )
+        if direction and directions is not None:
+            directions.add((caller["qualified_name"], caller["url"], direction))
+        if key not in seen:
+            seen.add(key)
+            found.setdefault(handler, []).append(caller)
     for rows in found.values():
         rows.sort(key=lambda r: (r["qualified_name"], r["url"], r["path"]))
     return found

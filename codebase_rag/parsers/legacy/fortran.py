@@ -128,31 +128,32 @@ def read(data: bytes, suffix: str) -> Unit:
         if node.type in _DECLS:
             _declaration(unit, node)
             if node.type in ("subroutine", "function"):
-                header = next(
-                    (
-                        child
-                        for child in node.named_children
-                        if child.type == _DECLS[node.type][0]
-                    ),
-                    None,
-                )
-                if header and (
-                    params := header.child_by_field_name(cs.FIELD_PARAMETERS)
-                ):
-                    unit.parameters[node.start_byte] = {
-                        _token(param).key
-                        for param in params.named_children
-                        if param.type == _IDENTIFIER
-                    }
-        elif node.type == _USE:
-            if use := _use(node):
-                unit.refs.append(use)
-        elif node.type == _INCLUDE:
-            if path := node.child_by_field_name("path"):
-                unit.refer(Kind.INCLUDE, _token(path))
-        elif node.type == _CALL:
-            target = node.child_by_field_name("subroutine")
-            if target and target.type == _IDENTIFIER:
-                unit.refer(Kind.CALL, _token(target))
+                _parameters(unit, node)
+        else:
+            _reference(unit, node)
         pending.extend(reversed(node.named_children))
     return unit
+
+
+def _parameters(unit: Unit, node: Node) -> None:
+    kind = _DECLS[node.type][0]
+    header = next((child for child in node.named_children if child.type == kind), None)
+    if header and (params := header.child_by_field_name(cs.FIELD_PARAMETERS)):
+        unit.parameters[node.start_byte] = {
+            _token(param).key
+            for param in params.named_children
+            if param.type == _IDENTIFIER
+        }
+
+
+def _reference(unit: Unit, node: Node) -> None:
+    if node.type == _USE:
+        if use := _use(node):
+            unit.refs.append(use)
+    elif node.type == _INCLUDE:
+        if path := node.child_by_field_name("path"):
+            unit.refer(Kind.INCLUDE, _token(path))
+    elif node.type == _CALL:
+        target = node.child_by_field_name("subroutine")
+        if target and target.type == _IDENTIFIER:
+            unit.refer(Kind.CALL, _token(target))
