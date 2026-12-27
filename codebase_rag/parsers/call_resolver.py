@@ -7289,13 +7289,14 @@ class CallResolver:
         # function (`module.exports = function ... `), the call is a call to
         # that function (issue #991, fastify's error-serializer).
         # `module.exports = Base` makes the whole module that binding.
-        direct = self.import_processor.follow_js_whole_export(
-            imported_qn,
-            self.type_inference.module_qn_to_file_path,
-            self.function_registry,
-        )
-        if direct is not None:
-            yield direct
+        if language is None or language in cs.JS_TS_LANGUAGES:
+            direct = self.import_processor.follow_js_whole_export(
+                imported_qn,
+                self.type_inference.module_qn_to_file_path,
+                self.function_registry,
+            )
+            if direct is not None:
+                yield direct
         # An ES-module default import maps to `<module>.default`, which no
         # definition is registered under; the module's `export default` names
         # the definition the call reaches (issue #2724).
