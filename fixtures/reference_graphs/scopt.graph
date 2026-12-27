@@ -2016,6 +2016,7 @@ E	DEFINES_METHOD	Class	"scopt.shared.src.test.scala.scopttest.SpecUtil.SpecUtil.
 E	DEFINES_METHOD	Class	"scopt.shared.src.test.scala.scopttest.SpecUtil.SpecUtil.RichString"	Method	"scopt.shared.src.test.scala.scopttest.SpecUtil.SpecUtil.RichString.newline"	{}
 E	DEFINES_METHOD	Class	"scopt.shared.src.test.scala.scopttest.SpecUtil.SpecUtil.RichString"	Method	"scopt.shared.src.test.scala.scopttest.SpecUtil.SpecUtil.RichString.newlines"	{}
 E	DEFINES_METHOD	Class	"scopt.shared.src.test.scala.scopttest.UriSpec.UriSpec"	Method	"scopt.shared.src.test.scala.scopttest.UriSpec.UriSpec.uriParser"	{}
+E	DEPENDS_ON_EXTERNAL	Project	"scopt"	ExternalPackage	"com.eed3si9n.verify:verify"	{"group":"test"}
 E	IMPORTS	Module	"scopt.js.src.main.scala.PlatformReadInstances"	ExternalModule	"collection"	{"alias":"CSeq","col":0,"end_col":33,"end_line":5,"imported_name":"Seq","line":5}
 E	IMPORTS	Module	"scopt.js.src.main.scala.PlatformReadInstances"	ExternalModule	"scala.scalajs.js"	{"alias":"js","col":0,"end_col":23,"end_line":3,"imported_name":"js","line":3}
 E	IMPORTS	Module	"scopt.js.src.main.scala.PlatformReadInstances"	ExternalModule	"scala.scalajs.js.annotation"	{"col":0,"end_col":36,"end_line":4,"line":4}
@@ -2647,6 +2648,7 @@ N	ExternalModule	"scala.scalajs.js"	{"name":"js","path":"scala.scalajs.js"}
 N	ExternalModule	"scala.scalajs.js.annotation"	{"name":"annotation","path":"scala.scalajs.js.annotation"}
 N	ExternalModule	"setup"	{"name":"setup","path":"setup"}
 N	ExternalModule	"verify.BasicTestSuite"	{"name":"BasicTestSuite","path":"verify.BasicTestSuite"}
+N	ExternalPackage	"com.eed3si9n.verify:verify"	{}
 N	File	"<root>/.github/workflows/ci.yml"	{"extension":".yml","name":"ci.yml","path":".github/workflows/ci.yml"}
 N	File	"<root>/.gitignore"	{"extension":"","name":".gitignore","path":".gitignore"}
 N	File	"<root>/.java-version"	{"extension":"","name":".java-version","path":".java-version"}

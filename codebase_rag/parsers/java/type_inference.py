@@ -128,6 +128,17 @@ def _children_of_type(parents: list[ASTNode], node_type: str) -> list[ASTNode]:
     ]
 
 
+def _lambdas_in(root: ASTNode) -> list[ASTNode]:
+    found: list[ASTNode] = []
+    pending = [root]
+    while pending:
+        current = pending.pop()
+        if current.type == cs.TS_JAVA_LAMBDA_EXPRESSION:
+            found.append(current)
+        pending.extend(reversed(current.named_children))
+    return found
+
+
 class JavaTypeInferenceEngine(
     JavaTypeResolverMixin,
     JavaVariableAnalyzerMixin,
@@ -428,7 +439,7 @@ class JavaTypeInferenceEngine(
         # Sibling lambdas can reuse a name with unrelated types. Bind even
         # an untyped parameter so the caller's field cannot type its calls.
         bindings: list[SpanBinding] = []
-        for lam in _nodes_of_type(caller, cs.TS_JAVA_LAMBDA_EXPRESSION):
+        for lam in _lambdas_in(caller):
             if body := lam.child_by_field_name(cs.FIELD_BODY):
                 for name, bound in self._lambda_declarations(lam, module_qn).items():
                     bindings.append((body.start_byte, body.end_byte, name, bound))
