@@ -135,12 +135,39 @@ CPP_STD_RANGES = frozenset(
         "std.initializer_list",
     }
 )
-CPP_STD_RECEIVERS = CPP_STD_RANGES | CPP_STD_INDIRECT | {CPP_STD_WEAK_POINTER}
+# A map keeps the type it maps to, its second argument: `m[k]` is one, while a
+# loop over the map gives pairs.
+CPP_STD_MAPS = frozenset({"std.map", "std.unordered_map"})
+CPP_STD_INDEXED = CPP_STD_RANGES | CPP_STD_MAPS
+CPP_STD_RECEIVERS = CPP_STD_INDEXED | CPP_STD_INDIRECT | {CPP_STD_WEAK_POINTER}
 CPP_STD_FACTORIES = {
     "std.make_unique": "std.unique_ptr",
     "std.make_shared": CPP_STD_SHARED_POINTER,
     "std.make_optional": CPP_STD_OPTIONAL,
+    "std.dynamic_pointer_cast": CPP_STD_SHARED_POINTER,
+    "std.static_pointer_cast": CPP_STD_SHARED_POINTER,
+    "std.const_pointer_cast": CPP_STD_SHARED_POINTER,
 }
+# An alias of a standard wrapper (`using Types = std::vector<Type*>;`) is kept
+# under a name of its own: it stands for a type with arguments, where the other
+# aliases stand for a class. A template's (`using Ptr = std::shared_ptr<T>;`)
+# keeps the wrapper alone, as each use names its own argument.
+CPP_WRAPPER_ALIAS_PREFIX = "wrapper "
+# The members of a standard container that return one of its elements.
+CPP_STD_ELEMENT_ACCESSORS = frozenset({"front", "back", "at"})
+# The casts, whose template argument is the type of the result, and
+# `std::get_if<T>`, which returns a pointer to one.
+CPP_CASTS = frozenset(
+    {
+        "dynamic_cast",
+        "static_cast",
+        "const_cast",
+        "reinterpret_cast",
+        "std::get_if",
+        "std::get",
+        "std::any_cast",
+    }
+)
 CPP_SMART_GET = "get"
 CPP_WEAK_LOCK = "lock"
 CPP_MEMBER_ARROW = "->"

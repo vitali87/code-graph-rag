@@ -327,3 +327,158 @@ void outside(Panel& p) { p.label().reset(); }
             ("field", "Widget"),
         )
     )
+
+
+def _exact(*reached: tuple[str, str]) -> Counter[tuple[str, str, str]]:
+    return Counter(
+        (name, f"{owner}.draw", cs.EdgeResolution.EXACT) for name, owner in reached
+    )
+
+
+def test_casts_conditions_and_built_objects_name_their_class(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    calls = _calls(
+        temp_repo,
+        mock_ingestor,
+        """
+struct Shape { virtual ~Shape() {} };
+struct Box : Widget, Shape {
+    Widget* inner();
+    int own() { auto w = inner(); return w->draw(); }
+    int tested() { if (auto w = inner()) return w->draw(); return 0; }
+    int looped() { while (auto w = inner()) { return w->draw(); } return 0; }
+};
+Widget* Box::inner() { return this; }
+int cast(Shape* s) { return dynamic_cast<Box*>(s)->draw(); }
+int cast_test(Shape const* s) {
+    if (auto const* g = dynamic_cast<Gadget const*>(s)) return g->draw();
+    return 0;
+}
+int cast_shared(std::shared_ptr<Shape> s) {
+    return std::dynamic_pointer_cast<Gadget>(s)->draw();
+}
+int built() { return Widget().draw(); }
+int braced() { return Gadget{}.draw(); }
+""",
+    )
+    assert calls == _exact(
+        ("own", "Widget"),
+        ("tested", "Widget"),
+        ("looped", "Widget"),
+        ("cast", "Widget"),
+        ("cast_test", "Gadget"),
+        ("cast_shared", "Gadget"),
+        ("built", "Widget"),
+        ("braced", "Gadget"),
+    )
+
+
+def test_elements_and_mapped_values_name_their_class(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    calls = _calls(
+        temp_repo,
+        mock_ingestor,
+        """
+#include <map>
+int first(std::vector<Widget*> const& w) { return w.front()->draw(); }
+int last(std::vector<std::shared_ptr<Gadget>> const& g) { return g.back()->draw(); }
+int at(std::vector<Widget> const& w) { return w.at(0).draw(); }
+int index(std::array<Gadget, 2> const& g) { return g[1].draw(); }
+int mapped(std::map<std::string, Widget> w) { return w["a"].draw(); }
+int assigned(std::map<int, Gadget> g) { auto& x = g[1] = Gadget(); return x.draw(); }
+""",
+    )
+    assert calls == _exact(
+        ("first", "Widget"),
+        ("last", "Gadget"),
+        ("at", "Widget"),
+        ("index", "Gadget"),
+        ("mapped", "Widget"),
+        ("assigned", "Gadget"),
+    )
+
+
+def test_a_projects_own_names_for_standard_wrappers(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # `Gadget` is a class here, and another file's name for a list.
+    _write(
+        temp_repo,
+        "other.hpp",
+        "#pragma once\n#include <vector>\nnamespace o { struct P {}; "
+        "using Gadget = std::vector<P>; }\n",
+    )
+    calls = _calls(
+        temp_repo,
+        mock_ingestor,
+        """
+template <class T> using Ptr = std::shared_ptr<T>;
+using Widgets = std::vector<Widget const*>;
+int pointed(Ptr<Widget> const& w) { return w->draw(); }
+int listed(Widgets const& w) { return w[0]->draw(); }
+int ranged(Widgets const& all) { for (auto const* w : all) return w->draw(); return 0; }
+int nested(std::vector<Ptr<Gadget const>> const& g) { return g.front()->draw(); }
+int plain(Gadget const& g) { auto const& same = g; return same.draw(); }
+""",
+    )
+    assert calls == _exact(
+        ("pointed", "Widget"),
+        ("listed", "Widget"),
+        ("ranged", "Widget"),
+        ("nested", "Gadget"),
+        ("plain", "Gadget"),
+    )
+
+
+def test_a_member_function_looks_in_the_namespace_of_its_class_first(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    for space in ("a", "b"):
+        _write(
+            temp_repo,
+            f"{space}.hpp",
+            f"#pragma once\nnamespace {space} {{ struct Node {{ int draw() const {{ return 1; }} "
+            "}; struct Item; }\n",
+        )
+    _write(
+        temp_repo,
+        "view.hpp",
+        '#pragma once\n#include <vector>\n#include "a.hpp"\n#include "b.hpp"\n'
+        "namespace b { struct Item; }\n"
+        "namespace a { struct View { int show(std::vector<Node*> const& n); }; }\n",
+    )
+    _write(
+        temp_repo,
+        "view.cpp",
+        '#include "view.hpp"\nusing namespace a;\nusing namespace b;\n'
+        "int View::show(std::vector<Node*> const& n) { return n.front()->draw(); }\n",
+    )
+    reached = {
+        (dst, props[cs.KEY_RESOLUTION])
+        for _, rel, dst, props in _index(temp_repo, mock_ingestor).edges
+        if rel == cs.RelationshipType.CALLS and dst.endswith(".draw")
+    }
+    assert [(dst.split(".", 1)[1], kind) for dst, kind in reached] == [
+        ("a.a.Node.draw", cs.EdgeResolution.EXACT)
+    ]
+
+
+def test_two_overloads_of_one_class_are_one_method(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    calls = _calls(
+        temp_repo,
+        mock_ingestor,
+        """
+struct Panel {
+    void draw(int& depth) {}
+    void draw(int const& depth) const {}
+};
+void every(std::vector<Panel const*> const& all) { for (auto const* p : all) p->draw(1); }
+""",
+    )
+    assert {(name, owner.partition("@")[0]) for name, owner, _ in calls} == {
+        ("every", "Panel.draw")
+    }

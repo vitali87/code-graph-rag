@@ -8,8 +8,8 @@ from tree_sitter import Node
 
 from ... import constants as cs
 from ...types_defs import CppParameterType
-from ..cpp.receiver_types import ReceiverLookup, element_type, expression_type
-from ..cpp.utils import extract_namespace_path, std_receiver_type
+from ..cpp.receiver_types import ReceiverLookup, expression_type, held_element
+from ..cpp.utils import extract_namespace_path, held_type, std_receiver_type
 from ..utils import safe_decode_text
 from . import local_types
 
@@ -105,10 +105,13 @@ def _auto_type(
     node: Node, decl: Node, visible: _VisibleTypes, lookup: ReceiverLookup
 ) -> str | None:
     if node.type != cs.TS_CPP_FOR_RANGE_LOOP:
-        value = decl.child_by_field_name(cs.FIELD_VALUE)
+        # `if (auto x = f())` holds the value beside the declarator.
+        value = decl.child_by_field_name(cs.FIELD_VALUE) or node.child_by_field_name(
+            cs.FIELD_VALUE
+        )
         return expression_type(value, visible, lookup)
     ranged = expression_type(node.child_by_field_name(cs.FIELD_RIGHT), visible, lookup)
-    return element_type(ranged, cs.CPP_STD_RANGES)
+    return held_element(ranged, cs.CPP_STD_RANGES, lookup)
 
 
 def pointer_declaration(statement: Node) -> tuple[int, str] | None:
@@ -439,8 +442,15 @@ class CppTypeInferenceEngine:
             )
             inner = type_node.child_by_field_name(cs.FIELD_TYPE)
             type_node = inner if inner is not None else type_node
-        underlying = self._bare_type_name(type_node)
         alias = safe_decode_text(name_node)
+        if alias and (wrapper := std_receiver_type(type_node)):
+            generic = (
+                node.parent is not None
+                and node.parent.type == cs.CppNodeType.TEMPLATE_DECLARATION
+            )
+            held = wrapper.partition(cs.CHAR_ANGLE_OPEN)[0] if generic else wrapper
+            return (f"{cs.CPP_WRAPPER_ALIAS_PREFIX}{alias}", held)
+        underlying = self._bare_type_name(type_node)
         if underlying and alias and alias != underlying:
             return (alias, underlying + indirection)
         return None
@@ -519,10 +529,10 @@ class CppTypeInferenceEngine:
         ):
             return
         for declarator in node.children_by_field_name(cs.FIELD_DECLARATOR):
-            # A member function declaration (`void Lock();`) is also a
-            # field_declaration, but its declarator is a function_declarator;
-            # only data members are fields.
-            if declarator.type == cs.CppNodeType.FUNCTION_DECLARATOR:
+            # A member function declaration (`void Lock();`, `Log* log();`) is
+            # also a field_declaration, but it declares a function; only data
+            # members are fields.
+            if self._declares_function(declarator):
                 continue
             if (name := self._declarator_name(declarator)) is not None:
                 # Keep indirection in the persisted field type. Initializing a
@@ -533,6 +543,17 @@ class CppTypeInferenceEngine:
                 elif declarator.type == cs.CppNodeType.REFERENCE_DECLARATOR:
                     field_type += cs.CPP_ADDRESS_OF
                 field_types.setdefault(name, field_type)
+
+    def _declares_function(self, declarator: Node) -> bool:
+        # A function, or a pointer to one: neither is an object of its type.
+        current: Node | None = declarator
+        while current is not None:
+            if current.type == cs.CppNodeType.FUNCTION_DECLARATOR:
+                return True
+            current = current.child_by_field_name(
+                cs.FIELD_DECLARATOR
+            ) or self._first_declarator_child(current)
+        return False
 
     def _function_declarator(self, caller_node: Node) -> Node | None:
         # The parameter_list hangs off the (possibly pointer/reference-wrapped)
@@ -616,7 +637,11 @@ class CppTypeInferenceEngine:
         lookup: ReceiverLookup,
     ) -> None:
         node, typ, decl, name = declared
-        written = std_receiver_type(typ)
+        # A type that is no standard wrapper is one by the project's own name
+        # for it, or is left to the declared types.
+        written = lookup.unaliased(held_type(typ))
+        if written and not written.startswith(cs.CPP_STD_NAMESPACE + cs.SEPARATOR_DOT):
+            written = None
         loop = node.type == cs.TS_CPP_FOR_RANGE_LOOP
         auto = typ.type == cs.TS_CPP_PLACEHOLDER_TYPE
         hides = visible.inferred(name)

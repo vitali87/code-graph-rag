@@ -32,6 +32,7 @@ from .cpp.namespace_calls import (
     Lookup,
     NamespaceBinding,
     bindings_by_name,
+    defining_namespaces,
     namespace_bindings,
     namespace_lookup,
     reachable_namespaces,
@@ -485,6 +486,7 @@ class CallResolver:
         "_c_unit_reach_cache",
         "_cpp_headers",
         "_cpp_namespaces",
+        "_cpp_defining",
         "rehydrated_definition_paths",
         "rust_function_modules",
         "declared_module_qns",
@@ -692,6 +694,7 @@ class CallResolver:
         self._c_unit_reach_cache: dict[str, frozenset[str]] = {}
         self._cpp_headers: dict[str, set[str]] = {}
         self._cpp_namespaces: dict[str, frozenset[str]] = {}
+        self._cpp_defining: dict[str, frozenset[str]] = {}
         # {PHP module qn: {class qn: folded namespace it is declared in}},
         # read off each file's declarations on first use (issue #2466).
         self._php_class_namespaces: dict[str, dict[str, PhpClassPath]] = {}
@@ -980,16 +983,23 @@ class CallResolver:
         `FunctionCall` in `namespace frontend` is no `yul::FunctionCall`."""
         if len(classes) < 2:
             return classes
-        return [
-            qn for qn in classes if self._cpp_can_name(qn, spelling, module_qn)
-        ] or classes
+        spaces = {qn: self._cpp_space_of(qn, spelling) for qn in classes}
+        reachable = self._cpp_reachable(module_qn)
+        named = [qn for qn in classes if spaces[qn] in reachable] or classes
+        if len(named) < 2:
+            return named
+        # A member function defined under `using namespace a, b;` looks a name
+        # up in the namespace of its class first, where its header defines it.
+        own = self._cpp_own_namespaces(module_qn)
+        return [qn for qn in named if spaces[qn] in own] or named
 
-    def _cpp_can_name(self, class_qn: str, spelling: str, module_qn: str) -> bool:
+    def _cpp_space_of(self, class_qn: str, spelling: str) -> str:
+        """The namespace that declares a class written as `spelling`."""
         owner = module_qn_for_entity(
             class_qn, self.type_inference.module_qn_to_file_path
         )
         path = class_qn.removeprefix(owner or "").removesuffix(spelling)
-        return path.strip(cs.SEPARATOR_DOT) in self._cpp_reachable(module_qn)
+        return path.strip(cs.SEPARATOR_DOT)
 
     def _cpp_reachable(self, module_qn: str) -> frozenset[str]:
         if (reachable := self._cpp_namespaces.get(module_qn)) is None:
@@ -997,6 +1007,24 @@ class CallResolver:
             reachable = reachable_namespaces(root) if root else frozenset()
             self._cpp_namespaces[module_qn] = reachable
         return reachable
+
+    def _cpp_own_namespaces(self, module_qn: str) -> frozenset[str]:
+        """The namespaces a file and the header of its name define members of."""
+        if (own := self._cpp_defining.get(module_qn)) is None:
+            paths = self.type_inference.module_qn_to_file_path
+            path = paths.get(module_qn)
+            named = path and path.with_suffix("")
+            files = [
+                qn
+                for qn in (module_qn, *self._cpp_unit(module_qn))
+                if named and qn in paths and paths[qn].with_suffix("") == named
+            ]
+            roots = map(self._cached_module_root, files)
+            own = frozenset(
+                space for root in roots if root for space in defining_namespaces(root)
+            )
+            self._cpp_defining[module_qn] = own
+        return own
 
     def _cpp_dealiased(self, written: str, module_qn: str) -> str:
         """What the alias `written` stands for, unless it is no alias here.
@@ -1011,7 +1039,7 @@ class CallResolver:
         unit = self._cpp_unit(module_qn)
         is_class = any(
             module_qn_for_entity(qn, paths) in unit
-            and self._cpp_can_name(qn, written, module_qn)
+            and self._cpp_space_of(qn, written) in self._cpp_reachable(module_qn)
             for qn in self._cpp_classes_ending(written)
         )
         return written if is_class else spelling
@@ -1193,6 +1221,7 @@ class CallResolver:
         self._c_unit_reach_cache.clear()
         self._cpp_headers.clear()
         self._cpp_namespaces.clear()
+        self._cpp_defining.clear()
         self._cpp_included = None
         self._cpp_header_names.clear()
         self._cpp_macros = None
@@ -2629,6 +2658,29 @@ class CallResolver:
             return classes[0] if len(classes) == 1 and not callees else None
         return self._cpp_agreed_result(callees, takes) if callees else None
 
+    def cpp_unaliased_wrapper(self, type_name: str) -> str | None:
+        """The standard wrapper a type is the project's own name for.
+
+        `Types` is a `std::vector<Type>` after `using Types = std::vector<Type*>;`
+        and `Ptr<Node>` a `std::shared_ptr<Node>` after `template <class T>
+        using Ptr = std::shared_ptr<T>;`. None for a `Ptr` recorded without its
+        argument. Any other type is its own name, without arguments.
+        """
+        name, _, held = type_name.partition(cs.CHAR_ANGLE_OPEN)
+        if name.startswith(cs.CPP_STD_NAMESPACE + cs.SEPARATOR_DOT):
+            return type_name
+        leaf = name.rpartition(cs.SEPARATOR_DOT)[2]
+        wrapper = self.type_aliases.get(f"{cs.CPP_WRAPPER_ALIAS_PREFIX}{leaf}")
+        if wrapper is None or any(
+            # Another file's alias may share the name of a class.
+            self.function_registry[qn] == NodeType.CLASS
+            for qn in self.function_registry.find_ending_with(leaf)
+        ):
+            return name
+        if cs.CHAR_ANGLE_OPEN in wrapper:
+            return wrapper
+        return f"{wrapper}<{held}" if held else None
+
     def cpp_projected_member(
         self, type_name: str, name: str, module_qn: str
     ) -> tuple[str, str] | None:
@@ -2670,15 +2722,16 @@ class CallResolver:
         if this_class:
             definers = self._cpp_member_definers(this_class, name)
             return self._cpp_unique_member_method(definers, name)
-        methods = [
-            qn
+        # The overloads of one class are one method to look up.
+        methods = {
+            qn_markers.natural_qn(qn)
             for qn in self._trie_candidates(name, module_qn, point)
             if self.function_registry[qn] == cs.NodeLabel.METHOD
-        ]
+        }
         if len(methods) != 1:
             return None
         self.last_resolution = cs.EdgeResolution.HEURISTIC
-        return cs.NodeLabel.METHOD, methods[0]
+        return cs.NodeLabel.METHOD, methods.pop()
 
     def cpp_stored_target(self, suffix: str, module_qn: str) -> str | None:
         """Resolve the written owner of a stored C++ function pointer."""

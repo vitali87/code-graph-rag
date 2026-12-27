@@ -37,6 +37,10 @@ class ReceiverLookup(Protocol):
     def indexed(self, collection: str, base: Node) -> str | None:
         """What `base[i]` is, a `collection` that is no standard container."""
 
+    def unaliased(self, type_name: str | None) -> str | None:
+        """The standard wrapper a type is the project's own name for, or the
+        type itself. None when the name does not say what the wrapper holds."""
+
 
 def element_type(type_name: str | None, containers: frozenset[str]) -> str | None:
     if type_name:
@@ -46,12 +50,25 @@ def element_type(type_name: str | None, containers: frozenset[str]) -> str | Non
     return None
 
 
+def held_element(
+    type_name: str | None, wrappers: frozenset[str], lookup: ReceiverLookup
+) -> str | None:
+    """What a type holds when it is one of the standard `wrappers`."""
+    return lookup.unaliased(element_type(type_name, wrappers))
+
+
 def expression_type(
     expr: Node | None, types: NameTypes, lookup: ReceiverLookup, depth: int = 0
 ) -> str | None:
     """The type of a name, a member, or what a call returns."""
     if expr is None or depth >= cs.MAX_RECEIVER_CHAIN_HOPS:
         return None
+    return lookup.unaliased(_written_type(expr, types, lookup, depth))
+
+
+def _written_type(
+    expr: Node, types: NameTypes, lookup: ReceiverLookup, depth: int
+) -> str | None:
     match expr.type:
         case cs.TS_IDENTIFIER:
             return types.get(safe_decode_text(expr) or "")
@@ -66,12 +83,29 @@ def expression_type(
             operand = expression_type(
                 expr.child_by_field_name(cs.TS_FIELD_ARGUMENT), types, lookup, depth + 1
             )
-            return element_type(operand, cs.CPP_STD_INDIRECT) or operand
+            return held_element(operand, cs.CPP_STD_INDIRECT, lookup) or operand
         case cs.TS_CPP_CALL_EXPRESSION:
             return _call_type(expr, types, lookup, depth)
         case cs.TS_CPP_FIELD_EXPRESSION:
             return _member_type(expr, types, lookup, depth)
+        case cs.TS_CPP_SUBSCRIPT_EXPRESSION:
+            return _indexed_type(expr, types, lookup, depth)
+        case cs.TS_CPP_ASSIGNMENT_EXPRESSION:
+            return expression_type(
+                expr.child_by_field_name(cs.FIELD_LEFT), types, lookup, depth + 1
+            )
     return None
+
+
+def _indexed_type(
+    expr: Node, types: NameTypes, lookup: ReceiverLookup, depth: int
+) -> str | None:
+    base = expr.child_by_field_name(cs.TS_FIELD_ARGUMENT)
+    collection = expression_type(base, types, lookup, depth + 1)
+    result = element_type(collection, cs.CPP_STD_INDEXED)
+    if result is None and collection and base is not None:
+        return lookup.indexed(collection, base)
+    return result
 
 
 def _call_type(
@@ -85,7 +119,9 @@ def _call_type(
     if func.type == cs.TS_IDENTIFIER and safe_decode_text(func) in types:
         # A call through a local can hide a same-named factory.
         return None
-    return utils.std_receiver_type(func) or lookup.factory(call)
+    return (
+        utils.cast_type(func) or utils.std_receiver_type(func) or lookup.factory(call)
+    )
 
 
 def _method_result(
@@ -100,12 +136,16 @@ def _method_result(
     obj = expression_type(base, types, lookup, depth + 1)
     if obj is None:
         return None
-    payload = element_type(obj, cs.CPP_STD_INDIRECT)
+    payload = held_element(obj, cs.CPP_STD_INDIRECT, lookup)
     if payload and safe_decode_text(func.child_by_field_name(cs.FIELD_OPERATOR)) == (
         cs.CPP_MEMBER_ARROW
     ):
         # `p->get()` calls the payload's own `get`, `p.get()` the wrapper's.
         return lookup.method(payload, method, call)
+    if method in cs.CPP_STD_ELEMENT_ACCESSORS and (
+        element := element_type(obj, cs.CPP_STD_INDEXED)
+    ):
+        return element
     if method in _ACCESSORS and cs.CHAR_ANGLE_OPEN in obj:
         return _accessor_result(obj, method)
     return lookup.method(obj, method, call)
@@ -132,7 +172,8 @@ def _member_type(
         # A parameter or a local hides `item`, never `this->item`.
         return lookup.field(None, field)
     if owner := expression_type(base, types, lookup, depth + 1):
-        return lookup.field(element_type(owner, cs.CPP_STD_INDIRECT) or owner, field)
+        payload = held_element(owner, cs.CPP_STD_INDIRECT, lookup)
+        return lookup.field(payload or owner, field)
     return None
 
 
@@ -147,7 +188,7 @@ def projected_receiver(
         safe_decode_text(member.child_by_field_name(cs.FIELD_OPERATOR))
         == cs.CPP_MEMBER_ARROW
     ):
-        if payload := element_type(result, cs.CPP_STD_INDIRECT):
+        if payload := held_element(result, cs.CPP_STD_INDIRECT, lookup):
             return payload
     # Plain locals still take the usual typed receiver path. Do not
     # dispatch wrapper methods like p.reset() on the payload.
@@ -158,21 +199,18 @@ def _receiver_result(
     expr: Node, types: NameTypes, lookup: ReceiverLookup
 ) -> str | None:
     if expr.type == cs.TS_CPP_FIELD_EXPRESSION:
-        return _member_type(expr, types, lookup)
-    if expr.type == cs.TS_CPP_SUBSCRIPT_EXPRESSION:
-        base = expr.child_by_field_name(cs.TS_FIELD_ARGUMENT)
-        collection = expression_type(base, types, lookup)
-        result = element_type(collection, cs.CPP_STD_RANGES)
-        if result is None and collection and base is not None:
-            return lookup.indexed(collection, base)
-        return result
+        return lookup.unaliased(_member_type(expr, types, lookup))
     result = expression_type(expr, types, lookup)
     if expr.type != cs.TS_CPP_CALL_EXPRESSION or element_type(
         result, cs.CPP_STD_INDIRECT
     ):
         return result
     # A bare factory may be inherited or shadowed. Keep the normal chain
-    # lookup for its non-wrapper return type.
+    # lookup for its non-wrapper return type. `Widget().draw()` builds its
+    # class, and a cast names it.
     func = expr.child_by_field_name(cs.FIELD_FUNCTION)
-    accessor = func is not None and func.type == cs.TS_CPP_FIELD_EXPRESSION
-    return result if accessor else None
+    if func is None or result is None:
+        return None
+    built = result.rpartition(cs.SEPARATOR_DOT)[2] == safe_decode_text(func)
+    named = func.type == cs.TS_CPP_FIELD_EXPRESSION or utils.cast_type(func)
+    return result if built or named else None

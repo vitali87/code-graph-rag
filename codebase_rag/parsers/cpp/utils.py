@@ -674,7 +674,8 @@ def new_expression_class_path(type_node: Node) -> str | None:
 
 
 def std_receiver_type(node: Node, depth: int = 0) -> str | None:
-    """Retain a standard wrapper's first type argument, including nested pointers."""
+    """Retain what a standard wrapper holds, including nested pointers: its
+    first type argument, or the type a map maps to."""
     if (
         depth >= cs.MAX_RECEIVER_CHAIN_HOPS
         or node.type != cs.CppNodeType.QUALIFIED_IDENTIFIER
@@ -689,15 +690,44 @@ def std_receiver_type(node: Node, depth: int = 0) -> str | None:
     outer = cs.CPP_STD_FACTORIES.get(outer, outer)
     if outer not in cs.CPP_STD_RECEIVERS:
         return None
-    args = template.child_by_field_name(cs.FIELD_ARGUMENTS)
-    if args is None or not args.named_child_count:
-        return None
-    first = args.named_children[0]
-    inner = first.child_by_field_name(cs.FIELD_TYPE)
-    if inner is None or first.type != cs.CppNodeType.TYPE_DESCRIPTOR:
-        return None
-    element = std_receiver_type(inner, depth + 1) or _return_type_path(inner)
+    element = _type_argument(template, int(outer in cs.CPP_STD_MAPS), depth + 1)
     return f"{outer}<{element}>" if element else None
+
+
+def _type_argument(template: Node, position: int, depth: int = 0) -> str | None:
+    # The class, or the standard wrapper, a template is given at `position`.
+    args = template.child_by_field_name(cs.FIELD_ARGUMENTS)
+    if args is None or args.named_child_count <= position:
+        return None
+    given = args.named_children[position]
+    inner = given.child_by_field_name(cs.FIELD_TYPE)
+    if inner is None or given.type != cs.CppNodeType.TYPE_DESCRIPTOR:
+        return None
+    return held_type(inner, depth)
+
+
+def held_type(node: Node, depth: int = 0) -> str | None:
+    """A type with what it wraps: `std::vector<Node*>` and `Ptr<Node>`, which
+    may be the project's own name for a standard wrapper, both keep `Node`."""
+    if written := std_receiver_type(node, depth):
+        return written
+    if (path := _return_type_path(node)) is None:
+        return None
+    if depth >= cs.MAX_RECEIVER_CHAIN_HOPS or node.type != cs.CppNodeType.TEMPLATE_TYPE:
+        return path
+    held = _type_argument(node, 0, depth + 1)
+    return f"{path}<{held}>" if held else path
+
+
+def cast_type(func: Node) -> str | None:
+    """What `dynamic_cast<T const*>` or `std::get_if<T>` is called to return."""
+    template: Node | None = func
+    if func.type == cs.CppNodeType.QUALIFIED_IDENTIFIER:
+        template = func.child_by_field_name(cs.FIELD_NAME)
+    if template is None or template.type != cs.TS_CPP_TEMPLATE_FUNCTION:
+        return None
+    name = (safe_decode_text(func) or "").partition(cs.CHAR_ANGLE_OPEN)[0]
+    return _type_argument(template, 0) if name.strip() in cs.CPP_CASTS else None
 
 
 def extract_return_type_name(func_node: Node) -> str | None:

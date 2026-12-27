@@ -111,13 +111,8 @@ def namespace_bindings(root: Node) -> tuple[NamespaceBinding, ...]:
     return tuple(found)
 
 
-def reachable_namespaces(root: Node) -> frozenset[str]:
-    """The namespaces whose types the file can write without a qualifier.
-
-    Those are the global one, each one the file opens with those around it,
-    and each one a using-directive brings in.
-    """
-    found: set[_Path] = {()}
+def _opened(root: Node) -> Iterator[tuple[_Path, Node | None]]:
+    """Each namespace the file opens, and the block that holds its members."""
     pending = [root]
     while pending:
         node = pending.pop()
@@ -126,10 +121,41 @@ def reachable_namespaces(root: Node) -> frozenset[str]:
                 pending.extend(node.named_children)
             continue
         name = safe_decode_text(node.child_by_field_name(cs.FIELD_NAME)) or ""
-        opened = (*extract_namespace_path(node), *_split(name))
-        found.update(opened[:depth] for depth in range(1, len(opened) + 1))
-        if body := node.child_by_field_name(cs.FIELD_BODY):
+        body = node.child_by_field_name(cs.FIELD_BODY)
+        yield (*extract_namespace_path(node), *_split(name)), body
+        if body:
             pending.extend(body.named_children)
+
+
+def _only_announces(member: Node) -> bool:
+    # `class Item;` names a class that another file defines.
+    if member.type in (cs.TS_COMMENT, cs.CppNodeType.NAMESPACE_DEFINITION):
+        return True
+    if member.type == cs.CppNodeType.TEMPLATE_DECLARATION and member.named_children:
+        member = member.named_children[-1]
+    return member.type in cs.CPP_COMPOUND_TYPES and (
+        member.child_by_field_name(cs.FIELD_BODY) is None
+    )
+
+
+def defining_namespaces(root: Node) -> frozenset[str]:
+    """The namespaces the file adds members of its own to."""
+    return frozenset(
+        _joined(path)
+        for path, body in _opened(root)
+        if path and body and not all(map(_only_announces, body.named_children))
+    )
+
+
+def reachable_namespaces(root: Node) -> frozenset[str]:
+    """The namespaces whose types the file can write without a qualifier.
+
+    Those are the global one, each one the file opens with those around it,
+    and each one a using-directive brings in.
+    """
+    found: set[_Path] = {()}
+    for opened, _ in _opened(root):
+        found.update(opened[:depth] for depth in range(1, len(opened) + 1))
     for directive in _file_bindings(root).get(None, ()):
         # `using namespace b;` inside `a` may name `a::b` or `b`.
         absolute = directive.target.startswith(cs.SEPARATOR_DOUBLE_COLON)

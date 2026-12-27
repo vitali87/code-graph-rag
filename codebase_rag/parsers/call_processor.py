@@ -1010,6 +1010,9 @@ class _CppReceivers:
             collection, operator, self.module_qn, lambda _: True
         )
 
+    def unaliased(self, type_name: str | None) -> str | None:
+        return type_name and self.resolver.cpp_unaliased_wrapper(type_name)
+
 
 def _dart_scope_span(decl: Node, walk_root: Node) -> tuple[int, int]:
     # The byte span a declaration shadows: its nearest enclosing scope, with
