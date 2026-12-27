@@ -47,3 +47,8 @@ GROUP = re.compile(r"\([^/()]+\)")
 PARAMETER = re.compile(r"\[([\w-]+)(?:=[\w-]+)?\]")
 CATCH_ALL = re.compile(r"\[\.\.\.([\w-]+)\]")
 OPTIONAL_CATCH_ALL = re.compile(r"\[\[\.\.\.([\w-]+)\]\]")
+OPTIONAL_PARAMETER = re.compile(r"\[\[([\w-]+)(?:=[\w-]+)?\]\]")
+MAX_ROUTE_VARIANTS = 64
+ROUTE_CONFIGS = frozenset(
+    framework + suffix for framework in Framework for suffix in CONFIG_SUFFIXES
+)

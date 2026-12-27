@@ -108,6 +108,7 @@ def _base_path(config: Path, parser: Parser | None) -> str:
 class _Route:
     path: str
     methods: Mapping[str, tuple[str, ...]]
+    alternatives: tuple[str, ...] = ()
 
 
 _VERBS = {verb: (verb,) for verb in _HTTP_METHODS}
@@ -126,6 +127,26 @@ def _path(parts: tuple[str, ...]) -> str:
     return "/" + "/".join(
         _segment(part) for part in parts if not fr.GROUP.fullmatch(part)
     )
+
+
+def is_route_config(path: Path) -> bool:
+    return path.name == cs.DEP_FILE_PACKAGE_JSON or path.name in fr.ROUTE_CONFIGS
+
+
+def _svelte_route(parts: tuple[str, ...]) -> _Route | None:
+    # Emit both paths for an optional directory. Keep nested optionals
+    # from multiplying endpoint registrations without bound.
+    paths = [""]
+    for part in parts:
+        if fr.GROUP.fullmatch(part):
+            continue
+        if optional := fr.OPTIONAL_PARAMETER.fullmatch(part):
+            if len(paths) * 2 > fr.MAX_ROUTE_VARIANTS:
+                return None
+            paths += [path + "/{" + optional[1] + "}" for path in paths]
+        else:
+            paths = [path + "/" + _segment(part) for path in paths]
+    return _Route(paths[0] or "/", _VERBS, tuple(paths[1:]))
 
 
 def _remix(parts: tuple[str, ...]) -> _Route | None:
@@ -196,7 +217,7 @@ class FileRoutes:
                     return _Route(prefix + _path(_index(parts[i + 1 :])), _DEFAULT)
             if pair == fr.SVELTE_ROUTES and parts[-1] == fr.SVELTE_SERVER:
                 if self._prefix(root, Framework.SVELTE) is not None:
-                    return _Route(_path(parts[i + 2 : -1]), _VERBS)
+                    return _svelte_route(parts[i + 2 : -1])
             if pair == fr.NUXT_ROUTES and i + 2 < len(parts):
                 if self._prefix(root, Framework.NUXT) is not None:
                     return _nitro(parts[i + 1 :])
@@ -223,9 +244,10 @@ class FileRoutes:
         ):
             return []
         return [
-            RouteRegistration(method, route.path, name, "", start)
+            RouteRegistration(method, template, name, "", start)
             for export, name, start in _exports(root)
             for method in route.methods.get(export, ())
+            for template in (route.path, *route.alternatives)
         ]
 
 

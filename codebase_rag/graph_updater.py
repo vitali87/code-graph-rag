@@ -143,7 +143,7 @@ from .parsers.field_nodes import (
     add_callable_fields,
     drop_callable_fields,
 )
-from .parsers.file_routes import FileRoutes
+from .parsers.file_routes import FileRoutes, is_route_config
 from .parsers.flow_access import PriorResourceFlow
 from .parsers.frontends import (
     EMITTING_FRONTENDS,
@@ -16545,6 +16545,7 @@ class GraphUpdater:
         *,
         refresh_php: bool,
         prefetched_php_paths: list[tuple[str, Path]] | None = None,
+        config_changed: bool = False,
     ) -> None:
         # The deferred definition-level stages run() applies after Pass 2
         # (C/C++ macros and includes, containment, forward declarations,
@@ -16580,8 +16581,10 @@ class GraphUpdater:
             if module_path in reparsed_paths
         }
         self._emit_pending_endpoints(only=touched_modules)
+        # A config or dependency change can add, move or drop endpoints
+        # on unchanged files. Include deletions in the invalidation.
         self._emit_route_call_endpoints(
-            only=touched_modules,
+            only=None if config_changed else touched_modules,
             refresh_php=refresh_php,
             prefetched_php_paths=prefetched_php_paths,
         )
@@ -17070,6 +17073,7 @@ class GraphUpdater:
                 captured,
                 refresh_php=any(key.endswith(cs.EXT_PHP) for key in (*reparse, *gone)),
                 prefetched_php_paths=prefetched_php_paths,
+                config_changed=any(is_route_config(Path(key)) for key in all_keys),
             )
         finally:
             self._reingest_rows_then_trace_edges(captured_trace, gone.keys())
