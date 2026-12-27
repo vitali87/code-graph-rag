@@ -1720,7 +1720,9 @@ def _offered_names(node: Node, language: cs.SupportedLanguage) -> set[str]:
         # in another source root, even though every simple name stayed.
         names = _definition_names(node)
         package = java_utils.declared_package(parent)
-        return names | {java_utils.package_member(package, name) for name in names}
+        return names | {
+            java_utils.package_member_key(package, name) for name in names
+        }
     return _definition_names(node)
 
 

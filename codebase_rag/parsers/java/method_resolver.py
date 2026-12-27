@@ -34,6 +34,7 @@ from .utils import (
     java_written_supertype_count,
     method_reference_receiver_text,
     package_member,
+    package_member_key,
 )
 
 if TYPE_CHECKING:
@@ -1874,7 +1875,11 @@ class JavaMethodResolverMixin:
             if self.function_registry.get(qn) not in _JAVA_TYPE_NODE_TYPES:
                 continue
             owner = module_qn_for_entity(qn, self.module_qn_to_file_path)
-            if not owner or qn != f"{owner}{cs.SEPARATOR_DOT}{type_name}":
+            if (
+                not owner
+                or qn != f"{owner}{cs.SEPARATOR_DOT}{type_name}"
+                or self.module_qn_to_file_path[owner].suffix != cs.EXT_JAVA
+            ):
                 continue
             if self._declared_java_package(owner) != self._declared_java_package(
                 module_qn
@@ -1889,7 +1894,7 @@ class JavaMethodResolverMixin:
             # simple name. Wait for that declaration as well as the callee.
             self.import_processor.note_unresolved(
                 module_qn,
-                package_member(self._declared_java_package(module_qn), type_name),
+                package_member_key(self._declared_java_package(module_qn), type_name),
             )
         return found
 

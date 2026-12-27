@@ -65,6 +65,13 @@ def package_member(package: str, name: str) -> str:
     return f"{package}{cs.SEPARATOR_DOT}{name}" if package else name
 
 
+def package_member_key(package: str, name: str) -> str:
+    """What a file waiting for a type of its package waits on. The default
+    package's key starts with a dot, so it is no simple name: a file that
+    already declared `Helper` still offers it when its package goes."""
+    return f"{package}{cs.SEPARATOR_DOT}{name}"
+
+
 def _extract_superclass(class_node: ASTNode) -> str | None:
     superclass_node = class_node.child_by_field_name(cs.TS_FIELD_SUPERCLASS)
     if not superclass_node:
