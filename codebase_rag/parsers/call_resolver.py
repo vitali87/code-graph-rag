@@ -6150,23 +6150,7 @@ class CallResolver:
         """`in_view`: a class the call site's receiver is declared as, in view
         for that call as an imported one is (issue #3276)."""
         method_name = call_name.rsplit(cs.SEPARATOR_DOT, 1)[-1]
-        candidates: list[str] = []
-        for qn in self.function_registry.find_ending_with(method_name):
-            parent_qn, sep, leaf = qn.rpartition(cs.SEPARATOR_DOT)
-            if not sep or leaf != method_name:
-                continue
-            # Member-like: the parent is itself a registered node (a class, a
-            # prototype constructor Function, an object scope); a free
-            # function's parent is a module, which is never in the registry.
-            if parent_qn not in self.function_registry:
-                continue
-            # Only a receiver declared with this type (or a subtype) can
-            # use a signature. An unrelated object may have the same key.
-            if self._ts_type_signature(qn) and (
-                in_view is None or parent_qn not in self._mro(in_view)
-            ):
-                continue
-            candidates.append(qn)
+        candidates = self._js_member_candidates(method_name, in_view)
         # Only candidates VISIBLE to the calling module count: parent module
         # imported here or defined here (express's tryRender imports ./view, so
         # View.render qualifies; an unrelated example's GithubView.render does
@@ -6211,6 +6195,26 @@ class CallResolver:
         if len(visible) == 1:
             return self.function_registry[visible[0]], visible[0]
         return None
+
+    def _js_member_candidates(self, method_name: str, in_view: str | None) -> list[str]:
+        candidates: list[str] = []
+        for qn in self.function_registry.find_ending_with(method_name):
+            parent_qn, sep, leaf = qn.rpartition(cs.SEPARATOR_DOT)
+            if not sep or leaf != method_name:
+                continue
+            # Member-like: the parent is itself a registered node (a class, a
+            # prototype constructor Function, an object scope); a free
+            # function's parent is a module, which is never in the registry.
+            if parent_qn not in self.function_registry:
+                continue
+            # Only a receiver declared with this type (or a subtype) can
+            # use a signature. An unrelated object may have the same key.
+            if self._ts_type_signature(qn) and (
+                in_view is None or parent_qn not in self._mro(in_view)
+            ):
+                continue
+            candidates.append(qn)
+        return candidates
 
     def _ts_type_signature(self, qn: str) -> bool:
         return (
@@ -10393,12 +10397,16 @@ class CallResolver:
         imports = self.import_processor.import_mapping.get(module_qn, {})
         # A known receiver's method set has already answered, including an
         # ambiguous promotion: a namesake must not answer in its place.
-        owner = local_var_types and self._field_receiver_qn(
-            call_name.split(cs.SEPARATOR_DOT),
-            imports,
-            module_qn,
-            local_var_types,
-            cs.SupportedLanguage.GO,
+        owner = (
+            self._field_receiver_qn(
+                call_name.split(cs.SEPARATOR_DOT),
+                imports,
+                module_qn,
+                local_var_types,
+                cs.SupportedLanguage.GO,
+            )
+            if local_var_types
+            else None
         )
         if owner and self.function_registry.get(owner) == NodeType.CLASS:
             return []
@@ -10848,13 +10856,7 @@ class CallResolver:
     ) -> tuple[str, str] | None:
         object_name, method_name = parts
         call_name = f"{object_name}{separator}{method_name}"
-        if language == cs.SupportedLanguage.GO and object_name in (
-            local_var_types or {}
-        ):
-            # A local receiver hides a package imported under its name.
-            import_map = {
-                key: value for key, value in import_map.items() if key != object_name
-            }
+        import_map = _imports_beside(object_name, import_map, local_var_types, language)
         # `Type::f()` with `Type` imported from an external crate calls that
         # crate's function; the import probe below would resolve the raw
         # path by its last segment to a same-named first-party type, and the
@@ -15386,6 +15388,23 @@ def _py_import_bound_names(stmt: ast.Import | ast.ImportFrom) -> set[str]:
     if isinstance(stmt, ast.Import):
         return {a.asname or a.name.split(cs.SEPARATOR_DOT)[0] for a in stmt.names}
     return {a.asname or a.name for a in stmt.names if a.name != cs.GLOB_ALL}
+
+
+def _imports_beside(
+    receiver: str,
+    import_map: dict[str, str],
+    local_var_types: dict[str, str] | None,
+    language: cs.SupportedLanguage | None,
+) -> dict[str, str]:
+    """A file's imports without the package a Go local named `receiver`
+    hides."""
+    if (
+        language != cs.SupportedLanguage.GO
+        or receiver not in (local_var_types or {})
+        or receiver not in import_map
+    ):
+        return import_map
+    return {key: value for key, value in import_map.items() if key != receiver}
 
 
 def _py_arg_names(args: ast.arguments) -> set[str]:

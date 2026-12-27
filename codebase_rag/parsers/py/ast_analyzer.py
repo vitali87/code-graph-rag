@@ -1653,7 +1653,11 @@ class PythonAstAnalyzerMixin(_AstBase):
 
     @abstractmethod
     def _infer_method_call_return_type(
-        self, method_qn: str, module_qn: str, local_var_types: dict[str, str] | None
+        self,
+        method_qn: str,
+        module_qn: str,
+        local_var_types: dict[str, str] | None,
+        scope: Node | None = None,
     ) -> str | None: ...
 
     @abstractmethod

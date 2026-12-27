@@ -886,6 +886,16 @@ def go_instantiated_callee(call: Node) -> Node | None:
     return go_instantiated_value(call.child_by_field_name(cs.FIELD_FUNCTION))
 
 
+def _csharp_member_name(access: Node) -> Node | None:
+    if access.type == cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
+        return access.child_by_field_name(cs.FIELD_NAME)
+    # `x?.M`: the name stands in the binding after the operator.
+    for child in access.children:
+        if child.type == cs.TS_CSHARP_MEMBER_BINDING_EXPRESSION:
+            return child.child_by_field_name(cs.FIELD_NAME)
+    return None
+
+
 def member_call_name(node: Node) -> Node | None:
     """The method name a member call invokes, or None for any other call."""
     # Java `method_invocation` / PHP `member_call_expression`: the call
@@ -906,18 +916,11 @@ def member_call_name(node: Node) -> Node | None:
         func = func.child_by_field_name(cs.FIELD_FUNCTION)
     if func is None:
         return None
-    if func.type == cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
-        return func.child_by_field_name(cs.FIELD_NAME)
-    if func.type == cs.TS_CSHARP_CONDITIONAL_ACCESS_EXPRESSION:
-        binding = next(
-            (
-                c
-                for c in func.children
-                if c.type == cs.TS_CSHARP_MEMBER_BINDING_EXPRESSION
-            ),
-            None,
-        )
-        return binding.child_by_field_name(cs.FIELD_NAME) if binding else None
+    if func.type in (
+        cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION,
+        cs.TS_CSHARP_CONDITIONAL_ACCESS_EXPRESSION,
+    ):
+        return _csharp_member_name(func)
     for field in _MEMBER_NAME_FIELDS:
         if (member := func.child_by_field_name(field)) is not None:
             return member

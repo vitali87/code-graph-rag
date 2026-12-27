@@ -71,30 +71,9 @@ def prototype_link(node: Node, imports: dict[str, str]) -> tuple[Node, Node] | N
     child: Node | None = None
     base: Node | None = None
     if node.type == cs.TS_JS_ASSIGNMENT_EXPRESSION:
-        left = node.child_by_field_name(cs.FIELD_LEFT)
-        right = node.child_by_field_name(cs.FIELD_RIGHT)
-        if right is None:
-            return None
-        if target := _receiver(left, "__proto__"):
-            child = _receiver(target, cs.JS_PROTOTYPE_KEYWORD)
-            base = _receiver(right, cs.JS_PROTOTYPE_KEYWORD)
-        else:
-            child = _receiver(left, cs.JS_PROTOTYPE_KEYWORD)
-            if right.type == cs.TS_NEW_EXPRESSION:
-                base = right.child_by_field_name(cs.FIELD_CONSTRUCTOR)
-            elif _object_call(right, "create") and (args := _arguments(right)):
-                base = _receiver(args[0], cs.JS_PROTOTYPE_KEYWORD)
+        child, base = _assigned_link(node)
     elif node.type == cs.TS_CALL_EXPRESSION:
-        args = _arguments(node)
-        if len(args) != 2:
-            return None
-        if _object_call(node, "setPrototypeOf"):
-            child = _receiver(args[0], cs.JS_PROTOTYPE_KEYWORD)
-            base = _receiver(args[1], cs.JS_PROTOTYPE_KEYWORD)
-        elif (
-            owner := _receiver(node.child_by_field_name(cs.FIELD_FUNCTION), "inherits")
-        ) and _util_loader(owner, imports):
-            child, base = args
+        child, base = _called_link(node, imports)
     if (
         child is None
         or child.type != cs.TS_IDENTIFIER
@@ -102,6 +81,46 @@ def prototype_link(node: Node, imports: dict[str, str]) -> tuple[Node, Node] | N
         or base.type not in (cs.TS_IDENTIFIER, cs.TS_MEMBER_EXPRESSION)
     ):
         return None
+    return child, base
+
+
+def _assigned_link(assignment: Node) -> tuple[Node | None, Node | None]:
+    """`C.prototype = Object.create(B.prototype)` or `= new B()`, and
+    `C.prototype.__proto__ = B.prototype`."""
+    left = assignment.child_by_field_name(cs.FIELD_LEFT)
+    right = assignment.child_by_field_name(cs.FIELD_RIGHT)
+    if right is None:
+        return None, None
+    if target := _receiver(left, "__proto__"):
+        return (
+            _receiver(target, cs.JS_PROTOTYPE_KEYWORD),
+            _receiver(right, cs.JS_PROTOTYPE_KEYWORD),
+        )
+    child = _receiver(left, cs.JS_PROTOTYPE_KEYWORD)
+    if right.type == cs.TS_NEW_EXPRESSION:
+        return child, right.child_by_field_name(cs.FIELD_CONSTRUCTOR)
+    if _object_call(right, "create") and (args := _arguments(right)):
+        return child, _receiver(args[0], cs.JS_PROTOTYPE_KEYWORD)
+    return child, None
+
+
+def _called_link(
+    call: Node, imports: dict[str, str]
+) -> tuple[Node | None, Node | None]:
+    """`Object.setPrototypeOf(C.prototype, B.prototype)` or
+    `util.inherits(C, B)`."""
+    args = _arguments(call)
+    if len(args) != 2:
+        return None, None
+    child, base = args
+    if _object_call(call, "setPrototypeOf"):
+        return (
+            _receiver(child, cs.JS_PROTOTYPE_KEYWORD),
+            _receiver(base, cs.JS_PROTOTYPE_KEYWORD),
+        )
+    owner = _receiver(call.child_by_field_name(cs.FIELD_FUNCTION), "inherits")
+    if owner is None or not _util_loader(owner, imports):
+        return None, None
     return child, base
 
 
@@ -113,13 +132,15 @@ def _declared(holder: Node) -> dict[str, Node | None]:
                 names[name] = child if child.type in _FUNCTION_DECLARATIONS else None
         elif child.type in (cs.TS_LEXICAL_DECLARATION, cs.TS_VARIABLE_DECLARATION):
             for declarator in child.named_children:
-                value = declarator.child_by_field_name(cs.FIELD_VALUE)
-                for name in js_ts_pattern_names(
-                    declarator.child_by_field_name(cs.FIELD_NAME)
-                ):
-                    function = value is not None and value.type in _FUNCTION_VALUES
-                    names[name] = value if function else None
+                names.update(_declarator_names(declarator))
     return names
+
+
+def _declarator_names(declarator: Node) -> dict[str, Node | None]:
+    value = declarator.child_by_field_name(cs.FIELD_VALUE)
+    function = value is not None and value.type in _FUNCTION_VALUES
+    names = js_ts_pattern_names(declarator.child_by_field_name(cs.FIELD_NAME))
+    return dict.fromkeys(names, value if function else None)
 
 
 @lru_cache(maxsize=_BLOCK_CACHE_SIZE)

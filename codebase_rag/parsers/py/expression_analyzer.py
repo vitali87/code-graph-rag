@@ -367,35 +367,40 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
                 return self._infer_free_function_return_type(callee, module_qn)
             return None
 
-        # An imported module's free function is declared in that module,
-        # where its return annotation must also be read (#3136).
-        head, dot, member = method_call.partition(cs.SEPARATOR_DOT)
-        if (
-            dot
-            and member.isidentifier()
-            and not (local_var_types and head in local_var_types)
+        head = method_call.partition(cs.SEPARATOR_DOT)[0]
+        if head not in (local_var_types or {}) and (
+            function := self._imported_module_function(method_call, module_qn, scope)
         ):
-            imports = self.import_processor.import_mapping
-            owner = imports.get(module_qn, {}).get(head)
-            if (
-                owner
-                and owner in self.module_qn_to_file_path
-                and not self.own_class_rebinds_import(module_qn, head, scope)
-                and (
-                    scope is None
-                    or head not in self.shadowed_import_names(scope, module_qn)
-                )
-            ):
-                qn = follow_reexports(
-                    f"{owner}{cs.SEPARATOR_DOT}{member}",
-                    imports,
-                    self.function_registry,
-                    self.import_processor.python_star_rules,
-                )
-                if self.function_registry.get(qn) == NodeType.FUNCTION:
-                    return self._get_function_return_type_from_ast(qn)
+            return self._get_function_return_type_from_ast(function)
 
         return self._infer_method_return_type(method_call, module_qn, local_var_types)
+
+    def _imported_module_function(
+        self, call: str, module_qn: str, scope: Node | None
+    ) -> str | None:
+        # An imported module's free function is declared in that module,
+        # where its return annotation must also be read (#3136).
+        head, _, member = call.partition(cs.SEPARATOR_DOT)
+        imports = self.import_processor.import_mapping
+        owner = imports.get(module_qn, {}).get(head)
+        if (
+            not owner
+            or not member.isidentifier()
+            or owner not in self.module_qn_to_file_path
+            or self.own_class_rebinds_import(module_qn, head, scope)
+            or (
+                scope is not None
+                and head in self.shadowed_import_names(scope, module_qn)
+            )
+        ):
+            return None
+        qn = follow_reexports(
+            f"{owner}{cs.SEPARATOR_DOT}{member}",
+            imports,
+            self.function_registry,
+            self.import_processor.python_star_rules,
+        )
+        return qn if self.function_registry.get(qn) == NodeType.FUNCTION else None
 
     def _infer_free_function_return_type(
         self, callee: str, module_qn: str

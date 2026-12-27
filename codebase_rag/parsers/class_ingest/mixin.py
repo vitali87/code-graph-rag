@@ -280,6 +280,27 @@ def _cpp_type_spec(class_node: Node) -> Node | None:
     )
 
 
+def _is_bodyless_cpp_type(type_spec: Node | None) -> bool:
+    return (
+        type_spec is not None
+        and type_spec.type in cs.CPP_TYPE_SPECIFIER_NODE_TYPES
+        and type_spec.child_by_field_name(cs.FIELD_BODY) is None
+    )
+
+
+def _members_node(class_node: Node, named_type: bool) -> Node | None:
+    """The node a type's members stand in."""
+    if named_type and class_node.type == cs.TS_TYPE_ALIAS_DECLARATION:
+        return class_node.child_by_field_name(cs.FIELD_VALUE)
+    body = class_node.child_by_field_name(cs.FIELD_BODY)
+    if body is None and class_node.type == cs.TS_DART_MIXIN_DECLARATION:
+        # mixin_declaration is the one Dart type declaration whose
+        # class_body is a positional child, not a `body` field; without
+        # this fallback a mixin's members silently vanish.
+        return find_child_by_type(class_node, cs.TS_DART_CLASS_BODY)
+    return body
+
+
 def _class_start_point(
     class_node: Node, language: cs.SupportedLanguage
 ) -> tuple[int, int]:
@@ -1232,16 +1253,7 @@ class ClassIngestMixin:
         # name (a C# property, a method) is not, however it was reached.
         target_kinds = bt.base_target_kinds(entry.language)
         if entry.language == cs.SupportedLanguage.SCALA and (
-            (
-                imported := self.import_processor.scala_base_qn(
-                    entry.module_qn,
-                    entry.child_qn,
-                    entry.parent_qn,
-                    entry.base_index,
-                )
-            )
-            is not None
-            and self.function_registry.get(imported) in target_kinds
+            imported := self._scala_imported_base(entry)
         ):
             # Ahead of the registry check: parse time bound the base by name
             # alone when only a package block imports it, and a sibling
@@ -1286,6 +1298,15 @@ class ClassIngestMixin:
         ):
             return resolved, False
         return self._externalize_written_base(raw_name, entry.language)
+
+    def _scala_imported_base(self, entry: DeferredInherit) -> str | None:
+        imported = self.import_processor.scala_base_qn(
+            entry.module_qn, entry.child_qn, entry.parent_qn, entry.base_index
+        )
+        if imported is None:
+            return None
+        kinds = bt.base_target_kinds(entry.language)
+        return imported if self.function_registry.get(imported) in kinds else None
 
     def _resolve_lean_base(self, entry: DeferredInherit) -> tuple[str, bool] | None:
         """A Lean base by scope: the first of the names it can stand for
@@ -1626,12 +1647,7 @@ class ClassIngestMixin:
             return
 
         type_spec = _cpp_type_spec(class_node)
-        if (
-            type_spec is not None
-            and type_spec.type in cs.CPP_TYPE_SPECIFIER_NODE_TYPES
-            and type_spec.child_by_field_name(cs.FIELD_BODY) is None
-            and allow_defer
-        ):
+        if allow_defer and _is_bodyless_cpp_type(type_spec):
             self._defer_forward_declaration(
                 class_node,
                 module_qn,
@@ -1729,12 +1745,6 @@ class ClassIngestMixin:
             file_path,
         )
         self._add_class_field_types_prop(class_qn, class_props)
-        if language == cs.SupportedLanguage.GO and (
-            embedded := self.go_struct_embeds.get(class_qn)
-        ):
-            # Go's base type of an embedded field is T for both T and
-            # *T. Preserve the spelling that identifies its package.
-            class_props[cs.KEY_BASE_TYPES] = list(embedded)
         self.ingestor.ensure_node_batch(node_type, class_props)
         self.function_registry[class_qn] = node_type
         if language == cs.SupportedLanguage.LEAN:
@@ -2149,6 +2159,10 @@ class ClassIngestMixin:
         # a C# interface's properties and a union's fields type a field hop
         # as a class's fields do, and a Rust guard field's inner type
         # (`state: Mutex<State>` -> State) is what a `.lock()` hop reaches.
+        if embedded := self.go_struct_embeds.get(class_qn):
+            # Go's base type of an embedded field is T for both T and
+            # *T. Preserve the spelling that identifies its package.
+            class_props[cs.KEY_BASE_TYPES] = list(embedded)
         if not (fields := self.class_field_types.get(class_qn)):
             return
         guard_inner = self.class_field_guard_inner.get(class_qn, {})
@@ -2685,16 +2699,7 @@ class ClassIngestMixin:
             language in cs.JS_TS_LANGUAGES
             and class_node.type in cs.TS_TYPE_ONLY_EXPORT_DECLARATIONS
         )
-        body_node = class_node.child_by_field_name(
-            cs.FIELD_VALUE
-            if named_type and class_node.type == cs.TS_TYPE_ALIAS_DECLARATION
-            else cs.FIELD_BODY
-        )
-        if body_node is None and class_node.type == cs.TS_DART_MIXIN_DECLARATION:
-            # mixin_declaration is the one Dart type declaration whose
-            # class_body is a positional child, not a `body` field; without
-            # this fallback a mixin's members silently vanish.
-            body_node = find_child_by_type(class_node, cs.TS_DART_CLASS_BODY)
+        body_node = _members_node(class_node, named_type)
         if not body_node:
             return
 

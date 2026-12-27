@@ -469,6 +469,7 @@ if TYPE_CHECKING:
             method_call: str,
             module_qn: str,
             local_var_types: dict[str, str] | None = None,
+            scope: ASTNode | None = None,
         ) -> str | None: ...
 
         def enum_class(self, owner: ASTNode, module_qn: str) -> str | None: ...

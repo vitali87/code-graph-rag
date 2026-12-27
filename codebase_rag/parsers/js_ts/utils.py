@@ -559,15 +559,22 @@ def _value_binding_name(node: Node) -> str | None:
     return safe_decode_text(name_node)
 
 
+def _held_value(func_node: Node) -> tuple[Node, Node | None]:
+    """A function expression with the casts and parentheses around it, and
+    the node that holds them."""
+    value, holder = func_node, func_node.parent
+    while holder is not None and holder.type in _BINDING_WRAPPER_TYPES:
+        value, holder = holder, holder.parent
+    return value, holder
+
+
 def named_expression_binding(node: Node) -> str | None:
     """The public name of a named function stored under a local or member."""
     if node.type not in (cs.TS_FUNCTION_EXPRESSION, cs.TS_GENERATOR_FUNCTION):
         return None
     if node.child_by_field_name(cs.FIELD_NAME) is None:
         return None
-    value, holder = node, node.parent
-    while holder is not None and holder.type in _BINDING_WRAPPER_TYPES:
-        value, holder = holder, holder.parent
+    value, holder = _held_value(node)
     if holder is None or _holds_module_export(holder, value):
         return None
     if holder.type == cs.TS_JS_FIELD_DEFINITION:
@@ -591,9 +598,7 @@ def name_is_body_scoped(func_node: Node) -> bool:
     name_node = func_node.child_by_field_name(cs.FIELD_NAME)
     if name_node is None:
         return False
-    value, holder = func_node, func_node.parent
-    while holder is not None and holder.type in _BINDING_WRAPPER_TYPES:
-        value, holder = holder, holder.parent
+    value, holder = _held_value(func_node)
     if holder is None:
         return True
     # When the definition is registered under its binding, that name is

@@ -82,17 +82,21 @@ def _statement_names(statement: Node) -> Iterator[_Declared]:
                 yield from (_Declared(name, None, []) for name in _bound_names(node))
 
 
+def _fields(declaration: Node) -> Iterator[_Declared]:
+    for names in declaration.named_children:
+        if names.type in cs.DART_FIELD_LIST_TYPES:
+            for entry in names.named_children:
+                parts = entry.named_children
+                name = safe_decode_text(parts[0]) if parts else None
+                yield _Declared(name, declaration, parts)
+
+
 def _members(body: Node) -> Iterator[_Declared]:
     """The fields, getters and methods of a class body, or the functions and
     getters of a file."""
     for member in body.named_children:
         if member.type == cs.TS_DART_DECLARATION:
-            for names in member.named_children:
-                if names.type in cs.DART_FIELD_LIST_TYPES:
-                    for entry in names.named_children:
-                        parts = entry.named_children
-                        name = safe_decode_text(parts[0]) if parts else None
-                        yield _Declared(name, member, parts)
+            yield from _fields(member)
             continue
         if member.type == cs.TS_DART_METHOD_SIGNATURE and member.named_children:
             member = member.named_children[0]
@@ -111,16 +115,24 @@ def _loop_names(parts: Node) -> Iterator[_Declared]:
         yield from _statement_names(child)
 
 
+def _names_before(block: Node, child: Node) -> Iterator[_Declared]:
+    for statement in reversed(block.named_children):
+        if statement.start_byte < child.start_byte:
+            yield from _statement_names(statement)
+
+
+def _loop_names_at(loop: Node, child: Node) -> Iterator[_Declared]:
+    for parts in loop.named_children:
+        if parts.type == cs.TS_DART_FOR_LOOP_PARTS and parts != child:
+            yield from _loop_names(parts)
+
+
 def _names_at(scope: Node, child: Node) -> Iterator[_Declared]:
     """What `scope` binds where its part `child` stands, the last one first."""
     if scope.type == cs.TS_DART_BLOCK:
-        for statement in reversed(scope.named_children):
-            if statement.start_byte < child.start_byte:
-                yield from _statement_names(statement)
+        yield from _names_before(scope, child)
     elif scope.type in (cs.TS_DART_FOR_STATEMENT, cs.TS_DART_FOR_ELEMENT):
-        for parts in scope.named_children:
-            if parts.type == cs.TS_DART_FOR_LOOP_PARTS and parts != child:
-                yield from _loop_names(parts)
+        yield from _loop_names_at(scope, child)
     elif scope.type in _CLOSURES:
         if signature := scope.child_by_field_name(cs.FIELD_PARAMETERS):
             yield from _parameters(signature)
@@ -132,8 +144,8 @@ def _names_at(scope: Node, child: Node) -> Iterator[_Declared]:
         yield from _members(scope)
 
 
-def _nearest(site: Node, name: str, members_only: bool) -> _Declared | None:
-    child, scope = site, site.parent
+def _nearest(site: Node, name: str | None, members_only: bool) -> _Declared | None:
+    child, scope = site, site.parent if name else None
     while scope is not None:
         if not members_only or scope.type == cs.TS_DART_CLASS_BODY:
             names = _members(scope) if members_only else _names_at(scope, child)
@@ -154,7 +166,8 @@ def _member_element(resolver: CallResolver, class_qn: str, member: str) -> str |
         if cls.type != cs.TS_DART_CLASS_DEFINITION or _name(cls) != name:
             continue
         body = cls.child_by_field_name(cs.FIELD_BODY)
-        found = next((d for d in _members(body) if d.name == member), None)
+        members = _members(body) if body is not None else iter(())
+        found = next((d for d in members if d.name == member), None)
         element = _element(found.written) if found and found.written else None
         return resolver.resolve_dart_written_type(element, module) if element else None
     return None
@@ -184,25 +197,32 @@ def _inferred(
     values = parts.children_by_field_name(cs.FIELD_VALUE)
     if len(values) > 1 and _is_call(values[-1]):
         values.pop()
-    if not values or len(values) > 2:
-        return None
-    base = safe_decode_text(values[0])
-    member = _selector_member_name(values[1]) if len(values) == 2 else None
-    if not base or (len(values) == 2 and not member):
-        return None
-    if member and values[0].type != cs.TS_THIS:
-        if values[0].type != cs.TS_DART_IDENTIFIER:
-            return None
-        declared = _nearest(parts, base, False)
-        owner = (declared and _owner(declared)) or locals_.get(base)
-        if not owner:
-            return None
-        qn = resolver.resolve_dart_written_type(owner, module)
-        return _member_element(resolver, qn, member)
-    if not member and values[0].type != cs.TS_DART_IDENTIFIER:
-        return None
-    found = _nearest(parts, member or base, bool(member))
+    match values:
+        case [base] if base.type == cs.TS_DART_IDENTIFIER:
+            return _declared_element(_nearest(parts, safe_decode_text(base), False))
+        case [base, selector] if member := _selector_member_name(selector):
+            if base.type == cs.TS_THIS:
+                return _declared_element(_nearest(parts, member, True))
+            if base.type == cs.TS_DART_IDENTIFIER:
+                name = safe_decode_text(base) or ""
+                declared = _nearest(parts, name, False)
+                owner = (declared and _owner(declared)) or locals_.get(name)
+                return _held_element(resolver, module, owner, member)
+    return None
+
+
+def _declared_element(found: _Declared | None) -> str | None:
     return _element(found.written) if found and found.written else None
+
+
+def _held_element(
+    resolver: CallResolver, module: str, owner: str | None, member: str
+) -> str | None:
+    """The element of a member of the class `owner` names in `module`."""
+    if not owner:
+        return None
+    class_qn = resolver.resolve_dart_written_type(owner, module)
+    return _member_element(resolver, class_qn, member)
 
 
 def _scoped_names(node: Node) -> tuple[Node | None, list[_Declared]]:

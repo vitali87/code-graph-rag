@@ -174,7 +174,8 @@ def test_rename_keeps_type_arguments(
     )
     assert report.applied
     source = (root / "main.go").read_text(encoding="utf-8")
-    assert before not in source and after in source
+    assert before not in source
+    assert after in source
     assert "local[i](8)" in source
     if name == "main.local":
         assert "accept[func(int) int](lookup[int])" in source

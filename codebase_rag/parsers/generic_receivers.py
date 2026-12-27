@@ -361,6 +361,12 @@ def _reader(
     )
 
 
+def _applies_types(body: Node, language: cs.SupportedLanguage) -> bool:
+    # Most bodies have no type application. Avoid another tree walk.
+    marker = b"[" if language == cs.SupportedLanguage.PYTHON else b"<"
+    return marker in (body.text or b"")
+
+
 def caller_generics(
     types: GenericTypes,
     caller: Node,
@@ -377,11 +383,8 @@ def caller_generics(
     for name, annotation in rs.typed_params(caller):
         if receiver := types.receiver(annotation, reader):
             result.bindings[name] = [_Binding(body.start_byte, end, end, receiver)]
-    if not result.bindings:
-        # Most bodies have no type application. Avoid another tree walk.
-        marker = b"[" if language == cs.SupportedLanguage.PYTHON else b"<"
-        if marker not in (body.text or b""):
-            return result
+    if not result.bindings and not _applies_types(body, language):
+        return result
     for local in rs.caller_locals(body, language):
         receiver = target = None
         if local.node is not None:

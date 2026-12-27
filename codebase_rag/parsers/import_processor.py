@@ -598,6 +598,35 @@ def _js_clause_binds(clause: Node) -> bool:
     )
 
 
+def _js_required_member(value: Node) -> tuple[Node, str | None]:
+    """What `require("./shape").Shape` reads its member of, and the member; a
+    value that reads none is itself."""
+    if value.type != cs.TS_MEMBER_EXPRESSION:
+        return value, None
+    member = safe_decode_text(value.child_by_field_name(cs.FIELD_PROPERTY))
+    owner = value.child_by_field_name(cs.FIELD_OBJECT)
+    return (owner, member) if owner is not None and member else (value, None)
+
+
+def _js_required_module(value: Node) -> tuple[Node, str] | None:
+    """The `require` a value calls and the specifier it names."""
+    if value.type != cs.TS_CALL_EXPRESSION:
+        return None
+    loader = value.child_by_field_name(cs.FIELD_FUNCTION)
+    arguments = value.child_by_field_name(cs.FIELD_ARGUMENTS)
+    if (
+        loader is None
+        or arguments is None
+        or loader.type != cs.TS_IDENTIFIER
+        or safe_decode_text(loader) != cs.IMPORT_REQUIRE
+    ):
+        return None
+    for argument in arguments.children:
+        if argument.type == cs.TS_STRING:
+            return loader, safe_decode_with_fallback(argument).strip("'\"")
+    return None
+
+
 def _js_side_effect_call(statement: Node) -> tuple[str, Node | None] | None:
     # (specifier, the `require` callee or None for `import()`) of a statement
     # that is only `require("./db")` or `import("./cache")`, awaited or not;
@@ -8520,22 +8549,7 @@ class ImportProcessor:
         # `if (flag)` or in a function body loads the module as surely as a
         # bound `require` there, which the imports query already reads.
         # Statements binding the result are `_parse_js_require`'s.
-        if language_obj is not None:
-            captures = sorted_captures(
-                get_query_cursor(
-                    get_cached_query(
-                        language_obj,
-                        "(expression_statement [(call_expression) (await_expression) (unary_expression)]) @statement"
-                        " (call_expression function: (import)) @dynamic_import",
-                    )
-                ),
-                root_node,
-            )
-            statements = captures.get("statement", [])
-            for expression in captures.get("dynamic_import", []):
-                self._parse_js_dynamic_import(expression, module_qn)
-        else:
-            statements = root_node.named_children
+        statements = self._js_call_statements(root_node, module_qn, language_obj)
         bindings: LocalBindings | None = None
         for statement in statements:
             if (call := _js_side_effect_call(statement)) is None:
@@ -8562,6 +8576,27 @@ class ImportProcessor:
                 self._record_js_side_effect_import(
                     module_qn, target.module_qn, statement
                 )
+
+    def _js_call_statements(
+        self, root_node: Node, module_qn: str, language_obj: Language | None
+    ) -> list[Node]:
+        """The statements that are only a call, once each `import()` of the
+        file is recorded."""
+        if language_obj is None:
+            return root_node.named_children
+        captures = sorted_captures(
+            get_query_cursor(
+                get_cached_query(
+                    language_obj,
+                    "(expression_statement [(call_expression) (await_expression) (unary_expression)]) @statement"
+                    " (call_expression function: (import)) @dynamic_import",
+                )
+            ),
+            root_node,
+        )
+        for expression in captures.get("dynamic_import", []):
+            self._parse_js_dynamic_import(expression, module_qn)
+        return captures.get("statement", [])
 
     def _parse_js_ts_imports(
         self, captures: dict, module_qn: str, root_node: Node
@@ -9183,39 +9218,16 @@ class ImportProcessor:
             value_node = declarator.child_by_field_name(cs.FIELD_VALUE)
             if name_node is None or value_node is None:
                 continue
-            member: str | None = None
-            if value_node.type == cs.TS_MEMBER_EXPRESSION:
-                # const Local = require("./shape").Shape
-                prop = value_node.child_by_field_name(cs.FIELD_PROPERTY)
-                obj = value_node.child_by_field_name(cs.FIELD_OBJECT)
-                if (
-                    name_node.type != cs.TS_IDENTIFIER
-                    or obj is None
-                    or prop is None
-                    or not (member := safe_decode_text(prop))
-                ):
-                    continue
-                value_node = obj
-            if value_node.type != cs.TS_CALL_EXPRESSION:
+            value_node, member = _js_required_member(value_node)
+            if member and name_node.type != cs.TS_IDENTIFIER:
                 continue
-            func_node = value_node.child_by_field_name(cs.FIELD_FUNCTION)
-            args_node = value_node.child_by_field_name(cs.FIELD_ARGUMENTS)
-            if (
-                func_node is None
-                or args_node is None
-                or func_node.type != cs.TS_IDENTIFIER
-                or safe_decode_text(func_node) != cs.IMPORT_REQUIRE
-            ):
+            if (required := _js_required_module(value_node)) is None:
                 continue
-            arg = next((a for a in args_node.children if a.type == cs.TS_STRING), None)
-            if arg is None:
-                continue
+            loader, specifier = required
             bindings = bindings or LocalBindings(root_node)
-            if (base := bindings.loader_base(func_node)) is None:
+            if (base := bindings.loader_base(loader)) is None:
                 continue
-            specifier = _rebased_js_specifier(
-                safe_decode_with_fallback(arg).strip("'\""), base
-            )
+            specifier = _rebased_js_specifier(specifier, base)
             self._bind_js_require(
                 name_node, specifier, decl_node, current_module, member
             )

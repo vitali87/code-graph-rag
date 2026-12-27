@@ -340,7 +340,7 @@ class TypeInferenceEngine:
     )
 
     def __init__(
-        self,
+        self,  # NOSONAR
         import_processor: ImportProcessor,
         function_registry: FunctionRegistryTrieProtocol,
         repo_path: Path,
