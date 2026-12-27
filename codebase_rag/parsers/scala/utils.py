@@ -422,7 +422,7 @@ def scala_bindings(caller_node: Node) -> dict[str, list[ScalaBinding]]:
     # The method walk never visits constructor parameters or sibling
     # fields. Keep the qualified binding too, so a method parameter can
     # hide repo without hiding this.repo (#3030).
-    body = _ancestor(caller_node, "template_body")
+    body = _ancestor(caller_node, cs.TS_SCALA_TEMPLATE_BODY)
     if body is not None and body.parent is not None:
         fields = [
             n for n in body.named_children if n.type in cs.SCALA_BINDING_DEFINITIONS
@@ -442,6 +442,21 @@ def scala_bindings(caller_node: Node) -> dict[str, list[ScalaBinding]]:
         if (binding := _binding(node)) is not None:
             bindings.setdefault(binding.name, []).append(binding)
     return bindings
+
+
+def scala_local_def(node: Node, name: str) -> bool:
+    # The registry gives a local def the enclosing class's prefix. Only
+    # a call in the block declaring it can see it.
+    parent = node.parent
+    while parent is not None and parent.type != cs.TS_SCALA_TEMPLATE_BODY:
+        if parent.type in (cs.TS_SCALA_BLOCK, cs.TS_SCALA_INDENTED_BLOCK) and any(
+            child.type == cs.TS_SCALA_FUNCTION_DEFINITION
+            and safe_decode_text(child.child_by_field_name(cs.FIELD_NAME)) == name
+            for child in parent.named_children
+        ):
+            return True
+        parent = parent.parent
+    return False
 
 
 def scala_binding_at(

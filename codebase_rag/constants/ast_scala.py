@@ -30,11 +30,13 @@ TS_SCALA_GENERIC_TYPE = "generic_type"
 TS_SCALA_STABLE_TYPE_IDENTIFIER = "stable_type_identifier"
 TS_SCALA_STRING = "string"
 TS_SCALA_BLOCK = "block"
+TS_SCALA_TEMPLATE_BODY = "template_body"
+TS_SCALA_INDENTED_BLOCK = "indented_block"
 TS_SCALA_VAL_DEFINITION = "val_definition"
 TS_SCALA_VAR_DEFINITION = "var_definition"
 TS_SCALA_ACCESS_MODIFIER = "access_modifier"
 # Where a definition is a member or a top-level one, not a local.
-SCALA_API_SCOPES = frozenset({"template_body", "compilation_unit"})
+SCALA_API_SCOPES = frozenset({TS_SCALA_TEMPLATE_BODY, TS_SCALA_COMPILATION_UNIT})
 TS_SCALA_LAMBDA_EXPRESSION = "lambda_expression"
 TS_SCALA_IDENTIFIER = "identifier"
 TS_SCALA_INSTANCE_EXPRESSION = "instance_expression"
