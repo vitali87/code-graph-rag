@@ -9659,7 +9659,7 @@ class CallResolver:
         # `acc:deposit()` is `Account:deposit`, `s.area(s)` and `s:twice()`
         # may name a member defined with the other separator.
         method_qns = (
-            lua_utils.member_spellings(class_qn, method_name, separator)
+            self._lua_member_names(class_qn, method_name, separator)
             if language == cs.SupportedLanguage.LUA
             else (f"{class_qn}{separator}{method_name}",)
         )
@@ -9865,9 +9865,68 @@ class CallResolver:
             return None
         return self.function_registry[followed], followed
 
-    def resolve_lua_call_result(
+    def _lua_export_key(self, module_qn: str, member: str) -> str:
+        table = self.import_processor.lua_returned_tables.get(module_qn)
+        return f"{table}{cs.SEPARATOR_DOT}{member}" if table else member
+
+    def _lua_reexport(
         self, node: Node, module_qn: str, call_name: str, types: dict[str, str] | None
     ) -> tuple[bool, tuple[str, str] | None]:
+        imports = self.import_processor
+        aliases = imports.lua_member_aliases
+        if not aliases or not (parts := lua_utils.split_member_call(call_name)):
+            return False, None
+        table, _, member = parts
+        imported = imports.import_mapping.get(module_qn, {}).get(table)
+        origin = imported or module_qn
+        name = (
+            self._lua_export_key(origin, member)
+            if imported
+            else f"{table}{cs.SEPARATOR_DOT}{member}"
+        )
+        if name not in aliases.get(origin, {}):
+            return False, None
+        if lua_utils.rebinds_locally(node, table):
+            # A local require still names the module. A parameter or
+            # different local hides the import; leave typed locals to the
+            # ordinary receiver lookup.
+            if types and table in types:
+                return False, None
+            init = lua_utils.local_initializer(node, table)
+            if init is None or not (
+                origin := imports.lua_require_module(init, module_qn)
+            ):
+                return True, None
+            name = self._lua_export_key(origin, member)
+        return True, self._follow_lua_reexport(origin, name, call_name)
+
+    def _follow_lua_reexport(
+        self, module_qn: str, name: str, call_name: str
+    ) -> tuple[str, str] | None:
+        aliases = self.import_processor.lua_member_aliases
+        # Once an alias is known, a cycle or an external target is a
+        # definite miss. A project-wide guess would bypass the assignment.
+        seen: set[tuple[str, str]] = set()
+        while target := aliases.get(module_qn, {}).get(name):
+            if (module_qn, name) in seen:
+                return None
+            seen.add((module_qn, name))
+            module_qn = target.module_qn
+            name = (
+                self._lua_export_key(module_qn, target.name)
+                if target.imported
+                else target.name
+            )
+        owner, _, leaf = name.rpartition(cs.SEPARATOR_DOT)
+        owner_qn = f"{module_qn}{cs.SEPARATOR_DOT}{owner}" if owner else module_qn
+        return self._lua_table_member(owner_qn, leaf, cs.SEPARATOR_DOT, call_name)
+
+    def resolve_lua_call(
+        self, node: Node, module_qn: str, call_name: str, types: dict[str, str] | None
+    ) -> tuple[bool, tuple[str, str] | None]:
+        handled, result = self._lua_reexport(node, module_qn, call_name, types)
+        if handled:
+            return True, result
         index = node.child_by_field_name(cs.FIELD_NAME)
         if index is None or index.type != cs.TS_LUA_METHOD_INDEX_EXPRESSION:
             return False, None
@@ -9928,10 +9987,47 @@ class CallResolver:
             f"{module_qn}{cs.SEPARATOR_DOT}{table_path}", member, separator, call_name
         )
 
+    def _lua_member_names(
+        self, owner: str, member: str, separator: str
+    ) -> Iterator[str]:
+        # Lua checks the receiver before consulting its metatable. Both
+        # spellings on this table take precedence over either on its parent.
+        imports = self.import_processor
+        seen: set[tuple[str, str]] = set()
+        while (owner, member) not in seen:
+            seen.add((owner, member))
+            module, _, table = owner.rpartition(cs.SEPARATOR_DOT)
+            # A copied field on an intermediate table shadows its parents.
+            key = f"{table}{cs.SEPARATOR_DOT}{member}"
+            if alias := imports.lua_member_aliases.get(module, {}).get(key):
+                module = alias.module_qn
+                name = (
+                    self._lua_export_key(module, alias.name)
+                    if alias.imported
+                    else alias.name
+                )
+                table, _, member = name.rpartition(cs.SEPARATOR_DOT)
+                if not table:
+                    yield f"{module}{cs.SEPARATOR_DOT}{member}"
+                    return
+                owner = f"{module}{cs.SEPARATOR_DOT}{table}"
+                separator = cs.LUA_FIELD_SEPARATOR
+                continue
+            yield from lua_utils.member_spellings(owner, member, separator)
+            parent = imports.lua_table_parents.get(module, {}).get(table)
+            if not parent:
+                return
+            # A required module can sort later and return a differently
+            # named table. Resolve the alias after all chunks were indexed.
+            if required := imports.import_mapping.get(module, {}).get(parent):
+                module = required
+                parent = imports.lua_returned_tables.get(required, parent)
+            owner = f"{module}{cs.SEPARATOR_DOT}{parent}"
+
     def _lua_table_member(
         self, owner_qn: str, member: str, separator: str, call_name: str
     ) -> tuple[str, str] | None:
-        for qn in lua_utils.member_spellings(owner_qn, member, separator):
+        for qn in self._lua_member_names(owner_qn, member, separator):
             if qn in self.function_registry:
                 logger.debug(
                     "Lua table-member resolution: {call_name} -> {qn}",
