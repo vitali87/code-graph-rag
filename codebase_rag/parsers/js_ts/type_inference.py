@@ -1483,6 +1483,23 @@ class JsTypeInferenceEngine:
         return declared, None
 
     @staticmethod
+    def keeps_static(class_body: ASTNode, member_name: str) -> bool:
+        """Whether the constructor runs `this.m = this.constructor.m`."""
+        stored = f"{cs.JS_THIS_CALL_PREFIX}{member_name}"
+        static = f"{cs.JS_THIS_CALL_PREFIX}{cs.KEYWORD_CONSTRUCTOR}.{member_name}"
+        return any(
+            safe_decode_text(write.child_by_field_name(cs.FIELD_LEFT)) == stored
+            and safe_decode_text(write.child_by_field_name(cs.FIELD_RIGHT)) == static
+            for member in class_body.named_children
+            if _member_name(member) == cs.KEYWORD_CONSTRUCTOR
+            and (block := member.child_by_field_name(cs.FIELD_BODY)) is not None
+            for statement in block.named_children
+            if statement.type == cs.TS_EXPRESSION_STATEMENT
+            for write in statement.named_children
+            if write.type == cs.TS_JS_ASSIGNMENT_EXPRESSION
+        )
+
+    @staticmethod
     def member_sides(
         class_body: ASTNode, member_name: str, *, runtime: bool = False
     ) -> tuple[bool, bool]:

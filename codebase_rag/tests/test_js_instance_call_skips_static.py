@@ -342,3 +342,26 @@ Child.open();
         "over.Root.go": {"exact"},
         "over.Child.go": {"exact"},
     }
+
+
+def test_a_static_the_constructor_stores_on_the_instance_is_called(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """\
+class Renderer {
+  static renderElement() {}
+  static other() {}
+  constructor() { this.renderElement = this.constructor.renderElement; }
+}
+class FrameRenderer extends Renderer {
+  static renderElement() {}
+  render() { this.renderElement(); }
+  skip() { this.other(); }
+}
+"""
+    _index(temp_repo, mock_ingestor, {"turbo.js": source})
+
+    assert _calls(mock_ingestor, ".render") == {
+        "turbo.FrameRenderer.renderElement": {"exact"}
+    }
+    assert _calls(mock_ingestor, ".skip") == {}
