@@ -1037,7 +1037,10 @@ class StackManager:
         )
 
     def down(self, timeout: float = cs.DEFAULT_DOCKER_TIMEOUT_S) -> None:
-        self._stop_containers("down", timeout)
+        if self.compose_file.exists():
+            self._stop_containers("down", timeout)
+        else:
+            self._stop_labelled(timeout)
 
     def stop(
         self, *services: str, timeout: float = cs.DEFAULT_DOCKER_TIMEOUT_S
@@ -1047,14 +1050,13 @@ class StackManager:
 
     def _stop_containers(self, command: str, timeout: float, *services: str) -> None:
         if not self.compose_file.exists():
-            self._stop_labelled(timeout, services)
             return
         if shutil.which(cs.DOCKER_BIN) is None:
             raise StackError(cs.ERR_DOCKER_NOT_INSTALLED)
         logger.info(cs.MSG_STOPPING_STACK)
         self._docker_stopping(self._compose_cmd(command, *services), timeout)
 
-    def _stop_labelled(self, timeout: float, services: tuple[str, ...]) -> None:
+    def _stop_labelled(self, timeout: float) -> None:
         """Stop the project's containers without a compose file.
 
         They were started from another CGR_HOME, or the file is gone since.
@@ -1064,13 +1066,9 @@ class StackManager:
         if shutil.which(cs.DOCKER_BIN) is None:
             return
         label = cs.COMPOSE_PROJECT_LABEL.format(project=self.project_name)
-        listed = self._docker_stopping(
-            [cs.DOCKER_BIN, *cs.DOCKER_PS_SERVICES_ARGS, "--filter", label], timeout
-        )
-        rows = [line.split() for line in listed.splitlines()]
-        containers = [
-            row[0] for row in rows if row and (not services or row[-1] in services)
-        ]
+        containers = self._docker_stopping(
+            [cs.DOCKER_BIN, "ps", "--quiet", "--filter", label], timeout
+        ).split()
         if containers:
             logger.info(cs.MSG_STOPPING_STACK)
             self._docker_stopping(

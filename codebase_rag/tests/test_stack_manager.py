@@ -211,7 +211,7 @@ class TestStopWithoutAComposeFile:
     def docker(self, monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
         commands: list[list[str]] = []
         self.replies = {
-            "ps": _fake_subprocess_result(stdout="aa memgraph\nbb qdrant\n"),
+            "ps": _fake_subprocess_result(stdout="aa\nbb\n"),
             "stop": _fake_subprocess_result(),
         }
 
@@ -237,12 +237,12 @@ class TestStopWithoutAComposeFile:
         assert stopping == ["docker", "stop", "aa", "bb"]
         assert not any("compose" in command for command in docker)
 
-    def test_only_the_named_services_are_stopped(
+    def test_the_cleanup_of_a_failed_start_stops_no_container_by_label(
         self, stack_home: Path, docker: list[list[str]]
     ) -> None:
         StackManager(home=stack_home).stop("qdrant")
 
-        assert docker[1:] == [["docker", "stop", "bb"]]
+        assert docker == []
 
     def test_nothing_running_is_nothing_to_stop(
         self, stack_home: Path, docker: list[list[str]]
