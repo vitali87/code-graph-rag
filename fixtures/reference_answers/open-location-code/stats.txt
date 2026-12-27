@@ -6,9 +6,9 @@ Scoped to: open-location-code
 ┏━━━━━━━━━━━━━┳━━━━━━━┓
 ┃ Node Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━╇━━━━━━━┩
-│ Function    │   388 │
+│ Function    │   352 │
 │ File        │   330 │
-│ Method      │   290 │
+│ Method      │   326 │
 │ Section     │   210 │
 │ Module      │   144 │
 │ Folder      │   111 │
@@ -27,9 +27,9 @@ Scoped to: open-location-code
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
 │ CALLS               │   864 │
 │ IMPORTS             │   551 │
-│ DEFINES             │   501 │
+│ DEFINES             │   465 │
 │ CONTAINS_FILE       │   330 │
-│ DEFINES_METHOD      │   290 │
+│ DEFINES_METHOD      │   326 │
 │ CONTAINS_SECTION    │   210 │
 │ CONTAINS_MODULE     │   144 │
 │ REFERENCES          │   120 │

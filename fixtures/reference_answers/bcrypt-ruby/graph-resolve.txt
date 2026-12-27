@@ -4,9 +4,9 @@ status: 0
 [
   {
     "end_line": 78,
-    "label": "Function",
+    "label": "Method",
     "path": "lib/bcrypt/engine.rb",
-    "qualified_name": "bcrypt-ruby.lib.bcrypt.engine_rb.hash_secret",
+    "qualified_name": "bcrypt-ruby.lib.bcrypt.engine_rb.BCrypt.Engine.self.hash_secret",
     "start_line": 55
   }
 ]
