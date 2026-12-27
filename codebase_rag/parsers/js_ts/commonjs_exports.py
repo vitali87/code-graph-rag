@@ -181,22 +181,16 @@ def is_commonjs_module(root: Node) -> bool:
 
 
 def commonjs_export_bindings(root: Node) -> dict[str, CommonjsBinding]:
-    """Each name a CommonJS module publishes, with the binding it stands for.
+    """Each name a CommonJS module publishes, with the binding it stands for,
+    `=` being the whole module's (`module.exports = Base`).
 
     Empty when the module writes its exports outside the modelled subset;
     see the module docstring.
     """
-    return commonjs_export_table(root)[0]
-
-
-def commonjs_export_table(
-    root: Node,
-) -> tuple[dict[str, CommonjsBinding], CommonjsBinding | None]:
-    """Named properties and the whole value, from the same final object."""
     module = _Module(root)
     publications = module.publications()
     if publications is None:
-        return {}, None
+        return {}
     exports = _Exports(module)
     for publication in publications:
         exports.apply(publication)
@@ -204,8 +198,7 @@ def commonjs_export_table(
     for name, value in exports.published().items():
         if value is not None and (binding := module.resolve(value)) is not None:
             published[name] = binding
-    direct = exports.direct_value()
-    return published, module.resolve(direct) if direct is not None else None
+    return published
 
 
 def is_object_export_assignment(statement: Node) -> bool:
@@ -923,17 +916,13 @@ class _Exports:
     holds the value node it was given, or None when that value is opaque.
     """
 
-    __slots__ = ("_module", "_objects", "_values", "_module_ref", "_exports_ref")
+    __slots__ = ("_module", "_objects", "_module_ref", "_exports_ref")
 
     def __init__(self, module: _Module) -> None:
         self._module = module
         self._objects: list[dict[str, Node | None]] = [{}]
-        self._values: list[Node | None] = [None]
         self._module_ref = 0
         self._exports_ref = 0
-
-    def direct_value(self) -> Node | None:
-        return self._values[self._module_ref]
 
     def published(self) -> dict[str, Node | None]:
         return self._objects[self._module_ref]
@@ -941,10 +930,7 @@ class _Exports:
     def apply(self, publication: Node) -> None:
         if publication.type == cs.TS_EXPORT_STATEMENT:
             # TypeScript's `export = value` is `module.exports = value`.
-            value = _final_value(publication)
-            self._module_ref = self._object_of(value)
-            if (binding := _named_value(value)) is not None:
-                self._set(self._module_ref, cs.TS_EXPORT_ASSIGNMENT_TOKEN, binding)
+            self._module_ref = self._object_of(_final_value(publication))
         elif publication.type == cs.TS_CALL_EXPRESSION:
             self._call(publication)
         else:
@@ -988,12 +974,16 @@ class _Exports:
 
     def _object_of(self, value: Node | None) -> int:
         # The object a value evaluates to: the one `module.exports` or
-        # `exports` holds, else a new one holding an object literal's names.
+        # `exports` holds, else a new one holding an object literal's names,
+        # or under `=` the binding the value names, which a `require` of the
+        # whole module reads.
         if value is not None and _is_exports_object(value):
             if (owner := self._owner_of(value)) is not None:
                 return owner
-        self._objects.append(_object_names(value) or {})
-        self._values.append(value)
+        names = _object_names(value) or {}
+        if (binding := _named_value(value)) is not None:
+            names[cs.TS_EXPORT_ASSIGNMENT_TOKEN] = binding
+        self._objects.append(names)
         return len(self._objects) - 1
 
     def _owner(self, target: Node) -> int | None:

@@ -63,6 +63,7 @@ from .go.interfaces import GoMethodSpec
 from .go.link_state import GoLinkState
 from .go.package_vars import package_functions
 from .import_processor import ImportProcessor
+from .js_ts import prototypes
 from .js_ts import utils as js_ts_utils
 from .js_ts.commonjs_exports import is_js_binding_shadowed_at
 from .js_ts.reexports import js_ts_module_qn
@@ -1973,6 +1974,8 @@ class CallResolver:
         call_name: str,
         caller_qn: str | None,
         language: cs.SupportedLanguage | None,
+        module_qn: str,
+        call_point: int | None,
     ) -> tuple[str, str] | None:
         # Only a two-part `this.m` call in a JS/TS caller qualifies; the caller's
         # parent scope (module.Date for Date.prototype.strftime) is where the
@@ -1991,11 +1994,42 @@ class CallResolver:
         if not method_name or cs.SEPARATOR_DOT in method_name:
             return None
         parent_scope = caller_qn.rsplit(cs.SEPARATOR_DOT, 1)[0]
+        if (
+            call_point is not None
+            and self.function_registry.get(parent_scope) == NodeType.FUNCTION
+            and (root := self._cached_module_root(module_qn)) is not None
+            and prototypes.in_literal_arrow(root, call_point)
+        ):
+            # The arrow's `this` is the one around the literal.
+            parent_scope = self._parent_qn(parent_scope)
         method_qn = f"{parent_scope}{cs.SEPARATOR_DOT}{method_name}"
         if func_type := self.function_registry.get(method_qn):
             return func_type, method_qn
-        if self.function_registry.get(parent_scope) == cs.NodeLabel.FUNCTION:
-            return self._resolve_inherited_method(parent_scope, method_name)
+        if self.function_registry.get(parent_scope) == NodeType.FUNCTION:
+            return self._js_inherited_prototype_member(parent_scope, method_name)
+        return None
+
+    def _js_inherited_prototype_member(
+        self, constructor: str, method: str
+    ) -> tuple[str, str] | None:
+        # The nearest base whose prototype has the member: a function a base
+        # constructor only nests is private to it, though its qualified name
+        # is spelled like a member's.
+        queue = deque(self.class_inheritance.get(constructor, ()))
+        seen = {constructor}
+        while queue:
+            base = self._follow_reexports(queue.popleft())
+            if base in seen:
+                continue
+            seen.add(base)
+            if self.function_registry.get(base) == NodeType.CLASS:
+                return self._js_instance_member(base, method)
+            member = f"{base}{cs.SEPARATOR_DOT}{method}"
+            if (
+                kind := self.function_registry.get(member)
+            ) and method in self.type_inference.js_prototype_members(base):
+                return kind, member
+            queue.extend(self.class_inheritance.get(base, ()))
         return None
 
     def _resolve_enclosing_scope(
@@ -4004,6 +4038,7 @@ class CallResolver:
             self.type_inference.js_keeps_static(owner, method)
             for owner in self._mro(class_qn)
         )
+
     def _js_module_definition(
         self, module_qn: str, name: str, hidden: set[str | None]
     ) -> tuple[str, str] | None:
@@ -4094,7 +4129,11 @@ class CallResolver:
         # Caller-specific, so it too must run before the module-keyed cache; the
         # CommonJS module-receiver fallback still applies when no sibling exists.
         if result := self._resolve_js_prototype_sibling(
-            call.call_name, call.caller_qn, call.language
+            call.call_name,
+            call.caller_qn,
+            call.language,
+            call.module_qn,
+            call.call_point,
         ):
             return True, result
 
@@ -7242,8 +7281,11 @@ class CallResolver:
         # maps to the MODULE qn; when that module's entire export is one
         # function (`module.exports = function ... `), the call is a call to
         # that function (issue #991, fastify's error-serializer).
-        direct = self.import_processor.commonjs_direct_exports.get(
-            self._js_module_key(imported_qn)
+        # `module.exports = Base` makes the whole module that binding.
+        direct = self.import_processor.follow_js_whole_export(
+            imported_qn,
+            self.type_inference.module_qn_to_file_path,
+            self.function_registry,
         )
         if direct is not None:
             yield direct

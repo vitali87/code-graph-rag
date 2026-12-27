@@ -85,7 +85,7 @@ from .dart import (
 from .go import discover_go_module_paths, resolve_go_import_path
 from .js_ts.commonjs_exports import (
     LocalBindings,
-    commonjs_export_table,
+    commonjs_export_bindings,
     is_commonjs_module,
     is_object_export_assignment,
 )
@@ -4824,11 +4824,6 @@ class ImportProcessor:
         self._import_sites.setdefault(scope_qn, {})[local_name] = site
         return site
 
-    def import_site_start(self, module_qn: str, name: str) -> tuple[int, int]:
-        """The line and column of the statement that bound `name` last in
-        `module_qn`, or (0, 0) for one that binds it nowhere."""
-        return _site_start(self._import_sites.get(module_qn, {}).get(name))
-
     @property
     def deferred_import_edges(self) -> list[DeferredImportEdge]:
         """The IMPORTS edges held for the flush, the list itself, which the
@@ -8647,16 +8642,7 @@ class ImportProcessor:
         # reader has already dropped a name anything else imports or declares.
         imports = self.import_mapping.get(module_qn, {})
         published: dict[str, JsExport] = {}
-        bindings, direct = commonjs_export_table(root_node)
-        if direct is not None:
-            target_qn = (
-                imports.get(direct.binding)
-                if direct.imported
-                else f"{module_qn}{cs.SEPARATOR_DOT}{direct.binding}"
-            )
-            if target_qn:
-                self.commonjs_direct_exports[module_qn] = target_qn
-        for name, found in bindings.items():
+        for name, found in commonjs_export_bindings(root_node).items():
             if not found.imported:
                 published[name] = JsExport(
                     f"{module_qn}{cs.SEPARATOR_DOT}{found.binding}", local=True
@@ -9466,6 +9452,34 @@ class ImportProcessor:
             member_imports=self.js_member_imports,
             require_exported=require_exported,
         )
+
+    def js_whole_export(self, module_qn: str) -> str | None:
+        """What a `require` of the JS/TS module `module_qn` holds, when one
+        value is the whole module: the binding `module.exports = Base` names,
+        as the export the re-export walk follows, else the function written
+        there. None for a module that publishes names only."""
+        if cs.TS_EXPORT_ASSIGNMENT_TOKEN in self.js_export_bindings.get(module_qn, {}):
+            return f"{module_qn}{cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX}"
+        return self.commonjs_direct_exports.get(module_qn)
+
+    def follow_js_whole_export(
+        self,
+        qn: str,
+        module_paths: Mapping[str, Path],
+        function_registry: FunctionRegistryTrieProtocol,
+    ) -> str | None:
+        """The definition the JS/TS module `qn` is as a whole, through the
+        modules that pass another one on whole; None when it is not one."""
+        seen: set[str] = set()
+        while (
+            module := js_ts_module_qn(qn, module_paths)
+        ) is not None and module not in seen:
+            seen.add(module)
+            whole = self.js_whole_export(module)
+            if whole is None:
+                return None
+            qn = self.follow_js_reexports(whole, module_paths, function_registry)
+        return qn if qn in function_registry else None
 
     def follow_module_reexports(
         self,

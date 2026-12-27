@@ -17,6 +17,7 @@ from ..types_defs import (
     SimpleNameLookup,
     SpanBinding,
 )
+from ..utils.qn_markers import strip_dup_marker
 from .cpp import CppTypeInferenceEngine
 from .csharp.type_inference import CSharpTypeInferenceEngine
 from .csharp_frontend import CallSiteKey
@@ -29,7 +30,7 @@ from .go import utils as go_utils
 from .go.interfaces import GoMethodSpec
 from .import_processor import ImportProcessor
 from .java import JavaTypeInferenceEngine
-from .js_ts import JsTypeInferenceEngine
+from .js_ts import JsTypeInferenceEngine, prototypes
 from .js_ts import utils as js_ts_utils
 from .lua import LuaTypeInferenceEngine
 from .py import PythonTypeInferenceEngine, resolve_class_name
@@ -1655,6 +1656,16 @@ class TypeInferenceEngine:
         if body is None:
             return None
         return self.js_type_inference.member_sides(body, member_name, runtime=runtime)
+
+    def js_prototype_members(self, constructor_qn: str) -> frozenset[str]:
+        """The members the module of a constructor function gives its
+        prototype; empty when it gives none or cannot be read."""
+        located = self._js_qn_path(constructor_qn)
+        if located is None:
+            return frozenset()
+        return prototypes.prototype_members(located[0]).get(
+            strip_dup_marker(located[3][-1]), frozenset()
+        )
 
     def _js_qn_path(
         self, qualified_name: str

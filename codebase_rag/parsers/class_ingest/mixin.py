@@ -52,7 +52,6 @@ from ..go import GoTypeInferenceEngine
 from ..go import interfaces as go_ifaces
 from ..java import utils as java_utils
 from ..js_ts import utils as js_ts_utils
-from ..js_ts.reexports import js_ts_module_qn
 from ..parameter_nodes import PendingParameterType, csharp_call_shape
 from ..php import namespaces as php_namespaces
 from ..py import (
@@ -1153,18 +1152,12 @@ class ClassIngestMixin:
             return None
         # A whole-module require names the module. Its final assignment to
         # module.exports can be the constructor itself (#3097).
-        parent = entry.parent_qn
-        seen: set[str] = set()
-        while module := js_ts_module_qn(parent, self.module_qn_to_file_path):
-            if module in seen:
-                return None
-            seen.add(module)
-            direct = self.import_processor.commonjs_direct_exports.get(module)
-            if not direct:
-                break
-            parent = direct
-            if parent in self.function_registry:
-                break
+        parent = (
+            self.import_processor.follow_js_whole_export(
+                entry.parent_qn, self.module_qn_to_file_path, self.function_registry
+            )
+            or entry.parent_qn
+        )
         written = entry.written_ref or ""
         head = written.partition(cs.SEPARATOR_DOT)[0]
         is_member = bool(
@@ -1192,6 +1185,30 @@ class ClassIngestMixin:
         ) in bt.base_target_kinds(entry.language):
             return followed
         return None
+
+    def _js_visible_base(self, entry: DeferredInherit) -> str | None:
+        """The registered base as the child's module sees it: in JS/TS one
+        another module keeps to itself is a base only under what that module
+        publishes (`Object.assign(module.exports, { Base })` marks no class
+        exported)."""
+        parent = entry.parent_qn
+        if (
+            entry.language not in cs.JS_TS_LANGUAGES
+            or not self.function_registry.is_module_private(parent)
+            or self.class_owner_module.get(
+                parent, parent.rpartition(cs.SEPARATOR_DOT)[0]
+            )
+            == entry.module_qn
+        ):
+            return parent
+        published = self.import_processor.follow_js_reexports(
+            parent,
+            self.module_qn_to_file_path,
+            self.function_registry,
+            require_exported=True,
+        )
+        kinds = bt.base_target_kinds(entry.language)
+        return published if self.function_registry.get(published) in kinds else None
 
     def _resolve_deferred_parent_qn(
         self, entry: DeferredInherit
@@ -1233,16 +1250,8 @@ class ClassIngestMixin:
             # block's same-named class can be what that found.
             return imported, False
         if self.function_registry.get(entry.parent_qn) in target_kinds:
-            if (
-                entry.language in cs.JS_TS_LANGUAGES
-                and self.function_registry.is_module_private(entry.parent_qn)
-                and self.class_owner_module.get(
-                    entry.parent_qn, entry.parent_qn.rpartition(cs.SEPARATOR_DOT)[0]
-                )
-                != entry.module_qn
-            ):
-                return None
-            return entry.parent_qn, False
+            base = self._js_visible_base(entry)
+            return (base, False) if base is not None else None
         if (followed := self._rust_reexport_target(entry)) is not None:
             return followed, False
         if (followed := self._js_reexport_target(entry)) is not None:

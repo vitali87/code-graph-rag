@@ -798,9 +798,16 @@ class FunctionIngestMixin:
         if language in cs.JS_TS_LANGUAGES and (
             member := prototypes.literal_member(func_node)
         ):
-            owner, key = member
+            owner_qn = f"{module_qn}{cs.SEPARATOR_DOT}{member.owner}"
+            if member.constructor is not None:
+                owner_qn = (
+                    self._js_constructor_qn(
+                        member.constructor, module_qn, language, lang_config, file_path
+                    )
+                    or owner_qn
+                )
             return FunctionResolution(
-                cs.SEPARATOR_DOT.join((module_qn, owner, key)), key, False
+                f"{owner_qn}{cs.SEPARATOR_DOT}{member.key}", member.key, False
             )
         resolution = self._try_unified_fqn_resolution(
             func_node, module_qn, language, file_path
@@ -811,6 +818,25 @@ class FunctionIngestMixin:
         return self._fallback_function_resolution(
             func_node, module_qn, language, lang_config
         )
+
+    def _js_constructor_qn(
+        self,
+        constructor: Node,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+        lang_config: LanguageSpec,
+        file_path: Path | None,
+    ) -> str | None:
+        """The qualified name of a constructor declared in a function: the one
+        it is registered under, else the one it will be."""
+        if location := self.function_locations.get(
+            function_span_key(module_qn, constructor)
+        ):
+            return location.qualified_name
+        resolution = self._resolve_function_identity(
+            constructor, module_qn, language, lang_config, file_path
+        )
+        return resolution.qualified_name if resolution else None
 
     def _try_unified_fqn_resolution(
         self,
@@ -2129,12 +2155,13 @@ class FunctionIngestMixin:
         ):
             return
 
-        if language in cs.JS_TS_LANGUAGES and (
-            member := prototypes.literal_member(func_node)
+        if (
+            language in cs.JS_TS_LANGUAGES
+            and prototypes.literal_member(func_node) is not None
         ):
             self._emit_or_defer_defines(
                 cs.NodeLabel.FUNCTION,
-                f"{module_qn}{cs.SEPARATOR_DOT}{member[0]}",
+                resolution.qualified_name.rpartition(cs.SEPARATOR_DOT)[0],
                 cs.NodeLabel.FUNCTION,
                 resolution.qualified_name,
                 module_qn,

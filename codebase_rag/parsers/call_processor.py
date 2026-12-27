@@ -76,7 +76,7 @@ from .io_access import IOAccessProcessor
 from .java import type_inference as java_ti
 from .java import utils as java_utils
 from .java.method_resolver import java_signature_accepts
-from .js_ts import dynamic_imports, prototypes
+from .js_ts import dynamic_imports
 from .js_ts import utils as js_ts_utils
 from .js_ts.type_inference import module_factory_constants, returned_local_function
 from .julia import utils as julia_utils
@@ -4926,7 +4926,8 @@ class CallProcessor:
         # so another one counts only when it is written the same way.
         if name not in file.imported:
             return False
-        site = self._resolver.import_processor.import_site_start(file.module_qn, name)
+        imports = self._resolver.import_processor
+        site = imports.js_import_site_start(file.module_qn, name)
         declared = file.declarators.get(name, ())
         bound = next(
             (
@@ -19732,8 +19733,10 @@ class CallProcessor:
         if allow_constructor_function:
             imports = self._resolver.import_processor
             if imported := imports.import_mapping.get(module_qn, {}).get(name):
-                constructor = imports.commonjs_direct_exports.get(
-                    self._resolver._js_module_key(imported)
+                constructor = imports.follow_js_whole_export(
+                    imported,
+                    self._resolver.type_inference.module_qn_to_file_path,
+                    registry,
                 ) or self._resolver._follow_reexports(imported)
                 if registry.get(constructor) == NodeType.FUNCTION:
                     candidates.insert(0, constructor)
@@ -19778,49 +19781,8 @@ class CallProcessor:
         # methods, and accepting them would manufacture edges.
         if member is None and self._resolver.class_inheritance.get(fn_qn):
             return True
-        fn_module, _, fn_leaf = fn_qn.rpartition(cs.SEPARATOR_DOT)
-        type_inference = self._resolver.type_inference
-        file_path = type_inference.module_qn_to_file_path.get(fn_module)
-        if file_path is None or not (entry := type_inference.ast_cache.load(file_path)):
-            return False
-        root_node, _language = entry
-        stack: list[Node] = [root_node]
-        while stack:
-            node = stack.pop()
-            if (
-                (slot := prototypes.literal_member(node))
-                and slot[0] == fn_leaf
-                and (member is None or slot[1] == member)
-            ):
-                return True
-            if node.type == cs.TS_JS_ASSIGNMENT_EXPRESSION and (
-                self._js_prototype_assignment_matches(node, fn_leaf, member)
-            ):
-                return True
-            stack.extend(node.children)
-        return False
-
-    @staticmethod
-    def _js_prototype_assignment_matches(
-        node: Node, fn_leaf: str, member: str | None
-    ) -> bool:
-        left = node.child_by_field_name(cs.FIELD_LEFT)
-        if (
-            left is None
-            or left.type != cs.TS_MEMBER_EXPRESSION
-            or (inner := left.child_by_field_name(cs.FIELD_OBJECT)) is None
-            or inner.type != cs.TS_MEMBER_EXPRESSION
-            or (obj := inner.child_by_field_name(cs.FIELD_OBJECT)) is None
-            or obj.type != cs.TS_IDENTIFIER
-            or safe_decode_text(obj) != fn_leaf
-            or (prop := inner.child_by_field_name(cs.FIELD_PROPERTY)) is None
-            or safe_decode_text(prop) != "prototype"
-        ):
-            return False
-        if member is None:
-            return True
-        outer_prop = left.child_by_field_name(cs.FIELD_PROPERTY)
-        return outer_prop is not None and safe_decode_text(outer_prop) == member
+        members = self._resolver.type_inference.js_prototype_members(fn_qn)
+        return bool(members) if member is None else member in members
 
     def _js_name_candidates(self, name: str, module_qn: str) -> list[str]:
         # The qns a bare name may denote: the imported member, the imported

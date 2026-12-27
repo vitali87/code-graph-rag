@@ -193,7 +193,9 @@ def test_an_edited_caller_keeps_its_call_through_a_barrel(tmp_path: Path) -> Non
     if "javascript" not in parsers:
         pytest.skip("javascript parser not available")
     root = tmp_path / "project"
-    app = "async function go() { const {render} = await import('./barrel'); render() }\n"
+    app = (
+        "async function go() { const {render} = await import('./barrel'); render() }\n"
+    )
     _write(root, "charts.js", "export function renderChart() {}\n")
     _write(root, "barrel.js", "export {renderChart as render} from './charts.js'\n")
     _write(root, "app.js", app)

@@ -229,3 +229,42 @@ def test_a_private_class_and_a_local_loader_are_not_require_bases(
         for child, base in _edges(store, INHERITS)
         if base.startswith("private.")
     } == {("private.b.B", "private.base.Real")}
+
+
+def test_a_whole_require_reads_the_final_export(tmp_path: Path) -> None:
+    # A function written first is replaced by the class named last, and a
+    # function written last replaces the class named first.
+    store = _index(
+        tmp_path / "final",
+        {
+            "a.js": "module.exports = function Old() {}; class Last {} module.exports = Last;",
+            "b.js": "class First {} module.exports = First; module.exports = function New() {};",
+            "use.js": (
+                'const A = require("./a"), B = require("./b");\n'
+                "class One extends A {} class Two extends B {}"
+            ),
+        },
+    )
+    assert {
+        (child, base)
+        for child, base in _edges(store, INHERITS)
+        if base.startswith("final.")
+    } == {("final.use.One", "final.a.Last"), ("final.use.Two", "final.b.New")}
+
+
+def test_a_class_published_by_assign_is_a_base(tmp_path: Path) -> None:
+    store = _index(
+        tmp_path / "assign",
+        {
+            "base.js": "class Base {} class Kept {} Object.assign(module.exports, { Base });",
+            "use.js": (
+                'const { Base, Kept } = require("./base");\n'
+                "class One extends Base {} class Two extends Kept {}"
+            ),
+        },
+    )
+    assert {
+        (child, base)
+        for child, base in _edges(store, INHERITS)
+        if base.startswith("assign.")
+    } == {("assign.use.One", "assign.base.Base")}

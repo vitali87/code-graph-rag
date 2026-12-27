@@ -565,11 +565,7 @@ new Task()
         },
         "js",
     )
-    assert {
-        (line, target)
-        for _, line, target, _ in sites
-        if "Task" in target
-    } == {
+    assert {(line, target) for _, line, target, _ in sites if "Task" in target} == {
         (2, "task.outer.Task"),
         (3, "task.Task.constructor"),
         (2, "suite.Task"),
