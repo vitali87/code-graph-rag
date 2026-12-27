@@ -153,3 +153,28 @@ def test_missing_perl_grammar_leaves_bundled_languages_available(
     assert _edges(sink, cs.RelationshipType.DEFINES) == {
         ("app.app_rb", "Function", "app.app_rb.ready")
     }
+
+
+def test_nested_subs_use_package_ownership_except_for_lexical_subs(
+    tmp_path: Path,
+) -> None:
+    source = """package P;
+sub outer {
+    sub inner { 1 }
+    my sub private { 2 }
+    state sub persistent { 3 }
+    sub Q::external { 4 }
+}
+"""
+    sink = _index(tmp_path, {"Group.pm": source})
+    mod = "app.Group_pm"
+    package = f"{mod}.P"
+    outer = f"{package}.outer"
+    assert _edges(sink, cs.RelationshipType.DEFINES) == {
+        (mod, "Class", package),
+        (package, "Function", outer),
+        (package, "Function", f"{package}.inner"),
+        (outer, "Function", f"{outer}.private"),
+        (outer, "Function", f"{outer}.persistent"),
+        (mod, "Function", f"{mod}.Q.external"),
+    }
