@@ -2450,8 +2450,8 @@ class GraphUpdater:
     """
 
     # Each parameter is one input of a run, and `replica` copies them by name.
-    def __init__(  # NOSONAR
-        self,
+    def __init__(
+        self,  # NOSONAR
         ingestor: IngestorProtocol,
         repo_path: Path,
         parsers: Mapping[cs.SupportedLanguage, Parser],
