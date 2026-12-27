@@ -39,6 +39,11 @@ from ..types_defs import GoFlowScan, JsonValue, ResultRow
 from .cpp import utils as cpp_utils
 from .go import utils as go_utils
 from .handlers import get_handler
+from .py.constructor_fields import (
+    constructor_fields,
+    has_init_method,
+    invoked_constructor_slots,
+)
 from .utils import (
     callable_parameter_indices,
     cpp_parameter_names,
@@ -112,14 +117,6 @@ _CPP_USING_DECLARATION = "using_declaration"
 _CPP_NAMESPACE_ALIAS = "namespace_alias_definition"
 _CPP_COMPOUND_LITERAL_EXPRESSION = "compound_literal_expression"
 _CPP_ADDRESS_OF = "&"
-_PY_SCOPE_BOUNDARY_TYPES = frozenset(
-    {
-        cs.TS_PY_FUNCTION_DEFINITION,
-        cs.TS_PY_CLASS_DEFINITION,
-        cs.TS_PY_LAMBDA,
-        cs.TS_PY_DECORATED_DEFINITION,
-    }
-)
 # A function written in place as an argument.
 _FUNCTION_LITERALS = frozenset(
     {
@@ -312,19 +309,26 @@ class FileFlowFunctions:
                     called,
                 )
             )
+        classes: set[str] = set()
+        ctor_specs: dict[str, _CtorSpec] = {}
+        for node in class_nodes:
+            name_node = node.child_by_field_name(cs.FIELD_NAME)
+            if name_node is None or not (name := safe_decode_text(name_node)):
+                continue
+            classes.add(name)
+            if language != cs.SupportedLanguage.PYTHON:
+                continue
+            if body := node.child_by_field_name(cs.FIELD_BODY):
+                params, attrs = constructor_fields(body)
+                if params or has_init_method(body):
+                    ctor_specs[name] = (params, tuple(sorted(attrs.items())))
+                if invoked := invoked_constructor_slots(body, params, attrs):
+                    functions.append(
+                        _Function(name, params, invoked, (), frozenset(), frozenset())
+                    )
         self.functions = tuple(functions)
-        class_list = tuple(class_nodes)
-        self.classes = frozenset(
-            name
-            for class_node in class_list
-            if (name_node := class_node.child_by_field_name(cs.FIELD_NAME)) is not None
-            and (name := safe_decode_text(name_node))
-        )
-        self.ctor_specs = (
-            _extract_python_ctor_specs(class_list)
-            if language == cs.SupportedLanguage.PYTHON
-            else {}
-        )
+        self.classes = frozenset(classes)
+        self.ctor_specs = ctor_specs
         self._root: Node | None = root
         self._language = language
         self._aliases = aliases
@@ -455,100 +459,6 @@ class FileFlowFunctions:
 
 
 _CtorSpec = tuple[tuple[str, ...], tuple[tuple[str, str], ...]]
-
-
-def _py_init_method(class_body: Node) -> Node | None:
-    for child in class_body.children:
-        candidate = child
-        if candidate.type == cs.TS_PY_DECORATED_DEFINITION:
-            candidate = candidate.child_by_field_name(cs.FIELD_DEFINITION) or candidate
-        if candidate.type != cs.TS_PY_FUNCTION_DEFINITION:
-            continue
-        name_node = candidate.child_by_field_name(cs.FIELD_NAME)
-        if name_node is not None and safe_decode_text(name_node) == cs.PY_METHOD_INIT:
-            return candidate
-    return None
-
-
-def _py_init_param_attrs(
-    init_node: Node, params: set[str]
-) -> tuple[tuple[str, str], ...]:
-    body = init_node.child_by_field_name(cs.FIELD_BODY)
-    if body is None or not params:
-        return ()
-    self_prefix = f"{cs.PY_KEYWORD_SELF}{cs.SEPARATOR_DOT}"
-    renames: dict[str, str] = {}
-    stack = list(body.children)
-    while stack:
-        node = stack.pop()
-        if node.type in _PY_SCOPE_BOUNDARY_TYPES:
-            continue
-        if node.type == cs.TS_PY_ASSIGNMENT:
-            _record_self_attr_assign(node, self_prefix, params, renames)
-        stack.extend(node.children)
-    return tuple(sorted(renames.items()))
-
-
-def _record_self_attr_assign(
-    node: Node, self_prefix: str, params: set[str], renames: dict[str, str]
-) -> None:
-    left = node.child_by_field_name(cs.TS_FIELD_LEFT)
-    right = node.child_by_field_name(cs.TS_FIELD_RIGHT)
-    if (
-        left is None
-        or right is None
-        or left.type != cs.TS_PY_ATTRIBUTE
-        or right.type != cs.TS_PY_IDENTIFIER
-    ):
-        return
-    left_text = safe_decode_text(left)
-    param = safe_decode_text(right)
-    if left_text and left_text.startswith(self_prefix) and param in params:
-        attr = left_text[len(self_prefix) :]
-        if attr and attr != param:
-            renames[param] = attr
-
-
-def _py_annotated_fields(class_body: Node) -> tuple[str, ...]:
-    names: list[str] = []
-    for child in class_body.children:
-        if child.type != cs.TS_PY_EXPRESSION_STATEMENT or not child.named_children:
-            continue
-        stmt = child.named_children[0]
-        if (
-            stmt.type != cs.TS_PY_ASSIGNMENT
-            or stmt.child_by_field_name(cs.FIELD_TYPE) is None
-        ):
-            continue
-        left = stmt.child_by_field_name(cs.TS_FIELD_LEFT)
-        if (
-            left is not None
-            and left.type == cs.TS_PY_IDENTIFIER
-            and (name := safe_decode_text(left))
-        ):
-            names.append(name)
-    return tuple(names)
-
-
-def _extract_python_ctor_specs(class_nodes: Iterable[Node]) -> dict[str, _CtorSpec]:
-    specs: dict[str, _CtorSpec] = {}
-    for class_node in class_nodes:
-        name_node = class_node.child_by_field_name(cs.FIELD_NAME)
-        body = class_node.child_by_field_name(cs.FIELD_BODY)
-        if (
-            name_node is None
-            or body is None
-            or not (name := safe_decode_text(name_node))
-        ):
-            continue
-        if (init_node := _py_init_method(body)) is not None:
-            params = tuple(
-                p for p in python_parameter_names(init_node) if p != cs.PY_KEYWORD_SELF
-            )
-            specs[name] = (params, _py_init_param_attrs(init_node, set(params)))
-        elif fields := _py_annotated_fields(body):
-            specs[name] = (fields, ())
-    return specs
 
 
 def go_file_flow(scan: GoFlowScan) -> FileFlowFunctions:

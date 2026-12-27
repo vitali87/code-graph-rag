@@ -8,6 +8,7 @@ import pytest
 from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.cpp.pointer_calls import code_digest
 from codebase_rag.tests.conftest import (
     force_mtime_after_cache,
     get_relationships,
@@ -233,6 +234,8 @@ def test_pointer_stores_survive_cold_updates(tmp_path: Path, scoped: bool) -> No
     caller.write_text(OPS["main.c"] + "// edit\n", encoding="utf-8")
     assert sync(caller) == initial
     disk = root / "disk.c"
+    disk.write_text("// moved\n\n" + OPS["disk.c"], encoding="utf-8")
+    assert sync(disk) == initial
     disk.write_text(OPS["disk.c"].replace("disk_open", "new_open"), encoding="utf-8")
     assert sync(disk) == mem | {"ops.disk.new_open", "ops.disk.disk_close"}
     disk.unlink()
@@ -320,11 +323,29 @@ void visit() {
 """,
         },
     )
-    assert _targets(mock_ingestor, "capture.visit", 6) == {
+    assert _targets(mock_ingestor, "capture.lambda_5_16", 6) == {
         ("capture.inner", "heuristic")
     }
-    assert not _targets(mock_ingestor, "capture.visit", 7)
-    for line in (8, 9):
-        assert _targets(mock_ingestor, "capture.visit", line) == {
+    assert not _targets(mock_ingestor, "capture.lambda_6_17", 7)
+    for caller, line in (("lambda_7_16", 8), ("visit", 9)):
+        assert _targets(mock_ingestor, f"capture.{caller}", line) == {
             ("capture.outer", "heuristic")
         }
+    for line in (6, 7, 8):
+        assert not _targets(mock_ingestor, "capture.visit", line)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "same"),
+    [
+        (b"f();\n", b"// why\n\n  f();\r\n", True),
+        (b"f();\n", b"g();\n", False),
+        (b"/* a\n// b */\nf();\n", b"/* a\n// b\nf();\n", False),
+        (b"// a\nf();\n", b"// a \\\nf();\n", False),
+    ],
+    ids=["comment-lines", "code", "comment-end", "comment-goes-on"],
+)
+def test_a_code_digest_ignores_only_comment_lines(
+    before: bytes, after: bytes, same: bool
+) -> None:
+    assert (code_digest(before) == code_digest(after)) is same

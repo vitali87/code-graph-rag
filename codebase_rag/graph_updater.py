@@ -103,6 +103,7 @@ from .parsers.callable_flow_scope import (
 from .parsers.constant_nodes import PendingConstantType
 from .parsers.contract_linking import link_contracts
 from .parsers.cpp.included_tables import TableReader
+from .parsers.cpp.pointer_calls import PointerFile, code_digest
 from .parsers.cpp.preproc_recovery import parse_with_preproc_recovery
 from .parsers.cpp_frontend import (
     cpp_frontend_available,
@@ -887,7 +888,9 @@ def _log_hash_cache_save_failed(cache_path: Path, error: OSError) -> None:
 
 
 def _publish_hash_cache(
-    cache_path: Path, hashes: FileHashCache, observed_at: float | None
+    cache_path: Path,
+    hashes: Mapping[str, str | PointerFile],
+    observed_at: float | None,
 ) -> bool:
     """Publish a run's or re-ingest's own hash cache at its commit point
     (`_replace_hash_cache`)."""
@@ -920,7 +923,9 @@ def _require_readable_hash_cache(cache_path: Path) -> None:
 
 
 def _replace_hash_cache(
-    cache_path: Path, hashes: FileHashCache, observed_at: float | None
+    cache_path: Path,
+    hashes: Mapping[str, str | PointerFile],
+    observed_at: float | None,
 ) -> bool:
     """Write the hash cache and its timestamp as one visible step.
 
@@ -1106,6 +1111,10 @@ def _save_flow_state(state_path: Path, state: FlowState) -> None:
         with suppress(OSError):
             tmp_path.unlink(missing_ok=True)
         raise
+
+
+def _participants(pointers: Mapping[str, PointerFile]) -> list[str]:
+    return [key for key, held in pointers.items() if held.participates]
 
 
 def _python_file_needs_field_fallback(
@@ -9721,7 +9730,7 @@ class GraphUpdater:
             )
         )
 
-    def _pointer_files(self) -> dict[str, str] | None:
+    def _pointer_files(self) -> dict[str, PointerFile] | None:
         # A function pointer store and its dispatcher need not import
         # one another. Keep their paths, never parsed nodes or targets.
         # Missing or corrupt hints cost a fresh C-family pass.
@@ -9732,18 +9741,51 @@ class GraphUpdater:
                 )
             )
             if isinstance(keys, dict):
-                paths = {
-                    key: value for key, value in keys.items() if isinstance(value, str)
+                files = {
+                    key: PointerFile(module, code, participates, dispatches)
+                    for key, value in keys.items()
+                    if isinstance(value, list)
+                    and len(value) == len(PointerFile._fields)
+                    and isinstance(module := value[0], str)
+                    and isinstance(code := value[1], str)
+                    and isinstance(participates := value[2], bool)
+                    and isinstance(dispatches := value[3], bool)
                 }
-                if len(paths) == len(keys):
-                    return paths
+                if len(files) == len(keys):
+                    return files
         except (ValueError, OSError):
             pass
         return None
 
+    @staticmethod
+    def _moves_pointer_calls(
+        pointers: Mapping[str, PointerFile] | None, key: str, source: bytes | None
+    ) -> bool:
+        """Whether the edit of `key` can move a call through a pointer."""
+        held = pointers.get(key) if pointers is not None else None
+        if held is None:
+            return key.endswith(cs.C_EXTENSIONS + cs.CPP_EXTENSIONS)
+        return source is None or not held.code or held.code != code_digest(source)
+
+    def _pointer_partner_keys(self, reparsed: Collection[str]) -> list[str]:
+        """The files storing or dispatching function pointers, once one that
+        dispatches is re-parsed: its calls need every store again."""
+        if not any(
+            key.endswith(cs.C_EXTENSIONS + cs.CPP_EXTENSIONS) for key in reparsed
+        ):
+            return []
+        pointers = self._pointer_files() or {}
+        if not any(key in pointers and pointers[key].dispatches for key in reparsed):
+            return []
+        return [
+            key
+            for key in _participants(pointers)
+            if key not in reparsed and key.endswith(cs.C_EXTENSIONS + cs.CPP_EXTENSIONS)
+        ]
+
     def _save_pointer_partners(self) -> None:
-        scanned, participants, fragments = self.factory.call_processor.pointer_modules()
-        if not scanned or self._single_file is not None:
+        files, fragments = self.factory.call_processor.pointer_files()
+        if not files or self._single_file is not None:
             return
         paths = self.factory.definition_processor.module_qn_to_file_path
         keys = {
@@ -9753,16 +9795,18 @@ class GraphUpdater:
             and path.name.endswith(cs.C_EXTENSIONS + cs.CPP_EXTENSIONS)
         }
         selected = {
-            key: module for key, module in keys.items() if module in participants
+            key: files[module] for key, module in keys.items() if module in files
         }
         if not self._is_full_build:
             previous = self._pointer_files()
+            if previous is None:
+                previous = {key: PointerFile(module) for key, module in keys.items()}
             selected.update(
-                (key, module)
-                for key, module in (keys if previous is None else previous).items()
-                if module not in scanned and module in paths
+                (key, held)
+                for key, held in previous.items()
+                if held.module not in files and held.module in paths
             )
-        selected.update(fragments)
+        selected.update((key, PointerFile(module)) for key, module in fragments.items())
         cache = self.state_dir / cs.C_POINTER_FILES_FILENAME
         if not _publish_hash_cache(cache, dict(sorted(selected.items())), None):
             with suppress(OSError):
@@ -9791,13 +9835,16 @@ class GraphUpdater:
         sources: set[str] = set(partners.touched)
         pointers = self._pointer_files()
         if any(
-            key.endswith(cs.C_EXTENSIONS + cs.CPP_EXTENSIONS)
-            or (pointers is not None and key in pointers)
+            self._moves_pointer_calls(
+                pointers, key, changed[key][1] if key in changed else None
+            )
             for key in sources
         ):
             sources.update(
                 key
-                for key in (eligible_by_key if pointers is None else pointers)
+                for key in (
+                    eligible_by_key if pointers is None else _participants(pointers)
+                )
                 if key in eligible_by_key
                 and key.endswith(cs.C_EXTENSIONS + cs.CPP_EXTENSIONS)
             )
@@ -13080,6 +13127,8 @@ class GraphUpdater:
         """
         flows, reparsed = self._expand_flow_peers(reparsed, moves, queue_callers)
         seen = {key for _path, key, _data in reparsed}
+        parsed = set(seen)
+        pointers_joined = False
         known = {} if flow_functions is None else flow_functions
         self._scan_flow_files(reparsed, known)
         files = {
@@ -13122,11 +13171,18 @@ class GraphUpdater:
                 if key not in asked_field
             ]
             asked_field.update(field_extra)
-            if not joined and not reached and not field_extra:
+            pointed = (
+                []
+                if self._single_file is not None or pointers_joined
+                else self._pointer_partner_keys(parsed)
+            )
+            pointers_joined |= bool(pointed)
+            if not joined and not reached and not field_extra and not pointed:
                 return
             callers = self._flow_caller_keys(joined) if joined else []
-            queued = queue_callers(sorted({*callers, *reached, *field_extra}))
+            queued = queue_callers(sorted({*callers, *reached, *field_extra, *pointed}))
             queued = self._require_added_flow_peers(flows, queued, seen, queue_callers)
+            parsed.update(key for _path, key, _data in queued)
             self._scan_queued_flow(queued, files, known)
 
     def _require_flow_peers(
@@ -13673,7 +13729,7 @@ class GraphUpdater:
             return set()
 
     def _flow_definition_rows(self, names: list[str]) -> list[tuple[str, str]]:
-        """(path, name) of each function or method named one of `names`."""
+        """(path, name) of each function, method or class named one of `names`."""
         if not names or not isinstance(self.ingestor, QueryProtocol):
             return []
         try:
@@ -14944,12 +15000,9 @@ class GraphUpdater:
         )
         self._flow_reparsed_files = list(files)
         go_on_the_engine = self._go_calls_on_the_engine()
-        self._run_call_prepasses(files, go_on_the_engine, captures_cache)
-        # Bindings are pending until every file's ctor metadata (param order,
-        # param->attribute renames) is in: a construction site may be scanned
-        # before the file defining its class. Symbol-keyed installations wait
-        # the same way: a `[kX]: value` site may be swept before the file
-        # defining kX.
+        self._run_call_prepasses(files, go_on_the_engine)
+        # A field use may precede its class, and a symbol installation
+        # may precede its symbol's definition.
         self.factory.call_processor.finalize_callable_field_bindings()
         self.factory.call_processor.finalize_js_symbol_bindings()
         for file_path, language in files:
@@ -15003,7 +15056,6 @@ class GraphUpdater:
         self,
         files: list[tuple[Path, cs.SupportedLanguage]],
         go_on_the_engine: list[Path] | None,
-        captures_cache: dict[Path, dict[str, list[Node]]],
     ) -> None:
         for file_path, language in files:
             # Neither pre-pass reads Go, and a Go file whose calls the engine
@@ -15020,8 +15072,6 @@ class GraphUpdater:
                     file_path,
                     root_node,
                     language,
-                    self.queries,
-                    func_class_captures_cache=captures_cache,
                     table_reader=(
                         TableReader(
                             self.repo_path,

@@ -4,6 +4,7 @@ Remember declarations and stores by translation unit, without retaining trees.
 Join them after discovery so a caller can precede the file storing its target.
 """
 
+import hashlib
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -34,6 +35,33 @@ _IDENTIFIERS = frozenset(
         cs.CppNodeType.TYPE_IDENTIFIER,
     }
 )
+
+
+class PointerFile(NamedTuple):
+    """What the next sync needs to know of a C or C++ file. An empty `code`
+    never matches, so the file counts as changed."""
+
+    module: str
+    code: str = ""
+    participates: bool = True
+    dispatches: bool = True
+
+
+def code_digest(source: bytes) -> str:
+    """Equal for two versions whose blank and whole-line `//` comment lines
+    alone differ. A `//` line that can end or continue past itself is kept."""
+    lines = (line.strip() for line in source.splitlines())
+    return hashlib.md5(
+        b"\n".join(
+            line
+            for line in lines
+            if line
+            and not (
+                line.startswith(b"//") and b"*/" not in line and line[-1:] != b"\\"
+            )
+        ),
+        usedforsecurity=False,
+    ).hexdigest()
 
 
 class _Member(NamedTuple):
@@ -400,6 +428,8 @@ class PointerCalls:
     def __init__(self, includes: Callable[[str], frozenset[str]]) -> None:
         self.units: dict[str, _Unit] = {}
         self.participants: set[str] = set()
+        self._codes: dict[str, str] = {}
+        self._dispatchers: set[str] = set()
         self._includes = includes
         self._types: dict[str, set[str]] = defaultdict(set)
         self._owners: dict[str, set[tuple[str, str]]] = defaultdict(set)
@@ -414,6 +444,18 @@ class PointerCalls:
         if unit.fragments:
             self.participants.add(module)
         self.units[module] = unit
+        self._codes[module] = code_digest(root.text or b"")
+
+    def files(self) -> dict[str, PointerFile]:
+        return {
+            module: PointerFile(
+                module,
+                self._codes[module],
+                module in self.participants,
+                module in self._dispatchers,
+            )
+            for module in self.units
+        }
 
     def _definition(self, module: str, name: str) -> tuple[str, str]:
         seen: set[tuple[str, str]] = set()
@@ -517,6 +559,7 @@ class PointerCalls:
         for module, unit in self.units.items():
             for (point, end), site in unit.calls.items():
                 if slot := self._slot(module, site):
+                    self._dispatchers.add(module)
                     if isinstance(site, _Member):
                         self.participants.add(module)
                     targets = _targets(slot, point, sources, resolve)
