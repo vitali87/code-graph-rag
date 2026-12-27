@@ -1961,6 +1961,18 @@ class CSharpTypeInferenceEngine:
             return None
         return collection_element_text(declared)
 
+    def _types_named(self, simple_name: str) -> list[str]:
+        """The registered C# types of a simple name. The lookup holds every
+        language's definitions, and a C++ class of the name is none that C#
+        source can write (issue #4316); one of unknown language stays."""
+        registry = self.function_registry
+        return [
+            qn
+            for qn in self.simple_name_lookup.get(simple_name, ())
+            if registry.get(qn) in _TYPE_DECLS
+            and registry.language_of(qn) in (None, cs.SupportedLanguage.CSHARP)
+        ]
+
     def _may_name_project_type(self, written: str) -> bool:
         # A path rooted at `System` (`System.Collections.Generic.List`)
         # names the BCL type unless a project type is declared under that
@@ -1969,13 +1981,7 @@ class CSharpTypeInferenceEngine:
         # any registered type of that simple name.
         path = written.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
         path = path.removeprefix(f"{cs.TS_CSHARP_GLOBAL}{cs.SEPARATOR_DOT}")
-        types = [
-            qn
-            for qn in self.simple_name_lookup.get(
-                path.rsplit(cs.SEPARATOR_DOT, 1)[-1], set()
-            )
-            if self.function_registry.get(qn) in _TYPE_DECLS
-        ]
+        types = self._types_named(path.rsplit(cs.SEPARATOR_DOT, 1)[-1])
         if not path.startswith(cs.CSHARP_SYSTEM_PREFIX):
             return bool(types)
         return any(self.csharp_class_namespaced.get(qn) == path for qn in types)
@@ -2564,10 +2570,7 @@ class CSharpTypeInferenceEngine:
                 return verdict
         # Any registered type with this simple name means the receiver may
         # be first-party (even when twin ambiguity kept it untyped).
-        if any(
-            self.function_registry.get(qn) in _TYPE_DECLS
-            for qn in self.simple_name_lookup.get(head, set())
-        ):
+        if self._types_named(head):
             return False
         return True
 
@@ -4411,11 +4414,10 @@ class CSharpTypeInferenceEngine:
         # it actually DECLARES the called member somewhere in its
         # parts/bases.
         simple = split_type_ref(type_name)[0].rsplit(cs.SEPARATOR_DOT, 1)[-1]
-        for qn in self.simple_name_lookup.get(simple, set()):
-            if self.function_registry.get(qn) in _TYPE_DECLS:
-                if self._find_name_across_parts(qn, method_name) is not None:
-                    return True
-        return False
+        return any(
+            self._find_name_across_parts(qn, method_name) is not None
+            for qn in self._types_named(simple)
+        )
 
     def _extension_candidates(
         self, receiver: _ExtendedReceiver, method_name: str, arg_count: int
@@ -4825,9 +4827,8 @@ class CSharpTypeInferenceEngine:
         candidates = [
             qn
             for spelled in arity_spellings(leaf, generic_arity)
-            for qn in self.simple_name_lookup.get(spelled, set())
-            if self.function_registry.get(qn) in _TYPE_DECLS
-            and self._csharp_qualified_qn_matches(qn, expanded, module_qn)
+            for qn in self._types_named(spelled)
+            if self._csharp_qualified_qn_matches(qn, expanded, module_qn)
         ]
         return self._disambiguate_type_candidates(candidates, generic_arity, module_qn)
 
@@ -4897,8 +4898,7 @@ class CSharpTypeInferenceEngine:
         candidates = [
             qn
             for spelled in arity_spellings(simple, generic_arity)
-            for qn in self.simple_name_lookup.get(spelled, set())
-            if self.function_registry.get(qn) in _TYPE_DECLS
+            for qn in self._types_named(spelled)
         ]
         return self._disambiguate_type_candidates(candidates, generic_arity, module_qn)
 
@@ -4973,11 +4973,7 @@ class CSharpTypeInferenceEngine:
         # namespace ambiguity: a compilable call binds the unique matching
         # extension regardless of which twin the receiver is. Only same-arity
         # twins (true `N1.Widget`/`N2.Widget` namespace splits) stay ambiguous.
-        same_name_decls = [
-            qn
-            for qn in self.simple_name_lookup.get(simple_name, set())
-            if self.function_registry.get(qn) in _TYPE_DECLS
-        ]
+        same_name_decls = self._types_named(simple_name)
         distinct_arities = {
             self.csharp_class_generic_arity.get(qn, 0) for qn in same_name_decls
         }
@@ -6582,11 +6578,10 @@ class CSharpTypeInferenceEngine:
         # an unresolved spelling of it may or may not mean.
         simple = strip_generic_arguments(written).rsplit(cs.SEPARATOR_DOT, 1)[-1]
         return any(
-            self.function_registry.get(qn) in _TYPE_DECLS
+            self._types_named(spelled)
             for spelled in arity_spellings(
                 simple, generic_arity_of_type_text(written) or arity
             )
-            for qn in self.simple_name_lookup.get(spelled, ())
         )
 
     def _identical_as_written(
@@ -7927,15 +7922,14 @@ class CSharpTypeInferenceEngine:
         suffix = f"{cs.SEPARATOR_DOT}{written}"
         candidates = [
             qn
-            for qn in self.simple_name_lookup.get(simple, set())
-            if self.function_registry.get(qn) in _TYPE_DECLS
+            for qn in self._types_named(simple)
             # A same-file twin carries a duplicate marker (`Helper@12`)
             # after the path; the leaf's arity then picks between them.
             # Matched as `@<digits>`, never a bare `@`: a C# verbatim
             # identifier (`Lib.@Helper`) carries a leading `@` that IS part
             # of the name, and splitting at the first one truncated the
             # candidate to `Lib.`, rejecting the real type (Copilot, #1998).
-            and qn_markers.strip_all_markers(qn).endswith(suffix)
+            if qn_markers.strip_all_markers(qn).endswith(suffix)
         ]
         # The leaf's own arity picks between same-name twins; the leaf is
         # cut at the last dot outside generic arguments, so a qualified type

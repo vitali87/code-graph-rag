@@ -200,6 +200,15 @@ class FunctionRegistryTrie:
         language's under the same module name."""
         return self._languages.get(qualified_name)
 
+    def is_nameable(self, qualified_name: QualifiedName) -> bool:
+        """Whether source of the family `in_language` resolves for can name
+        `qualified_name`. A definition of unknown language stays, as in
+        `variants`, and outside `in_language` everything does."""
+        if (family := self._family) is None:
+            return True
+        language = self._languages.get(qualified_name)
+        return language is None or language in family
+
     def mark_language(
         self, qualified_name: QualifiedName, language: cs.SupportedLanguage
     ) -> None:

@@ -465,7 +465,10 @@ def _class_by_simple_name(
     matches = [
         match
         for match in function_registry.find_ending_with(class_name)
-        if kinds is None or function_registry.get(match) in kinds
+        if (kinds is None or function_registry.get(match) in kinds)
+        # The search crosses files, so it crosses languages too: a C++ class
+        # answered for a Dart receiver's type (issue #4316).
+        and function_registry.is_nameable(match)
     ]
     # Among same-named candidates in different files (gson's per-factory nested
     # `Adapter`), prefer one nested in the CURRENT module: a sibling/enclosing
