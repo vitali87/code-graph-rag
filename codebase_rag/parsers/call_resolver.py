@@ -2389,11 +2389,95 @@ class CallResolver:
         fields = self.type_inference.class_field_types
         for base in self._mro(classes[0]):
             if field := fields.get(base, {}).get(name):
-                return field.rstrip(cs.CPP_FIELD_INDIRECTION)
+                return self._cpp_type_in_scope(
+                    field.rstrip(cs.CPP_FIELD_INDIRECTION), base
+                )
         return None
 
+    def _cpp_type_in_scope(self, type_name: str, scope_qn: str) -> str | None:
+        """`type_name` with the class it wraps named in full, as `scope_qn` sees it.
+
+        A header's `lib::make()` returns its own `Widget`, whatever class of
+        that name the calling file has. None when the scope sees several.
+        """
+        start = type_name.rfind(cs.CHAR_ANGLE_OPEN) + 1
+        end = type_name.find(cs.CHAR_ANGLE_CLOSE) if start else len(type_name)
+        payload = type_name[start:end]
+        if payload.startswith(cs.CPP_STD_NAMESPACE + cs.SEPARATOR_DOT):
+            return type_name
+        found = self._cpp_classes_in_scope(payload, scope_qn)
+        if len(found) > 1:
+            return None
+        return f"{type_name[:start]}{found[0]}{type_name[end:]}" if found else type_name
+
+    def _cpp_classes_in_scope(self, name: str, scope_qn: str) -> list[str]:
+        registry = self.function_registry
+        paths = self.type_inference.module_qn_to_file_path
+        module_qn = module_qn_for_entity(scope_qn, paths)
+        if module_qn is None or registry.get(name) == cs.NodeLabel.CLASS:
+            return []
+        while scope_qn != module_qn:
+            if registry.get(scope_qn) == cs.NodeLabel.CLASS:
+                for owner in self._mro(scope_qn):
+                    nested = f"{owner}{cs.SEPARATOR_DOT}{name}"
+                    if registry.get(nested) == cs.NodeLabel.CLASS:
+                        return [nested]
+            else:
+                path = scope_qn[len(module_qn) + 1 :]
+                spelled = [
+                    qn
+                    for qn in registry.find_ending_with(
+                        f"{path}{cs.SEPARATOR_DOT}{name}"
+                    )
+                    if registry.get(qn) == cs.NodeLabel.CLASS
+                    and self._module_language(qn) in cs.C_FAMILY_LANGUAGES
+                ]
+                if visible := visible_candidates(
+                    spelled, module_qn, self.import_processor, paths
+                ):
+                    return visible
+            scope_qn = scope_qn.rpartition(cs.SEPARATOR_DOT)[0]
+        return self._cpp_type_candidates(name, module_qn) or []
+
+    def _cpp_agreed_result(
+        self, callees: Iterable[str], takes: Callable[[str], bool]
+    ) -> str | None:
+        """What the overloads fitting a call return, when all return the same."""
+        qns = list(callees)
+        returned = self.type_inference.method_return_types
+        results = {
+            self._cpp_type_in_scope(written, qn.rpartition(cs.SEPARATOR_DOT)[0])
+            if (written := returned.get(qn))
+            else None
+            for qn in [qn for qn in qns if takes(qn)] or qns
+        }
+        return results.pop() if len(results) == 1 else None
+
+    def cpp_declares_member(self, owner: str, name: str, module_qn: str) -> bool:
+        classes = self._cpp_type_candidates(owner, module_qn) or []
+        return any(self._cpp_member_definers(qn, name) for qn in classes)
+
+    def cpp_method_result(
+        self, owner: str, name: str, module_qn: str, takes: Callable[[str], bool]
+    ) -> str | None:
+        classes = self._cpp_type_candidates(owner, module_qn)
+        if not classes or len(classes) != 1:
+            return None
+        method = self._cpp_unique_member_method(
+            self._cpp_member_definers(classes[0], name), name
+        )
+        if method is None:
+            return None
+        return self._cpp_agreed_result(
+            self.function_registry.variants(method[1]), takes
+        )
+
     def cpp_factory_result(
-        self, call: Node, module_qn: str, class_context: str | None
+        self,
+        call: Node,
+        module_qn: str,
+        class_context: str | None,
+        takes: Callable[[str], bool],
     ) -> str | None:
         """Require a unique visible class or agreement on a factory return type."""
         func = call.child_by_field_name(cs.FIELD_FUNCTION)
@@ -2412,29 +2496,27 @@ class CallResolver:
         if (
             leaf == path
             and class_context
-            and (owners := self._cpp_member_definers(class_context, leaf))
+            and self._cpp_member_definers(class_context, leaf)
         ):
-            method = self._cpp_unique_member_method(owners, leaf)
-            return (
-                self.type_inference.method_return_types.get(method[1])
-                if method
-                else None
+            return self.cpp_method_result(class_context, leaf, module_qn, takes)
+        candidates = [
+            qn
+            for qn in self._linkable_from(
+                self._trie_candidates(leaf, module_qn, call.start_byte), module_qn
             )
-        candidates = self._linkable_from(
-            self._trie_candidates(leaf, module_qn, call.start_byte), module_qn
-        )
-        results: set[str | None] = set()
-        for qn in candidates:
-            if not qn_markers.natural_qn(qn).endswith(cs.SEPARATOR_DOT + path):
-                continue
-            kind = self.function_registry[qn]
-            if kind == cs.NodeLabel.CLASS:
-                results.add(qn)
-            elif kind == cs.NodeLabel.FUNCTION or (
-                kind == cs.NodeLabel.METHOD and leaf != path
-            ):
-                results.add(self.type_inference.method_return_types.get(qn))
-        return results.pop() if len(results) == 1 else None
+            if qn_markers.natural_qn(qn).endswith(cs.SEPARATOR_DOT + path)
+        ]
+        kinds = {qn: self.function_registry[qn] for qn in candidates}
+        classes = [qn for qn, kind in kinds.items() if kind == cs.NodeLabel.CLASS]
+        callees = [
+            qn
+            for qn, kind in kinds.items()
+            if kind == cs.NodeLabel.FUNCTION
+            or (kind == cs.NodeLabel.METHOD and leaf != path)
+        ]
+        if classes:
+            return classes[0] if len(classes) == 1 and not callees else None
+        return self._cpp_agreed_result(callees, takes) if callees else None
 
     def cpp_projected_member(
         self, type_name: str, name: str, module_qn: str

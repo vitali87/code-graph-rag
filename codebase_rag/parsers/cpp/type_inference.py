@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 
 from tree_sitter import Node
 
 from ... import constants as cs
 from ...types_defs import CppParameterType
-from ..cpp.receiver_types import element_type, expression_type
+from ..cpp.receiver_types import ReceiverLookup, element_type, expression_type
 from ..cpp.utils import extract_namespace_path, std_receiver_type
 from ..utils import safe_decode_text
 from . import local_types
@@ -60,6 +60,35 @@ def _scope_declarations(scope: Node | None) -> list[tuple[Node, int]]:
                 found.append((child, block_end))
                 pending.append((child, block_end))
     return found
+
+
+class _VisibleTypes:
+    """The types in force at `point`, which only ever moves forward."""
+
+    def __init__(self, declared: dict[str, str]) -> None:
+        self.point = 0
+        self.bindings: list[tuple[int, int, str, str]] = []
+        self._declared = declared
+        # Each name's inferred bindings, the innermost scope last.
+        self._scopes: dict[str, list[tuple[int, str]]] = {}
+
+    def bind(self, start: int, end: int, name: str, type_name: str) -> None:
+        self.bindings.append((start, end, name, type_name))
+        self._scopes.setdefault(name, []).append((end, type_name))
+
+    def inferred(self, name: str) -> bool:
+        scopes = self._scopes.get(name)
+        while scopes and scopes[-1][0] <= self.point:
+            scopes.pop()
+        return bool(scopes)
+
+    def __contains__(self, name: object, /) -> bool:
+        return name in self._declared or (isinstance(name, str) and self.inferred(name))
+
+    def get(self, name: str, /) -> str | None:
+        if self.inferred(name):
+            return self._scopes[name][-1][1]
+        return self._declared.get(name)
 
 
 def pointer_declaration(statement: Node) -> tuple[int, str] | None:
@@ -512,10 +541,7 @@ class CppTypeInferenceEngine:
             stack.extend(reversed(child.children))
 
     def receiver_bindings(
-        self,
-        caller: Node,
-        types: dict[str, str],
-        factory: Callable[[Node], str | None],
+        self, caller: Node, types: dict[str, str], lookup: ReceiverLookup
     ) -> list[tuple[int, int, str, str]]:
         """Point-sensitive types for auto, smart pointers and range variables."""
         body = caller.child_by_field_name(cs.FIELD_BODY)
@@ -530,51 +556,44 @@ class CppTypeInferenceEngine:
         params = func.child_by_field_name(cs.KEY_PARAMETERS) if func else None
         if params is not None:
             decls.extend((p, body.end_byte) for p in params.named_children)
-        bindings: list[tuple[int, int, str, str]] = []
+        visible = _VisibleTypes(types)
         for node, end in sorted(decls, key=lambda item: item[0].start_byte):
             typ = node.child_by_field_name(cs.FIELD_TYPE)
             if typ is None:
                 continue
+            visible.point = node.start_byte
             declared = std_receiver_type(typ)
             loop = node.type == cs.TS_CPP_FOR_RANGE_LOOP
             auto = typ.type == cs.TS_CPP_PLACEHOLDER_TYPE
-            if not (declared or loop or auto or bindings):
-                continue
             for decl in node.children_by_field_name(cs.FIELD_DECLARATOR):
                 name = self._declarator_name(decl)
                 if not name:
                     continue
-                result = declared
-                if not (declared or loop or auto):
-                    # A normal block local can hide an inferred outer binding.
-                    if not any(
-                        n == name and a <= node.start_byte < b
-                        for a, b, n, _ in bindings
-                    ):
-                        continue
-                    result = self._receiver_type_name(typ)
+                hides = visible.inferred(name)
+                if not (declared or loop or auto or hides):
+                    continue
                 start = decl.end_byte
                 if loop:
                     block = node.child_by_field_name(cs.FIELD_BODY)
                     if block is None:
                         continue
                     start, end = block.start_byte, block.end_byte
-                    result = declared or self._receiver_type_name(typ)
                 if auto:
-                    expr = (
+                    result = expression_type(
                         node.child_by_field_name(cs.FIELD_RIGHT)
                         if loop
-                        else decl.child_by_field_name(cs.FIELD_VALUE)
+                        else decl.child_by_field_name(cs.FIELD_VALUE),
+                        visible,
+                        lookup,
                     )
-                    visible = types | {
-                        n: t for a, b, n, t in bindings if a <= node.start_byte < b
-                    }
-                    result = expression_type(expr, visible, factory)
                     if loop:
                         result = element_type(result, cs.CPP_STD_RANGES)
-                if result or (auto and name in types):
-                    bindings.append((start, end, name, result or ""))
-        return bindings
+                else:
+                    result = declared or self._receiver_type_name(typ)
+                # A declaration of unknown type still hides the outer one.
+                if result or hides or (auto and name in types):
+                    visible.bind(start, end, name, result or "")
+        return visible.bindings
 
     def declaration_scopes(
         self, caller_node: Node, *, fields: bool = True

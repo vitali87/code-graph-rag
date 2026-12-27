@@ -173,3 +173,107 @@ int local() {
             ("local", "Gadget.draw", cs.EdgeResolution.EXACT): 1,
         }
     )
+
+
+def test_a_name_of_unknown_type_hides_the_outer_one(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    calls = _calls(
+        temp_repo,
+        mock_ingestor,
+        """
+int hidden(std::shared_ptr<Gadget> (*maker)()) {
+    auto p = std::make_shared<Widget>();
+    { auto p = maker(); p->draw(); }
+    return p->draw();
+}
+""",
+    )
+    assert calls == Counter({("hidden", "Widget.draw", cs.EdgeResolution.EXACT): 1})
+
+
+def test_a_type_means_what_it_does_where_it_is_written(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _write(
+        temp_repo,
+        "lib.hpp",
+        """#include <memory>
+namespace lib {
+struct Part { int draw() { return 3; } };
+std::shared_ptr<Part> make();
+struct Box { std::shared_ptr<Part> part; struct Lid { int draw() { return 4; } };
+    std::shared_ptr<Lid> lid(); };
+}
+""",
+    )
+    _write(
+        temp_repo,
+        "app.cpp",
+        """#include "lib.hpp"
+struct Part { int draw() { return 5; } };
+struct Lid { int draw() { return 6; } };
+std::shared_ptr<lib::Part> lib::make() { return nullptr; }
+std::shared_ptr<lib::Box::Lid> lib::Box::lid() { auto l = lid(); l->draw(); return l; }
+int factory() { auto p = lib::make(); return p->draw(); }
+int field(lib::Box& box) { return box.part->draw(); }
+int own() { auto p = std::make_shared<Part>(); return p->draw(); }
+""",
+    )
+    graph = _index(temp_repo, mock_ingestor)
+    root = temp_repo.name
+    assert {
+        (src.rsplit(".", 1)[-1], dst.removeprefix(f"{root}."))
+        for src, rel, dst, _ in graph.edges
+        if rel == cs.RelationshipType.CALLS and dst.endswith(".draw")
+    } == {
+        ("factory", "lib.lib.Part.draw"),
+        ("field", "lib.lib.Part.draw"),
+        ("own", "app.Part.draw"),
+        ("lid", "lib.lib.Box.Lid.draw"),
+    }
+
+
+def test_the_called_member_decides_the_receiver(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    calls = _calls(
+        temp_repo,
+        mock_ingestor,
+        """
+struct Shelf {
+    Widget item;
+    Widget at;
+    std::shared_ptr<Widget> make() { return nullptr; }
+    std::shared_ptr<Gadget> make(int) { return nullptr; }
+    int explicit_field(Gadget item) { return this->item.draw(); }
+    int none() { auto p = make(); return p->draw(); }
+    int one() { auto p = make(1); return p->draw(); }
+    Gadget* get() { return nullptr; }
+    int draw() { return 0; }
+};
+struct Bag {
+    Widget& operator[](int) { return item; }
+    int draw() { return 0; }
+    Widget item;
+};
+int payload(std::shared_ptr<Shelf> p) { return p->get()->draw(); }
+int wrapper(std::shared_ptr<Shelf> p) { return p.get()->draw(); }
+int index(Bag bag) { return bag[0].draw(); }
+int array() { Bag bags[3]; return bags[0].draw(); }
+int plain(Gadget* items) { return items[1].draw(); }
+""",
+    )
+    assert calls == Counter(
+        (name, owner + ".draw", cs.EdgeResolution.EXACT)
+        for name, owner in (
+            ("explicit_field", "Widget"),
+            ("none", "Widget"),
+            ("one", "Gadget"),
+            ("payload", "Gadget"),
+            ("wrapper", "Shelf"),
+            ("index", "Widget"),
+            ("array", "Bag"),
+            ("plain", "Gadget"),
+        )
+    )

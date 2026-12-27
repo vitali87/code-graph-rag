@@ -2680,7 +2680,7 @@ class ClassIngestMixin:
             if ingested_qn is not None:
                 self._record_ingested_method(scope, method_node, ingested_qn)
             if language == cs.SupportedLanguage.CPP:
-                self._record_cpp_method_return_type(method_node, class_qn)
+                self._record_cpp_method_return_type(method_node, class_qn, ingested_qn)
 
     def _without_overload_stubs(
         self, method_nodes: list[Node], module_qn: str | None
@@ -2866,7 +2866,9 @@ class ClassIngestMixin:
                 csharp_utils.generic_arity_of_type_text(raw),
             )
 
-    def _record_cpp_method_return_type(self, method_node: Node, class_qn: str) -> None:
+    def _record_cpp_method_return_type(
+        self, method_node: Node, class_qn: str, ingested_qn: str | None
+    ) -> None:
         # Record a C++ method's return type so a chained call off a
         # static factory method (`parser(...).parse(...)`, nlohmann's
         # basic_json) can type the receiver and resolve the next hop.
@@ -2874,9 +2876,10 @@ class ClassIngestMixin:
         if method_name and (
             return_type := cpp_utils.extract_return_type_name(method_node)
         ):
-            self.method_return_types[f"{class_qn}{cs.SEPARATOR_DOT}{method_name}"] = (
-                return_type
-            )
+            # Under the overload's own name: `make()` and `make(int)` may differ.
+            self.method_return_types[
+                ingested_qn or f"{class_qn}{cs.SEPARATOR_DOT}{method_name}"
+            ] = return_type
 
     def _register_java_name_alias(
         self, module_qn: str, method_node: Node, location: FunctionLocation

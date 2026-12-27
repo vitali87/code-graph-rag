@@ -1177,10 +1177,8 @@ class FunctionIngestMixin:
                 cs.NodeLabel.METHOD.value,
                 bound_qn,
             )
-        if return_type and (method_name := cpp_utils.extract_function_name(func_node)):
-            self.method_return_types[f"{class_qn}{cs.SEPARATOR_DOT}{method_name}"] = (
-                return_type
-            )
+            if return_type:
+                self.method_return_types[bound_qn] = return_type
 
     def _defer_cpp_out_of_class(
         self,

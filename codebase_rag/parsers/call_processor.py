@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import re
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left, bisect_right, insort_left
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache, partial, wraps
+from heapq import heappop, heappush
 from pathlib import Path
 from types import MappingProxyType
 from typing import Concatenate, NamedTuple
@@ -298,6 +299,7 @@ class _CallScanContext:
     php_scope_classes: php_class_names.ScopeCache | None = None
     rust_bounds: dict[str, list[str]] | None = None
     cpp_indirection: dict[str, int] | None = None
+    cpp_receivers: _CppReceivers | None = None
     py_flow: FlowBindings | None = None
     py_param_types: dict[str, str] | None = None
     span_bindings_by_name: dict[str, list[tuple[int, int, str]]] | None = None
@@ -868,17 +870,98 @@ def _cpp_scoped_bindings(
     return bindings
 
 
-def _cpp_types_at(
-    var_types: dict[str, str], spans: list[tuple[int, int, str, str]], pos: int
-) -> dict[str, str]:
-    # The type map as a C++ use at byte `pos` sees it: each spanned name
-    # bound by the narrowest of its declarations whose window holds `pos`.
-    narrowest: dict[str, tuple[int, str]] = {}
-    for start, end, name, bound in spans:
-        best = narrowest.get(name)
-        if start <= pos < end and (best is None or end - start < best[0]):
-            narrowest[name] = (end - start, bound)
-    return {**var_types, **{name: bound for name, (_, bound) in narrowest.items()}}
+class _CppTypeWindow:
+    """The type map as each C++ use sees it, moved from one use to the next.
+
+    A spanned name is bound by the narrowest of its declarations whose window
+    holds the use. One map is updated in place, so a function with thousands
+    of locals and calls costs their sum and not their product.
+    """
+
+    def __init__(
+        self, declared: dict[str, str], spans: list[tuple[int, int, str, str]]
+    ) -> None:
+        self._declared = declared
+        self._opening = sorted(spans, key=lambda span: span[0])
+        self._start()
+
+    def _start(self) -> None:
+        self.types = dict(self._declared)
+        self._point = self._next = 0
+        self._closing: list[tuple[int, str]] = []
+        # Each name's open windows, the narrowest last.
+        self._open: dict[str, list[tuple[int, int, str]]] = {}
+
+    def at(self, point: int) -> dict[str, str]:
+        if point < self._point:
+            self._start()
+        self._point = point
+        changed: set[str] = set()
+        while self._next < len(self._opening) and self._opening[self._next][0] <= point:
+            start, end, name, bound = self._opening[self._next]
+            self._next += 1
+            if end > point:
+                insort_left(
+                    self._open.setdefault(name, []),
+                    (start - end, end, bound),
+                    key=lambda window: window[0],
+                )
+                heappush(self._closing, (end, name))
+                changed.add(name)
+        while self._closing and self._closing[0][0] <= point:
+            changed.add(heappop(self._closing)[1])
+        for name in changed:
+            windows = self._open[name]
+            while windows and windows[-1][1] <= point:
+                windows.pop()
+            if windows:
+                self.types[name] = windows[-1][2]
+            elif name in self._declared:
+                self.types[name] = self._declared[name]
+            else:
+                self.types.pop(name, None)
+        return self.types
+
+
+@dataclass(slots=True, frozen=True)
+class _CppReceivers:
+    """What the project declares about a receiver used in one scope."""
+
+    resolver: CallResolver
+    module_qn: str
+    class_context: str | None
+    # Whether an overload takes the arguments of a call.
+    takes: Callable[[Node, str], bool]
+    # The names declared through a pointer or as an array.
+    indirect: Callable[[], Mapping[str, int]]
+
+    def factory(self, call: Node) -> str | None:
+        return self.resolver.cpp_factory_result(
+            call, self.module_qn, self.class_context, partial(self.takes, call)
+        )
+
+    def field(self, owner: str | None, name: str) -> str | None:
+        if (owner := owner or self.class_context) is None:
+            return None
+        return self.resolver.cpp_field_type(owner, name, self.module_qn)
+
+    def method(self, owner: str, name: str, call: Node) -> str | None:
+        return self.resolver.cpp_method_result(
+            owner, name, self.module_qn, partial(self.takes, call)
+        )
+
+    def indexed(self, collection: str, base: Node) -> str | None:
+        operator = cs.CPP_OPERATOR_SUBSCRIPT_NAME
+        if (
+            base.type == cs.TS_IDENTIFIER and safe_decode_text(base) in self.indirect()
+        ) or not self.resolver.cpp_declares_member(
+            collection, operator, self.module_qn
+        ):
+            # An element of an array of `collection`.
+            return collection
+        return self.resolver.cpp_method_result(
+            collection, operator, self.module_qn, lambda _: True
+        )
 
 
 def _dart_scope_span(decl: Node, walk_root: Node) -> tuple[int, int]:
@@ -6939,9 +7022,7 @@ class CallProcessor:
                     self._resolver.type_inference.cpp_type_inference.receiver_bindings(
                         caller_node,
                         local_var_types or {},
-                        lambda node: self._resolver.cpp_factory_result(
-                            node, module_qn, class_context
-                        ),
+                        self._cpp_receivers(caller_node, module_qn, class_context),
                     )
                 )
             # Rust match arms and iterator-adaptor closures both reuse one
@@ -7003,11 +7084,13 @@ class CallProcessor:
         # there, for every use the call makes of it: a receiver, a functor
         # called (`b(1)`) or handed over (`keep(b)`), an operator operand.
         flat_types = ctx.local_var_types
+        if not cpp_spans or flat_types is None:
+            for call_node in call_nodes:
+                self._ingest_call_node(ctx, call_node)
+            return
+        window = _CppTypeWindow(flat_types, cpp_spans)
         for call_node in call_nodes:
-            if cpp_spans and flat_types is not None:
-                ctx.local_var_types = _cpp_types_at(
-                    flat_types, cpp_spans, call_node.start_byte
-                )
+            ctx.local_var_types = window.at(call_node.start_byte)
             self._ingest_call_node(ctx, call_node)
 
     def _record_python_shadowed_imports(
@@ -8834,12 +8917,7 @@ class CallProcessor:
                 owner := projected_receiver(
                     member,
                     call_var_types or {},
-                    lambda node: self._resolver.cpp_factory_result(
-                        node, ctx.module_qn, ctx.class_context
-                    ),
-                    lambda owner, name: self._resolver.cpp_field_type(
-                        owner, name, ctx.module_qn
-                    ),
+                    self._receivers_of(ctx),
                 )
             )
         ):
@@ -11702,19 +11780,38 @@ class CallProcessor:
         return True
 
     def _call_arity(self, ctx: _CallScanContext, call_node: Node) -> int | None:
-        count = call_arity(call_node, ctx.language)
-        if (
-            count
-            and ctx.is_cpp
-            and not (
-                self._resolver.cpp_count_changing_macros(ctx.module_qn).isdisjoint(
-                    argument_names(call_node)
-                )
-            )
+        if ctx.is_cpp:
+            return self._cpp_call_arity(ctx.module_qn, call_node)
+        return call_arity(call_node, ctx.language)
+
+    def _cpp_call_arity(self, module_qn: str, call_node: Node) -> int | None:
+        count = call_arity(call_node, cs.SupportedLanguage.CPP)
+        if count and not self._resolver.cpp_count_changing_macros(module_qn).isdisjoint(
+            argument_names(call_node)
         ):
             # `#define ARGS 1, 2` makes `pick(ARGS)` a call with two.
             return None
         return count
+
+    def _receivers_of(self, ctx: _CallScanContext) -> _CppReceivers:
+        if ctx.cpp_receivers is None:
+            ctx.cpp_receivers = self._cpp_receivers(
+                ctx.caller_node, ctx.module_qn, ctx.class_context
+            )
+        return ctx.cpp_receivers
+
+    def _cpp_receivers(
+        self, caller_node: Node, module_qn: str, class_context: str | None
+    ) -> _CppReceivers:
+        def takes(call_node: Node, qn: str) -> bool:
+            count = self._cpp_call_arity(module_qn, call_node)
+            return count is None or self._overload_accepts(qn, count)
+
+        @lru_cache(maxsize=1)
+        def indirect() -> Mapping[str, int]:
+            return CppTypeInferenceEngine().build_indirection_map(caller_node)
+
+        return _CppReceivers(self._resolver, module_qn, class_context, takes, indirect)
 
     def _any_overload_accepts(
         self, ctx: _CallScanContext, call_node: Node, qn: str
