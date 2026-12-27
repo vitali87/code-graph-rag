@@ -8,6 +8,7 @@ import pytest
 from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from evals.cgr_graph import _StatefulIngestor
 
 
 def _imports(tmp_path: Path, files: dict[str, str]) -> set[tuple[str, str, str, str]]:
@@ -233,3 +234,55 @@ def test_haskell_imports_without_names_keep_their_module(tmp_path: Path) -> None
         ("demo.App_hs", "Module", "demo.Util_hs", ""),
         ("demo.App_hs", "ExternalModule", "Data.List", ""),
     }
+
+
+@pytest.mark.parametrize(
+    ("files", "relationship", "edited"),
+    [
+        (
+            {"app.rb": 'require_relative "util"\n', "util.rb": "def ping; end\n"},
+            cs.RelationshipType.IMPORTS,
+            "app.rb",
+        ),
+        (
+            {
+                "app.f90": "subroutine app()\n  call util()\nend subroutine app\n",
+                "util.f90": "subroutine util()\n  call far()\nend subroutine util\n",
+                "far.f90": "subroutine far()\nend subroutine far\n",
+            },
+            cs.RelationshipType.CALLS,
+            "app.f90",
+        ),
+    ],
+)
+def test_updating_one_file_keeps_its_links_to_unchanged_files(
+    tmp_path: Path,
+    files: dict[str, str],
+    relationship: cs.RelationshipType,
+    edited: str,
+) -> None:
+    if edited.endswith(".f90"):
+        pytest.importorskip("tree_sitter_fortran")
+    root = tmp_path / "demo"
+    root.mkdir()
+    for name, source in files.items():
+        (root / name).write_text(source, encoding="utf-8")
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+
+    def links() -> set[tuple[str, ...]]:
+        return {edge for edge in store.edges if edge[2] == relationship}
+
+    GraphUpdater(ingestor=store, repo_path=root, parsers=parsers, queries=queries).run()
+    before = links()
+    assert before
+    with (root / edited).open("a", encoding="utf-8") as file:
+        file.write("\n")
+    GraphUpdater(
+        ingestor=store,
+        repo_path=root / edited,
+        parsers=parsers,
+        queries=queries,
+        project_name="demo",
+    ).run()
+    assert links() == before

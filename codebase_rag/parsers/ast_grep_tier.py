@@ -33,7 +33,7 @@ from .ast_grep_scope import (
 )
 from .controller_routes import kotlin_routes
 from .endpoints import _emit_endpoint
-from .flat_module import emit_flat_module
+from .flat_module import emit_flat_module, flat_module_qn
 from .legacy import fortran
 from .legacy.index import Project as LegacyProject
 from .legacy.index import read_file as read_legacy_file
@@ -907,6 +907,31 @@ class AstGrepTier:
         return waiters | imports.Index(self._project_name, self._sources).moved(
             previous
         )
+
+    def seed_unchanged(
+        self, keys: Iterable[str], changed: set[str], graph: IngestorProtocol
+    ) -> None:
+        """Read what the changed files can import or call, and re-parse none of it."""
+        for key in self.import_waiters(keys, changed, graph) - changed:
+            path = self._repo_path / key
+            config = self._config(path.suffix)
+            if config is None or config.ast_grep_id not in LEGACY_READERS:
+                continue
+            try:
+                if imports.outside(path, self._repo_path):
+                    continue
+                unit = read_legacy_file(config.ast_grep_id, path)
+            except (OSError, UnicodeDecodeError):
+                continue
+            if unit is not None:
+                self._sources[key] = self._legacy.provide(
+                    config.ast_grep_id,
+                    key,
+                    flat_module_qn(
+                        self._project_name, Path(key), distinguish_suffix=True
+                    ),
+                    unit,
+                )
 
     def _read_source(
         self, file_path: Path, config: _LangConfig

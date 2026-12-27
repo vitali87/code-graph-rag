@@ -11965,13 +11965,20 @@ class GraphUpdater:
         changed_excluded_js = (
             set() if is_full_build else self._changed_excluded_js_configs()
         )
-        structural_waiters = (
-            set()
-            if is_full_build
-            else self.ast_grep_tier.import_waiters(
+        structural_waiters: set[str] = set()
+        if self._single_file is not None:
+            # The walk found only the target, and what it imports and calls
+            # is unchanged: read from the files the graph holds.
+            if self.ast_grep_tier.handles(self._single_file.suffix):
+                self.ast_grep_tier.seed_unchanged(
+                    {*(self._existing_module_paths() or ()), *present},
+                    {*present, *deleted_before_parse},
+                    self.ingestor,
+                )
+        elif not is_full_build:
+            structural_waiters = self.ast_grep_tier.import_waiters(
                 eligible_by_key, {*present, *deleted_before_parse}, self.ingestor
             )
-        )
         waiters = {
             # First: it reads the JS/TS resolution rules again when a config
             # changed, before any lookup below resolves a specifier by them.

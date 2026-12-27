@@ -96,8 +96,14 @@ def previous_targets(
     return previous
 
 
+def outside(path: Path, repo: Path) -> bool:
+    return not is_regular_file(path) or not path.resolve().is_relative_to(
+        repo.resolve()
+    )
+
+
 def read_unchanged(path: Path, repo: Path) -> str | None:
-    if not is_regular_file(path) or not path.resolve().is_relative_to(repo.resolve()):
+    if outside(path, repo):
         return None
     return path.read_text(encoding=cs.ENCODING_UTF8)
 

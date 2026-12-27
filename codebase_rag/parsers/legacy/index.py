@@ -124,6 +124,13 @@ class Project:
         refs = self._bind(language, module, unit, placed)
         return placed, Source(language, tuple(refs), tuple(sorted(exports)))
 
+    def provide(self, language: str, path: str, module: str, unit: Unit) -> Source:
+        """Register a file others can call into, without linking its own calls."""
+        linked = len(self.calls)
+        _, source = self.register(language, path, module, unit)
+        del self.calls[linked:]
+        return source
+
     def _bind(
         self,
         language: str,
