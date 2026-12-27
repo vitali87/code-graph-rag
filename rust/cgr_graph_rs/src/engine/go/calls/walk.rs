@@ -383,11 +383,11 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         } else {
             rel_type
         };
-        let mut properties = self
-            .site
-            .as_ref()
-            .map(|site| site.0.clone())
-            .unwrap_or_default();
+        // With no room to spare: a run holds every row until it has walked
+        // the last file, and a push onto a copied list doubles it.
+        let site = self.site.as_ref().map_or(&[][..], |site| &site.0);
+        let mut properties = Vec::with_capacity(site.len() + 1);
+        properties.extend_from_slice(site);
         properties.push((
             KEY_RESOLUTION,
             Property::Text(self.resolution.name().to_owned()),

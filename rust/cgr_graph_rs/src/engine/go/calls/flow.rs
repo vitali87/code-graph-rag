@@ -222,6 +222,7 @@ fn row(
     mut properties: Vec<(&'static str, Property)>,
     resolution: Resolution,
 ) -> Row {
+    properties.reserve_exact(1);
     properties.push((KEY_RESOLUTION, Property::Text(resolution.name().to_owned())));
     let rel_type = if end_label == Label::Class {
         INSTANTIATES
