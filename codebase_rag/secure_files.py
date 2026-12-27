@@ -23,6 +23,9 @@ _ERR_IS_DIR = "Path is a directory (not a regular file)"
 _ERR_NOT_REGULAR = "Path is not a regular file"
 _ERR_CLOSED = "ProjectFiles is closed"
 _ERR_ROOT_CHANGED = "Pinned project root changed"
+_TEMP_SUFFIX = ".tmp"
+_TEMP_MODE = 0o600
+_PERMISSION_BITS = 0o777
 
 
 def _os_name() -> str:
@@ -79,6 +82,37 @@ def _step_posix_dir(parent: int, component: str, *, create: bool) -> int:
             os.mkdir(component, dir_fd=parent)
         # Reopen even after successful mkdir: its name may be swapped.
         return os.open(component, _directory_flags(), dir_fd=parent)
+
+
+def _permissions(name: str, parent: int) -> int | None:
+    """The permission bits of the regular file `name`, None without one."""
+    try:
+        found = os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
+    except FileNotFoundError:
+        return None
+    return found & _PERMISSION_BITS if stat.S_ISREG(found) else None
+
+
+def _replace_in(parent: int, leaf: str, content: bytes, mode: int | None) -> None:
+    temp = f"{leaf}{_TEMP_SUFFIX}"
+    # A leftover at the temp name (a stale sibling, or a planted symlink) is
+    # removed by name, never followed, and the sibling created exclusively.
+    with suppress(FileNotFoundError):
+        os.unlink(temp, dir_fd=parent)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    descriptor = os.open(temp, flags, _TEMP_MODE, dir_fd=parent)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(content)
+            if mode is None:
+                mode = _permissions(leaf, parent)
+            if mode is not None:
+                os.fchmod(handle.fileno(), mode)
+        os.replace(temp, leaf, src_dir_fd=parent, dst_dir_fd=parent)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(temp, dir_fd=parent)
+        raise
 
 
 class ProjectFiles:
@@ -346,6 +380,46 @@ class ProjectFiles:
         # preserving native text newline translation.
         encoded = content.replace("\n", os.linesep).encode(_ENCODING_UTF8)
         self.write_bytes(path, encoded, create=create, resolve=resolve)
+
+    def replace_bytes(
+        self,
+        path: str | Path,
+        content: bytes,
+        *,
+        mode: int | None = None,
+        resolve: bool = True,
+    ) -> None:
+        """Put `content` at `path` in one step, by renaming a new file over it.
+
+        Missing parent folders are created. `mode` is the permission bits the
+        file gets; without it a replaced file keeps its own. Windows keeps no
+        such bits, and `mode` is not used there.
+        """
+        if sys.platform == _WIN32:
+            root_id = self._get_win_root_id()
+            parts = self._relative_path(path, resolve=resolve).parts
+            if not parts:
+                raise IsADirectoryError(errno.EISDIR, _ERR_IS_ROOT)
+            _win.replace_confined_windows(
+                self._root, root_id, parts, str(path), content, _TEMP_SUFFIX
+            )
+            return
+        if not {os.unlink, os.stat, os.rename} <= os.supports_dir_fd:
+            raise OSError(
+                errno.ENOTSUP, "secure project replace requires dir_fd support"
+            )
+        parent = self._dup_root()
+        try:
+            parts = self._relative_path(path, resolve=resolve).parts
+            if not parts:
+                raise IsADirectoryError(errno.EISDIR, _ERR_IS_ROOT)
+            for component in parts[:-1]:
+                child = _step_posix_dir(parent, component, create=True)
+                os.close(parent)
+                parent = child
+            _replace_in(parent, parts[-1], content, mode)
+        finally:
+            os.close(parent)
 
     def unlink(
         self,

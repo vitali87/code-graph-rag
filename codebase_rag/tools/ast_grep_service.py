@@ -9,7 +9,7 @@ from __future__ import annotations
 import difflib
 import os
 import re
-import tempfile
+from contextlib import closing
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -22,6 +22,7 @@ from .. import tool_errors as te
 from ..config import load_ignore_patterns
 from ..editing.transaction import TransactionConflict, TransactionError, repo_write_lock
 from ..language_spec import get_language_for_extension
+from ..secure_files import ProjectFiles
 from ..sensitive_paths import is_git_internal
 from ..types_defs import StructuralReplaceChange, StructuralSearchMatch
 from ..utils.path_utils import is_regular_file, is_symlink_entry, should_skip_path
@@ -86,29 +87,6 @@ def format_skipped_files(output: str, skipped: list[str]) -> str:
     return f"{output}\n\n{'Skipped undecodable file(s):'}\n{notes}"
 
 
-def _atomic_write_bytes(path: Path, content: bytes) -> None:
-    """Replace `path` via a unique sibling temp file, preserving permissions."""
-    try:
-        mode = path.stat().st_mode & cs.EDIT_MODE_MASK
-    except OSError:
-        mode = None
-    fd, tmp_name = tempfile.mkstemp(
-        dir=path.parent,
-        prefix=f".{path.name}.",
-        suffix=cs.TMP_EXTENSION,
-    )
-    temp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(content)
-        if mode is not None:
-            os.chmod(temp_path, mode)
-        os.replace(temp_path, path)
-    except Exception:
-        temp_path.unlink(missing_ok=True)
-        raise
-
-
 def _verify_planned_unchanged(
     project_root: Path,
     planned: list[tuple[Path, str, bytes, bytes]],
@@ -132,6 +110,7 @@ def _verify_planned_unchanged(
 
 
 def _rollback_applied_writes(
+    files: ProjectFiles,
     applied: list[tuple[Path, str, bytes, bytes]],
 ) -> list[str]:
     """Restore each written file only when disk still holds the bytes we wrote."""
@@ -149,7 +128,7 @@ def _rollback_applied_writes(
                     error="concurrent modification detected during rollback",
                 )
                 continue
-            _atomic_write_bytes(abs_path, raw)
+            files.replace_bytes(abs_path, raw, resolve=False)
         except OSError as restore_error:
             conflicts.append(rel)
             logger.error(ls.EDIT_TX_RESTORE_FAILED, path=rel, error=restore_error)
@@ -161,17 +140,21 @@ def _commit_planned_writes(
     planned: list[tuple[Path, str, bytes, bytes]],
 ) -> None:
     """Verify every planned file still matches disk, then replace atomically."""
-    with repo_write_lock(project_root):
+    with (
+        repo_write_lock(project_root),
+        closing(ProjectFiles(project_root)) as files,
+    ):
         _verify_planned_unchanged(project_root, planned)
         applied: list[tuple[Path, str, bytes, bytes]] = []
         try:
             for entry in planned:
                 _verify_planned_unchanged(project_root, [entry])
                 abs_path, rel, raw, encoded = entry
-                _atomic_write_bytes(abs_path, encoded)
+                # Follows no link put on the path since it was verified.
+                files.replace_bytes(abs_path, encoded, resolve=False)
                 applied.append((abs_path, rel, raw, encoded))
         except Exception as write_exc:
-            conflicts = _rollback_applied_writes(applied)
+            conflicts = _rollback_applied_writes(files, applied)
             if conflicts:
                 raise TransactionConflict(
                     f"Write failed ({write_exc}); rollback skipped concurrently modified file(s): {cs.SEPARATOR_COMMA_SPACE.join(conflicts)}"

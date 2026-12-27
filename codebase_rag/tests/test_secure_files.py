@@ -6,6 +6,7 @@ import gc
 import os
 import shutil
 import stat
+import struct
 import sys
 import threading
 import weakref
@@ -740,6 +741,8 @@ class _FakeWinOps:
         self.file_type = win_sf._FILE_TYPE_DISK
         self.fail_osfhandle = False
         self.deleted: list[str] = []
+        self.fail_rename = False
+        self.renamed: list[tuple[str, str, str]] = []
 
     def _alloc(self, name: str, default_attrs: int) -> int:
         handle = self.next_handle
@@ -806,6 +809,14 @@ class _FakeWinOps:
         assert handle in self.open_handles
         name, _, _ = self.open_handles[handle]
         self.deleted.append(name)
+
+    def rename_over(
+        self, handle: int, parent_handle: int, name: str, path_for_error: str
+    ) -> None:
+        if self.fail_rename:
+            raise PermissionError(errno.EACCES, "in use", path_for_error)
+        source, folder = self.open_handles[handle], self.open_handles[parent_handle]
+        self.renamed.append((source[0], folder[0], name))
 
 
 def test_win_ops_pins_root_and_walks_regular_file(tmp_path: Path) -> None:
@@ -1031,6 +1042,76 @@ def test_win_ops_unlink_confined_rejects_reparse_and_releases_handles(
     assert not ops.open_handles
 
 
+def _replace_on_windows(root: Path, ops: _FakeWinOps, *parts: str) -> None:
+    root_id = win_sf.pin_root_identity(root, ops=ops)
+    win_sf.replace_confined_windows(
+        root, root_id, parts, "/".join(parts), b"new", ".tmp", ops=ops
+    )
+
+
+def test_win_ops_replace_renames_a_new_file_inside_the_held_folder(
+    tmp_path: Path,
+) -> None:
+    backing = tmp_path / "backing.txt"
+    backing.write_bytes(b"")
+    root = tmp_path / "proj"
+    root.mkdir()
+    ops = _FakeWinOps(backing)
+    ops.missing_once = {"file.txt.tmp"}
+
+    _replace_on_windows(root, ops, "sub", "file.txt")
+
+    assert backing.read_bytes() == b"new"
+    assert ops.renamed == [("file.txt.tmp", "sub", "file.txt")]
+    made = [call[:2] for call in ops.calls if call[1] == win_sf._FILE_CREATE]
+    assert made == [("file.txt.tmp", win_sf._FILE_CREATE)]
+    assert ops.deleted == []
+    assert not ops.open_handles
+
+
+def test_win_ops_replace_follows_no_reparse_point_and_leaves_no_temp_file(
+    tmp_path: Path,
+) -> None:
+    backing = tmp_path / "backing.txt"
+    backing.write_bytes(b"")
+    root = tmp_path / "proj"
+    root.mkdir()
+    reparse = win_sf._FILE_ATTRIBUTE_REPARSE_POINT
+
+    ops = _FakeWinOps(backing)
+    ops.attrs_by_name["sub"] = win_sf._FILE_ATTRIBUTE_DIRECTORY | reparse
+    with pytest.raises(OSError) as err:
+        _replace_on_windows(root, ops, "sub", "file.txt")
+    assert err.value.errno == errno.ELOOP
+    assert ops.renamed == []
+    assert backing.read_bytes() == b""
+    assert not ops.open_handles
+
+    ops = _FakeWinOps(backing)
+    ops.missing_once = {"file.txt.tmp"}
+    ops.fail_rename = True
+    with pytest.raises(PermissionError):
+        _replace_on_windows(root, ops, "sub", "file.txt")
+    assert ops.deleted == ["file.txt.tmp"]
+    assert not ops.open_handles
+
+    ops = _FakeWinOps(backing)
+    with pytest.raises(PermissionError, match="Invalid path component"):
+        _replace_on_windows(root, ops, "file.txt:stream")
+    assert not ops.open_handles
+
+
+@pytest.mark.skipif(sys.maxsize < 2**32, reason="the layout differs on 32 bits")
+def test_win_ops_rename_information_is_laid_out_as_windows_reads_it() -> None:
+    # A name beyond the 16-bit range takes two units.
+    name = "a\U0001f600"
+    encoded = name.encode("utf-16-le")
+    raw = bytes(win_sf._rename_information(0x1234, name))
+    assert raw[:20] == struct.pack("<I4xQI", 1, 0x1234, len(encoded))
+    assert raw[20 : 20 + len(encoded)] == encoded
+    assert len(bytes(win_sf._rename_information(1, "a"))) >= 24
+
+
 @pytest.mark.parametrize(
     ("status", "expected_type"),
     [
@@ -1060,6 +1141,104 @@ def test_win_ops_ntstatus_exception_mapping(
 )
 def test_win_ops_extended_anchor_formatting(anchor: str, expected: str) -> None:
     assert win_sf._extended_anchor(anchor) == expected
+
+
+def test_replace_writes_a_file_in_one_step(project: ProjectFiles) -> None:
+    target = project.root / "new" / "folder" / "file.txt"
+
+    project.replace_bytes("new/folder/file.txt", b"one")
+    assert target.read_bytes() == b"one"
+    with project.open_bytes("new/folder/file.txt") as reading:
+        project.replace_bytes(target, b"two", resolve=False)
+        assert reading.read() == b"one"
+
+    assert target.read_bytes() == b"two"
+    assert [path.name for path in target.parent.iterdir()] == ["file.txt"]
+
+
+@requires_posix
+def test_replace_keeps_or_sets_the_permission_bits(project: ProjectFiles) -> None:
+    script = project.root / "script.sh"
+    script.write_bytes(b"one")
+    script.chmod(0o750)
+
+    project.replace_bytes("script.sh", b"two")
+    assert stat.S_IMODE(script.stat().st_mode) == 0o750
+    project.replace_bytes("script.sh", b"three", mode=0o640)
+    assert stat.S_IMODE(script.stat().st_mode) == 0o640
+
+
+@pytest.mark.parametrize("path", ["../outside.txt", "."])
+def test_replace_refuses_a_path_that_is_no_file_of_the_project(
+    project: ProjectFiles, path: str
+) -> None:
+    with pytest.raises((PermissionError, IsADirectoryError)):
+        project.replace_bytes(path, b"new")
+    assert list(project.root.parent.iterdir()) == [project.root]
+    assert list(project.root.iterdir()) == []
+
+
+def test_a_failed_replace_leaves_the_file_and_no_other(project: ProjectFiles) -> None:
+    folder = project.root / "taken"
+    folder.mkdir()
+    (folder / "kept.txt").write_bytes(b"kept")
+
+    with pytest.raises(OSError):
+        project.replace_bytes("taken", b"new")
+
+    assert [path.name for path in project.root.iterdir()] == ["taken"]
+    assert (folder / "kept.txt").read_bytes() == b"kept"
+
+
+@pytest.mark.parametrize("swapped", ["parent", "temp"])
+def test_replace_writes_through_no_link(project: ProjectFiles, swapped: str) -> None:
+    outside = project.root.parent / "outside"
+    outside.mkdir()
+    (outside / "file.txt").write_bytes(b"outside")
+    parent = project.root / "parent"
+    parent.mkdir()
+    (parent / "file.txt").write_bytes(b"inside")
+    resolved = project.resolve_path("parent/file.txt")
+    if swapped == "parent":
+        parent.rename(project.root / "saved")
+        _create_dir_link(parent, outside)
+        with pytest.raises(OSError):
+            project.replace_bytes(resolved, b"new", resolve=False)
+    else:
+        if sys.platform == "win32":
+            pytest.skip("creating a file symlink needs a privilege on Windows")
+        (parent / "file.txt.tmp").symlink_to(outside / "file.txt")
+        project.replace_bytes(resolved, b"new", resolve=False)
+        assert not (parent / "file.txt").is_symlink()
+        assert (parent / "file.txt").read_bytes() == b"new"
+
+    assert (outside / "file.txt").read_bytes() == b"outside"
+    assert [path.name for path in outside.iterdir()] == ["file.txt"]
+
+
+@requires_posix
+def test_replace_keeps_to_the_held_folder_when_its_name_is_swapped(
+    project: ProjectFiles, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = project.root.parent / "outside"
+    outside.mkdir()
+    (outside / "file.txt").write_bytes(b"outside")
+    parent = project.root / "parent"
+    parent.mkdir()
+    original_open = os.open
+
+    def swap(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if path == "file.txt.tmp":
+            parent.rename(project.root / "saved")
+            parent.symlink_to(outside, target_is_directory=True)
+        return original_open(path, flags, *args, **kwargs)
+
+    _patch_open(monkeypatch, swap)
+    project.replace_bytes("parent/file.txt", b"new")
+
+    assert (project.root / "saved" / "file.txt").read_bytes() == b"new"
+    assert (outside / "file.txt").read_bytes() == b"outside"
+    assert [path.name for path in outside.iterdir()] == ["file.txt"]
 
 
 @requires_windows
