@@ -37,7 +37,7 @@ use std::rc::Rc;
 use tree_sitter::Node;
 
 use super::docs::{self, SiblingIndex};
-use super::extract::Kind;
+use super::extract::{callable_property, Kind};
 use super::imports::{ImportSite, Imports};
 use super::props::{annotation_text, WRAPPED_PARAMETERS};
 use super::syntax as sx;
@@ -729,7 +729,8 @@ pub fn declared_fields<'t>(
     let members = children(body);
     let mut fields: Vec<DeclaredField> = members
         .iter()
-        .filter(|member| kinds.contains(&member.kind()))
+        // A property holding a function is a method of the type.
+        .filter(|member| kinds.contains(&member.kind()) && !callable_property(**member))
         .filter_map(|member| {
             let modifiers = keyword_modifiers(*member, keywords, source);
             let is_static = modifiers.iter().any(|modifier| modifier == sx::STATIC);

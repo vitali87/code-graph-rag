@@ -123,7 +123,11 @@ const NAMED_SCOPES: [&str; 5] = [
     sx::INTERNAL_MODULE,
 ];
 /// The members repeated per overload (`TS_BODILESS_METHOD_TYPES`).
-const BODILESS_MEMBERS: [&str; 2] = [sx::METHOD_SIGNATURE, sx::ABSTRACT_METHOD_SIGNATURE];
+const BODILESS_MEMBERS: [&str; 3] = [
+    sx::METHOD_SIGNATURE,
+    sx::ABSTRACT_METHOD_SIGNATURE,
+    sx::PROPERTY_SIGNATURE,
+];
 /// Wrappers a value is bound through (`_BINDING_WRAPPER_TYPES`).
 const BINDING_WRAPPERS: [&str; 4] = [
     sx::PARENTHESIZED_EXPRESSION,
@@ -801,6 +805,60 @@ fn member_name(node: Node<'_>, source: &[u8]) -> Option<String> {
         .child_by_field_name(sx::FIELD_NAME)
         .filter(|name| name.kind() == sx::IDENTIFIER || name.kind() == sx::PROPERTY_IDENTIFIER)?;
     Some(text(name, source))
+}
+
+/// `callable_property`: a property declared with a function type, an
+/// optional method's included.
+pub(super) fn callable_property(member: Node<'_>) -> bool {
+    if member.kind() != sx::PROPERTY_SIGNATURE {
+        return false;
+    }
+    let mut annotation = member.child_by_field_name(sx::FIELD_TYPE);
+    while let Some(wrapper) =
+        annotation.filter(|node| kind_in(*node, &[sx::TYPE_ANNOTATION, sx::PARENTHESIZED_TYPE]))
+    {
+        annotation = named_children(wrapper)
+            .into_iter()
+            .find(|child| child.kind() != sx::COMMENT);
+    }
+    annotation.is_some_and(|node| node.kind() == sx::FUNCTION_TYPE)
+}
+
+/// `named_type_methods`: the methods an interface's body, or the object
+/// types an alias's value is or intersects, declare for the type itself.
+fn named_type_methods(body: Node<'_>) -> Vec<Node<'_>> {
+    let mut methods = Vec::new();
+    let mut stack = vec![body];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            sx::INTERSECTION_TYPE | sx::PARENTHESIZED_TYPE => {
+                stack.extend(named_children(node).into_iter().rev());
+            }
+            sx::OBJECT_TYPE | sx::INTERFACE_BODY => {
+                methods.extend(named_children(node).into_iter().filter(|child| {
+                    child.kind() == sx::METHOD_SIGNATURE || callable_property(*child)
+                }));
+            }
+            _ => {}
+        }
+    }
+    methods
+}
+
+/// The nodes a class may take its methods from, before those that are not
+/// directly its own are left out: a named type's own signatures, else every
+/// function captured in its body.
+fn declared_methods<'t>(class: Node<'t>, functions: &[Node<'t>]) -> Vec<Node<'t>> {
+    let (field, named_type) = match class.kind() {
+        sx::TYPE_ALIAS_DECLARATION => (sx::FIELD_VALUE, true),
+        sx::INTERFACE_DECLARATION => (sx::FIELD_BODY, true),
+        _ => (sx::FIELD_BODY, false),
+    };
+    match class.child_by_field_name(field) {
+        Some(body) if named_type => named_type_methods(body),
+        Some(body) => body_captures(body, functions).copied().collect(),
+        None => Vec::new(),
+    }
 }
 
 /// `repeats_member_signature`: an overloaded interface or abstract member's
@@ -1518,19 +1576,16 @@ fn members<'t>(
     functions: &[Node<'t>],
     folded: &HashSet<usize>,
 ) {
-    let Some(body) = class.child_by_field_name(sx::FIELD_BODY) else {
-        return;
-    };
     let source = file.reader.source;
     let mut seen = HashSet::new();
-    for member in body_captures(body, functions) {
+    for member in declared_methods(class, functions) {
         if folded.contains(&member.start_byte())
-            || !belongs_directly(*member, class)
-            || repeats_member_signature(*member, source, &mut seen)
+            || !belongs_directly(member, class)
+            || repeats_member_signature(member, source, &mut seen)
         {
             continue;
         }
-        let Some(member_name) = member_name(*member, source) else {
+        let Some(member_name) = member_name(member, source) else {
             continue;
         };
         let start = member.start_position();
@@ -1538,7 +1593,7 @@ fn members<'t>(
         let name = file
             .names
             .register(&natural, start.row + 1, start.column, Kind::Method);
-        let properties: Properties = props::method(*member, &member_name, &file.reader);
+        let properties: Properties = props::method(member, &member_name, &file.reader);
         let container = Containment::Member {
             label: file.names.container_kind(class_qn, kind).label(),
             qualified_name: class_qn.to_owned(),
@@ -1547,8 +1602,8 @@ fn members<'t>(
             NodeRow::new(Kind::Method.label(), &name, properties),
             container,
         );
-        let declared = facts::callable(*member, source, file.groups);
+        let declared = facts::callable(member, source, file.groups);
         file.declare(Kind::Method, &name, declared);
-        file.locate(*member, Kind::Method, &name);
+        file.locate(member, Kind::Method, &name);
     }
 }

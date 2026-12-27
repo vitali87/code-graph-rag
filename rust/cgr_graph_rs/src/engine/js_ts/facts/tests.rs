@@ -353,6 +353,41 @@ fn a_typescript_class_declares_its_fields_and_its_constructors_parameter_propert
 }
 
 #[test]
+fn a_named_type_owns_the_functions_its_own_members_declare() {
+    let source = concat!(
+        "interface Hooks { open(): void; open(a: string): void; close?: /* late */ (() => void); size: number }\n",
+        "type Both = Hooks & ({ run(): void; stop: () => void; inner: { deep(): void }; at: number });\n",
+        "type Either = { left(): void } | { right(): void };\n",
+    );
+    let found = extracted(Grammar::TypeScript, source, ALL);
+
+    let of = |label: &str| -> Vec<&str> {
+        found
+            .rows
+            .iter()
+            .filter(|row| row.label == label)
+            .map(|row| row.qualified_name.as_str())
+            .collect()
+    };
+    assert_eq!(
+        of("Method"),
+        [
+            "proj.m.Hooks.open",
+            "proj.m.Hooks.close",
+            "proj.m.Both.run",
+            "proj.m.Both.stop",
+        ]
+    );
+    let fields: Vec<&str> = found
+        .members
+        .iter()
+        .filter(|member| member.edge == Edge::Field)
+        .map(|member| member.row.qualified_name.as_str())
+        .collect();
+    assert_eq!(fields, ["proj.m.Hooks.size"]);
+}
+
+#[test]
 fn an_interface_declares_its_property_signatures() {
     let source = "interface Shape {\n  /** The area. */\n  area: number;\n  name?: string;\n  readonly id: string;\n  method(): void;\n}\n";
     let found = extracted(Grammar::TypeScript, source, ALL);
