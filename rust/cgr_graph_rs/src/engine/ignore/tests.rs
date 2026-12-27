@@ -472,7 +472,14 @@ fn ignore_root(name: &str, cgrignore: &[u8], gitignore: &[u8]) -> std::path::Pat
 
 /// `git` in `folder`, on none of the developer's own settings.
 fn git(folder: &std::path::Path, args: &[&str]) {
-    let done = std::process::Command::new("git")
+    let mut command = std::process::Command::new("git");
+    // An inherited GIT_DIR or GIT_INDEX_FILE names another repository.
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    let done = command
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
         .args(args)
         .current_dir(folder)
