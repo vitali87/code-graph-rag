@@ -19,8 +19,8 @@ definition.
 The fold (`js_ts_index`) names every file of the run as the frame names
 modules, registers each JS/TS file's definitions in the project's registry in
 walk order, around the names other languages hold under a JS/TS module's name
-(`held_names`), resolves each class's bases as the class pass did, other
-languages' definitions included (`other_bases`), and fills JS/TS's own
+(`held_names`), resolves each class's bases as the class pass did, the
+definitions outside JS/TS it takes included (`other_bases`), and fills JS/TS's own
 tables: the import maps, the export tables, the default and CommonJS exports,
 the Symbol constants, the workspace package imports and the folded overloads.
 It writes the project index hand-off's JS/TS sections as well. Under the
@@ -218,7 +218,7 @@ def js_ts_index(
     """The engine's fold of a run's files: `claims` are every file the run
     parses, in walk order; `held` the names other languages hold under a
     JS/TS module's name (`held_names`); `others` answers the simple names
-    the files' bases are searched by with the definitions of other languages
+    the files' bases are searched by with the definitions outside JS/TS
     each finds (`other_bases`). The engine resolves the files' specifiers
     itself, from the manifests and tsconfigs it reads now
     (`JsTsIndexParts.resolution_reads`). With `rows_paths` (from the root),
@@ -428,10 +428,11 @@ def other_bases(
     walk_indices: Mapping[Path, int],
     names: list[str],
 ) -> list[RawJsTsOther]:
-    """The definitions of other languages a JS/TS base written as one of
-    `names` (or ending in one) may name, each with its label, the walk index
-    of the file declaring it, which says whether the class pass could see
-    it, and the names among `names` it is found by: the base kinds of JS/TS
+    """The definitions outside JS/TS a base written as one of `names` (or
+    ending in one) may name: those the class pass takes (`is_nameable`),
+    which are of unknown language or share their name with a JS/TS type. Each
+    has its label, the walk index of the file declaring it, which says
+    whether the class pass could see it, and the names among `names` it is found by: the base kinds of JS/TS
     (`base_target_kinds`) alone. Its file is the module of its own language
     its name extends furthest; one with none is left out."""
     kinds = base_target_kinds(cs.SupportedLanguage.JS)
@@ -440,7 +441,11 @@ def other_bases(
         for qn in sorted(simple_names.get(name, ())):
             language = registry.language_of(qn)
             label = registry.get(qn)
-            if language in cs.JS_TS_LANGUAGES or label not in kinds:
+            if (
+                language in cs.JS_TS_LANGUAGES
+                or label not in kinds
+                or not registry.is_nameable_in(qn, cs.SupportedLanguage.JS)
+            ):
                 continue
             if qn in found:
                 found[qn][2].append(name)

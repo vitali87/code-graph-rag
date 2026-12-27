@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from codebase_rag import constants as cs
+from codebase_rag.function_registry import FunctionRegistryTrie
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.test_incremental_interface_skip import (
     PROJECT,
@@ -21,6 +22,7 @@ from codebase_rag.tests.test_incremental_interface_skip import (
     _snapshot,
     _updater,
 )
+from codebase_rag.types_defs import NodeType
 from evals.cgr_graph import _StatefulIngestor
 
 L = cs.SupportedLanguage
@@ -161,6 +163,7 @@ SUBCLASSES = {
     "dart": (L.DART, "app/loud.dart", "class Loud extends Greeter {}\n"),
     "java": (L.JAVA, "app/Loud.java", "class Loud extends Greeter {\n}\n"),
     "python": (L.PYTHON, "app/loud.py", "class Loud(Greeter):\n    pass\n"),
+    "typescript": (L.TS, "app/loud.ts", "class Loud extends Greeter {}\n"),
     "scala": (L.SCALA, "app/Loud.scala", "class Loud extends Greeter {\n}\n"),
 }
 # (languages, the subclass's key, the base's file, its text)
@@ -260,3 +263,49 @@ def test_a_base_name_passes_over_an_enclosing_type_of_another_language(
     _materialise(root, {**CPP_AS_PACKAGE, path: text, declared_in: base})
 
     assert _base_files(_index(root)) == {declared_in}
+
+
+SHARED = "proj.util.x.I"
+
+
+@pytest.mark.parametrize("order", [(L.PYTHON, L.TS), (L.TS, L.PYTHON)])
+def test_a_name_two_languages_share_is_nameable_from_both_and_no_third(
+    order: tuple[cs.SupportedLanguage, cs.SupportedLanguage],
+) -> None:
+    # A Python class and a TypeScript interface hold one name between them.
+    kinds = {L.PYTHON: NodeType.CLASS, L.TS: NodeType.INTERFACE}
+    registry = FunctionRegistryTrie()
+    for language in order:
+        with registry.in_language(language):
+            registry[registry.register_unique_qn(SHARED, 1, kind=kinds[language])] = (
+                kinds[language]
+            )
+    assert registry.held_name(SHARED)[0] == SHARED
+
+    assert registry.is_nameable_in(SHARED, L.PYTHON)
+    assert registry.is_nameable_in(SHARED, L.TS)
+    assert not registry.is_nameable_in(SHARED, L.GO)
+
+    del registry[SHARED]
+    with registry.in_language(L.GO):
+        registry[SHARED] = NodeType.CLASS
+    assert not registry.is_nameable_in(SHARED, L.TS)
+
+
+def test_a_base_beside_its_subclass_is_found_under_a_name_another_language_holds(
+    temp_repo: Path,
+) -> None:
+    _need(L.PYTHON, L.TS)
+    root = temp_repo / PROJECT
+    held = "class x:\n    class Greeter:\n        pass\n"
+    own = "export interface Greeter {}\nexport class Loud extends Greeter {}\n"
+    decoy = {"alib/main.ts": "export interface Greeter {}\n"}
+    _materialise(root, {"util.py": held, "util/x.ts": own, **decoy})
+    store = _index(root)
+
+    bases = {
+        str(parent)
+        for (_, child, rel, _, parent, _site) in store.keyed_edges
+        if rel == R.INHERITS and str(child).endswith(".Loud")
+    }
+    assert bases == {f"{PROJECT}.util.x.Greeter"}

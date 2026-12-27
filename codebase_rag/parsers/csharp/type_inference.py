@@ -1970,7 +1970,7 @@ class CSharpTypeInferenceEngine:
             qn
             for qn in self.simple_name_lookup.get(simple_name, ())
             if registry.get(qn) in _TYPE_DECLS
-            and registry.language_of(qn) in (None, cs.SupportedLanguage.CSHARP)
+            and registry.is_nameable_in(qn, cs.SupportedLanguage.CSHARP)
         ]
 
     def _may_name_project_type(self, written: str) -> bool:

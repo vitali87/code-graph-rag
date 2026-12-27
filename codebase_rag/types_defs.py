@@ -501,11 +501,11 @@ class FunctionRegistryTrieProtocol(Protocol):
         self, qualified_name: QualifiedName
     ) -> AbstractContextManager[None]: ...
 
-    def language_of(
-        self, qualified_name: QualifiedName
-    ) -> SupportedLanguage | None: ...
-
     def is_nameable(self, qualified_name: QualifiedName) -> bool: ...
+
+    def is_nameable_in(
+        self, qualified_name: QualifiedName, language: SupportedLanguage
+    ) -> bool: ...
 
     def mark_language(
         self, qualified_name: QualifiedName, language: SupportedLanguage
