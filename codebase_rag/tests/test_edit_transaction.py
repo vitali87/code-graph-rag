@@ -209,6 +209,20 @@ def test_a_write_failure_midway_restores_what_already_landed(
     assert load_history(repo) == []
 
 
+def test_an_edit_and_its_undo_keep_a_file_beside_the_edited_one(repo: Path) -> None:
+    beside = repo / "pkg" / "a.py.tmp"
+    beside.write_bytes(b"mine\n")
+    before = _tree_digest(repo)
+    tx = EditTransaction(repo)
+    tx.stage("pkg/a.py", "changed\n")
+    tx.commit()
+
+    assert (repo / "pkg" / "a.py").read_text(encoding="utf-8") == "changed\n"
+    assert beside.read_bytes() == b"mine\n"
+    undo_last(repo)
+    assert _tree_digest(repo) == before
+
+
 # --- a folder replaced while the edit is written -----------------------------
 
 

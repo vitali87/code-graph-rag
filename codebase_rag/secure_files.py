@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import os
+import secrets
 import stat
 import sys
 import threading
@@ -93,12 +94,18 @@ def _permissions(name: str, parent: int) -> int | None:
     return found & _PERMISSION_BITS if stat.S_ISREG(found) else None
 
 
+def _temp_name() -> str:
+    """A name for a file cgr is about to create, and no other file has.
+
+    Not made from the replaced file's: `a.py.tmp` may be the user's own, and
+    a name near the length limit has no room for more.
+    """
+    return f".cgr-{secrets.token_hex(8)}{_TEMP_SUFFIX}"
+
+
 def _replace_in(parent: int, leaf: str, content: bytes, mode: int | None) -> None:
-    temp = f"{leaf}{_TEMP_SUFFIX}"
-    # A leftover at the temp name (a stale sibling, or a planted symlink) is
-    # removed by name, never followed, and the sibling created exclusively.
-    with suppress(FileNotFoundError):
-        os.unlink(temp, dir_fd=parent)
+    temp = _temp_name()
+    # Created exclusively: a file or link that has the name is left alone.
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
     descriptor = os.open(temp, flags, _TEMP_MODE, dir_fd=parent)
     try:
@@ -401,7 +408,7 @@ class ProjectFiles:
             if not parts:
                 raise IsADirectoryError(errno.EISDIR, _ERR_IS_ROOT)
             _win.replace_confined_windows(
-                self._root, root_id, parts, str(path), content, _TEMP_SUFFIX
+                self._root, root_id, parts, str(path), content, _temp_name()
             )
             return
         if not {os.unlink, os.stat, os.rename} <= os.supports_dir_fd:

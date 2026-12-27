@@ -692,19 +692,15 @@ def _delete_name(
         ops.close_handle(handle)
 
 
-def _write_new(
-    ops: _WinHandleOps, parent: int, name: str, content: bytes, path_for_error: str
+def _write_and_close(
+    ops: _WinHandleOps, handle: int, content: bytes, path_for_error: str
 ) -> None:
-    handle: int | None = ops.nt_open_relative(
-        parent, name, _WRITE_ACCESS, _FILE_CREATE, _LEAF_OPEN_OPTIONS, path_for_error
-    )
     try:
         _require_regular_disk_file(ops, handle, path_for_error)
         descriptor = ops.open_osfhandle(handle, _access_and_crt_flags(os.O_WRONLY)[1])
-        handle = None
-    finally:
-        if handle is not None:
-            ops.close_handle(handle)
+    except BaseException:
+        ops.close_handle(handle)
+        raise
     with os.fdopen(descriptor, "wb") as stream:
         stream.write(content)
 
@@ -715,12 +711,13 @@ def replace_confined_windows(
     parts: tuple[str, ...],
     path_for_error: str,
     content: bytes,
-    temp_suffix: str,
+    temp: str,
     *,
     ops: _WinHandleOps | None = None,
 ) -> None:
     """Rename a new file holding `content` over `parts` under `root`, without
-    following reparse points. Missing parent folders are created."""
+    following reparse points. Missing parent folders are created. The new file
+    is `temp` until then, which must be a name no file has."""
     active_ops = ops if ops is not None else _get_win_ops()
     parent, identity = _walk_root_handle(root, active_ops)
     try:
@@ -732,10 +729,18 @@ def replace_confined_windows(
             parent = child
         leaf = parts[-1]
         _validate_component(leaf, path_for_error)
-        temp = f"{leaf}{temp_suffix}"
-        _delete_name(active_ops, parent, temp, path_for_error)
+        # Outside the `try`: a file that already has the name is not cgr's to
+        # delete.
+        created = active_ops.nt_open_relative(
+            parent,
+            temp,
+            _WRITE_ACCESS,
+            _FILE_CREATE,
+            _LEAF_OPEN_OPTIONS,
+            path_for_error,
+        )
         try:
-            _write_new(active_ops, parent, temp, content, path_for_error)
+            _write_and_close(active_ops, created, content, path_for_error)
             handle = active_ops.nt_open_relative(
                 parent,
                 temp,

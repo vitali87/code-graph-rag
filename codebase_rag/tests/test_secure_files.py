@@ -1045,7 +1045,7 @@ def test_win_ops_unlink_confined_rejects_reparse_and_releases_handles(
 def _replace_on_windows(root: Path, ops: _FakeWinOps, *parts: str) -> None:
     root_id = win_sf.pin_root_identity(root, ops=ops)
     win_sf.replace_confined_windows(
-        root, root_id, parts, "/".join(parts), b"new", ".tmp", ops=ops
+        root, root_id, parts, "/".join(parts), b"new", "own.tmp", ops=ops
     )
 
 
@@ -1057,15 +1057,31 @@ def test_win_ops_replace_renames_a_new_file_inside_the_held_folder(
     root = tmp_path / "proj"
     root.mkdir()
     ops = _FakeWinOps(backing)
-    ops.missing_once = {"file.txt.tmp"}
 
     _replace_on_windows(root, ops, "sub", "file.txt")
 
     assert backing.read_bytes() == b"new"
-    assert ops.renamed == [("file.txt.tmp", "sub", "file.txt")]
+    assert ops.renamed == [("own.tmp", "sub", "file.txt")]
     made = [call[:2] for call in ops.calls if call[1] == win_sf._FILE_CREATE]
-    assert made == [("file.txt.tmp", win_sf._FILE_CREATE)]
+    assert made == [("own.tmp", win_sf._FILE_CREATE)]
     assert ops.deleted == []
+    assert not ops.open_handles
+
+
+def test_win_ops_replace_deletes_no_file_it_did_not_make(tmp_path: Path) -> None:
+    backing = tmp_path / "backing.txt"
+    backing.write_bytes(b"")
+    root = tmp_path / "proj"
+    root.mkdir()
+    ops = _FakeWinOps(backing)
+    ops.collide_create = {"own.tmp": win_sf._FILE_ATTRIBUTE_NORMAL}
+
+    with pytest.raises(FileExistsError):
+        _replace_on_windows(root, ops, "sub", "file.txt")
+
+    assert ops.deleted == []
+    assert ops.renamed == []
+    assert backing.read_bytes() == b""
     assert not ops.open_handles
 
 
@@ -1088,11 +1104,10 @@ def test_win_ops_replace_follows_no_reparse_point_and_leaves_no_temp_file(
     assert not ops.open_handles
 
     ops = _FakeWinOps(backing)
-    ops.missing_once = {"file.txt.tmp"}
     ops.fail_rename = True
     with pytest.raises(PermissionError):
         _replace_on_windows(root, ops, "sub", "file.txt")
-    assert ops.deleted == ["file.txt.tmp"]
+    assert ops.deleted == ["own.tmp"]
     assert not ops.open_handles
 
     ops = _FakeWinOps(backing)
@@ -1191,7 +1206,9 @@ def test_a_failed_replace_leaves_the_file_and_no_other(project: ProjectFiles) ->
 
 
 @pytest.mark.parametrize("swapped", ["parent", "temp"])
-def test_replace_writes_through_no_link(project: ProjectFiles, swapped: str) -> None:
+def test_replace_writes_through_no_link(
+    project: ProjectFiles, swapped: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     outside = project.root.parent / "outside"
     outside.mkdir()
     (outside / "file.txt").write_bytes(b"outside")
@@ -1207,10 +1224,12 @@ def test_replace_writes_through_no_link(project: ProjectFiles, swapped: str) -> 
     else:
         if sys.platform == "win32":
             pytest.skip("creating a file symlink needs a privilege on Windows")
-        (parent / "file.txt.tmp").symlink_to(outside / "file.txt")
-        project.replace_bytes(resolved, b"new", resolve=False)
-        assert not (parent / "file.txt").is_symlink()
-        assert (parent / "file.txt").read_bytes() == b"new"
+        monkeypatch.setattr(secure_files, "_temp_name", lambda: "own.tmp")
+        (parent / "own.tmp").symlink_to(outside / "file.txt")
+        with pytest.raises(FileExistsError):
+            project.replace_bytes(resolved, b"new", resolve=False)
+        assert (parent / "own.tmp").is_symlink()
+        assert (parent / "file.txt").read_bytes() == b"inside"
 
     assert (outside / "file.txt").read_bytes() == b"outside"
     assert [path.name for path in outside.iterdir()] == ["file.txt"]
@@ -1228,11 +1247,12 @@ def test_replace_keeps_to_the_held_folder_when_its_name_is_swapped(
     original_open = os.open
 
     def swap(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
-        if path == "file.txt.tmp":
+        if path == "own.tmp":
             parent.rename(project.root / "saved")
             parent.symlink_to(outside, target_is_directory=True)
         return original_open(path, flags, *args, **kwargs)
 
+    monkeypatch.setattr(secure_files, "_temp_name", lambda: "own.tmp")
     _patch_open(monkeypatch, swap)
     project.replace_bytes("parent/file.txt", b"new")
 

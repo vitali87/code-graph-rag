@@ -125,3 +125,16 @@ def test_replace_follows_no_link_put_on_a_folder_after_the_check(
     assert [path.name for path in outside.iterdir()] == ["a.py"]
     assert (outside / "a.py").read_bytes() == b"print(1)\n"
     assert (root / "moved" / "a.py").read_bytes() == b"print(1)\n"
+
+
+def test_replace_keeps_a_file_beside_the_replaced_one(tmp_path: Path) -> None:
+    # Not part of the plan, so no name cgr picks for its own use may take it.
+    (tmp_path / "a.py").write_bytes(b"print(1)\n")
+    (tmp_path / "a.py.tmp").write_bytes(b"mine\n")
+
+    AstGrepService(str(tmp_path)).replace("print($A)", "log($A)", dry_run=False)
+
+    assert {path.name: path.read_bytes() for path in tmp_path.glob("a.py*")} == {
+        "a.py": b"log(1)\n",
+        "a.py.tmp": b"mine\n",
+    }
