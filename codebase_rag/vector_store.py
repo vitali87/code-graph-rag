@@ -36,6 +36,7 @@ from .constants import (
     VECTOR_DIM_SETTINGS,
     VectorStoreBackend,
 )
+from .qdrant_points import load_only_points
 from .sqlite_vectors import (
     SqliteVectorClient,
     SqliteVectorPoint,
@@ -399,6 +400,7 @@ def get_qdrant_client(validate: bool = True) -> Any:
             )
             client = client_cls(url=bundled, api_key=None)
         else:
+            load_only_points()
             try:
                 client = client_cls(path=settings.QDRANT_DB_PATH)
             except Exception as e:
