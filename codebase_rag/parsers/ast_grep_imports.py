@@ -193,14 +193,14 @@ def _first_alias(call: SgNode) -> str | None:
 
 
 def _declared_modules(root: SgNode, language: str) -> tuple[str, ...]:
+    names: list[str | None] = []
     if language == HASKELL:
         header = _child(root, _HEADER)
         if header and (module := _child(header, "module")):
-            return (module.text(),)
-    if language == ELIXIR:
-        calls = root.find_all(kind=cs.TS_PY_CALL)
-        return tuple(filter(None, map(_elixir_module, calls)))
-    return ()
+            names.append(module.text())
+    elif language == ELIXIR:
+        names.extend(map(_elixir_module, root.find_all(kind=cs.TS_PY_CALL)))
+    return tuple(name for name in names if name)
 
 
 def _solidity_imports(node: SgNode, target: str) -> Iterator[Import]:

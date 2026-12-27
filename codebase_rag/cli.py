@@ -1198,7 +1198,8 @@ def _cleanup_project_embeddings(
     epilog=ch.EXAMPLES_START,
     rich_help_panel=ch.PANEL_GRAPH,
 )
-def start(
+# Each parameter is one of the command's options.
+def start(  # NOSONAR
     repo_path: str | None = typer.Option(
         None, "--repo-path", help=ch.HELP_REPO_PATH_RETRIEVAL
     ),

@@ -209,7 +209,8 @@ pub fn run() { Lock::new(); }
         "rust",
     )
     found = _callees(calls, "src.user.run")
-    assert found and set(found) <= {"src.std_lock.Lock.new", "src.mock_lock.Lock.new"}
+    assert found
+    assert set(found) <= {"src.std_lock.Lock.new", "src.mock_lock.Lock.new"}
     assert set(found.values()) == {"heuristic"}
 
 
