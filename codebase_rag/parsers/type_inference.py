@@ -1851,7 +1851,11 @@ class TypeInferenceEngine:
         if called is not True and (
             field_type := self.class_field_types.get(class_qn, {}).get(hop)
         ):
-            return field_type, self.class_field_guard_inner.get(class_qn, {}).get(hop)
+            inner = self.class_field_guard_inner.get(class_qn, {}).get(hop)
+            return (
+                self.rust_type_beside(field_type, class_qn),
+                self.rust_type_beside(inner, class_qn) if inner else None,
+            )
         if called is False:
             return None
         next_type = self.method_return_types.get(f"{class_qn}{cs.SEPARATOR_DOT}{hop}")
@@ -1861,10 +1865,32 @@ class TypeInferenceEngine:
             # Fetch;` the caller only has `Fetch` in scope (issue #2542).
             if next_type == class_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]:
                 return current_type, None
-            return next_type, None
+            return self.rust_type_beside(next_type, class_qn), None
         if hop in cs.RS_IDENTITY_METHODS:
             return current_type, None
         return None
+
+    def _rust_constructor_return(
+        self, type_name: str, method: str, module_qn: str
+    ) -> str | None:
+        class_qn = self._resolve_rust_type_qn(type_name, module_qn)
+        declared = self.method_return_types.get(f"{class_qn}{cs.SEPARATOR_DOT}{method}")
+        # Its own type keeps the caller's spelling, as in `_rust_member_hop`.
+        if not declared or declared == class_qn.rpartition(cs.SEPARATOR_DOT)[2]:
+            return declared
+        return self.rust_type_beside(declared, class_qn)
+
+    def rust_type_beside(self, written: str, class_qn: str) -> str:
+        """A type that a field or method of `class_qn` declares, as the qn it
+        has in that class's module; as written when that module has none. Read
+        in the caller's module, `Child` could be a type of its own or one of
+        several of that name. A guard keeps its wrapper: `Mutex<State>`."""
+        outer, angle, payload = written.partition(cs.CHAR_ANGLE_OPEN)
+        if angle and payload.endswith(cs.CHAR_ANGLE_CLOSE):
+            inner = self.rust_type_beside(payload[:-1], class_qn)
+            return f"{outer}{angle}{inner}{cs.CHAR_ANGLE_CLOSE}"
+        owner = class_qn.rpartition(cs.SEPARATOR_DOT)[0]
+        return self._rust_owner_type_qn(written, owner) or written
 
     def _resolve_rust_type_qn(
         self, type_name: str, module_qn: str, exact: bool = False
@@ -1880,7 +1906,9 @@ class TypeInferenceEngine:
         if cs.SEPARATOR_DOT in type_name and type_name in self.function_registry:
             return type_name
         if cs.SEPARATOR_DOUBLE_COLON in type_name:
-            return self._resolve_rust_import_path(type_name, exact=exact)
+            return self._rust_path_type_qn(
+                type_name, module_qn
+            ) or self._resolve_rust_import_path(type_name, exact=exact)
         import_map = self.import_processor.import_mapping.get(module_qn, {})
         if target := import_map.get(type_name):
             if cs.SEPARATOR_DOUBLE_COLON in target:
@@ -2013,6 +2041,27 @@ class TypeInferenceEngine:
         elif cs.SEPARATOR_DOUBLE_COLON in target:
             return None
         target = follow_reexports(target, imports, self.function_registry)
+        if self.function_registry.get(target) in _RS_TYPE_NODE_TYPES:
+            return target
+        return None
+
+    def _rust_path_type_qn(self, path: str, module_qn: str) -> str | None:
+        # The first-party type a path names as `module_qn` reads it: from the
+        # crate root, a crate of the workspace (`tokio::runtime::Runtime`) or
+        # a module bound by `use`. Its suffix alone does not tell a crate's
+        # own name, which no qn holds.
+        imports = self.import_processor
+        target = imports._rewrite_rust_local_use_path(path, module_qn)
+        if cs.SEPARATOR_DOUBLE_COLON in target:
+            head, _, rest = path.partition(cs.SEPARATOR_DOUBLE_COLON)
+            bound = imports.import_mapping.get(module_qn, {}).get(head)
+            if bound is None or cs.SEPARATOR_DOUBLE_COLON in bound:
+                return None
+            tail = rest.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
+            target = f"{bound}{cs.SEPARATOR_DOT}{tail}"
+        target = follow_reexports(
+            target, imports.import_mapping, self.function_registry
+        )
         if self.function_registry.get(target) in _RS_TYPE_NODE_TYPES:
             return target
         return None
@@ -2194,9 +2243,7 @@ class TypeInferenceEngine:
                 return self.rust_type_inference.build_local_variable_type_map(
                     caller_node,
                     constructor_return=lambda owner, method: (
-                        self.method_return_types.get(
-                            f"{self._resolve_rust_type_qn(owner, module_qn)}{cs.SEPARATOR_DOT}{method}"
-                        )
+                        self._rust_constructor_return(owner, method, module_qn)
                     ),
                 )
             case cs.SupportedLanguage.CPP:

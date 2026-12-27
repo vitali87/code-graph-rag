@@ -833,7 +833,9 @@ class CallResolver:
             return self._resolve_rust_class_qn(var_type, module_qn)
         if cs.SEPARATOR_DOT in var_type:
             return self._follow_reexports(var_type)
-        if var_type in import_map:
+        if var_type in import_map and not self._is_included_header(
+            import_map[var_type], module_qn
+        ):
             # A Rust import target is a raw `::`-path (`crate::parse::Parse`) that
             # is not a registry qn; resolve it to the real type node so both
             # local-type dispatch and the external-receiver guard see it as
@@ -848,6 +850,15 @@ class CallResolver:
         if (scoped := self._rust_glob_imported_type(var_type, module_qn)) is not None:
             return scoped
         return self._resolve_class_name(var_type, module_qn) or ""
+
+    def _is_included_header(self, target: str, module_qn: str) -> bool:
+        # `#include "Utils.h"` maps `Utils` to the header, a file. A receiver
+        # declared `Utils utils;` names the class, which that header or
+        # another one defines.
+        return (
+            target not in self.function_registry
+            and self._module_language(module_qn) == cs.SupportedLanguage.CPP
+        )
 
     def _rust_glob_imported_type(self, name: str, module_qn: str) -> str | None:
         # A Rust type the module brings in by a glob (`use crate::cmd::*;`)
@@ -4497,7 +4508,10 @@ class CallResolver:
                 object_path, call.module_qn, call.class_context
             )
             if owners is None:
-                return False, None
+                result = self._rust_same_named_type_method(object_path[-1], item, call)
+                if result is not None:
+                    self._remember_cacheable(cache_key, result)
+                return result is not None, result
             names = frozenset(qn.rpartition(cs.SEPARATOR_DOT)[2] for qn in owners)
             result = self._rust_owned_method(item, call, owners, names)
             # `Self` means the caller's impl target, so the answer is the
@@ -4513,6 +4527,23 @@ class CallResolver:
         result = self._rust_owned_method(item, call, frozenset(), types)
         self._remember_cacheable(cache_key, result)
         return True, result
+
+    def _rust_same_named_type_method(
+        self, type_name: str, item: str, call: _CallSite
+    ) -> tuple[str, str] | None:
+        # Several types have the name and no path says which one is meant.
+        # `Mutex::new()` still names a method of a `Mutex`: the trie would
+        # take the `new` of any type that sits closer.
+        methods = [
+            method
+            for qn in self._rust_reachable_types(type_name, call.module_qn)
+            if (method := f"{qn}{cs.SEPARATOR_DOT}{item}") in self.function_registry
+        ]
+        if not methods:
+            return None
+        best = self._best_trie_candidate(methods, call.module_qn)
+        self.last_resolution = cs.EdgeResolution.HEURISTIC
+        return self.function_registry[best], best
 
     def _rust_qualifier_types(
         self, object_path: list[str], module_qn: str, class_context: str | None
@@ -8752,8 +8783,10 @@ class CallResolver:
         parent, _, alias = owner.rpartition(cs.SEPARATOR_DOT)
         module = imports.get(parent, {}).get(alias)
         if not module or module not in imports:
-            return None
-        return f"{module}{cs.SEPARATOR_DOT}{item}"
+            # `loom::sync::Mutex` where `loom` has its `sync` by `pub use
+            # self::std::*;`: the parent's globs lead to the module.
+            module = self._rust_module_glob_head(alias, parent)
+        return f"{module}{cs.SEPARATOR_DOT}{item}" if module else None
 
     def _follow_rust_scope_walk(
         self,
@@ -9893,7 +9926,7 @@ class CallResolver:
             # exact edge (issue #2542).
             target = self._follow_reexports(target)
         class_qn = self._resolve_imported_class_qn(
-            target, object_name, method_name, separator
+            target, object_name, method_name, separator, module_qn
         )
 
         registry_separator = (
@@ -9980,7 +10013,7 @@ class CallResolver:
             # A local require still names the module. A parameter or
             # different local hides the import; leave typed locals to the
             # ordinary receiver lookup.
-            if types and table in types:
+            if types and table in types or lua_utils.is_bare_local(node, table):
                 return False, None
             init = lua_utils.local_initializer(node, table)
             if init is None or not (
@@ -10007,7 +10040,11 @@ class CallResolver:
                 if target.imported
                 else target.name
             )
-            if target.declared:
+            # A plain name is a local of the chunk, not a field: `return
+            # {run = run}` exports the function, it does not copy itself.
+            if target.declared or (
+                not target.imported and cs.SEPARATOR_DOT not in target.name
+            ):
                 break
         owner, _, leaf = name.rpartition(cs.SEPARATOR_DOT)
         owner_qn = f"{module_qn}{cs.SEPARATOR_DOT}{owner}" if owner else module_qn
@@ -10199,9 +10236,10 @@ class CallResolver:
         object_name: str,
         method_name: str,
         separator: str,
+        module_qn: str,
     ) -> str:
         if cs.SEPARATOR_DOUBLE_COLON in class_qn:
-            class_qn = self._resolve_rust_class_qn(class_qn)
+            class_qn = self._resolve_rust_class_qn(class_qn, module_qn)
 
         potential_class_qn = f"{class_qn}.{object_name}"
         test_method_qn = f"{potential_class_qn}{separator}{method_name}"
@@ -10984,7 +11022,7 @@ class CallResolver:
             return owner
         if scope and cs.SEPARATOR_DOUBLE_COLON in returned:
             return self._rust_module_path_type(returned, scope) or returned
-        return returned
+        return self.type_inference.rust_type_beside(returned, owner)
 
     def _infer_chained_object_type(
         self,
@@ -12774,8 +12812,8 @@ class CallResolver:
             require_registered=True,
         )
 
-    def _rust_reachable_type(self, name: str, module_qn: str | None) -> str | None:
-        """Only one type at the nearest reachable scope can win by name."""
+    def _rust_reachable_types(self, name: str, module_qn: str | None) -> list[str]:
+        """The types of that name at the nearest reachable scope."""
         imports = self.import_processor
         package = imports._rust_package_of(module_qn) if module_qn else None
         local: list[str] = []
@@ -12791,7 +12829,11 @@ class CallResolver:
             reachable.append(qn)
             if owner is not None and owner == package:
                 local.append(qn)
-        matches = local or reachable
+        return local or reachable
+
+    def _rust_reachable_type(self, name: str, module_qn: str | None) -> str | None:
+        """Only one type at the nearest reachable scope can win by name."""
+        matches = self._rust_reachable_types(name, module_qn)
         return matches[0] if len(matches) == 1 else None
 
     def _rust_crate_reaches(self, module_qn: str, target_qn: str) -> bool:

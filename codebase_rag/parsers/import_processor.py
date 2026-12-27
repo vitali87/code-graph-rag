@@ -110,6 +110,7 @@ from .python_runtime_exports import (
 from .python_source_roots import discover_python_source_roots, resolve_via_source_roots
 from .rs import cargo_semver
 from .rs import utils as rs_utils
+from .rs.item_macros import macro_wrapped_uses
 from .scala import (
     bind_scala_import,
     resolve_scala_import,
@@ -4705,7 +4706,12 @@ class ImportProcessor:
                 case cs.SupportedLanguage.JAVA:
                     self._parse_java_imports(captures, module_qn)
                 case cs.SupportedLanguage.RUST:
-                    self._parse_rust_imports(captures, module_qn, root_node)
+                    self._parse_rust_imports(
+                        captures,
+                        module_qn,
+                        root_node,
+                        Parser(queries[language][cs.QUERY_LANGUAGE]),
+                    )
                 case cs.SupportedLanguage.GO:
                     self._parse_go_imports(captures, module_qn)
                 # C shares the include grammar and the resolver: without its
@@ -7191,7 +7197,12 @@ class ImportProcessor:
         importer_pkg = self._rust_enclosing_package(module_qn)
         if importer_pkg is None or importer_pkg == member_pkg:
             return True
-        return member_pkg in self._rust_package_deps(importer_pkg).values()
+        # A version-only entry fetches the repo's own member where a root
+        # `[patch]` path says so (Tokio's `tokio-test = "0.4.0"`).
+        return (
+            member_pkg in self._rust_package_deps(importer_pkg).values()
+            or member_pkg in self._rust_dep_members_of(importer_pkg).values()
+        )
 
     def rust_head_is_external_dep(self, head: str, module_qn: str) -> bool:
         """Whether the importer's manifest proves this head external.
@@ -10072,14 +10083,29 @@ class ImportProcessor:
                 )
 
     def _parse_rust_imports(
-        self, captures: dict, module_qn: str, root_node: Node | None = None
+        self,
+        captures: dict,
+        module_qn: str,
+        root_node: Node | None = None,
+        parser: Parser | None = None,
     ) -> None:
         self.drop_rust_module_import_state(module_qn)
         if root_node is not None:
             self._collect_rust_mod_visibilities(root_node, module_qn, module_qn)
-        for import_node in captures.get(cs.CAPTURE_IMPORT, []):
-            if import_node.type in cs.SPEC_RS_IMPORT_TYPES:
-                self._parse_rust_use_declaration(import_node, module_qn)
+        imports = [
+            node
+            for node in captures.get(cs.CAPTURE_IMPORT, [])
+            if node.type in cs.SPEC_RS_IMPORT_TYPES
+        ]
+        if (
+            root_node is not None
+            and parser is not None
+            and (wrapped := macro_wrapped_uses(root_node, parser))
+        ):
+            # Written later wins a name, so keep the order of the file.
+            imports = sorted([*imports, *wrapped], key=lambda node: node.start_point)
+        for import_node in imports:
+            self._parse_rust_use_declaration(import_node, module_qn)
 
     def _rust_use_targets(
         self, use_node: Node, module_qn: str
@@ -11715,12 +11741,19 @@ class ImportProcessor:
             for prefix in prefixes
         )
 
-    def _update_lua_requires(
-        self, imports: dict[str, str], name: str, value: Node | None, module_qn: str
+    def _update_lua_tables(
+        self,
+        imports: dict[str, str | None],
+        name: str,
+        value: Node | None,
+        module_qn: str,
     ) -> None:
-        required = self.lua_require_module(value, module_qn) if value else None
-        if required:
+        """Note the module a chunk name holds, or None when a call made its
+        value: what that call returns is not known."""
+        if value and (required := self.lua_require_module(value, module_qn)):
             imports[name] = required
+        elif lua_utils.is_unknown_result(value):
+            imports[name] = None
         else:
             imports.pop(name, None)
 
@@ -11731,12 +11764,12 @@ class ImportProcessor:
         # The fields that hold a function written at that field.
         declared: set[str] = set()
         # A require inside a function never redirects a chunk-level copy.
-        imports: dict[str, str] = {}
+        imports: dict[str, str | None] = {}
         writes = lua_utils.chunk_writes(root)
         pending = next(writes, None)
         for members in lua_utils.member_statements(root):
             while pending and pending[0] <= members[0][1].start_byte:
-                self._update_lua_requires(imports, pending[1], pending[2], module_qn)
+                self._update_lua_tables(imports, pending[1], pending[2], module_qn)
                 pending = next(writes, None)
             # Every value is read before any field of the statement is written.
             targets = [
@@ -11770,7 +11803,7 @@ class ImportProcessor:
         )
 
     def _lua_alias_target(
-        self, value: Node, module_qn: str, imports: Mapping[str, str]
+        self, value: Node, module_qn: str, imports: Mapping[str, str | None]
     ) -> LuaMemberAlias | None:
         if value.type == cs.TS_LUA_IDENTIFIER and (name := safe_decode_text(value)):
             return LuaMemberAlias(module_qn, name, False)
@@ -11781,8 +11814,9 @@ class ImportProcessor:
         if table is None or not member:
             return None
         if table.type == cs.TS_LUA_IDENTIFIER and (owner := safe_decode_text(table)):
-            if imported := imports.get(owner):
-                return LuaMemberAlias(imported, member, True)
+            if owner in imports:
+                imported = imports[owner]
+                return LuaMemberAlias(imported, member, True) if imported else None
             return LuaMemberAlias(
                 module_qn, f"{owner}{cs.SEPARATOR_DOT}{member}", False
             )
