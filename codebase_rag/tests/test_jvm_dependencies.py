@@ -611,13 +611,16 @@ def helper() = { val local = "wrong"; val v = "wrong" }
 def test_nested_scripts_are_read_in_linear_time(
     tmp_path: Path, name: str, piece: str
 ) -> None:
-    def seconds(count: int) -> float:
+    # Eight short scripts against one of the same total length: Windows counts
+    # processor time in steps of 1/64 s, and one short script reads in less.
+    def seconds(count: int, reads: int) -> float:
         path = _write(tmp_path / name, piece * count)
         start = time.process_time()
-        parse_dependencies(path)
+        for _ in range(reads):
+            parse_dependencies(path)
         return time.process_time() - start
 
-    seconds(500)
-    small = min(seconds(2_000) for _ in range(3))
-    large = min(seconds(16_000) for _ in range(3))
-    assert large < 24 * small + 0.05
+    seconds(500, 1)
+    short = min(seconds(2_000, 8) for _ in range(3))
+    long = min(seconds(16_000, 1) for _ in range(3))
+    assert long < 3 * short + 0.05
