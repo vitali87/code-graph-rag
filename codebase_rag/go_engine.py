@@ -115,7 +115,7 @@ from collections.abc import (
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import ClassVar, NamedTuple
+from typing import ClassVar, NamedTuple, overload
 
 from loguru import logger
 
@@ -131,6 +131,8 @@ from .engine_frame import (
     ModuleClaim,
     RawGoCaller,
     RawGoConstraint,
+    RawGoDefinitionLink,
+    RawGoDefinitionRow,
     RawGoImport,
     RawGoMemberType,
     RawGoSlotDefinition,
@@ -553,6 +555,43 @@ def _identifier(raw: RawNodeId) -> NodeIdentifier:
     return (cs.NodeLabel(label), key, value)
 
 
+@dataclass(frozen=True, slots=True)
+class _AsRead[Raw, Row](Sequence[Row]):
+    """The engine's rows, each made a `Row` when it is read and not before:
+    the engine holds a whole repository's in a fraction of what they take as
+    Python objects."""
+
+    raw: Sequence[Raw]
+    made: Callable[[Raw], Row]
+
+    def __len__(self) -> int:
+        return len(self.raw)
+
+    @overload
+    def __getitem__(self, index: int) -> Row: ...
+    @overload
+    def __getitem__(self, index: slice) -> Sequence[Row]: ...
+    def __getitem__(self, index: int | slice) -> Row | Sequence[Row]:
+        if isinstance(index, slice):
+            return [self[at] for at in range(*index.indices(len(self)))]
+        return self.made(self.raw[index])
+
+
+def _definition_row(raw: RawGoDefinitionRow) -> GoDefinitionRow:
+    label, qualified_name, properties = raw
+    return GoDefinitionRow(cs.NodeLabel(label), qualified_name, dict(properties))
+
+
+def _definition_link(raw: RawGoDefinitionLink) -> GoDefinitionLink:
+    start, rel_type, end, properties = raw
+    return GoDefinitionLink(
+        _identifier(start),
+        cs.RelationshipType(rel_type),
+        _identifier(end),
+        None if properties is None else dict(properties),
+    )
+
+
 def go_definition_rows(
     held: GoIndexHandle,
     paths: Sequence[str],
@@ -578,19 +617,8 @@ def go_definition_rows(
     return [
         GoDefinitionRows(
             path,
-            [
-                GoDefinitionRow(cs.NodeLabel(label), qualified_name, dict(properties))
-                for label, qualified_name, properties in nodes
-            ],
-            [
-                GoDefinitionLink(
-                    _identifier(start),
-                    cs.RelationshipType(rel_type),
-                    _identifier(end),
-                    None if properties is None else dict(properties),
-                )
-                for start, rel_type, end, properties in links
-            ],
+            _AsRead(nodes, _definition_row),
+            _AsRead(links, _definition_link),
             digest,
         )
         for (path, nodes, links), digest in zip(found, digests, strict=True)
