@@ -1,4 +1,8 @@
-from collections.abc import Iterator
+from bisect import bisect_left
+from collections import defaultdict
+from collections.abc import Iterator, Mapping
+from functools import lru_cache
+from types import MappingProxyType
 from typing import NamedTuple
 
 from tree_sitter import Node
@@ -895,9 +899,13 @@ def _local_value_names(declaration: Node) -> set[str]:
     return _paired_names(assignment, function_valued=False)
 
 
-def _assigned_kind(node: Node, name: str) -> bool | None:
-    """Whether `node` assigns `name` a function (True), another value
-    (False), or does not assign it at all (None).
+# Files whose assignments stay indexed: the one being processed and a few its
+# names lead to. Bounded because every entry keeps its parse tree alive.
+_ASSIGNMENT_INDEX_CACHE_SIZE = 4
+
+
+def _assigned_kinds(node: Node) -> dict[str, bool]:
+    """The names `node` assigns, each with whether it stores a function.
 
     `name = function ... end`, or a non-local `function name() ... end`,
     stores a function in the local `name` already names, which the
@@ -911,48 +919,66 @@ def _assigned_kind(node: Node, name: str) -> bool | None:
             and first.type != cs.TS_LUA_LOCAL_KEYWORD
             and target is not None
             and target.type == cs.TS_LUA_IDENTIFIER
-            and safe_decode_text(target) == name
+            and (name := safe_decode_text(target))
         ):
-            return True
-        return None
+            return {name: True}
+        return {}
     parent = node.parent
     if node.type != cs.TS_LUA_ASSIGNMENT_STATEMENT or (
         parent is not None and parent.type == cs.TS_LUA_VARIABLE_DECLARATION
     ):
-        return None
-    if name in _paired_names(node, function_valued=True):
-        return True
-    if name in _paired_names(node, function_valued=False):
-        return False
-    return None
+        return {}
+    return dict.fromkeys(_paired_names(node, function_valued=False), False) | (
+        dict.fromkeys(_paired_names(node, function_valued=True), True)
+    )
+
+
+class Assignment(NamedTuple):
+    start_byte: int
+    node: Node
+    is_function: bool
+
+
+@lru_cache(maxsize=_ASSIGNMENT_INDEX_CACHE_SIZE)
+def _assignments_in(root: Node) -> Mapping[str, tuple[Assignment, ...]]:
+    """Every assignment in a file by the name it assigns, in source order,
+    with whether it stores a function. Built once per file: every read of a
+    local asks for the assignments ahead of it."""
+    found: defaultdict[str, list[Assignment]] = defaultdict(list)
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        for name, is_function in _assigned_kinds(node).items():
+            found[name].append(Assignment(node.start_byte, node, is_function))
+        stack.extend(reversed(node.named_children))
+    return MappingProxyType({name: tuple(nodes) for name, nodes in found.items()})
 
 
 def _last_assignment(
-    region: Node, after: int, before: int, name: str, binding: Node
+    root: Node, after: int, before: int, name: str, binding: Node
 ) -> bool | None:
-    """What the last assignment to `name`'s `binding` in `region` between
-    the byte offsets `after` and `before` stores: True for a function, False
+    """What the last assignment to `name`'s `binding` between the byte offsets
+    `after` and `before` of the file `root` stores: True for a function, False
     for another value, None when there is none. That assignment, not the
     binding, is what the read at `before` sees."""
-    last: tuple[int, bool] | None = None
-    stack = [region]
-    while stack:
-        node = stack.pop()
-        if node.end_byte <= after or node.start_byte >= before:
-            continue
-        if (
-            node.start_byte >= after
-            and (kind := _assigned_kind(node, name)) is not None
-            and (last is None or node.start_byte > last[0])
-            # A nested block's own `local name`, or a nested function's
-            # parameter `name`, takes the assignment instead (CodeRabbit,
-            # PR #2974).
-            and (owner := _nearest_binding(node, name)) is not None
-            and owner[0] == binding
-        ):
-            last = (node.start_byte, kind)
-        stack.extend(node.named_children)
-    return None if last is None else last[1]
+    assignments = _assignments_in(root).get(name, ())
+    # From the read backwards: a file of many small functions assigns the same
+    # few names in each, and the later ones' say nothing about this read.
+    ahead = bisect_left(
+        assignments, before, key=lambda assignment: assignment.start_byte
+    )
+    for index in range(ahead - 1, -1, -1):
+        start_byte, node, is_function = assignments[index]
+        # What comes before the binding belongs to another one.
+        if start_byte < after:
+            return None
+        # A nested block's own `local name`, or a nested function's
+        # parameter `name`, takes the assignment instead (CodeRabbit,
+        # PR #2974).
+        owner = _nearest_binding(node, name)
+        if owner is not None and owner[0] == binding:
+            return is_function
+    return None
 
 
 def _last_declaration(block: Node, before: int, name: str) -> Node | None:
@@ -1041,7 +1067,10 @@ def is_local_value(identifier: Node) -> bool:
     after = binding.end_byte if binding != scope else child.start_byte
     # The last assignment before the read decides, whatever the binding
     # first held (CodeRabbit, PR #2974).
-    assigned = _last_assignment(scope, after, identifier.start_byte, name, binding)
+    root = scope
+    while (parent := root.parent) is not None:
+        root = parent
+    assigned = _last_assignment(root, after, identifier.start_byte, name, binding)
     if assigned is not None:
         return not assigned
     if binding.type == cs.TS_LUA_FUNCTION_DECLARATION and binding != scope:
