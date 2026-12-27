@@ -545,7 +545,8 @@ function use() { return hidden.get("no"); }
     )
     assert _urls(js, "ok") == {"https://service/ok"}
     assert _urls(js, "override") == {"https://other.example/items"}
-    assert not _urls(js, "use") | _urls(js, "shadow") | _urls(js, "options")
+    assert _urls(js, "options") == {"<dynamic>"}
+    assert not _urls(js, "use") | _urls(js, "shadow")
 
 
 def test_go_request_requires_http_client_and_the_original_request(
@@ -600,6 +601,28 @@ def test_axios_factory_must_name_the_import(tmp_path: Path) -> None:
         "javascript",
     )
     assert not _urls(js, "make")
+
+
+def test_axios_clients_without_a_base_send_absolute_urls(tmp_path: Path) -> None:
+    js = _accesses(
+        tmp_path,
+        {
+            "client.js": """import axios from "axios";
+const plain = axios.create();
+const timed = axios.create({timeout: 5});
+const given = axios.create(settings);
+function absolute() { return plain.get("https://svc/items"); }
+function based() { return timed.get("/items", {baseURL: "https://svc"}); }
+function unread() { return given.post("https://svc/jobs", {}); }
+function relative() { return plain.get("/items"); }
+"""
+        },
+        "javascript",
+    )
+    assert _urls(js, "absolute") == {"https://svc/items"}
+    assert _urls(js, "based") == {"https://svc/items"}
+    assert _urls(js, "unread") == {"https://svc/jobs"}
+    assert _urls(js, "relative") == {"<dynamic>"}
 
 
 def test_axios_request_config_and_changed_defaults(tmp_path: Path) -> None:

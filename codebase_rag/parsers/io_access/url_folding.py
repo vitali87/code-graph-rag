@@ -504,8 +504,12 @@ def axios_clients(
 
 def _axios_client(
     node: Node, factories: set[str], imports: dict[str, str]
-) -> tuple[str, Node, Node] | None:
-    """The name, scope and base URL of one `const x = axios.create(…)`."""
+) -> tuple[str, Node, Node | None] | None:
+    """The name, scope and base URL of one `const x = axios.create(…)`.
+
+    A client without a known base still sends absolute URLs, and requests that
+    name a base of their own.
+    """
     if node.type != cs.TS_VARIABLE_DECLARATOR or not (
         binding := _js_declarator_binding(node)
     ):
@@ -519,8 +523,7 @@ def _axios_client(
         scope = scope.parent
     if not scope or not _creates_axios(value, factories, imports):
         return None
-    base = _axios_base(target_arg_node(value, 0), None)
-    return (name, scope, base) if base else None
+    return name, scope, _axios_base(target_arg_node(value, 0), None)
 
 
 def _creates_axios(value: Node, factories: set[str], imports: dict[str, str]) -> bool:

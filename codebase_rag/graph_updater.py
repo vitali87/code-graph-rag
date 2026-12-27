@@ -1197,6 +1197,16 @@ class ReingestAborted(RuntimeError):
     """
 
 
+class CaptureChangedError(ReingestAborted):
+    """Another sync saved a new capture selection for the project.
+
+    An updater holds the selection it was built with, and a file re-ingested
+    with it would miss the relationships the new one asks for while its hash
+    reads as current. The updater is out of date: a new one takes the saved
+    selection.
+    """
+
+
 def _stem_key(file_key: str) -> str:
     """The relative path without its module extension: what same-stem siblings share."""
     path = Path(file_key)
@@ -2447,6 +2457,9 @@ class GraphUpdater:
             single_file=self._single_file is not None,
         )
         self.capture = capture or previous or default_capture()
+        # Whether the selection is the project's own, which another sync may
+        # change while a watcher or the MCP server keeps this updater.
+        self._capture_inherited = capture is None
         self.python_frontend = python_frontend or frontend or settings.PYTHON_FRONTEND
         # The engine each language is indexed on (docs/reports/PHASE1_SEAMS.md,
         # section 1), resolved here and only here: the watcher, the MCP server
@@ -11315,6 +11328,7 @@ class GraphUpdater:
         for row in rows:
             values = [row.get(key) for key in cs.PRIOR_FLOW_COLUMNS]
             through = row.get(cs.PRIOR_FLOW_THROUGH)
+            via = row.get(cs.KEY_VIA)
             if all(isinstance(value, str) for value in values):
                 flows.append(
                     PriorResourceFlow(
@@ -11323,6 +11337,7 @@ class GraphUpdater:
                             str(qn)
                             for qn in (through if isinstance(through, list) else ())
                         ),
+                        via=via if isinstance(via, str) else "",
                     )
                 )
         self.factory.call_processor.remember_prior_flows(flows)
@@ -16771,6 +16786,27 @@ class GraphUpdater:
         ]
 
     @holds_sync_lock(wait=True)
+    def _require_current_capture(self) -> None:
+        """Refuse a re-ingest under a selection the project no longer has."""
+        if not self._capture_inherited:
+            return
+        try:
+            saved, _, error = _project_defaults(
+                self.ingestor,
+                self.project_name,
+                self.repo_path,
+                state_dir=self.state_dir,
+                single_file=False,
+            )
+        except Exception as exc:
+            raise ReingestAborted(str(exc)) from exc
+        if error is not None:
+            raise ReingestAborted(error)
+        if saved is not None and saved.enabled_rels != self.capture.enabled_rels:
+            raise CaptureChangedError(
+                ls.REINGEST_CAPTURE_CHANGED.format(project=self.project_name)
+            )
+
     def reingest(
         self,
         paths: Iterable[Path | str],
@@ -16855,6 +16891,7 @@ class GraphUpdater:
         # untouched files using the saved project capture selection.
         if self._settings_read_error is not None:
             raise ReingestAborted(self._settings_read_error)
+        self._require_current_capture()
         try:
             self._hydrate_for_reingest()
             # Generated-source roots and the delombok overlay are per-run inputs;

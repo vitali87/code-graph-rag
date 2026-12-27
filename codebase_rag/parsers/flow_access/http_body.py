@@ -14,11 +14,24 @@ from .constants import FASTAPI_BODY_FACTORIES, PY_HTTP_BODY_CHANNELS
 if TYPE_CHECKING:
     from tree_sitter import Node
 
+    from ...types_defs import PropertyDict
+
 
 def body_channel(verb: str | None, via: str) -> str:
     if verb in cs.HTTP_WRITE_VERBS and via in PY_HTTP_BODY_CHANNELS:
         return f"{cs.HTTP_BODY_VIA_PREFIX}{verb}"
     return ""
+
+
+def sent_body(channel: str) -> PropertyDict:
+    """What a request flow records of the body it is sent on in, if any.
+
+    Its `via` already names the handler's parameter.
+    """
+    method = channel.removeprefix(cs.HTTP_BODY_VIA_PREFIX)
+    if not method or method == channel:
+        return {}
+    return {cs.KEY_HTTP_METHOD: method, cs.KEY_SENDS_BODY: True}
 
 
 def _body_call(value: Node | None, imports: dict[str, str]) -> Node | None:

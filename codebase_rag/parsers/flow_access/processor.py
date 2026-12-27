@@ -141,7 +141,7 @@ from .constants import (
     VIA_RETURN,
     FlowKind,
 )
-from .http_body import body_channel, request_body_parameter
+from .http_body import body_channel, request_body_parameter, sent_body
 
 _BUILTIN_QN_PREFIX = f"{cs.BUILTIN_PREFIX}{cs.SEPARATOR_DOT}"
 # The Dart `=` assignment token node type (no dedicated constant); the flow walk
@@ -324,6 +324,7 @@ class PriorResourceFlow(NamedTuple):
     dst_name: str
     dst_kind: str
     through: tuple[str, ...] = ()
+    via: str = ""
 
 
 @dataclass
@@ -362,6 +363,9 @@ def _merge_taint(a: Taint, b: Taint) -> Taint:
 
 # Live taint state threaded through the walk: variable -> its Taint.
 type _TaintMap = dict[str, Taint]
+# (function, parameter) -> what its value reaches: the sink's kind and
+# identity, and the channel it enters by (`body:PUT`), or "".
+type _ParamSinks = dict[tuple[str, str], set[tuple[ResourceKind, str, str]]]
 # Python handle bindings ride the taint map under a non-identifier prefix so
 # branch copies and MAY joins preserve path-sensitive handles automatically.
 _PY_HANDLE_KEY = "<handle>"
@@ -413,12 +417,13 @@ type _PausedWalks[S] = list[tuple[list[Node], _IfSteps[S]]]
 class _UndecidedCall(NamedTuple):
     """A call this run cannot finish deriving flows for: the unwalked
     functions it goes through, and the known end of what it may carry
-    (None: any)."""
+    (None: any). `via` is how the value reaches the sink, None when only the
+    unwalked callee knows."""
 
     through: frozenset[str]
     sources: frozenset[str] | None
     sinks: frozenset[str] | None
-    via: str = ""
+    via: str | None = None
 
     def may_carry(self, flow: PriorResourceFlow) -> bool:
         """Whether `flow` may still run through this call: it was composed
@@ -429,6 +434,10 @@ class _UndecidedCall(NamedTuple):
             and (self.sources is None or flow.src in self.sources)
             and (self.sinks is None or flow.dst in self.sinks)
         )
+
+    def via_of(self, flow: PriorResourceFlow) -> str:
+        """How the restored `flow` reaches its sink."""
+        return flow.via if self.via is None else self.via
 
 
 def _always_own_pass(_node: Node) -> bool:
@@ -1168,9 +1177,7 @@ class FlowProcessor:
         # connects ENV -> STDOUT even though the source and the sink live in
         # different bodies. Only resolved callees participate.
         # (function_qn, parameter_name) -> the write sinks that parameter reaches.
-        self._param_sinks: dict[tuple[str, str], set[tuple[ResourceKind, str]]] = (
-            defaultdict(set)
-        )
+        self._param_sinks: _ParamSinks = defaultdict(set)
         # Transitive hand-off: function F's parameter P is passed as argument
         # `via` into resolved callee C, so C's reached sinks flow back to (F, P)
         # while the closure is computed (wrapper-of-a-wrapper).
@@ -2557,7 +2564,7 @@ class FlowProcessor:
         # A parameter reaching the sink is a parameter-to-sink
         # summary (issue #1169), composed at finalize like the _js_call branch.
         for pname in taint.params:
-            self._param_sinks[(caller_qn, pname)].add((kind, identity))
+            self._param_sinks[(caller_qn, pname)].add((kind, identity, via))
 
     def _flow_macro(self, node: Node, tainted: _TaintMap, jc: _JsCtx) -> None:
         # A Rust macro sink (`println!(secret)`) writes STDOUT (identity <dynamic>,
@@ -4283,7 +4290,7 @@ class FlowProcessor:
                         (flow.dst, flow.dst_name, flow.dst_kind),
                         flow.scope,
                         set(flow.through),
-                        call.via,
+                        call.via_of(flow),
                     )
 
     def _undecided_calls(
@@ -4362,13 +4369,17 @@ class FlowProcessor:
                 if param is not None
                 for sink in self._param_sinks.get((qn, param), ())
             }
-            for kind, identity in sorted(sinks):
+            for kind, identity, channel in sorted(sinks):
                 dst = self._ensure_resource(kind, identity)
                 self.ingestor.ensure_relationship_batch(
                     caller_spec,
                     cs.RelationshipType.FLOWS_TO,
                     (cs.NodeLabel.RESOURCE, cs.KEY_QUALIFIED_NAME, dst),
-                    properties={KEY_KIND: FlowKind.REQUEST.value, KEY_VIA: name},
+                    properties={
+                        KEY_KIND: FlowKind.REQUEST.value,
+                        KEY_VIA: name,
+                        **sent_body(channel),
+                    },
                 )
 
     def _return_chain(self, pending: frozenset[str]) -> set[str]:
@@ -4519,8 +4530,10 @@ class FlowProcessor:
                 arg_taint.pending
             )
             for origin in origins:
-                for sink_kind, sink_identity in reached:
-                    self._compose_flow(origin, sink_kind, sink_identity, scope, through)
+                for sink_kind, sink_identity, channel in reached:
+                    self._compose_flow(
+                        origin, sink_kind, sink_identity, scope, through, channel
+                    )
 
     def _resolve_summaries(
         self,
@@ -4571,12 +4584,12 @@ class FlowProcessor:
 
     def _resolve_param_sinks(
         self,
-    ) -> dict[tuple[str, str], set[tuple[ResourceKind, str]]]:
+    ) -> _ParamSinks:
         # Close the (function, parameter) -> sinks map over transitive hand-offs:
         # if F's parameter P is passed into callee C's parameter Q, every sink Q
         # reaches is also reached by P. Monotone growth, so the naive fixpoint
         # converges and recursion/cycles terminate (mirrors the return fixpoint).
-        closure: dict[tuple[str, str], set[tuple[ResourceKind, str]]] = {
+        closure: _ParamSinks = {
             key: set(sinks) for key, sinks in self._param_sinks.items()
         }
         changed = True

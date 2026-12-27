@@ -432,6 +432,11 @@ REINGEST_MODULE_PATHS_UNKNOWN = (
     "Re-ingest aborted: the graph's module paths could not be read, so the "
     "module qns already taken are unknown"
 )
+REINGEST_CAPTURE_CHANGED = (
+    "Re-ingest aborted: another sync changed which relationships project "
+    "{project} captures. Nothing was written; the next re-ingest uses the new "
+    "selection"
+)
 INCREMENTAL_FRONTEND_RERUN_FAILED = (
     "Frontend re-run failed; its files are rebuilt with tree-sitter and the "
     "error is raised after the changed files: {error}"

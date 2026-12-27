@@ -40,7 +40,11 @@ from codebase_rag.editing.extract_types import ExtractReport, InlineReport
 from codebase_rag.editing.move import MoveReport
 from codebase_rag.editing.signature_spec import SignatureReport
 from codebase_rag.gloss_anchor import ParsedSource, SourceReader, parse_source
-from codebase_rag.graph_updater import GraphUpdater, ReingestAborted
+from codebase_rag.graph_updater import (
+    CaptureChangedError,
+    GraphUpdater,
+    ReingestAborted,
+)
 from codebase_rag.mcp.rename_receipt import rename_receipt
 from codebase_rag.models import ToolMetadata
 from codebase_rag.parser_loader import load_parsers
@@ -2289,6 +2293,15 @@ class MCPToolsRegistry:
         # every failure as mutated (measured).
         return not isinstance(exc, ValueError | ReingestAborted)
 
+    def _drop_outdated_updater(self, exc: Exception) -> None:
+        """Forget an updater whose capture selection another sync replaced.
+
+        It refuses every later re-ingest; the next call builds one that takes
+        the saved selection.
+        """
+        if isinstance(exc, CaptureChangedError):
+            self._live_updater = None
+
     def _recover_then_persisted_incomplete(self, project_name: str) -> bool:
         """Recover a stranded marker, then report the durable state.
 
@@ -2464,6 +2477,7 @@ class MCPToolsRegistry:
             # ReingestAborted instead would misread a future abort raised
             # mid-run as "nothing changed" and clear a marker that is
             # protecting a partial graph.
+            self._drop_outdated_updater(exc)
             mutated = self._reingest_mutated(updater, exc)
             if mutated:
                 self._live_updater = None
@@ -2906,6 +2920,7 @@ class MCPToolsRegistry:
             )
         except (ValueError, ReingestAborted) as e:
             logger.warning(lg.MCP_DELTA_FAILED.format(error=e))
+            self._drop_outdated_updater(e)
             if marked_here is not None:
                 self._abandon_before_writing(marked_here)
                 self._unrefreshed_projects.add(marked_here)
@@ -5034,6 +5049,7 @@ class MCPToolsRegistry:
                     before_write=lambda: self._begin_writing_or_refuse(project_name),
                 )
             except Exception as exc:
+                self._drop_outdated_updater(exc)
                 # Classified exactly as `_reingest_sync` does, which is what
                 # "same shape" above is supposed to mean. Clearing in a
                 # blanket `finally` was the bug: the rename recovers this

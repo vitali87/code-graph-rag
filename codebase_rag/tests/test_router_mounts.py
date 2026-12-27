@@ -182,6 +182,36 @@ router.get("/two", show);
     }
 
 
+def test_middleware_calls_name_no_mount_path(tmp_path: Path) -> None:
+    edges = _run(
+        tmp_path,
+        {
+            "api.js": """
+const app = express();
+const parse = express.urlencoded({extended: true});
+const inline = express.Router();
+inline.get("/inline", show);
+app.use(express.json(), inline);
+const named = express.Router();
+named.get("/named", show);
+app.use(parse, cors({origin: "*"}), named);
+const placed = express.Router();
+placed.get("/placed", show);
+app.use("/v1", express.json(), placed);
+const computed = express.Router();
+computed.get("/computed", show);
+app.use(prefix(), computed);
+"""
+        },
+        "javascript",
+    )
+    assert {identity for _, _, identity in edges} == {
+        "GET /inline",
+        "GET /named",
+        "GET /v1/placed",
+    }
+
+
 def test_empty_plugin_prefix_keeps_parent_mount(tmp_path: Path) -> None:
     edges = _run(
         tmp_path,

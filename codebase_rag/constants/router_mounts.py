@@ -28,4 +28,27 @@ DECLARATIONS = FUNCTIONS | {
     go.TS_GO_VAR_SPEC,
 }
 SCOPES = FUNCTIONS | {go.TS_GO_BLOCK, ast.TS_STATEMENT_BLOCK}
+# Calls that return middleware: what `use` is given ahead of a router without
+# naming a path, whether written inline or through a constant.
+MIDDLEWARE_FACTORIES = frozenset(
+    {
+        "bodyParser",
+        "bodyParser.json",
+        "bodyParser.raw",
+        "bodyParser.text",
+        "bodyParser.urlencoded",
+        "compression",
+        "cookieParser",
+        "cookieSession",
+        "cors",
+        "express.json",
+        "express.raw",
+        "express.static",
+        "express.text",
+        "express.urlencoded",
+        "helmet",
+        "morgan",
+        "session",
+    }
+)
 MAX_PREFIXES = 256

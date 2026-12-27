@@ -1190,7 +1190,7 @@ _CYPHER_MODULE_RESOURCE_FLOWS_TAIL = (
     + "WHERE rf.scope IN owners "
     + "RETURN rf.scope AS scope, a.qualified_name AS src, a.name AS src_name, "
     + "a.kind AS src_kind, b.qualified_name AS dst, b.name AS dst_name, "
-    + "b.kind AS dst_kind, rf.through AS through"
+    + "b.kind AS dst_kind, rf.through AS through, rf.via AS via"
 )
 # The resource flows CYPHER_DELETE_MODULE is about to take, read first: a
 # flow composed through a callee in a file the run does not re-parse cannot
@@ -2253,7 +2253,9 @@ FAILED_REL_ROWS_SHOWN = 10
 # dedups on its endpoints and its `scope`: one edge per function that
 # produced the flow, so each goes away with its own owner (issue #2746).
 MERGE_KEY_PROPS_BY_REL: dict[str, tuple[str, ...]] = {
-    RelationshipType.FLOWS_TO.value: ("via", "kind", "scope"),
+    # A handler that sends its body on with PUT and with POST has an edge of
+    # its own for each method.
+    RelationshipType.FLOWS_TO.value: ("via", "kind", "scope", KEY_HTTP_METHOD),
     # One caller can PUT and DELETE the same URL. An unknown method stays
     # on its own edge alongside those identified requests.
     RelationshipType.READS_FROM.value: (KEY_HTTP_METHOD,),
