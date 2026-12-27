@@ -170,3 +170,48 @@ class Stack {
         ("p.s.Stack.loop", "p.s.Stack.Source.hash"),
         ("p.s.Stack.walk", "p.s.Stack.Source.hash"),
     }
+
+
+def test_a_container_in_one_nested_class_holds_another_defined_outside(
+    tmp_path: Path,
+) -> None:
+    # The header only declares `Pool::Task`. Its members are in the source file.
+    root = tmp_path / "p"
+    root.mkdir()
+    (root / "pool.h").write_text(
+        """
+namespace work {
+class Pool {
+ public:
+  class Task;
+  class Worker;
+};
+}
+""",
+        encoding="utf-8",
+    )
+    (root / "pool.cc").write_text(
+        """
+#include "pool.h"
+namespace work {
+class Pool::Task { public: void run() {} };
+class Pool::Worker {
+ public:
+  void drain() {
+    std::shared_ptr<Pool::Task> task;
+    task->run();
+  }
+};
+}
+""",
+        encoding="utf-8",
+    )
+    ingestor = MagicMock()
+    create_and_run_updater(root, ingestor)
+
+    calls = {
+        (call.args[0][2], call.args[2][2])
+        for call in get_relationships(ingestor, cs.RelationshipType.CALLS)
+    }
+
+    assert calls == {("p.pool.work.Pool::Worker.drain", "p.pool.work.Pool::Task.run")}

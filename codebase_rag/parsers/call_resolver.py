@@ -2636,10 +2636,11 @@ class CallResolver:
                 found = self._cpp_nested_class(scope_qn, name, module_qn)
             else:
                 path = scope_qn[len(module_qn) + 1 :]
-                found = self._cpp_visible(
+                visible = self._cpp_visible(
                     self._cpp_classes_ending(f"{path}{cs.SEPARATOR_DOT}{name}"),
                     module_qn,
                 )
+                found = self._cpp_defined(visible, module_qn)
             if found:
                 return found
             scope_qn = scope_qn.rpartition(cs.SEPARATOR_DOT)[0]
