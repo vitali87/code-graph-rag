@@ -5345,6 +5345,7 @@ class GraphUpdater:
         # unflushed writes that rehydration has to preserve.
         self.factory.definition_processor.cpp_interfaces_parsed_this_run.clear()
         self.factory.definition_processor.unparsable_manifests.clear()
+        self.factory.definition_processor.parsed_build_files.clear()
         # Per-run for the same reason: set on the in-sync early return below
         # and previously cleared only in `__init__`, so a reused instance kept
         # reporting a previous run's skip. `cli.py` reads it to decide what to
@@ -12422,7 +12423,7 @@ class GraphUpdater:
         self._pending_inbound_edges = captured_inbound
 
         self._log_process_counts(scan, changed_count)
-        self._log_unparsable_manifests()
+        self._finish_manifests()
         if first_failure is not None:
             raise first_failure
 
@@ -14190,6 +14191,11 @@ class GraphUpdater:
                 "Skipped {count} unreadable files (removed or not readable)",
                 count=scan.unreadable_count,
             )
+
+    def _finish_manifests(self) -> None:
+        """Every manifest of the run is read: report them, drop what was held."""
+        self._log_unparsable_manifests()
+        self.factory.definition_processor.parsed_build_files.clear()
 
     def _log_unparsable_manifests(self) -> None:
         """Name the manifests this run could not parse in one WARNING (#2568).
@@ -17247,7 +17253,7 @@ class GraphUpdater:
             parsed = self._reingest_reparse(reparse, gone)
             self.ast_grep_tier.finish_imports()
             self.factory.structure_processor.file_rows.clear()
-            self._log_unparsable_manifests()
+            self._finish_manifests()
             # After BOTH seed calls and after the re-parse, so a re-parsed
             # file's own entry is exempt while its Module node is still
             # unflushed (issue #1712). The exemption is the paths THIS call

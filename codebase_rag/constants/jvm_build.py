@@ -10,6 +10,9 @@ MAVEN_PROPERTIES = "properties"
 MAVEN_GROUP = "groupId"
 MAVEN_ARTIFACT = "artifactId"
 MAVEN_SCOPE = "scope"
+MAVEN_TYPE = "type"
+MAVEN_JAR = "jar"
+MAVEN_CLASSIFIER = "classifier"
 MAVEN_DEPENDENCIES = "dependencies/dependency"
 MAVEN_MANAGED = "dependencyManagement/dependencies/dependency"
 MAVEN_PLUGINS = "build/plugins/plugin/dependencies/dependency"
@@ -18,6 +21,9 @@ MAVEN_IMPORT = "import"
 MAVEN_COORDINATE_KEYS = (MAVEN_GROUP, MAVEN_ARTIFACT, "version")
 MAVEN_FAMILIES = ("project", "pom")
 MAVEN_MAX_PARENTS = 16
+# Managed coordinates that name a property, resolved for one POM: far more
+# than a real build has, few enough that a crafted one cannot stall the index.
+MAVEN_MAX_TEMPLATED = 20_000
 PROPERTY = re.compile(r"\$\{([^{}]+)\}")
 MAX_INTERPOLATIONS = 32
 MAX_VERSION_LENGTH = 4096
@@ -34,6 +40,8 @@ SCRIPT_TOKEN = re.compile(
 )
 COMMENTS = ("//", "/*")
 QUOTES = ("'", '"')
+TEMPLATE_QUOTE = '"'
+TRIPLE_QUOTES = ("'''", '"""')
 BLOCK_START = "{"
 BLOCK_END = "}"
 GRADLE_DIRECTORY = "gradle"
@@ -52,6 +60,12 @@ GRADLE_CONFIG = re.compile(
     r"annotationProcessor|kapt|ksp|classpath|lintChecks|provided|testFixtures)",
     re.IGNORECASE,
 )
+# Blocks that run what they hold as part of the block around them.
+GRADLE_FLOW = frozenset(
+    {"if", "else", "for", "while", "when", "switch", "try", "finally", "each"}
+    | {"forEach", ">"}
+)
+GRADLE_MAP_KEYS = frozenset({"group", "name", "version", "classifier", "ext"})
 GRADLE_WRAPPERS = frozenset({"platform", "enforcedPlatform", "testFixtures"})
 GRADLE_ADD = "add"
 SBT_LIBRARIES = "libraryDependencies"
@@ -59,3 +73,24 @@ SBT_ASSIGNMENTS = frozenset({"+=", "++=", ":="})
 SBT_COLLECTIONS = frozenset({"Seq", "List", "Vector", "Set"})
 SBT_CROSS = frozenset({"%", "%%", "%%%"})
 SBT_VERSION = "%"
+SBT_INTERPOLATORS = frozenset({"s", "f", "raw"})
+
+# How a script declares a name, sets one, or binds a parameter.
+ASSIGNMENTS = frozenset({"=", "+="})
+NOT_ASSIGNED = frozenset({"=", ">"})
+DECLARATIONS = frozenset({"val", "var", "def", "final", "String"})
+EXTRA = "ext"
+PROJECT_PROPERTIES = frozenset({EXTRA, "project", "rootProject"})
+FUNCTIONS = frozenset({"fun", "def", "void"})
+LOOP = "for"
+LOOP_NAME_ENDS = frozenset({"in", ":"})
+PARAMETER_ENDS = frozenset({":", ",", ")", "="})
+PARAMETER_PUNCTUATION = frozenset({",", ":", "(", ")", "<", ">", "?", "."})
+LAMBDA_NAME_ENDS = frozenset({",", ":", ")", "-", "="})
+ARROW_STARTS = frozenset({"-", "="})
+MAX_PARAMETER_TOKENS = 64
+MAX_RECEIVER_PARTS = 4
+MAX_BLOCK_DEPTH = 64
+PLUS = "+"
+NAME_GOES_ON = frozenset({".", "(", "["})
+EXPRESSION_GOES_ON = frozenset({".", "-", "*", "?", "to", "as"})

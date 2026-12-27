@@ -7,9 +7,7 @@ from ... import constants as cs
 from ...constants import jvm_build as j
 from ...types_defs import JsonValue
 from .files import BuildFiles
-
-type Library = tuple[str, str]
-type Catalog = dict[str, list[Library]]
+from .model import Catalog, Library
 
 
 def _table(value: JsonValue) -> dict[str, JsonValue]:
@@ -34,7 +32,7 @@ def coordinate(text: str) -> Library | None:
     if not group or not artifact or j.DOLLAR in group or j.DOLLAR in artifact:
         return None
     version = parts[2] if len(parts) > 2 else ""
-    return f"{group}:{artifact}", "" if j.DOLLAR in version else version
+    return Library(f"{group}:{artifact}", "" if j.DOLLAR in version else version)
 
 
 def _library(value: JsonValue, versions: dict[str, JsonValue]) -> Library | None:
@@ -49,7 +47,7 @@ def _library(value: JsonValue, versions: dict[str, JsonValue]) -> Library | None
             return None
         module = f"{group}:{name}"
     if pair := coordinate(module):
-        return pair[0], _version(entry.get(cs.DEP_KEY_VERSION), versions)
+        return Library(pair.name, _version(entry.get(cs.DEP_KEY_VERSION), versions))
     return None
 
 
@@ -79,14 +77,14 @@ def catalog_for(path: Path, files: BuildFiles) -> Catalog:
     # The catalog itself declares no dependencies. Its own manifest read
     # reports malformed TOML, without losing literals in the build script.
     if path.name.lower() == cs.DEP_FILE_GRADLE_CATALOG:
-        return _read(path)
+        return files.parsed.catalogs.read(path.absolute(), _read)
     for parent in path.absolute().parents:
         if not parent.is_relative_to(files.root.absolute()):
             break
         candidate = parent / j.GRADLE_DIRECTORY / cs.DEP_FILE_GRADLE_CATALOG
         if target := files.lookup(candidate):
             try:
-                return _read(target)
+                return files.parsed.catalogs.read(target, _read)
             except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
                 return {}
     return {}

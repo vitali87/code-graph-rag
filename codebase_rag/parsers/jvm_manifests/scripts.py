@@ -6,119 +6,155 @@ from pathlib import Path
 from ... import constants as cs
 from ...constants import jvm_build as j
 from ...models import Dependency
-from .catalog import Catalog, Library, catalog_for, coordinate
+from .catalog import catalog_for, coordinate
 from .files import BuildFiles
+from .model import Catalog, Library
+from .names import ScriptNames, at, literal
 
 
-def _literal(token: str) -> str:
-    return token[1:-1] if token.startswith(j.QUOTES) else ""
-
-
-def _at(tokens: list[str], i: int) -> str:
-    return tokens[i] if 0 <= i < len(tokens) else ""
+def _sbt_entries(tokens: list[str], opened: int) -> tuple[list[int], int]:
+    """Where each entry of the collection whose "(" is at `opened` starts, and
+    where the collection ends."""
+    entries = [opened + 1]
+    depth = 0
+    for i in range(opened, len(tokens)):
+        if tokens[i] == cs.CHAR_PAREN_OPEN:
+            depth += 1
+        elif tokens[i] == cs.CHAR_PAREN_CLOSE:
+            depth -= 1
+            if not depth:
+                return entries, i
+        elif depth == 1 and tokens[i] == cs.CHAR_COMMA:
+            entries.append(i + 1)
+    return entries, len(tokens)
 
 
 def _sbt_declarations(tokens: list[str]) -> Iterator[int]:
-    stream = enumerate(tokens)
-    for i, token in stream:
-        if token != j.SBT_LIBRARIES or _at(tokens, i + 1) not in j.SBT_ASSIGNMENTS:
-            continue
-        start = i + 2
-        if _at(tokens, start) not in j.SBT_COLLECTIONS:
-            yield start
-            continue
-        if _at(tokens, start + 1) != cs.CHAR_PAREN_OPEN:
-            continue
-        depth = 1
-        yield start + 2
-        for n, current in stream:
-            if n < start + 2:
-                continue
-            if current == cs.CHAR_PAREN_OPEN:
-                depth += 1
-            elif current == cs.CHAR_PAREN_CLOSE:
-                depth -= 1
-                if not depth:
-                    break
-            elif depth == 1 and current == cs.CHAR_COMMA:
-                yield n + 1
-
-
-def _sbt(tokens: list[str], values: dict[str, str]) -> Iterator[Dependency]:
-    for start in _sbt_declarations(tokens):
+    read = 0
+    for i, token in enumerate(tokens):
+        # A key inside a collection already read names no setting.
         if (
-            _at(tokens, start + 1) not in j.SBT_CROSS
-            or _at(tokens, start + 3) != j.SBT_VERSION
+            i < read
+            or token != j.SBT_LIBRARIES
+            or at(tokens, i + 1) not in j.SBT_ASSIGNMENTS
         ):
             continue
-        group = _literal(tokens[start])
-        artifact = _literal(tokens[start + 2])
-        if not group or not artifact:
-            continue
-        version = _at(tokens, start + 4)
-        spec = _literal(version) or values.get(version, "")
-        scope = j.COMPILE
-        if _at(tokens, start + 5) == j.SBT_VERSION:
-            config = _at(tokens, start + 6)
-            scope = (_literal(config) or config).lower() or j.COMPILE
-        yield Dependency(f"{group}:{artifact}", spec, {cs.DEP_KEY_GROUP: scope})
+        start = i + 2
+        if at(tokens, start) not in j.SBT_COLLECTIONS:
+            yield start
+        elif at(tokens, start + 1) == cs.CHAR_PAREN_OPEN:
+            entries, read = _sbt_entries(tokens, start + 1)
+            yield from entries
 
 
-def _gradle_declarations(tokens: list[str]) -> Iterator[tuple[str, int]]:
-    active: list[bool] = []
+def _sbt_dependency(
+    tokens: list[str], declared: int, names: ScriptNames
+) -> Dependency | None:
+    start = declared
+    while at(tokens, start) == cs.CHAR_PAREN_OPEN:
+        start += 1
+    if (
+        at(tokens, start + 1) not in j.SBT_CROSS
+        or at(tokens, start + 3) != j.SBT_VERSION
+    ):
+        return None
+    group = literal(tokens[start])
+    artifact = literal(tokens[start + 2])
+    if not group or not artifact:
+        return None
+    spec, end = names.text(tokens, start + 4)
+    # `("g" % "a" % "1") % Test` configures what the parentheses hold.
+    for _ in range(start - declared):
+        if at(tokens, end) == cs.CHAR_PAREN_CLOSE:
+            end += 1
+    scope = j.COMPILE
+    if at(tokens, end) == j.SBT_VERSION:
+        config = at(tokens, end + 1)
+        scope = (literal(config) or config).lower() or j.COMPILE
+    return Dependency(
+        f"{group}:{artifact}",
+        "" if j.DOLLAR in spec else spec,
+        {cs.DEP_KEY_GROUP: scope},
+    )
+
+
+def _gradle_declaration(tokens: list[str], i: int) -> tuple[str, int] | None:
+    """The configuration the token at `i` adds to, and where what it adds is."""
+    start = i + 1
+    if at(tokens, start) == cs.CHAR_PAREN_OPEN:
+        start += 1
+    if tokens[i] == j.GRADLE_ADD and at(tokens, start + 1) == cs.CHAR_COMMA:
+        config = literal(tokens[start])
+        return (config, start + 2) if config else None
+    return (tokens[i], start) if j.GRADLE_CONFIG.fullmatch(tokens[i]) else None
+
+
+def _gradle_declarations(
+    tokens: list[str], names: ScriptNames
+) -> Iterator[tuple[str, int]]:
+    # Whether each open block declares dependencies, the innermost last.
+    active = [False]
     for i, token in enumerate(tokens):
         if token == j.BLOCK_START:
-            active.append(_at(tokens, i - 1) == cs.DEP_KEY_DEPENDENCIES)
+            head = at(tokens, names.head(i))
+            active.append(
+                head == cs.DEP_KEY_DEPENDENCIES
+                or (active[-1] and head in j.GRADLE_FLOW)
+            )
         elif token == j.BLOCK_END:
-            if active:
+            if len(active) > 1:
                 active.pop()
-        elif active and active[-1]:
-            start = i + 1
-            if _at(tokens, start) == cs.CHAR_PAREN_OPEN:
-                start += 1
-            if token == j.GRADLE_ADD and _at(tokens, start + 1) == cs.CHAR_COMMA:
-                if config := _literal(tokens[start]):
-                    yield config, start + 2
-            elif j.GRADLE_CONFIG.fullmatch(token):
-                yield token, start
+        elif active[-1] and (found := _gradle_declaration(tokens, i)):
+            yield found
 
 
-def _gradle_map(tokens: list[str], start: int) -> Library | None:
+def _is_gradle_map(tokens: list[str], start: int) -> bool:
+    return at(tokens, start) in j.GRADLE_MAP_KEYS and at(tokens, start + 1) in (
+        cs.CHAR_COLON,
+        cs.CHAR_EQUALS,
+    )
+
+
+def _gradle_map(tokens: list[str], start: int, names: ScriptNames) -> Library | None:
     fields: dict[str, str] = {}
-    while _at(tokens, start + 1) in (cs.CHAR_COLON, cs.CHAR_EQUALS):
-        fields[tokens[start]] = _literal(_at(tokens, start + 2))
-        if _at(tokens, start + 3) != cs.CHAR_COMMA:
+    while at(tokens, start + 1) in (cs.CHAR_COLON, cs.CHAR_EQUALS):
+        key = tokens[start]
+        fields[key], start = names.text(tokens, start + 2)
+        if at(tokens, start) != cs.CHAR_COMMA:
             break
-        start += 4
+        start += 1
     group = fields.get(cs.DEP_KEY_GROUP)
     name = fields.get(cs.KEY_NAME)
-    if group and name:
-        return f"{group}:{name}", fields.get(cs.DEP_KEY_VERSION, "")
-    return None
+    if not group or not name:
+        return None
+    return coordinate(f"{group}:{name}:{fields.get(cs.DEP_KEY_VERSION, '')}")
+
+
+def _catalog_libraries(
+    tokens: list[str], start: int, catalog: Catalog
+) -> list[Library]:
+    parts: list[str] = []
+    while at(tokens, start + 1) == cs.SEPARATOR_DOT:
+        if at(tokens, start + 3) == cs.CHAR_PAREN_OPEN:
+            break
+        parts.append(at(tokens, start + 2))
+        start += 2
+    return catalog.get(cs.SEPARATOR_DOT.join(parts), [])
 
 
 def _gradle_libraries(
-    tokens: list[str], start: int, catalog: Catalog, values: dict[str, str]
+    tokens: list[str], start: int, catalog: Catalog, names: ScriptNames
 ) -> list[Library]:
-    if _at(tokens, start) in j.GRADLE_WRAPPERS:
+    if at(tokens, start) in j.GRADLE_WRAPPERS:
         start += 1
-        if _at(tokens, start) == cs.CHAR_PAREN_OPEN:
+        if at(tokens, start) == cs.CHAR_PAREN_OPEN:
             start += 1
-    token = _at(tokens, start)
-    if token == j.CATALOG_PREFIX:
-        parts: list[str] = []
-        while _at(tokens, start + 1) == cs.SEPARATOR_DOT:
-            if _at(tokens, start + 3) == cs.CHAR_PAREN_OPEN:
-                break
-            parts.append(_at(tokens, start + 2))
-            start += 2
-        return catalog.get(cs.SEPARATOR_DOT.join(parts), [])
-    if token == cs.DEP_KEY_GROUP:
-        lib = _gradle_map(tokens, start)
+    if at(tokens, start) == j.CATALOG_PREFIX:
+        return _catalog_libraries(tokens, start, catalog)
+    if _is_gradle_map(tokens, start):
+        lib = _gradle_map(tokens, start, names)
     else:
-        text = _literal(token)
-        text = j.GRADLE_VARIABLE.sub(lambda m: values.get(m[1] or m[2], m[0]), text)
-        lib = coordinate(text)
+        lib = coordinate(names.text(tokens, start)[0])
     return [lib] if lib else []
 
 
@@ -130,16 +166,17 @@ def script_dependencies(path: Path, files: BuildFiles) -> list[Dependency]:
     tokens = [
         m[0] for m in j.SCRIPT_TOKEN.finditer(text) if not m[0].startswith(j.COMMENTS)
     ]
-    values = {
-        tokens[i - 1]: value
-        for i, token in enumerate(tokens)
-        if i and token == cs.CHAR_EQUALS and (value := _literal(_at(tokens, i + 1)))
-    }
-    if path.name.lower() == cs.DEP_FILE_SBT:
-        return list(_sbt(tokens, values))
+    is_sbt = path.name.lower() == cs.DEP_FILE_SBT
+    names = ScriptNames(tokens, interpolates=not is_sbt)
+    if is_sbt:
+        return [
+            dependency
+            for start in _sbt_declarations(tokens)
+            if (dependency := _sbt_dependency(tokens, start, names))
+        ]
     catalog = catalog_for(path, files) if j.CATALOG_PREFIX in tokens else {}
     return [
         Dependency(name, spec, {cs.DEP_KEY_GROUP: config})
-        for config, start in _gradle_declarations(tokens)
-        for name, spec in _gradle_libraries(tokens, start, catalog, values)
+        for config, start in _gradle_declarations(tokens, names)
+        for name, spec in _gradle_libraries(tokens, start, catalog, names)
     ]

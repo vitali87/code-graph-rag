@@ -12,7 +12,7 @@ from .. import constants as cs
 from ..models import Dependency
 from ..types_defs import JsonValue
 from ..utils import safe_xml
-from .jvm_manifests import BuildFiles, read_jvm_dependencies
+from .jvm_manifests import BuildFiles, ParsedBuildFiles, read_jvm_dependencies
 
 _REQUIREMENTS_COMMENT = re.compile(cs.REQUIREMENTS_COMMENT_PATTERN)
 
@@ -525,13 +525,20 @@ def read_manifest(
     *,
     exclude_paths: frozenset[str] | None = None,
     unignore_paths: frozenset[str] | None = None,
+    parsed: ParsedBuildFiles | None = None,
 ) -> ManifestParse:
     """What the manifest declares; one that includes others reads only those
-    under `repo_path`, the repository."""
+    under `repo_path`, the repository. A run that passes one `parsed` to every
+    read parses a build file that many modules share once."""
     parser = _parser_for(
         file_path,
         repo_path,
-        BuildFiles(repo_path or file_path.parent, exclude_paths, unignore_paths),
+        BuildFiles(
+            repo_path or file_path.parent,
+            exclude_paths,
+            unignore_paths,
+            parsed or ParsedBuildFiles(),
+        ),
     )
     return parser.read(file_path) if parser else ManifestParse([])
 

@@ -3,6 +3,7 @@ from pathlib import Path
 from ... import constants as cs
 from ...models import Dependency
 from .files import BuildFiles as BuildFiles
+from .files import ParsedBuildFiles as ParsedBuildFiles
 from .maven import maven_dependencies
 from .scripts import script_dependencies
 
