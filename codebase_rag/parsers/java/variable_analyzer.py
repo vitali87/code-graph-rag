@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import abstractmethod
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from functools import lru_cache
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -174,6 +174,9 @@ def _java_array_creation_type(expr_node: ASTNode) -> str | None:
 
 
 # Methods and constructors, of the method itself or of a class nested in it.
+_JAVA_PATTERN_TYPES = frozenset(
+    {cs.TS_JAVA_INSTANCEOF, "type_pattern", "record_pattern_component"}
+)
 _JAVA_CALLABLE_TYPES = frozenset(
     {cs.TS_METHOD_DECLARATION, cs.TS_CONSTRUCTOR_DECLARATION}
 )
@@ -249,6 +252,11 @@ def _first_type_identifier_text(parent: ASTNode) -> str | None:
         ):
             return text
     return None
+
+
+def _pattern_bindings(node: ASTNode) -> Iterator[SpanBinding]:
+    if node.type in _JAVA_PATTERN_TYPES:
+        yield from java_pattern(node)
 
 
 class JavaVariableAnalyzerMixin:
@@ -345,17 +353,12 @@ class JavaVariableAnalyzerMixin:
                 # to one is not a write to the enclosing method's local.
                 self._scoped_parameters(current, found)
             self._scoped_local(current, scope_node, found)
-            if current.type in (
-                cs.TS_JAVA_INSTANCEOF,
-                "type_pattern",
-                "record_pattern_component",
-            ):
-                for start, end, name, written in java_pattern(current):
-                    # Treat the pattern as a local for the write pass too.
-                    # Its scope ends at the edge of the matching arm.
-                    found.setdefault(name, []).append((start, end, current))
-                    bound = self._resolve_java_type_name(written, module_qn, current)
-                    patterns.append((start, end, name, bound))
+            for start, end, name, written in _pattern_bindings(current):
+                # Treat the pattern as a local for the write pass too.
+                # Its scope ends at the edge of the matching arm.
+                found.setdefault(name, []).append((start, end, current))
+                bound = self._resolve_java_type_name(written, module_qn, current)
+                patterns.append((start, end, name, bound))
             if current.type == cs.TS_ASSIGNMENT_EXPRESSION and (
                 name := _assigned_local(current)
             ):

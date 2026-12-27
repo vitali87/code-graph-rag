@@ -287,3 +287,40 @@ class Cases {
         (8, "SpecialCircle.area()", "exact"),
         (10, "Circle.area()", "exact"),
     }
+
+
+@pytest.mark.parametrize(
+    ("language", "ext"), [("javascript", "js"), ("typescript", "ts")]
+)
+def test_instanceof_reads_its_class_as_a_value(
+    temp_repo: Path, language: str, ext: str
+) -> None:
+    files = {
+        f"guard.{ext}": """class Circle { area() {return 1} }
+class Square { area() {return 2} }
+export function handed(Circle, x) {
+  if (x instanceof Circle) x.area()
+}
+export function local(x) {
+  class Circle { area() {return 3} }
+  if (x instanceof Circle) x.area()
+}
+export function own(x) {
+  if (x instanceof Circle) x.area()
+}
+export function rebound(x) {
+  const Circle = pick()
+  if (x instanceof Circle) x.area()
+}
+"""
+    }
+    sites = _calls(temp_repo, language, files)
+    module_class = [
+        line
+        for line, target, how in sites
+        if target == "Circle.area" and how == "exact" and line in (4, 11, 15)
+    ]
+    assert module_class == [11]
+    assert any(
+        line == 8 and target.endswith("Circle.area") for line, target, _ in sites
+    )

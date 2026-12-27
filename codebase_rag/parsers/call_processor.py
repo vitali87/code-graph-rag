@@ -261,6 +261,24 @@ class _PhpClassCallee(NamedTuple):
     callee: tuple[str, str] | None
 
 
+def _python_run_calls(
+    caller: Node, calls: list[Node], queries: LanguageQueries
+) -> list[Node]:
+    # A call in the caller's own annotations runs when its `def` does,
+    # and one in a local's annotation never runs: neither is a call
+    # the caller makes (issue #2873).
+    spans = py_utils.unrun_annotation_spans(caller, queries[cs.QUERY_LANGUAGE])
+    if not spans:
+        return calls
+    return [
+        node
+        for node in calls
+        if not any(
+            start <= node.start_byte and node.end_byte <= end for start, end in spans
+        )
+    ]
+
+
 @dataclass(slots=True)
 class _CallScanContext:
     # Per-invocation state _ingest_function_calls hands every call node it
@@ -6751,6 +6769,33 @@ class CallProcessor:
             return True
         return False
 
+    def _cpp_lambda_class(self, lambda_node: Node, module_qn: str) -> str | None:
+        # The lexical class supplies static methods even for [].
+        # Instance fields still need a path to the enclosing object.
+        owner = lambda_node.parent
+        while owner is not None and owner.type != cs.CppNodeType.FUNCTION_DEFINITION:
+            owner = owner.parent
+        loc = self._recorded_caller(owner, module_qn) if owner is not None else None
+        return loc.container_qn if loc is not None else None
+
+    def _record_local_names(
+        self,
+        caller_node: Node,
+        caller_qn: str,
+        caller_type: str,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+    ) -> None:
+        if language == cs.SupportedLanguage.PYTHON:
+            self._record_python_shadowed_imports(caller_node, caller_qn, module_qn)
+        elif language == cs.SupportedLanguage.GO:
+            self._record_go_local_names(caller_node, caller_qn, caller_type)
+        elif language == cs.SupportedLanguage.CPP:
+            self._record_cpp_local_names(caller_node, caller_qn, caller_type)
+        elif language in _JS_TS_LANGUAGES:
+            self._record_js_parameter_names(caller_node, caller_qn)
+            self._record_js_local_names(caller_node, caller_qn)
+
     @_site_scoped
     def _ingest_function_calls(
         self,
@@ -6768,15 +6813,7 @@ class CallProcessor:
             language == cs.SupportedLanguage.CPP
             and caller_node.type == cs.TS_CPP_LAMBDA_EXPRESSION
         ):
-            # The lexical class supplies static methods even for [].
-            # Instance fields still need a path to the enclosing object.
-            owner = caller_node.parent
-            while (
-                owner is not None and owner.type != cs.CppNodeType.FUNCTION_DEFINITION
-            ):
-                owner = owner.parent
-            loc = self._recorded_caller(owner, module_qn) if owner is not None else None
-            class_context = loc.container_qn if loc is not None else None
+            class_context = self._cpp_lambda_class(caller_node, module_qn)
             # Capture initializers run where the lambda is created.
             body = caller_node.child_by_field_name(cs.FIELD_BODY)
             if call_nodes is not None and body is not None:
@@ -6786,15 +6823,9 @@ class CallProcessor:
         local_var_types, span_bindings, cpp_spans = self._caller_local_types(
             caller_node, caller_qn, module_qn, language, class_context
         )
-        if language == cs.SupportedLanguage.PYTHON:
-            self._record_python_shadowed_imports(caller_node, caller_qn, module_qn)
-        elif language == cs.SupportedLanguage.GO:
-            self._record_go_local_names(caller_node, caller_qn, caller_type)
-        elif language == cs.SupportedLanguage.CPP:
-            self._record_cpp_local_names(caller_node, caller_qn, caller_type)
-        elif language in _JS_TS_LANGUAGES:
-            self._record_js_parameter_names(caller_node, caller_qn)
-            self._record_js_local_names(caller_node, caller_qn)
+        self._record_local_names(
+            caller_node, caller_qn, caller_type, module_qn, language
+        )
 
         caller_spec = (caller_type, cs.KEY_QUALIFIED_NAME, caller_qn)
 
@@ -6860,22 +6891,8 @@ class CallProcessor:
             captures = sorted_captures(cursor, caller_node)
             call_nodes = captures.get(cs.CAPTURE_CALL, [])
 
-        if language == cs.SupportedLanguage.PYTHON and (
-            spans := py_utils.unrun_annotation_spans(
-                caller_node, queries[language][cs.QUERY_LANGUAGE]
-            )
-        ):
-            # A call in the caller's own annotations runs when its `def` does,
-            # and one in a local's annotation never runs: neither is a call
-            # the caller makes (issue #2873).
-            call_nodes = [
-                node
-                for node in call_nodes
-                if not any(
-                    start <= node.start_byte and node.end_byte <= end
-                    for start, end in spans
-                )
-            ]
+        if language == cs.SupportedLanguage.PYTHON:
+            call_nodes = _python_run_calls(caller_node, call_nodes, queries[language])
         if not call_nodes:
             return
 
@@ -11029,7 +11046,6 @@ class CallProcessor:
         ctx: _CallScanContext,
         call_node: Node,
         call_name: str,
-        callee_qn: str,
     ) -> None:
         if class_qn := self._python_self_dispatch_class(ctx, call_node, call_name):
             # self.M()/cls.M() statically targets the enclosing class's own or
@@ -11090,7 +11106,7 @@ class CallProcessor:
             self._emit_protocol_conformer_edges(ctx, dispatch_targets)
             return
 
-        self._emit_self_or_abstract_dispatch(ctx, call_node, call_name, callee_qn)
+        self._emit_self_or_abstract_dispatch(ctx, call_node, call_name)
 
         if ctx.is_flow_lang:
             # f(...) invoked through a parameter: the edge runs from the

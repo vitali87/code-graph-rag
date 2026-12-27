@@ -156,6 +156,22 @@ class FlowVerdict(NamedTuple):
     remote_hops: tuple[tuple[str, str], ...] = ()
 
 
+def _add_remote_edges(graph: _FlowGraph, rows: list[ResultRow]) -> dict[str, set[str]]:
+    """The handlers each request resource reaches."""
+    remote: dict[str, set[str]] = {}
+    for row in rows:
+        source, target = row.get("source"), row.get("target")
+        if not isinstance(source, str) or not isinstance(target, str):
+            continue
+        if target not in remote.setdefault(source, set()):
+            graph.shared.setdefault(source, []).append(target)
+            remote[source].add(target)
+        if isinstance(endpoint := row.get(cs.KEY_ENDPOINT), str):
+            method = endpoint.partition(" ")[0]
+            graph.routes.setdefault((source, target), set()).add(method)
+    return remote
+
+
 def flow_reachability_verdict(
     fetch_all: QueryFn,
     project_name: str,
@@ -170,17 +186,7 @@ def flow_reachability_verdict(
     # only); a handler project's own flow edges load when the walk reaches
     # a hop into it, and not before, so a local verdict never reads an
     # unrelated project (issue #1603; bot review on PR #1978).
-    remote: dict[str, set[str]] = {}
-    for row in fetch_all(CYPHER_FLOW_REMOTE_EDGES, None):
-        source, target = row.get("source"), row.get("target")
-        if isinstance(source, str) and isinstance(target, str):
-            if target not in remote.setdefault(source, set()):
-                graph.shared.setdefault(source, []).append(target)
-                remote[source].add(target)
-            if isinstance(endpoint := row.get(cs.KEY_ENDPOINT), str):
-                graph.routes.setdefault((source, target), set()).add(
-                    endpoint.partition(" ")[0]
-                )
+    remote = _add_remote_edges(graph, fetch_all(CYPHER_FLOW_REMOTE_EDGES, None))
     loaded = {project_name}
     while True:
         reached = _reachable(graph, source_qn, sink_qn, project_name, projects)
@@ -435,6 +441,12 @@ def _body_method(row: ResultRow) -> str:
     return ""
 
 
+def _add_write(graph: _FlowGraph, row: ResultRow, source: str, step: _Step) -> None:
+    graph.writes.setdefault(source, []).append(step)
+    if row.get(cs.KEY_KIND) == cs.FLOW_KIND_REQUEST:
+        graph.request_sinks.setdefault(source, []).append(step)
+
+
 def _add_edges(
     graph: _FlowGraph,
     rows: list[ResultRow],
@@ -461,10 +473,9 @@ def _add_edges(
         elif not _is_resource(target) or _is_resource(source):
             graph.shared.setdefault(source, []).append(target)
         elif every_write or _project_of(source, projects) == project:
-            step = _Step(target, _project_of(source, projects), method)
-            graph.writes.setdefault(source, []).append(step)
-            if row.get(cs.KEY_KIND) == cs.FLOW_KIND_REQUEST:
-                graph.request_sinks.setdefault(source, []).append(step)
+            _add_write(
+                graph, row, source, _Step(target, _project_of(source, projects), method)
+            )
 
 
 def _bfs_path(

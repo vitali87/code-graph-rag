@@ -928,6 +928,22 @@ def _run_updater_deferring_interrupt(
     return None
 
 
+def _sync_path_rules(
+    repo: Path, exclude: list[str] | None, interactive_setup: bool
+) -> tuple[frozenset[str] | None, frozenset[str] | None]:
+    """The paths a sync keeps against the ignore rules, and those it leaves out."""
+    if interactive_setup:
+        unignored = prompt_for_unignored_directories(repo, exclude)
+        # Read after the prompt: a keep saved there may have lifted an exclusion
+        # (a `.cgrignore` line it removed, or a `.gitignore` line its `!` line
+        # cancels), and this run keeps it too (review of PR 2510).
+        ignored = load_ignore_patterns(repo)
+    else:
+        ignored = load_ignore_patterns(repo)
+        unignored = ignored.unignore or None
+    return unignored, frozenset(exclude or ()) | ignored.exclude or None
+
+
 def _run_graph_sync(
     repo: Path,
     project_name: str,
@@ -953,18 +969,7 @@ def _run_graph_sync(
     if clean:
         _import_vector_store()
 
-    cgrignore = load_ignore_patterns(repo)
-    cli_excludes = frozenset(exclude) if exclude else frozenset()
-    unignore_paths: frozenset[str] | None
-    if interactive_setup:
-        unignore_paths = prompt_for_unignored_directories(repo, exclude)
-        # Read again: a keep saved at the prompt may have lifted an exclusion
-        # (a `.cgrignore` line it removed, or a `.gitignore` line its `!` line
-        # cancels), and this run keeps it too (review of PR 2510).
-        cgrignore = load_ignore_patterns(repo)
-    else:
-        unignore_paths = cgrignore.unignore or None
-    exclude_paths = cli_excludes | cgrignore.exclude or None
+    unignore_paths, exclude_paths = _sync_path_rules(repo, exclude, interactive_setup)
 
     elapsed = time.monotonic()
     with (

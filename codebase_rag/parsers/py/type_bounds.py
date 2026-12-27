@@ -9,20 +9,22 @@ from ..utils import safe_decode_text
 from .definition_index import PythonDefinitionIndex
 
 
+def _declared_bound(decl: Node) -> tuple[str | None, str | None]:
+    """The name of a type parameter and the bound it is written with."""
+    inner = decl.named_child(0)
+    if inner is not None and inner.type == "constrained_type":
+        bound = safe_decode_text(inner.named_child(1))
+        return safe_decode_text(inner.named_child(0)), bound
+    return safe_decode_text(decl), None
+
+
 def inline_bounds(caller: Node) -> tuple[Node, dict[str, str | None]]:
     """Collect PEP 695 names from the inside out, including unbounded shadows."""
     bounds: dict[str, str | None] = {}
     node = caller
     while node.parent is not None:
         if params := node.child_by_field_name(cs.TS_FIELD_TYPE_PARAMETERS):
-            for decl in params.named_children:
-                inner = decl.named_child(0)
-                if inner is not None and inner.type == "constrained_type":
-                    name = safe_decode_text(inner.named_child(0))
-                    bound = safe_decode_text(inner.named_child(1))
-                else:
-                    name = safe_decode_text(decl)
-                    bound = None
+            for name, bound in map(_declared_bound, params.named_children):
                 if name:
                     bounds.setdefault(name, bound)
         node = node.parent

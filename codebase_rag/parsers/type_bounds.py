@@ -11,35 +11,28 @@ def extends_bound(node: Node, type_name: str) -> str | None:
     return scoped_extends_bound(node, type_name)[0]
 
 
+def _child_of_type(node: Node, node_type: str) -> Node | None:
+    return next((c for c in node.named_children if c.type == node_type), None)
+
+
+def _type_parameters(scope: Node) -> list[Node]:
+    params = scope.child_by_field_name(cs.TS_FIELD_TYPE_PARAMETERS)
+    if params is None and scope.type == cs.TS_DART_FUNCTION_SIGNATURE:
+        # The Dart grammar leaves a function's parameters unlabelled.
+        params = _child_of_type(scope, cs.TS_FIELD_TYPE_PARAMETERS)
+    if params is None:
+        return []
+    return [c for c in params.named_children if c.type == cs.TS_TYPE_PARAMETER]
+
+
 def scoped_extends_bound(node: Node, type_name: str) -> tuple[str | None, Node]:
     """The class name and the scope in which it was written."""
     scope: Node | None = node
     while scope is not None:
-        params = scope.child_by_field_name(cs.TS_FIELD_TYPE_PARAMETERS)
-        if params is None and scope.type == cs.TS_DART_FUNCTION_SIGNATURE:
-            # The Dart grammar leaves a function's parameters unlabelled.
-            params = next(
-                (
-                    c
-                    for c in scope.named_children
-                    if c.type == cs.TS_FIELD_TYPE_PARAMETERS
-                ),
-                None,
-            )
-        if params is not None:
-            for parameter in params.named_children:
-                if parameter.type != cs.TS_TYPE_PARAMETER:
-                    continue
-                name = next(
-                    (
-                        c
-                        for c in parameter.named_children
-                        if c.type == cs.TS_TYPE_IDENTIFIER
-                    ),
-                    None,
-                )
-                if safe_decode_text(name) == type_name:
-                    return _first_bound(parameter), parameter
+        for parameter in _type_parameters(scope):
+            name = _child_of_type(parameter, cs.TS_TYPE_IDENTIFIER)
+            if safe_decode_text(name) == type_name:
+                return _first_bound(parameter), parameter
         scope = scope.parent
     return type_name, node
 

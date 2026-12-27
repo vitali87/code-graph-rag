@@ -307,8 +307,13 @@ def _rust_return_type_name(node: Node, impl_target: str | None) -> str | None:
             return _rust_generic_type_name(node, impl_target)
         case cs.TS_RS_SCOPED_TYPE_IDENTIFIER:
             name = safe_decode_text(node.child_by_field_name(cs.FIELD_NAME))
-            if impl_target and name == impl_target:
-                return safe_decode_text(node)
+            written = safe_decode_text(node)
+            # A path of modules says which of several same-named types it is;
+            # `Self::Output` or `T::Item` is no path to a type of the graph.
+            if (impl_target and name == impl_target) or (
+                written and written[0].islower()
+            ):
+                return written
             return name
         case cs.TS_RS_TUPLE_TYPE:
             inner = tuple_group_inner(node)
@@ -325,12 +330,14 @@ def _rust_return_type_name(node: Node, impl_target: str | None) -> str | None:
 
 def _rust_generic_type_name(node: Node, impl_target: str | None) -> str | None:
     outer = node.child_by_field_name(cs.FIELD_TYPE)
-    outer_name = _rust_return_type_name(outer, impl_target) if outer else None
+    written = _rust_return_type_name(outer, impl_target) if outer else None
+    # `std::io::Result<T>` wraps as `Result<T>` does.
+    outer_name = written.rpartition(cs.SEPARATOR_DOUBLE_COLON)[2] if written else None
     if (
         outer_name not in cs.RS_RETURN_STRIP_WRAPPERS
         and outer_name not in cs.RS_GUARD_WRAPPERS
     ):
-        return outer_name
+        return written
     # Result<T>/Option<T>/Arc<T>: the useful type is the inner argument.
     args = node.child_by_field_name(cs.TS_RS_TYPE_ARGUMENTS)
     if args is None:

@@ -249,6 +249,22 @@ def _shared[T](value: T | None, empty: Callable[[], T]) -> T:
     return value if value is not None else empty()
 
 
+def _unwrap_rust_hop(
+    current_type: str, hop: str, guarded: str | None
+) -> tuple[str, str | None] | None:
+    """What a guard accessor or an unwrap takes out of a type, with the type
+    still behind a guard; None when `hop` is neither for this type."""
+    outer, _, payload = current_type.partition(cs.CHAR_ANGLE_OPEN)
+    if payload.endswith(cs.CHAR_ANGLE_CLOSE):
+        if outer in cs.RS_RESULT_WRAPPERS and hop in cs.RS_RESULT_UNWRAP_METHODS:
+            return payload[:-1], guarded
+        if outer in cs.RS_GUARD_WRAPPERS:
+            guarded = payload[:-1]
+    if guarded is not None and hop in cs.RS_GUARD_METHODS.get(outer, ()):
+        return guarded, None
+    return None
+
+
 class TypeInferenceEngine:
     __slots__ = (
         "import_processor",
@@ -1810,6 +1826,15 @@ class TypeInferenceEngine:
             return None
         return self._walk_rust_hops(fn_type, segments[2:], module_qn)
 
+    def _rust_hop_class(
+        self,
+        type_name: str,
+        module_qn: str,
+        scoped: Callable[[str], str | None] | None,
+    ) -> str:
+        local = scoped(type_name) if scoped and type_name.isidentifier() else None
+        return local or self._resolve_rust_type_qn(type_name, module_qn)
+
     def _walk_rust_hops(
         self,
         current_type: str | None,
@@ -1826,33 +1851,14 @@ class TypeInferenceEngine:
             called = calls[i] if calls is not None else None
             if current_type is None:
                 return None
-            outer, _, payload = current_type.partition(cs.CHAR_ANGLE_OPEN)
-            if payload.endswith(cs.CHAR_ANGLE_CLOSE):
-                if outer in cs.RS_GUARD_WRAPPERS:
-                    guard_inner = payload[:-1]
-                elif (
-                    outer in cs.RS_RESULT_WRAPPERS
-                    and called is not False
-                    and hop in cs.RS_RESULT_UNWRAP_METHODS
-                ):
-                    current_type = payload[:-1]
-                    continue
-            if (
-                called is not False
-                and guard_inner is not None
-                and hop in cs.RS_GUARD_METHODS.get(outer, ())
+            if called is not False and (
+                unwrapped := _unwrap_rust_hop(current_type, hop, guard_inner)
             ):
-                current_type, guard_inner = guard_inner, None
+                current_type, guard_inner = unwrapped
                 continue
-            guard_inner = None
-            if outer in cs.RS_GUARD_WRAPPERS:
+            if current_type.partition(cs.CHAR_ANGLE_OPEN)[0] in cs.RS_GUARD_WRAPPERS:
                 return None
-            local = (
-                scoped(current_type)
-                if scoped is not None and current_type.isidentifier()
-                else None
-            )
-            class_qn = local or self._resolve_rust_type_qn(current_type, module_qn)
+            class_qn = self._rust_hop_class(current_type, module_qn, scoped)
             step = self._rust_member_hop(current_type, class_qn, hop, called=called)
             if step is None:
                 return None
@@ -1868,7 +1874,11 @@ class TypeInferenceEngine:
         if called is not True and (
             field_type := self.class_field_types.get(class_qn, {}).get(hop)
         ):
-            return field_type, self.class_field_guard_inner.get(class_qn, {}).get(hop)
+            inner = self.class_field_guard_inner.get(class_qn, {}).get(hop)
+            return (
+                self.rust_type_beside(field_type, class_qn),
+                self.rust_type_beside(inner, class_qn) if inner else None,
+            )
         if called is False:
             return None
         next_type = self.method_return_types.get(f"{class_qn}{cs.SEPARATOR_DOT}{hop}")
@@ -1878,10 +1888,32 @@ class TypeInferenceEngine:
             # Fetch;` the caller only has `Fetch` in scope (issue #2542).
             if next_type == class_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]:
                 return current_type, None
-            return next_type, None
+            return self.rust_type_beside(next_type, class_qn), None
         if hop in cs.RS_IDENTITY_METHODS:
             return current_type, None
         return None
+
+    def _rust_constructor_return(
+        self, type_name: str, method: str, module_qn: str
+    ) -> str | None:
+        class_qn = self._resolve_rust_type_qn(type_name, module_qn)
+        declared = self.method_return_types.get(f"{class_qn}{cs.SEPARATOR_DOT}{method}")
+        # Its own type keeps the caller's spelling, as in `_rust_member_hop`.
+        if not declared or declared == class_qn.rpartition(cs.SEPARATOR_DOT)[2]:
+            return declared
+        return self.rust_type_beside(declared, class_qn)
+
+    def rust_type_beside(self, written: str, class_qn: str) -> str:
+        """A type that a field or method of `class_qn` declares, as the qn it
+        has in that class's module; as written when that module has none. Read
+        in the caller's module, `Child` could be a type of its own or one of
+        several of that name. A guard keeps its wrapper: `Mutex<State>`."""
+        outer, angle, payload = written.partition(cs.CHAR_ANGLE_OPEN)
+        if angle and payload.endswith(cs.CHAR_ANGLE_CLOSE):
+            inner = self.rust_type_beside(payload[:-1], class_qn)
+            return f"{outer}{angle}{inner}{cs.CHAR_ANGLE_CLOSE}"
+        owner = class_qn.rpartition(cs.SEPARATOR_DOT)[0]
+        return self._rust_owner_type_qn(written, owner) or written
 
     def _resolve_rust_type_qn(
         self, type_name: str, module_qn: str, exact: bool = False
@@ -1897,7 +1929,9 @@ class TypeInferenceEngine:
         if cs.SEPARATOR_DOT in type_name and type_name in self.function_registry:
             return type_name
         if cs.SEPARATOR_DOUBLE_COLON in type_name:
-            return self._resolve_rust_import_path(type_name, exact=exact)
+            return self._rust_path_type_qn(
+                type_name, module_qn
+            ) or self._resolve_rust_import_path(type_name, exact=exact)
         import_map = self.import_processor.import_mapping.get(module_qn, {})
         if target := import_map.get(type_name):
             if cs.SEPARATOR_DOUBLE_COLON in target:
@@ -2030,6 +2064,27 @@ class TypeInferenceEngine:
         elif cs.SEPARATOR_DOUBLE_COLON in target:
             return None
         target = follow_reexports(target, imports, self.function_registry)
+        if self.function_registry.get(target) in _RS_TYPE_NODE_TYPES:
+            return target
+        return None
+
+    def _rust_path_type_qn(self, path: str, module_qn: str) -> str | None:
+        # The first-party type a path names as `module_qn` reads it: from the
+        # crate root, a crate of the workspace (`tokio::runtime::Runtime`) or
+        # a module bound by `use`. Its suffix alone does not tell a crate's
+        # own name, which no qn holds.
+        imports = self.import_processor
+        target = imports._rewrite_rust_local_use_path(path, module_qn)
+        if cs.SEPARATOR_DOUBLE_COLON in target:
+            head, _, rest = path.partition(cs.SEPARATOR_DOUBLE_COLON)
+            bound = imports.import_mapping.get(module_qn, {}).get(head)
+            if bound is None or cs.SEPARATOR_DOUBLE_COLON in bound:
+                return None
+            tail = rest.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
+            target = f"{bound}{cs.SEPARATOR_DOT}{tail}"
+        target = follow_reexports(
+            target, imports.import_mapping, self.function_registry
+        )
         if self.function_registry.get(target) in _RS_TYPE_NODE_TYPES:
             return target
         return None
@@ -2211,9 +2266,7 @@ class TypeInferenceEngine:
                 return self.rust_type_inference.build_local_variable_type_map(
                     caller_node,
                     constructor_return=lambda owner, method: (
-                        self.method_return_types.get(
-                            f"{self._resolve_rust_type_qn(owner, module_qn)}{cs.SEPARATOR_DOT}{method}"
-                        )
+                        self._rust_constructor_return(owner, method, module_qn)
                     ),
                 )
             case cs.SupportedLanguage.CPP:

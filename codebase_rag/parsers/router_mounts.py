@@ -114,13 +114,7 @@ class RouterMounts:
     def _declare(self, node: Node) -> None:
         scope = next(_scopes(node), node)
         if node.type in rm.FUNCTIONS:
-            if node.type == cs.TS_FUNCTION_DECLARATION:
-                name = _decode(node.child_by_field_name(cs.TS_FIELD_NAME))
-                if name:
-                    self._bindings[scope, name] = node
-            for param in _parameters(node):
-                if param.type == cs.TS_PY_IDENTIFIER and (name := _decode(param)):
-                    self._bindings[node, name] = None
+            self._declare_function(node, scope)
         elif node.type == cs.TS_JS_ASSIGNMENT_EXPRESSION:
             name = er._handler_identifier(
                 node.child_by_field_name(cs.TS_FIELD_LEFT), cs.TS_PY_IDENTIFIER
@@ -135,17 +129,26 @@ class RouterMounts:
             if name:
                 self._bindings[scope, name] = node.child_by_field_name(cs.FIELD_VALUE)
         elif node.type in (cs.TS_GO_SHORT_VAR_DECLARATION, cs.TS_GO_VAR_SPEC):
-            names, value = er._go_bound_names_and_value(node)
-            for name in names:
-                key = scope, name
-                self._bindings[key] = value
-                if len(names) == 1 and value and value.type == cs.TS_GO_CALL_EXPRESSION:
-                    receiver, method = _member(value)
-                    if receiver and method == rm.GROUP:
-                        args = er._call_args(value)
-                        self._mounts[key] = [
-                            (receiver, _prefix(args[0] if args else None, True))
-                        ]
+            self._declare_go(node, scope)
+
+    def _declare_function(self, node: Node, scope: Node) -> None:
+        if node.type == cs.TS_FUNCTION_DECLARATION:
+            if name := _decode(node.child_by_field_name(cs.TS_FIELD_NAME)):
+                self._bindings[scope, name] = node
+        for param in _parameters(node):
+            if param.type == cs.TS_PY_IDENTIFIER and (name := _decode(param)):
+                self._bindings[node, name] = None
+
+    def _declare_go(self, node: Node, scope: Node) -> None:
+        names, value = er._go_bound_names_and_value(node)
+        for name in names:
+            self._bindings[scope, name] = value
+        if len(names) == 1 and value and value.type == cs.TS_GO_CALL_EXPRESSION:
+            receiver, method = _member(value)
+            if receiver and method == rm.GROUP:
+                args = er._call_args(value)
+                prefix = _prefix(args[0] if args else None, True)
+                self._mounts[scope, names[0]] = [(receiver, prefix)]
 
     def _key(self, ident: Node) -> _Key:
         name = _decode(ident) or ""
@@ -195,32 +198,37 @@ class RouterMounts:
             if not args:
                 continue
             if method in (rm.REGISTER, rm.ROUTE):
-                if method == rm.ROUTE and len(args) != 2:
-                    continue
-                callback = args[0] if method == rm.REGISTER else args[1]
-                if callback.type == cs.TS_PY_IDENTIFIER:
-                    callback = self._bindings.get(self._key(callback))
-                if callback is None or callback.type not in rm.FUNCTIONS:
-                    continue
-                param = next(_parameters(callback), None)
-                if param is None or param.type != cs.TS_PY_IDENTIFIER:
-                    continue
-                path = (
-                    _prefix(args[0], True)
-                    if self._go
-                    else _plugin_prefix(args[1] if len(args) > 1 else None)
-                )
-                self._mounts.setdefault(self._key(param), []).append((receiver, path))
+                self._mount_callback(receiver, method, args)
             else:
-                # Express permits middleware between the prefix and sub-router.
-                # A known middleware function is not a computed path.
-                has_path = len(args) > 1 and (self._go or not self._middleware(args[0]))
-                path = _prefix(args[0], self._go) if has_path else ""
-                for child in args[1:] if has_path else args:
-                    if child.type == cs.TS_PY_IDENTIFIER:
-                        self._mounts.setdefault(self._key(child), []).append(
-                            (receiver, path)
-                        )
+                self._mount_children(receiver, args)
+
+    def _mount(self, node: Node, receiver: Node, path: str | None) -> None:
+        self._mounts.setdefault(self._key(node), []).append((receiver, path))
+
+    def _mount_callback(self, receiver: Node, method: str, args: list[Node]) -> None:
+        """Mount the router a callback takes as its first parameter."""
+        if method == rm.ROUTE and len(args) != 2:
+            return
+        callback: Node | None = args[0] if method == rm.REGISTER else args[1]
+        if callback is not None and callback.type == cs.TS_PY_IDENTIFIER:
+            callback = self._bindings.get(self._key(callback))
+        if callback is None or callback.type not in rm.FUNCTIONS:
+            return
+        param = next(_parameters(callback), None)
+        if param is None or param.type != cs.TS_PY_IDENTIFIER:
+            return
+        options = args[1] if len(args) > 1 else None
+        path = _prefix(args[0], True) if self._go else _plugin_prefix(options)
+        self._mount(param, receiver, path)
+
+    def _mount_children(self, receiver: Node, args: list[Node]) -> None:
+        # Express permits middleware between the prefix and sub-router.
+        # A known middleware function is not a computed path.
+        has_path = len(args) > 1 and (self._go or not self._middleware(args[0]))
+        path = _prefix(args[0], self._go) if has_path else ""
+        for child in args[1:] if has_path else args:
+            if child.type == cs.TS_PY_IDENTIFIER:
+                self._mount(child, receiver, path)
 
     def mounted(self, receiver: Node) -> bool:
         if receiver.type == cs.TS_GO_CALL_EXPRESSION and self._go:
@@ -239,19 +247,7 @@ class RouterMounts:
         if receiver is None:
             return ("",)
         if receiver.type == cs.TS_CALL_EXPRESSION:
-            parent, member = _member(receiver)
-            if self._go and member == rm.GROUP:
-                args = er._call_args(receiver)
-                prefix = _prefix(args[0] if args else None, True)
-                if prefix is None:
-                    return ()
-                return tuple(
-                    p + prefix for p in self._prefixes(parent, seen, depth + 1)
-                )
-            if not self._go and (
-                member == er._JS_ROUTE_CHAIN or member in er._JS_VERBS
-            ):
-                return self._prefixes(parent, seen, depth + 1)
+            return self._call_prefixes(receiver, seen, depth)
         if receiver.type != cs.TS_PY_IDENTIFIER or not self._mounts:
             return ("",)
         key = self._key(receiver)
@@ -259,8 +255,28 @@ class RouterMounts:
             return ("",)
         if key in seen:
             return ()
-        if (key, depth) in self._cache:
-            return self._cache[key, depth]
+        if (key, depth) not in self._cache:
+            self._cache[key, depth] = self._mounted_prefixes(key, seen, depth)
+        return self._cache[key, depth]
+
+    def _call_prefixes(
+        self, call: Node, seen: frozenset[_Key], depth: int
+    ) -> tuple[str, ...]:
+        parent, member = _member(call)
+        if not self._go:
+            chained = member == er._JS_ROUTE_CHAIN or member in er._JS_VERBS
+            return self._prefixes(parent, seen, depth + 1) if chained else ("",)
+        if member != rm.GROUP:
+            return ("",)
+        args = er._call_args(call)
+        prefix = _prefix(args[0] if args else None, True)
+        if prefix is None:
+            return ()
+        return tuple(p + prefix for p in self._prefixes(parent, seen, depth + 1))
+
+    def _mounted_prefixes(
+        self, key: _Key, seen: frozenset[_Key], depth: int
+    ) -> tuple[str, ...]:
         paths: dict[str, None] = {}
         for parent, path in self._mounts[key]:
             if path is None:
@@ -268,10 +284,8 @@ class RouterMounts:
             for prefix in self._prefixes(parent, seen | {key}, depth + 1):
                 paths[prefix + path] = None
                 if len(paths) > rm.MAX_PREFIXES:
-                    self._cache[key, depth] = ()
                     return ()
-        self._cache[key, depth] = tuple(paths)
-        return self._cache[key, depth]
+        return tuple(paths)
 
     def apply(
         self, call: Node, routes: list[er.RouteRegistration]

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from .. import constants as cs
 from ..constants import file_routes as fr
@@ -22,7 +22,7 @@ from .endpoint_routes import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Callable, Iterator, Mapping
     from pathlib import Path
 
     from tree_sitter import Node, Parser
@@ -71,22 +71,28 @@ def _config_object(root: Node) -> Node | None:
             exported = statement.child_by_field_name(cs.FIELD_VALUE) or exported
         elif statement.type == cs.TS_EXPRESSION_STATEMENT:
             assignment = statement.named_child(0)
-            if (
-                assignment.type == cs.TS_ASSIGNMENT_EXPRESSION
-                and _decode(assignment.child_by_field_name(cs.TS_FIELD_LEFT))
-                == fr.MODULE_EXPORTS
-            ):
+            if _is_module_export(assignment):
                 exported = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
         elif statement.type == cs.TS_LEXICAL_DECLARATION:
-            for variable in statement.named_children:
-                name = _decode(variable.child_by_field_name(cs.TS_FIELD_NAME))
-                value = variable.child_by_field_name(cs.FIELD_VALUE)
-                if name and value:
-                    bindings[name] = value
+            bindings.update(_initialised(statement))
     node = _unwrap(exported)
     if node and node.type == cs.TS_PY_IDENTIFIER:
         node = _unwrap(bindings.get(_decode(node) or ""))
     return node if node and node.type == cs.TS_OBJECT else None
+
+
+def _is_module_export(node: Node) -> bool:
+    if node.type != cs.TS_ASSIGNMENT_EXPRESSION:
+        return False
+    return _decode(node.child_by_field_name(cs.TS_FIELD_LEFT)) == fr.MODULE_EXPORTS
+
+
+def _initialised(declaration: Node) -> Iterator[tuple[str, Node]]:
+    for variable in declaration.named_children:
+        name = _decode(variable.child_by_field_name(cs.TS_FIELD_NAME))
+        value = variable.child_by_field_name(cs.FIELD_VALUE)
+        if name and value:
+            yield name, value
 
 
 def _base_path(config: Path, parser: Parser | None) -> str:
@@ -165,6 +171,68 @@ def _remix(parts: tuple[str, ...]) -> _Route | None:
     return _Route(_path(tuple(segments)), fr.REMIX_METHODS)
 
 
+def _index(parts: tuple[str, ...]) -> tuple[str, ...]:
+    return parts[:-1] if parts and parts[-1] == fr.INDEX else parts
+
+
+def _nitro(parts: tuple[str, ...]) -> _Route:
+    base, dot, suffix = parts[-1].rpartition(".")
+    if dot and suffix.upper() in _VERBS:
+        return _Route(
+            _path(_index((*parts[:-1], base))), {fr.DEFAULT: (suffix.upper(),)}
+        )
+    return _Route(_path(_index(parts)), _DEFAULT)
+
+
+def _next_app(prefix: str, tail: tuple[str, ...]) -> _Route | None:
+    folders = tail[1:-1]
+    if any(part.startswith(("_", "@")) for part in folders):
+        return None
+    return _Route(prefix + _path(folders), _VERBS)
+
+
+class _Convention(NamedTuple):
+    framework: Framework
+    holds: Callable[[tuple[str, ...]], bool]
+    """Whether a path, from its routes folder on, follows this convention."""
+    route: Callable[[str, tuple[str, ...]], _Route | None]
+
+
+# In the order they are tried: Next's `app` folder also holds Remix's.
+_CONVENTIONS = (
+    _Convention(
+        Framework.NEXT,
+        lambda tail: tail[0] == fr.APP and tail[-1] == fr.ROUTE,
+        _next_app,
+    ),
+    _Convention(
+        Framework.NEXT,
+        lambda tail: tail[:2] == (fr.PAGES, fr.API) and len(tail) > 2,
+        lambda prefix, tail: _Route(prefix + _path(_index(tail[1:])), _DEFAULT),
+    ),
+    _Convention(
+        Framework.SVELTE,
+        lambda tail: tail[:2] == fr.SVELTE_ROUTES and tail[-1] == fr.SVELTE_SERVER,
+        lambda _prefix, tail: _svelte_route(tail[2:-1]),
+    ),
+    _Convention(
+        Framework.NUXT,
+        lambda tail: tail[:2] == fr.NUXT_ROUTES and len(tail) > 2,
+        lambda _prefix, tail: _nitro(tail[1:]),
+    ),
+    _Convention(
+        Framework.REMIX,
+        lambda tail: tail[:2] == fr.REMIX_ROUTES,
+        lambda _prefix, tail: _remix(tail[2:]),
+    ),
+    _Convention(
+        Framework.ASTRO,
+        lambda tail: tail[:2] == fr.ASTRO_ROUTES,
+        lambda _prefix, tail: _Route(_path(_index(tail[2:])), _VERBS),
+    ),
+)
+
+
 class FileRoutes:
     """Cache framework checks per project root for a single emission pass."""
 
@@ -201,42 +269,20 @@ class FileRoutes:
             return None
         parts = path.relative_to(self._repo).with_suffix("").parts
         for i in reversed(range(len(parts) - 1)):
-            folder = parts[i]
-            pair = parts[i : i + 2]
-            if folder not in (fr.APP, fr.SRC, fr.PAGES, fr.NUXT_ROUTES[0]):
+            if parts[i] not in (fr.APP, fr.SRC, fr.PAGES, fr.NUXT_ROUTES[0]):
                 continue
-            root = self._repo.joinpath(*parts[:i])
-            if parts[-1] == fr.ROUTE and folder == fr.APP:
-                if (prefix := self._next_prefix(root)) is not None:
-                    dirs = parts[i + 1 : -1]
-                    if any(part.startswith(("_", "@")) for part in dirs):
-                        return None
-                    return _Route(prefix + _path(dirs), _VERBS)
-            if pair == (fr.PAGES, fr.API) and i + 2 < len(parts):
-                if (prefix := self._next_prefix(root)) is not None:
-                    return _Route(prefix + _path(_index(parts[i + 1 :])), _DEFAULT)
-            if pair == fr.SVELTE_ROUTES and parts[-1] == fr.SVELTE_SERVER:
-                if self._prefix(root, Framework.SVELTE) is not None:
-                    return _svelte_route(parts[i + 2 : -1])
-            if pair == fr.NUXT_ROUTES and i + 2 < len(parts):
-                if self._prefix(root, Framework.NUXT) is not None:
-                    return _nitro(parts[i + 1 :])
-            if (
-                pair == fr.REMIX_ROUTES
-                and self._prefix(root, Framework.REMIX) is not None
-            ):
-                return _remix(parts[i + 2 :])
-            if (
-                pair == fr.ASTRO_ROUTES
-                and self._prefix(root, Framework.ASTRO) is not None
-            ):
-                return _Route(_path(_index(parts[i + 2 :])), _VERBS)
+            root, tail = self._repo.joinpath(*parts[:i]), parts[i:]
+            for convention in _CONVENTIONS:
+                if convention.holds(tail):
+                    prefix = self._mounted(root, convention.framework)
+                    if prefix is not None:
+                        return convention.route(prefix, tail)
         return None
 
-    def _next_prefix(self, root: Path) -> str | None:
-        if root.name == fr.SRC and root != self._repo:
+    def _mounted(self, root: Path, framework: Framework) -> str | None:
+        if framework == Framework.NEXT and root.name == fr.SRC and root != self._repo:
             root = root.parent
-        return self._prefix(root, Framework.NEXT)
+        return self._prefix(root, framework)
 
     def registrations(self, path: Path, root: Node) -> list[RouteRegistration]:
         if path.suffix not in cs.JS_TS_ALL_EXTENSIONS or not (
@@ -251,19 +297,6 @@ class FileRoutes:
         ]
 
 
-def _index(parts: tuple[str, ...]) -> tuple[str, ...]:
-    return parts[:-1] if parts and parts[-1] == fr.INDEX else parts
-
-
-def _nitro(parts: tuple[str, ...]) -> _Route:
-    base, dot, suffix = parts[-1].rpartition(".")
-    if dot and suffix.upper() in _VERBS:
-        return _Route(
-            _path(_index((*parts[:-1], base))), {fr.DEFAULT: (suffix.upper(),)}
-        )
-    return _Route(_path(_index(parts)), _DEFAULT)
-
-
 type _Export = tuple[str, str | None, tuple[int, int] | None]
 
 
@@ -272,44 +305,53 @@ def _declared(declaration: Node, default: bool) -> Iterator[_Export]:
         if name := _decode(declaration.child_by_field_name(cs.TS_FIELD_NAME)):
             yield fr.DEFAULT if default else name, name, None
     for variable in declaration.named_children:
-        if variable.type != cs.TS_VARIABLE_DECLARATOR:
-            continue
-        binding = variable.child_by_field_name(cs.TS_FIELD_NAME)
-        value = _unwrap(variable.child_by_field_name(cs.FIELD_VALUE))
-        if not binding or not value or value.type in cs.JS_INERT_VALUE_TYPES:
-            continue
-        if binding.type == cs.TS_OBJECT_PATTERN:
-            for item in binding.named_children:
-                target = item.child_by_field_name(cs.FIELD_VALUE) or item
-                if name := _decode(target):
-                    yield name, None, None
-        elif name := _decode(binding):
-            handler, start = _js_handler(value)
-            yield name, name if start else handler, start
+        if variable.type == cs.TS_VARIABLE_DECLARATOR:
+            yield from _exported_variable(variable)
+
+
+def _exported_variable(variable: Node) -> Iterator[_Export]:
+    binding = variable.child_by_field_name(cs.TS_FIELD_NAME)
+    value = _unwrap(variable.child_by_field_name(cs.FIELD_VALUE))
+    if not binding or not value or value.type in cs.JS_INERT_VALUE_TYPES:
+        return
+    if binding.type == cs.TS_OBJECT_PATTERN:
+        for item in binding.named_children:
+            target = item.child_by_field_name(cs.FIELD_VALUE) or item
+            if name := _decode(target):
+                yield name, None, None
+    elif name := _decode(binding):
+        handler, start = _js_handler(value)
+        yield name, name if start else handler, start
 
 
 def _exports(root: Node) -> Iterator[_Export]:
     for statement in root.named_children:
-        if statement.type != cs.TS_EXPORT_STATEMENT:
+        if statement.type == cs.TS_EXPORT_STATEMENT:
+            yield from _exported(statement)
+
+
+def _exported(statement: Node) -> Iterator[_Export]:
+    tokens = {child.type for child in statement.children}
+    if fr.TYPE_ONLY in tokens:
+        return
+    if declaration := statement.child_by_field_name(cs.FIELD_DECLARATION):
+        yield from _declared(declaration, fr.DEFAULT in tokens)
+    elif value := statement.child_by_field_name(cs.FIELD_VALUE):
+        target = _unwrap(value)
+        if target and target.type not in cs.JS_INERT_VALUE_TYPES:
+            yield fr.DEFAULT, *_js_handler(target)
+    else:
+        external = statement.child_by_field_name(cs.FIELD_SOURCE) is not None
+        for clause in statement.named_children:
+            if clause.type == cs.TS_EXPORT_CLAUSE:
+                yield from _listed(clause, external)
+
+
+def _listed(clause: Node, external: bool) -> Iterator[_Export]:
+    for spec in clause.named_children:
+        if any(child.type == fr.TYPE_ONLY for child in spec.children):
             continue
-        tokens = {child.type for child in statement.children}
-        if fr.TYPE_ONLY in tokens:
-            continue
-        if declaration := statement.child_by_field_name(cs.FIELD_DECLARATION):
-            yield from _declared(declaration, fr.DEFAULT in tokens)
-        elif value := statement.child_by_field_name(cs.FIELD_VALUE):
-            target = _unwrap(value)
-            if target and target.type not in cs.JS_INERT_VALUE_TYPES:
-                yield fr.DEFAULT, *_js_handler(target)
-        else:
-            external = statement.child_by_field_name(cs.FIELD_SOURCE) is not None
-            for clause in statement.named_children:
-                if clause.type != cs.TS_EXPORT_CLAUSE:
-                    continue
-                for spec in clause.named_children:
-                    if any(child.type == fr.TYPE_ONLY for child in spec.children):
-                        continue
-                    name = _decode(spec.child_by_field_name(cs.TS_FIELD_NAME))
-                    alias = _decode(spec.child_by_field_name(cs.FIELD_ALIAS))
-                    if name:
-                        yield alias or name, None if external else name, None
+        name = _decode(spec.child_by_field_name(cs.TS_FIELD_NAME))
+        alias = _decode(spec.child_by_field_name(cs.FIELD_ALIAS))
+        if name:
+            yield alias or name, None if external else name, None

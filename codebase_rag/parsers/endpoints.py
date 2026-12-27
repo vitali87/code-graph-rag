@@ -173,6 +173,16 @@ def _segment_matches(actual: str, expected: str) -> bool:
     return _is_template_param(expected) or expected == actual
 
 
+def _matches_catch_all(url: list[str], template: list[str], optional: bool) -> bool:
+    unknown = template[0] == UNKNOWN_LEAD_SEGMENT
+    prefix = template[int(unknown) : -1]
+    extra = len(url) - len(prefix) - int(not optional)
+    return extra >= 0 and any(
+        all(_segment_matches(url[start + i], part) for i, part in enumerate(prefix))
+        for start in range(extra + 1 if unknown else 1)
+    )
+
+
 def url_matches_template(url: str, template: str) -> bool:
     """Match a literal request URL's path against a route template.
 
@@ -198,16 +208,7 @@ def url_matches_template(url: str, template: str) -> bool:
     if _dynamic_target() in template_segments:
         return False
     if template_segments and (rest := _REST.match(template_segments[-1])):
-        unknown = template_segments[0] == UNKNOWN_LEAD_SEGMENT
-        prefix = template_segments[int(unknown) : -1]
-        extra = len(url_segments) - len(prefix) - int(not rest[1])
-        return extra >= 0 and any(
-            all(
-                _segment_matches(url_segments[start + i], part)
-                for i, part in enumerate(prefix)
-            )
-            for start in range(extra + 1 if unknown else 1)
-        )
+        return _matches_catch_all(url_segments, template_segments, bool(rest[1]))
     if template_segments and template_segments[0] == UNKNOWN_LEAD_SEGMENT:
         template_segments = template_segments[1:]
         if len(url_segments) < len(template_segments):
@@ -597,6 +598,12 @@ class _Routes:
             self.children[key] = _Routes()
         return self.children[key]
 
+    def descendant(self, parts: Iterable[str]) -> _Routes:
+        node = self
+        for part in parts:
+            node = node.child(part)
+        return node
+
     def matches(self, part: str) -> Iterator[_Routes]:
         for key in (part, ""):
             if (match := self.children.get(key)) is not None:
@@ -611,6 +618,33 @@ class _Matches:
     exact: list[str] = field(default_factory=list)
     suffix: dict[str, str] = field(default_factory=dict)
     mounts: dict[str, str] = field(default_factory=dict)
+
+
+class _Request(NamedTuple):
+    """One URL lookup, with the matches it has found so far."""
+
+    directions: frozenset[str]
+    callers: frozenset[str]
+    rootful: bool
+    host: str | None
+    """The URL's host, when it is the name of an indexed project."""
+    local: _Matches
+    other: _Matches
+
+
+def _rest_nodes(
+    parts: list[str], root: _Routes, unknown: bool
+) -> Iterator[tuple[_Routes, bool]]:
+    """The nodes a URL's leading segments reach, and whether segments remain."""
+    nodes = []
+    for i, part in enumerate(parts):
+        if unknown or not i:
+            nodes.append(root)
+        nodes = [child for node in nodes for child in node.matches(part)]
+        if not nodes and not unknown:
+            return
+        for node in nodes:
+            yield node, i + 1 < len(parts)
 
 
 class _EndpointIndex:
@@ -642,9 +676,7 @@ class _EndpointIndex:
         # A final catch-all has no fixed tail. Index its fixed prefix
         # forwards and require a full match before accepting the rest.
         if rest := _REST.match(parts[-1]):
-            node = self._rest.setdefault(unknown, _Routes())
-            for part in parts[:-1]:
-                node = node.child(part)
+            node = self._rest.setdefault(unknown, _Routes()).descendant(parts[:-1])
             node.rest.append((endpoint, bool(rest[1])))
             return
         node = self._root
@@ -677,66 +709,77 @@ class _EndpointIndex:
 
     def _rest_routes(self, parts: list[str]) -> Iterator[_Endpoint]:
         for unknown, root in self._rest.items():
-            nodes = []
             seen: set[_Endpoint] = set()
-            for i, part in enumerate(parts):
-                if unknown or not i:
-                    nodes.append(root)
-                nodes = [child for node in nodes for child in node.matches(part)]
-                if not nodes and not unknown:
-                    break
-                for node in nodes:
-                    for route, optional in node.rest:
-                        if (optional or i + 1 < len(parts)) and route not in seen:
-                            seen.add(route)
-                            yield route
+            for node, more in _rest_nodes(parts, root, unknown):
+                for route, optional in node.rest:
+                    if (optional or more) and route not in seen:
+                        seen.add(route)
+                        yield route
 
     def match(
         self, url: str, directions: frozenset[str], callers: frozenset[str]
     ) -> _Matches:
         parsed = _parse_url(url)
-        local = _Matches()
         if parsed is None:
-            return local
+            return _Matches()
         rootful = not parsed.netloc and url.startswith("/")
         if not rootful and not (parsed.scheme and parsed.netloc):
-            return local
+            return _Matches()
         host = parsed.hostname.lower().replace("_", "-") if parsed.hostname else None
-        pinned = host in self._stems
-        other = _Matches()
-
-        def scope(route: _Endpoint) -> _Matches | None:
-            if not _direction_compatible(directions, route.method):
-                return None
-            if route.project is None:
-                return local
-            if rootful:
-                return local if route.project in callers else other
-            return local if not pinned or self._hosts[route.project] == host else None
-
+        request = _Request(
+            directions,
+            callers,
+            rootful,
+            host if host in self._stems else None,
+            _Matches(),
+            _Matches(),
+        )
         parts = [part for part in parsed.path.split(cs.SEPARATOR_SLASH) if part]
-        for route in self._rest_routes(parts):
-            if scope(route) is local:
-                local.exact.append(route.qn)
+        self._add_exact(request, self._rest_routes(parts))
         for remaining, node in self._tails(parts):
-            for route in node.unknown_lead:
-                if scope(route) is local:
-                    local.exact.append(route.qn)
-            if not remaining:
-                for route in node.direct:
-                    if scope(route) is local:
-                        local.exact.append(route.qn)
-                for route, mount in node.mounts:
-                    if (matches := scope(route)) is not None:
-                        matches.mounts[route.qn] = mount
-            elif remaining <= _MAX_SUFFIX_LEAD_SEGMENTS:
-                lead = "/" + "/".join(parts[:remaining])
-                for route in node.direct:
-                    if (matches := scope(route)) is not None:
-                        matches.suffix[route.qn] = lead
+            self._add_exact(request, node.unknown_lead)
+            if remaining:
+                self._add_suffixes(request, node, parts[:remaining])
+            else:
+                self._add_exact(request, node.direct)
+                self._add_mounts(request, node)
         # A rootful URL widens to cross-project inference only when the
         # same-origin search has no candidates, even before tie breaking.
-        return local if local.exact or local.suffix or local.mounts else other
+        local = request.local
+        found = local.exact or local.suffix or local.mounts
+        return local if found else request.other
+
+    def _reached(self, request: _Request, route: _Endpoint) -> _Matches | None:
+        """The matches a route belongs to; None when the request cannot mean it."""
+        if not _direction_compatible(request.directions, route.method):
+            return None
+        if route.project is None:
+            return request.local
+        if request.rootful:
+            own = route.project in request.callers
+            return request.local if own else request.other
+        known = request.host is not None and self._hosts[route.project] != request.host
+        return None if known else request.local
+
+    def _add_exact(self, request: _Request, routes: Iterable[_Endpoint]) -> None:
+        local = request.local
+        local.exact.extend(
+            route.qn for route in routes if self._reached(request, route) is local
+        )
+
+    def _add_mounts(self, request: _Request, node: _Routes) -> None:
+        for route, mount in node.mounts:
+            if (matches := self._reached(request, route)) is not None:
+                matches.mounts[route.qn] = mount
+
+    def _add_suffixes(
+        self, request: _Request, node: _Routes, omitted: list[str]
+    ) -> None:
+        if len(omitted) > _MAX_SUFFIX_LEAD_SEGMENTS:
+            return
+        for route in node.direct:
+            if (matches := self._reached(request, route)) is not None:
+                matches.suffix[route.qn] = "/" + "/".join(omitted)
 
 
 def inferred_route_identities(

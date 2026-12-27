@@ -16,6 +16,8 @@ _KEYWORDS = "keywords"
 _DO = "do:"
 _UNQUOTE = "unquote"
 
+_OPERATOR_ARITY = {cs.TS_PY_BINARY_OPERATOR: 2, cs.TS_PY_UNARY_OPERATOR: 1}
+
 
 def _arguments(node: SgNode) -> list[SgNode]:
     for child in node.children():
@@ -42,8 +44,8 @@ def definition_head(node: SgNode, macros: tuple[str, ...]) -> tuple[str, int] | 
         head = left
     if head.kind() == cs.TS_IDENTIFIER:
         return head.text(), 0
-    if operator and head.kind() in (cs.TS_PY_BINARY_OPERATOR, cs.TS_PY_UNARY_OPERATOR):
-        return operator.text(), 2 if head.kind() == cs.TS_PY_BINARY_OPERATOR else 1
+    if operator and (arity := _OPERATOR_ARITY.get(head.kind())):
+        return operator.text(), arity
     name = head.field(_TARGET)
     if not name or name.kind() != cs.TS_IDENTIFIER or name.text() == _UNQUOTE:
         return None

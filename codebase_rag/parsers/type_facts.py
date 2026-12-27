@@ -964,6 +964,22 @@ class TypeReferenceResolver:
             found.setdefault(qn, None)
         return self._every_part(found)
 
+    def _tag_aliases(self, matches: list[str]) -> dict[str, list[str]]:
+        """The typedefs among `matches`, by the struct, enum or union tag they share
+        a name with."""
+        aliases: dict[str, list[str]] = {}
+        for qn in matches:
+            tag, marker, line = qn.rpartition(cs.DUP_QN_MARKER)
+            if (
+                marker
+                and line.isdecimal()
+                and self._registry.type_kind(qn) == NodeType.TYPE
+                and self._registry.type_kind(tag)
+                in (NodeType.CLASS, NodeType.ENUM, NodeType.UNION)
+            ):
+                aliases.setdefault(tag, []).append(qn)
+        return aliases
+
     def c_pointer_alias(
         self, written: str, module_qn: str, path: str | None
     ) -> str | None:
@@ -980,17 +996,7 @@ class TypeReferenceResolver:
             for qn in self._registry.find_ending_with(written)
             if qn.startswith(self._prefix) and self._is_type(qn)
         ]
-        aliases: dict[str, list[str]] = {}
-        for qn in matches:
-            tag, marker, line = qn.rpartition(cs.DUP_QN_MARKER)
-            if (
-                marker
-                and line.isdecimal()
-                and self._registry.type_kind(qn) == NodeType.TYPE
-                and self._registry.type_kind(tag)
-                in (NodeType.CLASS, NodeType.ENUM, NodeType.UNION)
-            ):
-                aliases.setdefault(tag, []).append(qn)
+        aliases = self._tag_aliases(matches)
         if not aliases:
             return None
         for candidate in self._scoped_candidates(written, module_qn):

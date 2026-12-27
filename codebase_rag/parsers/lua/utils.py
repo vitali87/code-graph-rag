@@ -239,27 +239,46 @@ def _constructor_members(table: Node, prefix: str) -> Iterator[tuple[str, Node]]
                 yield f"{prefix}{name}", value
 
 
+def _returned_members(statement: Node) -> Iterator[tuple[str, Node]]:
+    for values in statement.named_children:
+        if is_chunk_return_list(values) and values.named_children:
+            table = unparenthesized(values.named_children[0])
+            if table is not None and table.type == cs.TS_LUA_TABLE_CONSTRUCTOR:
+                yield from _constructor_members(table, "")
+
+
+def _statement_members(
+    statement: Node, include_tables: bool
+) -> Iterator[tuple[str, Node]]:
+    if statement.type == cs.TS_LUA_FUNCTION_DECLARATION:
+        target = statement.child_by_field_name(cs.FIELD_NAME)
+        if target is not None and (name := table_call_name(target)):
+            yield name.replace(cs.LUA_METHOD_SEPARATOR, cs.SEPARATOR_DOT), statement
+    elif statement.type == cs.TS_RETURN_STATEMENT:
+        yield from _returned_members(statement)
+    else:
+        for target, value in _assigned_pairs(statement):
+            yield from _assigned_members(target, value, include_tables)
+
+
+def member_statements(
+    chunk: Node, *, include_tables: bool = False
+) -> Iterator[list[tuple[str, Node]]]:
+    """The table writes of each chunk-level statement, in source order.
+
+    A statement evaluates all its values before it writes any target.
+    """
+    for statement in chunk.named_children:
+        if members := list(_statement_members(statement, include_tables)):
+            yield members
+
+
 def module_members(
     chunk: Node, *, include_tables: bool = False
 ) -> Iterator[tuple[str, Node]]:
     """Chunk-level table writes in source order, including later replacements."""
-    for statement in chunk.named_children:
-        if statement.type == cs.TS_LUA_FUNCTION_DECLARATION:
-            target = statement.child_by_field_name(cs.FIELD_NAME)
-            if target is not None and (name := table_call_name(target)):
-                yield name.replace(cs.LUA_METHOD_SEPARATOR, cs.SEPARATOR_DOT), statement
-        elif statement.type == cs.TS_RETURN_STATEMENT:
-            for values in statement.named_children:
-                if is_chunk_return_list(values) and values.named_children:
-                    table = unparenthesized(values.named_children[0])
-                    if table is not None and table.type == cs.TS_LUA_TABLE_CONSTRUCTOR:
-                        yield from _constructor_members(table, "")
-        elif statement.type == cs.TS_LUA_VARIABLE_DECLARATION:
-            for child in statement.named_children:
-                if child.type == cs.TS_LUA_ASSIGNMENT_STATEMENT:
-                    yield from _assigned_members(child, include_tables)
-        elif statement.type == cs.TS_LUA_ASSIGNMENT_STATEMENT:
-            yield from _assigned_members(statement, include_tables)
+    for members in member_statements(chunk, include_tables=include_tables):
+        yield from members
 
 
 def _metatable_args(call: Node) -> tuple[Node, Node] | None:
@@ -278,6 +297,15 @@ def _metatable_args(call: Node) -> tuple[Node, Node] | None:
     return None
 
 
+def is_unknown_result(value: Node | None) -> bool:
+    """Whether a name was given what some call returns. `None` is a name past
+    the last value written, which a call before it can fill:
+    `local ok, lib = pcall(require, "lib")`."""
+    return value is None or (
+        value.type == cs.TS_LUA_FUNCTION_CALL and _metatable_args(value) is None
+    )
+
+
 def _table_name(node: Node) -> str | None:
     return safe_decode_text(node) if node.type == cs.TS_LUA_IDENTIFIER else None
 
@@ -287,18 +315,34 @@ def _metatable_assignments(chunk: Node) -> Iterator[tuple[str, Node | None]]:
         if cs.LUA_SETMETATABLE in _local_names(statement):
             # Anything later calls the chunk's replacement.
             break
-        if statement.type == cs.TS_LUA_VARIABLE_DECLARATION:
-            assignments = statement.named_children
-        elif statement.type == cs.TS_LUA_ASSIGNMENT_STATEMENT:
-            assignments = [statement]
-        else:
-            if (args := _metatable_args(statement)) and (name := _table_name(args[0])):
-                yield name, statement
-            continue
-        for assignment in assignments:
-            for target, value in _name_value_pairs(assignment):
-                if name := _table_name(target):
-                    yield name, value
+        if (args := _metatable_args(statement)) and (name := _table_name(args[0])):
+            yield name, statement
+        for target, value in _assigned_pairs(statement):
+            if name := _table_name(target):
+                yield name, value
+
+
+def _sets_self_metatable(call: Node | None) -> Node | None:
+    """The table that `setmetatable(table, self)` makes an instance of self."""
+    args = _metatable_args(call) if call is not None else None
+    return args[0] if args and _table_name(args[1]) == cs.KEYWORD_SELF else None
+
+
+def _returns_instance(statement: Node) -> bool:
+    values = statement.named_children
+    if not values or not values[0].named_children:
+        return False
+    result = unparenthesized(values[0].named_children[0])
+    if result is None:
+        return False
+    if _metatable_args(result):
+        return _sets_self_metatable(result) is not None
+    previous = statement.prev_named_sibling
+    while previous and (previous.is_extra or previous.type == "empty_statement"):
+        previous = previous.prev_named_sibling
+    table = _sets_self_metatable(previous)
+    name = _table_name(result)
+    return bool(name) and table is not None and _table_name(table) == name
 
 
 def _returns_self_instance(method: Node) -> bool:
@@ -312,37 +356,16 @@ def _returns_self_instance(method: Node) -> bool:
     stack = list(body.named_children)
     while stack:
         node = stack.pop()
-        if node.type in (cs.TS_LUA_FUNCTION_DECLARATION, cs.TS_LUA_FUNCTION_DEFINITION):
-            continue
-        if node.type != cs.TS_RETURN_STATEMENT:
-            stack.extend(node.named_children)
-            continue
-        values = node.named_children
-        if not values or not values[0].named_children:
-            return False
-        result = unparenthesized(values[0].named_children[0])
-        if result is None:
-            return False
-        if args := _metatable_args(result):
-            if _table_name(args[1]) != cs.KEYWORD_SELF:
+        if node.type == cs.TS_RETURN_STATEMENT:
+            if not _returns_instance(node):
                 return False
-            continue
-        previous = node.prev_named_sibling
-        while previous and (previous.is_extra or previous.type == "empty_statement"):
-            previous = previous.prev_named_sibling
-        if not (
-            previous
-            and (args := _metatable_args(previous))
-            and _table_name(args[1]) == cs.KEYWORD_SELF
-            and _table_name(result)
-            and _table_name(args[0]) == _table_name(result)
-        ):
-            return False
+        elif node.type not in cs.SPEC_LUA_FUNCTION_TYPES:
+            stack.extend(node.named_children)
     return True
 
 
-def table_parents(chunk: Node) -> dict[str, str]:
-    """Static table-valued __index chains. A function-valued index runs code."""
+def _index_tables(chunk: Node) -> tuple[dict[str, str], dict[str, Node]]:
+    """Each table's static `__index` table, and the chunk's methods by path."""
     indices: dict[str, str] = {}
     methods: dict[str, Node] = {}
     for key, value in module_members(chunk, include_tables=True):
@@ -350,15 +373,41 @@ def table_parents(chunk: Node) -> dict[str, str]:
         if not table:
             indices.pop(key, None)
         if table and field == cs.LUA_INDEX:
+            indices.pop(table, None)
             if target := _table_name(value):
                 indices[table] = target
-            else:
-                indices.pop(table, None)
         elif value.type == cs.TS_LUA_FUNCTION_DECLARATION:
             methods[key] = value
         else:
             methods.pop(key, None)
+    return indices, methods
 
+
+def _metatable_index(meta: Node, indices: dict[str, str]) -> str | None:
+    if meta.type != cs.TS_LUA_TABLE_CONSTRUCTOR:
+        return indices.get(_table_name(meta) or "")
+    index = dict(_constructor_members(meta, "")).get(cs.LUA_INDEX)
+    return _table_name(index) if index is not None else None
+
+
+def _constructed_parent(
+    call: Node, indices: dict[str, str], methods: dict[str, Node]
+) -> str | None:
+    """The parent of what `Class:new()` returns, when it returns an instance."""
+    callee = call.child_by_field_name(cs.FIELD_NAME)
+    if callee is None or callee.type != cs.TS_LUA_METHOD_INDEX_EXPRESSION:
+        return None
+    path = table_call_name(callee)
+    if not path:
+        return None
+    method = methods.get(path.replace(cs.LUA_METHOD_SEPARATOR, cs.SEPARATOR_DOT))
+    parent = indices.get(root_name(path))
+    return parent if method and parent and _returns_self_instance(method) else None
+
+
+def table_parents(chunk: Node) -> dict[str, str]:
+    """Static table-valued __index chains. A function-valued index runs code."""
+    indices, methods = _index_tables(chunk)
     parents: dict[str, str] = {}
     for name, value in _metatable_assignments(chunk):
         parents.pop(name, None)
@@ -366,51 +415,35 @@ def table_parents(chunk: Node) -> dict[str, str]:
         if call is None or call.type != cs.TS_LUA_FUNCTION_CALL:
             continue
         if args := _metatable_args(call):
-            obj, meta = args
-            if meta.type == cs.TS_LUA_TABLE_CONSTRUCTOR:
-                index = dict(_constructor_members(meta, "")).get(cs.LUA_INDEX)
-                parent = _table_name(index) if index is not None else None
-            else:
-                parent = indices.get(_table_name(meta) or "")
-            if parent:
-                parents[name] = parent
-                if alias := _table_name(obj):
-                    parents[alias] = parent
-        elif (
-            (callee := call.child_by_field_name(cs.FIELD_NAME))
-            and callee.type == cs.TS_LUA_METHOD_INDEX_EXPRESSION
-            and (path := table_call_name(callee))
-            and (
-                method := methods.get(
-                    path.replace(cs.LUA_METHOD_SEPARATOR, cs.SEPARATOR_DOT)
-                )
-            )
-            and (parent := indices.get(root_name(path)))
-            and _returns_self_instance(method)
-        ):
+            parent = _metatable_index(args[1], indices)
+            alias = _table_name(args[0])
+        else:
+            parent = _constructed_parent(call, indices, methods)
+            alias = None
+        if parent:
             parents[name] = parent
+            parents[alias or name] = parent
     return parents
 
 
 def _assigned_members(
-    assignment: Node, include_tables: bool
+    target: Node, raw: Node | None, include_tables: bool
 ) -> Iterator[tuple[str, Node]]:
-    for target, raw in _name_value_pairs(assignment):
-        value = unparenthesized(raw)
-        if value is None:
-            continue
-        if target.type == cs.TS_LUA_IDENTIFIER:
-            if not (name := safe_decode_text(target)):
-                continue
-            if include_tables:
-                yield name, value
-            if value.type == cs.TS_LUA_TABLE_CONSTRUCTOR:
-                yield from _constructor_members(value, f"{name}{cs.SEPARATOR_DOT}")
-        elif target.type == cs.TS_LUA_BRACKET_INDEX_EXPRESSION:
-            if key := bracket_key_path(target):
-                yield key, value
-        elif member := table_call_name(target):
-            yield member, value
+    value = unparenthesized(raw)
+    if value is None:
+        return
+    if target.type == cs.TS_LUA_IDENTIFIER:
+        if not (name := safe_decode_text(target)):
+            return
+        if include_tables:
+            yield name, value
+        if value.type == cs.TS_LUA_TABLE_CONSTRUCTOR:
+            yield from _constructor_members(value, f"{name}{cs.SEPARATOR_DOT}")
+    elif target.type == cs.TS_LUA_BRACKET_INDEX_EXPRESSION:
+        if key := bracket_key_path(target):
+            yield key, value
+    elif member := table_call_name(target):
+        yield member, value
 
 
 def field_function_path(func_node: Node) -> tuple[str, str] | None:
@@ -811,22 +844,26 @@ def _name_value_pairs(assignment: Node) -> list[tuple[Node, Node | None]]:
     ]
 
 
+def _assigned_pairs(statement: Node) -> Iterator[tuple[Node, Node | None]]:
+    """What a statement assigns, each target with its value."""
+    assignments = (
+        statement.named_children
+        if statement.type == cs.TS_LUA_VARIABLE_DECLARATION
+        else (statement,)
+    )
+    for assignment in assignments:
+        if assignment.type == cs.TS_LUA_ASSIGNMENT_STATEMENT:
+            yield from _name_value_pairs(assignment)
+
+
 def chunk_writes(chunk: Node) -> Iterator[tuple[int, str, Node | None]]:
     """Top-level name assignments, visible after the statement's right side."""
     for statement in chunk.named_children:
-        assignments = (
-            statement.named_children
-            if statement.type == cs.TS_LUA_VARIABLE_DECLARATION
-            else (statement,)
-        )
-        for assignment in assignments:
-            if assignment.type != cs.TS_LUA_ASSIGNMENT_STATEMENT:
-                continue
-            for target, value in _name_value_pairs(assignment):
-                if target.type == cs.TS_LUA_IDENTIFIER and (
-                    name := safe_decode_text(target)
-                ):
-                    yield statement.end_byte, name, unparenthesized(value)
+        for target, value in _assigned_pairs(statement):
+            if target.type == cs.TS_LUA_IDENTIFIER and (
+                name := safe_decode_text(target)
+            ):
+                yield statement.end_byte, name, unparenthesized(value)
 
 
 def _paired_names(assignment: Node, function_valued: bool) -> set[str]:
@@ -965,12 +1002,24 @@ def local_initializer(node: Node, name: str) -> Node | None:
         return None
     statement = binding[0]
     if statement.type == cs.TS_LUA_VARIABLE_DECLARATION:
-        for child in statement.named_children:
-            if child.type == cs.TS_LUA_ASSIGNMENT_STATEMENT:
-                for target, value in _name_value_pairs(child):
-                    if value is not None and safe_decode_text(target) == name:
-                        return unparenthesized(value)
+        for target, value in _assigned_pairs(statement):
+            if value is not None and safe_decode_text(target) == name:
+                return unparenthesized(value)
     return None
+
+
+def is_bare_local(node: Node, name: str) -> bool:
+    """Whether `name` read at `node` is a `local name` declared with no value:
+    another function can fill it later, as a test's `before_each` does."""
+    binding = _nearest_binding(node, name)
+    return (
+        binding is not None
+        and binding[0].type == cs.TS_LUA_VARIABLE_DECLARATION
+        and not any(
+            child.type == cs.TS_LUA_ASSIGNMENT_STATEMENT
+            for child in binding[0].named_children
+        )
+    )
 
 
 def is_local_value(identifier: Node) -> bool:

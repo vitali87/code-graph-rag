@@ -78,17 +78,7 @@ class _Reader:
         first = tokens[0]
         second = tokens[1].key if len(tokens) > 1 else None
         if first.key == _ID and second == ".":
-            # The next program can be contained in the current one. Its
-            # END PROGRAM closes only that innermost program.
-            self.finish_group()
-            self.finish_label(section=True)
-            if self.program:
-                self.enclosing.append(self.program)
-            self.program = None
-            self.procedure = False
-            self.awaiting_name = len(tokens) == 2
-            if not self.awaiting_name:
-                self.program = tokens[2]
+            self.open_program(tokens)
         elif self.awaiting_name:
             self.program = first
             self.awaiting_name = False
@@ -97,51 +87,65 @@ class _Reader:
         elif first.key == _PROCEDURE and second == "division":
             self.finish_group()
             self.procedure = True
-        elif not self.procedure and first.key in ("01", "1", "77"):
-            self.finish_group()
-            if (
-                first.key != "77"
-                and second != _FILLER
-                and len(tokens) >= 3
-                and identifier(tokens[1])
-                and tokens[2].text == "."
-            ):
-                self.record = tokens[1]
-        elif (
-            self.procedure
-            and self.previous
-            and self.previous.text == "."
-            and identifier(first)
-            and first.key not in _NON_LABELS
-            and not first.key.startswith("end-")
-        ):
-            if second == _SECTION and len(tokens) >= 3 and tokens[2].text == ".":
-                self.finish_label(section=True)
-                self.section = first
-            elif second == ".":
-                self.finish_label(section=False)
-                self.paragraph = first
+        elif self.procedure:
+            self.label(tokens)
+        elif first.key in ("01", "1", "77"):
+            self.group(tokens)
         for i, token in enumerate(tokens[:-1]):
-            target = tokens[i + 1]
-            if token.key == _COPY and (
-                identifier(target) or target.text.startswith(("'", '"'))
-            ):
-                self.unit.refer(Kind.INCLUDE, target)
-            elif (
-                self.procedure
-                and token.key == _CALL
-                and target.text.startswith(("'", '"'))
-            ):
-                self.unit.refer(Kind.EXTERNAL, target)
-            elif (
-                self.procedure
-                and token.key == _PERFORM
-                and identifier(target)
-                and target.key not in _INLINE
-            ):
-                if i + 2 >= len(tokens) or tokens[i + 2].key != "times":
-                    self.unit.refer(Kind.LOCAL, target)
+            self.reference(token, tokens[i + 1], tokens[i + 2 : i + 3])
         self.previous = tokens[-1]
+
+    def open_program(self, tokens: list[Token]) -> None:
+        # The next program can be contained in the current one. Its
+        # END PROGRAM closes only that innermost program.
+        self.finish_group()
+        self.finish_label(section=True)
+        if self.program:
+            self.enclosing.append(self.program)
+        self.program = None
+        self.procedure = False
+        self.awaiting_name = len(tokens) == 2
+        if not self.awaiting_name:
+            self.program = tokens[2]
+
+    def group(self, tokens: list[Token]) -> None:
+        self.finish_group()
+        if (
+            tokens[0].key != "77"
+            and len(tokens) >= 3
+            and tokens[1].key != _FILLER
+            and identifier(tokens[1])
+            and tokens[2].text == "."
+        ):
+            self.record = tokens[1]
+
+    def label(self, tokens: list[Token]) -> None:
+        first = tokens[0]
+        starts_sentence = self.previous and self.previous.text == "."
+        reserved = first.key in _NON_LABELS or first.key.startswith("end-")
+        if not starts_sentence or reserved or not identifier(first):
+            return
+        following = [token.key for token in tokens[1:3]]
+        if following == [_SECTION, "."]:
+            self.finish_label(section=True)
+            self.section = first
+        elif following[:1] == ["."]:
+            self.finish_label(section=False)
+            self.paragraph = first
+
+    def reference(self, token: Token, target: Token, after: list[Token]) -> None:
+        quoted = target.text.startswith(("'", '"'))
+        if token.key == _COPY and (quoted or identifier(target)):
+            self.unit.refer(Kind.INCLUDE, target)
+        elif not self.procedure:
+            return
+        elif token.key == _CALL and quoted:
+            self.unit.refer(Kind.EXTERNAL, target)
+        elif token.key == _PERFORM and identifier(target):
+            # `PERFORM n TIMES` repeats the statements that follow.
+            counted = bool(after) and after[0].key == "times"
+            if not counted and target.key not in _INLINE:
+                self.unit.refer(Kind.LOCAL, target)
 
 
 def read(source: str) -> Unit:
