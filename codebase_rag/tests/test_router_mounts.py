@@ -139,3 +139,70 @@ fastify.register(async app => app.get('/health', () => {}))
         "POST /v3/jobs/create",
         "GET /health",
     }
+
+
+def test_pathless_middleware_and_reassigned_express_routers(tmp_path: Path) -> None:
+    edges = _run(
+        tmp_path,
+        {
+            "api.js": """
+const app = express();
+function auth(req, res, next) { next(); }
+const publicRoutes = express.Router();
+publicRoutes.get("/health", show);
+app.use(auth, publicRoutes);
+const privateRoutes = express.Router();
+app.use((req, res, next) => next(), privateRoutes);
+privateRoutes.get("/account", show);
+let router = express.Router();
+router.get("/one", show);
+app.use("/v1", router);
+router = express.Router();
+app.use("/v2", router);
+router.get("/two", show);
+"""
+        },
+        "javascript",
+    )
+    assert {identity for _, _, identity in edges} == {
+        "GET /health",
+        "GET /account",
+        "GET /v1/one",
+        "GET /v2/two",
+    }
+
+
+def test_empty_plugin_prefix_keeps_parent_mount(tmp_path: Path) -> None:
+    edges = _run(
+        tmp_path,
+        {
+            "api.js": """
+fastify.register(app => {
+    app.register(router => router.get('/health', show), {prefix: ''});
+    app.register(router => router.get('/unknown', show), {prefix: computed});
+}, {prefix: '/v1'});
+"""
+        },
+        "javascript",
+    )
+    assert {identity for _, _, identity in edges} == {"GET /v1/health"}
+
+
+def test_empty_go_group_keeps_parent_mount(tmp_path: Path) -> None:
+    edges = _run(
+        tmp_path,
+        {
+            "svc.go": """
+package svc
+func show() {}
+func register() {
+    r := gin.Default()
+    parent := r.Group("/v1")
+    child := parent.Group("")
+    child.GET("/items", show)
+}
+"""
+        },
+        "go",
+    )
+    assert {identity for _, _, identity in edges} == {"GET /v1/items"}
