@@ -144,9 +144,7 @@ def test_target_typed_new_in_indexer_body_emits_instantiates(
         "namespace N;\npublic class Widget {\n    public Widget() {}\n}\n",
         encoding="utf-8",
     )
-    # Two files: an indexer is not a function node, so its creation sites
-    # attribute to the file module and same-file sites would collapse into
-    # one (source, target) pair.
+    # Both indexers own their creation sites, including the block getter.
     (csharp_project / "App.cs").write_text(
         """
 namespace N;
@@ -169,8 +167,8 @@ public class App2 {
 
     instantiates = _pairs(mock_ingestor, "INSTANTIATES")
     sources = {s for s, t in instantiates if t.endswith("N.Widget")}
-    assert any(s.endswith(".App") for s in sources), instantiates
-    assert any(s.endswith(".App2") for s in sources), instantiates
+    assert any(s.endswith(".App.this[](int)") for s in sources), instantiates
+    assert any(s.endswith(".App2.this[](int)") for s in sources), instantiates
 
 
 def test_target_typed_new_strips_generic_arguments(
