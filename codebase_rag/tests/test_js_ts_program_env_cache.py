@@ -111,7 +111,7 @@ def _count_program_work(
         class_types: tuple[str, ...],
         *,
         include_invoked: bool = False,
-    ) -> set[str]:
+    ) -> frozenset[str]:
         # The replay ends with a walk of its own, with the caller's types;
         # only the reassignment set's walk uses the JS ones on a .ts file.
         if (
