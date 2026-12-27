@@ -106,3 +106,40 @@ end
             METHOD,
             f"Jobs.Worker.self.{method}",
         ) in _edges(graph, module)
+
+
+def test_reopening_a_type_and_qualified_singleton_share_one_owner(
+    tmp_path: Path,
+) -> None:
+    graph, module = _index(
+        tmp_path,
+        "jobs.rb",
+        """module Jobs
+  class Worker
+    def start; end
+  end
+  class Worker
+    def setup
+      def run; end
+    end
+  end
+  class << Jobs::Worker; def stop; end; end
+end
+""",
+    )
+    assert _nodes(graph, module) == [
+        (CLASS, "Jobs", 1),
+        (CLASS, "Jobs.Worker", 2),
+        (METHOD, "Jobs.Worker.start", 3),
+        (METHOD, "Jobs.Worker.setup", 6),
+        (METHOD, "Jobs.Worker.run", 7),
+        (METHOD, "Jobs.Worker.self.stop", 10),
+    ]
+    for method in ("start", "setup", "run", "self.stop"):
+        assert (
+            CLASS,
+            "Jobs.Worker",
+            DEFINES_METHOD,
+            METHOD,
+            f"Jobs.Worker.{method}",
+        ) in _edges(graph, module)
