@@ -180,9 +180,11 @@ class RouterMounts:
 
     def _middleware_value(self, value: Node) -> bool:
         # A router is itself middleware, so `use(first, second)` has no path.
-        return (
-            value.type in rm.FUNCTIONS
-            or er._factory_callee(value) in er._JS_FRAMEWORK_FACTORIES
+        if value.type in rm.FUNCTIONS:
+            return True
+        factory = er._factory_callee(value)
+        return factory in er._JS_FRAMEWORK_FACTORIES or factory in (
+            rm.MIDDLEWARE_FACTORIES
         )
 
     def finish(self) -> None:

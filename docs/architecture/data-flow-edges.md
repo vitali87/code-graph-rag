@@ -299,7 +299,9 @@ Replacing `print(item)` with `print("ok")` leaves a write to stdout. The value h
 For a question starting at the sending function, `sends_body = true` on
 `WRITES_TO` records a Python request with an explicit payload, even a literal.
 A question starting at a resource requires the value's own body channel.
-A token sent only in headers cannot enter this path. Older indexes need a
+A token sent only in headers cannot enter this path. A handler that sends the
+parameter on in another request body, itself or through a helper, records that
+request's verb too, so the value goes on to the handlers of that verb alone. Older indexes need a
 fresh sync of both sides with `io` to record the evidence.
 
 ### Which way the arrow points
@@ -357,7 +359,7 @@ Four values identify the flow shape.
 | `resource` | `Resource` → `Resource` | A value read from one resource reaches a write to another. | `body:<method>` for known HTTP body flows, otherwise absent |
 | `arg` | code → code | A tainted value is passed into a callee as an argument. | `arg:<index>` or `kw:<name>` |
 | `return` | code → code | A callee's tainted return value flows back to its caller. | `return` |
-| `request` | handler → `Resource` | A body parameter reaches a write inside the handler. | Parameter name |
+| `request` | handler → `Resource` | A body parameter reaches a write inside the handler. When the handler sends it on in an HTTP body, `method` holds that request's verb and `sends_body` is true. | Parameter name |
 
 "code" endpoints are `Module`, `Function`, or `Method` nodes.
 

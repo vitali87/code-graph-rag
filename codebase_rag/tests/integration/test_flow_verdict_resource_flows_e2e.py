@@ -384,3 +384,80 @@ def push():
     assert payload.path == (CLIENT_TOKEN, NETWORK, HANDLER, STDOUT)
     header = flow_reachability_verdict(graph.fetch_all, "client", OTHER, STDOUT)
     assert header.verdict == FLOW_VERDICT_UNKNOWN
+
+
+_STORE_URL = "http://store:8000/saved"
+_STORE = """from fastapi import Body, FastAPI
+
+app = FastAPI()
+
+
+@app.put("/saved")
+def save(item: str = Body(...)):
+    print(item)
+
+
+@app.get("/saved")
+def show():
+    return "saved"
+"""
+# Its last function makes the URL one that a GET asks for too.
+_FORWARDER = _BODY_SERVER.replace(
+    "print(value)", f'requests.put("{_STORE_URL}", json=value)'
+).replace("app = FastAPI()", "import requests\n\napp = FastAPI()") + (
+    f'\n\ndef peek():\n    requests.get("{_STORE_URL}")\n'
+)
+_FORWARDER_BY_WRAPPER = _FORWARDER.replace(
+    f'requests.put("{_STORE_URL}", json=value)', "send(value)"
+) + (f'\n\ndef send(v):\n    requests.put("{_STORE_URL}", json=v)\n')
+
+
+@pytest.mark.parametrize("server", [_FORWARDER, _FORWARDER_BY_WRAPPER])
+def test_a_forwarded_body_reaches_only_the_method_it_is_sent_on_with(
+    ingestor: MemgraphIngestor, tmp_path: Path, server: str
+) -> None:
+    _index(ingestor, _project(tmp_path, "store", "db.py", _STORE), "store")
+    graph = _services(ingestor, tmp_path, server)
+
+    def verdict(sink: str) -> str:
+        return flow_reachability_verdict(
+            graph.fetch_all, "client", CLIENT_TOKEN, sink
+        ).verdict
+
+    assert verdict("store.db.save") == FLOW_VERDICT_FOUND
+    assert verdict(STDOUT) == FLOW_VERDICT_FOUND
+    assert verdict("store.db.show") != FLOW_VERDICT_FOUND
+
+
+def test_a_body_sent_through_wrappers_keeps_its_method(
+    ingestor: MemgraphIngestor, tmp_path: Path
+) -> None:
+    # An edit of the caller reads the wrapper it calls again, but not the one
+    # behind it, so that flow comes back from the graph.
+    put = f'import requests\n\n\ndef put(v):\n    requests.put("{URL}", json=v)\n'
+    root = _project(tmp_path, "client", "web.py", put)
+    (root / "relay.py").write_text(
+        "from web import put\n\n\ndef send(v):\n    put(v)\n", encoding="utf-8"
+    )
+    caller = root / "app.py"
+    text = (
+        "import os\nfrom relay import send\n\n\n"
+        "def run():\n    send(os.getenv('CLIENT_TOKEN'))\n"
+    )
+    caller.write_text(text, encoding="utf-8")
+    _index(ingestor, root, "client")
+    vias = (
+        "MATCH (a:Resource)-[r:FLOWS_TO]->(b:Resource) "
+        "RETURN a.qualified_name AS src, b.qualified_name AS dst, r.via AS via"
+    )
+    expected = [{"src": CLIENT_TOKEN, "dst": NETWORK, "via": "body:PUT"}]
+    assert ingestor.fetch_all(vias) == expected
+
+    caller.write_text(text + "    return None\n", encoding="utf-8")
+    parsers, queries = load_parsers()
+    report = GraphUpdater(
+        ingestor, root, parsers, queries, project_name="client"
+    ).reingest([caller])
+    ingestor.flush_all()
+    assert "web.py" not in report.affected
+    assert ingestor.fetch_all(vias) == expected

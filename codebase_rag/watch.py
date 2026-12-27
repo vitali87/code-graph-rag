@@ -48,7 +48,7 @@ from .constants import (
     WATCHER_SLEEP_INTERVAL,
     EventType,
 )
-from .graph_updater import GraphUpdater, ReingestAborted
+from .graph_updater import CaptureChangedError, GraphUpdater, ReingestAborted
 from .parser_loader import load_parsers
 from .services import IngestorProtocol, QueryProtocol
 from .services.graph_service import MemgraphIngestor
@@ -478,15 +478,31 @@ class CodeChangeEventHandler(FileSystemEventHandler):
             if self._needs_full_rebuild:
                 self._rebuild_after_failure()
                 return
-            try:
-                self._full_run()
-            except Exception as exc:  # noqa: BLE001
-                # Must not escape the watchdog callback; the next change
-                # re-indexes everything first, as after a failed re-ingest.
-                logger.error(
-                    f"Re-sync under the new ignore rules FAILED: {exc}. The next change triggers a full re-index first."
-                )
-                self._needs_full_rebuild = True
+            self._resync("ignore rules")
+
+    def _sync_under_new_capture(self, rules: IgnoreRules) -> None:
+        """Sync a change with an updater for the capture another sync saved.
+
+        That sync read every file under its selection, so an incremental run
+        by a new updater, which takes the saved one, has only this change left.
+        """
+        logger.info(
+            "Another sync changed which relationships the project captures; applying this change under the new selection."
+        )
+        self.updater = rules.build_updater()
+        self._resync("capture selection")
+
+    def _resync(self, changed: str) -> None:
+        """Run the new updater over the checkout after a setting changed."""
+        try:
+            self._full_run()
+        except Exception as exc:  # noqa: BLE001
+            # Must not escape the watchdog callback; the next change
+            # re-indexes everything first, as after a failed re-ingest.
+            logger.error(
+                f"Re-sync under the new {changed} FAILED: {exc}. The next change triggers a full re-index first."
+            )
+            self._needs_full_rebuild = True
 
     def _file_events(self, event: FileSystemEvent) -> list[FileSystemEvent]:
         """Restate an event as the per-file deletions and creations it implies.
@@ -706,6 +722,9 @@ class CodeChangeEventHandler(FileSystemEventHandler):
             # anything, so the updater is still valid and later events run.
             if isinstance(exc.__cause__, UnfinishedSyncError):
                 self._rebuild_unfinished_sync()
+                return
+            if isinstance(exc, CaptureChangedError) and self._ignore_rules is not None:
+                self._sync_under_new_capture(self._ignore_rules)
                 return
             logger.warning(f"Re-ingest refused for {path}: {exc}")
             return

@@ -26,7 +26,7 @@ from codebase_rag.config import (
     load_ignore_patterns,
     settings,
 )
-from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.graph_updater import CaptureChangedError, GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.build_lock import CachedArtifact
 from codebase_rag.parsers.csharp_frontend import frontend as csharp_frontend
@@ -465,6 +465,25 @@ def test_rules_change_restores_partial_graph_after_failed_reingest(
 
     assert "defex.pkg.out.out.Print" in _functions(store)
     assert "defex.pkg.out.gen.Gen" in _functions(store)
+    assert not handler._needs_full_rebuild
+
+
+def test_a_capture_another_sync_replaced_gets_a_new_updater(
+    defex: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, handler = _start_watcher(defex, monkeypatch)
+    outdated = handler.updater
+    monkeypatch.setattr(
+        outdated,
+        "_require_current_capture",
+        lambda: (_ for _ in ()).throw(CaptureChangedError("capture changed")),
+    )
+    out_go = defex / "pkg" / "out" / "out.go"
+    out_go.write_text(out_go.read_text() + 'func Edited() string { return "e" }\n')
+    handler.dispatch(FileModifiedEvent(str(out_go)))
+
+    assert handler.updater is not outdated
+    assert "defex.pkg.out.out.Edited" in _functions(store)
     assert not handler._needs_full_rebuild
 
 

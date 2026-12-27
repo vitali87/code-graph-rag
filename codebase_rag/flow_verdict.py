@@ -35,15 +35,18 @@ WHERE a.qualified_name STARTS WITH $project_prefix
    OR b.qualified_name STARTS WITH $project_prefix
    OR a.qualified_name = $project_name
    OR b.qualified_name = $project_name
-RETURN a.qualified_name AS source, b.qualified_name AS target, NULL AS scope, r.kind AS kind, r.via AS via
+RETURN a.qualified_name AS source, b.qualified_name AS target, NULL AS scope, r.kind AS kind, r.via AS via,
+       r.{cs.KEY_HTTP_METHOD} AS method, r.{cs.KEY_SENDS_BODY} AS sends_body
 UNION
 MATCH (a:{cs.NodeLabel.RESOURCE.value})-[r:{cs.RelationshipType.FLOWS_TO.value}]->(b:{cs.NodeLabel.RESOURCE.value})
 WHERE r.scope STARTS WITH $project_prefix OR r.scope = $project_name
-RETURN a.qualified_name AS source, b.qualified_name AS target, r.scope AS scope, r.kind AS kind, r.via AS via
+RETURN a.qualified_name AS source, b.qualified_name AS target, r.scope AS scope, r.kind AS kind, r.via AS via,
+       r.{cs.KEY_HTTP_METHOD} AS method, r.{cs.KEY_SENDS_BODY} AS sends_body
 UNION
 MATCH (:{cs.NodeLabel.RESOURCE.value})-[r:{cs.RelationshipType.FLOWS_TO.value}]->(b:{cs.NodeLabel.RESOURCE.value})
 WHERE r.scope STARTS WITH $project_prefix OR r.scope = $project_name
-RETURN r.scope AS source, b.qualified_name AS target, NULL AS scope, r.kind AS kind, r.via AS via
+RETURN r.scope AS source, b.qualified_name AS target, NULL AS scope, r.kind AS kind, r.via AS via,
+       r.{cs.KEY_HTTP_METHOD} AS method, r.{cs.KEY_SENDS_BODY} AS sends_body
 """
 
 # A function also reaches every resource its own body writes. A resource

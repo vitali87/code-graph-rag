@@ -9,7 +9,11 @@ from codebase_rag import cypher_queries as cq
 from codebase_rag.capture import CaptureSelection, resolve_capture
 from codebase_rag.cli import app
 from codebase_rag.config import settings
-from codebase_rag.graph_updater import GraphUpdater, ReingestAborted
+from codebase_rag.graph_updater import (
+    CaptureChangedError,
+    GraphUpdater,
+    ReingestAborted,
+)
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.frontends.protocol import empty_facts
 from codebase_rag.parsers.frontends.registry import FRONTENDS
@@ -167,3 +171,47 @@ def test_cacheless_scoped_edit_requires_saved_settings(tmp_path: Path) -> None:
             updater.reingest([source], before_write=before_write)
         hydrate.assert_not_called()
     before_write.assert_not_called()
+
+
+def test_a_scoped_edit_refuses_a_capture_another_sync_replaced(tmp_path: Path) -> None:
+    root = tmp_path / "proj"
+    root.mkdir()
+    source = root / "app.py"
+    source.write_text("def f(): pass\ndef g(): f()\n", encoding="utf-8")
+    parsers, queries = load_parsers()
+    with _embedded_graph(tmp_path / "graph.sqlite") as store:
+
+        def updater(*tokens: str) -> GraphUpdater:
+            return GraphUpdater(
+                store,
+                root,
+                parsers,
+                queries,
+                project_name="proj",
+                state_dir=tmp_path / "state",
+                skip_embeddings=True,
+                capture=resolve_capture(list(tokens)) if tokens else None,
+            )
+
+        def calls() -> int:
+            return len(store.fetch_all("MATCH ()-[r:CALLS]->() RETURN r.line AS line"))
+
+        updater("all", "-CALLS").run()
+        assert calls() == 0
+        retained = updater()
+        chosen = updater("all", "-CALLS")
+        updater("all").run(force=True)
+        assert calls() == 1
+
+        source.write_text("def f(): pass\ndef g(): f(); f()\n", encoding="utf-8")
+        before_write = MagicMock()
+        with pytest.raises(CaptureChangedError, match="project proj captures"):
+            retained.reingest([source], before_write=before_write)
+        before_write.assert_not_called()
+        assert calls() == 1
+
+        # A new updater takes the saved selection; one given its own keeps it.
+        updater().reingest([source])
+        assert calls() == 2
+        chosen.reingest([source])
+        assert calls() == 0
