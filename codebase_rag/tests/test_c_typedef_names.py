@@ -142,3 +142,29 @@ def test_a_type_inside_a_local_union_is_defined_by_the_function(
         (call.args[0][2].split(".", 1)[1], call.args[2][2].split(".", 1)[1])
         for call in get_relationships(mock_ingestor, "DEFINES")
     }
+
+
+def test_a_namespace_block_for_cpp_readers_does_not_name_c_types(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    (temp_repo / "bitmap.c").write_text(
+        """#ifdef __cplusplus
+extern "C" {
+namespace roaring {
+namespace api {
+#endif
+typedef struct iterator_s { int position; } iterator_t;
+int count(void) { struct step { int size; }; return 1; }
+#ifdef __cplusplus
+}
+}
+}
+#endif
+""",
+        encoding="utf-8",
+    )
+    run_updater(temp_repo, mock_ingestor)
+    assert _names(mock_ingestor, "Class") == {
+        "bitmap.iterator_s",
+        "bitmap.count.step",
+    }
