@@ -764,11 +764,18 @@ def _find_tsconfig_files(repo_path: Path) -> list[Path]:
     # `is_regular_file` never raises: `Path.is_file` did on Python 3.12 and
     # 3.13 inside a folder cgr may not enter, which ended the run before the
     # walk began (#3748).
+    real_root = Path(os.path.realpath(repo_path))
     return [
         candidate
         for candidate in _tsconfig_candidates(repo_path)
-        if is_regular_file(candidate)
+        if is_regular_file(candidate) and _stays_inside(candidate, real_root)
     ]
+
+
+def _stays_inside(path: Path, real_root: Path) -> bool:
+    # A link is read where it resolves to, which must be in the repository:
+    # no file out of it sets a rule, as no import resolves to one.
+    return Path(os.path.realpath(path)).is_relative_to(real_root)
 
 
 def _tsconfig_base_prefix(options: dict) -> str:
@@ -1072,7 +1079,8 @@ class _ConfigReader:
     def _probe(self, path: Path) -> tuple[bool, bool]:
         result = self._probes.get(path)
         if result is None:
-            result = _probe_regular_file(path)
+            found, unreadable = _probe_regular_file(path)
+            result = found and _stays_inside(path, self._real_root), unreadable
             self._probes[path] = result
         return result
 
