@@ -129,3 +129,63 @@ class Other { @Get('outside') ordinary() {} }
     assert _endpoint(edges, ".Admin.remove", "DELETE /v2/users")
     assert _endpoint(edges, ".Admin.remove", "DELETE /v2/groups")
     assert len(edges) == 5
+
+
+def test_spring_controller_methods(tmp_path: Path) -> None:
+    edges = _run(
+        tmp_path,
+        {
+            "Orders.java": """
+@RestController @RequestMapping(path="/orders", method=RequestMethod.GET)
+class Orders {
+    @RequestMapping("/status") public void status() {}
+    @PostMapping("/save") public void save() {}
+}
+"""
+        },
+        "java",
+    )
+    assert _endpoint(edges, ".status()", "GET /orders/status")
+    assert _endpoint(edges, ".save()", "POST /orders/save")
+    assert len(edges) == 2
+
+
+def test_nest_options_without_path(tmp_path: Path) -> None:
+    edges = _run(
+        tmp_path,
+        {
+            "api.ts": """
+@Controller({}) class Health { @Get('/health') health() {} }
+@Controller({version: '1'}) class Info { @Get('/info') info() {} }
+@Controller({...options}) class Other { @Get('/hidden') hidden() {} }
+"""
+        },
+        "typescript",
+    )
+    assert _endpoint(edges, ".Health.health", "GET /health")
+    assert _endpoint(edges, ".Info.info", "GET /info")
+    assert len(edges) == 2
+
+
+def test_aspnet_class_route_only_public_actions(tmp_path: Path) -> None:
+    edges = _run(
+        tmp_path,
+        {
+            "ReportsController.cs": """
+[Route("api/[controller]/[action]")]
+public class ReportsController : ControllerBase {
+    public void List() {}
+    private void Internal() {}
+    [NonAction] public void Helper() {}
+    public static void Utility() {}
+    public void Generic<T>() {}
+}
+public class OtherController : ControllerBase {
+    public void Outside() {}
+}
+"""
+        },
+        "c_sharp",
+    )
+    assert _endpoint(edges, ".ReportsController.List", "ANY /api/reports/List")
+    assert len(edges) == 1

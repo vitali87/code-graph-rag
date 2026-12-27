@@ -53,19 +53,23 @@ def _join(prefix: str, path: str) -> str:
     return "/" + "/".join(p for part in (prefix, path) if (p := part.strip("/")))
 
 
-def _spring_routes(annotations: list[_Annotation]) -> Iterator[tuple[str, str]]:
+def _spring_methods(ann: _Annotation, default: list[str]) -> list[str]:
+    raw = ann.argument(cr.METHOD)
+    if raw is None:
+        return default
+    return [
+        match[1]
+        for token in _items(raw)
+        if (match := cr.REQUEST_METHOD.fullmatch(token))
+    ]
+
+
+def _spring_routes(
+    annotations: list[_Annotation], inherited: list[str]
+) -> Iterator[tuple[str, str]]:
     for ann in annotations:
         if ann.name == cr.REQUEST_MAPPING:
-            raw = ann.argument(cr.METHOD)
-            methods = (
-                [METHOD_ANY]
-                if raw is None
-                else [
-                    match[1]
-                    for token in _items(raw)
-                    if (match := cr.REQUEST_METHOD.fullmatch(token))
-                ]
-            )
+            methods = _spring_methods(ann, inherited)
         elif ann.name in cr.SPRING_METHODS:
             methods = [cr.SPRING_METHODS[ann.name]]
         else:
@@ -75,12 +79,13 @@ def _spring_routes(annotations: list[_Annotation]) -> Iterator[tuple[str, str]]:
                 yield method, path
 
 
-def _spring_prefixes(annotations: list[_Annotation]) -> list[str]:
+def _spring_controller(annotations: list[_Annotation]) -> tuple[list[str], list[str]]:
     if not any(ann.name in cr.SPRING_CONTROLLERS for ann in annotations):
-        return []
-    return next(
-        (_paths(ann) for ann in annotations if ann.name == cr.REQUEST_MAPPING), [""]
-    )
+        return [], []
+    for ann in annotations:
+        if ann.name == cr.REQUEST_MAPPING:
+            return _paths(ann), _spring_methods(ann, [METHOD_ANY])
+    return [""], [METHOD_ANY]
 
 
 def _attributes(node: Node, dotnet: bool) -> list[_Annotation]:
@@ -123,7 +128,21 @@ def _attributes(node: Node, dotnet: bool) -> list[_Annotation]:
     return result
 
 
-def _dotnet_routes(annotations: list[_Annotation]) -> Iterator[tuple[str, str]]:
+def _public_action(method: Node) -> bool:
+    modifiers = set()
+    for child in method.named_children:
+        if child.type == cs.TS_CSHARP_TYPE_PARAMETER_LIST:
+            return False
+        if child.type == cs.TS_CSHARP_MODIFIER:
+            modifiers.add(_decode(child))
+    return "public" in modifiers and not modifiers.intersection(
+        {cs.TS_CSHARP_MODIFIER_STATIC, "abstract"}
+    )
+
+
+def _dotnet_routes(
+    annotations: list[_Annotation], method: Node, class_route: bool
+) -> Iterator[tuple[str, str]]:
     if any(ann.name == cr.NON_ACTION for ann in annotations):
         return
     # A template-free HttpDelete etc. constrains a separate [Route] on
@@ -145,6 +164,8 @@ def _dotnet_routes(annotations: list[_Annotation]) -> Iterator[tuple[str, str]]:
                 for verb in verbs or [METHOD_ANY]:
                     yield verb, path
     elif not explicit:
+        if not verbs and class_route and _public_action(method):
+            yield METHOD_ANY, ""
         for verb in verbs:
             yield verb, ""
 
@@ -168,8 +189,11 @@ def _annotated_class(
 ) -> Iterator[RouteRegistration]:
     annotations = _attributes(cls, dotnet)
     name = _decode(cls.child_by_field_name(cs.TS_FIELD_NAME)) or ""
+    class_route = False
+    inherited: list[str] = []
     if dotnet:
         names = {ann.name for ann in annotations}
+        class_route = cr.ROUTE in names
         if cr.NON_CONTROLLER in names or not (
             name.endswith(cr.CONTROLLER) or names & cr.DOTNET_CONTROLLERS
         ):
@@ -181,11 +205,11 @@ def _annotated_class(
                 if ann.name == cr.ROUTE
                 for path in _paths(ann)
             ]
-            if cr.ROUTE in names
+            if class_route
             else [""]
         )
     else:
-        prefixes = _spring_prefixes(annotations)
+        prefixes, inherited = _spring_controller(annotations)
         if not prefixes:
             return
     for method in body.named_children:
@@ -193,7 +217,11 @@ def _annotated_class(
             continue
         attrs = _attributes(method, dotnet)
         action = _decode(method.child_by_field_name(cs.TS_FIELD_NAME)) or ""
-        for verb, path in _dotnet_routes(attrs) if dotnet else _spring_routes(attrs):
+        for verb, path in (
+            _dotnet_routes(attrs, method, class_route)
+            if dotnet
+            else _spring_routes(attrs, inherited)
+        ):
             paths = (
                 _dotnet_paths(prefixes, path, name, action)
                 if dotnet
@@ -233,8 +261,19 @@ def _nest_decorators(node: Node) -> Iterator[_Annotation]:
             None,
         )
         if arg and arg.type == cs.TS_OBJECT:
-            arg = _object_entries(arg).get(cr.PATH)
-            if not arg:
+            options = arg
+            arg = _object_entries(options).get(cr.PATH)
+            if arg is None and (
+                name != cr.CONTROLLER
+                or any(
+                    item.type == cs.TS_SPREAD_ELEMENT
+                    or (
+                        (key := item.child_by_field_name(cs.FIELD_KEY))
+                        and key.type == cs.TS_JS_COMPUTED_PROPERTY_NAME
+                    )
+                    for item in options.named_children
+                )
+            ):
                 continue
         yield _Annotation(name, (_decode(arg) or "",) if arg else ())
 
@@ -310,7 +349,7 @@ def _kotlin_annotations(node: SgNode) -> list[_Annotation]:
 def kotlin_routes(root: SgNode) -> Iterator[tuple[int, str]]:
     """Yield identities keyed by the declaration offset used by ast-grep."""
     for cls in root.find_all(kind=cs.TS_CLASS_DECLARATION):
-        prefixes = _spring_prefixes(_kotlin_annotations(cls))
+        prefixes, inherited = _spring_controller(_kotlin_annotations(cls))
         if not prefixes:
             continue
         for body in cls.children():
@@ -319,7 +358,9 @@ def kotlin_routes(root: SgNode) -> Iterator[tuple[int, str]]:
             for method in body.children():
                 if method.kind() != cr.KOTLIN_FUNCTION:
                     continue
-                for verb, path in _spring_routes(_kotlin_annotations(method)):
+                for verb, path in _spring_routes(
+                    _kotlin_annotations(method), inherited
+                ):
                     for prefix in prefixes:
                         yield (
                             method.range().start.index,
