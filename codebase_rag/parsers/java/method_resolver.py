@@ -27,6 +27,7 @@ from ..utils import (
 from .element_types import indexed_element
 from .type_resolver import JAVA_TYPE_DECL_NODE_TYPES, JavaCallScope
 from .utils import (
+    argument_nodes,
     declared_package,
     enum_constants,
     extract_class_info,
@@ -2157,13 +2158,8 @@ class JavaMethodResolverMixin:
         # apart (isX(String) vs isX(Class)). An argument whose type cannot be
         # inferred is None (unknown), which _overload_rank treats as
         # a wildcard.
-        args_node = call_node.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
-        if not args_node:
-            return ()
         arg_types: list[str | None] = []
-        for child in args_node.children:
-            if child.type in cs.DELIMITER_TOKENS:
-                continue
+        for child in argument_nodes(call_node):
             if child.type == cs.TS_JAVA_NULL_LITERAL:
                 arg_types.append(cs.JAVA_TYPE_NULL)
                 continue

@@ -658,13 +658,9 @@ def extract_method_call_info(call_node: ASTNode) -> JavaMethodCallInfo | None:
     if object_node := call_node.child_by_field_name(cs.TS_FIELD_OBJECT):
         obj = _receiver_text(object_node)
 
-    arguments = 0
-    if args_node := call_node.child_by_field_name(cs.TS_FIELD_ARGUMENTS):
-        arguments = sum(
-            1 for child in args_node.children if child.type not in cs.DELIMITER_TOKENS
-        )
-
-    return JavaMethodCallInfo(name=name, object=obj, arguments=arguments)
+    return JavaMethodCallInfo(
+        name=name, object=obj, arguments=argument_count(call_node)
+    )
 
 
 def enum_constants(enum_node: ASTNode) -> list[ASTNode]:
@@ -732,16 +728,21 @@ def this_constructor_invocation(ctor_node: ASTNode) -> ASTNode | None:
     return first if keyword is not None and keyword.type == cs.TS_THIS else None
 
 
-def argument_count(node: ASTNode) -> int:
+def argument_nodes(node: ASTNode) -> list[ASTNode]:
+    """The arguments a call or creation writes, in order."""
     # A comment between arguments is a named child of the list, not an argument.
     args_node = node.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
     if args_node is None:
-        return 0
-    return sum(
-        1
+        return []
+    return [
+        child
         for child in args_node.named_children
         if child.type not in (cs.TS_LINE_COMMENT, cs.TS_BLOCK_COMMENT)
-    )
+    ]
+
+
+def argument_count(node: ASTNode) -> int:
+    return len(argument_nodes(node))
 
 
 def accepts_argument_count(callable_node: ASTNode, arg_count: int) -> bool:

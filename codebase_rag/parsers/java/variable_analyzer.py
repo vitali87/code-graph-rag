@@ -167,6 +167,14 @@ def _initializer_names_its_type(value_node: ASTNode) -> bool:
     return node is not None and node.type in _JAVA_TYPE_NAMING_INITIALIZERS
 
 
+def _is_unknown_type(resolved: str) -> bool:
+    """Whether a type name stayed bare: a type variable of the method called,
+    or a class that is neither in the project nor imported."""
+    return cs.SEPARATOR_DOT not in resolved and (
+        resolved.removesuffix(cs.JAVA_ARRAY_SUFFIX) not in cs.JAVA_PRIMITIVE_TYPES
+    )
+
+
 def _java_array_creation_type(expr_node: ASTNode) -> str | None:
     if base_type := _java_type_field_text(expr_node):
         return f"{base_type}{cs.JAVA_ARRAY_SUFFIX}"
@@ -731,37 +739,54 @@ class JavaVariableAnalyzerMixin:
         if not (var_name := safe_decode_text(name_node)):
             return
 
-        if value_node := declarator_node.child_by_field_name(cs.FIELD_VALUE):
-            if inferred_type := self._infer_java_type_from_expression(
-                value_node, module_qn, local_var_types
-            ):
-                # Only a type the initializer writes (`new Box()`, a cast) is
-                # read in this scope. One inferred from a call or a field was
-                # named where it is declared, so a type the caller nests must
-                # not take it over (Greptile, PR #2973).
-                resolved_type = self._resolve_java_type_name(
-                    inferred_type,
-                    module_qn,
-                    declarator_node
-                    if _initializer_names_its_type(value_node)
-                    else None,
-                )
-                local_var_types[var_name] = resolved_type
-                logger.debug(
-                    "Local variable (inferred): {name} -> {type}",
-                    name=var_name,
-                    type=resolved_type,
-                )
-                return
+        inferred = self._initializer_type(declarator_node, local_var_types, module_qn)
+        if inferred is not None and not _is_unknown_type(inferred):
+            local_var_types[var_name] = inferred
+            logger.debug(
+                "Local variable (inferred): {name} -> {type}",
+                name=var_name,
+                type=inferred,
+            )
+            return
 
-        resolved_type = self._resolve_java_type_name(
+        declared = self._resolve_java_type_name(
             declared_type, module_qn, declarator_node
+        )
+        # `Box b = copyOf(a)` calls a `<T> T copyOf(T a)`: the `T` it returns
+        # says nothing here that the declaration does not say better.
+        resolved_type = (
+            inferred
+            if inferred is not None and _is_unknown_type(declared)
+            else declared
         )
         local_var_types[var_name] = resolved_type
         logger.debug(
             "Local variable (declared): {name} -> {type}",
             name=var_name,
             type=resolved_type,
+        )
+
+    def _initializer_type(
+        self,
+        declarator_node: ASTNode,
+        local_var_types: dict[str, str],
+        module_qn: str,
+    ) -> str | None:
+        value_node = declarator_node.child_by_field_name(cs.FIELD_VALUE)
+        if value_node is None or not (
+            inferred_type := self._infer_java_type_from_expression(
+                value_node, module_qn, local_var_types
+            )
+        ):
+            return None
+        # Only a type the initializer writes (`new Box()`, a cast) is read in
+        # this scope. One inferred from a call or a field was named where it
+        # is declared, so a type the caller nests must not take it over
+        # (Greptile, PR #2973).
+        return self._resolve_java_type_name(
+            inferred_type,
+            module_qn,
+            declarator_node if _initializer_names_its_type(value_node) else None,
         )
 
     def _analyze_java_class_fields(
@@ -801,6 +826,12 @@ class JavaVariableAnalyzerMixin:
             right_node, module_qn, local_var_types
         ):
             resolved_type = self._resolve_java_type_name(inferred_type, module_qn)
+            if _is_unknown_type(resolved_type) and not _initializer_names_its_type(
+                right_node
+            ):
+                # A type variable of the method called: the declaration of the
+                # variable keeps its say.
+                return
             local_var_types[var_name] = resolved_type
             logger.debug(
                 "Assignment: {name} -> {type}", name=var_name, type=resolved_type
