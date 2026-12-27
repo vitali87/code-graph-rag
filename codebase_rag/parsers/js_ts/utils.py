@@ -540,16 +540,33 @@ def _value_binding_name(node: Node) -> str | None:
     return safe_decode_text(name_node)
 
 
+def named_expression_binding(node: Node) -> str | None:
+    """The public name of a named function stored under a local or member."""
+    if node.type not in (cs.TS_FUNCTION_EXPRESSION, cs.TS_GENERATOR_FUNCTION):
+        return None
+    if node.child_by_field_name(cs.FIELD_NAME) is None:
+        return None
+    value, holder = node, node.parent
+    while holder is not None and holder.type in _BINDING_WRAPPER_TYPES:
+        value, holder = holder, holder.parent
+    if holder is None or _holds_module_export(holder, value):
+        return None
+    if holder.type == cs.TS_JS_FIELD_DEFINITION:
+        prop = holder.child_by_field_name(cs.FIELD_PROPERTY)
+        if prop is not None and holder.child_by_field_name(cs.FIELD_VALUE) == value:
+            return safe_decode_text(prop)
+    if target := _assignment_target(holder, value):
+        if target.type not in (cs.TS_IDENTIFIER, cs.TS_MEMBER_EXPRESSION):
+            return None
+        # Constructor-parented prototype members have a dedicated pass.
+        if cs.SEPARATOR_PROTOTYPE in (safe_decode_text(target) or ""):
+            return None
+    return _stored_under_name(holder, value)
+
+
 def name_is_body_scoped(func_node: Node) -> bool:
-    # A named function expression binds its own name inside its body alone;
-    # code elsewhere reaches it through whatever the VALUE is stored under.
-    # Where that is the same name (`var f = function f`, `exports.f =
-    # function f`) a lookup by the name still lands on a real binding. The
-    # module's own export (`module.exports = function f`) is bound by each
-    # importer under a name of its choosing, commonly `f`, so it keeps its
-    # name too. What is left, a value stored under another name or none (a
-    # callback argument, a return value, `var g = function f`), has a name
-    # nothing outside its body can call (issue #2402).
+    # A named callback with no binding (a call argument or return value)
+    # keeps a name that only its own body can call (issue #2402).
     if func_node.type not in (cs.TS_FUNCTION_EXPRESSION, cs.TS_GENERATOR_FUNCTION):
         return False
     name_node = func_node.child_by_field_name(cs.FIELD_NAME)
@@ -560,7 +577,9 @@ def name_is_body_scoped(func_node: Node) -> bool:
         value, holder = holder, holder.parent
     if holder is None:
         return True
-    if _holds_module_export(holder, value):
+    # When the definition is registered under its binding, that name is
+    # reachable outside the body. The internal name is resolved by span.
+    if _holds_module_export(holder, value) or named_expression_binding(func_node):
         return False
     return safe_decode_text(name_node) != _stored_under_name(holder, value)
 
@@ -661,6 +680,8 @@ def is_object_literal_method(func_node: Node) -> bool:
     # `{delay () {...}}` (getters and setters too): a method written in an
     # object literal, which binds no name in any scope.
     parent = func_node.parent
+    if parent is not None and parent.type == cs.TS_PAIR:
+        return named_expression_binding(func_node) is not None
     return (
         func_node.type == cs.TS_METHOD_DEFINITION
         and parent is not None
