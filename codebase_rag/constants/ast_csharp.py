@@ -288,6 +288,8 @@ CSHARP_ENUMERABLE_GENERICS = frozenset(
         "BlockingCollection",
     }
 )
+# `Expression<Func<T, bool>>`: a callback handed over as a syntax tree.
+CSHARP_EXPRESSION_TYPE = "Expression"
 CSHARP_SEQUENCE_ELEMENTS = frozenset(
     {
         "First",

@@ -213,3 +213,35 @@ class Shop {
 """,
     )
     assert [(line, owner) for line, owner, _ in calls] == [(8, "User")]
+
+
+def test_a_project_extension_types_its_own_callback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "CSHARP_FRONTEND", cs.CSharpFrontend.TREESITTER)
+    calls = _calls(
+        tmp_path / "csharp",
+        "Service.cs",
+        """using System; using System.Collections.Generic; using System.Linq.Expressions;
+class User { public string Name() => ""; }
+class Order { public string Name() => ""; }
+class Bag {}
+static class Ext {
+  public static int Select(this List<User> xs, Func<Order, string> f) => 0;
+  public static void ForEach<T>(this IEnumerable<T> xs, Action<T> f) {}
+  public static int All<T>(this IQueryable<T> xs, Expression<Func<T, bool>> f) => 0;
+  public static int Where(this Bag bag, Func<Order, bool> f) => 0;
+  public static int Any(this string text, Func<char, bool> f) => 0;
+}
+class Service {
+  void Run(List<User> users) {
+    users.Select(x => x.Name());
+    users.ForEach(x => x.Name());
+    users.All(x => x.Name() == "");
+    users.Where(x => x.Name() == "");
+    users.Any(x => x.Name() == "");
+  }
+}
+""",
+    )
+    assert calls == [(line, "User", "exact") for line in (15, 16, 17, 18)]

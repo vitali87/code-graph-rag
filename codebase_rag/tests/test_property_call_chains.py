@@ -7,6 +7,8 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.tests.conftest import get_relationships, run_updater
+from codebase_rag.tests.test_incremental_interface_skip import PROJECT, _clean, _sync
+from codebase_rag.tests.test_incremental_interface_skip import _calls as _snapshot_calls
 
 SAMPLES = {
     "cs": """namespace App;
@@ -149,3 +151,53 @@ if os.getenv("USE_ALTERNATIVE"):
         ):
             props = edge.kwargs.get("properties") or edge.args[3]
             assert props[cs.KEY_RESOLUTION] != cs.EdgeResolution.EXACT
+
+
+def test_csharp_property_type_is_read_where_the_property_is_declared(
+    tmp_path: Path,
+) -> None:
+    lib = """namespace Lib {
+  public class Sink { public void Console() {} }
+  public class Holder {
+    public Sink Output { get; set; }
+    public static Holder Make() => null;
+  }
+}
+"""
+    app = """using Other;
+namespace App { class C : Lib.Holder {
+  void Made() { new Lib.Holder().Output.Console(); }
+  void Held(Lib.Holder h) { h.Output.Console(); }
+  void Bare() { Output.Console(); }
+  void This() { this.Output.Console(); }
+  void Call() { Lib.Holder.Make().Output.Console(); }
+  void Own(Sink Output) { Output.Console(); }
+} }
+"""
+    root = tmp_path / PROJECT
+    _, synced = _sync(
+        root,
+        {
+            "Lib.cs": lib,
+            "Other.cs": "namespace Other { public class Sink { public void Console() {} } }\n",
+            "App.cs": app,
+        },
+        {"App.cs": f"{app}// edited\n"},
+    )
+    assert synced == _clean(root)
+    consoles = {
+        method: {
+            target
+            for target in _snapshot_calls(synced, f"proj.App.App.C.{method}")
+            if target.endswith(".Console")
+        }
+        for method in ("Made", "Held(Lib.Holder)", "Bare", "This", "Call", "Own(Sink)")
+    }
+    assert consoles == {
+        "Made": {"proj.Lib.Lib.Sink.Console"},
+        "Held(Lib.Holder)": {"proj.Lib.Lib.Sink.Console"},
+        "Bare": {"proj.Lib.Lib.Sink.Console"},
+        "This": {"proj.Lib.Lib.Sink.Console"},
+        "Call": {"proj.Lib.Lib.Sink.Console"},
+        "Own(Sink)": {"proj.Other.Other.Sink.Console"},
+    }

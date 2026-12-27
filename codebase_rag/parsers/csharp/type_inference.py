@@ -327,6 +327,20 @@ def _extension_receiver_matches(
     return not ambiguous_unqualified
 
 
+def _passes_its_element(extension_qn: str) -> bool:
+    # Whether an extension's callback, if it takes one, is given what the
+    # receiver holds (`ForEach<T>(this IEnumerable<T> s, Action<T> a)`).
+    receiver, *others = _param_types(extension_qn)
+    if not others:
+        return True
+    callback = others[0].removesuffix(cs.CHAR_QUESTION_MARK)
+    if callback.partition(cs.CHAR_ANGLE_OPEN)[0].endswith(cs.CSHARP_EXPRESSION_TYPE):
+        callback = next(iter(type_arguments(callback)), "")
+    taken = type_arguments(callback)
+    held = (collection_element_text(receiver), *type_arguments(receiver))
+    return not taken or taken[0] in held
+
+
 def _member_type(member_qn: str) -> str:
     # `proj.M.N.Widget.Put(List<N.Item>)` -> `proj.M.N.Widget`.
     return member_qn.split(cs.CHAR_PAREN_OPEN, 1)[0].rpartition(cs.SEPARATOR_DOT)[0]
@@ -1990,7 +2004,7 @@ class CSharpTypeInferenceEngine:
             if not member or member.type != cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
                 return None
             method = safe_decode_text(member.child_by_field_name(cs.FIELD_NAME))
-            if method not in methods:
+            if method not in methods or self._own_sequence_method(method, call):
                 return None
             source = member.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
             if not source:
@@ -1999,6 +2013,27 @@ class CSharpTypeInferenceEngine:
                 return self._sequence_source_element(source)
             call, methods = source, cs.CSHARP_SEQUENCE_PRESERVING
         return None
+
+    def _own_sequence_method(self, method: str, call: Node) -> bool:
+        """Whether an extension the project declares may take this call and
+        hands its callback something else than the sequence's element:
+        `Select(this List<User> users, Func<Order, string> selector)`."""
+        args = call.child_by_field_name(cs.FIELD_ARGUMENTS)
+        count = args.named_child_count if args else 0
+        return any(
+            self._takes_after_receiver(qn, count)
+            and self._may_take_a_sequence(split_type_ref(receiver)[0])
+            and not _passes_its_element(qn)
+            for qn, receiver, _, _ in self.csharp_extension_methods.get(method, ())
+        )
+
+    def _may_take_a_sequence(self, this_type: str) -> bool:
+        # A library sequence is no project type and no predefined one but
+        # `object`.
+        return predefined_keyword(this_type) in (
+            None,
+            cs.CSHARP_OBJECT_KEYWORD,
+        ) and not self._may_name_project_type(this_type)
 
     def _sequence_source_element(self, source: Node) -> str | None:
         if source.type == cs.TS_CSHARP_IDENTIFIER:
@@ -2173,6 +2208,33 @@ class CSharpTypeInferenceEngine:
         owner, written = field
         declared = annotate_type_ref(written)
         return None if self._names_own_parameter(declared, owner) else declared
+
+    def _is_inherited_field(
+        self, receiver: Node, name: str, class_qn: str, bound: str | None
+    ) -> bool:
+        # A primary parameter hides a base's private field, and the types in
+        # scope (`bound`) already say so.
+        field = self._declared_field(class_qn, name)
+        return (
+            field is not None
+            and field[0] not in self._partial_roots(class_qn)
+            and bound in (None, self._field_type(class_qn, name))
+            and value_binder_at(receiver, name) is None
+        )
+
+    def _field_type_qn(
+        self, class_qn: str, field_name: str, module_qn: str
+    ) -> str | None:
+        """The project type a field or property holds, its written name read
+        in the file that declares it: the caller may import a namesake."""
+        if not (field := self._declared_field(class_qn, field_name)):
+            return None
+        owner, written = field
+        declared = annotate_type_ref(written)
+        if self._names_own_parameter(declared, owner):
+            return None
+        home = self.csharp_class_owner_module.get(owner, module_qn)
+        return self._type_name_to_qn(declared, home)
 
     def _declared_field(self, class_qn: str, field_name: str) -> tuple[str, str] | None:
         # Search every part at each inheritance level before the next base.
@@ -4851,11 +4913,13 @@ class CSharpTypeInferenceEngine:
             cs.TS_CSHARP_OBJECT_CREATION_EXPRESSION,
             cs.TS_PARENTHESIZED_EXPRESSION,
         ):
-            if field_type := self._member_field_type(
-                receiver, local_var_types, module_qn, caller_qn
-            ):
-                return self._type_name_to_qn(field_type, module_qn)
-            return None
+            field = safe_decode_text(receiver.child_by_field_name(cs.FIELD_NAME))
+            owner = self._resolve_receiver_class_qn(
+                expr, local_var_types, module_qn, caller_qn
+            )
+            if not owner or not field:
+                return None
+            return self._field_type_qn(owner, field, module_qn)
         raw = safe_decode_text(receiver)
         return (
             self._dotted_receiver_qn(raw, local_var_types, module_qn) if raw else None
@@ -4879,11 +4943,7 @@ class CSharpTypeInferenceEngine:
         for field_name in tail.split(cs.SEPARATOR_DOT):
             if current_qn is None:
                 break
-            field_type = self._field_type(current_qn, field_name)
-            if field_type is None:
-                current_qn = None
-                break
-            current_qn = self._type_name_to_qn(field_type, module_qn)
+            current_qn = self._field_type_qn(current_qn, field_name, module_qn)
         return current_qn
 
     def _identifier_receiver_qn(
@@ -4899,7 +4959,11 @@ class CSharpTypeInferenceEngine:
         # A local/parameter of a known type resolves via its type; else a
         # bare (possibly inherited) field of the enclosing class; else the
         # receiver may itself be a type name (a static call `Foo.Bar()`).
+        class_qn = self._containing_class_qn(caller_qn)
         type_name = local_var_types.get(name)
+        if class_qn and self._is_inherited_field(receiver, name, class_qn, type_name):
+            # It is typed where the base declares it.
+            return self._field_type_qn(class_qn, name, module_qn)
         if type_name is not None:
             scope = self._type_scope_for_identifier(receiver, name)
             return self._type_at(type_name, scope, module_qn)
@@ -4922,10 +4986,9 @@ class CSharpTypeInferenceEngine:
         # unresolved, neither a field nor static.
         if value_binder_at(receiver, name) is not None:
             return None
-        if class_qn := self._containing_class_qn(caller_qn):
-            if ftype := self._field_type(class_qn, name):
-                scope = _enclosing_type_body(receiver) or receiver
-                return self._type_at(ftype, scope, module_qn)
+        if class_qn and (ftype := self._field_type(class_qn, name)):
+            scope = _enclosing_type_body(receiver) or receiver
+            return self._type_at(ftype, scope, module_qn)
         return self._type_name_to_qn(name, module_qn)
 
     def _qualified_type_name_to_qn(
