@@ -215,3 +215,82 @@ return { saved, run, after }
     assert _callees(calls, "main.saved") == {"lib.first": "exact"}
     assert _callees(calls, "main.run") == {"lib.second": "exact"}
     assert _callees(calls, "main.after") == {"lib.second": "exact"}
+
+
+def test_a_module_can_return_its_locals_under_their_own_names(tmp_path: Path) -> None:
+    calls = _calls(
+        tmp_path,
+        {
+            "util.lua": """local function run() end
+local later
+later = function() end
+return { run = run, later = later }
+""",
+            "named.lua": """local util = require("util")
+local M = { run = util.run }
+M.later = util.later
+return M
+""",
+            "main.lua": """local util = require("util")
+local named = require("named")
+local function direct() util.run() end
+local function late() util.later() end
+local function through() named.run() end
+local function copied() named.later() end
+return { direct, late, through, copied }
+""",
+        },
+        "lua",
+    )
+    assert _callees(calls, "main.direct") == {"util.run": "exact"}
+    assert _callees(calls, "main.late") == {"util.later": "exact"}
+    assert _callees(calls, "main.through") == {"util.run": "exact"}
+    assert _callees(calls, "main.copied") == {"util.later": "exact"}
+
+
+def test_a_field_copied_from_an_unknown_table_is_not_a_miss(tmp_path: Path) -> None:
+    calls = _calls(
+        tmp_path,
+        {
+            "wait.lua": """local function get_port() end
+local function get_host() end
+return { get_port = get_port, get_host = get_host }
+""",
+            "helpers.lua": """local reload = require("module").reload
+local wait = reload("wait")
+local ok, lib = pcall(reload, "wait")
+return { get_port = wait.get_port, get_host = lib.get_host }
+""",
+            "main.lua": """local helpers = require("helpers")
+local function port() helpers.get_port() end
+local function host() helpers.get_host() end
+return { port, host }
+""",
+        },
+        "lua",
+    )
+    assert _callees(calls, "main.port") == {"wait.get_port": "heuristic"}
+    assert _callees(calls, "main.host") == {"wait.get_host": "heuristic"}
+
+
+def test_a_require_can_fill_a_bare_local(tmp_path: Path) -> None:
+    calls = _calls(
+        tmp_path,
+        {
+            "client.lua": """local M = {}
+local function resolve() end
+M.resolve = resolve
+return M
+""",
+            "spec.lua": """describe("client", function()
+  local client
+  before_each(function() client = require("client") end)
+  local function lookup() client.resolve() end
+  local function shadow(client) client.resolve() end
+end)
+""",
+        },
+        "lua",
+    )
+    assert set(_callees(calls, "spec.lookup")) == {"client.resolve"}
+    assert not _callees(calls, "spec.shadow")

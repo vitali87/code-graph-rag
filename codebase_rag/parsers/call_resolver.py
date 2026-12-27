@@ -9980,7 +9980,7 @@ class CallResolver:
             # A local require still names the module. A parameter or
             # different local hides the import; leave typed locals to the
             # ordinary receiver lookup.
-            if types and table in types:
+            if types and table in types or lua_utils.is_bare_local(node, table):
                 return False, None
             init = lua_utils.local_initializer(node, table)
             if init is None or not (
@@ -10007,7 +10007,11 @@ class CallResolver:
                 if target.imported
                 else target.name
             )
-            if target.declared:
+            # A plain name is a local of the chunk, not a field: `return
+            # {run = run}` exports the function, it does not copy itself.
+            if target.declared or (
+                not target.imported and cs.SEPARATOR_DOT not in target.name
+            ):
                 break
         owner, _, leaf = name.rpartition(cs.SEPARATOR_DOT)
         owner_qn = f"{module_qn}{cs.SEPARATOR_DOT}{owner}" if owner else module_qn

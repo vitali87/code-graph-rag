@@ -297,6 +297,15 @@ def _metatable_args(call: Node) -> tuple[Node, Node] | None:
     return None
 
 
+def is_unknown_result(value: Node | None) -> bool:
+    """Whether a name was given what some call returns. `None` is a name past
+    the last value written, which a call before it can fill:
+    `local ok, lib = pcall(require, "lib")`."""
+    return value is None or (
+        value.type == cs.TS_LUA_FUNCTION_CALL and _metatable_args(value) is None
+    )
+
+
 def _table_name(node: Node) -> str | None:
     return safe_decode_text(node) if node.type == cs.TS_LUA_IDENTIFIER else None
 
@@ -997,6 +1006,20 @@ def local_initializer(node: Node, name: str) -> Node | None:
             if value is not None and safe_decode_text(target) == name:
                 return unparenthesized(value)
     return None
+
+
+def is_bare_local(node: Node, name: str) -> bool:
+    """Whether `name` read at `node` is a `local name` declared with no value:
+    another function can fill it later, as a test's `before_each` does."""
+    binding = _nearest_binding(node, name)
+    return (
+        binding is not None
+        and binding[0].type == cs.TS_LUA_VARIABLE_DECLARATION
+        and not any(
+            child.type == cs.TS_LUA_ASSIGNMENT_STATEMENT
+            for child in binding[0].named_children
+        )
+    )
 
 
 def is_local_value(identifier: Node) -> bool:
