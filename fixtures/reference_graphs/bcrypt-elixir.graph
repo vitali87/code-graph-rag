@@ -105,6 +105,27 @@ E	CONTAINS_SECTION	Section	"bcrypt-elixir.README_md.Bcrypt"	Section	"bcrypt-elix
 E	CONTAINS_SECTION	Section	"bcrypt-elixir.README_md.Bcrypt"	Section	"bcrypt-elixir.README_md.Bcrypt.Installation"	{}
 E	CONTAINS_SECTION	Section	"bcrypt-elixir.README_md.Bcrypt.Contributing"	Section	"bcrypt-elixir.README_md.Bcrypt.Contributing.Documentation"	{}
 E	CONTAINS_SECTION	Section	"bcrypt-elixir.README_md.Bcrypt.Contributing"	Section	"bcrypt-elixir.README_md.Bcrypt.Contributing.License"	{}
+E	DEFINES	Class	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base"	Function	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base.checkpass_nif/2"	{}
+E	DEFINES	Class	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base"	Function	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base.gen_salt/2"	{}
+E	DEFINES	Class	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base"	Function	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base.gensalt_nif/3"	{}
+E	DEFINES	Class	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base"	Function	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base.hash/3"	{}
+E	DEFINES	Class	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base"	Function	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base.hash_nif/2"	{}
+E	DEFINES	Class	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base"	Function	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base.hash_password/2"	{}
+E	DEFINES	Class	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base"	Function	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base.init/0"	{}
+E	DEFINES	Class	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base"	Function	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base.load_nif/0"	{}
+E	DEFINES	Class	"bcrypt-elixir.lib.bcrypt.stats_ex.Bcrypt.Stats"	Function	"bcrypt-elixir.lib.bcrypt.stats_ex.Bcrypt.Stats.format_result/3"	{}
+E	DEFINES	Class	"bcrypt-elixir.lib.bcrypt.stats_ex.Bcrypt.Stats"	Function	"bcrypt-elixir.lib.bcrypt.stats_ex.Bcrypt.Stats.format_time/1"	{}
+E	DEFINES	Class	"bcrypt-elixir.lib.bcrypt.stats_ex.Bcrypt.Stats"	Function	"bcrypt-elixir.lib.bcrypt.stats_ex.Bcrypt.Stats.report/1"	{}
+E	DEFINES	Class	"bcrypt-elixir.lib.bcrypt_ex.Bcrypt"	Function	"bcrypt-elixir.lib.bcrypt_ex.Bcrypt.handle_verify/1"	{}
+E	DEFINES	Class	"bcrypt-elixir.lib.bcrypt_ex.Bcrypt"	Function	"bcrypt-elixir.lib.bcrypt_ex.Bcrypt.hash_pwd_salt/2"	{}
+E	DEFINES	Class	"bcrypt-elixir.lib.bcrypt_ex.Bcrypt"	Function	"bcrypt-elixir.lib.bcrypt_ex.Bcrypt.no_user_verify/1"	{}
+E	DEFINES	Class	"bcrypt-elixir.lib.bcrypt_ex.Bcrypt"	Function	"bcrypt-elixir.lib.bcrypt_ex.Bcrypt.verify_pass/2"	{}
+E	DEFINES	Class	"bcrypt-elixir.mix_exs.BcryptElixir.Mixfile"	Function	"bcrypt-elixir.mix_exs.BcryptElixir.Mixfile.application/0"	{}
+E	DEFINES	Class	"bcrypt-elixir.mix_exs.BcryptElixir.Mixfile"	Function	"bcrypt-elixir.mix_exs.BcryptElixir.Mixfile.deps/0"	{}
+E	DEFINES	Class	"bcrypt-elixir.mix_exs.BcryptElixir.Mixfile"	Function	"bcrypt-elixir.mix_exs.BcryptElixir.Mixfile.docs/0"	{}
+E	DEFINES	Class	"bcrypt-elixir.mix_exs.BcryptElixir.Mixfile"	Function	"bcrypt-elixir.mix_exs.BcryptElixir.Mixfile.package/0"	{}
+E	DEFINES	Class	"bcrypt-elixir.mix_exs.BcryptElixir.Mixfile"	Function	"bcrypt-elixir.mix_exs.BcryptElixir.Mixfile.project/0"	{}
+E	DEFINES	Class	"bcrypt-elixir.test.base_test_exs.Bcrypt.BaseTest"	Function	"bcrypt-elixir.test.base_test_exs.Bcrypt.BaseTest.check_vectors/1"	{}
 E	DEFINES	Module	"bcrypt-elixir.c_src.bcrypt_nif"	Function	"bcrypt-elixir.c_src.bcrypt_nif.bcrypt_checkpass_nif"	{}
 E	DEFINES	Module	"bcrypt-elixir.c_src.bcrypt_nif"	Function	"bcrypt-elixir.c_src.bcrypt_nif.bcrypt_gensalt_nif"	{}
 E	DEFINES	Module	"bcrypt-elixir.c_src.bcrypt_nif"	Function	"bcrypt-elixir.c_src.bcrypt_nif.bcrypt_hash_nif"	{}
@@ -131,31 +152,10 @@ E	DEFINES	Module	"bcrypt-elixir.c_src.blowfish"	Function	"bcrypt-elixir.c_src.bl
 E	DEFINES	Module	"bcrypt-elixir.c_src.blowfish"	Function	"bcrypt-elixir.c_src.blowfish.main"	{}
 E	DEFINES	Module	"bcrypt-elixir.c_src.blowfish"	Function	"bcrypt-elixir.c_src.blowfish.report"	{}
 E	DEFINES	Module	"bcrypt-elixir.lib.bcrypt.base_ex"	Class	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base"	{}
-E	DEFINES	Module	"bcrypt-elixir.lib.bcrypt.base_ex"	Function	"bcrypt-elixir.lib.bcrypt.base_ex.checkpass_nif"	{}
-E	DEFINES	Module	"bcrypt-elixir.lib.bcrypt.base_ex"	Function	"bcrypt-elixir.lib.bcrypt.base_ex.gen_salt"	{}
-E	DEFINES	Module	"bcrypt-elixir.lib.bcrypt.base_ex"	Function	"bcrypt-elixir.lib.bcrypt.base_ex.gensalt_nif"	{}
-E	DEFINES	Module	"bcrypt-elixir.lib.bcrypt.base_ex"	Function	"bcrypt-elixir.lib.bcrypt.base_ex.hash"	{}
-E	DEFINES	Module	"bcrypt-elixir.lib.bcrypt.base_ex"	Function	"bcrypt-elixir.lib.bcrypt.base_ex.hash_nif"	{}
-E	DEFINES	Module	"bcrypt-elixir.lib.bcrypt.base_ex"	Function	"bcrypt-elixir.lib.bcrypt.base_ex.hash_password"	{}
-E	DEFINES	Module	"bcrypt-elixir.lib.bcrypt.base_ex"	Function	"bcrypt-elixir.lib.bcrypt.base_ex.init"	{}
-E	DEFINES	Module	"bcrypt-elixir.lib.bcrypt.base_ex"	Function	"bcrypt-elixir.lib.bcrypt.base_ex.load_nif"	{}
 E	DEFINES	Module	"bcrypt-elixir.lib.bcrypt.stats_ex"	Class	"bcrypt-elixir.lib.bcrypt.stats_ex.Bcrypt.Stats"	{}
-E	DEFINES	Module	"bcrypt-elixir.lib.bcrypt.stats_ex"	Function	"bcrypt-elixir.lib.bcrypt.stats_ex.format_result"	{}
-E	DEFINES	Module	"bcrypt-elixir.lib.bcrypt.stats_ex"	Function	"bcrypt-elixir.lib.bcrypt.stats_ex.format_time"	{}
-E	DEFINES	Module	"bcrypt-elixir.lib.bcrypt.stats_ex"	Function	"bcrypt-elixir.lib.bcrypt.stats_ex.report"	{}
 E	DEFINES	Module	"bcrypt-elixir.lib.bcrypt_ex"	Class	"bcrypt-elixir.lib.bcrypt_ex.Bcrypt"	{}
-E	DEFINES	Module	"bcrypt-elixir.lib.bcrypt_ex"	Function	"bcrypt-elixir.lib.bcrypt_ex.handle_verify"	{}
-E	DEFINES	Module	"bcrypt-elixir.lib.bcrypt_ex"	Function	"bcrypt-elixir.lib.bcrypt_ex.hash_pwd_salt"	{}
-E	DEFINES	Module	"bcrypt-elixir.lib.bcrypt_ex"	Function	"bcrypt-elixir.lib.bcrypt_ex.no_user_verify"	{}
-E	DEFINES	Module	"bcrypt-elixir.lib.bcrypt_ex"	Function	"bcrypt-elixir.lib.bcrypt_ex.verify_pass"	{}
 E	DEFINES	Module	"bcrypt-elixir.mix_exs"	Class	"bcrypt-elixir.mix_exs.BcryptElixir.Mixfile"	{}
-E	DEFINES	Module	"bcrypt-elixir.mix_exs"	Function	"bcrypt-elixir.mix_exs.application"	{}
-E	DEFINES	Module	"bcrypt-elixir.mix_exs"	Function	"bcrypt-elixir.mix_exs.deps"	{}
-E	DEFINES	Module	"bcrypt-elixir.mix_exs"	Function	"bcrypt-elixir.mix_exs.docs"	{}
-E	DEFINES	Module	"bcrypt-elixir.mix_exs"	Function	"bcrypt-elixir.mix_exs.package"	{}
-E	DEFINES	Module	"bcrypt-elixir.mix_exs"	Function	"bcrypt-elixir.mix_exs.project"	{}
 E	DEFINES	Module	"bcrypt-elixir.test.base_test_exs"	Class	"bcrypt-elixir.test.base_test_exs.Bcrypt.BaseTest"	{}
-E	DEFINES	Module	"bcrypt-elixir.test.base_test_exs"	Function	"bcrypt-elixir.test.base_test_exs.check_vectors"	{}
 E	DEFINES	Module	"bcrypt-elixir.test.bcrypt_test_exs"	Class	"bcrypt-elixir.test.bcrypt_test_exs.BcryptTest"	{}
 E	DEFINES	Module	"bcrypt-elixir.test.stats_test_exs"	Class	"bcrypt-elixir.test.stats_test_exs.Bcrypt.StatsTest"	{}
 E	IMPORTS	Module	"bcrypt-elixir.c_src.bcrypt_nif"	ExternalModule	"std.ctype.h"	{"alias":"ctype","col":0,"end_col":0,"end_line":56,"imported_name":"ctype.h","line":55}
@@ -169,15 +169,15 @@ E	IMPORTS	Module	"bcrypt-elixir.c_src.blf"	ExternalModule	"std.stdint.h"	{"alias
 E	IMPORTS	Module	"bcrypt-elixir.c_src.blowfish"	ExternalModule	"std.stdio.h"	{"alias":"stdio","col":0,"end_col":0,"end_line":41,"imported_name":"stdio.h","line":40}
 E	IMPORTS	Module	"bcrypt-elixir.c_src.blowfish"	ExternalModule	"std.string.h"	{"alias":"string","col":0,"end_col":0,"end_line":42,"imported_name":"string.h","line":41}
 E	IMPORTS	Module	"bcrypt-elixir.c_src.blowfish"	Module	"bcrypt-elixir.c_src.blf"	{"alias":"blf","col":0,"end_col":0,"end_line":45,"imported_name":"blf.h","line":44}
-E	IMPORTS	Module	"bcrypt-elixir.lib.bcrypt.stats_ex"	ExternalModule	"Bcrypt.Base"	{}
-E	IMPORTS	Module	"bcrypt-elixir.lib.bcrypt_ex"	ExternalModule	"Bcrypt.Base"	{}
+E	IMPORTS	Module	"bcrypt-elixir.lib.bcrypt.stats_ex"	Module	"bcrypt-elixir.lib.bcrypt.base_ex"	{"alias":"Base","col":2,"end_col":19,"end_line":26,"imported_name":"Base","line":26}
+E	IMPORTS	Module	"bcrypt-elixir.lib.bcrypt_ex"	Module	"bcrypt-elixir.lib.bcrypt.base_ex"	{"alias":"Base","col":2,"end_col":19,"end_line":61,"imported_name":"Base","line":61}
 E	IMPORTS	Module	"bcrypt-elixir.mix_exs"	ExternalModule	"Mix.Project"	{}
-E	IMPORTS	Module	"bcrypt-elixir.test.base_test_exs"	ExternalModule	"Bcrypt.Base"	{}
 E	IMPORTS	Module	"bcrypt-elixir.test.base_test_exs"	ExternalModule	"ExUnit.Case"	{}
+E	IMPORTS	Module	"bcrypt-elixir.test.base_test_exs"	Module	"bcrypt-elixir.lib.bcrypt.base_ex"	{"alias":"Base","col":2,"end_col":19,"end_line":4,"imported_name":"Base","line":4}
 E	IMPORTS	Module	"bcrypt-elixir.test.bcrypt_test_exs"	ExternalModule	"ExUnit.Case"	{}
-E	IMPORTS	Module	"bcrypt-elixir.test.stats_test_exs"	ExternalModule	"Bcrypt.Stats"	{}
 E	IMPORTS	Module	"bcrypt-elixir.test.stats_test_exs"	ExternalModule	"ExUnit.CaptureIO"	{}
 E	IMPORTS	Module	"bcrypt-elixir.test.stats_test_exs"	ExternalModule	"ExUnit.Case"	{}
+E	IMPORTS	Module	"bcrypt-elixir.test.stats_test_exs"	Module	"bcrypt-elixir.lib.bcrypt.stats_ex"	{"alias":"Stats","col":2,"end_col":20,"end_line":5,"imported_name":"Stats","line":5}
 E	REFERENCES	Module	"bcrypt-elixir.c_src.bcrypt_nif"	Function	"bcrypt-elixir.c_src.bcrypt_nif.bcrypt_checkpass_nif"	{"col":22,"end_col":42,"end_line":401,"line":401,"resolution":"exact"}
 E	REFERENCES	Module	"bcrypt-elixir.c_src.bcrypt_nif"	Function	"bcrypt-elixir.c_src.bcrypt_nif.bcrypt_gensalt_nif"	{"col":20,"end_col":38,"end_line":399,"line":399,"resolution":"exact"}
 E	REFERENCES	Module	"bcrypt-elixir.c_src.bcrypt_nif"	Function	"bcrypt-elixir.c_src.bcrypt_nif.bcrypt_hash_nif"	{"col":17,"end_col":32,"end_line":400,"line":400,"resolution":"exact"}
@@ -189,8 +189,6 @@ N	Class	"bcrypt-elixir.mix_exs.BcryptElixir.Mixfile"	{"absolute_path":"<root>/mi
 N	Class	"bcrypt-elixir.test.base_test_exs.Bcrypt.BaseTest"	{"absolute_path":"<root>/test/base_test.exs","decorators":[],"end_line":212,"is_exported":true,"modifiers":[],"name":"Bcrypt.BaseTest","path":"test/base_test.exs","start_line":1}
 N	Class	"bcrypt-elixir.test.bcrypt_test_exs.BcryptTest"	{"absolute_path":"<root>/test/bcrypt_test.exs","decorators":[],"end_line":10,"is_exported":true,"modifiers":[],"name":"BcryptTest","path":"test/bcrypt_test.exs","start_line":1}
 N	Class	"bcrypt-elixir.test.stats_test_exs.Bcrypt.StatsTest"	{"absolute_path":"<root>/test/stats_test.exs","decorators":[],"end_line":20,"is_exported":true,"modifiers":[],"name":"Bcrypt.StatsTest","path":"test/stats_test.exs","start_line":1}
-N	ExternalModule	"Bcrypt.Base"	{"name":"Bcrypt.Base","path":"Bcrypt.Base"}
-N	ExternalModule	"Bcrypt.Stats"	{"name":"Bcrypt.Stats","path":"Bcrypt.Stats"}
 N	ExternalModule	"ExUnit.CaptureIO"	{"name":"ExUnit.CaptureIO","path":"ExUnit.CaptureIO"}
 N	ExternalModule	"ExUnit.Case"	{"name":"ExUnit.Case","path":"ExUnit.Case"}
 N	ExternalModule	"Mix.Project"	{"name":"Mix.Project","path":"Mix.Project"}
@@ -249,27 +247,27 @@ N	Function	"bcrypt-elixir.c_src.blowfish.blf_enc"	{"absolute_path":"<root>/c_src
 N	Function	"bcrypt-elixir.c_src.blowfish.blf_key"	{"absolute_path":"<root>/c_src/blowfish.c","anchor_hash":"ah1:0ceb397b12bd7344b9af047b67de969609a9f368c63691d528ed932e55579f61","ast_branch_fingerprints":["44e8807510adb834","da8b89508d4e2fe5"],"ast_fingerprint":"78c45b495b122493","ast_fingerprint_nodes":13,"decorators":[],"end_line":493,"is_exported":true,"modifiers":["const"],"name":"blf_key","name_start_col":0,"name_start_line":485,"path":"c_src/blowfish.c","return_type":"void","start_col":0,"start_line":485}
 N	Function	"bcrypt-elixir.c_src.blowfish.main"	{"absolute_path":"<root>/c_src/blowfish.c","anchor_hash":"ah1:348c791759e8c8832219bad78384263a8ce91a7987dccd31c50cd0061443d197","ast_branch_fingerprints":["24cd862519e10feb","26e1bc592ac5055c","3734655562c8dc48","6a42bbb7807aadee","86274be359b02d52","ac55ab11cdf7738f","b5fe0aacb6e66383","d3d2a64bf6a8944c","d973ad6e447bc280","dd7ef945b7718242"],"ast_fingerprint":"1f89dc478201a894","ast_fingerprint_nodes":162,"decorators":[],"end_line":672,"is_exported":true,"modifiers":[],"name":"main","name_start_col":0,"name_start_line":640,"path":"c_src/blowfish.c","return_type":"void","start_col":0,"start_line":640}
 N	Function	"bcrypt-elixir.c_src.blowfish.report"	{"absolute_path":"<root>/c_src/blowfish.c","anchor_hash":"ah1:2fc79946dc613c833677f67c0325abfd64ab73d5c4be7fa8effba9b690fbe722","ast_branch_fingerprints":["093dbd14c1b4a5a4"],"ast_fingerprint":"fc82334df646d5e2","ast_fingerprint_nodes":36,"decorators":[],"end_line":639,"is_exported":true,"modifiers":[],"name":"report","name_start_col":0,"name_start_line":632,"path":"c_src/blowfish.c","return_type":"void","start_col":0,"start_line":632}
-N	Function	"bcrypt-elixir.lib.bcrypt.base_ex.checkpass_nif"	{"absolute_path":"<root>/lib/bcrypt/base.ex","decorators":[],"end_line":67,"is_exported":true,"modifiers":[],"name":"checkpass_nif","path":"lib/bcrypt/base.ex","start_line":67}
-N	Function	"bcrypt-elixir.lib.bcrypt.base_ex.gen_salt"	{"absolute_path":"<root>/lib/bcrypt/base.ex","decorators":[],"end_line":38,"is_exported":true,"modifiers":[],"name":"gen_salt","path":"lib/bcrypt/base.ex","start_line":36}
-N	Function	"bcrypt-elixir.lib.bcrypt.base_ex.gensalt_nif"	{"absolute_path":"<root>/lib/bcrypt/base.ex","decorators":[],"end_line":55,"is_exported":true,"modifiers":[],"name":"gensalt_nif","path":"lib/bcrypt/base.ex","start_line":55}
-N	Function	"bcrypt-elixir.lib.bcrypt.base_ex.hash"	{"absolute_path":"<root>/lib/bcrypt/base.ex","decorators":[],"end_line":76,"is_exported":true,"modifiers":[],"name":"hash","path":"lib/bcrypt/base.ex","start_line":74}
-N	Function	"bcrypt-elixir.lib.bcrypt.base_ex.hash_nif"	{"absolute_path":"<root>/lib/bcrypt/base.ex","decorators":[],"end_line":61,"is_exported":true,"modifiers":[],"name":"hash_nif","path":"lib/bcrypt/base.ex","start_line":61}
-N	Function	"bcrypt-elixir.lib.bcrypt.base_ex.hash_password"	{"absolute_path":"<root>/lib/bcrypt/base.ex","decorators":[],"end_line":45,"is_exported":true,"modifiers":[],"name":"hash_password","path":"lib/bcrypt/base.ex","start_line":43}
-N	Function	"bcrypt-elixir.lib.bcrypt.base_ex.init"	{"absolute_path":"<root>/lib/bcrypt/base.ex","decorators":[],"end_line":23,"is_exported":true,"modifiers":[],"name":"init","path":"lib/bcrypt/base.ex","start_line":9}
-N	Function	"bcrypt-elixir.lib.bcrypt.base_ex.load_nif"	{"absolute_path":"<root>/lib/bcrypt/base.ex","decorators":[],"end_line":72,"is_exported":true,"modifiers":[],"name":"load_nif","path":"lib/bcrypt/base.ex","start_line":69}
-N	Function	"bcrypt-elixir.lib.bcrypt.stats_ex.format_result"	{"absolute_path":"<root>/lib/bcrypt/stats.ex","decorators":[],"end_line":64,"is_exported":true,"modifiers":[],"name":"format_result","path":"lib/bcrypt/stats.ex","start_line":55}
-N	Function	"bcrypt-elixir.lib.bcrypt.stats_ex.format_time"	{"absolute_path":"<root>/lib/bcrypt/stats.ex","decorators":[],"end_line":68,"is_exported":true,"modifiers":[],"name":"format_time","path":"lib/bcrypt/stats.ex","start_line":66}
-N	Function	"bcrypt-elixir.lib.bcrypt.stats_ex.report"	{"absolute_path":"<root>/lib/bcrypt/stats.ex","decorators":[],"end_line":53,"is_exported":true,"modifiers":[],"name":"report","path":"lib/bcrypt/stats.ex","start_line":46}
-N	Function	"bcrypt-elixir.lib.bcrypt_ex.handle_verify"	{"absolute_path":"<root>/lib/bcrypt.ex","decorators":[],"end_line":129,"is_exported":true,"modifiers":[],"name":"handle_verify","path":"lib/bcrypt.ex","start_line":129}
-N	Function	"bcrypt-elixir.lib.bcrypt_ex.hash_pwd_salt"	{"absolute_path":"<root>/lib/bcrypt.ex","decorators":[],"end_line":94,"is_exported":true,"modifiers":[],"name":"hash_pwd_salt","path":"lib/bcrypt.ex","start_line":86}
-N	Function	"bcrypt-elixir.lib.bcrypt_ex.no_user_verify"	{"absolute_path":"<root>/lib/bcrypt.ex","decorators":[],"end_line":126,"is_exported":true,"modifiers":[],"name":"no_user_verify","path":"lib/bcrypt.ex","start_line":123}
-N	Function	"bcrypt-elixir.lib.bcrypt_ex.verify_pass"	{"absolute_path":"<root>/lib/bcrypt.ex","decorators":[],"end_line":105,"is_exported":true,"modifiers":[],"name":"verify_pass","path":"lib/bcrypt.ex","start_line":102}
-N	Function	"bcrypt-elixir.mix_exs.application"	{"absolute_path":"<root>/mix.exs","decorators":[],"end_line":32,"is_exported":true,"modifiers":[],"name":"application","path":"mix.exs","start_line":28}
-N	Function	"bcrypt-elixir.mix_exs.deps"	{"absolute_path":"<root>/mix.exs","decorators":[],"end_line":40,"is_exported":true,"modifiers":[],"name":"deps","path":"mix.exs","start_line":34}
-N	Function	"bcrypt-elixir.mix_exs.docs"	{"absolute_path":"<root>/mix.exs","decorators":[],"end_line":49,"is_exported":true,"modifiers":[],"name":"docs","path":"mix.exs","start_line":42}
-N	Function	"bcrypt-elixir.mix_exs.package"	{"absolute_path":"<root>/mix.exs","decorators":[],"end_line":61,"is_exported":true,"modifiers":[],"name":"package","path":"mix.exs","start_line":51}
-N	Function	"bcrypt-elixir.mix_exs.project"	{"absolute_path":"<root>/mix.exs","decorators":[],"end_line":26,"is_exported":true,"modifiers":[],"name":"project","path":"mix.exs","start_line":8}
-N	Function	"bcrypt-elixir.test.base_test_exs.check_vectors"	{"absolute_path":"<root>/test/base_test.exs","decorators":[],"end_line":10,"is_exported":true,"modifiers":[],"name":"check_vectors","path":"test/base_test.exs","start_line":6}
+N	Function	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base.checkpass_nif/2"	{"absolute_path":"<root>/lib/bcrypt/base.ex","decorators":[],"end_line":67,"is_exported":true,"modifiers":[],"name":"checkpass_nif","path":"lib/bcrypt/base.ex","start_line":66}
+N	Function	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base.gen_salt/2"	{"absolute_path":"<root>/lib/bcrypt/base.ex","decorators":[],"end_line":38,"is_exported":true,"modifiers":[],"name":"gen_salt","path":"lib/bcrypt/base.ex","start_line":36}
+N	Function	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base.gensalt_nif/3"	{"absolute_path":"<root>/lib/bcrypt/base.ex","decorators":[],"end_line":55,"is_exported":true,"modifiers":[],"name":"gensalt_nif","path":"lib/bcrypt/base.ex","start_line":54}
+N	Function	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base.hash/3"	{"absolute_path":"<root>/lib/bcrypt/base.ex","decorators":[],"end_line":84,"is_exported":true,"modifiers":[],"name":"hash","path":"lib/bcrypt/base.ex","start_line":74}
+N	Function	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base.hash_nif/2"	{"absolute_path":"<root>/lib/bcrypt/base.ex","decorators":[],"end_line":61,"is_exported":true,"modifiers":[],"name":"hash_nif","path":"lib/bcrypt/base.ex","start_line":60}
+N	Function	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base.hash_password/2"	{"absolute_path":"<root>/lib/bcrypt/base.ex","decorators":[],"end_line":49,"is_exported":true,"modifiers":[],"name":"hash_password","path":"lib/bcrypt/base.ex","start_line":43}
+N	Function	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base.init/0"	{"absolute_path":"<root>/lib/bcrypt/base.ex","decorators":[],"end_line":23,"is_exported":true,"modifiers":[],"name":"init","path":"lib/bcrypt/base.ex","start_line":9}
+N	Function	"bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base.load_nif/0"	{"absolute_path":"<root>/lib/bcrypt/base.ex","decorators":[],"end_line":72,"is_exported":true,"modifiers":[],"name":"load_nif","path":"lib/bcrypt/base.ex","start_line":69}
+N	Function	"bcrypt-elixir.lib.bcrypt.stats_ex.Bcrypt.Stats.format_result/3"	{"absolute_path":"<root>/lib/bcrypt/stats.ex","decorators":[],"end_line":64,"is_exported":true,"modifiers":[],"name":"format_result","path":"lib/bcrypt/stats.ex","start_line":55}
+N	Function	"bcrypt-elixir.lib.bcrypt.stats_ex.Bcrypt.Stats.format_time/1"	{"absolute_path":"<root>/lib/bcrypt/stats.ex","decorators":[],"end_line":68,"is_exported":true,"modifiers":[],"name":"format_time","path":"lib/bcrypt/stats.ex","start_line":66}
+N	Function	"bcrypt-elixir.lib.bcrypt.stats_ex.Bcrypt.Stats.report/1"	{"absolute_path":"<root>/lib/bcrypt/stats.ex","decorators":[],"end_line":53,"is_exported":true,"modifiers":[],"name":"report","path":"lib/bcrypt/stats.ex","start_line":46}
+N	Function	"bcrypt-elixir.lib.bcrypt_ex.Bcrypt.handle_verify/1"	{"absolute_path":"<root>/lib/bcrypt.ex","decorators":[],"end_line":129,"is_exported":true,"modifiers":[],"name":"handle_verify","path":"lib/bcrypt.ex","start_line":128}
+N	Function	"bcrypt-elixir.lib.bcrypt_ex.Bcrypt.hash_pwd_salt/2"	{"absolute_path":"<root>/lib/bcrypt.ex","decorators":[],"end_line":94,"is_exported":true,"modifiers":[],"name":"hash_pwd_salt","path":"lib/bcrypt.ex","start_line":86}
+N	Function	"bcrypt-elixir.lib.bcrypt_ex.Bcrypt.no_user_verify/1"	{"absolute_path":"<root>/lib/bcrypt.ex","decorators":[],"end_line":126,"is_exported":true,"modifiers":[],"name":"no_user_verify","path":"lib/bcrypt.ex","start_line":123}
+N	Function	"bcrypt-elixir.lib.bcrypt_ex.Bcrypt.verify_pass/2"	{"absolute_path":"<root>/lib/bcrypt.ex","decorators":[],"end_line":105,"is_exported":true,"modifiers":[],"name":"verify_pass","path":"lib/bcrypt.ex","start_line":102}
+N	Function	"bcrypt-elixir.mix_exs.BcryptElixir.Mixfile.application/0"	{"absolute_path":"<root>/mix.exs","decorators":[],"end_line":32,"is_exported":true,"modifiers":[],"name":"application","path":"mix.exs","start_line":28}
+N	Function	"bcrypt-elixir.mix_exs.BcryptElixir.Mixfile.deps/0"	{"absolute_path":"<root>/mix.exs","decorators":[],"end_line":40,"is_exported":true,"modifiers":[],"name":"deps","path":"mix.exs","start_line":34}
+N	Function	"bcrypt-elixir.mix_exs.BcryptElixir.Mixfile.docs/0"	{"absolute_path":"<root>/mix.exs","decorators":[],"end_line":49,"is_exported":true,"modifiers":[],"name":"docs","path":"mix.exs","start_line":42}
+N	Function	"bcrypt-elixir.mix_exs.BcryptElixir.Mixfile.package/0"	{"absolute_path":"<root>/mix.exs","decorators":[],"end_line":61,"is_exported":true,"modifiers":[],"name":"package","path":"mix.exs","start_line":51}
+N	Function	"bcrypt-elixir.mix_exs.BcryptElixir.Mixfile.project/0"	{"absolute_path":"<root>/mix.exs","decorators":[],"end_line":26,"is_exported":true,"modifiers":[],"name":"project","path":"mix.exs","start_line":8}
+N	Function	"bcrypt-elixir.test.base_test_exs.Bcrypt.BaseTest.check_vectors/1"	{"absolute_path":"<root>/test/base_test.exs","decorators":[],"end_line":10,"is_exported":true,"modifiers":[],"name":"check_vectors","path":"test/base_test.exs","start_line":6}
 N	Module	"bcrypt-elixir..formatter_exs"	{"absolute_path":"<root>/.formatter.exs","name":".formatter.exs","path":".formatter.exs"}
 N	Module	"bcrypt-elixir.CHANGELOG_md"	{"absolute_path":"<root>/CHANGELOG.md","broken_links":[],"front_matter":[],"name":"CHANGELOG.md","path":"CHANGELOG.md"}
 N	Module	"bcrypt-elixir.README_md"	{"absolute_path":"<root>/README.md","broken_links":[],"front_matter":[],"name":"README.md","path":"README.md"}
