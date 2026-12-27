@@ -31,6 +31,7 @@ from ..services import IngestorProtocol
 from ..types_defs import (
     AnnotationSpan,
     FunctionRegistryTrieProtocol,
+    NodeType,
     PendingTypeFact,
     PropertyDict,
     SiteSpan,
@@ -950,6 +951,49 @@ class TypeReferenceResolver:
             found.setdefault(qn, None)
         return self._every_part(found)
 
+    def c_pointer_alias(
+        self, written: str, module_qn: str, path: str | None
+    ) -> str | None:
+        # A bare typedef and an explicit struct tag use separate C namespaces.
+        # libclang gives the distinct alias a line suffix when they collide.
+        if (
+            not path
+            or not path.endswith(cs.C_EXTENSIONS + cs.CPP_EXTENSIONS)
+            or not written.isidentifier()
+        ):
+            return None
+        matches = [
+            qn
+            for qn in self._registry.find_ending_with(written)
+            if qn.startswith(self._prefix) and self._is_type(qn)
+        ]
+        aliases: dict[str, list[str]] = {}
+        for qn in matches:
+            tag, marker, line = qn.rpartition(cs.DUP_QN_MARKER)
+            if (
+                marker
+                and line.isdecimal()
+                and self._registry.type_kind(qn) == NodeType.TYPE
+                and self._registry.type_kind(tag)
+                in (NodeType.CLASS, NodeType.ENUM, NodeType.UNION)
+            ):
+                aliases.setdefault(tag, []).append(qn)
+        if not aliases:
+            return None
+        for candidate in self._scoped_candidates(written, module_qn):
+            if self._is_type(candidate):
+                nearby = aliases.get(candidate, [])
+                return nearby[0] if len(nearby) == 1 else None
+        # Collapse only the tag/alias pair, preserving ties across headers.
+        winner = self._nearest_unique(
+            [qn for qn in matches if qn not in aliases], module_qn
+        )
+        return (
+            winner
+            if winner and winner.rpartition(cs.DUP_QN_MARKER)[0] in aliases
+            else None
+        )
+
     def resolve_annotation(
         self,
         annotation: str,
@@ -958,6 +1002,10 @@ class TypeReferenceResolver:
         resolved_targets: frozenset[str] = frozenset(),
         requeued: bool = False,
     ) -> list[str]:
+        if not resolved_targets and (
+            alias := self.c_pointer_alias(annotation, module_qn, path)
+        ):
+            return [alias]
         # A C# annotation's type arguments decide which of two same-named
         # types it means; elsewhere the name alone is looked up, as ever.
         written: list[tuple[str, int | None]] = (
@@ -1196,6 +1244,12 @@ def _resolve_span_sites(
     requeued: bool,
 ) -> list[tuple[str, SiteSpan]]:
     raw_text, start_row, start_col = span
+    if not resolved_targets and (
+        alias := resolver.c_pointer_alias(raw_text, module_qn, path)
+    ):
+        return [
+            (alias, _span_of_slice(raw_text, start_row, start_col, 0, len(raw_text)))
+        ]
     is_csharp = path is not None and path.endswith(cs.EXT_CS)
     imports = (
         resolver.ensure_imports(module_qn)
