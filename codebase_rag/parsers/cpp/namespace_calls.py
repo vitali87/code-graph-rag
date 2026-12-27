@@ -54,6 +54,17 @@ class Lookup(NamedTuple):
     missing_scope: bool
 
 
+# What can hold a namespace outside a function.
+_NAMESPACE_CONTAINERS = frozenset(
+    {
+        cs.CppNodeType.TRANSLATION_UNIT,
+        cs.TS_CPP_DECLARATION_LIST,
+        cs.TS_CPP_LINKAGE_SPECIFICATION,
+        *cs.CPP_PREPROC_CONDITIONAL_TYPES,
+    }
+)
+
+
 def _joined(path: _Path) -> str:
     return cs.SEPARATOR_DOT.join(path)
 
@@ -98,6 +109,33 @@ def namespace_bindings(root: Node) -> tuple[NamespaceBinding, ...]:
         if binding is not None:
             found.append(binding)
     return tuple(found)
+
+
+def reachable_namespaces(root: Node) -> frozenset[str]:
+    """The namespaces whose types the file can write without a qualifier.
+
+    Those are the global one, each one the file opens with those around it,
+    and each one a using-directive brings in.
+    """
+    found: set[_Path] = {()}
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if node.type != cs.CppNodeType.NAMESPACE_DEFINITION:
+            if node.type in _NAMESPACE_CONTAINERS:
+                pending.extend(node.named_children)
+            continue
+        name = safe_decode_text(node.child_by_field_name(cs.FIELD_NAME)) or ""
+        opened = (*extract_namespace_path(node), *_split(name))
+        found.update(opened[:depth] for depth in range(1, len(opened) + 1))
+        if body := node.child_by_field_name(cs.FIELD_BODY):
+            pending.extend(body.named_children)
+    for directive in _file_bindings(root).get(None, ()):
+        # `using namespace b;` inside `a` may name `a::b` or `b`.
+        absolute = directive.target.startswith(cs.SEPARATOR_DOUBLE_COLON)
+        for depth in range(1 if absolute else len(directive.scope) + 1):
+            found.add((*directive.scope[:depth], *_split(directive.target)))
+    return frozenset(map(_joined, found))
 
 
 def _inline_namespace(node: Node, root: Node) -> NamespaceBinding | None:

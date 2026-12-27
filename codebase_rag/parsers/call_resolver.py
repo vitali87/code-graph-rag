@@ -34,6 +34,7 @@ from .cpp.namespace_calls import (
     bindings_by_name,
     namespace_bindings,
     namespace_lookup,
+    reachable_namespaces,
 )
 from .cpp.visibility import include_closure, visible_candidates
 from .csharp import utils as csharp_utils
@@ -478,6 +479,7 @@ class CallResolver:
         "_c_includers_cache",
         "_c_unit_reach_cache",
         "_cpp_headers",
+        "_cpp_namespaces",
         "rehydrated_definition_paths",
         "rust_function_modules",
         "declared_module_qns",
@@ -684,6 +686,7 @@ class CallResolver:
         self._c_includers_cache: dict[str, set[str]] | None = None
         self._c_unit_reach_cache: dict[str, frozenset[str]] = {}
         self._cpp_headers: dict[str, set[str]] = {}
+        self._cpp_namespaces: dict[str, frozenset[str]] = {}
         # {PHP module qn: {class qn: folded namespace it is declared in}},
         # read off each file's declarations on first use (issue #2466).
         self._php_class_namespaces: dict[str, dict[str, PhpClassPath]] = {}
@@ -961,9 +964,29 @@ class CallResolver:
                     if self.function_registry.get(qn.rpartition(cs.SEPARATOR_DOT)[0])
                     != cs.NodeLabel.CLASS
                 ]
-                return direct or visible
-            return visible
+                visible = direct or visible
+            return self._cpp_nameable(visible, candidate, module_qn)
         return None
+
+    def _cpp_nameable(
+        self, classes: list[str], spelling: str, module_qn: str
+    ) -> list[str]:
+        """Of several classes, those `module_qn` can name by `spelling`:
+        `FunctionCall` in `namespace frontend` is no `yul::FunctionCall`."""
+        if len(classes) < 2:
+            return classes
+        if (reachable := self._cpp_namespaces.get(module_qn)) is None:
+            root = self._cached_module_root(module_qn)
+            reachable = reachable_namespaces(root) if root else frozenset()
+            self._cpp_namespaces[module_qn] = reachable
+        paths = self.type_inference.module_qn_to_file_path
+        nameable = []
+        for class_qn in classes:
+            module = module_qn_for_entity(class_qn, paths) or ""
+            path = class_qn.removeprefix(module).removesuffix(spelling)
+            if path.strip(cs.SEPARATOR_DOT) in reachable:
+                nameable.append(class_qn)
+        return nameable or classes
 
     def _cpp_type_spellings(self, written: str, spelling: str) -> list[str]:
         # A nested class named through an alias (e.g. Table::Iterator
@@ -1141,6 +1164,7 @@ class CallResolver:
         self._c_includers_cache = None
         self._c_unit_reach_cache.clear()
         self._cpp_headers.clear()
+        self._cpp_namespaces.clear()
         self._cpp_included = None
         self._cpp_header_names.clear()
         self._cpp_macros = None

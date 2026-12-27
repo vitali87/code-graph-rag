@@ -349,3 +349,22 @@ void Version::sample() { struct State { State() {} }; State state; }
     for method in ("get", "sample"):
         own = f"Version.{method}.State"
         assert _edges_of(mock_ingestor, f"Version.{method}") == {own, f"{own}.State"}
+
+
+def test_a_macro_test_body_constructs_from_its_module(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    (temp_repo / "main.cpp").write_text(
+        "struct Scanner { explicit Scanner(int) {} };\n"
+        "BOOST_AUTO_TEST_CASE(simple)\n{\n  Scanner scanner(1);\n}\n"
+        "void real() { Scanner scanner(2); }\n",
+        encoding="utf-8",
+    )
+    run_updater(temp_repo, mock_ingestor)
+    calls = _rels(mock_ingestor, cs.RelationshipType.CALLS.value)
+    callers = {
+        source.rsplit(".", 1)[-1]
+        for source, target in calls
+        if target.endswith(".Scanner.Scanner")
+    }
+    assert callers == {"main", "real"}

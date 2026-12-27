@@ -4902,10 +4902,8 @@ class CallProcessor:
         # (no class bears its name) must not become a call target either;
         # mirror ingest's decision via the recorded locations so the two
         # passes never diverge.
-        if (
-            language == cs.SupportedLanguage.CPP
-            and cpp_utils.is_macro_invocation_artifact(func_node)
-            and self._recorded_caller(func_node, module_qn) is None
+        if language == cs.SupportedLanguage.CPP and self._is_unowned_macro_body(
+            func_node, module_qn
         ):
             return None
         func_name = cpp_utils.extract_function_name(func_node)
@@ -4915,6 +4913,12 @@ class CallProcessor:
         if not func_name and language == cs.SupportedLanguage.C:
             func_name = cpp_utils.c_macro_split_function_name(func_node)
         return func_name or None
+
+    def _is_unowned_macro_body(self, func_node: Node, module_qn: str) -> bool:
+        return (
+            cpp_utils.is_macro_invocation_artifact(func_node)
+            and self._recorded_caller(func_node, module_qn) is None
+        )
 
     @staticmethod
     def _lua_caller_func_name(func_node: Node) -> str | None:
@@ -13659,19 +13663,7 @@ class CallProcessor:
         caller_spec: tuple[str, str, str],
         module_qn: str,
     ) -> None:
-        # Lambdas attribute calls to the enclosing function. Local classes
-        # own their methods. A declaration can itself contain a lambda.
-        stack: list[Node] = list(caller_node.children)
-        while stack:
-            node = stack.pop()
-            if (
-                node.type == cs.CppNodeType.FUNCTION_DEFINITION
-                or node.type in cs.CPP_COMPOUND_TYPES
-            ):
-                continue
-            stack.extend(node.children)
-            if node.type != cs.CppNodeType.DECLARATION:
-                continue
+        for node in self._cpp_own_declarations(caller_node, module_qn):
             sites = self._cpp_stack_constructions(node)
             if not sites or not (type_name := self._cpp_declaration_type_name(node)):
                 continue
@@ -13688,6 +13680,25 @@ class CallProcessor:
                 for site in sites:
                     self._site_node = site
                     self._emit_cpp_construction_edges(caller_spec, class_qn)
+
+    def _cpp_own_declarations(
+        self, caller_node: Node, module_qn: str
+    ) -> Iterator[Node]:
+        # Lambdas attribute calls to the enclosing function. Local classes
+        # own their methods. A declaration can itself contain a lambda. The
+        # body of `BOOST_AUTO_TEST_CASE(name) { ... }` belongs to no function,
+        # so what it constructs is the module's.
+        stack: list[Node] = list(caller_node.children)
+        while stack:
+            node = stack.pop()
+            if node.type in cs.CPP_COMPOUND_TYPES or (
+                node.type == cs.CppNodeType.FUNCTION_DEFINITION
+                and not self._is_unowned_macro_body(node, module_qn)
+            ):
+                continue
+            stack.extend(node.children)
+            if node.type == cs.CppNodeType.DECLARATION:
+                yield node
 
     @staticmethod
     def _cpp_stack_constructions(node: Node) -> list[Node]:
