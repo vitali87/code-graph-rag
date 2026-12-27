@@ -24,6 +24,13 @@ TS_DART_LABEL = "label"
 # Python's `conditional_expression` node TYPE but orders operands
 # [condition, consequence, alternative], not [body, condition, alternative].
 TS_DART_LIST_LITERAL = "list_literal"
+TS_DART_SET_OR_MAP_LITERAL = "set_or_map_literal"
+TS_DART_PAIR = "pair"
+TS_DART_FUNCTION_EXPRESSION_BODY = "function_expression_body"
+TS_DART_STATIC_FINAL_DECLARATION = "static_final_declaration"
+TS_DART_IF_ELEMENT = "if_element"
+TS_DART_FOR_ELEMENT = "for_element"
+TS_DART_IF_NULL_EXPRESSION = "if_null_expression"
 # `await expr` parses as unary_expression > await_expression > chain; the
 # awaited value carries the chain's taint and handle (issue #1224).
 TS_DART_UNARY_EXPRESSION = "unary_expression"
