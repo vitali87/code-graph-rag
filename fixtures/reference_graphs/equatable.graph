@@ -1268,7 +1268,6 @@ E	REFERENCES	Method	"equatable.lib.src.equatable_mixin.EquatableMixin.hashCode"	
 E	REFERENCES	Method	"equatable.lib.src.equatable_mixin.EquatableMixin.operator_equal"	Method	"equatable.lib.src.equatable_mixin.EquatableMixin.props"	{"col":27,"end_col":32,"end_line":25,"line":25,"resolution":"exact"}
 E	REFERENCES	Method	"equatable.lib.src.equatable_mixin.EquatableMixin.toString"	Method	"equatable.lib.src.equatable_mixin.EquatableMixin.props"	{"col":43,"end_col":48,"end_line":34,"line":34,"resolution":"exact"}
 E	REFERENCES	Method	"equatable.lib.src.equatable_mixin.EquatableMixin.toString"	Method	"equatable.lib.src.equatable_mixin.EquatableMixin.stringify"	{"col":8,"end_col":17,"end_line":33,"line":33,"resolution":"exact"}
-E	REFERENCES	Module	"equatable.test.custom_list"	Method	"equatable.test.custom_list.CustomList.length"	{"col":17,"end_col":23,"end_line":148,"line":148,"resolution":"exact"}
 E	RETURNS	Method	"equatable.benchmarks.main.CollectionEquatable.CollectionEquatable"	Class	"equatable.benchmarks.main.CollectionEquatable"	{}
 E	RETURNS	Method	"equatable.benchmarks.main.PrimitiveEquatable.PrimitiveEquatable"	Class	"equatable.benchmarks.main.PrimitiveEquatable"	{}
 E	RETURNS	Method	"equatable.example.main.Credentials.Credentials"	Class	"equatable.example.main.Credentials"	{}
