@@ -14,7 +14,7 @@ from ...types_defs import (
     SimpleNameLookup,
 )
 from ..import_processor import ImportProcessor
-from .ast_analyzer import PythonAstAnalyzerMixin, scope_facts
+from .ast_analyzer import PythonAstAnalyzerMixin, case_alias_names, scope_facts
 from .definition_index import PythonDefinitionIndexes
 from .expression_analyzer import PythonExpressionAnalyzerMixin
 from .type_bounds import inline_bounds, typevar_bound
@@ -558,7 +558,7 @@ class PythonTypeInferenceEngine(
             return None
         # The declared annotation distinguishes a factory from an instance.
         annotation = self.annotated_parameter_types(scope).get(callee)
-        if not annotation:
+        if not annotation or callee in case_alias_names(scope):
             return None
         imports = self.import_processor.import_mapping
         if annotation.isidentifier():

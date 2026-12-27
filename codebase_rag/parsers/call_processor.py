@@ -10502,7 +10502,7 @@ class CallProcessor:
                 class_context, self_method
             ):
                 for variant in self._resolver.function_registry.variants(target_qn):
-                    if self._resolver.function_registry.is_static(variant) != static:
+                    if self._resolver.js_is_static_member(variant) != static:
                         continue
                     ctx.ensure_rel(
                         ctx.caller_spec,

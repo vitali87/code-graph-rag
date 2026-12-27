@@ -1450,7 +1450,8 @@ class JsTypeInferenceEngine:
     @staticmethod
     def static_member(class_body: ASTNode, member_name: str) -> tuple[bool, int | None]:
         """Whether the class declares a static `member_name` of its own, and
-        the line of its body when that member is a plain method.
+        the line of its body when that member is a plain method or a field
+        that holds a function.
 
         Any own static of the name (a field, a getter or setter too) hides
         a parent's, so a caller walking up `extends` stops at it; one with no
@@ -1467,6 +1468,9 @@ class JsTypeInferenceEngine:
                 child.type in cs.TS_ACCESSOR_KEYWORDS for child in member.children
             ):
                 return True, member.start_point[0] + 1
+            value = member.child_by_field_name(cs.FIELD_VALUE)
+            if value is not None and ut.arrow_binding_name(value) == member_name:
+                return True, value.start_point[0] + 1
             return True, None
         return declared, None
 

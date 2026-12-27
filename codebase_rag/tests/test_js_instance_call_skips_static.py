@@ -282,3 +282,39 @@ function use() { return make().run(); }
         "chain.make": {"exact"},
         "chain.Parent.run@1": {"exact"},
     }
+
+
+def test_this_calls_reach_an_arrow_field_of_the_matching_side(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """\
+class Box {
+  static run = () => {};
+  static open() { this.run(); }
+}
+class Sub extends Box { static reopen() { this.run(); } }
+abstract class Base {
+  static onClass() { this.hook(); }
+  onInstance() { this.hook(); }
+}
+class Left extends Base {
+  static hook = () => {};
+  hook() {}
+}
+class Right extends Base {
+  static hook() {}
+  hook = () => {};
+}
+"""
+    _index(temp_repo, mock_ingestor, {"arrows.ts": source})
+
+    for caller in (".open", ".reopen"):
+        assert _calls(mock_ingestor, caller) == {"arrows.Box.run": {"exact"}}
+    assert set(_calls(mock_ingestor, ".onClass")) == {
+        "arrows.Left.hook",
+        "arrows.Right.hook",
+    }
+    assert set(_calls(mock_ingestor, ".onInstance")) == {
+        "arrows.Left.hook@12",
+        "arrows.Right.hook@16",
+    }

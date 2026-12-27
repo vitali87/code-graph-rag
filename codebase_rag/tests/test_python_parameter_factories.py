@@ -61,6 +61,12 @@ def rebound(make: MakeClient, other):
     c = make()
     c.send("x")
 
+def aliased(make: MakeClient, other):
+    match other:
+        case _ as make:
+            c = make()
+            c.send("x")
+
 def ambiguous(make: Ambiguous):
     c = make()
     c.send("x")
@@ -79,7 +85,7 @@ def unrelated(make: custom.Callable[..., RequestClient]):
         assert types(name).get("c") == CLIENT, name
         assert calls[name][f"{CLIENT}.send"] == cs.EdgeResolution.EXACT
         assert "proj.app.Client.send" not in calls[name]
-    for name in ("rebound", "unrelated", "ordinary", "ambiguous"):
+    for name in ("rebound", "aliased", "unrelated", "ordinary", "ambiguous"):
         assert "c" not in types(name)
         assert f"{CLIENT}.send" not in calls.get(name, {})
 

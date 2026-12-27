@@ -401,6 +401,17 @@ def _case_patterns_in(scope: Node) -> Iterator[Node]:
             stack.extend(node.children)
 
 
+def case_alias_names(scope: Node) -> set[str]:
+    """The names a `case ... as t` alias binds in `scope`'s own body.
+    `scope_facts` leaves them out (see `_alias_positions`)."""
+    return {
+        name
+        for pattern in _case_patterns_in(scope)
+        for alias in _pattern_aliases(pattern)
+        if (name := safe_decode_text(alias))
+    }
+
+
 def _comprehension_last_bindings(scope: Node) -> dict[str, int]:
     """The last byte at which `scope` binds each name, for the
     comprehension pass: it runs after the assignment passes, so without

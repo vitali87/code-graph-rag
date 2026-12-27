@@ -11004,6 +11004,22 @@ class CallResolver:
             return self._js_instance_member(class_qn, method)
         return registry[method_qn], method_qn
 
+    def js_is_static_member(self, member_qn: str) -> bool:
+        """Whether a registered JS/TS class member is a static one.
+
+        A field that holds an arrow registers without its `static` keyword,
+        so the class body answers for it.
+        """
+        if self.function_registry.is_static(member_qn):
+            return True
+        owner, _, method = qn_markers.strip_dup_marker(member_qn).rpartition(
+            cs.SEPARATOR_DOT
+        )
+        if not self.type_inference.js_static_member(owner, method)[0]:
+            return False
+        target = self._js_static_member_target(owner, method)
+        return target is not None and target[1] == member_qn
+
     def _js_static_member_target(
         self, class_qn: str, method: str
     ) -> tuple[str, str] | None:
