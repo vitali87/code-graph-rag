@@ -83,6 +83,19 @@ def _pointer_declaration(statement: Node) -> tuple[int, str] | None:
     return None
 
 
+def _lambda_values(declarations: list[tuple[Node, int]]) -> dict[int, Node]:
+    """Each lambda a declarator is initialized with, by where its name ends."""
+    lambdas: dict[int, Node] = {}
+    for node, _ in declarations:
+        if node.type != cs.CppNodeType.INIT_DECLARATOR:
+            continue
+        value = node.child_by_field_name(cs.FIELD_VALUE)
+        bound = node.child_by_field_name(cs.FIELD_DECLARATOR)
+        if value is not None and value.type == cs.TS_CPP_LAMBDA_EXPRESSION and bound:
+            lambdas[bound.end_byte] = value
+    return lambdas
+
+
 class CppTypeInferenceEngine:
     # Maps local variable / parameter names to their bare C++ type name in a
     # function body, so the resolver binds a member-dispatch call
@@ -117,8 +130,9 @@ class CppTypeInferenceEngine:
             var_types[name] = type_name
         return var_types
 
-    def captured_object_types(self, node: Node) -> dict[str, str]:
-        """The enclosing callable's visible typed locals captured by a lambda."""
+    def _lambda_captures(self, node: Node) -> tuple[set[str], set[str], bool]:
+        """The names a lambda captures, those it initializes itself, and
+        whether it captures the others by default."""
         names: set[str] = set()
         initialized: set[str] = set()
         default = False
@@ -128,14 +142,15 @@ class CppTypeInferenceEngine:
             for item in group.named_children:
                 if item.type == cs.TS_CPP_LAMBDA_DEFAULT_CAPTURE:
                     default = True
-                elif item.type == cs.CppNodeType.IDENTIFIER and (
-                    name := safe_decode_text(item)
-                ):
-                    names.add(name)
-                elif item.type == "lambda_capture_initializer" and (
-                    name := safe_decode_text(item.named_child(0))
-                ):
-                    initialized.add(name)
+                elif item.type == cs.CppNodeType.IDENTIFIER:
+                    names.add(safe_decode_text(item) or "")
+                elif item.type == "lambda_capture_initializer":
+                    initialized.add(safe_decode_text(item.named_child(0)) or "")
+        return names - {""}, initialized - {""}, default
+
+    def captured_object_types(self, node: Node) -> dict[str, str]:
+        """The enclosing callable's visible typed locals captured by a lambda."""
+        names, initialized, default = self._lambda_captures(node)
         if not names and not default:
             return {}
         owner = node.parent
@@ -146,6 +161,14 @@ class CppTypeInferenceEngine:
             owner = owner.parent
         if owner is None:
             return {}
+        return {
+            name: type_name
+            for name, type_name in self._types_at(owner, node.start_byte).items()
+            if name not in initialized and (default or name in names)
+        }
+
+    def _types_at(self, owner: Node, point: int) -> dict[str, str]:
+        """The typed names a lambda written at `point` in `owner` can see."""
         # What an enclosing lambda captured is visible here too, unless one of
         # its own declarations hides the name.
         visible = (
@@ -164,15 +187,11 @@ class CppTypeInferenceEngine:
             name for name, _ in typed
         )
         for start, end, name, _ in scopes:
-            if start <= node.start_byte < end:
+            if start <= point < end:
                 visible.pop(name, None)
                 if name in declared and name not in untyped:
                     visible[name] = declared[name]
-        return {
-            name: type_name
-            for name, type_name in visible.items()
-            if name not in initialized and (default or name in names)
-        }
+        return visible
 
     def build_indirection_map(self, caller_node: Node) -> dict[str, int]:
         # The type map strips `*` and `[]` so `p->m()` dispatches on the
@@ -492,55 +511,57 @@ class CppTypeInferenceEngine:
         can hide the lambda, and the lambda can hide an outer function.
         """
         declarations = _scope_declarations(caller.child_by_field_name(cs.FIELD_BODY))
-        lambdas: dict[int, Node] = {}
-        for node, _ in declarations:
-            if node.type != cs.CppNodeType.INIT_DECLARATOR:
-                continue
-            value = node.child_by_field_name(cs.FIELD_VALUE)
-            bound = node.child_by_field_name(cs.FIELD_DECLARATOR)
-            if (
-                value is not None
-                and value.type == cs.TS_CPP_LAMBDA_EXPRESSION
-                and bound
-            ):
-                lambdas[bound.end_byte] = value
+        lambdas = _lambda_values(declarations)
         if not lambdas:
             return {}
-        windows = list(self._declared_names(declarations))
+        windows = [
+            (start, end, name)
+            for start, end, name, _ in self._declared_names(declarations)
+        ]
         for node, end in declarations:
             if node.type == cs.TS_CPP_FOR_RANGE_LOOP:
-                declarator = node.child_by_field_name(cs.FIELD_DECLARATOR)
-                body = node.child_by_field_name(cs.FIELD_BODY)
-                if declarator and body and (name := self._declarator_name(declarator)):
-                    windows.append((body.start_byte, body.end_byte, name, False))
-            elif node.type == cs.CppNodeType.STRUCTURED_BINDING_DECLARATOR:
-                for part in node.named_children:
-                    if part.type == cs.CppNodeType.IDENTIFIER and (
-                        name := safe_decode_text(part)
-                    ):
-                        windows.append((node.end_byte, end, name, False))
-            elif node.type == cs.TS_CPP_USING_DECLARATION:
-                for part in node.named_children:
-                    if name := safe_decode_text(
-                        part.child_by_field_name(cs.FIELD_NAME)
-                    ):
-                        windows.append((node.end_byte, end, name, False))
-            elif node.type in _TYPE_ALIAS_DECLARATIONS:
-                named = node.child_by_field_name(cs.FIELD_NAME)
-                for part in (
-                    *([named] if named else ()),
-                    *node.children_by_field_name(cs.FIELD_DECLARATOR),
-                ):
-                    if name := self._alias_name(part):
-                        windows.append((node.end_byte, end, name, False))
+                windows.extend(self._loop_variable(node))
+            else:
+                windows.extend(
+                    (node.end_byte, end, name) for name in self._other_names(node)
+                )
         result: dict[str, list[tuple[int, int, Node | None]]] = {
-            name: [] for start, _, name, _ in windows if start in lambdas
+            name: [] for start, _, name in windows if start in lambdas
         }
-        for start, end, name, _ in windows:
+        for start, end, name in windows:
             if name in result:
                 result[name].append((start, end, lambdas.get(start)))
         self._end_at_writes(declarations, result)
         return result
+
+    def _loop_variable(self, loop: Node) -> Iterator[tuple[int, int, str]]:
+        declarator = loop.child_by_field_name(cs.FIELD_DECLARATOR)
+        body = loop.child_by_field_name(cs.FIELD_BODY)
+        if declarator and body and (name := self._declarator_name(declarator)):
+            yield body.start_byte, body.end_byte, name
+
+    def _other_names(self, node: Node) -> Iterator[str]:
+        """The names a structured binding, a `using` or an alias declares."""
+        if node.type == cs.CppNodeType.STRUCTURED_BINDING_DECLARATOR:
+            names = [
+                safe_decode_text(part)
+                for part in node.named_children
+                if part.type == cs.CppNodeType.IDENTIFIER
+            ]
+        elif node.type == cs.TS_CPP_USING_DECLARATION:
+            names = [
+                safe_decode_text(part.child_by_field_name(cs.FIELD_NAME))
+                for part in node.named_children
+            ]
+        elif node.type in _TYPE_ALIAS_DECLARATIONS:
+            named = node.child_by_field_name(cs.FIELD_NAME)
+            parts = node.children_by_field_name(cs.FIELD_DECLARATOR)
+            names = [
+                self._alias_name(part) for part in ([named] if named else []) + parts
+            ]
+        else:
+            return
+        yield from filter(None, names)
 
     @staticmethod
     def _end_at_writes(

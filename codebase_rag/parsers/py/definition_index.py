@@ -128,25 +128,30 @@ class PythonDefinitionIndex:
             elif statement.type in cs.PY_STATEMENT_CONTAINERS:
                 pending.extend(statement.named_children)
             elif statement.type == cs.TS_PY_EXPRESSION_STATEMENT:
-                assignment = statement.named_child(0)
-                if assignment is None or assignment.type not in (
-                    cs.TS_PY_ASSIGNMENT,
-                    cs.TS_PY_AUGMENTED_ASSIGNMENT,
-                ):
-                    continue
-                left = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
-                if left is None or left.type != cs.TS_PY_IDENTIFIER:
-                    continue
-                if target := safe_decode_text(left):
-                    aliases[target] = (
-                        assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
-                        if target not in aliases
-                        and statement.parent == self._root
-                        and assignment.type == cs.TS_PY_ASSIGNMENT
-                        else None
-                    )
+                self._bind_assignment(statement, aliases)
         self._aliases = aliases
         return aliases
+
+    def _bind_assignment(
+        self, statement: Node, aliases: dict[str, Node | None]
+    ) -> None:
+        assignment = statement.named_child(0)
+        if assignment is None or assignment.type not in (
+            cs.TS_PY_ASSIGNMENT,
+            cs.TS_PY_AUGMENTED_ASSIGNMENT,
+        ):
+            return
+        left = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
+        if left is None or left.type != cs.TS_PY_IDENTIFIER:
+            return
+        if target := safe_decode_text(left):
+            aliases[target] = (
+                assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
+                if target not in aliases
+                and statement.parent == self._root
+                and assignment.type == cs.TS_PY_ASSIGNMENT
+                else None
+            )
 
     def _classes_named(self, name: str, class_query: Query) -> list[Node]:
         if self._classes is None:

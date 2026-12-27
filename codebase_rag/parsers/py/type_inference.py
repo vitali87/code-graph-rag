@@ -499,55 +499,61 @@ class PythonTypeInferenceEngine(
         if not types:
             return
         root, inline = inline_bounds(caller)
-        imports = self.import_processor.import_mapping
-        local = imports.get(module_qn, {})
         for name, annotation in tuple(types.items()):
             if not annotation.isidentifier():
                 continue
-            owner = module_qn
             if annotation in inline:
-                bound = inline[annotation]
+                bound, owner = inline[annotation], module_qn
+            elif declared := self._typevar_bound(caller, annotation, module_qn, root):
+                bound, owner = declared
             else:
-                if self._shadows_module_name(caller, annotation):
-                    continue
-                tree = root
-                if mapped := local.get(annotation):
-                    if mapped in self.function_registry:
-                        continue
-                    owner, _, annotation = mapped.rpartition(cs.SEPARATOR_DOT)
-                    path = self.module_qn_to_file_path.get(owner)
-                    if not path or not (entry := self.ast_cache.load(path)):
-                        continue
-                    tree = entry[0]
-                definitions = self._definition_indexes(tree)
-                value = definitions.assigned_value(annotation)
-                if not value or value.type != cs.TS_PY_CALL:
-                    continue
-                bound = typevar_bound(value, imports.get(owner, {}), definitions)
-                if bound is None:
-                    continue
-            # Resolve the bound where the TypeVar was declared, even for a
-            # caller that has another class with the same name.
-            # A generic on the left of a union does not make that
-            # alternative the single class of the receiver.
-            if bound and "|" in bound:
-                bound = None
-            if bound:
-                bound = bound.strip(cs.PY_ANNOTATION_QUOTES).partition(
-                    cs.PY_ANNOTATION_ARGS_OPEN
-                )[0]
-                if bound.isidentifier():
-                    bound = imports.get(owner, {}).get(
-                        bound, f"{owner}{cs.SEPARATOR_DOT}{bound}"
-                    )
-            if bound and (target := self._indexed_class_qn(bound, owner)):
+                continue
+            if target := self._bound_class_qn(bound, owner):
                 types[name] = target
             else:
                 del types[name]
 
-    def _parameter_call_type(
-        self, call: Node, callee: str, module_qn: str
-    ) -> str | None:
+    def _typevar_bound(
+        self, caller: Node, annotation: str, module_qn: str, root: Node
+    ) -> tuple[str, str] | None:
+        """The bound of the TypeVar an annotation names, and the module that
+        declares it; None when the annotation names no TypeVar."""
+        if self._shadows_module_name(caller, annotation):
+            return None
+        imports = self.import_processor.import_mapping
+        owner = module_qn
+        if mapped := imports.get(module_qn, {}).get(annotation):
+            if mapped in self.function_registry:
+                return None
+            owner, _, annotation = mapped.rpartition(cs.SEPARATOR_DOT)
+            path = self.module_qn_to_file_path.get(owner)
+            if not path or not (entry := self.ast_cache.load(path)):
+                return None
+            root = entry[0]
+        definitions = self._definition_indexes(root)
+        value = definitions.assigned_value(annotation)
+        if not value or value.type != cs.TS_PY_CALL:
+            return None
+        bound = typevar_bound(value, imports.get(owner, {}), definitions)
+        return None if bound is None else (bound, owner)
+
+    def _bound_class_qn(self, bound: str | None, owner: str) -> str | None:
+        # Resolve the bound where the TypeVar was declared, even for a
+        # caller that has another class with the same name.
+        # A generic on the left of a union does not make that
+        # alternative the single class of the receiver.
+        if not bound or "|" in bound:
+            return None
+        bound = bound.strip(cs.PY_ANNOTATION_QUOTES).partition(
+            cs.PY_ANNOTATION_ARGS_OPEN
+        )[0]
+        if bound.isidentifier():
+            imports = self.import_processor.import_mapping.get(owner, {})
+            bound = imports.get(bound, f"{owner}{cs.SEPARATOR_DOT}{bound}")
+        return self._indexed_class_qn(bound, owner) if bound else None
+
+    def _parameter_annotation(self, call: Node, callee: str) -> tuple[Node, str] | None:
+        """The function whose parameter `callee` is, and its annotation."""
         scope = call.parent
         while scope is not None and scope.type not in cs.PY_NESTED_SCOPE_TYPES:
             scope = scope.parent
@@ -560,23 +566,38 @@ class PythonTypeInferenceEngine(
         annotation = self.annotated_parameter_types(scope).get(callee)
         if not annotation or pattern_rebinds(scope, callee):
             return None
-        imports = self.import_processor.import_mapping
+        return scope, annotation
+
+    def _aliased_annotation(
+        self, scope: Node, name: str, module_qn: str
+    ) -> tuple[str, str] | None:
+        """What the alias `name` stands for, and the module that defines it."""
+        if self._shadows_module_name(scope, name):
+            return None
+        # A result name in an alias belongs to the file defining the
+        # alias, even when the caller has a different class of that name.
+        mapped = self.import_processor.import_mapping.get(module_qn, {}).get(name)
+        if mapped:
+            module_qn, _, name = mapped.rpartition(cs.SEPARATOR_DOT)
+        path = self.module_qn_to_file_path.get(module_qn)
+        if not path or not (entry := self.ast_cache.load(path)):
+            return None
+        alias = self._definition_indexes(entry[0]).annotation_alias(name)
+        return (alias, module_qn) if alias else None
+
+    def _parameter_call_type(
+        self, call: Node, callee: str, module_qn: str
+    ) -> str | None:
+        declared = self._parameter_annotation(call, callee)
+        if declared is None:
+            return None
+        scope, annotation = declared
         if annotation.isidentifier():
-            if self._shadows_module_name(scope, annotation):
+            aliased = self._aliased_annotation(scope, annotation, module_qn)
+            if aliased is None:
                 return None
-            # A result name in an alias belongs to the file defining the
-            # alias, even when the caller has a different class of that name.
-            mapped = imports.get(module_qn, {}).get(annotation)
-            if mapped:
-                module_qn, _, annotation = mapped.rpartition(cs.SEPARATOR_DOT)
-            path = self.module_qn_to_file_path.get(module_qn)
-            if not path or not (entry := self.ast_cache.load(path)):
-                return None
-            alias = self._definition_indexes(entry[0]).annotation_alias(annotation)
-            if not alias:
-                return None
-            annotation = alias
-        bindings = imports.get(module_qn, {})
+            annotation, module_qn = aliased
+        bindings = self.import_processor.import_mapping.get(module_qn, {})
         result = factory_result(
             annotation,
             bindings,

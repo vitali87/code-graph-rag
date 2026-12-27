@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from functools import cache, lru_cache, partial
@@ -349,6 +349,23 @@ def _js_await_call(arguments: ASTNode) -> ASTNode | None:
     ):
         return call
     return None
+
+
+def _narrowed_bindings(
+    regions: list[SpanBinding], names: _ScopedNames
+) -> Iterator[SpanBinding]:
+    # The right operands of && and the body share one test. A
+    # write in an operand also invalidates the later regions.
+    for start, end, name, bound in regions:
+        writes = (write.start_byte for write, _ in names.assigned.get(name, ()))
+        stop = min((write for write in writes if start <= write < end), default=end)
+        yield start, stop, name, bound
+        # An untyped callback parameter can shadow the tested name.
+        for left, right, typed in names.spans.get(name, ()):
+            if start < left and right <= stop:
+                yield left, right, name, typed or cs.UNTYPED_SPAN_BINDING
+        if stop < end:
+            break
 
 
 class JsTypeInferenceEngine:
@@ -811,26 +828,7 @@ class JsTypeInferenceEngine:
         )
         bindings = self._scoped_spans(names)
         for regions in narrowed:
-            # The right operands of && and the body share one test. A
-            # write in an operand also invalidates the later regions.
-            for start, end, name, bound in regions:
-                stop = min(
-                    (
-                        write.start_byte
-                        for write, _ in assigned.get(name, ())
-                        if start <= write.start_byte < end
-                    ),
-                    default=end,
-                )
-                bindings.append((start, stop, name, bound))
-                # An untyped callback parameter can shadow the tested name.
-                bindings.extend(
-                    (left, right, name, typed or cs.UNTYPED_SPAN_BINDING)
-                    for left, right, typed in names.spans.get(name, ())
-                    if start < left and right <= stop
-                )
-                if stop < end:
-                    break
+            bindings.extend(_narrowed_bindings(regions, names))
         return bindings
 
     def _instanceof_bindings(self, node: ASTNode, module_qn: str) -> list[SpanBinding]:

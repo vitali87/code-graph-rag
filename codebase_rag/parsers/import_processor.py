@@ -10081,9 +10081,21 @@ class ImportProcessor:
             if import_node.type in cs.SPEC_RS_IMPORT_TYPES:
                 self._parse_rust_use_declaration(import_node, module_qn)
 
-    def _parse_rust_use_declaration(self, use_node: Node, module_qn: str) -> None:
-        imports = rs_utils.extract_use_imports(use_node)
+    def _rust_use_targets(
+        self, use_node: Node, module_qn: str
+    ) -> Iterator[tuple[str, str, str]]:
+        """Each name a declaration binds, its path as written and rewritten."""
+        # An extern crate declaration explicitly names a dependency.
+        # Only a use path can start at a same-named local module.
+        extern = use_node.type == cs.TS_RS_EXTERN_CRATE_DECLARATION
+        local_mods = frozenset() if extern else rs_utils.enclosing_mod_names(use_node)
+        for name, path in rs_utils.extract_use_imports(use_node).items():
+            resolved = self._rewrite_rust_local_use_path(path, module_qn, local_mods)
+            # Only a workspace crate supplies a module we can follow.
+            if not extern or resolved != path:
+                yield name, path, resolved
 
+    def _parse_rust_use_declaration(self, use_node: Node, module_qn: str) -> None:
         # super::/self:: are relative to the DECLARING module: a use inside
         # an inline `mod tests` block resolves against the inline-mod chain.
         # Its entries also STORE under the inline module's key: at file scope
@@ -10108,24 +10120,10 @@ class ImportProcessor:
             else module_qn
         )
         sub_scope = scope_node is not None or scope_parts != []
-        # An extern crate declaration explicitly names a dependency.
-        # Only a use path can start at a same-named local module.
-        local_mods = (
-            frozenset()
-            if use_node.type == cs.TS_RS_EXTERN_CRATE_DECLARATION
-            else rs_utils.enclosing_mod_names(use_node)
-        )
         resolved_imports: dict[str, str] = {}
-        for imported_name, full_path in imports.items():
-            resolved = self._rewrite_rust_local_use_path(
-                full_path, resolve_qn, local_mods
-            )
-            if (
-                use_node.type == cs.TS_RS_EXTERN_CRATE_DECLARATION
-                and resolved == full_path
-            ):
-                # Only a workspace crate supplies a module we can follow.
-                continue
+        for imported_name, full_path, resolved in self._rust_use_targets(
+            use_node, resolve_qn
+        ):
             if imported_name.startswith(cs.RS_SELF_MODULE_PREFIX):
                 imported_name = imported_name[len(cs.RS_SELF_MODULE_PREFIX) :]
                 # A `{self}` item binds a MODULE, which lives in Rust's type
@@ -11717,6 +11715,15 @@ class ImportProcessor:
             for prefix in prefixes
         )
 
+    def _update_lua_requires(
+        self, imports: dict[str, str], name: str, value: Node | None, module_qn: str
+    ) -> None:
+        required = self.lua_require_module(value, module_qn) if value else None
+        if required:
+            imports[name] = required
+        else:
+            imports.pop(name, None)
+
     def _record_lua_aliases(self, root: Node, module_qn: str) -> None:
         # The other module may sort later. Keep the source name and look
         # up the table it returns only after all files have been scanned.
@@ -11729,13 +11736,7 @@ class ImportProcessor:
         pending = next(writes, None)
         for key, value in lua_utils.module_members(root):
             while pending and pending[0] <= value.start_byte:
-                _, name, rhs = pending
-                if rhs is not None and (
-                    required := self.lua_require_module(rhs, module_qn)
-                ):
-                    imports[name] = required
-                else:
-                    imports.pop(name, None)
+                self._update_lua_requires(imports, pending[1], pending[2], module_qn)
                 pending = next(writes, None)
             if target := self._lua_alias_target(value, module_qn, imports):
                 # Field assignment copies the function currently stored there.

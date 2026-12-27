@@ -1458,6 +1458,42 @@ def _rust_generic_element_name(type_node: Node) -> str | None:
     return None
 
 
+def _wrapped_argument(value: Node) -> tuple[str, Node] | None:
+    """The known pointer or guard `value` constructs, and its one argument."""
+    if value.type != cs.TS_RS_CALL_EXPRESSION:
+        return None
+    func = value.child_by_field_name(cs.FIELD_FUNCTION)
+    parts = _scoped_chain_segments(func) if func else None
+    if not parts or parts[1] != cs.RS_NEW_METHOD:
+        return None
+    outer = parts[0].rsplit(cs.SEPARATOR_DOUBLE_COLON, 1)[-1]
+    if outer not in cs.RS_DEREF_WRAPPERS and outer not in cs.RS_GUARD_WRAPPERS:
+        return None
+    args = value.child_by_field_name(cs.FIELD_ARGUMENTS)
+    if args is None or args.named_child_count != 1:
+        return None
+    return outer, args.named_children[0]
+
+
+def _guarded_value_type(
+    value: Node,
+    var_types: dict[str, str],
+    constructor_return: Callable[[str, str], str | None] | None,
+) -> str | None:
+    inner = _constructed_type(value)
+    if value.type == cs.TS_IDENTIFIER:
+        return var_types.get(safe_decode_text(value) or "", inner)
+    if value.type != cs.TS_RS_CALL_EXPRESSION:
+        return inner
+    constructor = value.child_by_field_name(cs.FIELD_FUNCTION)
+    target = _scoped_chain_segments(constructor) if constructor else None
+    if not target or target[1] not in (cs.RS_NEW_METHOD, cs.RS_DEFAULT_METHOD):
+        return inner
+    # new/default can be associated functions returning another type.
+    declared = constructor_return(target[0], target[1]) if constructor_return else None
+    return declared if declared and declared != cs.RS_SELF_TYPE else target[0]
+
+
 def _constructed_guard(
     value: Node,
     var_types: dict[str, str],
@@ -1465,37 +1501,11 @@ def _constructed_guard(
 ) -> str | None:
     # Rc::new(RefCell::new(Counter::new())) retains RefCell<Counter>.
     # Only look inside the single argument of a known pointer or guard.
-    while value.type == cs.TS_RS_CALL_EXPRESSION:
-        func = value.child_by_field_name(cs.FIELD_FUNCTION)
-        parts = _scoped_chain_segments(func) if func else None
-        if not parts or parts[1] != cs.RS_NEW_METHOD:
-            return None
-        outer = parts[0].rsplit(cs.SEPARATOR_DOUBLE_COLON, 1)[-1]
-        if outer not in cs.RS_DEREF_WRAPPERS and outer not in cs.RS_GUARD_WRAPPERS:
-            return None
-        args = value.child_by_field_name(cs.FIELD_ARGUMENTS)
-        if args is None or args.named_child_count != 1:
-            return None
-        value = args.named_children[0]
-        if outer in cs.RS_DEREF_WRAPPERS:
-            continue
-        inner = _constructed_type(value)
-        if value.type == cs.TS_IDENTIFIER:
-            inner = var_types.get(safe_decode_text(value) or "", inner)
-        if value.type == cs.TS_RS_CALL_EXPRESSION:
-            constructor = value.child_by_field_name(cs.FIELD_FUNCTION)
-            target = _scoped_chain_segments(constructor) if constructor else None
-            if target and target[1] in (cs.RS_NEW_METHOD, cs.RS_DEFAULT_METHOD):
-                # new/default can be associated functions returning another type.
-                declared = (
-                    constructor_return(target[0], target[1])
-                    if constructor_return
-                    else None
-                )
-                inner = (
-                    declared if declared and declared != cs.RS_SELF_TYPE else target[0]
-                )
-        return f"{outer}<{inner}>" if inner else None
+    while wrapped := _wrapped_argument(value):
+        outer, value = wrapped
+        if outer not in cs.RS_DEREF_WRAPPERS:
+            inner = _guarded_value_type(value, var_types, constructor_return)
+            return f"{outer}<{inner}>" if inner else None
     return None
 
 
