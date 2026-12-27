@@ -895,7 +895,7 @@ class PythonVariableAnalyzerMixin(_VarBase):
                 return None
             return _container_element_type(
                 self._infer_method_call_return_type(
-                    call_text, module_qn, local_var_types
+                    call_text, module_qn, local_var_types, iterable_node
                 )
                 or self._self_method_element_type(iterable_node, module_qn)
             )

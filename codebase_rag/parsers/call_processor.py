@@ -6223,7 +6223,9 @@ class CallProcessor:
         if language == cs.SupportedLanguage.DART:
             return dart_loop_bindings(
                 caller_node, module_qn, local_var_types, self._resolver
-            ) + dart_factory_bindings(caller_node, module_qn, self._resolver)
+            ) + dart_factory_bindings(
+                caller_node, module_qn, class_context, self._resolver
+            )
         if language == cs.SupportedLanguage.RUST:
             return type_inference.collect_rust_span_bindings(
                 caller_node, module_qn, class_context

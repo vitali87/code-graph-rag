@@ -1268,6 +1268,12 @@ class CallResolver:
             return self.function_registry[method_qn], method_qn
         return self._resolve_inherited_method(class_qn, method_name)
 
+    def class_holds_member(self, class_qn: str, name: str) -> bool:
+        """Whether a class, or one it inherits from, has a member `name`."""
+        return self.function_registry.binds_non_method(class_qn, name) or (
+            self._try_resolve_method(class_qn, name) is not None
+        )
+
     def reset_resolution_caches(self) -> None:
         # The watch pass deletes EVERY CALLS edge and recomputes them
         # against re-parsed state; answers cached from the previous pass
@@ -13119,8 +13125,7 @@ class CallResolver:
         if prefix:
             if prefix not in self.import_processor.dart_import_aliases.get(library, {}):
                 return None
-            roots = self._dart_prefix_targets(prefix, library)
-            targets = sorted(self._dart_with_exposed(set(roots), list(roots), name))
+            targets = self._dart_prefix_targets(prefix, library, name)
         else:
             targets = self._dart_library_units(library)
             if not any(

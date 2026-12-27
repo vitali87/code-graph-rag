@@ -216,8 +216,10 @@ def _scoped_names(node: Node) -> tuple[Node | None, list[_Declared]]:
     return None, []
 
 
-def _hiding_spans(body: Node, loops: list[SpanBinding]) -> Iterator[SpanBinding]:
-    """The parts of the loops where another variable hides the loop's own."""
+def hiding_spans(body: Node, spans: list[SpanBinding]) -> Iterator[SpanBinding]:
+    """The parts of the spans where another variable hides the bound one."""
+    if not spans:
+        return
     stack = [body]
     while stack:
         node = stack.pop()
@@ -226,7 +228,7 @@ def _hiding_spans(body: Node, loops: list[SpanBinding]) -> Iterator[SpanBinding]
         for declared in names:
             if scope is not None and any(
                 name == declared.name and start <= node.start_byte < end
-                for start, end, name, _ in loops
+                for start, end, name, _ in spans
             ):
                 held = _owner(declared) or cs.UNTYPED_SPAN_BINDING
                 yield scope.start_byte, scope.end_byte, declared.name or "", held
@@ -256,4 +258,4 @@ def loop_bindings(
         loops.append((block.start_byte, end, name, element or cs.UNTYPED_SPAN_BINDING))
     # A block that is a loop's whole body can declare the name again: of two
     # spans of one length the first counts.
-    return [*_hiding_spans(body, loops), *loops] if loops else []
+    return [*hiding_spans(body, loops), *loops] if loops else []

@@ -3068,7 +3068,7 @@ class PythonAstAnalyzerMixin(_AstBase):
         if func_node.type == cs.TS_PY_ATTRIBUTE:
             if method_call_text := self._extract_method_call_from_attr(func_node):
                 return self._infer_method_call_return_type(
-                    method_call_text, module_qn, None
+                    method_call_text, module_qn, None, expr_node
                 )
 
         return None
