@@ -153,3 +153,39 @@ local function run() lib.run() end
         "lua",
     )
     assert _callees(calls, "main.run") == {"a.A.run": "exact"}
+
+
+def test_a_copied_field_keeps_a_function_declared_on_the_table(tmp_path: Path) -> None:
+    calls = _calls(
+        tmp_path,
+        {
+            "lib.lua": """local function second() end
+local M = {}
+function M.run() end
+function M:walk() end
+M.stop = function() end
+M.saved = M.run
+M.again = M.saved
+M.strolled = M.walk
+M.halted = M.stop
+M.run = second
+M.walk = second
+M.stop = second
+function M.inside() M.saved() end
+return M
+""",
+            "main.lua": """local lib = require("lib")
+local function run() lib.saved() end
+local function twice() lib.again() end
+local function walk() lib.strolled() end
+local function stop() lib.halted() end
+local function latest() lib.run() end
+""",
+        },
+        "lua",
+    )
+    for caller in ("main.run", "main.twice", "lib.M.inside"):
+        assert _callees(calls, caller) == {"lib.M.run": "exact"}
+    assert _callees(calls, "main.walk") == {"lib.M:walk": "exact"}
+    assert _callees(calls, "main.stop") == {"lib.M.stop": "exact"}
+    assert _callees(calls, "main.latest") == {"lib.second": "exact"}

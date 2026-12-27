@@ -11721,6 +11721,8 @@ class ImportProcessor:
         # The other module may sort later. Keep the source name and look
         # up the table it returns only after all files have been scanned.
         aliases: dict[str, LuaMemberAlias] = {}
+        # The fields that hold a function written at that field.
+        declared: set[str] = set()
         # A require inside a function never redirects a chunk-level copy.
         imports: dict[str, str] = {}
         writes = lua_utils.chunk_writes(root)
@@ -11737,11 +11739,19 @@ class ImportProcessor:
                 pending = next(writes, None)
             if target := self._lua_alias_target(value, module_qn, imports):
                 # Field assignment copies the function currently stored there.
-                aliases[key] = (
-                    target if target.imported else aliases.get(target.name, target)
-                )
+                if not target.imported:
+                    target = aliases.get(
+                        target.name,
+                        target._replace(declared=target.name in declared),
+                    )
+                aliases[key] = target
+                declared.discard(key)
+                continue
+            aliases.pop(key, None)
+            if value.type in cs.SPEC_LUA_FUNCTION_TYPES:
+                declared.add(key)
             else:
-                aliases.pop(key, None)
+                declared.discard(key)
         if aliases:
             self.lua_member_aliases[module_qn] = aliases
 
