@@ -108,3 +108,46 @@ def test_nested_type_or_field(temp_repo: Path, caller: str, targets: set[str]) -
             props = edge.args[3] if len(edge.args) > 3 else edge.kwargs["properties"]
             calls.add((target, props[cs.KEY_RESOLUTION]))
     assert calls == {(target, "exact") for target in targets}
+
+
+def test_a_member_type_comes_ahead_of_an_imported_namesake(temp_repo: Path) -> None:
+    files = {
+        "api/Outer.java": """package api;
+public class Outer { public static class Inner { public void run() {} } }
+""",
+        "api/Step.java": "package api; public class Step { public void end() {} }\n",
+        "app/App.java": """package app;
+import api.Outer;
+import api.Step;
+public class App {
+  static class Outer { static class Inner { void run() {} } }
+  static class Step { Step next() { return this; } void end() {} }
+  Outer.Inner held;
+  void param(Outer.Inner x) { x.run(); }
+  void local() { Outer.Inner y = null; y.run(); }
+  void field() { held.run(); }
+  void loop(java.util.List<Outer.Inner> xs) { for (Outer.Inner z : xs) z.run(); }
+  void chain(App.Step s) { s.next().end(); }
+}
+""",
+    }
+    for filename, source in files.items():
+        dest = temp_repo / filename
+        dest.parent.mkdir(exist_ok=True)
+        dest.write_text(source, encoding="utf-8")
+    mock = MagicMock()
+    create_and_run_updater(temp_repo, mock, skip_if_missing="java")
+    app = f"{temp_repo.name}.app.App.App"
+    calls = {
+        (edge.args[0][2].removeprefix(f"{app}.").split("(")[0], edge.args[2][2])
+        for edge in get_relationships(mock, cs.RelationshipType.CALLS)
+    }
+    run = f"{app}.Outer.Inner.run()"
+    assert calls == {
+        ("param", run),
+        ("local", run),
+        ("field", run),
+        ("loop", run),
+        ("chain", f"{app}.Step.next()"),
+        ("chain", f"{app}.Step.end()"),
+    }

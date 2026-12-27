@@ -2075,7 +2075,9 @@ class JavaMethodResolverMixin:
         if (type_node := chosen.child_by_field_name(cs.KEY_TYPE)) and (
             return_type := safe_decode_text(type_node)
         ):
-            return self._resolve_java_type_name(return_type, module_qn)
+            # A member type of the classes around the declaration comes ahead
+            # of an import of the same name.
+            return self._resolve_java_type_name(return_type, module_qn, type_node)
         return None
 
     def _heuristic_method_return_type(self, method_call: str) -> str | None:

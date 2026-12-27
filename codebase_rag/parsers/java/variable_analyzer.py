@@ -405,7 +405,10 @@ class JavaVariableAnalyzerMixin:
             own_fields = _declared_fields(containing)
         else:
             own_fields = ()
-        self._add_declared_field_spans(own_fields, names, span, module_qn, bindings)
+        class_body = containing and containing.child_by_field_name(cs.FIELD_BODY)
+        self._add_declared_field_spans(
+            own_fields, names, span, module_qn, bindings, class_body
+        )
         if len(bindings) == len(names):
             return bindings
         captures: dict[str, str] = {}
@@ -414,7 +417,12 @@ class JavaVariableAnalyzerMixin:
             return bindings
         if is_anon and containing:
             self._add_declared_field_spans(
-                _declared_fields(containing), names, span, module_qn, bindings
+                _declared_fields(containing),
+                names,
+                span,
+                module_qn,
+                bindings,
+                class_body,
             )
         return bindings
 
@@ -425,6 +433,7 @@ class JavaVariableAnalyzerMixin:
         span: tuple[int, int],
         module_qn: str,
         bindings: dict[str, tuple[int, int, str]],
+        class_body: ASTNode | None,
     ) -> None:
         start, end = span
         for field_name, field_type in fields:
@@ -432,7 +441,7 @@ class JavaVariableAnalyzerMixin:
                 bindings[field_name] = (
                     start,
                     end,
-                    self._resolve_java_type_name(field_type, module_qn),
+                    self._resolve_java_type_name(field_type, module_qn, class_body),
                 )
 
     @staticmethod
@@ -760,7 +769,11 @@ class JavaVariableAnalyzerMixin:
 
         for field_name, field_type in _declared_fields(containing_class):
             this_field_ref = f"{cs.JAVA_KEYWORD_THIS}{cs.SEPARATOR_DOT}{field_name}"
-            resolved_type = self._resolve_java_type_name(field_type, module_qn)
+            resolved_type = self._resolve_java_type_name(
+                field_type,
+                module_qn,
+                containing_class.child_by_field_name(cs.FIELD_BODY),
+            )
             local_var_types[this_field_ref] = resolved_type
 
             if field_name not in local_var_types:
@@ -832,7 +845,7 @@ class JavaVariableAnalyzerMixin:
         if (var_type := safe_decode_text(type_node)) and (
             var_name := safe_decode_text(name_node)
         ):
-            resolved_type = self._resolve_java_type_name(var_type, module_qn)
+            resolved_type = self._resolve_java_type_name(var_type, module_qn, type_node)
             local_var_types[var_name] = resolved_type
             logger.debug(
                 "Enhanced for loop variable: {name} -> {type}",
@@ -896,7 +909,9 @@ class JavaVariableAnalyzerMixin:
         if not alternatives:
             return
         if len(alternatives) == 1:
-            resolved_type = self._resolve_java_type_name(alternatives[0], module_qn)
+            resolved_type = self._resolve_java_type_name(
+                alternatives[0], module_qn, param_node
+            )
             local_var_types[var_name] = resolved_type
             logger.debug(ls.JAVA_CATCH_PARAMETER, name=var_name, type=resolved_type)
             return

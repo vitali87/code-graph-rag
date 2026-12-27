@@ -406,7 +406,9 @@ class JavaTypeResolverMixin:
             if self.function_registry.get(type_name) in JAVA_TYPE_DECL_NODE_TYPES:
                 return type_name
             outer, _, member = type_name.partition(cs.SEPARATOR_DOT)
-            owner = self._instance_type_ref(outer, module_qn)
+            owner = (
+                scope is not None and self._scoped_member_type(outer, module_qn, scope)
+            ) or self._instance_type_ref(outer, module_qn)
             nested = f"{owner}{cs.SEPARATOR_DOT}{member}"
             if self.function_registry.get(nested) in JAVA_TYPE_DECL_NODE_TYPES:
                 return nested
