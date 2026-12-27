@@ -2150,10 +2150,12 @@ def _register_method_qn(
     # TypeScript keeps a type and a same-named value as two nodes (#2520).
     kind = NodeType.METHOD if language in cs.JS_TS_LANGUAGES else None
     # A Go method's natural qn is its receiver type's, which each build file
-    # declaring the method again shares (#3360 review).
+    # declaring the method again shares (#3360 review). A Rust one's is the
+    # type its impl block names, wherever the block is written (#3170).
     origin = (
         str(file_path)
-        if language == cs.SupportedLanguage.GO and file_path is not None
+        if language in (cs.SupportedLanguage.GO, cs.SupportedLanguage.RUST)
+        and file_path is not None
         else None
     )
     registered = function_registry.register_unique_qn(

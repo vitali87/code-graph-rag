@@ -10691,15 +10691,11 @@ class CallProcessor:
             ctx.is_js_ts
             and ctx.class_context
             and call_name.startswith(cs.JS_THIS_CALL_PREFIX)
-            and self._resolver.function_registry.is_abstract(
-                self._defined_qn(callee_qn)
-            )
             and self._js_this_is_class_instance(call_node)
         ):
-            # `this.m()` bound to an `abstract m()` declaration (issue #2524)
-            # runs a subclass override, never the declaration. Before the
-            # declaration had a node the call went unresolved and dispatched
-            # to those overrides; keep those edges beside the static one.
+            # `this.m()` names the class's own or inherited `m`, and runs a
+            # subclass's override where there is one: the only thing it can
+            # run when `m` is an `abstract m()` declaration (issue #2524).
             self._emit_js_this_dispatch(ctx, ctx.class_context, call_name, call_node)
 
     def _redirect_class_call(

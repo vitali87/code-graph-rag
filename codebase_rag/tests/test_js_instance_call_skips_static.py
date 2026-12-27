@@ -318,3 +318,27 @@ class Right extends Base {
         "arrows.Left.hook@12",
         "arrows.Right.hook@16",
     }
+
+
+def test_a_this_call_reaches_the_inherited_method_and_its_overrides(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """\
+class Root { static hook() {} go() {} }
+class Base extends Root {
+  static open() { this.hook(); }
+  run() { this.go(); }
+}
+class Child extends Base { static hook() {} go() {} }
+Child.open();
+"""
+    _index(temp_repo, mock_ingestor, {"over.ts": source})
+
+    assert _calls(mock_ingestor, ".open") == {
+        "over.Root.hook": {"exact"},
+        "over.Child.hook": {"exact"},
+    }
+    assert _calls(mock_ingestor, ".run") == {
+        "over.Root.go": {"exact"},
+        "over.Child.go": {"exact"},
+    }
