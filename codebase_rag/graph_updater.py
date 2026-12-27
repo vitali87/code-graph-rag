@@ -14127,9 +14127,7 @@ class GraphUpdater:
                         # Discard any captures made with the C++ query in preflight.
                         language = cs.SupportedLanguage.C
                         pre_parsed = (header, None)
-                    self._process_tree_sitter_file(
-                        filepath, language, raw, pre_parsed
-                    )
+                    self._process_tree_sitter_file(filepath, language, raw, pre_parsed)
             case FileRoute(tier=cs.FileTier.MANIFEST):
                 self.factory.definition_processor.process_dependencies(filepath)
             case FileRoute(tier=cs.FileTier.NOTEBOOK):
