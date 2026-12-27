@@ -6,13 +6,20 @@ import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
 from codebase_rag.config import git_index_path, load_ignore_patterns
 from codebase_rag.graph_query import _clean_git_env, _git_clean_worktree
+from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.services.provenance import source_state
-from codebase_rag.structural_check import CheckError, base_content, changed_since
+from codebase_rag.structural_check import (
+    CheckError,
+    base_content,
+    changed_since,
+    run_check,
+)
 
 # A `=` is allowed in a filter's name, and ends the name in `git -c`.
 _FILTER = "filter.odd=name"
@@ -277,16 +284,21 @@ def test_an_unreadable_config_answers_nothing(tmp_path: Path) -> None:
         changed_since(repo, "HEAD")
 
 
-def test_an_object_a_partial_clone_lacks_is_refused_not_fetched(
-    tmp_path: Path, ran: Path
-) -> None:
+def _partial_clone(tmp_path: Path) -> Path:
+    """A clone that holds HEAD's files and not the earlier `app.py`."""
     origin = _repo(tmp_path / "origin")
     _git(origin, "config", "uploadpack.allowFilter", "true")
     (origin / "app.py").write_bytes(b"x = 2\n")
     _git(origin, "commit", "-qam", "two")
     clone = ("clone", "-q", "--filter=blob:none", origin.as_uri(), "repo")
     _git(tmp_path, *clone)
-    repo = tmp_path / "repo"
+    return tmp_path / "repo"
+
+
+def test_an_object_a_partial_clone_lacks_is_refused_not_fetched(
+    tmp_path: Path, ran: Path
+) -> None:
+    repo = _partial_clone(tmp_path)
     fetch = f"touch '{(ran / 'fetch').as_posix()}'; git-upload-pack"
     _git(repo, "config", "remote.origin.uploadpack", fetch)
 
@@ -298,3 +310,29 @@ def test_an_object_a_partial_clone_lacks_is_refused_not_fetched(
     assert base_content(repo, "HEAD~1", "never.py") is None
     assert base_content(repo, "HEAD", "app.py") == b"x = 2\n"
     assert _names(ran) == []
+
+
+@pytest.mark.parametrize(("base", "refused"), [("HEAD~1", True), ("HEAD", False)])
+def test_a_check_refuses_a_base_it_cannot_read_before_it_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, base: str, refused: bool
+) -> None:
+    # `app.py` is as committed: git lists it without reading the base's.
+    repo = _partial_clone(tmp_path)
+    (repo / "new.py").write_bytes(b"z = 1\n")
+    written: list[list[str]] = []
+
+    class _Written(Exception):
+        pass
+
+    def reingest(_updater: object, changed: list[str], **_options: object) -> None:
+        written.append(changed)
+        raise _Written
+
+    monkeypatch.setattr(GraphUpdater, "reingest", reingest)
+    store = MagicMock()
+    store.fetch_all.return_value = []
+
+    with pytest.raises(CheckError if refused else _Written):
+        run_check(repo, base, "project", store, {}, {})
+
+    assert written == ([] if refused else [["new.py"]])

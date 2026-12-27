@@ -448,6 +448,19 @@ def base_content(repo_root: Path, base: str, path: str) -> bytes | None:
     return None
 
 
+def _is_partial_clone(repo_root: Path) -> bool:
+    command, env = project_git(
+        repo_root,
+        "config",
+        "--get-regexp",
+        r"^(extensions\.partialclone|remote\..*\.promisor)$",
+    )
+    found = subprocess.run(
+        command, cwd=repo_root, env=env, capture_output=True, check=False
+    )
+    return found.returncode == 0
+
+
 def run_check(  # NOSONAR
     repo_root: Path,
     base: str,
@@ -490,6 +503,11 @@ def run_check(  # NOSONAR
 
     changed = [p for p in normalise_paths(changed, repo_root) if indexed(p)]
     deleted = [p for p in normalise_paths(deleted, repo_root) if indexed(p)]
+    if _is_partial_clone(repo_root):
+        # The delta reads the base once the graph has moved on. One the clone
+        # lacks is refused here, or a second run would find nothing changed.
+        for path in [*changed, *deleted]:
+            base_content(repo_root, base, path)
     updater = GraphUpdater(
         ingestor=ingestor,
         repo_path=repo_root,
