@@ -99,6 +99,7 @@ status: 0
 │ Method   │ leveldb.include.leveldb.iterator.leveldb.Iterator.key                                 │ include/leveldb/iterator.h     │     64-64 │
 │ Method   │ leveldb.include.leveldb.iterator.leveldb.Iterator.status                              │ include/leveldb/iterator.h     │     73-73 │
 │ Method   │ leveldb.include.leveldb.iterator.leveldb.Iterator.value                               │ include/leveldb/iterator.h     │     70-70 │
+│ Method   │ leveldb.include.leveldb.status.leveldb.Status.Status@30                               │ include/leveldb/status.h       │   103-105 │
 │ Method   │ leveldb.include.leveldb.table.leveldb.Table.InternalGet                               │ table/table.cc                 │   214-242 │
 │ Method   │ leveldb.include.leveldb.table_builder.leveldb.TableBuilder.ChangeOptions              │ table/table_builder.cc         │     78-92 │
 │ Method   │ leveldb.include.leveldb.write_batch.leveldb.WriteBatch.Append                         │ db/write_batch.cc              │   111-113 │
@@ -217,5 +218,5 @@ status: 0
 │ Method   │ leveldb.util.env_windows.leveldb.WindowsEnv.~WindowsEnv                               │ util/env_windows.cc            │   366-371 │
 │ Function │ leveldb.util.env_windows.leveldb.background_thread                                    │ util/env_windows.cc            │   699-699 │
 └──────────┴───────────────────────────────────────────────────────────────────────────────────────┴────────────────────────────────┴───────────┘
-211 candidate(s) for review.
+212 candidate(s) for review.
 --- stderr
