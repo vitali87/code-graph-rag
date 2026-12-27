@@ -1707,3 +1707,92 @@ fn a_repeated_choice_is_still_the_guess_it_was() {
     let own = "proj.app.run.Run -CALLS-> proj.app.run.Own [exact]";
     assert_eq!(edges(&found), [by_name, own, by_name, own]);
 }
+
+#[test]
+fn a_call_stands_at_itself_after_the_functions_it_passes() {
+    // `Help` is read, and its own edge written, before the call's.
+    let found = calls(
+        "site_after_arguments",
+        &[(
+            "m.go",
+            "package m\n\
+             func Help() {}\n\
+             func Take(f func()) {}\n\
+             func Run() {\n\
+             \tTake(Help)\n\
+             }\n",
+        )],
+    );
+    assert_eq!(
+        sites(&found, "proj.m.Run"),
+        [
+            "-REFERENCES-> proj.m.Help @5:6",
+            "-CALLS-> proj.m.Take @5:1",
+        ]
+    );
+}
+
+#[test]
+fn a_definition_a_function_holds_gives_way_to_one_no_function_does() {
+    // Another language's function `T` holds the methods of a Go receiver no
+    // file declares: nearer to `Use`, and named from there only where
+    // nothing else is.
+    let found = calls_holding(
+        2,
+        "held_by_a_function",
+        &[
+            (
+                "app/run.go",
+                "package app\nfunc (T) Inner() {}\nfunc (T) Only() {}\n",
+            ),
+            (
+                "app/use.go",
+                "package app\nfunc Use(n int) {\n\tx := Unknown[n]\n\tx.Inner()\n\tx.Only()\n}\n",
+            ),
+            (
+                "lib/far/t.go",
+                "package far\ntype T struct{}\nfunc (t T) Inner() {}\n",
+            ),
+        ],
+        &SiteFacts::default(),
+        &[("proj.app.run.T", "Function")],
+    );
+    assert_eq!(
+        edges(&found),
+        [
+            "proj.app.use.Use -CALLS-> proj.lib.far.t.T.Inner [heuristic]",
+            "proj.app.use.Use -CALLS-> proj.app.run.T.Only [heuristic]",
+        ]
+    );
+}
+
+#[test]
+fn definitions_as_far_from_a_call_go_by_name() {
+    // The two of `AsFar` stand four parts from the caller, one of them by its
+    // own depth. The two of `Beside` stand together, and the first by name is
+    // another language's, listed after Go's own.
+    let found = calls_holding(
+        2,
+        "as_far",
+        &[
+            ("m/p/q/r.go", "package q\nfunc AsFar() {}\n"),
+            (
+                "a/f.go",
+                "package a\nfunc AsFar() {}\ntype B struct{}\nfunc (b B) Beside() {}\n",
+            ),
+            (
+                "m/b/c/run.go",
+                "package c\nfunc Run(n int) {\n\tAsFar()\n\tx := Unknown[n]\n\tx.Beside()\n}\n",
+            ),
+        ],
+        &SiteFacts::default(),
+        &[("proj.a.f.A.Beside", "Method")],
+    );
+    assert_eq!(
+        edges(&found),
+        [
+            "proj.m.b.c.run.Run -CALLS-> proj.a.f.AsFar [heuristic]",
+            "proj.m.b.c.run.Run -CALLS-> proj.a.f.A.Beside [heuristic]",
+        ]
+    );
+}
