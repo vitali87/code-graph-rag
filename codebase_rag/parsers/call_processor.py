@@ -16500,12 +16500,15 @@ class CallProcessor:
                 return
             res_qn = resolved[1]
         # A getter/setter pair shares a natural name and one @line
-        # suffix. Its declaration order cannot decide which accessor ran.
-        for target in registry.variants(res_qn):
-            if target != caller_qn and (
-                (access.reads and registry.is_property(target))
-                or (access.writes and registry.is_setter(target))
-            ):
+        # suffix. Its declaration order cannot decide which accessor ran,
+        # and a class can override one of the two and inherit the other.
+        targets: dict[str, None] = {}
+        if access.reads:
+            targets |= self._resolver.dart_accessors(res_qn, registry.is_property)
+        if access.writes:
+            targets |= self._resolver.dart_accessors(res_qn, registry.is_setter)
+        for target in targets:
+            if target != caller_qn:
                 self._emit_rel(
                     caller_spec,
                     cs.RelationshipType.REFERENCES,

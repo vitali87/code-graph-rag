@@ -3808,6 +3808,28 @@ class CallResolver:
             return False, None
         return True, hit
 
+    def dart_accessors(
+        self, member_qn: str, is_kind: Callable[[str], bool]
+    ) -> dict[str, None]:
+        """The accessors of one kind that `member_qn` names: the class's own
+        ones, else those of the nearest base that has any."""
+        own = [qn for qn in self.function_registry.variants(member_qn) if is_kind(qn)]
+        class_qn, _, name = member_qn.rpartition(cs.SEPARATOR_DOT)
+        if own or class_qn not in self.class_inheritance:
+            return dict.fromkeys(own)
+        name = name.partition(cs.DUP_QN_MARKER)[0]
+        for base in self._linearized_bases(class_qn, frozenset({class_qn}), {}):
+            inherited = [
+                qn
+                for qn in self.function_registry.variants(
+                    f"{base}{cs.SEPARATOR_DOT}{name}"
+                )
+                if is_kind(qn)
+            ]
+            if inherited:
+                return dict.fromkeys(inherited)
+        return {}
+
     def _linearized_method(self, class_qn: str, name: str) -> tuple[str, str] | None:
         # The first of the class's bases, in Dart's lookup order, defining
         # `name`.
@@ -5195,7 +5217,7 @@ class CallResolver:
             return None
         owners = frozenset({owner})
         names = frozenset({owner.rpartition(cs.SEPARATOR_DOT)[2]})
-        found = None
+        candidates: list[str] = []
         for qn in self.function_registry.find_ending_with(method):
             written = self.import_processor.rust_impl_trait_paths.get(qn)
             if not written or not self._rust_method_owner_matches(
@@ -5215,11 +5237,18 @@ class CallResolver:
                 and qn not in self.import_processor.rust_borrowed_trait_args
             ):
                 continue
-            if found is not None:
-                return None
-            found = qn
-        if found is None:
+            candidates.append(qn)
+        if len(candidates) > 1:
+            by_reference = rs_utils.is_borrowed(right)
+            borrowed = self.import_processor.rust_borrowed_trait_args
+            candidates = [
+                qn
+                for qn in candidates
+                if by_reference is not None and (qn in borrowed) == by_reference
+            ]
+        if len(candidates) != 1:
             return None
+        found = candidates[0]
         self.last_bound_member = found
         return (NodeType.METHOD, found)
 

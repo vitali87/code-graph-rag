@@ -424,6 +424,25 @@ def associated_call(node: Node, call_name: str) -> tuple[str, str | None, str] |
     return (name, None, item) if name and name != cs.RS_SELF_TYPE else None
 
 
+def _is_mutable_place(node: Node) -> bool:
+    """Whether what `node` names is written to, or borrowed by `&mut`."""
+    parent = node.parent
+    while parent is not None and (
+        parent.type in (cs.TS_PARENTHESIZED_EXPRESSION, cs.TS_RS_FIELD_EXPRESSION)
+        or (parent.type == cs.TS_RS_INDEX_EXPRESSION and node == parent.named_child(0))
+    ):
+        # `values[0].total = 1` writes through the indexed value.
+        node, parent = parent, parent.parent
+    if parent is None:
+        return False
+    if parent.type == cs.TS_RS_REFERENCE_EXPRESSION:
+        return any(c.type == cs.TS_RS_MUTABLE_SPECIFIER for c in parent.children)
+    return (
+        parent.type in (cs.TS_ASSIGNMENT_EXPRESSION, cs.TS_RS_COMPOUND_ASSIGNMENT)
+        and parent.child_by_field_name(cs.FIELD_LEFT) == node
+    )
+
+
 def operator_receiver(node: Node) -> tuple[str, str, str] | None:
     """A simple value operand and the std::ops trait and method it selects."""
     if node.type in (cs.TS_RS_INDEX_EXPRESSION, cs.TS_RS_UNARY_EXPRESSION):
@@ -447,14 +466,7 @@ def operator_receiver(node: Node) -> tuple[str, str, str] | None:
     ):
         return None
     if node.type == cs.TS_RS_INDEX_EXPRESSION:
-        parent = node.parent
-        mutable = (
-            parent is not None
-            and parent.type
-            in (cs.TS_ASSIGNMENT_EXPRESSION, cs.TS_RS_COMPOUND_ASSIGNMENT)
-            and parent.child_by_field_name(cs.FIELD_LEFT) == node
-        )
-        trait = cs.RS_INDEX_MUT_TRAIT if mutable else cs.RS_INDEX_TRAIT
+        trait = cs.RS_INDEX_MUT_TRAIT if _is_mutable_place(node) else cs.RS_INDEX_TRAIT
     else:
         token = node.child_by_field_name(cs.FIELD_OPERATOR) or next(
             (c for c in node.children if not c.is_named), None
@@ -638,35 +650,95 @@ def _control_pattern_binds(parent: Node, child: Node, name: str) -> bool:
 
 def path_is_local(site: Node, name: str) -> bool:
     """A local can hide a bare fn item, but only after its initializer."""
+    return local_binder(site, name) is not None
+
+
+def local_binder(site: Node, name: str) -> Node | None:
+    """The `let`, parameter or pattern scope that binds `name` at `site`."""
     if site.type != cs.TS_IDENTIFIER:
-        return False
+        return None
     child = site
     while (parent := child.parent) is not None:
         if parent.type == cs.TS_RS_BLOCK:
-            sibling = child.prev_named_sibling
-            while sibling is not None:
-                if sibling.type == cs.TS_RS_LET_DECLARATION and _pattern_binds(
-                    sibling.child_by_field_name(cs.TS_FIELD_PATTERN), name
-                ):
-                    return True
-                sibling = sibling.prev_named_sibling
+            if declaration := _earlier_let(child, name):
+                return declaration
         if _control_pattern_binds(parent, child, name):
-            return True
+            return parent
         if parent.type == cs.TS_RS_MATCH_ARM and _pattern_binds(
             parent.child_by_field_name(cs.TS_FIELD_PATTERN), name
         ):
-            return True
+            return parent
         if parent.type in (cs.TS_RS_FUNCTION_ITEM, cs.TS_RS_CLOSURE_EXPRESSION):
-            params = parent.child_by_field_name(cs.KEY_PARAMETERS)
-            if params and any(
-                _pattern_binds(p.child_by_field_name(cs.TS_FIELD_PATTERN) or p, name)
-                for p in params.named_children
-            ):
-                return True
+            if parameter := _binding_parameter(parent, name):
+                return parameter
             if parent.type == cs.TS_RS_FUNCTION_ITEM:
                 break
         child = parent
-    return False
+    return None
+
+
+def _earlier_let(statement: Node, name: str) -> Node | None:
+    sibling = statement.prev_named_sibling
+    while sibling is not None:
+        if sibling.type == cs.TS_RS_LET_DECLARATION and _pattern_binds(
+            sibling.child_by_field_name(cs.TS_FIELD_PATTERN), name
+        ):
+            return sibling
+        sibling = sibling.prev_named_sibling
+    return None
+
+
+def _binding_parameter(function: Node, name: str) -> Node | None:
+    params = function.child_by_field_name(cs.KEY_PARAMETERS)
+    return next(
+        (
+            p
+            for p in (params.named_children if params else ())
+            if _pattern_binds(p.child_by_field_name(cs.TS_FIELD_PATTERN) or p, name)
+        ),
+        None,
+    )
+
+
+def is_borrowed(value: Node | None) -> bool | None:
+    """Whether an operand is a reference; None where the source does not say."""
+    while value is not None and value.type == cs.TS_PARENTHESIZED_EXPRESSION:
+        value = next(iter(value.named_children), None)
+    if value is None:
+        return None
+    if value.type in (cs.TS_RS_REFERENCE_EXPRESSION, cs.TS_RS_STRUCT_EXPRESSION):
+        return value.type == cs.TS_RS_REFERENCE_EXPRESSION
+    if value.type == cs.TS_RS_CALL_EXPRESSION:
+        # `Total(1)` builds a value; what another function gives is not known.
+        built = safe_decode_text(value.child_by_field_name(cs.FIELD_FUNCTION)) or ""
+        name = built.rpartition(cs.SEPARATOR_DOUBLE_COLON)[2]
+        return False if name[:1].isupper() else None
+    binder = local_binder(value, safe_decode_text(value) or "")
+    # A pattern that takes a value apart changes what its names borrow.
+    if binder is None or binder.child_by_field_name(cs.TS_FIELD_PATTERN) is None:
+        return None
+    pattern = binder.child_by_field_name(cs.TS_FIELD_PATTERN)
+    if pattern is None or pattern.type != cs.TS_IDENTIFIER:
+        return None
+    if declared := binder.child_by_field_name(cs.FIELD_TYPE):
+        return _is_reference_type(declared)
+    return is_borrowed(binder.child_by_field_name(cs.FIELD_VALUE))
+
+
+def _is_reference_type(declared: Node) -> bool | None:
+    if declared.type == cs.TS_RS_REFERENCE_TYPE:
+        return True
+    name = safe_decode_text(declared)
+    scope = declared.parent
+    while scope is not None and scope.type != cs.TS_RS_FUNCTION_ITEM:
+        scope = scope.parent
+    params = scope.child_by_field_name(cs.TS_RS_TYPE_PARAMETERS) if scope else None
+    generic = params is not None and any(
+        safe_decode_text(p.child_by_field_name(cs.FIELD_NAME)) == name
+        for p in params.named_children
+    )
+    # A type parameter can stand for a reference.
+    return None if generic else False
 
 
 def rust_use_scope(node: Node) -> tuple[Node | None, list[str] | None, bool]:

@@ -279,3 +279,56 @@ def test_unchanged_rust_operators_survive_reindexing_the_caller(tmp_path: Path) 
     _touch_after_cache(root / caller, root, "//")
     _index(store, root, force=False)
     assert _indexed_calls(store) == initial
+
+
+def test_rust_compound_assignment_reads_what_the_right_operand_borrows(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    calls = _calls(
+        tmp_path / "p",
+        mock_ingestor,
+        "lib.rs",
+        TOTAL.replace("*self += &rhs;", "")
+        + """fn owned(total: &mut Total, rhs: Total) { *total += rhs; }
+fn borrowed(total: &mut Total, rhs: &Total) { *total += rhs; }
+fn built(total: &mut Total) { let x = Total(1); let y = x; *total += y; }
+fn lent(total: &mut Total, rhs: Total) { let x = &rhs; *total += x; }
+fn generic<T>(total: &mut Total, rhs: T) { *total += rhs; }
+fn made(total: &mut Total) { let x = make(); *total += x; }
+""",
+        cs.SupportedLanguage.RUST,
+    )
+    owned, borrowed = "p.lib.Total.add_assign", "p.lib.Total.add_assign@7"
+    assert calls == {
+        ("p.lib.owned", owned, "exact"),
+        ("p.lib.built", owned, "exact"),
+        ("p.lib.borrowed", borrowed, "exact"),
+        ("p.lib.lent", borrowed, "exact"),
+    }
+
+
+def test_rust_mutably_borrowed_index_calls_index_mut(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    calls = _calls(
+        tmp_path / "p",
+        mock_ingestor,
+        "lib.rs",
+        """use std::ops::{Index, IndexMut};
+pub struct Cell { pub total: u32 }
+pub struct Row(Cell);
+impl Index<usize> for Row { type Output = Cell; fn index(&self, _: usize) -> &Cell { &self.0 } }
+impl IndexMut<usize> for Row { fn index_mut(&mut self, _: usize) -> &mut Cell { &mut self.0 } }
+fn lend(mut row: Row) { let _ = &mut row[0]; }
+fn field(mut row: Row) { row[0].total = 1; }
+fn inner(mut row: Row) { let _ = &mut (row[0]).total; }
+fn read(row: Row) -> u32 { let _ = &row[0]; row[0].total }
+""",
+        cs.SupportedLanguage.RUST,
+    )
+    assert calls == {
+        ("p.lib.lend", "p.lib.Row.index_mut", "exact"),
+        ("p.lib.field", "p.lib.Row.index_mut", "exact"),
+        ("p.lib.inner", "p.lib.Row.index_mut", "exact"),
+        ("p.lib.read", "p.lib.Row.index", "exact"),
+    }

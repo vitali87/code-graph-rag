@@ -157,3 +157,26 @@ void unknown(dynamic t) { t.celsius = 1; }
             ("Child.updateItem", "Child.items", 15, "exact"),
         ]
     )
+
+
+def test_an_overridden_accessor_leaves_the_other_one_inherited(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """class Base { set value(int v) {} int get size => 0; }
+class Child extends Base {
+  int get value => 0;
+  set size(int v) {}
+  void bump() { value += 1; }
+  void grow() { size++; }
+}
+void outside(Child c) { c.value += 1; }
+"""
+    refs = _references(tmp_path, mock_ingestor, source)
+    assert {r[:2] for r in refs} == {
+        ("Child.bump", "Child.value"),
+        ("Child.bump", "Base.value"),
+        ("Child.grow", "Child.size"),
+        ("Child.grow", "Base.size"),
+        ("outside", "Child.value"),
+        ("outside", "Base.value"),
+    }
