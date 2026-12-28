@@ -24,6 +24,12 @@ from . import logs
 from .graph_dialects import DIALECT_SQLITE, available_dialects
 from .index_engine import parse_index_engine
 from .types_defs import CgrignorePatterns
+from .utils.java_build import (
+    GRADLE_GENERATED,
+    MAVEN_GENERATED,
+    generated_folders,
+    reopen_generated_folders,
+)
 from .utils.path_utils import (
     IgnoreFileRules,
     ignore_file_rules,
@@ -759,6 +765,30 @@ def _merged_patterns(
     )
 
 
+def index_exclusions(
+    repo: Path, excludes: set[str], explicit: frozenset[str] | None = None
+) -> frozenset[str]:
+    """Let the indexer's generated roots through Git's build-directory rules.
+
+    Keep the built-in prune, which only discovery can lift for an existing
+    source root. Apply the exceptions before .cgrignore and command-line
+    exclusions are added, even when the same line occurs in both.
+    """
+    outputs = (MAVEN_GENERATED[0], GRADLE_GENERATED[0])
+    build_rules = {rule for rule in excludes if any(name in rule for name in outputs)}
+    # The native reader returns already merged rules. Only recover the
+    # explicit subset when a build rule could be affected.
+    if explicit is None:
+        explicit = load_cgrignore_patterns(repo).exclude if build_rules else frozenset()
+    combined = explicit | excludes
+    relaxed = build_rules - explicit
+    if not relaxed or not (builds := generated_folders(repo)):
+        return combined
+    return (combined - relaxed) | {
+        reopen_generated_folders(rule, builds) for rule in relaxed
+    }
+
+
 class LoadedIgnoreRules(NamedTuple):
     patterns: CgrignorePatterns
     # The ignore files below the root whose rules are part of the patterns.
@@ -861,9 +891,14 @@ def _git_rules(repo_path: Path, cgr: CgrignorePatterns) -> LoadedIgnoreRules:
         dirs[:] = sorted(
             name for name in dirs if _walk_enters(name, parent, cgr.exclude, scopes)
         )
+    merged = _merged_patterns(cgr, tuple(combined), tracked)
     # Every consumer takes one immutable pair of pattern sets.
     return LoadedIgnoreRules(
-        _merged_patterns(cgr, tuple(combined), tracked), frozenset(nested_files)
+        CgrignorePatterns(
+            exclude=index_exclusions(repo_path, set(merged.exclude), cgr.exclude),
+            unignore=merged.unignore,
+        ),
+        frozenset(nested_files),
     )
 
 
