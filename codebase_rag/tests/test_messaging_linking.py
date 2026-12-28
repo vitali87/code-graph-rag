@@ -164,6 +164,43 @@ def test_single_file_replaces_only_its_own_routes(tmp_path: Path) -> None:
         assert [s["receiver"] for s in db.fetch_all(_LINKS)] == ["rabbitmq::save"] * 3
 
 
+def test_syncing_one_file_reads_the_topics_it_imports(tmp_path: Path) -> None:
+    from codebase_rag.capture import resolve_capture
+    from codebase_rag.graph_updater import GraphUpdater
+    from codebase_rag.parser_loader import load_parsers
+
+    root = tmp_path / "app"
+    files = {
+        "names.py": 'ORDERS = "orders"\n',
+        "emit.py": "from names import ORDERS\n"
+        "def send(producer, value): producer.send(ORDERS, value)\n",
+        "take.py": "from names import ORDERS\n"
+        "def listen(consumer): consumer.subscribe([ORDERS])\n",
+    }
+    query = (
+        "MATCH (f)-[s:PUBLISHES_TO|CONSUMES_FROM]->(t:Resource {kind:'TOPIC'}) "
+        "RETURN f.name AS name, t.name AS topic ORDER BY name"
+    )
+    with _db(tmp_path) as db:
+        _build(root, db, "app", "+io", files)
+        before = db.fetch_all(query)
+        assert before == [
+            {"name": "listen", "topic": "kafka::orders"},
+            {"name": "send", "topic": "kafka::orders"},
+        ]
+        (root / "emit.py").write_text(files["emit.py"] + "# touched\n")
+        parsers, queries = load_parsers()
+        GraphUpdater(
+            db,
+            root / "emit.py",
+            parsers,
+            queries,
+            project_name="app",
+            capture=resolve_capture(["+io"]),
+        ).run()
+        assert db.fetch_all(query) == before
+
+
 def test_forced_rebuild_defers_topic_cleanup_when_the_graph_is_unreadable(
     tmp_path: Path, mock_ingestor: MagicMock
 ) -> None:

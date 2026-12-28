@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from typer.testing import CliRunner
@@ -186,9 +186,7 @@ def test_drift_and_written_only(tmp_path: Path) -> None:
 async def test_mcp_tools_read_only_in_the_requested_project(tmp_path: Path) -> None:
     with _db(tmp_path) as db:
         _both(tmp_path, db)
-        tools = MCPToolsRegistry(
-            project_root=str(tmp_path / "api"), ingestor=db, cypher_gen=MagicMock()
-        )
+        tools = MCPToolsRegistry(project_root=str(tmp_path / "api"), ingestor=db)
         schemas = {s.name: s for s in tools.get_tool_schemas()}
         for name in (
             "tables",
@@ -229,9 +227,7 @@ async def test_mcp_tools_read_only_in_the_requested_project(tmp_path: Path) -> N
 async def test_missing_capture_is_not_a_clean_report(tmp_path: Path) -> None:
     with _db(tmp_path) as db:
         _build(tmp_path / "api", db, capture="")
-        tools = MCPToolsRegistry(
-            project_root=str(tmp_path / "api"), ingestor=db, cypher_gen=MagicMock()
-        )
+        tools = MCPToolsRegistry(project_root=str(tmp_path / "api"), ingestor=db)
         refusal = await tools.columns("users", project="api")
         assert isinstance(refusal, dict) and "schema" in str(refusal["error"])
     assert "+schema" in _run(
@@ -302,9 +298,7 @@ def persist():
         assert verdict(source, email).path == (source, email)
         assert verdict(source, nickname).verdict == "UNKNOWN"
         assert verdict("api.server.persist", nickname).verdict == "FOUND"
-        tools = MCPToolsRegistry(
-            project_root=str(tmp_path / "api"), ingestor=db, cypher_gen=MagicMock()
-        )
+        tools = MCPToolsRegistry(project_root=str(tmp_path / "api"), ingestor=db)
         result = await tools.flow_verdict(source, email, project="api")
         assert result["terminating_column"] == email
 

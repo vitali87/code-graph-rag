@@ -3,7 +3,6 @@
 import asyncio
 import inspect
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -19,9 +18,7 @@ from codebase_rag.workspaces import WorkspaceConfig, WorkspaceRepo
 async def test_service_selectors_and_read_only_deployment_tools(tmp_path: Path) -> None:
     with _db(tmp_path) as db:
         _stack(tmp_path, db)
-        tools = MCPToolsRegistry(
-            project_root=str(tmp_path / "infra"), ingestor=db, cypher_gen=MagicMock()
-        )
+        tools = MCPToolsRegistry(project_root=str(tmp_path / "infra"), ingestor=db)
         endpoints, _ = tools.get_tool_handler("endpoints")
         schemas = {s.name: s.inputSchema for s in tools.get_tool_schemas()}
         for name in cs.MCP_DEPLOYMENT_TOOLS:
@@ -95,7 +92,6 @@ async def test_service_cannot_route_a_read_outside_a_workspace(tmp_path: Path) -
         tools = MCPToolsRegistry(
             project_root=str(tmp_path / "infra"),
             ingestor=db,
-            cypher_gen=MagicMock(),
             workspace=workspace,
         )
         endpoints, _ = tools.get_tool_handler("endpoints")

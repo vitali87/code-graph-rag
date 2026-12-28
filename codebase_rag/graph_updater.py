@@ -7132,14 +7132,36 @@ class GraphUpdater:
             return
         from .messaging.graph import prepare
 
-        sources = (
-            self._collect_eligible_files()
-            if self._single_file
-            else self._walked_files()
-        )
+        selected = None
+        if self._single_file is not None:
+            selected = frozenset(key for _, key in self._collect_eligible_files())
         self._message_plan = prepare(
-            self.repo_path, sources, self.parsers, self.capture
+            self.repo_path,
+            self._source_fact_files(),
+            self.parsers,
+            self.capture,
+            selected,
         )
+
+    def _source_fact_files(self) -> list[tuple[Path, str]]:
+        """The files the schema and the topics are read from.
+
+        A sync of one file reads the project's others too: a migration
+        decides what a column is in all of them, and a topic can be a constant
+        of another file. Only those the graph holds, as such a sync adds no
+        file but its own.
+        """
+        if self._single_file is None:
+            return self._walked_files()
+        chosen = self._collect_eligible_files()
+        if not isinstance(self.ingestor, QueryProtocol):
+            return chosen
+        rows = self.ingestor.fetch_all(
+            cs.CYPHER_REPO_FILE_PATHS,
+            self._repo_scope_params(self.repo_path.resolve().as_posix()),
+        )
+        held = {key for _, key in chosen} | {str(row.get(cs.KEY_PATH)) for row in rows}
+        return [(path, key) for path, key in self._walked_files() if key in held]
 
     def _refresh_source_facts(self, *, force: bool = False) -> None:
         symbols = self._source_symbols
@@ -7168,13 +7190,8 @@ class GraphUpdater:
         self._go_rows.observe_node = None
         self._source_symbols = None
         self.ingestor.flush_all()
-        files = (
-            self._message_plan.paths
-            if self._message_plan
-            else self._collect_eligible_files()
-            if self._single_file
-            else self._walked_files()
-        )
+        plan = self._message_plan
+        files = plan.paths if plan else self._source_fact_files()
         if tables:
             from .database_schema.graph import index_schema
 
@@ -7202,9 +7219,8 @@ class GraphUpdater:
                 symbols,
                 load_existing=not tables and not self._is_full_build,
                 owns=self._owns,
-                single=self._single_file is not None,
                 capture=self.capture,
-                plan=self._message_plan,
+                plan=plan,
             )
             self._message_plan = None
 

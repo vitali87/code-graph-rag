@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import closing
 from pathlib import Path
 
@@ -108,9 +108,12 @@ def _collect(
     root: Path,
     files: Sequence[tuple[Path, str]],
     parsers: Mapping[cs.SupportedLanguage, Parser],
+    selected: Collection[str] | None,
     *,
     deployment: bool = False,
 ) -> tuple[list[File], Catalog]:
+    """The message facts of `selected`, or of every file, and the modules
+    their names resolve in: another file is read once one imports it."""
     result: list[File] = []
     pending: list[File] = []
     parsed: set[str] = set()
@@ -118,7 +121,10 @@ def _collect(
     with closing(ProjectFiles(root)) as reader:
         for source, path in sorted(files, key=lambda pair: pair[1]):
             suffix = source.suffix.lower()
+            chosen = selected is None or path in selected
             if suffix in _YAML:
+                if not chosen:
+                    continue
                 if deployment or source.name in ("topics.yaml", "topics.yml"):
                     file = File(path)
                     read_manifest(
@@ -136,8 +142,7 @@ def _collect(
                 continue
             file = File(path)
             result.append(file)
-            data = _source(reader, root, path)
-            if _candidate(data):
+            if chosen and _candidate(data := _source(reader, root, path)):
                 _parse(file, data, parsers)
                 parsed.add(path)
                 if file.sites or file.routes:
@@ -156,7 +161,13 @@ def _collect(
                         _parse(target, _source(reader, root, target.path), parsers)
                         parsed.add(target.path)
                     pending.append(target)
-    return [f for f in result if f.sites or f.routes or f.bindings], modules
+    facts = [
+        file
+        for file in result
+        if (selected is None or file.path in selected)
+        and (file.sites or file.routes or file.bindings)
+    ]
+    return facts, modules
 
 
 def prepare(
@@ -164,11 +175,14 @@ def prepare(
     paths: Sequence[tuple[Path, str]],
     parsers: Mapping[cs.SupportedLanguage, Parser],
     capture: CaptureSelection,
+    selected: frozenset[str] | None = None,
 ) -> Plan:
+    """What the run reads of topics in `paths`, of those `selected` alone when
+    it syncs one file."""
     files, catalog = _collect(
-        root, paths, parsers, deployment=capture.node_enabled(_N.SERVICE)
+        root, paths, parsers, selected, deployment=capture.node_enabled(_N.SERVICE)
     )
-    return Plan(root, paths, files, catalog, capture)
+    return Plan(root, paths, files, catalog, capture, selected)
 
 
 def _caller(
@@ -251,13 +265,13 @@ def index_topics(
     *,
     load_existing: bool,
     owns: Callable[[str], bool],
-    single: bool,
     capture: CaptureSelection,
     plan: Plan | None,
 ) -> None:
     plan = plan or prepare(root, paths, parsers, capture)
     files = plan.files
     catalog = plan.catalog
+    selected = plan.selected
     resolve = capture.rel_enabled(cs.RelationshipType.RESOLVES_TO)
     local = linking.bindings(files, catalog) if resolve else set()
     sites: set[linking.Address] = set()
@@ -268,13 +282,9 @@ def index_topics(
     if isinstance(graph, QueryProtocol):
         if load_existing and active:
             symbols.load(graph, project, owns)
-        if single:
+        if selected is not None:
             graph.execute_write(
-                CLEAR_PATHS,
-                {
-                    cs.KEY_PROJECT: project,
-                    "paths": [p for _, p in paths],
-                },
+                CLEAR_PATHS, {cs.KEY_PROJECT: project, "paths": sorted(selected)}
             )
         else:
             graph.execute_write(CLEAR_PROJECT, {cs.KEY_PROJECT: project})
@@ -318,12 +328,11 @@ def index_topics(
     sink.flush_all()
     if isinstance(graph, QueryProtocol):
         graph.execute_write(_ORPHANS)
-        if single:
-            changed = {path for _, path in paths}
+        if selected is not None:
             local.update(
-                rule for rule in rules.get(project, set()) if rule.path not in changed
+                rule for rule in rules.get(project, set()) if rule.path not in selected
             )
-        if active or single:
+        if active or selected is not None:
             rules[project] = local
             linking.save(graph, project, local)
         else:

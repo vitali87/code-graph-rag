@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import anyio
 import pytest
@@ -165,9 +165,7 @@ async def test_mcp_follows_the_same_edges_and_rejects_unknown_floors(
     root = tmp_path / "app"
     with _db(tmp_path) as db:
         _build(root, db, "app", "", _WALK)
-        reg = MCPToolsRegistry(
-            project_root=str(root), ingestor=db, cypher_gen=MagicMock()
-        )
+        reg = MCPToolsRegistry(project_root=str(root), ingestor=db)
         assert (await reg.callers(_RANKED, project="app"))[0][
             "heuristic_kind"
         ] == "ranked"

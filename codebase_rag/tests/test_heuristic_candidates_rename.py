@@ -1,7 +1,7 @@
 """The narrow opt-in requires evidence for each rewritten site."""
 
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from typer.testing import CliRunner
@@ -167,9 +167,7 @@ async def test_mcp_schema_accepts_only_booleans_or_unique_name(tmp_path: Path) -
     root = tmp_path / "app"
     with _db(tmp_path) as db:
         _build(root, db, "app", "", _SOURCES)
-        reg = MCPToolsRegistry(
-            project_root=str(root), ingestor=db, cypher_gen=MagicMock()
-        )
+        reg = MCPToolsRegistry(project_root=str(root), ingestor=db)
         args = {"qualified_name": _UNIQUE, "new_name": "send"}
         for value in (True, False, "unique_name"):
             assert (

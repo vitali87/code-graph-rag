@@ -29,8 +29,11 @@ class Plan:
         files: list[File],
         catalog: Catalog,
         capture: CaptureSelection,
+        selected: frozenset[str] | None = None,
     ) -> None:
         self.paths = paths
+        # The one file a sync of it replaces the messages of; None for all.
+        self.selected = selected
         self.files = files
         self.catalog = catalog
         self.flow_enabled = capture.rel_enabled(cs.RelationshipType.FLOWS_TO)
@@ -82,10 +85,13 @@ class Plan:
     def summarize(
         self,
         params: Mapping[str, list[str | None]],
-        sinks: Mapping[tuple[str, str], set[tuple[ResourceKind, str]]],
+        sinks: Mapping[tuple[str, str], set[tuple[ResourceKind, str, str, str]]],
     ) -> None:
         if self.has_handlers:
             for (owner, param), targets in sinks.items():
                 names = params.get(owner, [])
                 if param in names:
-                    self.handlers[owner, names.index(param)] = (param, targets)
+                    # A delivery says where the message goes on to, not by
+                    # which channel or HTTP method.
+                    reached = {(kind, name) for kind, name, _via, _verb in targets}
+                    self.handlers[owner, names.index(param)] = (param, reached)

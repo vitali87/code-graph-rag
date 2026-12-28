@@ -1092,7 +1092,7 @@ def callees(
         qualified_name,
         depth,
         CharColumns(repo_root),
-        min_resolution,
+        min_resolution=min_resolution,
     )
 
 

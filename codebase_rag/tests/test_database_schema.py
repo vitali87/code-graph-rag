@@ -352,3 +352,48 @@ def test_captured_schema_conforms_to_graph_audit(tmp_path: Path, mock_ingestor) 
     ]
     assert any(r[1] == "WRITES_COLUMN" for r in rels)
     assert collect_violations(nodes, rels) == []
+
+
+def _sync_one(root: Path, db: MemgraphIngestor, name: str, capture: str) -> None:
+    parsers, queries = load_parsers()
+    GraphUpdater(
+        db,
+        root / name,
+        parsers,
+        queries,
+        project_name="api",
+        capture=resolve_capture([capture]),
+    ).run()
+
+
+def _schema(db: MemgraphIngestor) -> list[list[object]]:
+    return [
+        [list(row.values()) for row in db.fetch_all(query)]
+        for query in (
+            "MATCH (:Table)-[:HAS_COLUMN]->(c:Column) RETURN c.name AS name, "
+            "c.data_type AS type ORDER BY name",
+            "MATCH (f:File)-[a:ALTERS_TABLE]->(:Table) "
+            "RETURN f.path AS path, a.op AS op ORDER BY path",
+            "MATCH (m:Class)-[:MAPS_TO]->(:Table) RETURN m.name AS model",
+            "MATCH (f)-[a:READS_COLUMN|WRITES_COLUMN]->(c:Column) "
+            "RETURN f.name AS reader, c.name AS name, type(a) AS kind "
+            "ORDER BY reader, name, kind",
+        )
+    ]
+
+
+def test_syncing_one_file_keeps_the_rest_of_the_schema(tmp_path: Path) -> None:
+    root = tmp_path / "api"
+    with _db(tmp_path) as db:
+        _build(root, db)
+        before = _schema(db)
+        assert all(before[:3])
+        (root / "users.py").write_text(_FILES["users.py"] + "\n# touched\n")
+        _sync_one(root, db, "users.py", "+schema")
+        assert _schema(db) == before
+        # A migration the graph does not hold yet is read once it is synced.
+        (root / "V11__more.sql").write_text("ALTER TABLE users ADD COLUMN a INT;")
+        (root / "V12__more.sql").write_text("ALTER TABLE users ADD COLUMN b INT;")
+        _sync_one(root, db, "V11__more.sql", "+schema")
+        names = {row[0] for row in _schema(db)[0]}
+        assert names == {"a", "code", "email", "id"}

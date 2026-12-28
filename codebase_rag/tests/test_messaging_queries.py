@@ -2,7 +2,6 @@
 
 import json
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -118,9 +117,7 @@ def test_impact_follows_local_calls_between_deliveries(tmp_path: Path) -> None:
 async def test_topic_tools_cannot_escape_their_workspace(tmp_path: Path) -> None:
     with _db(tmp_path) as db:
         _stack(tmp_path, db)
-        tools = MCPToolsRegistry(
-            project_root=str(tmp_path / "billing"), ingestor=db, cypher_gen=MagicMock()
-        )
+        tools = MCPToolsRegistry(project_root=str(tmp_path / "billing"), ingestor=db)
         assert cs.MCP_TOPIC_TOOLS <= cs.MCP_READ_ONLY_TOOLS
         assert cs.MCP_TOPIC_TOOLS <= {s.name for s in tools.get_tool_schemas()}
         assert await tools.topics(project="billing") == Topics(db.fetch_all).rows(
@@ -148,9 +145,7 @@ async def test_topic_queries_distinguish_no_capture_from_no_results(
 ) -> None:
     with _db(tmp_path) as db:
         _build(tmp_path / "billing", db, "billing", "", _BILLING)
-        tools = MCPToolsRegistry(
-            project_root=str(tmp_path / "billing"), ingestor=db, cypher_gen=MagicMock()
-        )
+        tools = MCPToolsRegistry(project_root=str(tmp_path / "billing"), ingestor=db)
         assert "error" in await tools.topics(project="billing")
     assert "+io" in _run(tmp_path, "topics", project="billing", code=2)
 
@@ -196,9 +191,7 @@ def external(message): pass
             {"emit.py": 'def send(event):\n    app.send_task("orders",args=[event])\n'},
         )
         assert waiting() == {"external"}
-        tools = MCPToolsRegistry(
-            project_root=str(tmp_path / "mail"), ingestor=db, cypher_gen=MagicMock()
-        )
+        tools = MCPToolsRegistry(project_root=str(tmp_path / "mail"), ingestor=db)
         result = await tools.dead_code(project="mail")
         assert [r["reason"] for r in result["candidates"]] == ["no publishers indexed"]
         assert db.delete_project("out")
