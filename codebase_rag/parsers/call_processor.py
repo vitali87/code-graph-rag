@@ -105,7 +105,6 @@ from .py.receiver_rebinding import (
 from .py.receiver_types import ReceiverTypes
 from .py.receiver_types import needs_flow as needs_receiver_flow
 from .py.type_inference import PythonTypeInferenceEngine
-from .py.utils import resolve_dotted_class as resolve_python_dotted_class
 from .py.variable_analyzer import python_union_members
 from .rpc_exposure import RpcProcessor
 from .rs import utils as rs_utils
@@ -9143,42 +9142,55 @@ class CallProcessor:
         )
         return ctx.py_receiver_types
 
-    def _python_written_class(self, ctx: _CallScanContext, written: str) -> str | None:
-        """The indexed class a type written in the caller's module names."""
-        imports = self._resolver.import_processor
-        registry = self._resolver.function_registry
-        if registry.get(written) == NodeType.CLASS:
-            # A field's element type can already be fully qualified.
-            return written
-        if cs.SEPARATOR_DOT in written:
-            return resolve_python_dotted_class(
-                written, ctx.module_qn, imports, registry
-            )
-        # A foreign or unbound type cannot justify an exact call to a class
-        # in another file that happens to share its short name.
-        module_imports = imports.import_mapping.get(ctx.module_qn, {})
-        resolved = self._resolver._follow_reexports(
-            module_imports.get(written, f"{ctx.module_qn}.{written}")
+    def _python_receiver_class(
+        self,
+        ctx: _CallScanContext,
+        call_node: Node,
+        receiver: Node,
+        types: dict[str, str],
+    ) -> tuple[bool, str | None]:
+        """Whether a test, a cast, a container or an imported constructor gives
+        a call's receiver a type, and the indexed class that type is."""
+        written = self._python_receiver_types(ctx).at(
+            call_node, receiver, types, self._python_binders(ctx, call_node)
         )
-        return resolved if registry.get(resolved) == NodeType.CLASS else None
+        if written:
+            if self._resolver.function_registry.get(written) == NodeType.CLASS:
+                # A field's element type can already be fully qualified.
+                return True, written
+            return True, self._resolver.python_class_at(
+                ctx.module_qn, written, ctx.caller_qn, call_node.start_byte
+            )
+        if receiver.type != cs.TS_PY_CALL:
+            return False, None
+        engine = self._resolver.type_inference.python_type_inference
+        created = engine.imported_call_type(
+            receiver,
+            ctx.module_qn,
+            types,
+            partial(
+                self._resolver.python_import_at,
+                ctx.module_qn,
+                caller_qn=ctx.caller_qn,
+                call_point=call_node.start_byte,
+            ),
+        )
+        return created is not None, created
 
     def _ingest_python_typed_receiver(
         self, ctx: _CallScanContext, node: Node, name: str, types: dict[str, str] | None
     ) -> bool:
-        """Bind a call by the type a test, a cast or a container gives its
-        receiver where it stands; whether one did."""
+        """Bind a call by the type its receiver has where it stands; whether
+        one was found."""
         function = node.child_by_field_name(cs.FIELD_FUNCTION)
         if function is None or function.type != cs.TS_PY_ATTRIBUTE:
             return False
         receiver = function.child_by_field_name(cs.FIELD_OBJECT)
         if receiver is None or receiver.type not in _PY_TYPED_RECEIVERS:
             return False
-        written = self._python_receiver_types(ctx).at(
-            node, receiver, types or {}, self._python_binders(ctx, node)
-        )
-        if not written or self._has_compiler_target(ctx, node):
+        typed, owner = self._python_receiver_class(ctx, node, receiver, types or {})
+        if not typed or self._has_compiler_target(ctx, node):
             return False
-        owner = self._python_written_class(ctx, written)
         spelled, _, method = name.rpartition(cs.SEPARATOR_DOT)
         if owner and (target := self._resolver.python_instance_method(owner, method)):
             self._resolver.last_resolution = cs.EdgeResolution.EXACT

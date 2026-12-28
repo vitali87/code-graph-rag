@@ -4890,6 +4890,39 @@ class CallResolver:
             module_qn, ()
         )
 
+    def python_import_at(
+        self, module_qn: str, name: str, caller_qn: str | None, call_point: int
+    ) -> str | None:
+        """What an import binds `name` to where a call stands. The import map
+        holds one target per name for the whole file, which may be another
+        function's own import."""
+        if not self._python_has_scoped_import(module_qn, name):
+            return self.import_processor.import_mapping.get(module_qn, {}).get(name)
+        kind, target = self._py_scope_visible_import(
+            module_qn, name, caller_qn, call_point
+        )
+        return target if kind in ("local_import", "module_import") else None
+
+    def python_class_at(
+        self, module_qn: str, written: str, caller_qn: str | None, call_point: int
+    ) -> str | None:
+        """The indexed class `Store` or `pkg.Store` names where a call stands.
+        A name no import binds is the module's own: a foreign or unbound one
+        does not stand for a class elsewhere that shares it."""
+        head, dot, rest = written.partition(cs.SEPARATOR_DOT)
+        imported = self.python_import_at(module_qn, head, caller_qn, call_point)
+        own = f"{module_qn}{cs.SEPARATOR_DOT}{head}"
+        for base in (imported, own) if imported else (own,):
+            qn = follow_reexports(
+                f"{base}{dot}{rest}",
+                self.import_processor.import_mapping,
+                self.function_registry,
+                python_stars=self.import_processor.python_star_rules,
+            )
+            if self.function_registry.get(qn) == NodeType.CLASS:
+                return qn
+        return None
+
     def _python_call_is_position_dependent(
         self, module_qn: str, caller_qn: str | None, call_name: str
     ) -> bool:

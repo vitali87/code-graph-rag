@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -246,9 +247,16 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
         return None
 
     def imported_call_type(
-        self, receiver: Node, module_qn: str, local_var_types: dict[str, str]
+        self,
+        receiver: Node,
+        module_qn: str,
+        local_var_types: dict[str, str],
+        import_at: Callable[[str], str | None],
     ) -> str | None:
-        """Type the intermediate value in pkg.Request(...).prepare()."""
+        """Type the intermediate value in pkg.Request(...).prepare().
+
+        `import_at`: what an import binds a name to where the call stands.
+        """
         callee = receiver.child_by_field_name(cs.FIELD_FUNCTION)
         if callee is None or callee.type != cs.TS_PY_ATTRIBUTE:
             return None
@@ -266,22 +274,25 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
         if (
             head.type != cs.TS_PY_IDENTIFIER
             or not (name := safe_decode_text(head))
-            or name not in self.import_processor.import_mapping.get(module_qn, {})
             or name in local_var_types
             or name in self.shadowed_import_names(receiver, module_qn)
+            or self.own_class_rebinds_import(module_qn, name, receiver)
+            or (imported := import_at(name)) is None
         ):
             return None
-        path = cs.SEPARATOR_DOT.join((name, *reversed(parts)))
-        if owner := resolve_dotted_class(
-            path,
-            module_qn,
-            self.import_processor,
+        owner = follow_reexports(
+            cs.SEPARATOR_DOT.join((imported, *reversed(parts))),
+            self.import_processor.import_mapping,
             self.function_registry,
-            self.own_class_rebinds_import(module_qn, name, receiver),
-        ):
+            self.import_processor.python_star_rules,
+        )
+        if self.function_registry.get(owner) == NodeType.CLASS:
             return owner
+        if imported != self.import_processor.import_mapping[module_qn].get(name):
+            return None
         # An imported function can also return an instance. Keep its
         # return type in the defining module's namespace.
+        path = cs.SEPARATOR_DOT.join((name, *reversed(parts)))
         inferred = self._infer_method_call_return_type(
             path, module_qn, local_var_types, receiver
         )
