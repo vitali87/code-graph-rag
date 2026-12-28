@@ -363,12 +363,11 @@ class Gloss(_message.Message):
     def __init__(self, qualified_name: _Optional[str] = ..., kind: _Optional[str] = ..., status: _Optional[str] = ..., body: _Optional[str] = ..., created_by: _Optional[str] = ..., created_at: _Optional[str] = ..., commit_sha: _Optional[str] = ..., target_qn: _Optional[str] = ..., target_hash: _Optional[str] = ..., anchor_quote: _Optional[str] = ..., anchor_prefix: _Optional[str] = ..., anchor_suffix: _Optional[str] = ..., anchor_state: _Optional[str] = ..., moved_from: _Optional[str] = ..., project: _Optional[str] = ...) -> None: ...
 
 class Parameter(_message.Message):
-    __slots__ = ("qualified_name", "name", "index", "path", "absolute_path", "start_line", "start_col", "type_name", "is_variadic", "has_default")
+    __slots__ = ("qualified_name", "name", "index", "path", "start_line", "start_col", "type_name", "is_variadic", "has_default")
     QUALIFIED_NAME_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     INDEX_FIELD_NUMBER: _ClassVar[int]
     PATH_FIELD_NUMBER: _ClassVar[int]
-    ABSOLUTE_PATH_FIELD_NUMBER: _ClassVar[int]
     START_LINE_FIELD_NUMBER: _ClassVar[int]
     START_COL_FIELD_NUMBER: _ClassVar[int]
     TYPE_NAME_FIELD_NUMBER: _ClassVar[int]
@@ -378,13 +377,12 @@ class Parameter(_message.Message):
     name: str
     index: int
     path: str
-    absolute_path: str
     start_line: int
     start_col: int
     type_name: str
     is_variadic: bool
     has_default: bool
-    def __init__(self, qualified_name: _Optional[str] = ..., name: _Optional[str] = ..., index: _Optional[int] = ..., path: _Optional[str] = ..., absolute_path: _Optional[str] = ..., start_line: _Optional[int] = ..., start_col: _Optional[int] = ..., type_name: _Optional[str] = ..., is_variadic: bool = ..., has_default: bool = ...) -> None: ...
+    def __init__(self, qualified_name: _Optional[str] = ..., name: _Optional[str] = ..., index: _Optional[int] = ..., path: _Optional[str] = ..., start_line: _Optional[int] = ..., start_col: _Optional[int] = ..., type_name: _Optional[str] = ..., is_variadic: bool = ..., has_default: bool = ...) -> None: ...
 
 class Field(_message.Message):
     __slots__ = ("qualified_name", "name", "path", "start_line", "start_col", "type_name", "modifiers", "is_static", "docstring")
@@ -459,22 +457,20 @@ class Resource(_message.Message):
     def __init__(self, qualified_name: _Optional[str] = ..., name: _Optional[str] = ..., kind: _Optional[str] = ..., project: _Optional[str] = ...) -> None: ...
 
 class Section(_message.Message):
-    __slots__ = ("qualified_name", "name", "heading_level", "start_line", "end_line", "path", "absolute_path")
+    __slots__ = ("qualified_name", "name", "heading_level", "start_line", "end_line", "path")
     QUALIFIED_NAME_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     HEADING_LEVEL_FIELD_NUMBER: _ClassVar[int]
     START_LINE_FIELD_NUMBER: _ClassVar[int]
     END_LINE_FIELD_NUMBER: _ClassVar[int]
     PATH_FIELD_NUMBER: _ClassVar[int]
-    ABSOLUTE_PATH_FIELD_NUMBER: _ClassVar[int]
     qualified_name: str
     name: str
     heading_level: int
     start_line: int
     end_line: int
     path: str
-    absolute_path: str
-    def __init__(self, qualified_name: _Optional[str] = ..., name: _Optional[str] = ..., heading_level: _Optional[int] = ..., start_line: _Optional[int] = ..., end_line: _Optional[int] = ..., path: _Optional[str] = ..., absolute_path: _Optional[str] = ...) -> None: ...
+    def __init__(self, qualified_name: _Optional[str] = ..., name: _Optional[str] = ..., heading_level: _Optional[int] = ..., start_line: _Optional[int] = ..., end_line: _Optional[int] = ..., path: _Optional[str] = ...) -> None: ...
 
 class Function(_message.Message):
     __slots__ = ("qualified_name", "name", "docstring", "start_line", "end_line", "decorators", "is_exported", "ast_fingerprint", "ast_fingerprint_nodes", "ast_branch_fingerprints", "return_type", "param_types", "is_object_member", "is_program_main", "rust_visibility", "object_binding", "path", "modifiers", "start_col", "name_start_line", "name_start_col", "anchor_hash", "positional_params", "is_body_scoped_name", "is_macro")
@@ -617,11 +613,10 @@ class Class(_message.Message):
     def __init__(self, qualified_name: _Optional[str] = ..., name: _Optional[str] = ..., docstring: _Optional[str] = ..., start_line: _Optional[int] = ..., end_line: _Optional[int] = ..., decorators: _Optional[_Iterable[str]] = ..., is_exported: bool = ..., namespace: _Optional[str] = ..., generic_arity: _Optional[int] = ..., field_types: _Optional[_Iterable[str]] = ..., kind: _Optional[str] = ..., path: _Optional[str] = ..., modifiers: _Optional[_Iterable[str]] = ..., start_col: _Optional[int] = ..., anchor_hash: _Optional[str] = ...) -> None: ...
 
 class Interface(_message.Message):
-    __slots__ = ("qualified_name", "name", "path", "absolute_path", "namespace", "generic_arity", "implementers_unknown", "field_types", "docstring", "start_line", "end_line", "decorators", "is_exported", "modifiers", "start_col", "anchor_hash")
+    __slots__ = ("qualified_name", "name", "path", "namespace", "generic_arity", "implementers_unknown", "field_types", "docstring", "start_line", "end_line", "decorators", "is_exported", "modifiers", "start_col", "anchor_hash")
     QUALIFIED_NAME_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     PATH_FIELD_NUMBER: _ClassVar[int]
-    ABSOLUTE_PATH_FIELD_NUMBER: _ClassVar[int]
     NAMESPACE_FIELD_NUMBER: _ClassVar[int]
     GENERIC_ARITY_FIELD_NUMBER: _ClassVar[int]
     IMPLEMENTERS_UNKNOWN_FIELD_NUMBER: _ClassVar[int]
@@ -637,7 +632,6 @@ class Interface(_message.Message):
     qualified_name: str
     name: str
     path: str
-    absolute_path: str
     namespace: str
     generic_arity: int
     implementers_unknown: str
@@ -650,14 +644,13 @@ class Interface(_message.Message):
     modifiers: _containers.RepeatedScalarFieldContainer[str]
     start_col: int
     anchor_hash: str
-    def __init__(self, qualified_name: _Optional[str] = ..., name: _Optional[str] = ..., path: _Optional[str] = ..., absolute_path: _Optional[str] = ..., namespace: _Optional[str] = ..., generic_arity: _Optional[int] = ..., implementers_unknown: _Optional[str] = ..., field_types: _Optional[_Iterable[str]] = ..., docstring: _Optional[str] = ..., start_line: _Optional[int] = ..., end_line: _Optional[int] = ..., decorators: _Optional[_Iterable[str]] = ..., is_exported: bool = ..., modifiers: _Optional[_Iterable[str]] = ..., start_col: _Optional[int] = ..., anchor_hash: _Optional[str] = ...) -> None: ...
+    def __init__(self, qualified_name: _Optional[str] = ..., name: _Optional[str] = ..., path: _Optional[str] = ..., namespace: _Optional[str] = ..., generic_arity: _Optional[int] = ..., implementers_unknown: _Optional[str] = ..., field_types: _Optional[_Iterable[str]] = ..., docstring: _Optional[str] = ..., start_line: _Optional[int] = ..., end_line: _Optional[int] = ..., decorators: _Optional[_Iterable[str]] = ..., is_exported: bool = ..., modifiers: _Optional[_Iterable[str]] = ..., start_col: _Optional[int] = ..., anchor_hash: _Optional[str] = ...) -> None: ...
 
 class Enum(_message.Message):
-    __slots__ = ("qualified_name", "name", "path", "absolute_path", "namespace", "docstring", "start_line", "end_line", "decorators", "is_exported", "modifiers", "start_col", "anchor_hash")
+    __slots__ = ("qualified_name", "name", "path", "namespace", "docstring", "start_line", "end_line", "decorators", "is_exported", "modifiers", "start_col", "anchor_hash")
     QUALIFIED_NAME_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     PATH_FIELD_NUMBER: _ClassVar[int]
-    ABSOLUTE_PATH_FIELD_NUMBER: _ClassVar[int]
     NAMESPACE_FIELD_NUMBER: _ClassVar[int]
     DOCSTRING_FIELD_NUMBER: _ClassVar[int]
     START_LINE_FIELD_NUMBER: _ClassVar[int]
@@ -670,7 +663,6 @@ class Enum(_message.Message):
     qualified_name: str
     name: str
     path: str
-    absolute_path: str
     namespace: str
     docstring: str
     start_line: int
@@ -680,7 +672,7 @@ class Enum(_message.Message):
     modifiers: _containers.RepeatedScalarFieldContainer[str]
     start_col: int
     anchor_hash: str
-    def __init__(self, qualified_name: _Optional[str] = ..., name: _Optional[str] = ..., path: _Optional[str] = ..., absolute_path: _Optional[str] = ..., namespace: _Optional[str] = ..., docstring: _Optional[str] = ..., start_line: _Optional[int] = ..., end_line: _Optional[int] = ..., decorators: _Optional[_Iterable[str]] = ..., is_exported: bool = ..., modifiers: _Optional[_Iterable[str]] = ..., start_col: _Optional[int] = ..., anchor_hash: _Optional[str] = ...) -> None: ...
+    def __init__(self, qualified_name: _Optional[str] = ..., name: _Optional[str] = ..., path: _Optional[str] = ..., namespace: _Optional[str] = ..., docstring: _Optional[str] = ..., start_line: _Optional[int] = ..., end_line: _Optional[int] = ..., decorators: _Optional[_Iterable[str]] = ..., is_exported: bool = ..., modifiers: _Optional[_Iterable[str]] = ..., start_col: _Optional[int] = ..., anchor_hash: _Optional[str] = ...) -> None: ...
 
 class Type(_message.Message):
     __slots__ = ("qualified_name", "name", "docstring", "start_line", "end_line", "decorators", "is_exported", "modifiers", "start_col", "anchor_hash", "path")

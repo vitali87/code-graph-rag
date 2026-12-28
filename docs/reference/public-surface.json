@@ -9065,12 +9065,6 @@
           "repeated": false
         },
         {
-          "name": "absolute_path",
-          "number": 5,
-          "type": "STRING",
-          "repeated": false
-        },
-        {
           "name": "start_line",
           "number": 6,
           "type": "INT32",
@@ -9326,12 +9320,6 @@
         {
           "name": "path",
           "number": 6,
-          "type": "STRING",
-          "repeated": false
-        },
-        {
-          "name": "absolute_path",
-          "number": 7,
           "type": "STRING",
           "repeated": false
         }
@@ -9758,12 +9746,6 @@
           "repeated": false
         },
         {
-          "name": "absolute_path",
-          "number": 4,
-          "type": "STRING",
-          "repeated": false
-        },
-        {
           "name": "namespace",
           "number": 5,
           "type": "STRING",
@@ -9855,12 +9837,6 @@
         {
           "name": "path",
           "number": 3,
-          "type": "STRING",
-          "repeated": false
-        },
-        {
-          "name": "absolute_path",
-          "number": 4,
           "type": "STRING",
           "repeated": false
         },
