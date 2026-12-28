@@ -209,9 +209,10 @@ pub fn file_rows(
     io: bool,
 ) -> FileRows {
     let mut resolver = resolve::Resolver::new(view);
-    let walked = walk::Walk::new(&mut resolver, source, module_qn)
+    let mut walked = walk::Walk::new(&mut resolver, source, module_qn)
         .with_io(io)
         .file(root);
+    walked.rows.shrink_to_fit();
     FileRows {
         path: path.to_owned(),
         module_qn: module_qn.to_owned(),
