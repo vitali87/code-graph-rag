@@ -1955,10 +1955,10 @@ N	ExternalModule	"content-type"	{"name":"content-type","path":"content-type"}
 N	ExternalModule	"http-errors"	{"name":"http-errors","path":"http-errors"}
 N	ExternalModule	"iconv-lite"	{"name":"iconv-lite","path":"iconv-lite"}
 N	ExternalModule	"node:assert"	{"name":"node:assert","path":"node:assert"}
-N	ExternalModule	"node:async_hooks"	{"name":"node:async_hooks","path":"node:async_hooks.AsyncLocalStorage"}
+N	ExternalModule	"node:async_hooks"	{"name":"node:async_hooks","path":"node:async_hooks"}
 N	ExternalModule	"node:http"	{"name":"node:http","path":"node:http"}
 N	ExternalModule	"node:zlib"	{"name":"node:zlib","path":"node:zlib"}
-N	ExternalModule	"on-finished"	{"name":"on-finished","path":"on-finished.isFinished"}
+N	ExternalModule	"on-finished"	{"name":"on-finished","path":"on-finished"}
 N	ExternalModule	"qs"	{"name":"qs","path":"qs"}
 N	ExternalModule	"raw-body"	{"name":"raw-body","path":"raw-body"}
 N	ExternalModule	"supertest"	{"name":"supertest","path":"supertest"}

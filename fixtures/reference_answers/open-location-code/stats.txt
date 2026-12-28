@@ -6,11 +6,11 @@ Scoped to: open-location-code
 ┏━━━━━━━━━━━━━┳━━━━━━━┓
 ┃ Node Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━╇━━━━━━━┩
-│ Function    │   352 │
+│ Function    │   354 │
 │ File        │   330 │
 │ Method      │   326 │
 │ Section     │   210 │
-│ Module      │   144 │
+│ Module      │   145 │
 │ Folder      │   111 │
 │ Class       │    95 │
 │ Interface   │    16 │
@@ -18,21 +18,21 @@ Scoped to: open-location-code
 │ Type        │     2 │
 │ Project     │     1 │
 ├─────────────┼───────┤
-│ Total Nodes │ 1,590 │
+│ Total Nodes │ 1,593 │
 └─────────────┴───────┘
 
     Relationship Statistics    
 ┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
 ┃ Relationship Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
-│ CALLS               │   968 │
+│ CALLS               │   959 │
 │ IMPORTS             │   551 │
-│ DEFINES             │   465 │
+│ DEFINES             │   467 │
 │ CONTAINS_FILE       │   330 │
 │ DEFINES_METHOD      │   326 │
 │ CONTAINS_SECTION    │   210 │
-│ CONTAINS_MODULE     │   144 │
-│ REFERENCES          │   117 │
+│ CONTAINS_MODULE     │   145 │
+│ REFERENCES          │   116 │
 │ CONTAINS_FOLDER     │   111 │
 │ INSTANTIATES        │   103 │
 │ LINKS_TO            │    69 │
@@ -41,10 +41,10 @@ Scoped to: open-location-code
 │ DEPENDS_ON_EXTERNAL │    36 │
 │ IMPLEMENTS          │    20 │
 │ OVERRIDES           │    18 │
-│ INHERITS            │    15 │
+│ INHERITS            │    17 │
 │ CONTAINS_PACKAGE    │     3 │
 ├─────────────────────┼───────┤
-│ Total Relationships │ 3,573 │
+│ Total Relationships │ 3,568 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

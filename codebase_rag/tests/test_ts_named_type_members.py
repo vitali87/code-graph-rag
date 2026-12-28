@@ -113,6 +113,44 @@ function untyped(c) { c.send("test"); }
     assert not get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
 
 
+def test_a_parameter_reads_the_type_its_function_declares(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # All three types are named below the module, the later ones with their
+    # lines.
+    (temp_repo / "app.ts").write_text(
+        """it('one', () => {
+  type State = { read: () => number };
+  const first = (state: State) => state.read();
+  const other = { read: () => 1 };
+});
+it('two', () => {
+  type State = { read: () => string };
+  const second = (state: State) => state.read();
+});
+function named() {
+  interface State { read(): number }
+  const third = (state: State) => state.read();
+}
+""",
+        encoding="utf-8",
+    )
+    run_updater(temp_repo, mock_ingestor)
+    module = f"{temp_repo.name}.app"
+    calls = {
+        (edge.args[0][2], edge.args[2][2])
+        for edge in get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+        if edge.args[2][2].endswith(".read")
+        and edge.kwargs["properties"][cs.KEY_RESOLUTION]
+        == cs.EdgeResolution.EXACT.value
+    }
+    assert calls == {
+        (f"{module}.first", f"{module}.State.read"),
+        (f"{module}.second", f"{module}.State@7.read"),
+        (f"{module}.named.third", f"{module}.State@11.read"),
+    }
+
+
 def test_a_type_parameter_hides_the_named_type(
     temp_repo: Path, mock_ingestor: MagicMock
 ) -> None:

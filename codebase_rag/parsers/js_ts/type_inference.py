@@ -467,6 +467,18 @@ def _narrowed_bindings(
             break
 
 
+def _object_type_qn(declaration: ASTNode, module_qn: str) -> str | None:
+    """What the definition pass names an interface or a type alias."""
+    from ...language_spec import LANGUAGE_SPECS
+    from ..class_ingest.identity import resolve_class_identity_fallback
+
+    language = cs.SupportedLanguage.TS
+    identity = resolve_class_identity_fallback(
+        declaration, module_qn, language, LANGUAGE_SPECS[language]
+    )
+    return identity[0] if identity else None
+
+
 class JsTypeInferenceEngine:
     __slots__ = (
         "import_processor",
@@ -877,10 +889,9 @@ class JsTypeInferenceEngine:
         types = {
             name: interface_qn
             for name, type_name in ut.annotated_parameter_types(callable_node)
-            if (interface_qn := self._first_party_interface_qn(type_name, module_qn))
-            # `use<Remote>(c: Remote)` reads its own type parameter, not the
-            # module's alias of that name.
-            and ut.enclosing_type_declaration(params, type_name) is None
+            if (
+                interface_qn := self._nearest_interface_qn(params, type_name, module_qn)
+            )
         }
         for param in params.named_children:
             pattern = param.child_by_field_name(cs.TS_FIELD_PATTERN)
@@ -1336,16 +1347,37 @@ class JsTypeInferenceEngine:
                 f"{imported}{cs.SEPARATOR_DOT}{type_name}",
                 *candidates,
             ]
-        for qn in candidates:
-            kind = self.function_registry.get(qn)
-            if kind == NodeType.INTERFACE:
-                return qn
-            if kind == NodeType.TYPE and any(
+        return next((qn for qn in candidates if self._owns_signatures(qn)), None)
+
+    def _owns_signatures(self, qn: str) -> bool:
+        kind = self.function_registry.get(qn)
+        return kind == NodeType.INTERFACE or (
+            kind == NodeType.TYPE
+            and any(
                 label == NodeType.METHOD
                 for _, label in self.function_registry.find_with_prefix(qn)
-            ):
-                return qn
-        return None
+            )
+        )
+
+    def _nearest_interface_qn(
+        self, site: ASTNode, type_name: str, module_qn: str
+    ) -> str | None:
+        """The interface or object type `type_name` read at `site` is: the
+        one an enclosing function declares, else the module's or an imported
+        one. `use<Remote>(c: Remote)` reads its own type parameter, which is
+        none."""
+        declaration = ut.enclosing_type_declaration(site, type_name)
+        if declaration is None:
+            return self._first_party_interface_qn(type_name, module_qn)
+        if declaration.type not in cs.TS_TYPE_ONLY_EXPORT_DECLARATIONS:
+            return None
+        natural = _object_type_qn(declaration, module_qn)
+        if natural is None:
+            return None
+        # Two functions of a file can each declare a type of one name.
+        variant = f"{natural}{cs.DUP_QN_MARKER}{declaration.start_point[0] + 1}"
+        qn = variant if variant in self.function_registry else natural
+        return qn if self._owns_signatures(qn) else None
 
     def _record_declarator(
         self,

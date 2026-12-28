@@ -57,6 +57,13 @@ status: 0
     "path": "src/specs/NativeRNLocalize.ts",
     "qualified_name": "react-native-localize.src.specs.NativeRNLocalize.Spec.getLocales",
     "start_line": 8
+  },
+  {
+    "end_line": 59,
+    "label": "Method",
+    "path": "src/types.ts",
+    "qualified_name": "react-native-localize.src.types.LocalizeApi.getLocales",
+    "start_line": 59
   }
 ]
 --- stderr
