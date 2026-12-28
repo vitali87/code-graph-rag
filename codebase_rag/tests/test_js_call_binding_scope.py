@@ -545,7 +545,7 @@ render('again')
 def test_a_local_require_names_its_import(temp_repo: Path) -> None:
     # `run` and `again` require the same function, `other` another one of the
     # same name; the import table holds the last require written.
-    sites = _call_sites(
+    sites, _ = _index_sites(
         temp_repo,
         {
             "helpers.js": "exports.helper = function helper() {}\n",
@@ -575,7 +575,7 @@ function again() {
 
 
 def test_a_nested_helper_leaves_the_modules_class_visible(temp_repo: Path) -> None:
-    sites = _call_sites(
+    sites, _ = _index_sites(
         temp_repo,
         {
             "task.js": """class Task { constructor() {} }
@@ -608,7 +608,7 @@ def test_a_block_level_helper_is_seen_as_far_as_the_code_allows(
         if strict
         else "const { helper } = require('./helpers')"
     )
-    sites = _call_sites(
+    sites, _ = _index_sites(
         temp_repo,
         {
             "helpers.js": "exports.helper = function helper() {}\n",
