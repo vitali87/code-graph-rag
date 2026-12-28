@@ -84,8 +84,10 @@ def _open_confined_fallback(root: Path, parts: tuple[str, ...]) -> int | None:
             current = current / part
             if current.is_symlink():
                 return None
-        resolved = current.resolve()
-        resolved.relative_to(root)
+        # Both sides resolved: the caller's root may itself be a link, a mapped
+        # drive or a Windows short name (`RUNNER~1`), and every file under it
+        # then looked as if it lay outside.
+        current.resolve().relative_to(root.resolve())
         if not stat.S_ISREG(os.lstat(current).st_mode):
             return None
         return os.open(current, os.O_RDONLY | getattr(os, "O_BINARY", 0))

@@ -959,6 +959,27 @@ def own_scope_names(function: Node) -> frozenset[str]:
     return frozenset((*facts.params, *facts.bound, *facts.declared))
 
 
+def type_scope_depth(caller: Node, name: str) -> int:
+    """How many functions out from `caller` the type of its variable `name`
+    is written: 0 for one its own body binds, 1 for one of its parameters,
+    whose annotation runs in the scope around it, or for one the function
+    around it binds, and so on. A class body is no such scope and does not
+    count."""
+    depth = 0
+    scope: Node | None = caller
+    while scope is not None:
+        if scope.id == caller.id or scope.type == cs.TS_PY_FUNCTION_DEFINITION:
+            facts = scope_facts(scope)
+            if name in facts.bound:
+                return depth
+            is_function = scope.type != cs.TS_PY_CLASS_DEFINITION
+            if name in facts.params:
+                return depth + is_function
+            depth += is_function
+        scope = scope.parent
+    return 0
+
+
 def names_bound_more_than_once(function: Node) -> frozenset[str]:
     """The names a def binds at more than one place, a parameter counting
     as one: a nested def may run after any of them, so the one type the

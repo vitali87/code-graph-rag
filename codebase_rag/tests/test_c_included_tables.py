@@ -15,6 +15,7 @@ from codebase_rag.tests.conftest import (
     get_relationships,
     run_updater,
 )
+from codebase_rag.tools import regex_worker
 from evals.cgr_graph import _StatefulIngestor
 
 TABLE = {
@@ -355,4 +356,29 @@ int run() { return backend(); }
     run_updater(temp_repo, mock_ingestor)
     assert _sites(mock_ingestor, "main.run", cs.RelationshipType.CALLS) == {
         ("a.backend", 3)
+    }
+
+
+def test_a_table_is_read_when_the_repository_path_is_a_link(
+    tmp_path: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The way in on Windows, where a short name (`RUNNER~1`) or a mapped drive
+    # resolves to another path as a link does here.
+    monkeypatch.setattr(
+        regex_worker, "_open_confined_posix", regex_worker._open_confined_fallback
+    )
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlink creation unavailable on this platform")
+    _write(real, TABLE)
+    run_updater(link, mock_ingestor)
+    assert _sites(mock_ingestor, "commands", cs.RelationshipType.REFERENCES) == {
+        ("handlers.get", 4),
+        ("handlers.set", 4),
+        ("handlers.ping", 7),
+        ("handlers.echo", 8),
     }

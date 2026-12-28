@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -35,6 +36,8 @@ if TYPE_CHECKING:
     from ..js_ts import JsTypeInferenceEngine
 
 
+# A name an annotation reads by itself, not as an attribute of another.
+_BARE_NAME = re.compile(r"(?<![\w.])[^\W\d]\w*")
 # Node types whose BODY is an inner scope; the named fields listed are the
 # parts that still evaluate in the enclosing scope.
 _INNER_SCOPE_OUTER_FIELDS: dict[str, tuple[str, ...]] = {
@@ -578,6 +581,26 @@ class PythonTypeInferenceEngine(
                 types[name] = target
             else:
                 del types[name]
+
+    def _qualify_rebound_annotations(
+        self, caller: Node, module_qn: str, types: dict[str, str]
+    ) -> None:
+        """Spell out the module's class in each annotation whose name the body
+        binds again (`def f(item: Item)` with a `class Item` inside). The
+        annotation runs before the body, and a copy (`other = item`) or an
+        element takes its type along, where the bare name would then read as
+        the body's own class."""
+        if not types or not (rebound := scope_facts(caller).bound):
+            return
+
+        def spelled(match: re.Match[str]) -> str:
+            name = match[0]
+            if name not in rebound or self._shadows_module_name(caller, name):
+                return name
+            return self._bound_class_qn(name, module_qn) or name
+
+        for name, annotation in types.items():
+            types[name] = _BARE_NAME.sub(spelled, annotation)
 
     def _typevar_bound(
         self, caller: Node, annotation: str, module_qn: str, root: Node
