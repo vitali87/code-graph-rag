@@ -57,27 +57,39 @@ def c3_linearize(
     max_depth: int | None = None,
 ) -> list[str] | None:
     """Python C3 linearisation; returns None on cycles, depth limit, or inconsistent bases."""
+    # Visit a class again after all its parents. The explicit stack also
+    # handles valid inheritance chains deeper than Python's recursion limit.
     memo: dict[tuple[str, int], list[str]] = {}
-
-    def linearise(cls: str, active: frozenset[str]) -> list[str] | None:
-        if cls in active or (max_depth is not None and len(active) > max_depth):
+    active: set[str] = set()
+    pending: list[tuple[str, int, list[str] | None]] = [(class_qn, 0, None)]
+    while pending:
+        cls, depth, parents = pending.pop()
+        if max_depth is not None and depth > max_depth:
             return None
         # A shorter path to a shared base must not hide a depth violation.
-        key = (cls, len(active) if max_depth is not None else 0)
+        # Unlimited searches can reuse the result at every depth.
+        key = cls, depth
         if key in memo:
-            return memo[key]
-        bases = bases_of(cls)
-        sequences: list[list[str]] = []
-        for base in bases:
-            if (base_order := linearise(base, active | {cls})) is None:
+            continue
+        child_depth = depth + 1 if max_depth is not None else 0
+        if parents is None:
+            if cls in active:
                 return None
-            sequences.append(list(base_order))
-        sequences.append(bases)
-        if (order := _c3_merge(cls, sequences)) is not None:
-            memo[key] = order
-        return order
-
-    return linearise(class_qn, frozenset())
+            active.add(cls)
+            parents = bases_of(cls)
+            pending.append((cls, depth, parents))
+            pending.extend((base, child_depth, None) for base in reversed(parents))
+            continue
+        active.remove(cls)
+        if len(parents) == 1:
+            memo[key] = [cls, *memo[parents[0], child_depth]]
+            continue
+        sequences = [memo[base, child_depth] for base in parents]
+        sequences.append(parents)
+        if (order := _c3_merge(cls, sequences)) is None:
+            return None
+        memo[key] = order
+    return memo[class_qn, 0]
 
 
 def csharp_has_override_modifier(method_node: Node) -> bool:
