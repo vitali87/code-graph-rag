@@ -54,7 +54,11 @@ Code-Graph-RAG parses a multi-language codebase with Tree-sitter, sharpened by c
 - **Messaging** — Find publishers and consumers across services, check for unmatched topics and trace a payload to the receiving handler with `cgr topics` and MCP.
 - **Deployment** — Trace configuration keys to code, check for missing definitions and compare service calls with Compose and Kubernetes network paths.
 - **Database Schema Tier** — Trace SQL and ORM reads and writes to columns, check migrations across services, and compare models with the current schema using `cgr schema`.
-- **Feature Enhancements**: Added support for PHP framework routes, indexed structs and enums in Solidity, and introduced new features for graph and embeddings.
+- **JavaScript/TypeScript Fixes**: Several fixes addressing parameter binding, invocation ownership, and prototype inheritance in JavaScript and TypeScript code.
+- **Rust Improvements**: Enhanced handling of path-qualified impl methods, workspace paths, and resolver calls in Rust.
+- **Endpoint Indexing**: Expanded endpoint indexing to include Spring, ASP.NET Core, NestJS, and file-based JavaScript and TypeScript routes.
+- **Elixir Improvements**: Grouping of definition heads by module, name and arity in Elixir.
+- **Flow Support**: Enhanced support for FastAPI handler sinks in Flow.
 <!-- /SECTION:latest_news -->
 
 See [NEWS.md](NEWS.md) for the full history.

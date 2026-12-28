@@ -14,8 +14,13 @@ inserted; hand edits remain welcome between releases and render too.
 - **Messaging** — Find publishers and consumers across services, check for unmatched topics and trace a payload to the receiving handler with `cgr topics` and MCP.
 - **Deployment** — Trace configuration keys to code, check for missing definitions and compare service calls with Compose and Kubernetes network paths.
 - **Database Schema Tier** — Trace SQL and ORM reads and writes to columns, check migrations across services, and compare models with the current schema using `cgr schema`.
-- **Feature Enhancements**: Added support for PHP framework routes, indexed structs and enums in Solidity, and introduced new features for graph and embeddings.
+- **JavaScript/TypeScript Fixes**: Several fixes addressing parameter binding, invocation ownership, and prototype inheritance in JavaScript and TypeScript code.
+- **Rust Improvements**: Enhanced handling of path-qualified impl methods, workspace paths, and resolver calls in Rust.
+- **Endpoint Indexing**: Expanded endpoint indexing to include Spring, ASP.NET Core, NestJS, and file-based JavaScript and TypeScript routes.
+- **Elixir Improvements**: Grouping of definition heads by module, name and arity in Elixir.
+- **Flow Support**: Enhanced support for FastAPI handler sinks in Flow.
 <!-- latest-release-end -->
+- **Feature Enhancements**: Added support for PHP framework routes, indexed structs and enums in Solidity, and introduced new features for graph and embeddings.
 - **Rust Engine Default**: Go is now indexed on the Rust engine by default.
 - **JS/TS Engine Preview**: JS/TS definitions are now read and extracted on the Rust engine under preview.
 - **Enhanced Error Handling**: Improved handling of various errors, including OS errors, trace input, and dependency installation.
