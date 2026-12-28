@@ -7891,6 +7891,10 @@ class CallProcessor:
             )
             if language == cs.SupportedLanguage.DART:
                 span_bindings.extend(self._dart_pattern_types(caller_node, module_qn))
+            if language == cs.SupportedLanguage.PYTHON and local_var_types:
+                local_var_types = self._py_function_local_class_types(
+                    local_var_types, caller_qn, module_qn
+                )
         except Exception as e:
             # A walk that still fails on some shape costs this caller its local
             # types, not the file its calls: they resolve untyped (#3173).
@@ -7901,6 +7905,37 @@ class CallProcessor:
             )
             return {}, [], []
         return local_var_types, span_bindings, cpp_spans
+
+    def _py_function_local_class_types(
+        self, local_var_types: dict[str, str], caller_qn: str, module_qn: str
+    ) -> dict[str, str]:
+        """`local_var_types` with each bare type name that a class defined in
+        the caller, or in a function around it, binds replaced by that class.
+
+        The later lookup of a bare name knows the module but not the caller,
+        so two functions that each define a class `Item` both got the first
+        one's methods (issue #4349). A class body is no scope for the
+        functions in it, so a class segment of `caller_qn` is skipped.
+        """
+        registry = self._resolver.function_registry
+        scopes: list[str] = []
+        scope = caller_qn
+        while scope.startswith(f"{module_qn}{cs.SEPARATOR_DOT}"):
+            if registry.get(scope) != NodeType.CLASS:
+                scopes.append(scope)
+            scope = scope.rpartition(cs.SEPARATOR_DOT)[0]
+        if not scopes:
+            return local_var_types
+        resolved = dict(local_var_types)
+        for var, type_name in local_var_types.items():
+            if not type_name.isidentifier():
+                continue
+            for scope in scopes:
+                local = f"{scope}{cs.SEPARATOR_DOT}{type_name}"
+                if registry.get(local) == NodeType.CLASS:
+                    resolved[var] = local
+                    break
+        return resolved
 
     def _record_caller_failure(
         self, message: str, caller: str, error: Exception
