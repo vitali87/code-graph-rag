@@ -9860,6 +9860,11 @@ class CallProcessor:
             return True, None
         if self._is_callback_value(ctx, call_node, call_name):
             return True, None
+        if ctx.is_java and (
+            created := self._java_created_class(ctx, call_node, call_name)
+        ):
+            self._resolver.last_resolution = cs.EdgeResolution.EXACT
+            return True, created
         if ctx.language == cs.SupportedLanguage.SCALA:
             scala = self._resolve_scala_callee(ctx, call_node, call_name)
             if scala.decided:
@@ -9874,6 +9879,21 @@ class CallProcessor:
         if ctx.is_cpp:
             return self._resolve_cpp_projection(ctx, call_node, call_var_types)
         return False, None
+
+    def _java_created_class(
+        self, ctx: _CallScanContext, call_node: Node, call_name: str
+    ) -> tuple[str, str] | None:
+        """The class `new p.Box()` constructs, its package written out."""
+        if (
+            call_node.type != cs.TS_OBJECT_CREATION_EXPRESSION
+            or cs.SEPARATOR_DOT not in call_name
+        ):
+            return None
+        qualified = self._resolver.type_inference.resolve_java_qualified_type(
+            call_name, ctx.module_qn
+        )
+        kind = self._resolver.function_registry.get(qualified) if qualified else None
+        return (kind, qualified) if kind and qualified else None
 
     def _resolve_cpp_projection(
         self,
