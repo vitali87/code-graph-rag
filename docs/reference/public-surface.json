@@ -6957,7 +6957,7 @@
       "env": [
         "CGR_DIFF_COMMAND"
       ],
-      "env_only": false,
+      "env_only": true,
       "type": "str | None",
       "constraints": {},
       "default": null
@@ -7007,7 +7007,7 @@
       "env": [
         "CSHARP_FRONTEND"
       ],
-      "env_only": false,
+      "env_only": true,
       "type": "CSharpFrontend",
       "constraints": {},
       "default": "treesitter"
@@ -7131,7 +7131,7 @@
       "env": [
         "LOMBOK_JAR"
       ],
-      "env_only": false,
+      "env_only": true,
       "type": "str | None",
       "constraints": {},
       "default": null

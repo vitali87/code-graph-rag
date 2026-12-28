@@ -130,6 +130,20 @@ impl PyEngine {
         ignore::TRACKED_PATH_PATTERN_CHARS.iter().collect()
     }
 
+    /// `cs.GIT_RUN_NOTHING_ARGS` as the rescue holds it.
+    #[classattr]
+    #[pyo3(name = "GIT_RUN_NOTHING_ARGS")]
+    fn git_run_nothing_args() -> Vec<&'static str> {
+        ignore::GIT_RUN_NOTHING_ARGS.to_vec()
+    }
+
+    /// `cs.GIT_RUN_NOTHING_ENV`'s items as the rescue holds them.
+    #[classattr]
+    #[pyo3(name = "GIT_RUN_NOTHING_ENV")]
+    fn git_run_nothing_env() -> Vec<(&'static str, &'static str)> {
+        ignore::GIT_RUN_NOTHING_ENV.to_vec()
+    }
+
     /// `cs.GIT_LS_FILES_TIMEOUT_S` as the rescue holds it.
     #[classattr]
     #[pyo3(name = "GIT_LS_FILES_TIMEOUT_S")]

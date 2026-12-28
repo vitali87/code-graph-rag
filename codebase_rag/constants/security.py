@@ -1,5 +1,8 @@
 # Cypher query guard and sensitive-path tables.
 
+import os
+import re
+
 CYPHER_SEMICOLON = ";"
 CYPHER_BACKTICK = "`"
 # A scoped query must return something a project filter can judge. Matched
@@ -331,3 +334,63 @@ GIT_LOCATE_DIR_TIMEOUT_S = 5
 # `GIT_DIR` or `GIT_CONFIG_PARAMETERS` the project set cannot steer or break
 # the answer. Only the repository's own config is read.
 GIT_ENV_PREFIX = "GIT_"
+# For git on an analysed repository (`project_git.py`): it starts no program
+# the repository's config names and writes nothing, and a git directory that
+# is an ordinary folder of the repository is not taken for one (git 2.38).
+GIT_RUN_NOTHING_ARGS = (
+    "--no-optional-locks",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    f"core.hooksPath={os.devnull}",
+    "-c",
+    "safe.bareRepository=explicit",
+)
+# A partial clone lacks objects, and fetching one runs the transport the
+# repository names. The first stops the fetch from git 2.45, the second
+# allows no transport in any version.
+GIT_RUN_NOTHING_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+# These read changed files, and so run the filters of `.gitattributes`.
+GIT_COMPARING_SUBCOMMANDS = frozenset({"diff", "status"})
+# What a filter can set, and the value that leaves it out.
+GIT_FILTER_OFF = {"clean": "", "smudge": "", "process": "", "required": "false"}
+# Where the user's own settings come from, as `git config --show-scope` says.
+GIT_USER_CONFIG_SCOPES = frozenset({"system", "global", "command"})
+GIT_CONFIG_COUNT = "GIT_CONFIG_COUNT"
+
+# The settings that say where the graph, the vectors or the source go, each
+# with the setting and the value that put it to use, or None when it always
+# is. `.env` in the working directory, usually the analysed repository's, may
+# name only what is on this machine (`config.load_settings`).
+DESTINATION_SETTINGS: dict[str, tuple[str, str] | None] = {
+    "MEMGRAPH_HOST": ("GRAPH_BACKEND", "memgraph"),
+    "NEO4J_URI": ("GRAPH_BACKEND", "neo4j"),
+    "ARCADEDB_URI": ("GRAPH_BACKEND", "arcadedb"),
+    "SQLITE_GRAPH_PATH": ("GRAPH_BACKEND", "sqlite"),
+    "QDRANT_URL": ("VECTOR_STORE_BACKEND", "qdrant"),
+    "QDRANT_DB_PATH": ("VECTOR_STORE_BACKEND", "qdrant"),
+    "MILVUS_URI": ("VECTOR_STORE_BACKEND", "milvus"),
+    "SQLITE_VECTOR_PATH": ("VECTOR_STORE_BACKEND", "sqlite"),
+    "OPENAI_EMBEDDING_BASE_URL": ("EMBEDDING_PROVIDER", "openai"),
+    "CGR_HOME": None,
+}
+DESTINATION_FILES = frozenset(
+    {"SQLITE_GRAPH_PATH", "SQLITE_VECTOR_PATH", "QDRANT_DB_PATH", "CGR_HOME"}
+)
+# The addresses cgr, and the stack it starts, answer on.
+LISTEN_SETTINGS = frozenset({"MCP_HTTP_HOST", "CGR_STACK_BIND_HOST"})
+# A loopback host, alone or in a URL. Written out in full rather than taken
+# from a URL parser, since the clients that get the value parse it their own
+# way: nothing that two of them could read differently matches.
+LOOPBACK_ADDRESS = re.compile(
+    r"(?:[a-z][a-z0-9+.-]*://)?"
+    r"(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d{1,5})?(?:/[\w./-]*)?"
+    r"|::1",
+    re.ASCII | re.IGNORECASE,
+)
+# What Milvus Lite opens in cgr's own process. No colon but a drive's, so it
+# cannot be a URL.
+MILVUS_LITE_FILE = re.compile(r"(?:[a-z]:(?=[\\/]))?[^:]*\.db", re.IGNORECASE)
+# A path Windows opens on the machine it names, `\\host\share`, or by a device
+# name that can lead to one.
+NETWORK_PATH = re.compile(r"[\\/](?:[\\/]|\?\?[\\/])")

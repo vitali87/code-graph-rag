@@ -563,6 +563,10 @@ def test_the_walk_holds_cgr_s_names() -> None:
         == cs.TRACKED_SOURCE_DIR_NAMES
     )
     assert getattr(engine_type, "GIT_LS_FILES_TIMEOUT_S") == cs.GIT_LS_FILES_TIMEOUT_S
+    assert tuple(getattr(engine_type, "GIT_RUN_NOTHING_ARGS")) == (
+        cs.GIT_RUN_NOTHING_ARGS
+    )
+    assert dict(getattr(engine_type, "GIT_RUN_NOTHING_ENV")) == cs.GIT_RUN_NOTHING_ENV
     pattern_chars = {
         chr(code)
         for code in range(0x80)
