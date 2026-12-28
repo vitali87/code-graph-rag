@@ -3855,7 +3855,6 @@ class ImportProcessor:
         "esm_default_exports",
         "conditional_imports",
         "python_import_rebinds",
-        "python_dotted_package_roots",
         "python_module_all",
         "python_binding_order",
         "python_runtime_exports",
@@ -4007,7 +4006,6 @@ class ImportProcessor:
         self.conditional_imports: dict[str, set[str]] = {}
         # All targets for rebound Python names across try/if branches (#2360).
         self.python_import_rebinds: dict[str, dict[str, set[str]]] = {}
-        self.python_dotted_package_roots: dict[str, dict[str, str]] = {}
         # Literal Python `__all__` per module; absent when omitted or dynamic (#2928).
         self.python_module_all: dict[str, frozenset[str]] = {}
         # Python import-map keys in last-bound order when different from `import_mapping` insertion order.
@@ -4504,7 +4502,6 @@ class ImportProcessor:
         # A re-parse that drops a fallback import must not leave the binding
         # it removed standing beside the one that remains.
         self.python_import_rebinds.pop(module_qn, None)
-        self.python_dotted_package_roots.pop(module_qn, None)
         self.python_module_all.pop(module_qn, None)
         self.python_binding_order.pop(module_qn, None)
         self.python_runtime_exports.pop(module_qn, None)
@@ -4547,7 +4544,10 @@ class ImportProcessor:
             self._python_deferred_modules.add(module_qn)
 
     def _defer_module_import_edges(
-        self, module_qn: str, language: cs.SupportedLanguage
+        self,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+        plain_imports: Sequence[DeferredImportEdge],
     ) -> None:
         """Queue this module's IMPORTS edges for the post-parse flush.
 
@@ -4563,6 +4563,11 @@ class ImportProcessor:
         # yields that module qn, known only after every file is parsed
         # (flush_deferred_import_edges).
         sites = self._import_sites.get(module_qn, {})
+        # A plain Python import loads its written path but binds only the
+        # package. Its site already has an edge, even if another statement
+        # has since taken the name. Skip only those exact site records.
+        self._deferred_import_edges.extend(plain_imports)
+        recorded = {id(edge.site) for edge in plain_imports if edge.site is not None}
         # Nested Julia `module` bindings are keyed under `module_qn.scope`,
         # but the IMPORTS edge stays on the file module (#652). Read from
         # the bindings this parse recorded, not the shared map: a key can
@@ -4574,6 +4579,8 @@ class ImportProcessor:
         scoped = self._julia_scope_bindings.get(module_qn, {})
         for bindings in (self.import_mapping.get(module_qn, {}), *scoped.values()):
             for local_name, full_name in bindings.items():
+                if recorded and id(sites.get(local_name)) in recorded:
+                    continue
                 if self.declares_cpp_module(module_qn, full_name):
                     continue
                 if full_name == cs.RUST_UNRESOLVABLE_QN:
@@ -4589,6 +4596,8 @@ class ImportProcessor:
                     )
                 )
         for full_name, site in self._python_displaced_eager_imports.pop(module_qn, ()):
+            if id(site) in recorded:
+                continue
             self._deferred_import_edges.append(
                 DeferredImportEdge(
                     module_qn=module_qn,
@@ -4729,9 +4738,12 @@ class ImportProcessor:
                 cursor = get_query_cursor(imports_query)
                 captures = sorted_captures(cursor, root_node)
 
+            plain_imports: Sequence[DeferredImportEdge] = ()
             match language:
                 case cs.SupportedLanguage.PYTHON:
-                    self._parse_python_imports(captures, module_qn, root_node)
+                    plain_imports = self._parse_python_imports(
+                        captures, module_qn, root_node
+                    )
                 case (
                     cs.SupportedLanguage.JS
                     | cs.SupportedLanguage.TS
@@ -4787,7 +4799,7 @@ class ImportProcessor:
             )
 
             if self.ingestor and defer_edges:
-                self._defer_module_import_edges(module_qn, language)
+                self._defer_module_import_edges(module_qn, language, plain_imports)
         except Exception as e:
             logger.warning(
                 "Failed to parse imports in {module}: {error}",
@@ -6520,7 +6532,8 @@ class ImportProcessor:
 
     def _parse_python_imports(
         self, captures: dict, module_qn: str, root_node: Node | None = None
-    ) -> None:
+    ) -> list[DeferredImportEdge]:
+        plain: list[DeferredImportEdge] = []
         all_imports = captures.get(cs.CAPTURE_IMPORT, []) + captures.get(
             cs.CAPTURE_IMPORT_FROM, []
         )
@@ -6532,13 +6545,16 @@ class ImportProcessor:
         )
         imports_by_start: dict[tuple[int, int], list[tuple[str, str]]] = {}
         for import_node in all_imports:
-            self._process_python_import_node(
-                import_node, module_qn, imports_by_start, guard_index
+            plain.extend(
+                self._process_python_import_node(
+                    import_node, module_qn, imports_by_start, guard_index
+                )
             )
         self._set_python_runtime_exports(
             module_qn, root_node, imports_by_start, guard_index
         )
         self._record_python_binding_order(module_qn)
+        return plain
 
     def _process_python_import_node(
         self,
@@ -6546,14 +6562,18 @@ class ImportProcessor:
         module_qn: str,
         imports_by_start: dict[tuple[int, int], list[tuple[str, str]]],
         guard_index: _PythonTypingGuardIndex | None = None,
-    ) -> None:
+    ) -> list[DeferredImportEdge]:
         before = dict(self.import_mapping[module_qn])
         sites_before = dict(self._import_sites.get(module_qn, {}))
+        scope = _python_import_scope(import_node, guard_index)
+        plain: list[DeferredImportEdge] = []
         stmt_items: list[tuple[str, str]] = []
         self._active_py_stmt_imports = stmt_items
         try:
             if import_node.type == cs.TS_PY_IMPORT_STATEMENT:
-                self._handle_python_import_statement(import_node, module_qn)
+                plain = self._handle_python_import_statement(
+                    import_node, module_qn, scope
+                )
             elif import_node.type == cs.TS_PY_IMPORT_FROM_STATEMENT:
                 self._handle_python_import_from_statement(import_node, module_qn)
         finally:
@@ -6562,12 +6582,14 @@ class ImportProcessor:
             new_names = self.import_mapping[module_qn].keys() - before.keys()
             if new_names:
                 self.conditional_imports.setdefault(module_qn, set()).update(new_names)
-        self._mark_import_scope(import_node, module_qn, guard_index)
+        if scope is not None:
+            self._mark_import_scope(import_node, module_qn, scope)
         if stmt_items:
             start = (import_node.start_point[0] + 1, import_node.start_point[1])
             imports_by_start.setdefault(start, []).extend(stmt_items)
         self._keep_displaced_eager_import(module_qn, before, sites_before)
         self._record_python_rebinds(module_qn, before)
+        return plain
 
     def _set_python_runtime_exports(
         self,
@@ -6629,13 +6651,10 @@ class ImportProcessor:
         self,
         import_node: Node,
         module_qn: str,
-        guard_index: _PythonTypingGuardIndex | None = None,
+        scope: cs.ImportScope,
     ) -> None:
         """Tag the sites this statement recorded with why it does not run at
         import time, so the IMPORTS edges they become say so too."""
-        scope = _python_import_scope(import_node, guard_index)
-        if scope is None:
-            return
         start = (import_node.start_point[0] + 1, import_node.start_point[1])
         for site in self._import_sites.get(module_qn, {}).values():
             if (site.get(cs.KEY_LINE), site.get(cs.KEY_COL)) == start:
@@ -6687,33 +6706,33 @@ class ImportProcessor:
                 ).add(current)
 
     def _handle_python_import_statement(
-        self, import_node: Node, module_qn: str
-    ) -> None:
+        self, import_node: Node, module_qn: str, scope: cs.ImportScope | None = None
+    ) -> list[DeferredImportEdge]:
+        edges: list[DeferredImportEdge] = []
         for child in import_node.named_children:
-            match child.type:
-                case cs.TS_DOTTED_NAME:
-                    self._handle_dotted_name_import(child, module_qn)
-                case cs.TS_ALIASED_IMPORT:
-                    self._handle_aliased_import(child, module_qn)
-
-    def _handle_dotted_name_import(self, child: Node, module_qn: str) -> None:
-        module_name = safe_decode_text(child) or ""
-        local_name = module_name.split(cs.SEPARATOR_DOT)[0]
-        full_name = self._resolve_import_full_name(module_name, local_name)
-        self.import_mapping[module_qn][local_name] = full_name
-        suffix = module_name[len(local_name) :]
-        pkg_root = (
-            full_name[: -len(suffix)]
-            if suffix and full_name.endswith(suffix)
-            else full_name
-        )
-        self.python_dotted_package_roots.setdefault(module_qn, {})[local_name] = (
-            pkg_root
-        )
-        if self._active_py_stmt_imports is not None:
-            self._active_py_stmt_imports.append((local_name, full_name))
-        self._record_import_site(module_qn, local_name, child.parent)
-        logger.debug("  Import: {local} -> {full}", local=local_name, full=full_name)
+            if child.type == cs.TS_ALIASED_IMPORT:
+                self._handle_aliased_import(child, module_qn)
+                continue
+            if child.type != cs.TS_DOTTED_NAME or not (name := safe_decode_text(child)):
+                continue
+            # `import pkg.a, pkg.b` loads both submodules but binds and
+            # re-exports the package. Retain the resolved source root.
+            local, dot, tail = name.partition(cs.SEPARATOR_DOT)
+            full_name = self._resolve_import_full_name(name, local)
+            package = full_name.removesuffix(dot + tail)
+            self.import_mapping[module_qn][local] = package
+            if self._active_py_stmt_imports is not None:
+                self._active_py_stmt_imports.append((local, package))
+            site = self._record_import_site(module_qn, local, import_node)
+            if site is not None and scope is not None:
+                site[cs.KEY_IMPORT_SCOPE] = scope.value
+            logger.debug("  Import: {local} -> {full}", local=local, full=full_name)
+            edges.append(
+                DeferredImportEdge(
+                    module_qn, full_name, cs.SupportedLanguage.PYTHON, site
+                )
+            )
+        return edges
 
     def _handle_aliased_import(self, child: Node, module_qn: str) -> None:
         module_name_node = child.child_by_field_name(cs.FIELD_NAME)
@@ -6729,8 +6748,6 @@ class ImportProcessor:
         top_level = module_name.split(cs.SEPARATOR_DOT)[0]
         full_name = self._resolve_import_full_name(module_name, top_level)
         self.import_mapping[module_qn][alias] = full_name
-        if roots := self.python_dotted_package_roots.get(module_qn):
-            roots.pop(alias, None)
         if self._active_py_stmt_imports is not None:
             self._active_py_stmt_imports.append((alias, full_name))
         self._record_import_site(module_qn, alias, child.parent)
@@ -8455,12 +8472,9 @@ class ImportProcessor:
             logger.debug("  Wildcard import: * -> {module}", module=base_module)
             return
 
-        roots = self.python_dotted_package_roots.get(module_qn)
         for local_name, original_name in imported_items:
             full_name = f"{base_module}{cs.SEPARATOR_DOT}{original_name}"
             self.import_mapping[module_qn][local_name] = full_name
-            if roots is not None:
-                roots.pop(local_name, None)
             if self._active_py_stmt_imports is not None:
                 self._active_py_stmt_imports.append((local_name, full_name))
             self._record_import_site(module_qn, local_name, import_node, original_name)

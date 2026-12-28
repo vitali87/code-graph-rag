@@ -11462,7 +11462,36 @@ class CallResolver:
             target, method_name, language, member_import=is_js_member
         ):
             return result
+        if language == cs.SupportedLanguage.PYTHON:
+            followed = self._python_imported_member(class_qn, method_name)
+            if followed != method_qn and followed in self.function_registry:
+                logger.debug(
+                    "Import-resolved static call: {call_name} -> {method_qn}",
+                    call_name=call_name,
+                    method_qn=followed,
+                )
+                return self.function_registry[followed], followed
+            return None
         return self._try_resolve_package_member(class_qn, method_name)
+
+    def _python_imported_member(self, owner: str, member: str) -> str:
+        # `from wrapper import pkg` can name a package bound by
+        # `import pkg.a` in wrapper. Resolve the owner before looking up
+        # `pkg.top()`. Only an indexed module can replace the owner here.
+        exports = self.import_processor.python_runtime_exports
+        stars = self.import_processor.python_runtime_star_rules
+        if owner not in exports:
+            target = follow_reexports(
+                owner, exports, self.function_registry, python_stars=stars
+            )
+            if target in exports:
+                owner = target
+        return follow_reexports(
+            f"{owner}{cs.SEPARATOR_DOT}{member}",
+            exports,
+            self.function_registry,
+            python_stars=stars,
+        )
 
     def _try_resolve_js_namespace_member(
         self,
@@ -11930,10 +11959,9 @@ class CallResolver:
                 method_qn=method_qn,
             )
             return self.function_registry[method_qn], method_qn
-        # `import pkg.util` is recorded as `pkg -> proj.pkg.util`, so a
-        # call spelled `pkg.util.helper` repeats the module's tail; the
-        # import names the module exactly, so the call is exact too and
-        # must not fall to the name-only trie (issue #1526).
+        # An import map that points at the leaf module can repeat the
+        # module's tail in the call spelling (#1526). Plain Python imports
+        # now bind the package, so the direct check above handles them.
         return self._import_tail_qualified(class_qn, parts, call_name, language)
 
     def _typed_local_method(

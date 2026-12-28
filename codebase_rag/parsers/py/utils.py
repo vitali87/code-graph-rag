@@ -239,13 +239,10 @@ def resolve_dotted_class(
         return None
     import_mapping = import_processor.import_mapping
     own_class = f"{module_qn}{SEPARATOR_DOT}{head}"
-    pkg_roots = import_processor.python_dotted_package_roots.get(module_qn)
     bases = (
         [own_class]
         if own_class_rebinds
-        else dotted_head_bases(
-            head, module_qn, import_mapping.get(module_qn, {}), pkg_roots
-        )
+        else dotted_head_bases(head, module_qn, import_mapping.get(module_qn, {}))
     )
     for base in bases:
         qn = follow_reexports(
@@ -260,27 +257,12 @@ def resolve_dotted_class(
 
 
 def dotted_head_bases(
-    head: str,
-    module_qn: str,
-    import_map: dict[str, str],
-    pkg_roots: Mapping[str, str] | None = None,
+    head: str, module_qn: str, import_map: dict[str, str]
 ) -> Iterator[str]:
-    """What the first name of a dotted path can refer to, most specific first.
-
-    `import pkg._client` binds `pkg` to the package root even though the
-    import map records `pkg -> <project>.pkg._client`, so when `pkg_roots`
-    knows the package root for an unaliased dotted import it is used directly
-    rather than the child submodule (CodeRabbit, PR #4032).
-    """
+    """What the first name of a dotted path can refer to: the module's import
+    of it (`import pkg._client` binds `pkg`), then a name of its own."""
     if target := import_map.get(head):
-        if pkg_roots and (root := pkg_roots.get(head)):
-            yield root
-        else:
-            yield target
-            parts = target.split(SEPARATOR_DOT)
-            for end in range(len(parts) - 1, 0, -1):
-                if parts[end - 1] == head:
-                    yield SEPARATOR_DOT.join(parts[:end])
+        yield target
     yield f"{module_qn}{SEPARATOR_DOT}{head}"
 
 

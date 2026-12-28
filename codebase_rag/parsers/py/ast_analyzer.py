@@ -548,12 +548,7 @@ def _import_binding_path(statement: Node, name: str) -> str | None:
     return None
 
 
-def _reimported(
-    name: str,
-    qn: str | None,
-    paths: Iterable[str],
-    pkg_root: str | None = None,
-) -> bool:
+def _reimported(qn: str | None, paths: Iterable[str]) -> bool:
     """Whether the import map's `qn` for a name is what one of `paths` binds
     it to: then a body-level import of the name is a re-import the map
     resolves, not a shadow. The map keeps a module-level entry over a body
@@ -562,20 +557,9 @@ def _reimported(
     something the project does not hold (CodeRabbit)."""
     if not qn:
         return False
-    for path in paths:
-        if path and (qn == path or qn.endswith(cs.SEPARATOR_DOT + path)):
-            return True
-        # `import pkg.child` records the child in the map under `pkg` even
-        # though Python binds `pkg` itself. Only accept that when the map
-        # entry came from an unaliased top-level `import pkg...`, not an
-        # unrelated alias like `import vendor.pkg.impl as pkg` (PR #4032).
-        if (
-            path == name
-            and pkg_root is not None
-            and (qn == pkg_root or qn.startswith(pkg_root + cs.SEPARATOR_DOT))
-        ):
-            return True
-    return False
+    return any(
+        path and (qn == path or qn.endswith(cs.SEPARATOR_DOT + path)) for path in paths
+    )
 
 
 def _guarded_try_body(binder: Node) -> Node | None:
@@ -811,7 +795,6 @@ scope_facts = _TreeBoundedCache(_walk_scope_facts, cs.PY_SCOPE_CACHE_TREES)
 def _locally_bound_names(
     caller: Node,
     import_map: dict[str, str],
-    pkg_roots: Mapping[str, str] | None = None,
 ) -> frozenset[str]:
     """Every name the caller's body reads as a local rather than as the
     module's: its parameters, whatever its own statements bind, and whatever
@@ -832,12 +815,7 @@ def _locally_bound_names(
                 name
                 for name, paths in facts.conditional
                 if name not in facts.declared
-                and not _reimported(
-                    name,
-                    import_map.get(name),
-                    paths,
-                    pkg_roots.get(name) if pkg_roots else None,
-                )
+                and not _reimported(import_map.get(name), paths)
             )
         scope = scope.parent
     return frozenset(names)
@@ -1015,7 +993,6 @@ def clear_scope_facts() -> None:
 def local_names(
     caller: Node,
     import_map: dict[str, str],
-    pkg_roots: Mapping[str, str] | None = None,
 ) -> frozenset[str]:
     """Every name a function's body reads as its own rather than the
     module's or the class's: parameters, what its statements bind, what an
@@ -1024,7 +1001,7 @@ def local_names(
     function named `key` (issue #2666). The import map only tells a
     body-level re-import from a shadow."""
     return _locally_bound_names(
-        caller, import_map, pkg_roots
+        caller, import_map
     ) | _inner_scope_only_names(caller)
 
 
@@ -1519,8 +1496,7 @@ class PythonAstAnalyzerMixin(_AstBase):
     def locally_bound_names(self, caller: Node, module_qn: str) -> frozenset[str]:
         """`local_names` under the caller's module's import map."""
         import_map = self.import_processor.import_mapping.get(module_qn) or {}
-        pkg_roots = self.import_processor.python_dotted_package_roots.get(module_qn)
-        return local_names(caller, import_map, pkg_roots)
+        return local_names(caller, import_map)
 
     def is_name_shadowed_at(self, node: Node, name: str, module_qn: str) -> bool:
         """Whether `name` at `node`'s position is shadowed by an enclosing
@@ -1605,8 +1581,7 @@ class PythonAstAnalyzerMixin(_AstBase):
         import_map = self.import_processor.import_mapping.get(module_qn)
         if not import_map:
             return frozenset()
-        pkg_roots = self.import_processor.python_dotted_package_roots.get(module_qn)
-        return _locally_bound_names(caller, import_map, pkg_roots) & frozenset(
+        return _locally_bound_names(caller, import_map) & frozenset(
             import_map
         )
 
@@ -2583,8 +2558,7 @@ class PythonAstAnalyzerMixin(_AstBase):
         if not unpackings:
             return
         import_map = self.import_processor.import_mapping.get(module_qn, {})
-        pkg_roots = self.import_processor.python_dotted_package_roots.get(module_qn)
-        bound = _locally_bound_names(caller, import_map, pkg_roots)
+        bound = _locally_bound_names(caller, import_map)
         for assignment in unpackings:
             reads = (
                 decisions.reads_at(local_var_types, assignment.start_byte)
@@ -2798,10 +2772,8 @@ class PythonAstAnalyzerMixin(_AstBase):
         # imports) and follow package re-exports (CodeRabbit, PR #4032).
         head, _, rest = text.partition(cs.SEPARATOR_DOT)
         if rest and head not in bound and (module := import_map.get(head)):
-            pkg_roots = self.import_processor.python_dotted_package_roots.get(module_qn)
-            base = (pkg_roots.get(head) if pkg_roots else None) or module
             qn = follow_reexports(
-                f"{base}{cs.SEPARATOR_DOT}{rest}",
+                f"{module}{cs.SEPARATOR_DOT}{rest}",
                 self.import_processor.import_mapping,
                 self.function_registry,
                 self.import_processor.python_star_rules,

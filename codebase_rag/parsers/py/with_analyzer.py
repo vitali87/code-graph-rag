@@ -455,16 +455,13 @@ class PythonWithBindingMixin(_WithBase):
         self, parts: Sequence[str], module_qn: str
     ) -> tuple[Node, str] | None:
         """The function a dotted `pkg.contexts.opened()` calls through an
-        import. `import pkg.contexts` records `pkg` as
-        `<project>.pkg.contexts`, so the path is looked up under the
-        package as well as under the recorded target, the way a dotted
-        class path is (Codex review on #3585)."""
+        import, followed through re-exports the way a dotted class path is
+        (Codex review on #3585)."""
         import_map = self.import_processor.import_mapping.get(module_qn, {})
         if len(parts) < 2 or parts[0] not in import_map:
             return None
-        pkg_roots = self.import_processor.python_dotted_package_roots.get(module_qn)
         rest = cs.SEPARATOR_DOT.join(parts[1:])
-        for base in dotted_head_bases(parts[0], module_qn, import_map, pkg_roots):
+        for base in dotted_head_bases(parts[0], module_qn, import_map):
             qn = follow_reexports(
                 f"{base}{cs.SEPARATOR_DOT}{rest}",
                 self.import_processor.import_mapping,
