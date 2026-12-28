@@ -75,4 +75,4 @@ COMPONENT_TAG = re.compile(rb"[A-Z][\w$]*")
 
 VUE_FOR = b"v-for"
 VUE_SLOT = b"v-slot"
-VUE_LOOP_SOURCE = re.compile(rb"\s+(?:in|of)\s+")
+VUE_LOOP_SOURCE = re.compile(rb"\s(?:in|of)\s+")

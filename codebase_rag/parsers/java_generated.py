@@ -54,7 +54,7 @@ def _child_dirs(parent: Path) -> list[Path]:
     return [child for child in children if _can_probe(child, parent)]
 
 
-_PACKAGE = re.compile(rb"(?m)^\s*package\s+([\w.$\x80-\xff]+)\s*;")
+_PACKAGE = re.compile(rb"(?m)^[ \t]*package\s+([\w.$\x80-\xff]+)\s*;")
 _HEADER_BYTES = 64 * 1024
 
 
