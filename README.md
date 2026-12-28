@@ -51,7 +51,11 @@ Code-Graph-RAG parses a multi-language codebase with Tree-sitter, sharpened by c
 ## Latest News 🔥
 
 <!-- SECTION:latest_news -->
-- **Feature Enhancements**: Added support for PHP framework routes, indexed structs and enums in Solidity, and introduced new features for graph and embeddings.
+- **JavaScript/TypeScript Fixes**: Several fixes addressing parameter binding, invocation ownership, and prototype inheritance in JavaScript and TypeScript code.
+- **Rust Improvements**: Enhanced handling of path-qualified impl methods, workspace paths, and resolver calls in Rust.
+- **Endpoint Indexing**: Expanded endpoint indexing to include Spring, ASP.NET Core, NestJS, and file-based JavaScript and TypeScript routes.
+- **Elixir Improvements**: Grouping of definition heads by module, name and arity in Elixir.
+- **Flow Support**: Enhanced support for FastAPI handler sinks in Flow.
 <!-- /SECTION:latest_news -->
 
 See [NEWS.md](NEWS.md) for the full history.
