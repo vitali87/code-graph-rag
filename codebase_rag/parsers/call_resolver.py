@@ -12931,23 +12931,24 @@ class CallResolver:
         key = (callable_qn, static, awaited)
         if key in self._js_return_class_cache:
             return self._js_return_class_cache[key]
-        returned = self.type_inference.js_callable_return_type(
-            callable_qn, static, awaited=awaited
+        returned = self.js_returned_class(
+            self.type_inference.js_callable_return_type(
+                callable_qn, static, awaited=awaited
+            )
         )
+        self._js_return_class_cache[key] = returned
+        return returned
+
+    def js_returned_class(self, returned: str | None) -> str | None:
+        """What a callable's return names: a registered class, or the marker
+        of the receiver it was called through."""
         if returned in _JS_RECEIVER_MARKERS:
-            self._js_return_class_cache[key] = returned
             return returned
-        class_qn = (
-            self._follow_reexports(returned)
-            if returned and cs.SEPARATOR_DOT in returned
-            else None
-        )
-        if class_qn is not None and self.function_registry.get(class_qn) != (
-            NodeType.CLASS
-        ):
-            class_qn = None
-        self._js_return_class_cache[key] = class_qn
-        return class_qn
+        if not returned or cs.SEPARATOR_DOT not in returned:
+            return None
+        class_qn = self._follow_reexports(returned)
+        is_class = self.function_registry.get(class_qn) == NodeType.CLASS
+        return class_qn if is_class else None
 
     def _fold_js_call_hop(
         self,

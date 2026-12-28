@@ -87,3 +87,98 @@ async function go() {
         },
     )
     assert not any(dst.endswith(".handle") for _, dst, _ in calls)
+
+
+_TWO_CLASSES = """class Service { handle() {} }
+class Other { handle() {} }
+async function load() { return new Service(); }
+function other() { return new Other(); }
+"""
+
+
+def _exact_handles(root: Path, source: str) -> set[tuple[str, str]]:
+    return {
+        (src.removeprefix("m."), dst.removeprefix("m."))
+        for src, dst, resolution in _edges(root, {"m.js": _TWO_CLASSES + source})
+        if dst.endswith(".handle") and resolution == "exact"
+    }
+
+
+def test_a_rewritten_local_does_not_keep_its_awaited_class(tmp_path: Path) -> None:
+    edges = _exact_handles(
+        tmp_path,
+        """async function before(cb) { let s = await load(); s = cb(); s.handle(); }
+async function known() { let s = await load(); s = other(); s.handle(); }
+async function branch(x) { let s = await load(); if (x) s = other(); s.handle(); }
+async function loop(xs, cb) {
+  let s = await load();
+  for (const x of xs) { s.handle(); s = cb(); }
+}
+async function header() {
+  for (let s = await load(); s.handle(); s = other()) { }
+}
+async function closure(cb) {
+  let s = await load();
+  const swap = () => { s = cb(); };
+  swap(); s.handle();
+}
+async function apart(cb) {
+  const s = await load();
+  if (cb) { const s = 1; cb(s); }
+  s.handle();
+}
+""",
+    )
+    assert edges == {("known", "Other.handle"), ("apart", "Service.handle")}
+
+
+def test_a_captured_awaited_result_keeps_its_class(tmp_path: Path) -> None:
+    assert _exact_handles(
+        tmp_path,
+        """async function outer() {
+  const s = await load();
+  function inner() { s.handle(); }
+  return inner;
+}
+async function swapped() {
+  let s = await load();
+  function late() { s.handle(); }
+  s = other();
+  return late;
+}
+async function hidden() {
+  const s = await load();
+  function taken(s) { s.handle(); }
+  return taken;
+}
+""",
+    ) == {("outer.inner", "Service.handle")}
+
+
+def test_an_awaited_factory_is_the_nearest_one(tmp_path: Path) -> None:
+    calls = _edges(
+        tmp_path,
+        {
+            "lib.js": "export class Service { handle() {} }\n"
+            "export async function load() { return new Service(); }\n",
+            "m.js": """import { load } from './lib';
+class Other { handle() {} }
+{
+  const load = async () => new Other();
+  async function run() { (await load()).handle(); }
+}
+async function nested() {
+  async function load() { return new Other(); }
+  const s = await load();
+  s.handle();
+}
+async function imported() { (await load()).handle(); }
+async function given(load) { (await load()).handle(); }
+""",
+        },
+    )
+    assert {edge for edge in calls if edge[1].endswith(".handle")} == {
+        ("m.run", "m.Other.handle", "exact"),
+        ("m.nested", "m.Other.handle", "exact"),
+        ("m.imported", "lib.Service.handle", "exact"),
+    }

@@ -1350,6 +1350,21 @@ _JS_LEXICAL_CALLABLE_SCOPES = frozenset(
 _JS_LEXICAL_HOISTED_DECLARATIONS = frozenset(
     {cs.TS_FUNCTION_DECLARATION, cs.TS_GENERATOR_FUNCTION_DECLARATION}
 )
+_JS_LOOPS = frozenset(
+    {
+        cs.TS_JS_FOR_STATEMENT,
+        cs.TS_JS_FOR_IN_STATEMENT,
+        cs.TS_JS_WHILE_STATEMENT,
+        cs.TS_DO_STATEMENT,
+    }
+)
+_JS_DECLARATION_PARTS = frozenset(
+    {
+        cs.TS_VARIABLE_DECLARATOR,
+        cs.TS_LEXICAL_DECLARATION,
+        cs.TS_VARIABLE_DECLARATION,
+    }
+)
 # Inline values that ARE callables when held by a declarator; generators
 # included (a `const gen = function* () {...}` receiver is invocable).
 _JS_INLINE_CALLABLE_VALUE_TYPES = _INLINE_FUNC_VALUE_TYPES | {cs.TS_GENERATOR_FUNCTION}
@@ -3092,6 +3107,48 @@ def _js_module_binding_rewritten(function: Node, function_qn: str) -> bool:
         js_ts_utils.enclosing_value_declaration(target, name) is None
         for target in js_ts_utils.js_ts_writes(root).get(name, ())
     )
+
+
+def _js_declarator_annotation(value: Node) -> Node | None:
+    declarator = value.parent
+    if declarator is None or declarator.type != cs.TS_VARIABLE_DECLARATOR:
+        return None
+    return declarator.child_by_field_name(cs.FIELD_TYPE)
+
+
+def _js_may_run_before(write: Node, read: Node, declared: Node) -> bool:
+    """Whether `write` may run before `read`, both of the name `declared`
+    initialises. A later one does in a function of its own, which may run at
+    any time, and in a loop the read is in, unless each round declares the
+    name again."""
+    if write.start_byte < read.start_byte:
+        return True
+    function = _js_nearest_function(read)
+    if (
+        _js_nearest_function(write) != function
+        or _js_nearest_function(declared.parent) != function
+    ):
+        return True
+    node = read.parent
+    while node is not None and node.start_byte > declared.start_byte:
+        if node.type in _JS_LOOPS and node.end_byte >= write.end_byte:
+            return True
+        node = node.parent
+    # `for (let s = first(); s.ok(); s = next())` declares it once.
+    header = declared.parent
+    while header is not None and header.type in _JS_DECLARATION_PARTS:
+        header = header.parent
+    return (
+        header is not None
+        and header.type == cs.TS_JS_FOR_STATEMENT
+        and header.end_byte >= write.end_byte
+    )
+
+
+def _js_nearest_function(node: Node | None) -> Node | None:
+    while node is not None and node.type not in cs.JS_TS_FUNCTION_NODES:
+        node = node.parent
+    return node
 
 
 def _js_member_chain(receiver: Node | None) -> tuple[Node, list[str]] | None:
@@ -10146,32 +10203,81 @@ class CallProcessor:
             return None
         head, _, method = name.partition(cs.SEPARATOR_DOT)
         js = self._resolver.type_inference.js_type_inference
-        if js._js_bound_by_enclosing_callable(func, head, ctx.language):
+        if js._js_bound_by_enclosing_scope(func, head, ctx.language):
+            # Not the module's binding, but a nearer one.
+            nearer = None if method else self._js_nearer_function(ctx, func, head)
+            if nearer is None or ctx.language is None:
+                return None
+            return self._resolver.js_returned_class(
+                js._chain_return_type(nearer, ctx.module_qn, ctx.language, awaited=True)
+            )
+        factory = self._js_awaited_factory(ctx, head, method)
+        if factory is None:
             return None
+        target, static = factory
+        return self._resolver._js_return_class(target, static=static, awaited=True)
+
+    def _js_awaited_factory(
+        self, ctx: _CallScanContext, head: str, method: str
+    ) -> tuple[str, bool] | None:
+        """(what the module's own `head()` or `head.method()` runs, whether
+        that is a class's static method)."""
+        resolver = self._resolver
         target = self._js_module_binding(ctx.module_qn, head)
-        if target is None:
-            # A namespace import binds the module itself, so the awaited
-            # call is a free function reached through its exports.
-            modules = self._resolver.import_processor.import_mapping
-            namespace = modules.get(ctx.module_qn, {}).get(head)
-            if not namespace or not method:
-                return None
-            exported = self._resolver._try_resolve_js_namespace_member(
-                namespace, method, ctx.language
-            )
-            if not exported or exported[0] != NodeType.FUNCTION:
-                return None
-            return self._resolver._js_return_class(
-                exported[1], static=False, awaited=True
-            )
-        if method:
-            found = self._resolver._js_static_member_target(target, method)
-            if not found:
-                return None
-            target = found[1]
-        return self._resolver._js_return_class(
-            target, static=bool(method), awaited=True
+        if target is not None:
+            if not method:
+                return target, False
+            found = resolver._js_static_member_target(target, method)
+            return (found[1], True) if found else None
+        # A namespace import binds the module itself, so the awaited
+        # call is a free function reached through its exports.
+        modules = resolver.import_processor.import_mapping
+        namespace = modules.get(ctx.module_qn, {}).get(head)
+        if not namespace or not method:
+            return None
+        exported = resolver._try_resolve_js_namespace_member(
+            namespace, method, ctx.language
         )
+        if not exported or exported[0] != NodeType.FUNCTION:
+            return None
+        return exported[1], False
+
+    def _js_nearer_function(
+        self, ctx: _CallScanContext, func: Node, name: str
+    ) -> Node | None:
+        """The function a block or a callable around `func` gives `name`."""
+        declared = js_ts_utils.enclosing_value_declaration(func, name)
+        if declared is None:
+            return None
+        if declared.type == cs.TS_VARIABLE_DECLARATOR:
+            value = js_ts_utils.receiver_operand(
+                declared.child_by_field_name(cs.FIELD_VALUE)
+            )
+            if value is None or self._js_may_be_rewritten(func, name, value):
+                return None
+            declared = value
+        if (
+            declared.type not in cs.JS_TS_FUNCTION_NODES
+            or (owner := self._recorded_caller(declared, ctx.module_qn)) is None
+        ):
+            return None
+        # A parameter or a loop's name can be nearer still, which the lookup
+        # of the call itself knows.
+        resolver = self._resolver
+        judged = resolver.last_resolution
+        try:
+            found = resolver.resolve_function_call(
+                name,
+                ctx.module_qn,
+                ctx.local_var_types,
+                ctx.class_context,
+                ctx.caller_qn,
+                ctx.language,
+                call_point=func.start_byte,
+            )
+        finally:
+            resolver.last_resolution = judged
+        return declared if found and found[1] == owner.qualified_name else None
 
     def _js_receiver_declaration(
         self, ctx: _CallScanContext | _JsValueContext, receiver: Node | None
@@ -10243,57 +10349,81 @@ class CallProcessor:
         if kind == _JS_DECL_PARAM and value is not None:
             return self._js_param_declaration(ctx, value, name)
         if kind == _JS_DECL_PLAIN and value is not None:
-            declarator = value.parent
-            annotation = (
-                declarator.child_by_field_name(cs.FIELD_TYPE)
-                if declarator is not None
-                and declarator.type == cs.TS_VARIABLE_DECLARATOR
-                else None
-            )
-            if annotation is not None:
+            if annotation := _js_declarator_annotation(value):
                 return self._ts_annotation_declaration(annotation, ctx.module_qn)
             # Value reads have no flow spans here. Trust the resolver's
             # local types, never recover a possibly stale initializer.
-            if isinstance(ctx, _JsValueContext):
-                return None
-            # An untyped write or an ambiguous join invalidated the
-            # initializer. A fresh lookup must not resurrect its class.
-            if (
-                ctx.span_bindings
-                and self._narrowest_span_binding(
-                    name, ident.start_byte, ctx.span_bindings, ctx.span_bindings_by_name
-                )
-                == cs.UNTYPED_SPAN_BINDING
+            if isinstance(ctx, _JsValueContext) or self._js_initializer_is_stale(
+                ctx, ident, name, value
             ):
                 return None
-            operand = js_ts_utils.receiver_operand(value)
-            if operand and operand.type == cs.TS_AWAIT_EXPRESSION:
-                if owner := self._js_awaited_class(ctx, operand):
-                    return _ReceiverDeclaration(owner, foreign=False)
-            # A local assigned new Child().fluent() takes the same result
-            # as an inline chain through that instance (#3099).
-            if (
-                value.type == cs.TS_CALL_EXPRESSION
-                and (func := value.child_by_field_name(cs.FIELD_FUNCTION))
-                and func.type == cs.TS_MEMBER_EXPRESSION
-                and (obj := func.child_by_field_name(cs.FIELD_OBJECT))
-                and obj.type in (cs.TS_NEW_EXPRESSION, cs.TS_CALL_EXPRESSION)
-                and (text := safe_decode_text(value))
-                and (
-                    result := self._resolver._infer_chained_object_type(
-                        text,
-                        ctx.module_qn,
-                        None,
-                        language=ctx.language,
-                        call_point=value.start_byte,
-                    )
-                )
-            ):
-                return _ReceiverDeclaration(result, foreign=False, from_chain=True)
+            if result := self._js_result_declaration(ctx, value):
+                return result
         class_qn = self._js_introduction_class_qn(
             kind, value, name, ctx.module_qn, depth=0
         )
         return _ReceiverDeclaration(class_qn, foreign=False) if class_qn else None
+
+    def _js_initializer_is_stale(
+        self, ctx: _CallScanContext, ident: Node, name: str, value: Node
+    ) -> bool:
+        # An untyped write or an ambiguous join invalidated the
+        # initializer. A fresh lookup must not resurrect its class. A name
+        # declared once has no span to say so, only its writes.
+        if (
+            ctx.span_bindings
+            and self._narrowest_span_binding(
+                name, ident.start_byte, ctx.span_bindings, ctx.span_bindings_by_name
+            )
+            == cs.UNTYPED_SPAN_BINDING
+        ):
+            return True
+        return self._js_may_be_rewritten(ident, name, value)
+
+    def _js_may_be_rewritten(self, ident: Node, name: str, value: Node) -> bool:
+        """Whether `ident`, a read of the `name` initialised with `value`, may
+        come after another write to it."""
+        root = ident
+        while root.parent is not None:
+            root = root.parent
+        return any(
+            _js_may_run_before(target, ident, value)
+            and self._js_innermost_introduction(target, name) == (_JS_DECL_PLAIN, value)
+            for target in js_ts_utils.js_ts_writes(root).get(name, ())
+        )
+
+    def _js_result_declaration(
+        self, ctx: _CallScanContext, value: Node
+    ) -> _ReceiverDeclaration | None:
+        """The class of a local initialised with an awaited call, or with a
+        call made on another call's result."""
+        operand = js_ts_utils.receiver_operand(value)
+        if operand and operand.type == cs.TS_AWAIT_EXPRESSION:
+            owner = self._js_awaited_class(ctx, operand)
+            return _ReceiverDeclaration(owner, foreign=False) if owner else None
+        # A local assigned new Child().fluent() takes the same result
+        # as an inline chain through that instance (#3099).
+        if (
+            value.type != cs.TS_CALL_EXPRESSION
+            or not (func := value.child_by_field_name(cs.FIELD_FUNCTION))
+            or func.type != cs.TS_MEMBER_EXPRESSION
+            or not (obj := func.child_by_field_name(cs.FIELD_OBJECT))
+            or obj.type not in (cs.TS_NEW_EXPRESSION, cs.TS_CALL_EXPRESSION)
+            or not (text := safe_decode_text(value))
+        ):
+            return None
+        result = self._resolver._infer_chained_object_type(
+            text,
+            ctx.module_qn,
+            None,
+            language=ctx.language,
+            call_point=value.start_byte,
+        )
+        return (
+            _ReceiverDeclaration(result, foreign=False, from_chain=True)
+            if result
+            else None
+        )
 
     def _js_subscript_declaration(
         self, ctx: _CallScanContext | _JsValueContext, receiver: Node
@@ -20555,9 +20685,9 @@ class CallProcessor:
                 intros = _js_scope_introductions(scope).get(name, ())
                 decided, intro = _js_innermost_enclosing(intros, pos)
                 if decided:
-                    # For a captured local, the type map has already ruled
-                    # out hidden names and writes by the caller or a sibling.
-                    # An outer initializer must not resurrect that binding.
+                    # The type map holds no captured local that the caller or
+                    # a sibling may write, nor one it could not type. An outer
+                    # initializer must not resurrect the first.
                     if (
                         isinstance(ctx, _CallScanContext)
                         and scope.type in cs.JS_TS_FUNCTION_NODES
@@ -20565,6 +20695,8 @@ class CallProcessor:
                         and name not in (ctx.local_var_types or {})
                         and intro is not None
                         and intro[0] == _JS_DECL_PLAIN
+                        and intro[1] is not None
+                        and self._js_may_be_rewritten(ident, name, intro[1])
                     ):
                         return None
                     return intro
