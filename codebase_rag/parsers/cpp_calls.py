@@ -100,6 +100,30 @@ class _Spans:
         return matches.pop() if len(matches) == 1 else None
 
 
+class _Definitions:
+    """The definitions of each file, read the first time one is asked about."""
+
+    def __init__(
+        self,
+        definitions: Mapping[str, list[CppDefinitionSpan]],
+        rehydrated: Mapping[str, list[CppDefinitionSpan]],
+        reparsed: set[str],
+    ) -> None:
+        self._fresh = definitions
+        self._rehydrated = rehydrated
+        self._reparsed = reparsed
+        self._spans: dict[str, _Spans] = {}
+
+    def target(self, path: str, line: int, col: int) -> Target | None:
+        spans = self._spans.get(path)
+        if spans is None:
+            found = self._fresh.get(path)
+            if found is None and path not in self._reparsed:
+                found = self._rehydrated.get(path)
+            spans = self._spans[path] = _Spans(found or ())
+        return spans.target(line, col)
+
+
 def bind(
     calls: list[Invocation],
     definitions: Mapping[str, list[CppDefinitionSpan]],
@@ -109,22 +133,15 @@ def bind(
     """Prefer fresh spans. Never guess between declarations or disagreeing TUs."""
     by_file: Bindings = {}
     ambiguous: set[tuple[str, Extent]] = set()
-    indexed: dict[str, _Spans] = {}
+    known = _Definitions(definitions, rehydrated, reparsed)
     for call in calls:
-        if call.path not in reparsed:
-            continue
         site = (call.start, call.end)
         key = (call.path, site)
-        if key in ambiguous:
+        if call.path not in reparsed or key in ambiguous:
             continue
         target: Target | None = None
         if decl := call.declaration:
-            if decl.path not in indexed:
-                spans = definitions.get(decl.path)
-                if spans is None and decl.path not in reparsed:
-                    spans = rehydrated.get(decl.path)
-                indexed[decl.path] = _Spans(spans or ())
-            target = indexed[decl.path].target(decl.line, decl.col)
+            target = known.target(decl.path, decl.line, decl.col)
             if target is None:
                 continue
         binding = Binding(
@@ -166,25 +183,35 @@ def for_tree(
         if not (binding.constructor or binding.conversion):
             calls.direct[site] = binding
             continue
-        if not binding.target:
-            continue
-        node = root.descendant_for_byte_range(*site)
+        node = root.descendant_for_byte_range(*site) if binding.target else None
         if node is None or extent(node) != site:
             continue
-        parent = node.parent
-        if binding.constructor and parent and parent.type == cs.TS_DECLARATION:
-            declarators = parent.children_by_field_name(cs.FIELD_DECLARATOR)
-            declaration = parent if len(declarators) == 1 else node
-            calls.constructions[extent(declaration)] = binding
-            continue
-        if node.type == cs.TS_CPP_CALL_EXPRESSION and not binding.conversion:
-            # `X(1)` builds a temporary: X is constructed, and destroyed.
-            calls.constructions[site] = binding
-            continue
-        while parent is not None:
-            line, col = parent.start_point
-            if caller := locations.get((module, line + 1, col)):
-                calls.implicit.append(ImplicitCall(node, caller, binding))
-                break
-            parent = parent.parent
+        if constructed := _constructed_at(node, binding):
+            calls.constructions[constructed] = binding
+        elif caller := _enclosing_function(node, module, locations):
+            calls.implicit.append(ImplicitCall(node, caller, binding))
     return calls
+
+
+def _constructed_at(node: Node, binding: Binding) -> Extent | None:
+    """The span of the object this site constructs, None for a conversion."""
+    parent = node.parent
+    if binding.constructor and parent and parent.type == cs.TS_DECLARATION:
+        declarators = parent.children_by_field_name(cs.FIELD_DECLARATOR)
+        return extent(parent if len(declarators) == 1 else node)
+    if node.type == cs.TS_CPP_CALL_EXPRESSION and not binding.conversion:
+        # `X(1)` builds a temporary: X is constructed, and destroyed.
+        return extent(node)
+    return None
+
+
+def _enclosing_function(
+    node: Node, module: str, locations: Mapping[FunctionSpanKey, FunctionLocation]
+) -> FunctionLocation | None:
+    parent = node.parent
+    while parent is not None:
+        line, col = parent.start_point
+        if caller := locations.get((module, line + 1, col)):
+            return caller
+        parent = parent.parent
+    return None

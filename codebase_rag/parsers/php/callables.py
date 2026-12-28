@@ -338,31 +338,34 @@ def _declared_class(declaration: Node) -> Node | None:
 
 def _property_types(owner: Node) -> dict[str, Node]:
     """Written types of properties, including constructor promotion."""
-    properties: dict[str, Node] = {}
     body = owner.child_by_field_name(cs.FIELD_BODY)
-    if not body:
-        return properties
-    for declaration in body.named_children:
-        if declaration.type == cs.TS_PHP_PROPERTY_DECLARATION:
-            if not (type_name := _declared_class(declaration)):
-                continue
-            for element in declaration.named_children:
-                if element.type != cs.TS_PHP_PROPERTY_ELEMENT:
-                    continue
-                if name := safe_decode_text(element.child_by_field_name(cs.FIELD_NAME)):
-                    properties[name] = type_name
-        elif declaration.type == cs.TS_PHP_METHOD_DECLARATION:
-            name = safe_decode_text(declaration.child_by_field_name(cs.FIELD_NAME))
-            if not name or _php_fold(name) != cs.PHP_METHOD_CONSTRUCT:
-                continue
-            params = declaration.child_by_field_name(cs.FIELD_PARAMETERS)
-            for param in params.named_children if params else ():
-                if param.type != cs.TS_PHP_PROPERTY_PROMOTION_PARAMETER:
-                    continue
-                name = safe_decode_text(param.child_by_field_name(cs.FIELD_NAME))
-                if name and (type_name := _declared_class(param)):
-                    properties[name] = type_name
-    return properties
+    return {
+        name: written
+        for declaration in (body.named_children if body else ())
+        for name_node, written in _typed_properties(declaration)
+        if written and (name := safe_decode_text(name_node))
+    }
+
+
+def _typed_properties(declaration: Node) -> Iterator[tuple[Node | None, Node | None]]:
+    """The name and the written class of each property a member declares."""
+    if declaration.type == cs.TS_PHP_PROPERTY_DECLARATION:
+        written = _declared_class(declaration)
+        for element in declaration.named_children:
+            if element.type == cs.TS_PHP_PROPERTY_ELEMENT:
+                yield element.child_by_field_name(cs.FIELD_NAME), written
+    elif declaration.type == cs.TS_PHP_METHOD_DECLARATION and _is_constructor(
+        declaration
+    ):
+        params = declaration.child_by_field_name(cs.FIELD_PARAMETERS)
+        for param in params.named_children if params else ():
+            if param.type == cs.TS_PHP_PROPERTY_PROMOTION_PARAMETER:
+                yield param.child_by_field_name(cs.FIELD_NAME), _declared_class(param)
+
+
+def _is_constructor(method: Node) -> bool:
+    name = safe_decode_text(method.child_by_field_name(cs.FIELD_NAME))
+    return bool(name) and _php_fold(name) == cs.PHP_METHOD_CONSTRUCT
 
 
 def declared_receiver(

@@ -1993,11 +1993,13 @@ def _resolve_method_name(
         # the shape check alone is decisive here. skip_cpp_artifact_check: the
         # orphan-ctor flush already ran the class-registry tiebreak (a zero-param
         # orphan ctor SHARES the artifact shape and must not be re-dropped here).
-        if not skip_cpp_artifact_check and cpp_utils.is_macro_invocation_artifact(
-            method_node
-        ):
-            return None
-        return cpp_utils.extract_function_name(method_node) or None
+        artifact = (
+            not skip_cpp_artifact_check
+            and cpp_utils.is_macro_invocation_artifact(method_node)
+        )
+        return (
+            None if artifact else cpp_utils.extract_function_name(method_node) or None
+        )
     if language == cs.SupportedLanguage.CSHARP:
         # Operators expose no `name` field (they would be dropped) and a
         # destructor's `name` field collides with the constructor; synthesize
@@ -2019,11 +2021,7 @@ def _resolve_method_name(
             method_node
         ):
             return bound
-    if (method_name_node := method_node.child_by_field_name(cs.FIELD_NAME)) is None:
-        return None
-    if (text := method_name_node.text) is None:
-        return None
-    return text.decode(cs.ENCODING_UTF8)
+    return safe_decode_text(method_node.child_by_field_name(cs.FIELD_NAME))
 
 
 def _method_start_point(
@@ -2362,8 +2360,26 @@ def _route_decorators(
     ]
 
 
-def ingest_method(
+def _method_modifiers(
     method_node: ASTNode,
+    language: cs.SupportedLanguage | None,
+    lang_queries: LanguageQueries | None,
+) -> tuple[list[str], list[str]]:
+    modifiers, decorators = (
+        extract_modifiers_and_decorators(method_node, lang_queries)
+        if lang_queries
+        else ([], [])
+    )
+    if (
+        language == cs.SupportedLanguage.DART
+        and method_node.type in cs.DART_CONSTRUCTOR_SIGNATURE_TYPES
+    ):
+        modifiers.append(cs.KEYWORD_CONSTRUCTOR)
+    return modifiers, decorators
+
+
+def ingest_method(
+    method_node: ASTNode,  # NOSONAR
     container_qn: str,
     container_type: cs.NodeLabel,
     ingestor: IngestorProtocol,
@@ -2412,18 +2428,7 @@ def ingest_method(
         file_path,
     )
 
-    decorators = []
-    modifiers = []
-    if lang_queries:
-        modifiers, decorators = extract_modifiers_and_decorators(
-            method_node, lang_queries
-        )
-
-    if (
-        language == cs.SupportedLanguage.DART
-        and method_node.type in cs.DART_CONSTRUCTOR_SIGNATURE_TYPES
-    ):
-        modifiers.append(cs.KEYWORD_CONSTRUCTOR)
+    modifiers, decorators = _method_modifiers(method_node, language, lang_queries)
 
     # Local import breaks the export_detection -> cpp.utils -> utils cycle.
     from . import export_detection

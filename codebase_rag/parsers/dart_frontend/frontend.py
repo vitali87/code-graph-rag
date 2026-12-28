@@ -89,21 +89,20 @@ def _inputs(repo: Path) -> Iterator[Path]:
             for d in dirs
             if is_utf8_name(d) and should_keep_dir(d, prefix, None, None)
         )
-        for name in (cs.DEP_FILE_PUBSPEC, _LOCKFILE, _OPTIONS):
-            if (
-                name in files
-                and is_regular_file(path := folder / name)
-                and not is_symlink_entry(path)
-            ):
-                yield path
+        found = [
+            folder / name
+            for name in (cs.DEP_FILE_PUBSPEC, _LOCKFILE, _OPTIONS)
+            if name in files
+        ]
         if cs.DEP_FILE_PUBSPEC in files:
-            path = folder / _PACKAGE_CONFIG
-            if (
-                not is_symlink_entry(path.parent)
-                and is_regular_file(path)
-                and not is_symlink_entry(path)
-            ):
-                yield path
+            packages = folder / _PACKAGE_CONFIG
+            if not is_symlink_entry(packages.parent):
+                found.append(packages)
+        yield from (
+            path
+            for path in found
+            if is_regular_file(path) and not is_symlink_entry(path)
+        )
 
 
 def applies(repo: Path) -> bool:
@@ -195,6 +194,38 @@ def _selected(repo: Path, files: Sequence[Path]) -> list[str]:
     return sorted(paths)
 
 
+def _runnable(repo: Path, asked: bool) -> tuple[str, Path] | None:
+    """The `dart` command and the analyzer built for it, with a word on what is
+    missing when somebody asked for the analyzer."""
+    binary = shutil.which(_DART)
+    if not binary or not (version := _version()):
+        if asked:
+            logger.warning(
+                "Dart analysis requires Dart SDK 3.11 or newer on PATH. Using tree-sitter."
+            )
+        return None
+    artifact = _tool(binary, version, repo)
+    return (binary, artifact) if artifact else None
+
+
+def _read_units(output: bytes, selected: set[str]) -> list[Unit]:
+    units = []
+    for line in output.splitlines():
+        try:
+            unit = Unit.model_validate_json(line)
+        except ValueError:
+            continue
+        if unit.file in selected:
+            units.append(unit)
+            selected.remove(unit.file)
+    if selected:
+        logger.warning(
+            "Dart analyzer skipped {count} files. Using tree-sitter for those files.",
+            count=len(selected),
+        )
+    return units
+
+
 def analyze(
     repo_path: Path, files: Sequence[Path], *, force: bool = False
 ) -> list[Unit]:
@@ -211,21 +242,12 @@ def analyze(
         if not paths:
             return []
         manifests = [p for p in _inputs(repo) if p.name == cs.DEP_FILE_PUBSPEC]
-        if (
-            not force
-            and settings.DART_FRONTEND == cs.DartFrontend.AUTO
-            and not manifests
-        ):
+        asked = force or settings.DART_FRONTEND == cs.DartFrontend.ANALYZER
+        if not asked and not manifests:
             return []
-        binary = shutil.which(_DART)
-        if not binary or not (version := _version()):
-            if force or settings.DART_FRONTEND == cs.DartFrontend.ANALYZER:
-                logger.warning(
-                    "Dart analysis requires Dart SDK 3.11 or newer on PATH. Using tree-sitter."
-                )
+        if (found := _runnable(repo, asked)) is None:
             return []
-        if not (artifact := _tool(binary, version, repo)):
-            return []
+        binary, artifact = found
         packages: dict[str, str] = {}
         for path in sorted(manifests, key=lambda p: (len(p.parts), p)):
             if name := _pubspec_name(path):
@@ -239,22 +261,7 @@ def analyze(
             capture_output=True,
             timeout=_TIMEOUT,
         )
-        selected = set(paths)
-        units = []
-        for line in result.stdout.splitlines():
-            try:
-                unit = Unit.model_validate_json(line)
-            except ValueError:
-                continue
-            if unit.file in selected:
-                units.append(unit)
-                selected.remove(unit.file)
-        if selected:
-            logger.warning(
-                "Dart analyzer skipped {count} files. Using tree-sitter for those files.",
-                count=len(selected),
-            )
-        return units
+        return _read_units(result.stdout, set(paths))
     except _ERRORS as error:
         logger.warning(
             "Dart analyzer failed ({error}). Using tree-sitter.", error=error

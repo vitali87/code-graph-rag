@@ -520,19 +520,23 @@ def _julia_get_name(node: Node) -> str | None:
     return _generic_get_name(node)
 
 
+def _systemverilog_head(node: Node) -> Node:
+    """The header or routine body, which holds the name. An optional closing
+    identifier after endmodule/endfunction repeats it."""
+    for i in range(node.named_child_count):
+        child = node.named_child(i)
+        if child is None:
+            break
+        if child.type in cs.SV_HEADERS or child.type in cs.SV_ROUTINE_BODIES:
+            return child
+    return node
+
+
 def systemverilog_name(node: Node) -> str | None:
     if node.type == cs.SV_CONSTRUCTOR:
         return "new"
     if node.type in cs.SV_DESIGN_UNITS or node.type in cs.SV_ROUTINES:
-        # The name lives in the header or routine body. An optional
-        # closing identifier after endmodule/endfunction repeats it.
-        for i in range(node.named_child_count):
-            child = node.named_child(i)
-            if child is None:
-                break
-            if child.type in cs.SV_HEADERS or child.type in cs.SV_ROUTINE_BODIES:
-                node = child
-                break
+        node = _systemverilog_head(node)
     name = node.child_by_field_name(cs.FIELD_NAME)
     # In a computed name the grammar can recover the macro identifier
     # alone, leaving just the backtick as a preceding error node.

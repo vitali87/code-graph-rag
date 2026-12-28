@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Protocol
@@ -30,7 +31,7 @@ from .cursors import CppQnResolver
 from .units import UnitCache, UnitFacts
 
 if TYPE_CHECKING:
-    from clang.cindex import Cursor, Token
+    from clang.cindex import CompileCommand, Cursor, Index, Token, TranslationUnit
 
 _NodeKey = tuple[str, str]
 _EdgeKey = tuple[str, str, str, str, str]
@@ -1010,18 +1011,26 @@ class _Collector:
         self._resolve_macro_body_refs()
         if not self.hybrid:
             self._resolve_macro_calls()
+        dropped = self._duplicate_prototype_keys()
+        result.facts.extend(self._module_facts())
+        result.facts.extend(self._definition_facts(dropped))
+        result.facts.extend(self._include_facts())
+        return result
+
+    def _module_facts(self) -> Iterator[NodeFact | EdgeFact]:
         for module_qn, props in self.modules.items():
-            result.facts.append(NodeFact(fc.LABEL_MODULE, props))
+            yield NodeFact(fc.LABEL_MODULE, props)
             path = props[cs.KEY_PATH]
             if self.structural_elements is not None and isinstance(path, str):
-                result.facts.append(
-                    EdgeFact(
-                        self._contains_module_parent(path),
-                        cs.RelationshipType.CONTAINS_MODULE,
-                        (fc.LABEL_MODULE, cs.KEY_QUALIFIED_NAME, module_qn),
-                    )
+                yield EdgeFact(
+                    self._contains_module_parent(path),
+                    cs.RelationshipType.CONTAINS_MODULE,
+                    (fc.LABEL_MODULE, cs.KEY_QUALIFIED_NAME, module_qn),
                 )
-        dropped = self._duplicate_prototype_keys()
+
+    def _definition_facts(
+        self, dropped: set[_NodeKey]
+    ) -> Iterator[NodeFact | EdgeFact]:
         for key, (label, props, _) in self.nodes.items():
             if key in dropped:
                 continue
@@ -1031,38 +1040,32 @@ class _Collector:
                 if isinstance(path, str)
                 else None
             )
-            result.facts.append(
-                NodeFact(label, props, language or cs.SupportedLanguage.CPP)
-            )
+            yield NodeFact(label, props, language or cs.SupportedLanguage.CPP)
         for rel_type, from_label, from_qn, to_label, to_qn in self.edges:
             if (from_label, from_qn) in dropped or (to_label, to_qn) in dropped:
                 continue
-            result.facts.append(
-                EdgeFact(
-                    (from_label, cs.KEY_QUALIFIED_NAME, from_qn),
-                    rel_type,
-                    (to_label, cs.KEY_QUALIFIED_NAME, to_qn),
-                )
+            yield EdgeFact(
+                (from_label, cs.KEY_QUALIFIED_NAME, from_qn),
+                rel_type,
+                (to_label, cs.KEY_QUALIFIED_NAME, to_qn),
             )
+
+    def _include_facts(self) -> Iterator[EdgeFact]:
         # Same site props as tree-sitter's IMPORTS for this `#include`
         # (line, `#` column, alias): where both passes see the include, the
         # two MERGE into one edge instead of a located and a site-less one.
         for src_qn, inc_qn, line, col, alias, written in sorted(self._include_sites):
-            result.facts.append(
-                EdgeFact(
-                    (fc.LABEL_MODULE, cs.KEY_QUALIFIED_NAME, src_qn),
-                    cs.RelationshipType.IMPORTS,
-                    (fc.LABEL_MODULE, cs.KEY_QUALIFIED_NAME, inc_qn),
-                    {
-                        cs.KEY_LINE: line,
-                        cs.KEY_COL: col,
-                        cs.KEY_ALIAS: alias,
-                        cs.KEY_IMPORTED_NAME: written,
-                    },
-                )
+            yield EdgeFact(
+                (fc.LABEL_MODULE, cs.KEY_QUALIFIED_NAME, src_qn),
+                cs.RelationshipType.IMPORTS,
+                (fc.LABEL_MODULE, cs.KEY_QUALIFIED_NAME, inc_qn),
+                {
+                    cs.KEY_LINE: line,
+                    cs.KEY_COL: col,
+                    cs.KEY_ALIAS: alias,
+                    cs.KEY_IMPORTED_NAME: written,
+                },
             )
-
-        return result
 
     def _duplicate_prototype_keys(self) -> set[_NodeKey]:
         # A free-function PROTOTYPE node duplicating a bodied definition in
@@ -1208,6 +1211,71 @@ def run_cpp_frontend_hybrid(
     return result.pending_macro_calls, result.pending_expansion_calls
 
 
+def _command_args(
+    collector: _Collector, command: CompileCommand, compdb_root: Path
+) -> list[str]:
+    args = list(command.arguments)[1:]
+    # An entry's relative paths (source, -I, -include) are relative to its
+    # `directory`, per the JSON Compilation Database spec; libclang would
+    # resolve them against cgr's cwd, failing every TU of a `bear -- make`
+    # database indexed via --repo-path from elsewhere (issue #2943).
+    directory = os.path.join(compdb_root, command.directory or "")
+    # Only a directory clang is told to work in names what it reports: an
+    # entry whose directory is gone loads from the process cwd instead.
+    collector.resolver.working_dir = None
+    if os.path.isdir(directory):
+        collector.resolver.working_dir = directory
+        args = [fc.CLANG_WORKING_DIRECTORY_FLAG, directory, *args]
+    return args
+
+
+def _parse_unit(
+    index: Index, command: CompileCommand, args: list[str], compdb_root: Path
+) -> TranslationUnit | None:
+    import clang.cindex as ci
+
+    try:
+        # the detailed record exposes MACRO_DEFINITION /
+        # MACRO_INSTANTIATION cursors (preprocessing entities are
+        # otherwise absent from the cursor tree)
+        return index.parse(
+            None,
+            args=args,
+            options=ci.TranslationUnit.PARSE_DETAILED_PROCESSING_RECORD,
+        )
+    except ci.TranslationUnitLoadError:
+        directory = os.path.join(compdb_root, command.directory or "")
+        logger.warning(
+            f"C/C++ libclang frontend could not parse {command.filename} (compile directory {directory}); its macros, includes and aliases are skipped"
+        )
+        return None
+
+
+def _collect_unit(
+    collector: _Collector, tu: TranslationUnit, filename: str, deadline: float
+) -> tuple[set[str], UnitFacts] | None:
+    """One translation unit's headers and facts, None when it took too long."""
+    unit = _Collector(
+        collector.resolver,
+        function_registry=collector.function_registry,
+        hybrid=True,
+    )
+    unit.deadline = deadline
+    try:
+        _walk(tu.cursor, unit)
+        headers = unit.process_includes(tu)
+        if monotonic() >= deadline:
+            raise TimeoutError
+    except TimeoutError:
+        logger.warning(
+            "C/C++ libclang exceeded {seconds}s on {file}. Using parser calls for this translation unit.",
+            seconds=fc.TU_BUDGET_SECONDS,
+            file=filename,
+        )
+        return None
+    return headers, unit.unit_facts()
+
+
 def _parse_and_collect(
     collector: _Collector, compdb_dir: Path, cache: UnitCache | None
 ) -> None:
@@ -1217,61 +1285,23 @@ def _parse_and_collect(
     db = ci.CompilationDatabase.fromDirectory(str(compdb_root))
     index = ci.Index.create()
     for command in db.getAllCompileCommands():
-        args = list(command.arguments)[1:]
-        # An entry's relative paths (source, -I, -include) are relative to its
-        # `directory`, per the JSON Compilation Database spec; libclang would
-        # resolve them against cgr's cwd, failing every TU of a `bear -- make`
-        # database indexed via --repo-path from elsewhere (issue #2943).
-        directory = os.path.join(compdb_root, command.directory or "")
-        # Only a directory clang is told to work in names what it reports: an
-        # entry whose directory is gone loads from the process cwd instead.
-        collector.resolver.working_dir = None
-        if os.path.isdir(directory):
-            collector.resolver.working_dir = directory
-            args = [fc.CLANG_WORKING_DIRECTORY_FLAG, directory, *args]
+        args = _command_args(collector, command, compdb_root)
         source = collector.resolver.absolute_name(command.filename)
         key = cache.key(source, args) if cache else None
         if cache and key and (cached := cache.read(key)):
             collector.merge_unit(cached)
             continue
         deadline = monotonic() + fc.TU_BUDGET_SECONDS
-        try:
-            # the detailed record exposes MACRO_DEFINITION /
-            # MACRO_INSTANTIATION cursors (preprocessing entities are
-            # otherwise absent from the cursor tree)
-            tu = index.parse(
-                None,
-                args=args,
-                options=ci.TranslationUnit.PARSE_DETAILED_PROCESSING_RECORD,
-            )
-        except ci.TranslationUnitLoadError:
-            logger.warning(
-                f"C/C++ libclang frontend could not parse {command.filename} (compile directory {directory}); its macros, includes and aliases are skipped"
-            )
+        tu = _parse_unit(index, command, args, compdb_root)
+        if tu is None:
             continue
         if not collector.hybrid:
             _walk(tu.cursor, collector)
             collector.process_includes(tu)
             continue
-        unit = _Collector(
-            collector.resolver,
-            function_registry=collector.function_registry,
-            hybrid=True,
-        )
-        unit.deadline = deadline
-        try:
-            _walk(tu.cursor, unit)
-            headers = unit.process_includes(tu)
-            if monotonic() >= deadline:
-                raise TimeoutError
-        except TimeoutError:
-            logger.warning(
-                "C/C++ libclang exceeded {seconds}s on {file}. Using parser calls for this translation unit.",
-                seconds=fc.TU_BUDGET_SECONDS,
-                file=command.filename,
-            )
+        if (found := _collect_unit(collector, tu, command.filename, deadline)) is None:
             continue
-        facts = unit.unit_facts()
+        headers, facts = found
         collector.merge_unit(facts)
         if (
             cache

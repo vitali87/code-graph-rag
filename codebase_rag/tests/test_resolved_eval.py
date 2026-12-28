@@ -238,7 +238,8 @@ def test_compiler_fixture(language: Language) -> None:
     target = _CORPUS / language.value
     facts = resolved.run_compiler(target, language)
     truth = expected(language, facts)
-    assert truth[Metric.INTERNAL] and truth[Metric.EXTERNAL]
+    assert truth[Metric.INTERNAL]
+    assert truth[Metric.EXTERNAL]
     assert truth[Metric.OVERRIDES]
     if language == Language.GO:
         assert len(truth[Metric.SATISFACTION]) == 2

@@ -119,7 +119,8 @@ def test_frontend_joins_declaration_and_table_by_position(repo: Path) -> None:
         patch.object(frontend, "_binary", return_value=sys.executable),
         patch.object(client, "session", _session),
     ):
-        assert adapter.applies(repo) and adapter.available()
+        assert adapter.applies(repo)
+        assert adapter.available()
         facts = adapter.run(repo, [])
         assert facts.checked_files == {"main.lua", "red.lua", "blue.lua"}
         site = facts.resolved_call_sites["main.lua", 3, _PREFIX + 2, "show"]

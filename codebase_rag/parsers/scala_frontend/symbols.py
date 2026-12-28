@@ -114,38 +114,36 @@ class _Index:
         for info in unit.doc.symbols:
             key = _key(unit.file, info.symbol)
             self.declared.add(key)
-            if info.signature.HasField("class_signature"):
-                for member in info.signature.class_signature.declarations.symlinks:
-                    if name := methods.get(member):
-                        self.methods.setdefault((key, name), []).append(
-                            _key(unit.file, member)
-                        )
+            # Empty for anything but a class.
+            for member in info.signature.class_signature.declarations.symlinks:
+                if name := methods.get(member):
+                    self.methods.setdefault((key, name), []).append(
+                        _key(unit.file, member)
+                    )
             if symbol := _result_type(info):
                 self.types[key] = _key(unit.file, symbol)
         for occ in unit.doc.occurrences:
-            if occ.role != pb.SymbolOccurrence.DEFINITION or not occ.symbol:
-                continue
-            key = _key(unit.file, occ.symbol)
-            self.declared.add(key)
-            if key in self.conflicts or not (token := unit.occurrence(occ)):
-                continue
-            node = token.parent
-            if (
-                not node
-                or node.type not in _CALLABLES | _TYPES
-                or node.child_by_field_name(cs.FIELD_NAME) != token
-            ):
-                continue
-            if not (name := safe_decode_text(token)):
-                continue
-            item = _Definition(
-                ResolvedCallSite(name, *_point(unit.file, node)), node.type
-            )
-            if key in self.definitions and self.definitions[key] != item:
-                self.conflicts.add(key)
-                del self.definitions[key]
-            else:
-                self.definitions[key] = item
+            if occ.role == pb.SymbolOccurrence.DEFINITION and occ.symbol:
+                self._define(unit, occ)
+
+    def _define(self, unit: _Unit, occ: pb.SymbolOccurrence) -> None:
+        key = _key(unit.file, occ.symbol)
+        self.declared.add(key)
+        if key in self.conflicts or not (token := unit.occurrence(occ)):
+            return
+        node = token.parent
+        name = safe_decode_text(token)
+        if (
+            not node
+            or not name
+            or node.type not in _CALLABLES | _TYPES
+            or node.child_by_field_name(cs.FIELD_NAME) != token
+        ):
+            return
+        item = _Definition(ResolvedCallSite(name, *_point(unit.file, node)), node.type)
+        if self.definitions.setdefault(key, item) != item:
+            self.conflicts.add(key)
+            del self.definitions[key]
 
 
 def _applied(tree: pb.Tree) -> Iterator[str]:
@@ -203,16 +201,11 @@ def _implicit_calls(
             )
 
 
-def _for_call(
-    unit: _Unit, index: _Index, token: Node, owner: _Key, observed: set[SiteSpan]
-) -> QueryCall | None:
-    # Some compilers omit the synthetic tree of a for-comprehension.
-    # Restrict inference to plain generator chains. Guards and patterns
-    # introduce extra operations that can change the receiver type.
-    generator = token.parent
-    if not generator or generator.type != cs.TS_SCALA_ENUMERATOR:
-        return None
-    group = generator.parent
+def _yielding_loop(generator: Node | None) -> tuple[Node, list[Node]] | None:
+    """The `for ... yield` a generator belongs to, with all its generators.
+    None for guards and patterns, which introduce extra operations that can
+    change the receiver type."""
+    group = generator.parent if generator else None
     if not group or group.type != "enumerators":
         return None
     loop = group.parent
@@ -222,17 +215,29 @@ def _for_call(
         or not any(c.type == "yield" for c in loop.children)
     ):
         return None
-    start, end = loop.start_point, loop.end_point
-    site = (start.row + 1, start.column, end.row + 1, end.column)
-    if site in observed or generator.named_children[-1] != token:
-        return None
     items = group.named_children
+    plain = [cs.TS_SCALA_IDENTIFIER, "<-", cs.TS_SCALA_IDENTIFIER]
     if any(
-        item.type != cs.TS_SCALA_ENUMERATOR
-        or [c.type for c in item.children]
-        != [cs.TS_SCALA_IDENTIFIER, "<-", cs.TS_SCALA_IDENTIFIER]
+        item.type != cs.TS_SCALA_ENUMERATOR or [c.type for c in item.children] != plain
         for item in items
     ):
+        return None
+    return loop, items
+
+
+def _for_call(
+    unit: _Unit, index: _Index, token: Node, owner: _Key, observed: set[SiteSpan]
+) -> QueryCall | None:
+    # Some compilers omit the synthetic tree of a for-comprehension.
+    # Restrict inference to plain generator chains.
+    generator = token.parent
+    found = _yielding_loop(generator)
+    if generator is None or found is None or generator.named_children[-1] != token:
+        return None
+    loop, items = found
+    start, end = loop.start_point, loop.end_point
+    site = (start.row + 1, start.column, end.row + 1, end.column)
+    if site in observed:
         return None
     name = "flatMap"
     if generator == items[-1]:
@@ -241,14 +246,10 @@ def _for_call(
             # A trailing identity map can be eliminated by the compiler.
             return None
         name = "map"
-    methods = index.methods.get((owner, name))
-    if (
-        not methods
-        or len(methods) != 1
-        or not (target := index.definitions.get(methods[0]))
-    ):
-        return None
-    if target.kind not in _CALLABLES or not (caller := _caller(unit.file, loop)):
+    methods = index.methods.get((owner, name), ())
+    target = index.definitions.get(methods[0]) if len(methods) == 1 else None
+    caller = _caller(unit.file, loop)
+    if target is None or target.kind not in _CALLABLES or caller is None:
         return None
     return QueryCall(
         *caller,
@@ -286,6 +287,31 @@ def _base(
         facts.base_targets[point] = ()
 
 
+def _call_site(unit: _Unit, token: Node) -> tuple[str, int, int, str] | None:
+    """The site of the call `token` names, None when it names none."""
+    name = safe_decode_text(token)
+    if not name or token.parent is None or selector(token.parent) != token:
+        return None
+    return *_point(unit.file, token), name
+
+
+def _add_type(
+    unit: _Unit,
+    index: _Index,
+    token: Node,
+    result: _Key,
+    facts: SemanticFacts,
+    observed: set[SiteSpan],
+) -> None:
+    """The project's type a value has, and the call its `for` makes on it."""
+    declared = index.definitions.get(result)
+    if declared is None or declared.kind not in _TYPES:
+        return
+    facts.expression_types[_point(unit.file, token)] = declared.site
+    if call := _for_call(unit, index, token, result, observed):
+        facts.query_calls.append(call)
+
+
 def _references(
     unit: _Unit,
     index: _Index,
@@ -293,16 +319,13 @@ def _references(
     facts: SemanticFacts,
     observed: set[SiteSpan],
 ) -> None:
-    for occ in unit.doc.occurrences:
-        if (
-            occ.role != pb.SymbolOccurrence.REFERENCE
-            or not occ.symbol
-            or not (token := unit.occurrence(occ))
-        ):
-            continue
-        point = _point(unit.file, token)
-        if not (name := safe_decode_text(token)):
-            continue
+    named = (
+        (occ, token)
+        for occ in unit.doc.occurrences
+        if occ.role == pb.SymbolOccurrence.REFERENCE and occ.symbol
+        if (token := unit.occurrence(occ)) is not None
+    )
+    for occ, token in named:
         key = _key(unit.file, occ.symbol)
         target = index.definitions.get(key)
         external = (
@@ -310,21 +333,15 @@ def _references(
             and not key[0]
             and (complete or occ.symbol.startswith(_PLATFORM))
         )
-        if result := index.types.get(key):
-            if (decl := index.definitions.get(result)) and decl.kind in _TYPES:
-                facts.expression_types[point] = decl.site
-                if inferred := _for_call(unit, index, token, result, observed):
-                    facts.query_calls.append(inferred)
+        if key in index.types:
+            _add_type(unit, index, token, index.types[key], facts, observed)
         if token.type == cs.TS_TYPE_IDENTIFIER:
             _base(unit, token, target, external, facts)
-        parent = token.parent
-        if parent is None or selector(parent) != token:
-            continue
-        call = (*point, name)
-        if target and target.kind in _CALLABLES:
-            facts.resolved_call_sites[call] = target.site
-        elif external and occ.symbol.endswith(_METHOD_END):
-            facts.external_sites.add(call)
+        site = _call_site(unit, token)
+        if site and target and target.kind in _CALLABLES:
+            facts.resolved_call_sites[site] = target.site
+        elif site and external and occ.symbol.endswith(_METHOD_END):
+            facts.external_sites.add(site)
 
 
 def facts_for(

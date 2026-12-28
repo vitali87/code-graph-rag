@@ -114,7 +114,8 @@ def test_cache_key_and_corrupt_index_recovery(
         env: dict[str, str],
         capture_output: bool,
     ) -> None:
-        assert cwd == root and args[:3] == ["rust-analyzer", "scip", "."]
+        assert cwd == root
+        assert args[:3] == ["rust-analyzer", "scip", "."]
         assert Path(env["CARGO_TARGET_DIR"]).is_relative_to(cache)
         assert args[-2] == "--output"
         Path(args[-1]).write_bytes(_output())

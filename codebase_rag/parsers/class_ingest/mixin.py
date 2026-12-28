@@ -296,8 +296,13 @@ def _is_bodyless_cpp_type(type_spec: Node | None) -> bool:
     )
 
 
-def _members_node(class_node: Node, named_type: bool) -> Node | None:
+def _members_node(
+    class_node: Node, named_type: bool, language: cs.SupportedLanguage
+) -> Node | None:
     """The node a type's members stand in."""
+    if language == cs.SupportedLanguage.SYSTEMVERILOG:
+        # Design units and packages contain their members directly.
+        return class_node
     if named_type and class_node.type == cs.TS_TYPE_ALIAS_DECLARATION:
         return class_node.child_by_field_name(cs.FIELD_VALUE)
     body = class_node.child_by_field_name(cs.FIELD_BODY)
@@ -904,6 +909,22 @@ class ClassIngestMixin:
             return entry.guess_qn
         return None
 
+    def _checker_bases(self, entry: DeferredInherit) -> list[tuple[str, bool]]:
+        """What the TypeScript compiler says a base is; empty when it was not
+        asked or does not know."""
+        if entry.language not in cs.JS_TS_LANGUAGES:
+            return []
+        parents = self.import_processor.ts_bindings.bases(entry)
+        if parents is None:
+            return []
+        # A library base keeps the canonical external name even
+        # when a project type happens to share its spelling.
+        return parents or [self._externalize_deferred(entry)]
+
+    def _externalize_deferred(self, entry: DeferredInherit) -> tuple[str, bool]:
+        raw = entry.parent_qn.removeprefix(f"{entry.module_qn}{cs.SEPARATOR_DOT}")
+        return self._externalize_written_base(raw, entry.language)
+
     def resolve_deferred_inherits(self) -> int:
         """Emit non-C++ INHERITS/IMPLEMENTS edges now that every class is registered.
 
@@ -931,23 +952,13 @@ class ClassIngestMixin:
             # Scope first (issue #2534); a base no scope reaches falls to the
             # name search, whose `PB`/`PB<T>` pick the written arity settles
             # (issue #2579).
-            if (
-                entry.language in cs.JS_TS_LANGUAGES
-                and (parents := self.import_processor.ts_bindings.bases(entry))
-                is not None
-            ):
-                if not parents:
-                    # A library base keeps the canonical external name even
-                    # when a project type happens to share its spelling.
-                    raw = entry.parent_qn.removeprefix(
-                        f"{entry.module_qn}{cs.SEPARATOR_DOT}"
-                    )
-                    parents = [self._externalize_written_base(raw, entry.language)]
-                for parent in parents:
-                    self._emit_resolved_inherit(
-                        entry, child_type, parent, False, dart_implements
-                    )
-                    emitted += 1
+            parents = self._checker_bases(entry)
+            for parent in parents:
+                self._emit_resolved_inherit(
+                    entry, child_type, parent, False, dart_implements
+                )
+            if parents:
+                emitted += len(parents)
                 continue
             scoped = self._resolve_csharp_scoped_base(entry)
             resolved = (
@@ -1258,6 +1269,22 @@ class ClassIngestMixin:
         kinds = bt.base_target_kinds(entry.language)
         return published if self.function_registry.get(published) in kinds else None
 
+    def _compiler_base(self, entry: DeferredInherit) -> tuple[str, bool] | None:
+        """The base a compiler frontend names, None when none was asked."""
+        imports = self.import_processor
+        if entry.language == cs.SupportedLanguage.RUST:
+            trait = imports.rust_scip.trait(entry)
+            return (trait, False) if trait else None
+        if entry.language == cs.SupportedLanguage.DART:
+            parents = imports.dart_analyzer.bases(entry)
+        elif entry.language == cs.SupportedLanguage.SCALA:
+            parents = imports.scala_semanticdb.bases(entry)
+        else:
+            return None
+        if parents is None:
+            return None
+        return parents[0] if parents else self._externalize_deferred(entry)
+
     def _resolve_deferred_parent_qn(
         self, entry: DeferredInherit
     ) -> tuple[str, bool] | None:
@@ -1274,20 +1301,8 @@ class ClassIngestMixin:
         the indexed tree, and dropping it would lose a syntactic inheritance
         fact the source declares.
         """
-        bindings = None
-        if entry.language == cs.SupportedLanguage.DART:
-            bindings = self.import_processor.dart_analyzer
-        elif entry.language == cs.SupportedLanguage.SCALA:
-            bindings = self.import_processor.scala_semanticdb
-        if bindings and (parents := bindings.bases(entry)) is not None:
-            if parents:
-                return parents[0]
-            raw = entry.parent_qn.removeprefix(f"{entry.module_qn}{cs.SEPARATOR_DOT}")
-            return self._externalize_written_base(raw, entry.language)
-        if entry.language == cs.SupportedLanguage.RUST and (
-            rust_trait := self.import_processor.rust_scip.trait(entry)
-        ):
-            return rust_trait, False
+        if (known := self._compiler_base(entry)) is not None:
+            return known
         if entry.language == cs.SupportedLanguage.PHP:
             return self._resolve_php_base(entry)
         if entry.language == cs.SupportedLanguage.LEAN:
@@ -1307,9 +1322,8 @@ class ClassIngestMixin:
         if self.function_registry.get(entry.parent_qn) in target_kinds:
             base = self._js_visible_base(entry)
             return (base, False) if base is not None else None
-        if (followed := self._rust_reexport_target(entry)) is not None:
-            return followed, False
-        if (followed := self._js_reexport_target(entry)) is not None:
+        followed = self._rust_reexport_target(entry) or self._js_reexport_target(entry)
+        if followed is not None:
             return followed, False
         if entry.alt_parent_qn is not None:
             # The written path was exact and still landed on nothing, which a
@@ -1330,7 +1344,11 @@ class ClassIngestMixin:
             return self._resolve_unanchored_project_parent(entry, project_prefix)
         # The module-anchored fallback shape carries the raw written name
         # as the remainder after the module qn.
-        raw_name = entry.parent_qn[len(prefix) :]
+        return self._resolve_written_base(entry.parent_qn[len(prefix) :], entry)
+
+    def _resolve_written_base(
+        self, raw_name: str, entry: DeferredInherit
+    ) -> tuple[str, bool]:
         if (bound := self._js_ts_namespace_member(raw_name, entry)) is not None:
             return bound, False
         resolved = self._resolve_class_name(raw_name, entry.module_qn, entry.language)
@@ -1339,7 +1357,8 @@ class ClassIngestMixin:
             # A simple-name sweep can land on the child itself; a
             # self-INHERITS is never real.
             and resolved != entry.child_qn
-            and self.function_registry.get(resolved) in target_kinds
+            and self.function_registry.get(resolved)
+            in bt.base_target_kinds(entry.language)
         ):
             return resolved, False
         return self._externalize_written_base(raw_name, entry.language)
@@ -1678,6 +1697,52 @@ class ClassIngestMixin:
         # `Iface`); keep the fact under the written name.
         return raw_name.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT), True
 
+    def _register_compiler_type(
+        self,
+        class_node: Node,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+        label: str,
+        props: PropertyDict,
+    ) -> None:
+        """Tell the Scala or Dart compiler's answers where this type stands."""
+        imports = self.import_processor
+        start = _class_start_point(class_node, language)
+        qn = str(props[cs.KEY_QUALIFIED_NAME])
+        if language == cs.SupportedLanguage.SCALA and imports.scala_semanticdb.facts:
+            imports.scala_semanticdb.register_type(module_qn, *start, label, qn)
+        elif language == cs.SupportedLanguage.DART:
+            imports.dart_analyzer.register_type(module_qn, *start, label, qn)
+            if generator := imports.dart_analyzer.generator(module_qn, class_node):
+                props[cs.KEY_GENERATED] = True
+                props[cs.KEY_GENERATOR] = generator
+
+    def _index_class(
+        self,
+        class_qn: str,
+        class_name: str,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+    ) -> None:
+        if language == cs.SupportedLanguage.LEAN:
+            self.import_processor.lean_declaration_modules[class_qn] = module_qn
+        if class_name:
+            self._index_class_simple_name(class_name, class_qn)
+        # The declaring module, for the class-keyed maps' prune (#1772).
+        # Recorded here rather than in the per-language field-type branches,
+        # because `class_inheritance` is written for EVERY language
+        # while those branches cover only five, and a class carries no span
+        # record for the sweep to attribute it by.
+        self.class_owner_module[class_qn] = module_qn
+
+    def _path_props(self, file_path: Path | None) -> PropertyDict:
+        if file_path is None:
+            return {}
+        return {
+            cs.KEY_PATH: cached_relative_path(file_path, self.repo_path).as_posix(),
+            cs.KEY_ABSOLUTE_PATH: cached_resolve_posix(file_path),
+        }
+
     def _process_class_node(
         self,
         class_node: Node,
@@ -1738,17 +1803,12 @@ class ClassIngestMixin:
             return
 
         local_qn = self._cpp_local_type_qn(class_node, module_qn, language)
-        identity = (
-            self._cpp_local_type_identity(class_node, local_qn)
-            if local_qn is not None
-            else id_.resolve_class_identity(
-                class_node,
-                module_qn,
-                language,
-                lang_config,
-                file_path,
+        if local_qn is not None:
+            identity = self._cpp_local_type_identity(class_node, local_qn)
+        else:
+            identity = id_.resolve_class_identity(
+                class_node, module_qn, language, lang_config, file_path
             )
-        )
         if not identity:
             return
 
@@ -1777,11 +1837,7 @@ class ClassIngestMixin:
             cs.KEY_DOCSTRING: self._get_docstring(class_node, language),
             cs.KEY_IS_EXPORTED: is_exported,
         }
-        if file_path is not None:
-            class_props[cs.KEY_PATH] = cached_relative_path(
-                file_path, self.repo_path
-            ).as_posix()
-            class_props[cs.KEY_ABSOLUTE_PATH] = cached_resolve_posix(file_path)
+        class_props.update(self._path_props(file_path))
         self._record_language_type_props(
             class_node,
             class_qn,
@@ -1822,38 +1878,16 @@ class ClassIngestMixin:
             file_path,
         )
         self._add_class_field_types_prop(class_qn, class_props)
-        if (
-            language == cs.SupportedLanguage.SCALA
-            and self.import_processor.scala_semanticdb.facts
-        ):
-            self.import_processor.scala_semanticdb.register_type(
-                module_qn, class_start_line, class_start_col, str(node_type), class_qn
-            )
-        if language == cs.SupportedLanguage.DART:
-            bindings = self.import_processor.dart_analyzer
-            bindings.register_type(
-                module_qn, class_start_line, class_start_col, str(node_type), class_qn
-            )
-            if generator := bindings.generator(module_qn, class_node):
-                class_props[cs.KEY_GENERATED] = True
-                class_props[cs.KEY_GENERATOR] = generator
+        self._register_compiler_type(
+            class_node, module_qn, language, str(node_type), class_props
+        )
         self.ingestor.ensure_node_batch(node_type, class_props)
         self.function_registry[class_qn] = node_type
-        if language == cs.SupportedLanguage.LEAN:
-            self.import_processor.lean_declaration_modules[class_qn] = module_qn
+        self._index_class(class_qn, class_name, module_qn, language)
         mark_js_ts_module_private(
             self.function_registry, class_qn, is_exported, language
         )
         self.function_registry.set_non_method_members(class_qn, non_method_members)
-        if class_name:
-            self._index_class_simple_name(class_name, class_qn)
-
-        # The declaring module, for the class-keyed maps' prune (#1772).
-        # Recorded here rather than in the per-language field-type branches
-        # below, because `class_inheritance` is written for EVERY language
-        # while those branches cover only five, and a class carries no span
-        # record for the sweep to attribute it by.
-        self.class_owner_module[class_qn] = module_qn
 
         parent_label, parent_qn, parent_span = (
             self._cpp_local_type_parent(class_node, local_qn, module_qn)
@@ -2805,6 +2839,13 @@ class ClassIngestMixin:
                 return_type
             )
 
+    def _method_generator(
+        self, method_node: Node, module_qn: str | None, language: cs.SupportedLanguage
+    ) -> str | None:
+        if not module_qn or language != cs.SupportedLanguage.DART:
+            return None
+        return self.import_processor.dart_analyzer.generator(module_qn, method_node)
+
     def _ingest_class_methods(
         self,
         class_node: Node,
@@ -2821,12 +2862,7 @@ class ClassIngestMixin:
             language in cs.JS_TS_LANGUAGES
             and class_node.type in cs.TS_TYPE_ONLY_EXPORT_DECLARATIONS
         )
-        # Design units and packages contain their members directly.
-        body_node = (
-            class_node
-            if language == cs.SupportedLanguage.SYSTEMVERILOG
-            else _members_node(class_node, named_type)
-        )
+        body_node = _members_node(class_node, named_type, language)
         if not body_node:
             return
 
@@ -2886,11 +2922,7 @@ class ClassIngestMixin:
                 pending_endpoints=self.pending_endpoints,
                 type_fact_sink=self.pending_type_facts,
                 parameter_type_sink=self.pending_parameter_types,
-                generator=self.import_processor.dart_analyzer.generator(
-                    module_qn, method_node
-                )
-                if module_qn and language == cs.SupportedLanguage.DART
-                else None,
+                generator=self._method_generator(method_node, module_qn, language),
                 member_aliases=member_aliases.get(method_node.id, ()),
                 property_sink=self.pending_python_properties,
             )

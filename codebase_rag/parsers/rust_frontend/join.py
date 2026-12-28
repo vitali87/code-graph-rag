@@ -15,7 +15,7 @@ from ..utils import safe_decode_text
 
 if TYPE_CHECKING:
     from ..definition_processor import DefinitionProcessor
-    from ..frontends.protocol import SemanticFacts
+    from ..frontends.protocol import CallSiteKey, ImplementsPair, SemanticFacts
 
 type _Target = tuple[str, str]
 
@@ -136,56 +136,62 @@ class RustBindings:
         }
 
         def resolve(point: Point) -> _Target | None:
-            if module := modules.get(point.file):
-                loc = dp.function_locations.get((module, point.line, point.col))
-                if loc:
-                    return loc.label, loc.qualified_name
-            return None
+            place = (modules.get(point.file, ""), point.line, point.col)
+            loc = dp.function_locations.get(place)
+            return (loc.label, loc.qualified_name) if loc else None
 
         self._places = {
             loc.qualified_name: place for place, loc in dp.function_locations.items()
         }
-        generated: dict[tuple[Point, str], _Target] = {}
+        generated: dict[tuple[Point, str], _Target | None] = {}
         for item in facts.invisible_constructs:
             decl = item.declaration
-            if (module := modules.get(decl.start.file)) and (
-                bound := self._generated(item, module, dp, result)
-            ):
-                generated[decl.start, decl.name] = bound
+            if module := modules.get(decl.start.file):
+                generated[decl.start, decl.name] = self._generated(
+                    item, module, dp, result
+                )
 
-        for (file, line, col, name), fact in facts.resolved_call_sites.items():
+        targets: dict[CallSiteKey, _Target | None] = dict.fromkeys(facts.external_sites)
+        for site, fact in facts.resolved_call_sites.items():
             point = Point(fact.target_file, fact.target_line, fact.target_col)
-            target = generated.get((point, fact.name)) or resolve(point)
-            if target and (caller := modules.get(file)):
-                self._calls[caller, line, col, name] = RustBinding(target)
-        for file, line, col, name in facts.external_sites:
-            if caller := modules.get(file):
-                self._calls[caller, line, col, name] = RustBinding(None)
+            if target := generated.get((point, fact.name)) or resolve(point):
+                targets[site] = target
+        self._calls.update(
+            ((modules[file], line, col, name), RustBinding(target))
+            for (file, line, col, name), target in targets.items()
+            if file in modules
+        )
 
         for pair in facts.implements_pairs:
-            impl = self.types.get(Point(pair.impl_file, pair.impl_line, pair.impl_col))
-            trait = self.types.get(
-                Point(pair.iface_file, pair.iface_line, pair.iface_col)
-            )
-            if not impl or not trait or trait[0] != cs.NodeLabel.INTERFACE:
-                continue
-            implementers = dp.interface_implementers.setdefault(trait[1], set())
-            if impl[1] in implementers or impl[
-                1
-            ] in dp.rehydrated_interface_implementers.get(trait[1], ()):
-                continue
-            implementers.add(impl[1])
-            result.facts.append(
-                EdgeFact(
-                    (impl[0], cs.KEY_QUALIFIED_NAME, impl[1]),
-                    cs.RelationshipType.IMPLEMENTS,
-                    (trait[0], cs.KEY_QUALIFIED_NAME, trait[1]),
-                )
-            )
+            if edge := self._implements_edge(pair, dp):
+                result.facts.append(edge)
         for method, base in facts.override_pairs:
-            source, dest = resolve(method), resolve(base)
-            if source and dest and source[0] == dest[0] == cs.NodeLabel.METHOD:
-                interface = dest[1].rpartition(cs.SEPARATOR_DOT)[0]
-                if dp.function_registry.get(interface) == NodeType.INTERFACE:
-                    dp.rust_impl_method_traits[source[1]] = interface
+            _record_impl_method(resolve(method), resolve(base), dp)
         return result
+
+    def _implements_edge(
+        self, pair: ImplementsPair, dp: DefinitionProcessor
+    ) -> EdgeFact | None:
+        impl = self.types.get(Point(pair.impl_file, pair.impl_line, pair.impl_col))
+        trait = self.types.get(Point(pair.iface_file, pair.iface_line, pair.iface_col))
+        if not impl or not trait or trait[0] != cs.NodeLabel.INTERFACE:
+            return None
+        implementers = dp.interface_implementers.setdefault(trait[1], set())
+        stored = dp.rehydrated_interface_implementers.get(trait[1], ())
+        if impl[1] in implementers or impl[1] in stored:
+            return None
+        implementers.add(impl[1])
+        return EdgeFact(
+            (impl[0], cs.KEY_QUALIFIED_NAME, impl[1]),
+            cs.RelationshipType.IMPLEMENTS,
+            (trait[0], cs.KEY_QUALIFIED_NAME, trait[1]),
+        )
+
+
+def _record_impl_method(
+    method: _Target | None, base: _Target | None, dp: DefinitionProcessor
+) -> None:
+    if method and base and method[0] == base[0] == cs.NodeLabel.METHOD:
+        interface = base[1].rpartition(cs.SEPARATOR_DOT)[0]
+        if dp.function_registry.get(interface) == NodeType.INTERFACE:
+            dp.rust_impl_method_traits[method[1]] = interface

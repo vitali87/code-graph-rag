@@ -230,7 +230,9 @@ def test_cache_replays_macros_and_cross_unit_calls_and_checks_all_inputs(
 
     fresh = run()
     assert compiler.parse.call_count == 2
-    assert fresh.facts and fresh.pending_macro_calls and fresh.cpp_calls
+    assert fresh.facts
+    assert fresh.pending_macro_calls
+    assert fresh.cpp_calls
     assert run() == fresh
     assert compiler.parse.call_count == 2
     header.write_text("#define TWICE(v) (2*(v))\n")

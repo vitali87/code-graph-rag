@@ -3,7 +3,12 @@
 from dataclasses import dataclass, field
 
 from ... import constants as cs
-from ..frontends.protocol import ImplementsPair, ResolvedCallSite, SemanticFacts
+from ..frontends.protocol import (
+    CallSiteKey,
+    ImplementsPair,
+    ResolvedCallSite,
+    SemanticFacts,
+)
 from .index import Symbols
 from .schema import Declaration, GeneratedItem, Point
 
@@ -48,21 +53,26 @@ def add_implementation(
     )
 
 
+def _add_call(
+    facts: SemanticFacts,
+    index: Symbols,
+    key: CallSiteKey,
+    symbol: str,
+    target: Declaration | None,
+) -> None:
+    if target is None:
+        if index.outside(symbol):
+            facts.external_sites.add(key)
+    elif target.label in _CALLABLE:
+        facts.resolved_call_sites[key] = ResolvedCallSite(target.name, *target.start)
+
+
 def to_facts(index: Symbols, source: SourceMap) -> SemanticFacts:
     facts = SemanticFacts(checked_files=frozenset(index.files))
     targets = source.by_symbol(index)
     for point, name in source.calls.items():
-        symbol = index.unique(point)
-        if not symbol:
-            continue
-        key = (*point, name)
-        if target := targets.get(symbol):
-            if target.label in _CALLABLE:
-                facts.resolved_call_sites[key] = ResolvedCallSite(
-                    target.name, *target.start
-                )
-        elif index.outside(symbol):
-            facts.external_sites.add(key)
+        if symbol := index.unique(point):
+            _add_call(facts, index, (*point, name), symbol, targets.get(symbol))
     seen: set[ImplementsPair] = set()
     for left, right in sorted(index.implementations | index.references):
         impl, base = targets.get(left), targets.get(right)

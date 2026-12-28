@@ -101,26 +101,24 @@ def resolve_rust_frontend() -> cs.RustFrontend:
     )
 
 
+def _keep_directory(name: str) -> bool:
+    if name == _CARGO_DIR:
+        return True
+    return (
+        is_utf8_name(name)
+        and name not in cs.IGNORE_PATTERNS
+        and not name.startswith(cs.PATH_CURRENT_DIR)
+    )
+
+
 def _inputs(root: Path) -> Iterator[Path]:
     for directory, dirs, files in walk_tree(root):
-        dirs[:] = sorted(
-            d
-            for d in dirs
-            if is_utf8_name(d)
-            and (
-                d == _CARGO_DIR
-                or (
-                    d not in cs.IGNORE_PATTERNS
-                    and not d.startswith(cs.PATH_CURRENT_DIR)
-                )
-            )
-        )
+        dirs[:] = sorted(d for d in dirs if _keep_directory(d))
         folder = Path(directory)
-        for name in sorted(files):
-            if name in _INPUTS or (folder.name == _CARGO_DIR and name in _CONFIGS):
-                path = folder / name
-                if not is_symlink_entry(path) and is_regular_file(path):
-                    yield path
+        wanted = _INPUTS | _CONFIGS if folder.name == _CARGO_DIR else _INPUTS
+        for path in (folder / name for name in sorted(wanted.intersection(files))):
+            if not is_symlink_entry(path) and is_regular_file(path):
+                yield path
 
 
 def applies(root: Path) -> bool:

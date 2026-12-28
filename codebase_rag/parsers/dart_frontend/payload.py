@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, NonNegativeInt, PositiveInt
@@ -11,7 +11,7 @@ from ... import constants as cs
 from ..scip.schema import Declaration, GeneratedItem, Point
 
 if TYPE_CHECKING:
-    from ..frontends.protocol import SemanticFacts
+    from ..frontends.protocol import ResolvedCallSite, SemanticFacts
 
 
 type Site = tuple[PositiveInt, NonNegativeInt]
@@ -99,68 +99,63 @@ def _generated(
     for item in unit.declarations:
         if not (decl := targets.get(item.id)):
             continue
-        source = owners.get(item.owner or "")
+        source = owners.get(item.owner or "") or _generated_from(item, annotated)
         if source is None:
-            candidates = [annotated[key] for key in item.related if key in annotated]
-            if not candidates:
-                # Freezed also creates implementation and copyWith classes
-                # whose own signatures need not mention the original type.
-                candidates = [
-                    d
-                    for d in annotated.values()
-                    if item.name.lstrip("_$") in (d.name, f"{d.name}CopyWith")
-                ]
-            if len(candidates) != 1:
-                continue
-            source = candidates[0]
-        owners[item.id] = source
-        annotations = source.annotations
-        if len(annotations) > 1:
-            annotations = tuple(
-                a for a in annotations if a.name.rsplit(".", 1)[-1] in generators
-            )
-        if len(annotations) != 1:
             continue
-        annotation = annotations[0]
-        yield GeneratedItem(
-            decl, owner=Point(library.file, *annotation.site), generator=annotation.name
+        owners[item.id] = source
+        if annotation := _generating_annotation(source, generators):
+            yield GeneratedItem(
+                decl,
+                owner=Point(library.file, *annotation.site),
+                generator=annotation.name,
+            )
+
+
+def _generated_from(
+    item: Definition, annotated: dict[str, Definition]
+) -> Definition | None:
+    """The one annotated type a generated declaration was written for."""
+    candidates = [annotated[key] for key in item.related if key in annotated]
+    if not candidates:
+        # Freezed also creates implementation and copyWith classes
+        # whose own signatures need not mention the original type.
+        candidates = [
+            d
+            for d in annotated.values()
+            if item.name.lstrip("_$") in (d.name, f"{d.name}CopyWith")
+        ]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _generating_annotation(
+    source: Definition, generators: Collection[str]
+) -> _Annotation | None:
+    annotations = source.annotations
+    if len(annotations) > 1:
+        annotations = tuple(
+            a for a in annotations if a.name.rsplit(".", 1)[-1] in generators
         )
+    return annotations[0] if len(annotations) == 1 else None
+
+
+def _called(target: Declaration) -> ResolvedCallSite:
+    from ..frontends.protocol import ResolvedCallSite
+
+    return ResolvedCallSite(target.name, *target.start)
 
 
 def to_facts(units: Sequence[Unit]) -> SemanticFacts:
-    from ..frontends.protocol import ResolvedCallSite, SemanticFacts
+    from ..frontends.protocol import SemanticFacts
 
     files = {u.file: u for u in units}
     facts = SemanticFacts(checked_files=frozenset(files))
     targets = definitions(units)
     for unit in units:
-        for call in unit.calls:
-            key = (unit.file, *call.site, call.name)
-            if not call.target:
-                facts.external_sites.add(key)
-            elif target := targets.get(call.target):
-                facts.resolved_call_sites[key] = ResolvedCallSite(
-                    target.name, *target.start
-                )
-        for base in unit.bases:
-            owner = targets.get(base.owner)
-            if not owner or not (kind := _BASE_KINDS.get(base.kind)):
-                continue
-            facts.base_kinds.setdefault((unit.file, owner.start.line), {})[
-                base.name
-            ] = kind
-            site = (unit.file, *base.site)
-            if not base.target:
-                facts.base_targets[site] = ()
-            elif target := targets.get(base.target):
-                facts.base_targets[site] = (
-                    ResolvedCallSite(target.name, *target.start),
-                )
+        _add_calls(facts, unit, targets)
+        _add_bases(facts, unit, targets)
         for row in unit.types:
             if target := targets.get(row.target):
-                facts.expression_types[unit.file, *row.site] = ResolvedCallSite(
-                    target.name, *target.start
-                )
+                facts.expression_types[unit.file, *row.site] = _called(target)
         if (
             unit.file.endswith(tuple(_GENERATORS))
             and unit.library != unit.file
@@ -168,3 +163,30 @@ def to_facts(units: Sequence[Unit]) -> SemanticFacts:
         ):
             facts.invisible_constructs.extend(_generated(unit, lib, targets))
     return facts
+
+
+def _add_calls(
+    facts: SemanticFacts, unit: Unit, targets: dict[str, Declaration]
+) -> None:
+    for call in unit.calls:
+        key = (unit.file, *call.site, call.name)
+        if not call.target:
+            facts.external_sites.add(key)
+        elif target := targets.get(call.target):
+            facts.resolved_call_sites[key] = _called(target)
+
+
+def _add_bases(
+    facts: SemanticFacts, unit: Unit, targets: dict[str, Declaration]
+) -> None:
+    for base in unit.bases:
+        owner = targets.get(base.owner)
+        if not owner or not (kind := _BASE_KINDS.get(base.kind)):
+            continue
+        kinds = facts.base_kinds.setdefault((unit.file, owner.start.line), {})
+        kinds[base.name] = kind
+        site = (unit.file, *base.site)
+        if not base.target:
+            facts.base_targets[site] = ()
+        elif target := targets.get(base.target):
+            facts.base_targets[site] = (_called(target),)

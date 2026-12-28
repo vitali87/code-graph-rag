@@ -908,6 +908,20 @@ class FunctionRegistryTrie:
         if not any(self._natural_leaf(m) == natural_simple for m in marks):
             names.discard(natural_simple)
 
+    def _forget_duplicate(self, qualified_name: QualifiedName) -> None:
+        for natural, bucket in list(self._duplicates.items()):
+            if qualified_name in bucket:
+                bucket.remove(qualified_name)
+                if len(bucket) <= 1:
+                    self._duplicates.pop(natural, None)
+
+    def _forget_sources(self, qualified_name: QualifiedName) -> None:
+        for path in self._sources.pop(qualified_name, ()):
+            names = self._by_source[path]
+            names.discard(qualified_name)
+            if not names:
+                del self._by_source[path]
+
     def __delitem__(self, qualified_name: QualifiedName) -> None:
         if qualified_name not in self._entries:
             return
@@ -925,11 +939,7 @@ class FunctionRegistryTrie:
         self._variant_origins.pop(qualified_name, None)
         self._overloads.pop(qualified_name, None)
         self._declared_overloads.discard(qualified_name)
-        for natural, bucket in list(self._duplicates.items()):
-            if qualified_name in bucket:
-                bucket.remove(qualified_name)
-                if len(bucket) <= 1:
-                    self._duplicates.pop(natural, None)
+        self._forget_duplicate(qualified_name)
         simple_name = qualified_name.rsplit(cs.SEPARATOR_DOT, 1)[-1]
 
         natural_simple = self._natural_leaf(qualified_name)
@@ -950,12 +960,7 @@ class FunctionRegistryTrie:
         self._internal_linkage.pop(qualified_name, None)
         self._callable_params.pop(qualified_name, None)
         self._languages.pop(qualified_name, None)
-        if paths := self._sources.pop(qualified_name, None):
-            for path in paths:
-                names = self._by_source[path]
-                names.discard(qualified_name)
-                if not names:
-                    del self._by_source[path]
+        self._forget_sources(qualified_name)
         self._forget_same_definition(qualified_name)
 
         self._invalidate_ending_with_cache(simple_name)

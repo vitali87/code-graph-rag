@@ -57,7 +57,8 @@ def test_libclang_uses_supplied_names_and_defers_publication(
     )
     result = EMITTING_FRONTENDS[cs.SupportedLanguage.CPP].emit(ctx)
     assert not sink.mock_calls
-    assert not registry.keys() and not names
+    assert not registry.keys()
+    assert not names
     macro = "proj.header.LIMIT"
     assert any(
         isinstance(f, NodeFact) and f.properties.get("qualified_name") == macro
@@ -107,10 +108,13 @@ def test_watch_retracts_only_the_touched_registration(tmp_path: Path) -> None:
     )
     result.publish(graph, registry, updater.simple_name_lookup)
     updater.remove_file_from_state(path, frontend_current=True)
-    assert own in registry and foreign in registry
+    assert own in registry
+    assert foreign in registry
     updater.remove_file_from_state(path)
-    assert own not in registry and not registry.sources(own)
-    assert foreign in registry and registry.sources(foreign) == {"item/nested.h"}
+    assert own not in registry
+    assert not registry.sources(own)
+    assert foreign in registry
+    assert registry.sources(foreign) == {"item/nested.h"}
     assert own not in updater.simple_name_lookup.get("owned", set())
 
 

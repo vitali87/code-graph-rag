@@ -110,36 +110,35 @@ class SourceIndex:
 
     def add(self, file: str, uri: str, root: Node) -> None:
         for node in _nodes(root):
-            if node.type == cs.TS_COMMENT:
-                self._add_comment(file, uri, node)
-                continue
-            if node.type in (cs.TS_LUA_ASSIGNMENT_STATEMENT, cs.TS_LUA_FIELD):
-                for member, function, owner in _assigned_functions(node):
-                    method = (
-                        _site(safe_decode_text(member) or "", file, function),
-                        owner,
-                    )
-                    # LuaLS answers with both, the name and the value.
-                    for place in (member, function):
-                        self.methods[Location(unquote(uri), *place.start_point)] = (
-                            method
+            match node.type:
+                case cs.TS_COMMENT:
+                    self._add_comment(file, uri, node)
+                case cs.TS_LUA_ASSIGNMENT_STATEMENT | cs.TS_LUA_FIELD:
+                    for member, function, owner in _assigned_functions(node):
+                        name = safe_decode_text(member) or ""
+                        # LuaLS answers with both, the name and the value.
+                        self._add_method(
+                            uri, (member, function), _site(name, file, function), owner
                         )
-                continue
-            if node.type not in (
-                cs.TS_LUA_FUNCTION_DECLARATION,
-                cs.TS_LUA_FUNCTION_CALL,
-            ):
-                continue
-            index = node.child_by_field_name(cs.FIELD_NAME)
-            if not index or not (token := selector(index)):
-                continue
-            receiver = index.child_by_field_name(cs.TS_LUA_FIELD_TABLE)
-            if node.type == cs.TS_LUA_FUNCTION_CALL:
-                self.calls.append(_Call(file, uri, token, selector(receiver)))
-            elif receiver is not None:
-                site = _site((token.text or b"").decode(), file, node)
-                key = Location(unquote(uri), *token.start_point)
-                self.methods[key] = site, (receiver.text or b"").decode()
+                case cs.TS_LUA_FUNCTION_DECLARATION | cs.TS_LUA_FUNCTION_CALL:
+                    self._add_named(file, uri, node)
+
+    def _add_named(self, file: str, uri: str, node: Node) -> None:
+        index = node.child_by_field_name(cs.FIELD_NAME)
+        if not index or not (token := selector(index)):
+            return
+        receiver = index.child_by_field_name(cs.TS_LUA_FIELD_TABLE)
+        if node.type == cs.TS_LUA_FUNCTION_CALL:
+            self.calls.append(_Call(file, uri, token, selector(receiver)))
+        elif receiver is not None:
+            site = _site(safe_decode_text(token) or "", file, node)
+            self._add_method(uri, (token,), site, safe_decode_text(receiver) or "")
+
+    def _add_method(
+        self, uri: str, places: tuple[Node, ...], site: ResolvedCallSite, owner: str
+    ) -> None:
+        for place in places:
+            self.methods[Location(unquote(uri), *place.start_point)] = site, owner
 
     def _add_comment(self, file: str, uri: str, comment: Node) -> None:
         text = comment.text or b""
@@ -152,12 +151,17 @@ class SourceIndex:
             self.owners.add((file, safe_decode_text(table) or ""))
 
     def _method(
-        self, places: tuple[Location, ...]
-    ) -> tuple[ResolvedCallSite, str] | None:
+        self, places: tuple[Location, ...], typed: bool
+    ) -> ResolvedCallSite | None:
+        """The one function at these places, when its owner or the receiver
+        (`typed`) is an annotated class."""
         # A `---@field` line beside the function is another place of the same
         # member; two functions leave open which one runs.
         found = {self.methods[place] for place in places if place in self.methods}
-        return found.pop() if len(found) == 1 else None
+        if len(found) != 1:
+            return None
+        site, owner = found.pop()
+        return site if typed or (site.target_file, owner) in self.owners else None
 
     def facts(self, client: Client, meta: Path) -> SemanticFacts:
         facts = SemanticFacts(checked_files=frozenset(self.annotated))
@@ -171,17 +175,19 @@ class SourceIndex:
                 if file in self.annotated:
                     facts.external_sites.add(key)
                 continue
-            typed = False
-            if receiver is not None:
+            table = self._receiver_class(client, uri, receiver)
+            if receiver is not None and table is not None:
                 line, column = receiver.start_point
-                types = client.lookup(TYPE_DEFINITION, uri, line, column)
-                if len(types) == 1 and (table := self.classes.get(types[0])):
-                    facts.expression_types[file, line + 1, column] = table
-                    typed = True
-            if method := self._method(places):
-                site, owner = method
-                if name == site.name and (
-                    typed or (site.target_file, owner) in self.owners
-                ):
-                    facts.resolved_call_sites[key] = site
+                facts.expression_types[file, line + 1, column] = table
+            site = self._method(places, table is not None)
+            if site is not None and site.name == name:
+                facts.resolved_call_sites[key] = site
         return facts
+
+    def _receiver_class(
+        self, client: Client, uri: str, receiver: Node | None
+    ) -> ResolvedCallSite | None:
+        if receiver is None:
+            return None
+        types = client.lookup(TYPE_DEFINITION, uri, *receiver.start_point)
+        return self.classes.get(types[0]) if len(types) == 1 else None

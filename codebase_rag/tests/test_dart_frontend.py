@@ -109,13 +109,15 @@ def test_snapshot_cache_is_locked_to_tool_and_sdk(
     monkeypatch.setattr(settings, "CGR_HOME", tmp_path / "cache")
 
     def compile_tool(binary: str, cache: Path, artifact: Path) -> bool:
-        assert binary == "dart" and not cache.is_relative_to(root)
+        assert binary == "dart"
+        assert not cache.is_relative_to(root)
         artifact.write_bytes(b"compiled")
         return True
 
     build.side_effect = compile_tool
     first = dart._tool("dart", _SDK, root)
-    assert first and first == dart._tool("dart", _SDK, root)
+    assert first
+    assert first == dart._tool("dart", _SDK, root)
     build.assert_called_once()
     assert dart._tool("dart", _SDK + " new", root) != first
     assert build.call_count == 2
@@ -525,7 +527,8 @@ Profile _$ProfileFromJson(int id) => Profile(id);
     assert payload_to_graph(oracle).edges
     check = payload_call_edges(oracle, use_covered=True)
     assert check.covered == facts.checked_files
-    assert (_LIB, "highlight") in check.edges and (_LIB, "ping") not in check.edges
+    assert (_LIB, "highlight") in check.edges
+    assert (_LIB, "ping") not in check.edges
 
 
 def test_missing_dependency_and_invalid_sibling_do_not_hide_local_calls(

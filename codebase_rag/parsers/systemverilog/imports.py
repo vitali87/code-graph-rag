@@ -68,15 +68,7 @@ class Project:
             self._forget(module)
         self.paths[module] = path
         self.modules[path] = module
-        for child in root.named_children:
-            if child.type == cs.SV_PACKAGE:
-                table = self.packages
-            elif child.type in cs.SV_DESIGN_UNITS:
-                table = self.designs
-            else:
-                continue
-            if name := systemverilog_name(child):
-                table[name].append(module)
+        self._declare(module, root)
         result: list[DeferredImportEdge] = []
         self.uses[module] = []
         seen: set[tuple[int, str]] = set()
@@ -90,13 +82,7 @@ class Project:
             if use is None or (use.start, use.target) in seen:
                 continue
             seen.add((use.start, use.target))
-            if use.include:
-                self.header_targets.add((module, use.target))
-                self.directives[module].append(macros.Include(use.target))
-            elif use.member:
-                self.imports.add((module, use.target))
-            if use.include or use.member:
-                self.uses[module].append(use)
+            self._add_use(module, use)
             site = node_site_properties(node)
             if use.member:
                 site[cs.KEY_IMPORTED_NAME] = use.member
@@ -106,6 +92,24 @@ class Project:
                 )
             )
         return result
+
+    def _declare(self, module: str, root: Node) -> None:
+        for child in root.named_children:
+            if child.type not in (cs.SV_PACKAGE, *cs.SV_DESIGN_UNITS):
+                continue
+            table = self.packages if child.type == cs.SV_PACKAGE else self.designs
+            if name := systemverilog_name(child):
+                table[name].append(module)
+
+    def _add_use(self, module: str, use: Use) -> None:
+        if use.include:
+            self.header_targets.add((module, use.target))
+            self.directives[module].append(macros.Include(use.target))
+        elif use.member:
+            self.imports.add((module, use.target))
+        else:
+            return
+        self.uses[module].append(use)
 
     def _forget(self, module: str) -> None:
         self.modules.pop(self.paths.pop(module), None)

@@ -216,69 +216,69 @@ def global_import(clause: Node) -> tuple[str, str] | None:
     return path[0], alias or path[0]
 
 
-def function_paths(call: Node) -> tuple[ClassPath, ...]:
+def function_paths(call: Node) -> list[ClassPath]:
     """Candidates in lookup order for a literal PHP function call."""
     written = call.child_by_field_name(cs.FIELD_FUNCTION)
     if written is None or written.type not in _WRITTEN_CLASS_TYPES:
-        return ()
+        return []
     if written.type != cs.TS_PHP_NAME:
         # A qualified function uses the class/namespace imports for its
         # first segment. An absolute or namespace-relative name is fixed.
         path = written_class_path(written)
-        return (path,) if path else ()
+        return [path] if path else []
     name = safe_decode_text(written)
     if not name:
-        return ()
+        return []
     namespace, uses = _namespace_scope(written)
     imported = _imports(uses, functions=True).get(ascii_fold(name))
     if imported:
-        return (imported,)
-    return ((*namespace, name), (name,)) if namespace else ((name,),)
+        return [imported]
+    return [(*namespace, name), (name,)] if namespace else [(name,)]
 
 
 def _imports(uses: list[Node], *, functions: bool = False) -> dict[str, ClassPath]:
     # Folded local name -> imported path, for class imports only.
     imports: dict[str, ClassPath] = {}
     for declaration in uses:
-        if any(child.type == cs.TS_PHP_CONST for child in declaration.children):
+        if _has_keyword(declaration, cs.TS_PHP_CONST):
             continue
-        function_group = any(
-            child.type == cs.TS_PHP_FUNCTION for child in declaration.children
-        )
-        prefix: ClassPath = ()
-        clauses_parent = declaration
-        if (group := declaration.child_by_field_name(cs.FIELD_BODY)) is not None:
-            # `use App\{Box, Models\Crate as C}`: the clauses extend the prefix.
-            prefix = _path_of(
-                next(
-                    (
-                        c
-                        for c in declaration.named_children
-                        if c.type == cs.TS_PHP_NAMESPACE_NAME
-                    ),
-                    None,
-                )
-            )
-            clauses_parent = group
-        for clause in clauses_parent.named_children:
-            if clause.type != cs.TS_PHP_NAMESPACE_USE_CLAUSE:
-                continue
-            if any(child.type == cs.TS_PHP_CONST for child in clause.children):
-                continue
-            is_function = function_group or any(
-                child.type == cs.TS_PHP_FUNCTION for child in clause.children
-            )
-            if is_function != functions:
+        function_group = _has_keyword(declaration, cs.TS_PHP_FUNCTION)
+        prefix, clauses = _use_clauses(declaration)
+        for clause in clauses:
+            if (
+                _has_keyword(clause, cs.TS_PHP_CONST)
+                or (function_group or _has_keyword(clause, cs.TS_PHP_FUNCTION))
+                != functions
+            ):
                 continue
             target = next(
                 (c for c in clause.named_children if c.type in _USE_TARGET_TYPES), None
             )
-            path = (*prefix, *_path_of(target))
-            if not path:
-                continue
-            alias = safe_decode_text(clause.child_by_field_name(cs.FIELD_ALIAS))
-            imports[ascii_fold(alias or path[-1])] = path
+            if path := (*prefix, *_path_of(target)):
+                alias = safe_decode_text(clause.child_by_field_name(cs.FIELD_ALIAS))
+                imports[ascii_fold(alias or path[-1])] = path
     return imports
+
+
+def _has_keyword(node: Node, keyword: str) -> bool:
+    return any(child.type == keyword for child in node.children)
+
+
+def _use_clauses(declaration: Node) -> tuple[ClassPath, list[Node]]:
+    """The clauses of a `use`, and the prefix a group shares."""
+    prefix: ClassPath = ()
+    holder = declaration
+    if (group := declaration.child_by_field_name(cs.FIELD_BODY)) is not None:
+        # `use App\{Box, Models\Crate as C}`: the clauses extend the prefix.
+        shared = (
+            c for c in declaration.named_children if c.type == cs.TS_PHP_NAMESPACE_NAME
+        )
+        prefix, holder = _path_of(next(shared, None)), group
+    return prefix, [
+        clause
+        for clause in holder.named_children
+        if clause.type == cs.TS_PHP_NAMESPACE_USE_CLAUSE
+    ]
 
 
 def _path_of(node: Node | None) -> ClassPath:

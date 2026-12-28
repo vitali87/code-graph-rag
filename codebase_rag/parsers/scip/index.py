@@ -108,51 +108,64 @@ class Positions:
         return Point(self.file, line + 1, byte) if byte is not None else None
 
 
+def _selected_file(
+    doc: pb.Document, sources: Mapping[str, bytes], prefix: str
+) -> str | None:
+    path = PurePosixPath(prefix, doc.relative_path.replace("\\", "/"))
+    if path.is_absolute() or ".." in path.parts:
+        return None
+    file = path.as_posix()
+    readable = (pb.Unspecified, pb.UTF8, pb.UTF16, pb.UTF32)
+    if file not in sources or doc.position_encoding not in readable:
+        return None
+    return file
+
+
 def read_index(data: bytes, sources: Mapping[str, bytes], prefix: str = "") -> Symbols:
     """Read only documents in the caller's selection, never paths from the wire."""
     index = pb.Index.FromString(data)
     result = Symbols(external={s.symbol for s in index.external_symbols if s.symbol})
     for doc in index.documents:
-        path = PurePosixPath(prefix, doc.relative_path.replace("\\", "/"))
-        if path.is_absolute() or ".." in path.parts:
-            continue
-        file = path.as_posix()
-        if file not in sources or doc.position_encoding not in (
-            pb.Unspecified,
-            pb.UTF8,
-            pb.UTF16,
-            pb.UTF32,
-        ):
+        file = _selected_file(doc, sources, prefix)
+        if file is None:
             continue
         result.files.add(file)
         positions = Positions(file, sources[file], doc.position_encoding)
         for info in doc.symbols:
-            if not info.symbol:
-                continue
-            key = _key(info.symbol, file)
-            result.owners.setdefault(key, set()).add(file)
-            result.information[key] = info
-            if namespace := package(key):
-                result.packages.add(namespace)
-            for rel in info.relationships:
-                if not rel.symbol:
-                    continue
-                pair = key, _key(rel.symbol, file)
-                if rel.is_implementation:
-                    result.implementations.add(pair)
-                if rel.is_reference:
-                    result.references.add(pair)
+            if info.symbol:
+                _read_symbol(info, file, result)
         for occ in doc.occurrences:
-            if not occ.symbol or not (point := positions.start(occ)):
-                continue
-            key = _key(occ.symbol, file)
-            result.at.setdefault(point, set()).add(key)
-            if occ.symbol_roles & pb.Definition:
-                result.definitions.setdefault(key, set()).add(point)
-                if namespace := package(key):
-                    result.packages.add(namespace)
-                if occ.symbol_roles & pb.Generated:
-                    result.generated.add(key)
-            if enclosing := positions.start(occ, enclosing=True):
-                result.enclosing.setdefault(key, set()).add(enclosing)
+            if occ.symbol and (point := positions.start(occ)):
+                _read_occurrence(occ, point, positions, result)
     return result
+
+
+def _read_symbol(info: pb.SymbolInformation, file: str, result: Symbols) -> None:
+    key = _key(info.symbol, file)
+    result.owners.setdefault(key, set()).add(file)
+    result.information[key] = info
+    if namespace := package(key):
+        result.packages.add(namespace)
+    for rel in info.relationships:
+        if not rel.symbol:
+            continue
+        pair = key, _key(rel.symbol, file)
+        if rel.is_implementation:
+            result.implementations.add(pair)
+        if rel.is_reference:
+            result.references.add(pair)
+
+
+def _read_occurrence(
+    occ: pb.Occurrence, point: Point, positions: Positions, result: Symbols
+) -> None:
+    key = _key(occ.symbol, positions.file)
+    result.at.setdefault(point, set()).add(key)
+    if occ.symbol_roles & pb.Definition:
+        result.definitions.setdefault(key, set()).add(point)
+        if namespace := package(key):
+            result.packages.add(namespace)
+        if occ.symbol_roles & pb.Generated:
+            result.generated.add(key)
+    if enclosing := positions.start(occ, enclosing=True):
+        result.enclosing.setdefault(key, set()).add(enclosing)

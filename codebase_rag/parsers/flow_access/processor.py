@@ -1021,6 +1021,14 @@ def _resume_if[S](paused: _PausedWalks[S], sent: S | None) -> tuple[list[Node], 
     return [node], state
 
 
+def _unbind(names: list[str], state: _LeanState, outer: _LeanState) -> None:
+    """Give the names back the meaning they have outside of their scope."""
+    for name in names:
+        state.taint.pop(name, None)
+        if name in outer.taint:
+            state.taint[name] = outer.taint[name]
+
+
 def _switch_arm_is_default(arm: Node) -> bool:
     if arm.type in _EXPLICIT_DEFAULT_ARM_TYPES:
         return True
@@ -1720,6 +1728,19 @@ class FlowProcessor:
         self._restore_shadows(pre_switch_shadows, jc)
         return self._merge_lean(exits)
 
+    def _bind_csharp_section(
+        self, arm: Node, entry: _LeanState, jc: _JsCtx
+    ) -> list[str]:
+        """The names a C# switch section's patterns bind for its body."""
+        if arm.type != cs.TS_CSHARP_SWITCH_SECTION:
+            return []
+        bound: list[str] = []
+        for pattern in arm.named_children:
+            name = safe_decode_text(pattern.child_by_field_name(cs.TS_FIELD_NAME))
+            if name and self._bind_csharp_value(pattern, name, entry.taint, jc):
+                bound.append(name)
+        return bound
+
     def _walk_switch_arms(
         self, arms: list[Node], state: _LeanState, jc: _JsCtx
     ) -> tuple[list[_LeanState], bool]:
@@ -1732,14 +1753,7 @@ class FlowProcessor:
             entry = state.copy()
             if fall_in is not None:
                 entry = self._merge_lean([entry, fall_in])
-            bound: list[str] = []
-            if arm.type == cs.TS_CSHARP_SWITCH_SECTION:
-                for pattern in arm.named_children:
-                    name_node = pattern.child_by_field_name(cs.TS_FIELD_NAME)
-                    if name_node is not None and name_node.text:
-                        name = name_node.text.decode(cs.ENCODING_UTF8)
-                        if self._bind_csharp_value(pattern, name, entry.taint, jc):
-                            bound.append(name)
+            bound = self._bind_csharp_section(arm, entry, jc)
             # Each break inside the arm exits the switch with the state it
             # saw THEN (a conditional break before a later kill carries the
             # live taint out), captured by the arm's own collector.
@@ -1749,11 +1763,8 @@ class FlowProcessor:
             finally:
                 break_exits = self._break_exit_stack.pop() or []
             self._restore_shadows(pre_arm_shadows, jc)
-            for name in bound:
-                for path in (arm_exit, *break_exits):
-                    path.taint.pop(name, None)
-                    if name in state.taint:
-                        path.taint[name] = state.taint[name]
+            for path in (arm_exit, *break_exits):
+                _unbind(bound, path, state)
             exits.extend(break_exits)
             falls = index < len(arms) - 1 and _arm_falls_into_next(arm)
             if not falls:

@@ -262,6 +262,13 @@ class _GoPackageFunctionLookup(NamedTuple):
     packages: tuple[tuple[str, bool], ...]
 
 
+class _FrontendAnswer(NamedTuple):
+    # What a compiler frontend says a call reaches: None when it is outside
+    # the project. `placed`: it named this one definition by its position.
+    target: tuple[str, str] | None
+    placed: bool
+
+
 class _ScalaCallee(NamedTuple):
     # What a Scala call binds to through the compiler's lookup. `decided`
     # False leaves the call to the name-based resolver; True means `callee`
@@ -1775,6 +1782,24 @@ def _next_macro_token(token: Node) -> Node | None:
     while following is not None and following.type in cs.RS_COMMENT_TYPES:
         following = following.next_sibling
     return following
+
+
+def _rust_token_declares_fn(ident: Node) -> bool:
+    previous = ident.prev_sibling
+    while previous and previous.type in cs.RS_COMMENT_TYPES:
+        previous = previous.prev_sibling
+    return previous is not None and previous.type == cs.TS_RS_KEYWORD_FN
+
+
+def _in_rust_macro_definition(ident: Node) -> bool:
+    parent = ident.parent
+    while parent:
+        if parent.type == cs.TS_RS_MACRO_DEFINITION:
+            return True
+        if parent.type in (cs.TS_RS_IMPL_ITEM, cs.TS_RS_TRAIT_ITEM):
+            return False
+        parent = parent.parent
+    return False
 
 
 def _macro_turbofish_reaches_args(ident: Node) -> bool:
@@ -6821,26 +6846,19 @@ class CallProcessor:
         # by bare name invented module-level CALLS (issue #2541).
         # Expansion bodies are token trees. A literal function declaration
         # inside one must not call the generated function it introduces.
-        previous = ident.prev_sibling
-        while previous and previous.type in cs.RS_COMMENT_TYPES:
-            previous = previous.prev_sibling
-        if previous and previous.type == cs.TS_RS_KEYWORD_FN:
-            return None
-        if rs_utils.in_attribute_arguments(ident):
+        if _rust_token_declares_fn(ident) or rs_utils.in_attribute_arguments(ident):
             return None
         if not _macro_turbofish_reaches_args(ident):
             return None
         name = self._macro_call_name(ident)
-        if name and name.startswith(cs.RS_SELF_TYPE + cs.SEPARATOR_DOUBLE_COLON):
+        if (
+            name
+            and name.startswith(cs.RS_SELF_TYPE + cs.SEPARATOR_DOUBLE_COLON)
+            and _in_rust_macro_definition(ident)
+        ):
             # Self in a macro definition depends on the expansion site.
             # It cannot name a nearby tuple or array implementation (#3107).
-            parent = ident.parent
-            while parent:
-                if parent.type == cs.TS_RS_MACRO_DEFINITION:
-                    return None
-                if parent.type in (cs.TS_RS_IMPL_ITEM, cs.TS_RS_TRAIT_ITEM):
-                    break
-                parent = parent.parent
+            return None
         return name
 
     def _get_call_target_name(
@@ -8692,22 +8710,9 @@ class CallProcessor:
         # label the previous call node left behind (issue #1526).
         self._resolver.last_resolution = cs.EdgeResolution.EXACT
         self._resolver.last_bound_member = None
-        if (
-            self._ingest_compiler_call(ctx, call_node)
-            or self._ingest_pointer_call(ctx, call_node)
-            or self._ingest_semanticdb_call(ctx, call_node)
-            or self._ingest_operator(ctx, call_node)
-            or self._ingest_nameless_call(ctx, call_node)
-            or self._ingest_lua_closure_call(ctx, call_node)
-        ):
+        if self._ingest_call_without_name(ctx, call_node):
             return
         call_name = self._scan_call_name(ctx, call_node)
-        if (
-            ctx.language == cs.SupportedLanguage.SCALA
-            and call_node.type == cs.TS_SCALA_FIELD_EXPRESSION
-        ):
-            self._ingest_scala_selection(ctx, call_node)
-            return
         # A declared dispatcher (`callSp('usp_x')`) names its real callee in
         # a string, which no parser resolves as a call: without this the
         # edge stops at the dispatcher and the routine looks unreachable.
@@ -8726,75 +8731,73 @@ class CallProcessor:
         # Registry-guarded and idempotent with the callable-params path.
         if ctx.is_js_ts and call_node.type == cs.TS_CALL_EXPRESSION:
             call_name = self._ingest_js_call_site(ctx, call_node, call_name)
-        if (
-            ctx.is_js_ts
-            and (
-                binding := self._resolver.import_processor.ts_bindings.call(
-                    ctx.module_qn, call_node
-                )
-            )
-            is not None
-        ):
-            if binding.target:
-                self._resolver.last_bound_member = binding.target[1]
-                self._ingest_resolved_call(
-                    ctx, call_node, call_name or binding.target[1], binding.target
-                )
-                # A prototype assignment may register both a method and a
-                # named function at exactly this declaration.
-                if call_name and cs.SEPARATOR_DOT in call_name:
-                    self._emit_js_member_twins(ctx, binding.target[1])
-                    self._emit_ts_runtime_member(ctx, call_node, binding.target[1])
-            else:
-                # Keep callback references, but an external proof rules
-                # out the unresolved this.method() fallback.
-                self._ingest_unresolved_call(ctx, call_node, "")
-            return
-        if ctx.language == cs.SupportedLanguage.LUA and (
-            lua := self._resolver.type_inference.lua_type_inference.annotated_call(
-                ctx.module_qn, call_node
-            )
-        ):
-            if lua.target:
-                if lua.placed:
-                    self._resolver.last_bound_member = lua.target[1]
-                self._ingest_resolved_call(
-                    ctx, call_node, call_name or lua.target[1], lua.target
-                )
-            else:
-                self._ingest_unresolved_call(ctx, call_node, "")
-            return
-        if ctx.language == cs.SupportedLanguage.DART and (
-            dart := self._resolver.import_processor.dart_analyzer.call(
-                ctx.module_qn, call_node
-            )
-        ):
-            if dart.target:
-                self._resolver.last_bound_member = dart.target[1]
-                self._ingest_resolved_call(
-                    ctx, call_node, call_name or dart.target[1], dart.target
-                )
-            else:
-                self._ingest_unresolved_call(ctx, call_node, "")
-            return
-        if ctx.language == cs.SupportedLanguage.RUST and (
-            rust := self._resolver.import_processor.rust_scip.call(
-                ctx.module_qn, call_node
-            )
-        ):
-            if rust.target:
-                # Not every method of the name: another trait can give the
-                # type one too (PR #4237 review).
-                self._resolver.last_bound_member = rust.target[1]
-                self._ingest_resolved_call(
-                    ctx, call_node, call_name or rust.target[1], rust.target
-                )
-            else:
-                self._ingest_unresolved_call(ctx, call_node, "")
+        if self._ingest_frontend_call(ctx, call_node, call_name):
             return
         if ctx.is_js_ts and self._ingest_dynamic_import_call(ctx, call_node, call_name):
             return
         self._ingest_call_by_name(ctx, call_node, call_name)
+
+    def _ingest_call_without_name(self, ctx: _CallScanContext, call_node: Node) -> bool:
+        """The calls whose target no written callee name decides."""
+        if (
+            self._ingest_compiler_call(ctx, call_node)
+            or self._ingest_pointer_call(ctx, call_node)
+            or self._ingest_semanticdb_call(ctx, call_node)
+            or self._ingest_operator(ctx, call_node)
+            or self._ingest_nameless_call(ctx, call_node)
+            or self._ingest_lua_closure_call(ctx, call_node)
+        ):
+            return True
+        if (
+            ctx.language == cs.SupportedLanguage.SCALA
+            and call_node.type == cs.TS_SCALA_FIELD_EXPRESSION
+        ):
+            self._ingest_scala_selection(ctx, call_node)
+            return True
+        return False
+
+    def _ingest_frontend_call(
+        self, ctx: _CallScanContext, call_node: Node, call_name: str | None
+    ) -> bool:
+        """Take the answer an opt-in compiler frontend has for this call."""
+        answer = self._frontend_answer(ctx, call_node)
+        if answer is None:
+            return False
+        target = answer.target
+        if target is None:
+            # Keep callback references, but an external proof rules
+            # out the unresolved this.method() fallback.
+            self._ingest_unresolved_call(ctx, call_node, "")
+            return True
+        if answer.placed:
+            # Not every method of the name: another trait can give the
+            # type one too (PR #4237 review).
+            self._resolver.last_bound_member = target[1]
+        self._ingest_resolved_call(ctx, call_node, call_name or target[1], target)
+        # A prototype assignment may register both a method and a
+        # named function at exactly this declaration.
+        if ctx.is_js_ts and call_name and cs.SEPARATOR_DOT in call_name:
+            self._emit_js_member_twins(ctx, target[1])
+            self._emit_ts_runtime_member(ctx, call_node, target[1])
+        return True
+
+    def _frontend_answer(
+        self, ctx: _CallScanContext, call_node: Node
+    ) -> _FrontendAnswer | None:
+        imports = self._resolver.import_processor
+        if ctx.language == cs.SupportedLanguage.LUA:
+            inference = self._resolver.type_inference.lua_type_inference
+            lua = inference.annotated_call(ctx.module_qn, call_node)
+            return _FrontendAnswer(lua.target, lua.placed) if lua else None
+        if ctx.is_js_ts:
+            found = imports.ts_bindings.call(ctx.module_qn, call_node)
+        elif ctx.language == cs.SupportedLanguage.DART:
+            found = imports.dart_analyzer.call(ctx.module_qn, call_node)
+        elif ctx.language == cs.SupportedLanguage.RUST:
+            found = imports.rust_scip.call(ctx.module_qn, call_node)
+        else:
+            return None
+        return _FrontendAnswer(found.target, True) if found is not None else None
 
     def _ingest_call_by_name(
         self, ctx: _CallScanContext, call_node: Node, call_name: str | None
@@ -11541,38 +11544,37 @@ class CallProcessor:
                     self._scala_overload_choice(node),
                 ),
             )
+        return _ScalaCallee(
+            True, self._scala_receiver_member(ctx, node, receiver, member)
+        )
+
+    def _scala_receiver_member(
+        self, ctx: _CallScanContext, node: Node, receiver: Node, member: str
+    ) -> tuple[str, str] | None:
         if owner := self._resolver.import_processor.scala_semanticdb.receiver_type(
             ctx.module_qn, receiver
         ):
-            return _ScalaCallee(True, self._resolver.scala_member(owner, member))
+            return self._resolver.scala_member(owner, member)
         if receiver.type in (cs.TS_SCALA_IDENTIFIER, cs.TS_SCALA_FIELD_EXPRESSION):
             if name := safe_decode_text(receiver):
-                return _ScalaCallee(
-                    True, self._scala_named_selection(ctx, node, name, member)
-                )
+                return self._scala_named_selection(ctx, node, name, member)
         if (summoner := self._scala_summoner(ctx, receiver)) and (
             summoned := self._scala_result_type(summoner[1])
         ):
             # `Show[Int].show(x)` is read on what the `apply` returns.
-            return _ScalaCallee(
-                True,
-                self._resolver.scala_member(
-                    summoned, member, self._scala_overload_choice(node)
-                ),
+            return self._resolver.scala_member(
+                summoned, member, self._scala_overload_choice(node)
             )
         if type_name := scala_utils.scala_value_type_name(receiver):
-            return _ScalaCallee(
-                True,
-                self._resolver.resolve_scala_selection(
-                    type_name,
-                    member,
-                    ctx.module_qn,
-                    ctx.class_context,
-                    node.start_byte,
-                    choose=self._scala_overload_choice(node),
-                ),
+            return self._resolver.resolve_scala_selection(
+                type_name,
+                member,
+                ctx.module_qn,
+                ctx.class_context,
+                node.start_byte,
+                choose=self._scala_overload_choice(node),
             )
-        return _ScalaCallee(True, None)
+        return None
 
     def _scala_summoner(
         self, ctx: _CallScanContext, node: Node
@@ -11669,16 +11671,9 @@ class CallProcessor:
             if paths := names or php_class_names.function_paths(call_node):
                 return _PhpClassCallee(True, self._resolve_php_function(ctx, paths))
         if call_node.type == cs.TS_PHP_OBJECT_CREATION_EXPRESSION:
-            path = (
-                names[0]
-                if names
-                else php_class_names.new_expression_class_path(call_node)
-            )
-            if not path:
-                return _PhpClassCallee(True, None)
-            self._note_php_name(ctx, path)
+            path = names[0] if names else ()
             return _PhpClassCallee(
-                True, self._resolver.resolve_php_class_path(path, ctx.module_qn)
+                True, self._resolve_php_construction(ctx, call_node, path)
             )
         if names:
             self._note_php_name(ctx, names[0])
@@ -11702,13 +11697,22 @@ class CallProcessor:
             return _PhpClassCallee(True, typed)
         return _PhpClassCallee(False, None)
 
+    def _resolve_php_construction(
+        self, ctx: _CallScanContext, node: Node, path: php_class_names.ClassPath
+    ) -> tuple[str, str] | None:
+        written = path or php_class_names.new_expression_class_path(node)
+        if not written:
+            return None
+        self._note_php_name(ctx, written)
+        return self._resolver.resolve_php_class_path(written, ctx.module_qn)
+
     def _note_php_name(
         self, ctx: _CallScanContext, path: php_class_names.ClassPath
     ) -> None:
         self._note_unresolved(ctx.module_qn, php_class_names.declared_name(path))
 
     def _resolve_php_function(
-        self, ctx: _CallScanContext, paths: tuple[php_class_names.ClassPath, ...]
+        self, ctx: _CallScanContext, paths: Sequence[php_class_names.ClassPath]
     ) -> tuple[str, str] | None:
         functions = self._resolver.import_processor.php_functions
         for path in paths:
@@ -15738,18 +15742,14 @@ class CallProcessor:
             variant_type = registry.get(class_variant)
             if variant_type is not None and variant_type != NodeType.CLASS:
                 continue
-            targets = (
-                set()
-                if selected
-                else self._resolver.java_constructor_targets(class_variant)
-            )
+            targets: set[tuple[str, str]] = set()
+            if not selected:
+                targets |= self._resolver.java_constructor_targets(class_variant)
             if include_destructor:
-                targets = targets | self._resolver.cpp_destructor_targets(class_variant)
+                targets |= self._resolver.cpp_destructor_targets(class_variant)
+            targets -= emitted_target_qns
+            emitted_target_qns |= targets
             for target_type, target_qn in sorted(targets):
-                target_key = (target_type, target_qn)
-                if target_key in emitted_target_qns:
-                    continue
-                emitted_target_qns.add(target_key)
                 for variant in registry.variants(target_qn):
                     self._emit_rel(
                         caller_spec,
@@ -21244,24 +21244,27 @@ class CallProcessor:
             )
             return self._js_value_type_class_qn(inner, module_qn, depth)
         if node_type == cs.TS_NEW_EXPRESSION:
-            binding = self._resolver.import_processor.ts_bindings.call(module_qn, value)
-            if binding is not None:
-                if binding.target and binding.target[0] == cs.NodeLabel.CLASS:
-                    return binding.target[1]
-                if binding.target is None:
-                    return None
-            ctor = js_ts_utils.extract_constructor_name(value)
-            js = self._resolver.type_inference.js_type_inference
-            if not ctor or js._js_bound_by_enclosing_callable(value, ctor, None):
-                return None
-            return self._js_registered_class(
-                ctor, module_qn, allow_constructor_function=True
-            )
+            return self._js_constructed_class_qn(value, module_qn)
         if node_type == cs.TS_IDENTIFIER:
             return self._js_identifier_class_qn(value, module_qn, depth)
         if node_type == cs.TS_CALL_EXPRESSION:
             return self._js_call_result_class_qn(value, module_qn)
         return None
+
+    def _js_constructed_class_qn(self, value: Node, module_qn: str) -> str | None:
+        binding = self._resolver.import_processor.ts_bindings.call(module_qn, value)
+        if binding is not None:
+            if binding.target is None:
+                return None
+            if binding.target[0] == cs.NodeLabel.CLASS:
+                return binding.target[1]
+        ctor = js_ts_utils.extract_constructor_name(value)
+        js = self._resolver.type_inference.js_type_inference
+        if not ctor or js._js_bound_by_enclosing_callable(value, ctor, None):
+            return None
+        return self._js_registered_class(
+            ctor, module_qn, allow_constructor_function=True
+        )
 
     def _js_registered_class(
         self, name: str, module_qn: str, allow_constructor_function: bool = False

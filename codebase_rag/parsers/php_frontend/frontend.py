@@ -24,7 +24,7 @@ from ..frontend_mode import resolve_frontend_mode
 from ..php.class_names import ascii_fold
 
 if TYPE_CHECKING:
-    from ..frontends.protocol import SemanticFacts
+    from ..frontends.protocol import ResolvedCallSite, SemanticFacts
 
 _TOOL_SRC = Path(__file__).resolve().parent
 _TOOL_SOURCES = _NAMES, _COLLECTOR = ("names.php", "collector.php")
@@ -45,6 +45,7 @@ class _Site(NamedTuple):
 type _Declaration = tuple[Kind, str, int, int]
 type _Source = tuple[str, list[_Declaration], list[_Site]]
 type _Receiver = tuple[str, int, int, str, str]
+type _Declarations = dict[tuple[Kind, str], list[ResolvedCallSite]]
 
 
 def _vendor() -> Path:
@@ -176,41 +177,51 @@ def _dotted(name: str) -> str:
 
 
 def _facts(sources: list[_Source], complete: bool) -> SemanticFacts:
-    from ..frontends.protocol import ResolvedCallSite, SemanticFacts
+    from ..frontends.protocol import SemanticFacts
 
     facts = SemanticFacts(checked_files=frozenset(key for key, _, _ in sources))
-    declarations: dict[tuple[Kind, str], list[ResolvedCallSite]] = {}
+    declarations = _declarations(sources)
+    named = ((key, site) for key, _, sites in sources for site in sites if site.paths)
+    for key, (line, col, kind, spelling, paths) in named:
+        facts.php_names[key, line, col] = tuple(map(_dotted, paths))
+        if kind in (Kind.BASE, Kind.INSTANCEOF):
+            continue
+        call = (key, line, col, spelling)
+        found = _declared_target(declarations, kind, spelling, paths)
+        if found is None:
+            if complete:
+                facts.external_sites.add(call)
+        elif len(found) == 1:
+            facts.resolved_call_sites[call] = found[0]
+    return facts
+
+
+def _declarations(sources: list[_Source]) -> _Declarations:
+    from ..frontends.protocol import ResolvedCallSite
+
+    declarations: _Declarations = {}
     for key, definitions, _ in sources:
         for kind, name, line, col in definitions:
             declarations.setdefault((kind, ascii_fold(name)), []).append(
                 ResolvedCallSite(_dotted(name), key, line, col)
             )
-    for key, _, sites in sources:
-        for line, col, kind, spelling, paths in sites:
-            if not paths:
-                continue
-            facts.php_names[key, line, col] = tuple(map(_dotted, paths))
-            if kind in (Kind.BASE, Kind.INSTANCEOF):
-                continue
-            site = (key, line, col, spelling)
-            target = Kind.CLASS if kind == Kind.NEW else kind
-            for path in paths:
-                name = f"{path}::{spelling}" if kind == Kind.METHOD else path
-                matches = declarations.get((target, ascii_fold(name)))
-                if matches:
-                    if len(matches) == 1:
-                        facts.resolved_call_sites[site] = matches[0]
-                    break
-                # A local class can inherit the method or acquire it from a trait.
-                if (
-                    kind == Kind.METHOD
-                    and (Kind.CLASS, ascii_fold(path)) in declarations
-                ):
-                    break
-            else:
-                if complete:
-                    facts.external_sites.add(site)
-    return facts
+    return declarations
+
+
+def _declared_target(
+    declarations: _Declarations, kind: Kind, spelling: str, paths: Sequence[str]
+) -> list[ResolvedCallSite] | None:
+    """The project's declarations of the first path it holds, None when it
+    holds none of them. Empty: a local class can inherit the method or acquire
+    it from a trait."""
+    target = Kind.CLASS if kind == Kind.NEW else kind
+    for path in paths:
+        name = f"{path}::{spelling}" if kind == Kind.METHOD else path
+        if matches := declarations.get((target, ascii_fold(name))):
+            return matches
+        if kind == Kind.METHOD and (Kind.CLASS, ascii_fold(path)) in declarations:
+            return []
+    return None
 
 
 def run_php_frontend(repo_path: Path, files: Sequence[Path]) -> SemanticFacts:

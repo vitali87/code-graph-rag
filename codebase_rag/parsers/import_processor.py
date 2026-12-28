@@ -3968,6 +3968,16 @@ def _python_dunder_all(root: Node) -> frozenset[str] | None:
     return _DunderAllReader(root).read()
 
 
+class _KnownModules(NamedTuple):
+    """The modules of the run and the tables that look one up by a name."""
+
+    paths: dict[str, str]
+    qns: set[str]
+    aliases: dict[str, list[str]]
+    siblings: StemSiblingModules
+    suffixes: tuple[dict[str, list[str]], dict[str, list[tuple[str, list[str]]]]]
+
+
 class ImportProcessor:
     __slots__ = (
         "repo_path",
@@ -4871,6 +4881,47 @@ class ImportProcessor:
         for key in empty:
             del self.php_class_index[key]
 
+    def _scan_before_imports(
+        self, root_node: Node, module_qn: str, language: cs.SupportedLanguage
+    ) -> None:
+        """What the file's import statements are read against."""
+        if language == cs.SupportedLanguage.CSHARP:
+            self._csharp_recovered_usings.pop(module_qn, None)
+            self._csharp_module_namespaces[module_qn] = self._collect_csharp_namespaces(
+                root_node
+            )
+            self._csharp_module_identifiers[module_qn] = (
+                self._collect_csharp_identifiers(root_node)
+            )
+        elif language == cs.SupportedLanguage.SCALA:
+            self._scala_scans[module_qn] = scan_scala_packages(root_node)
+        elif language == cs.SupportedLanguage.PYTHON and (
+            (exported := _python_dunder_all(root_node)) is not None
+        ):
+            self.python_module_all[module_qn] = exported
+
+    def _parse_systemverilog_imports(
+        self, captures: dict, module_qn: str, root_node: Node, parser: Parser
+    ) -> Sequence[DeferredImportEdge]:
+        path = self.module_qn_to_file_path.get(module_qn)
+        if path is None:
+            return ()
+        return self.systemverilog.record(
+            module_qn,
+            cached_relative_path(path, self.repo_path).as_posix(),
+            root_node,
+            captures.get(cs.CAPTURE_IMPORT, ()),
+            parser,
+        )
+
+    def _parse_lua_file(self, captures: dict, module_qn: str, root_node: Node) -> None:
+        self._parse_lua_imports(captures, module_qn)
+        self._record_lua_aliases(root_node, module_qn)
+        if parents := lua_utils.table_parents(root_node):
+            self.lua_table_parents[module_qn] = parents
+        if table := lua_utils.returned_table_name(root_node):
+            self.lua_returned_tables[module_qn] = table
+
     def parse_imports(
         self,
         root_node: Node,
@@ -4891,20 +4942,7 @@ class ImportProcessor:
 
         self._clear_module_import_state(module_qn)
         self._clear_module_side_tables(module_qn)
-        if language == cs.SupportedLanguage.CSHARP:
-            self._csharp_recovered_usings.pop(module_qn, None)
-            self._csharp_module_namespaces[module_qn] = self._collect_csharp_namespaces(
-                root_node
-            )
-            self._csharp_module_identifiers[module_qn] = (
-                self._collect_csharp_identifiers(root_node)
-            )
-        elif language == cs.SupportedLanguage.SCALA:
-            self._scala_scans[module_qn] = scan_scala_packages(root_node)
-        elif language == cs.SupportedLanguage.PYTHON and (
-            (exported := _python_dunder_all(root_node)) is not None
-        ):
-            self.python_module_all[module_qn] = exported
+        self._scan_before_imports(root_node, module_qn, language)
 
         try:
             if pre_captures is not None:
@@ -4946,23 +4984,13 @@ class ImportProcessor:
                 case cs.SupportedLanguage.CPP | cs.SupportedLanguage.C:
                     self._parse_cpp_imports(captures, module_qn)
                 case cs.SupportedLanguage.LUA:
-                    self._parse_lua_imports(captures, module_qn)
-                    self._record_lua_aliases(root_node, module_qn)
-                    if parents := lua_utils.table_parents(root_node):
-                        self.lua_table_parents[module_qn] = parents
-                    if table := lua_utils.returned_table_name(root_node):
-                        self.lua_returned_tables[module_qn] = table
+                    self._parse_lua_file(captures, module_qn, root_node)
                 case cs.SupportedLanguage.JULIA:
                     self._parse_julia_imports(captures, module_qn)
                 case cs.SupportedLanguage.SYSTEMVERILOG:
-                    if path := self.module_qn_to_file_path.get(module_qn):
-                        plain_imports = self.systemverilog.record(
-                            module_qn,
-                            cached_relative_path(path, self.repo_path).as_posix(),
-                            root_node,
-                            captures.get(cs.CAPTURE_IMPORT, ()),
-                            queries[language]["parser"],
-                        )
+                    plain_imports = self._parse_systemverilog_imports(
+                        captures, module_qn, root_node, queries[language]["parser"]
+                    )
                 case cs.SupportedLanguage.LEAN:
                     self._parse_lean_imports(captures, module_qn)
                 case cs.SupportedLanguage.PHP:
@@ -5622,8 +5650,13 @@ class ImportProcessor:
         self._deferred_import_edges = []
         known_module_qns = set(known_module_paths)
         module_aliases = self._module_alias_map(known_module_qns)
-        suffix_index = self._build_module_suffix_index(known_module_qns, module_aliases)
-        siblings = self.stem_sibling_modules(known_module_paths)
+        known = _KnownModules(
+            known_module_paths,
+            known_module_qns,
+            module_aliases,
+            self.stem_sibling_modules(known_module_paths),
+            self._build_module_suffix_index(known_module_qns, module_aliases),
+        )
         # namespace -> the indexed modules DECLARING it, from the per-file
         # scan done at parse time: C# namespaces need not mirror directory
         # names, so path-based guessing cannot answer "is this internal". An
@@ -5637,124 +5670,141 @@ class ImportProcessor:
         self._emitted_py_runtime_edges = emitted_py_edges
         emitted = 0
         for entry in deferred:
-            if (
-                entry.language == cs.SupportedLanguage.PHP
-                and (owner := self._php_import_owner(entry))
-                and owner in known_module_qns
-            ):
-                if owner != entry.module_qn:
-                    self._emit_import_edge(entry, cs.NodeLabel.MODULE, owner)
-                    emitted += 1
-                continue
-            # A global builtin imported without a namespace (strlen,
-            # SplFileInfo) is not a module. Keep the alias for binding.
-            if (
-                entry.language == cs.SupportedLanguage.PHP
-                and entry.php_kind is not None
-                and cs.SEPARATOR_DOT not in entry.full_name
-            ):
-                continue
-            # `from pkg.transport import TTransport` is ambiguous in
-            # Python: TTransport may be an item OR a submodule. The stdlib
-            # extractor strips it as an item, anchoring the edge at the
-            # package; when the FULL dotted name verifies as a real module,
-            # the submodule is the true target.
-            if entry.language == cs.SupportedLanguage.PYTHON and (
-                full_target := self._verify_internal_import_target(
-                    entry.full_name,
-                    known_module_paths,
-                    module_aliases,
-                    entry.language,
-                    siblings,
-                    suffix_index,
+            own = self._flush_by_language(entry, known, csharp_namespace_modules)
+            emitted += (
+                own
+                if own is not None
+                else self._flush_resolved_import(
+                    entry, known.paths, known.aliases, known.siblings, known.suffixes
                 )
-            ):
-                self._emit_import_edge(entry, cs.NodeLabel.MODULE, full_target)
-                emitted += 1
-                continue
-            if self._is_rust_project_import(entry):
-                emitted += self._flush_rust_project_import(
-                    entry, known_module_paths, module_aliases, siblings, suffix_index
-                )
-                continue
-            if entry.language == cs.SupportedLanguage.JULIA and (
-                entry.full_name == self.project_name
-                or entry.full_name.startswith(f"{self.project_name}{cs.SEPARATOR_DOT}")
-            ):
-                # A Julia `using`/`import` target resolved to a file-based
-                # project qn at parse time: verify it against the real module
-                # qns, not the generic resolver (which would externalise the
-                # bare project name).
-                candidate = entry.full_name
-                importer_pkg = self._julia_nested_pkg_root(
-                    known_module_paths.get(entry.module_qn, "")
-                )
-                target = None
-                while True:
-                    target = self._verify_internal_import_target(
-                        candidate,
-                        known_module_paths,
-                        module_aliases,
-                        entry.language,
-                        suffix_index=suffix_index,
-                    )
-                    target_pkg = (
-                        self._julia_nested_pkg_root(known_module_paths.get(target, ""))
-                        if target is not None
-                        else None
-                    )
-                    if target_pkg is not None and target_pkg != importer_pkg:
-                        # A target in ANOTHER nested package is unreachable
-                        # from here; one in the SAME nested package is a
-                        # normal sibling import (issue #1882 review).
-                        target = None
-                    if target is not None:
-                        break
-                    trimmed = candidate.rsplit(cs.SEPARATOR_DOT, 1)[0]
-                    if trimmed in (candidate, self.project_name):
-                        break
-                    candidate = trimmed
-                if target == entry.module_qn:
-                    # `using .SelfModule` inside the file's own module: a
-                    # self-import edge is meaningless.
-                    continue
-                if target is None:
-                    logger.debug(
-                        ls.IMP_DROPPED_PHANTOM_TARGET,
-                        from_module=entry.module_qn,
-                        to_module=entry.full_name,
-                    )
-                    continue
-                self._emit_import_edge(entry, cs.NodeLabel.MODULE, target)
-                emitted += 1
-                continue
-            if entry.language == cs.SupportedLanguage.SYSTEMVERILOG:
-                emitted += self._flush_systemverilog_import(entry)
-                continue
-            if entry.language == cs.SupportedLanguage.LEAN:
-                emitted += self._flush_lean_import(entry)
-                continue
-            if entry.language == cs.SupportedLanguage.CSHARP and (
-                declaring := csharp_namespace_modules.get(entry.full_name)
-            ):
-                emitted += self._emit_csharp_internal_imports(
-                    entry, declaring, known_module_qns
-                )
-                continue
-            if self._is_scala_project_import(entry):
-                emitted += self._flush_scala_project_import(entry, known_module_qns)
-                continue
-            emitted += self._flush_resolved_import(
-                entry, known_module_paths, module_aliases, siblings, suffix_index
             )
         self._emitted_py_runtime_edges = None
         self._emit_python_shadowed_reexports(
             deferred_py_modules,
             emitted_py_edges,
             known_module_paths,
-            (module_aliases, siblings, suffix_index),
+            (known.aliases, known.siblings, known.suffixes),
         )
         return emitted
+
+    def _flush_by_language(
+        self,
+        entry: DeferredImportEdge,
+        known: _KnownModules,
+        csharp_namespace_modules: Mapping[str, dict[str, set[str]]],
+    ) -> int | None:
+        """Emit an import whose language names its target itself: how many
+        edges, or None to leave the entry to the resolver all of them share."""
+        match entry.language:
+            case cs.SupportedLanguage.PHP:
+                return self._flush_php_import(entry, known.qns)
+            case cs.SupportedLanguage.PYTHON:
+                return self._flush_python_submodule_import(entry, known)
+            case cs.SupportedLanguage.JULIA:
+                return self._flush_julia_project_import(entry, known)
+            case cs.SupportedLanguage.SYSTEMVERILOG:
+                return self._flush_systemverilog_import(entry)
+            case cs.SupportedLanguage.LEAN:
+                return self._flush_lean_import(entry)
+            case cs.SupportedLanguage.CSHARP:
+                declaring = csharp_namespace_modules.get(entry.full_name)
+                return (
+                    self._emit_csharp_internal_imports(entry, declaring, known.qns)
+                    if declaring
+                    else None
+                )
+        if self._is_rust_project_import(entry):
+            return self._flush_rust_project_import(
+                entry, known.paths, known.aliases, known.siblings, known.suffixes
+            )
+        if self._is_scala_project_import(entry):
+            return self._flush_scala_project_import(entry, known.qns)
+        return None
+
+    def _flush_php_import(
+        self, entry: DeferredImportEdge, known_module_qns: set[str]
+    ) -> int | None:
+        if (owner := self._php_import_owner(entry)) and owner in known_module_qns:
+            if owner == entry.module_qn:
+                return 0
+            self._emit_import_edge(entry, cs.NodeLabel.MODULE, owner)
+            return 1
+        # A global builtin imported without a namespace (strlen,
+        # SplFileInfo) is not a module. Keep the alias for binding.
+        is_builtin = (
+            entry.php_kind is not None and cs.SEPARATOR_DOT not in entry.full_name
+        )
+        return 0 if is_builtin else None
+
+    def _flush_python_submodule_import(
+        self, entry: DeferredImportEdge, known: _KnownModules
+    ) -> int | None:
+        # `from pkg.transport import TTransport` is ambiguous in
+        # Python: TTransport may be an item OR a submodule. The stdlib
+        # extractor strips it as an item, anchoring the edge at the
+        # package; when the FULL dotted name verifies as a real module,
+        # the submodule is the true target.
+        target = self._verify_internal_import_target(
+            entry.full_name,
+            known.paths,
+            known.aliases,
+            entry.language,
+            known.siblings,
+            known.suffixes,
+        )
+        if not target:
+            return None
+        self._emit_import_edge(entry, cs.NodeLabel.MODULE, target)
+        return 1
+
+    def _flush_julia_project_import(
+        self, entry: DeferredImportEdge, known: _KnownModules
+    ) -> int | None:
+        # A Julia `using`/`import` target resolved to a file-based
+        # project qn at parse time: verify it against the real module
+        # qns, not the generic resolver (which would externalise the
+        # bare project name).
+        if not self._is_project_qn(entry.full_name):
+            return None
+        target = self._julia_project_target(entry, known)
+        if target == entry.module_qn:
+            # `using .SelfModule` inside the file's own module: a
+            # self-import edge is meaningless.
+            return 0
+        if target is None:
+            logger.debug(
+                ls.IMP_DROPPED_PHANTOM_TARGET,
+                from_module=entry.module_qn,
+                to_module=entry.full_name,
+            )
+            return 0
+        self._emit_import_edge(entry, cs.NodeLabel.MODULE, target)
+        return 1
+
+    def _julia_project_target(
+        self, entry: DeferredImportEdge, known: _KnownModules
+    ) -> str | None:
+        candidate = entry.full_name
+        importer_pkg = self._julia_nested_pkg_root(known.paths.get(entry.module_qn, ""))
+        while True:
+            target = self._verify_internal_import_target(
+                candidate,
+                known.paths,
+                known.aliases,
+                entry.language,
+                suffix_index=known.suffixes,
+            )
+            if target is not None:
+                target_pkg = self._julia_nested_pkg_root(known.paths.get(target, ""))
+                # A target in ANOTHER nested package is unreachable
+                # from here; one in the SAME nested package is a
+                # normal sibling import (issue #1882 review).
+                if target_pkg is None or target_pkg == importer_pkg:
+                    return target
+            trimmed = candidate.rsplit(cs.SEPARATOR_DOT, 1)[0]
+            if trimmed in (candidate, self.project_name):
+                return None
+            candidate = trimmed
 
     def _flush_systemverilog_import(self, entry: DeferredImportEdge) -> int:
         target = self.systemverilog.import_target(entry.module_qn, entry.full_name)
@@ -11471,13 +11521,7 @@ class ImportProcessor:
             use_node,
             imported_path.split(cs.SEPARATOR_DOT)[-1],
         )
-        kind = (
-            cs.NodeLabel.FUNCTION
-            if is_function
-            else None
-            if is_const
-            else cs.NodeLabel.CLASS
-        )
+        kind = cs.NodeLabel.FUNCTION if is_function else cs.NodeLabel.CLASS
         if kind is not None:
             self.note_unresolved(
                 module_qn, declared_name(tuple(imported_path.split(cs.SEPARATOR_DOT)))

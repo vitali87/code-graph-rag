@@ -316,33 +316,37 @@ def extract_destructor_name(destructor_node: Node) -> str:
     return "~destructor"
 
 
-def _extract_name_from_function_definition(func_node: Node) -> str | None:
-    def find_function_declarator(node: Node) -> str | None:
-        if node.type == cs.CppNodeType.FUNCTION_DECLARATOR:
-            return extract_function_name(node)
+_NAME_HOLDERS = (
+    cs.CppNodeType.POINTER_DECLARATOR,
+    cs.CppNodeType.REFERENCE_DECLARATOR,
+    cs.CppNodeType.FUNCTION_DECLARATOR,
+    cs.CppNodeType.PARENTHESIZED_DECLARATOR,
+    # A macro-attributed ctor buries its REAL declarator inside
+    # the ERROR while the base-initializer (`: exception(...)`)
+    # survives as a sibling declarator; depth-first source order
+    # must enter the ERROR so the ctor's own name wins.
+    cs.TS_ERROR,
+)
 
-        for child in node.children:
-            if child.type == cs.CppNodeType.OPERATOR_CAST:
-                if target := child.child_by_field_name(cs.FIELD_TYPE):
-                    if name := type_name_text(target):
-                        return convert_operator_symbol_to_name(name)
-            if child.type in (
-                cs.CppNodeType.POINTER_DECLARATOR,
-                cs.CppNodeType.REFERENCE_DECLARATOR,
-                cs.CppNodeType.FUNCTION_DECLARATOR,
-                cs.CppNodeType.PARENTHESIZED_DECLARATOR,
-                # A macro-attributed ctor buries its REAL declarator inside
-                # the ERROR while the base-initializer (`: exception(...)`)
-                # survives as a sibling declarator; depth-first source order
-                # must enter the ERROR so the ctor's own name wins.
-                cs.TS_ERROR,
-            ):
-                result = find_function_declarator(child)
-                if result:
-                    return result
-        return None
 
-    return find_function_declarator(func_node)
+def _extract_name_from_function_definition(node: Node) -> str | None:
+    if node.type == cs.CppNodeType.FUNCTION_DECLARATOR:
+        return extract_function_name(node)
+    for child in node.children:
+        name = None
+        if child.type == cs.CppNodeType.OPERATOR_CAST:
+            name = _operator_cast_name(child)
+        elif child.type in _NAME_HOLDERS:
+            name = _extract_name_from_function_definition(child)
+        if name:
+            return name
+    return None
+
+
+def _operator_cast_name(cast: Node) -> str | None:
+    target = cast.child_by_field_name(cs.FIELD_TYPE)
+    name = type_name_text(target) if target else None
+    return convert_operator_symbol_to_name(name) if name else None
 
 
 def _extract_name_from_declaration(func_node: Node) -> str | None:

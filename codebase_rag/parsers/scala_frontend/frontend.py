@@ -106,19 +106,10 @@ def _matches(doc: pb.TextDocument, source: bytes) -> bool:
 def _documents(
     root: Path, selected: dict[str, Path]
 ) -> dict[str, tuple[pb.TextDocument, bytes]]:
-    from codec import semanticdb_pb2 as pb
-
     documents: dict[str, tuple[pb.TextDocument, bytes]] = {}
     conflicts: set[str] = set()
     for path in _outputs(root):
-        try:
-            if path.stat().st_size > _MAX_BYTES:
-                continue
-            payload = pb.TextDocuments.FromString(path.read_bytes())
-        except (OSError, DecodeError) as exc:
-            logger.warning(ls.SCALA_SEMANTICDB_FAILED, path=path, error=exc)
-            continue
-        for doc in payload.documents:
+        for doc in _payload(path):
             name = unquote(doc.uri)
             if (
                 doc.schema != _V4
@@ -127,15 +118,8 @@ def _documents(
                 or name in conflicts
             ):
                 continue
-            try:
-                data = selected[name].read_bytes()
-                data.decode()
-            except (OSError, UnicodeError) as exc:
-                logger.warning(
-                    ls.SCALA_SEMANTICDB_FAILED, path=selected[name], error=exc
-                )
-                continue
-            if not _matches(doc, data):
+            data = _source(selected[name])
+            if data is None or not _matches(doc, data):
                 continue
             if name in documents and documents[name][0] != doc:
                 # Multiple build targets disagree. Neither gets precedence.
@@ -144,6 +128,28 @@ def _documents(
                 continue
             documents[name] = doc, data
     return documents
+
+
+def _payload(path: Path) -> Sequence[pb.TextDocument]:
+    from codec import semanticdb_pb2 as pb
+
+    try:
+        if path.stat().st_size > _MAX_BYTES:
+            return ()
+        return pb.TextDocuments.FromString(path.read_bytes()).documents
+    except (OSError, DecodeError) as exc:
+        logger.warning(ls.SCALA_SEMANTICDB_FAILED, path=path, error=exc)
+        return ()
+
+
+def _source(path: Path) -> bytes | None:
+    try:
+        data = path.read_bytes()
+        data.decode()
+    except (OSError, UnicodeError) as exc:
+        logger.warning(ls.SCALA_SEMANTICDB_FAILED, path=path, error=exc)
+        return None
+    return data
 
 
 def analyze(repo_path: Path, files: Sequence[Path]) -> SemanticFacts:

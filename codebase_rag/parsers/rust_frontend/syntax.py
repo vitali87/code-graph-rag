@@ -28,6 +28,10 @@ _GENERATED_TYPES = {
     pb.SymbolInformation.Enum: cs.NodeLabel.ENUM,
     pb.SymbolInformation.Trait: cs.NodeLabel.INTERFACE,
 }
+_GENERATED_METHODS = (
+    pb.SymbolInformation.Method,
+    pb.SymbolInformation.StaticMethod,
+)
 _PUBLIC = "pub "
 _DERIVE = "derive"
 _SCOPE = "impl#["
@@ -90,6 +94,9 @@ def _modules(item: Node) -> tuple[str, ...]:
     return tuple(reversed(names))
 
 
+type _Declared = dict[str, Declaration]
+
+
 class _Impl(NamedTuple):
     instance: Point
     trait: Point
@@ -130,6 +137,21 @@ def _record_impl(file: str, item: Node, syntax: _Syntax) -> None:
         )
 
 
+def _derived_traits(item: Node) -> Iterator[tuple[Node, str]]:
+    """The traits `#[derive(Clone, Debug)]` names; nothing for another item."""
+    attr = next(iter(item.named_children), None)
+    if (
+        attr is None
+        or attr.type != "attribute"
+        or safe_decode_text(next(iter(attr.named_children), None)) != _DERIVE
+    ):
+        return
+    args = attr.child_by_field_name(cs.FIELD_ARGUMENTS)
+    for name in args.named_children if args else ():
+        if name.type == cs.TS_IDENTIFIER and (trait := safe_decode_text(name)):
+            yield name, trait
+
+
 def _record_derive(
     file: str, item: Node, symbol: str, owner: Declaration, syntax: _Syntax
 ) -> None:
@@ -141,23 +163,11 @@ def _record_derive(
     scope = symbol.removesuffix(suffix)
     previous = item.prev_named_sibling
     while previous and previous.type in (cs.TS_RS_ATTRIBUTE_ITEM, *cs.RS_COMMENT_TYPES):
-        attr = next(iter(previous.named_children), None)
-        if (
-            attr
-            and attr.type == "attribute"
-            and safe_decode_text(next(iter(attr.named_children), None)) == _DERIVE
-        ):
-            args = attr.child_by_field_name(cs.FIELD_ARGUMENTS)
-            if args:
-                for name in args.named_children:
-                    if name.type != cs.TS_IDENTIFIER or not (
-                        trait := safe_decode_text(name)
-                    ):
-                        continue
-                    site = _point(file, name)
-                    anchor = _Anchor(site, trait, _modules(item), owner.start)
-                    syntax.anchors[site] = anchor
-                    syntax.derives[f"{scope}{_SCOPE}{owner.name}][{trait}]"] = anchor
+        for name, trait in _derived_traits(previous):
+            site = _point(file, name)
+            anchor = _Anchor(site, trait, _modules(item), owner.start)
+            syntax.anchors[site] = anchor
+            syntax.derives[f"{scope}{_SCOPE}{owner.name}][{trait}]"] = anchor
         previous = previous.prev_named_sibling
 
 
@@ -180,34 +190,47 @@ def _record_declaration(file: str, item: Node, index: Symbols, syntax: _Syntax) 
         _record_derive(file, item, symbol, declaration, syntax)
 
 
-def _record_macro(file: str, item: Node, index: Symbols, syntax: _Syntax) -> None:
-    if item.type == cs.TS_RS_MACRO_DEFINITION:
-        name = item.child_by_field_name(cs.FIELD_NAME)
-        if not name or not (symbol := index.unique(_point(file, name))):
-            return
-        rules = [n for n in item.named_children if n.type == cs.TS_RS_MACRO_RULE]
-        if len(rules) == 1 and (body := rules[0].child_by_field_name(cs.FIELD_RIGHT)):
-            # Match only literal, outermost names from a single expansion.
-            # A metavariable has its own definition occurrence at the call.
-            tokens = body.children
-            syntax.fixed[symbol] = {
-                text
-                for previous, node in zip(tokens, tokens[1:], strict=False)
-                if previous.type == cs.TS_RS_KEYWORD_FN
-                and node.type == cs.TS_IDENTIFIER
-                and (text := safe_decode_text(node))
-            }
+def _record_macro_definition(
+    file: str, item: Node, index: Symbols, syntax: _Syntax
+) -> None:
+    name = item.child_by_field_name(cs.FIELD_NAME)
+    if not name or not (symbol := index.unique(_point(file, name))):
         return
-    name_node = _ident(item.child_by_field_name(cs.TS_RS_FIELD_MACRO))
-    if not name_node or not (name := safe_decode_text(name_node)):
-        return
+    rules = [n for n in item.named_children if n.type == cs.TS_RS_MACRO_RULE]
+    if len(rules) == 1 and (body := rules[0].child_by_field_name(cs.FIELD_RIGHT)):
+        # Match only literal, outermost names from a single expansion.
+        # A metavariable has its own definition occurrence at the call.
+        tokens = body.children
+        syntax.fixed[symbol] = {
+            text
+            for previous, node in zip(tokens, tokens[1:], strict=False)
+            if previous.type == cs.TS_RS_KEYWORD_FN
+            and node.type == cs.TS_IDENTIFIER
+            and (text := safe_decode_text(node))
+        }
+
+
+def _item_container(item: Node) -> Node | None:
+    """The file or block a macro call stands in as an item of its own."""
     container = item.parent
     if container and container.type == cs.TS_EXPRESSION_STATEMENT:
         container = container.parent
-    if not container or container.type not in (
+    if container and container.type in (
         cs.TS_RS_SOURCE_FILE,
         cs.TS_RS_DECLARATION_LIST,
     ):
+        return container
+    return None
+
+
+def _record_macro(file: str, item: Node, index: Symbols, syntax: _Syntax) -> None:
+    if item.type == cs.TS_RS_MACRO_DEFINITION:
+        _record_macro_definition(file, item, index, syntax)
+        return
+    name_node = _ident(item.child_by_field_name(cs.TS_RS_FIELD_MACRO))
+    name = safe_decode_text(name_node)
+    container = _item_container(item)
+    if not name_node or not name or not container:
         return
     site = _point(file, item)
     anchor = _Anchor(site, name + "!", _modules(item), None)
@@ -220,15 +243,18 @@ def _record_macro(file: str, item: Node, index: Symbols, syntax: _Syntax) -> Non
             syntax.owners[site] = owner
     if symbol := index.unique(_point(file, name_node)):
         syntax.invocations.append((symbol, anchor))
-    for child in item.named_children:
-        if child.type == cs.TS_RS_TOKEN_TREE:
-            for token in child.named_children:
-                if token.type == cs.TS_IDENTIFIER:
-                    syntax.anchors[_point(file, token)] = anchor
+    for token in (
+        token
+        for child in item.named_children
+        if child.type == cs.TS_RS_TOKEN_TREE
+        for token in child.named_children
+    ):
+        if token.type == cs.TS_IDENTIFIER:
+            syntax.anchors[_point(file, token)] = anchor
 
 
-def _generated(index: Symbols, syntax: _Syntax) -> None:
-    declared = syntax.source.by_symbol(index)
+def _fixed_names(syntax: _Syntax) -> dict[str, set[_Anchor]]:
+    """The calls that can have written each function a macro names itself."""
     candidates: dict[str, set[_Anchor]] = {}
     for macro, anchor in syntax.invocations:
         if not macro.endswith(anchor.generator):
@@ -236,6 +262,25 @@ def _generated(index: Symbols, syntax: _Syntax) -> None:
         for name in syntax.fixed.get(macro, ()):
             key = macro.removesuffix(anchor.generator) + name + _METHOD_SUFFIX
             candidates.setdefault(key, set()).add(anchor)
+    return candidates
+
+
+def _place(
+    key: str, index: Symbols, syntax: _Syntax, fixed: dict[str, set[_Anchor]]
+) -> _Anchor | None:
+    """The one derive or macro call that generated a symbol."""
+    positions = index.definitions.get(key, set()) | index.enclosing.get(key, set())
+    places = {syntax.anchors[pos] for pos in positions if pos in syntax.anchors}
+    if not places:
+        prefix = key.removesuffix(_METHOD_SUFFIX).rpartition("]")[0]
+        derive = syntax.derives.get(prefix + "]")
+        places = {derive} if derive else fixed.get(key, set())
+    return next(iter(places)) if len(places) == 1 else None
+
+
+def _generated(index: Symbols, syntax: _Syntax) -> None:
+    declared = syntax.source.by_symbol(index)
+    fixed = _fixed_names(syntax)
     symbols = {key for keys in index.at.values() for key in keys}
     # Types come first so a single invocation can supply both a type
     # and methods whose monikers refer to that type.
@@ -246,70 +291,72 @@ def _generated(index: Symbols, syntax: _Syntax) -> None:
         kind = info.kind if info else pb.SymbolInformation.Unknown
         if kind not in _GENERATED_TYPES and not key.endswith(_METHOD_SUFFIX):
             continue
-        places = {
-            syntax.anchors[pos]
-            for pos in index.definitions.get(key, set())
-            | index.enclosing.get(key, set())
-            if pos in syntax.anchors
-        }
+        place = _place(key, index, syntax, fixed)
+        found = _generated_item(key, place, index, syntax, declared) if place else None
+        if found is None:
+            continue
+        syntax.source.generated[key] = found
+        declared[key] = found.declaration
+
+
+def _generated_item(
+    key: str, place: _Anchor, index: Symbols, syntax: _Syntax, declared: _Declared
+) -> GeneratedItem | None:
+    # A symbol without information reads as one of unknown kind.
+    info = index.information.get(key) or pb.SymbolInformation()
+    kind = info.kind
+    name = info.display_name
+    owner = place.owner
+    site = place.site
+    if kind in _GENERATED_TYPES:
+        label = _GENERATED_TYPES[kind]
+        site = _named_type_site(key, place, index, syntax)
+    elif owner or kind in _GENERATED_METHODS:
+        label = cs.NodeLabel.METHOD
         prefix, _, member = key.removesuffix(_METHOD_SUFFIX).rpartition("]")
-        if not places:
-            if derive := syntax.derives.get(prefix + "]"):
-                places = {derive}
-            else:
-                places = candidates.get(key, set())
-        if len(places) != 1:
-            continue
-        place = next(iter(places))
-        name = info.display_name if info else ""
-        owner = place.owner
-        site = place.site
-        if kind in _GENERATED_TYPES:
-            label = _GENERATED_TYPES[kind]
-            # Repetitions can introduce several owners in one expansion.
-            # Keep the argument token when it names the generated type.
-            definitions = index.definitions.get(key)
-            if definitions and len(definitions) == 1:
-                argument = next(iter(definitions))
-                if syntax.anchors.get(argument) == place:
-                    site = argument
-        elif owner or kind in (
-            pb.SymbolInformation.Method,
-            pb.SymbolInformation.StaticMethod,
-        ):
-            if not owner:
-                scope, _, ty = prefix.partition(_SCOPE)
-                parent = syntax.owners.get(place.site, scope + ty + "#")
-                if not (target := declared.get(parent)):
-                    continue
-                owner = target.start
-                if syntax.anchors.get(owner) == place:
-                    site = owner
-            name = name or member
-            label = cs.NodeLabel.METHOD
-        elif kind in (pb.SymbolInformation.Function, pb.SymbolInformation.Unknown):
-            name = (
-                name
-                or key.removesuffix(_METHOD_SUFFIX)
-                .rsplit("/", 1)[-1]
-                .rsplit(" ", 1)[-1]
-            )
-            label = cs.NodeLabel.FUNCTION
-        else:
-            continue
-        if not name.isidentifier():
-            continue
-        declaration = Declaration(name, site, label)
-        syntax.source.generated[key] = GeneratedItem(
-            declaration,
-            place.modules,
-            owner,
-            place.generator,
-            exported=bool(
-                info and info.signature_documentation.text.startswith(_PUBLIC)
-            ),
-        )
-        declared[key] = declaration
+        name = name or member
+        owner = owner or _generated_owner(prefix, place, syntax, declared)
+        if owner is None:
+            return None
+        if not place.owner and syntax.anchors.get(owner) == place:
+            site = owner
+    elif kind in (pb.SymbolInformation.Function, pb.SymbolInformation.Unknown):
+        label = cs.NodeLabel.FUNCTION
+        path = key.removesuffix(_METHOD_SUFFIX)
+        name = name or path.rsplit("/", 1)[-1].rsplit(" ", 1)[-1]
+    else:
+        return None
+    if not name.isidentifier():
+        return None
+    return GeneratedItem(
+        Declaration(name, site, label),
+        place.modules,
+        owner,
+        place.generator,
+        exported=info.signature_documentation.text.startswith(_PUBLIC),
+    )
+
+
+def _named_type_site(
+    key: str, place: _Anchor, index: Symbols, syntax: _Syntax
+) -> Point:
+    # Repetitions can introduce several owners in one expansion.
+    # Keep the argument token when it names the generated type.
+    definitions = index.definitions.get(key)
+    if definitions and len(definitions) == 1:
+        argument = next(iter(definitions))
+        if syntax.anchors.get(argument) == place:
+            return argument
+    return place.site
+
+
+def _generated_owner(
+    prefix: str, place: _Anchor, syntax: _Syntax, declared: _Declared
+) -> Point | None:
+    scope, _, ty = prefix.partition(_SCOPE)
+    parent = syntax.owners.get(place.site, scope + ty + "#")
+    target = declared.get(parent)
+    return target.start if target else None
 
 
 def _link_impls(index: Symbols, syntax: _Syntax, facts: SemanticFacts) -> None:

@@ -134,6 +134,7 @@ from .parsers.csharp.overloads import Scope
 from .parsers.csharp_frontend import find_csharp_project
 from .parsers.csharp_frontend.join import join_members
 from .parsers.csharp_frontend.schemas import MemberFacts
+from .parsers.dart_frontend.bindings import DartBindings
 from .parsers.definition_processor import DefinitionProcessor
 from .parsers.dependency_parser import is_requirements_manifest, requirements_includes
 from .parsers.document_tier import DocumentTier, broken_link_keys
@@ -225,8 +226,10 @@ from .parsers.php.namespaces import enclosing_namespace
 from .parsers.php.routes import collect_php_routes
 from .parsers.py.ast_analyzer import clear_scope_facts
 from .parsers.rs import utils as rs_utils
+from .parsers.scala_frontend.bindings import ScalaBindings
 from .parsers.string_call import load_string_call_specs
 from .parsers.structure_processor import StructureProcessor
+from .parsers.ts_frontend.bindings import TsBindings
 from .parsers.type_facts import TypeFacts, recover_type_facts_at_line
 from .parsers.utils import (
     has_internal_linkage,
@@ -1096,6 +1099,8 @@ def _trace_carry_file(state_dir: Path, project_name: str) -> Path:
 
 
 _CALLABLE_NODE_TYPES = frozenset({NodeType.FUNCTION, NodeType.METHOD, NodeType.CLASS})
+_CLASS_LIKE_TYPES = frozenset({NodeType.CLASS, NodeType.INTERFACE})
+_NAMED_TYPES = _CLASS_LIKE_TYPES | {NodeType.ENUM}
 
 
 def _flow_state_file(state_dir: Path, project_name: str) -> Path:
@@ -3950,6 +3955,30 @@ class GraphUpdater:
             (self.repo_path / key).resolve() in included for key in keys
         )
 
+    def _place_generated_definitions(self) -> None:
+        """What SystemVerilog macros declare, and the definitions the compiler
+        frontends' answers name by file and position."""
+        from .parsers.systemverilog.macros import materialize
+
+        imports = self.factory.import_processor
+        materialize(
+            imports.systemverilog,
+            self.repo_path,
+            self._sink,
+            self.function_registry,
+            self.simple_name_lookup,
+        )
+        for bindings in (
+            imports.lua_lsp,
+            imports.scala_semanticdb,
+            imports.dart_analyzer,
+            imports.ts_bindings,
+        ):
+            bindings.join(
+                self.factory.definition_processor.function_locations,
+                self._recorded_module_qn,
+            )
+
     def _resolve_deferred_definitions(
         self, rehydrate: bool, carried: Sequence[ResultRow] = ()
     ) -> dict[str, str]:
@@ -3965,26 +3994,7 @@ class GraphUpdater:
         """
         # First: every module of the run is named now, and everything below
         # (inheritance, Pass 3) resolves through the import map.
-        from .parsers.systemverilog.macros import materialize
-
-        materialize(
-            self.factory.import_processor.systemverilog,
-            self.repo_path,
-            self._sink,
-            self.function_registry,
-            self.simple_name_lookup,
-        )
-        imports = self.factory.import_processor
-        for bindings in (
-            imports.lua_lsp,
-            imports.scala_semanticdb,
-            imports.dart_analyzer,
-            imports.ts_bindings,
-        ):
-            bindings.join(
-                self.factory.definition_processor.function_locations,
-                self._recorded_module_qn,
-            )
+        self._place_generated_definitions()
         self._run_php_frontend()
         self.factory.import_processor.point_imports_at_own_language_siblings(
             self.factory.definition_processor.module_qn_to_file_path
@@ -7718,6 +7728,45 @@ class GraphUpdater:
             for first, second in itertools.combinations(qns, 2):
                 self.function_registry.mark_same_definition(first, second)
 
+    def _rehydrate_compiler_type(
+        self, node_type: NodeType, qn: str, row: ResultRow
+    ) -> None:
+        """Give a compiler frontend the place of a stored type it can name."""
+        path = row.get(cs.KEY_PATH)
+        line, col = row.get(cs.KEY_START_LINE), row.get(cs.KEY_START_COL)
+        if not (
+            isinstance(path, str) and isinstance(line, int) and isinstance(col, int)
+        ):
+            return
+        if path.endswith(cs.EXT_RS):
+            if settings.RUST_FRONTEND != cs.RustFrontend.TREESITTER and (
+                node_type in _NAMED_TYPES or node_type == NodeType.TYPE
+            ):
+                self.factory.import_processor.rust_scip.register_type(
+                    path, line, col, node_type.value, qn
+                )
+        elif bindings := self._compiler_types(node_type, path):
+            bindings.register_type(
+                self._recorded_module_qn(path), line, col, node_type.value, qn
+            )
+
+    def _compiler_types(
+        self, node_type: NodeType, path: str
+    ) -> TsBindings | ScalaBindings | DartBindings | None:
+        """The frontend in use whose answers name such a type of this file."""
+        imports = self.factory.import_processor
+        if path.endswith(cs.TS_COMPILER_SOURCES):
+            return imports.ts_bindings if node_type in _CLASS_LIKE_TYPES else None
+        if node_type not in _NAMED_TYPES:
+            return None
+        if path.endswith(cs.SCALA_EXTENSIONS):
+            in_use = settings.SCALA_SEMANTICDB_ROOT is not None
+            return imports.scala_semanticdb if in_use else None
+        if path.endswith(cs.EXT_DART):
+            in_use = settings.DART_FRONTEND != cs.DartFrontend.TREESITTER
+            return imports.dart_analyzer if in_use else None
+        return None
+
     def _rehydrate_definition_row(self, row: ResultRow) -> bool:
         """Re-register one definition row missing locally; True when added."""
         qn = row.get(cs.KEY_QUALIFIED_NAME)
@@ -7741,54 +7790,7 @@ class GraphUpdater:
         # Before the registry claims the qn: the PHP restore can read the
         # graph and fail, and a retry skips a qn already registered, which
         # left its class-index entry missing (PR #3652 review).
-        if (
-            node_type in (NodeType.CLASS, NodeType.INTERFACE)
-            and isinstance(ts_path := row.get(cs.KEY_PATH), str)
-            and ts_path.endswith(cs.TS_COMPILER_SOURCES)
-            and isinstance(ts_line := row.get(cs.KEY_START_LINE), int)
-            and isinstance(ts_col := row.get(cs.KEY_START_COL), int)
-        ):
-            self.factory.import_processor.ts_bindings.register_type(
-                self._recorded_module_qn(ts_path),
-                ts_line,
-                ts_col,
-                label,
-                qn,
-            )
-        if (
-            settings.SCALA_SEMANTICDB_ROOT is not None
-            and node_type in (NodeType.CLASS, NodeType.INTERFACE, NodeType.ENUM)
-            and isinstance(scala_path := row.get(cs.KEY_PATH), str)
-            and scala_path.endswith(cs.SCALA_EXTENSIONS)
-            and isinstance(scala_line := row.get(cs.KEY_START_LINE), int)
-            and isinstance(scala_col := row.get(cs.KEY_START_COL), int)
-        ):
-            self.factory.import_processor.scala_semanticdb.register_type(
-                self._recorded_module_qn(scala_path), scala_line, scala_col, label, qn
-            )
-        if (
-            settings.DART_FRONTEND != cs.DartFrontend.TREESITTER
-            and node_type in (NodeType.CLASS, NodeType.INTERFACE, NodeType.ENUM)
-            and isinstance(dart_path := row.get(cs.KEY_PATH), str)
-            and dart_path.endswith(cs.EXT_DART)
-            and isinstance(dart_line := row.get(cs.KEY_START_LINE), int)
-            and isinstance(dart_col := row.get(cs.KEY_START_COL), int)
-        ):
-            self.factory.import_processor.dart_analyzer.register_type(
-                self._recorded_module_qn(dart_path), dart_line, dart_col, label, qn
-            )
-        if (
-            settings.RUST_FRONTEND != cs.RustFrontend.TREESITTER
-            and node_type
-            in (NodeType.CLASS, NodeType.INTERFACE, NodeType.ENUM, NodeType.TYPE)
-            and isinstance(rs_path := row.get(cs.KEY_PATH), str)
-            and rs_path.endswith(cs.EXT_RS)
-            and isinstance(rs_line := row.get(cs.KEY_START_LINE), int)
-            and isinstance(rs_col := row.get(cs.KEY_START_COL), int)
-        ):
-            self.factory.import_processor.rust_scip.register_type(
-                rs_path, rs_line, rs_col, label, qn
-            )
+        self._rehydrate_compiler_type(node_type, qn, row)
         self._rehydrate_php_class(node_type, qn, row)
         self.function_registry[qn] = node_type
         # Its file's language, as parsing records it: a re-parsed caller fans

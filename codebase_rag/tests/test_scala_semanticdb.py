@@ -295,7 +295,8 @@ def test_semanticdb_projects_declarations_types_and_synthetics(repo: Path) -> No
     _fixture(repo)
     frontend = FRONTENDS[_SCALA]
     assert isinstance(frontend, LanguageFrontend)
-    assert frontend.available() and frontend.applies(repo)
+    assert frontend.available()
+    assert frontend.applies(repo)
     facts = frontend.run(repo, [])
     assert facts.checked_files == frozenset(_SOURCES)
     calls = facts.resolved_call_sites

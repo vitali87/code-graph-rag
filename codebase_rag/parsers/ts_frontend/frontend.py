@@ -109,32 +109,33 @@ def _install() -> bool:
     return True
 
 
+def _keep_directory(name: str) -> bool:
+    return (
+        name not in cs.IGNORE_PATTERNS
+        and name not in cs.TS_ALIAS_SKIP_DIRS
+        and not name.startswith(cs.PATH_CURRENT_DIR)
+        and is_utf8_name(name)
+    )
+
+
+def _is_own_file(path: Path) -> bool:
+    return not is_symlink_entry(path) and is_regular_file(path)
+
+
 def _project_files(repo: Path) -> tuple[list[Path], list[Path], bool]:
     configs: list[Path] = []
     manifests: list[Path] = []
     has_typescript = False
     for directory, subdirs, names in walk_tree(repo):
-        subdirs[:] = sorted(
-            d
-            for d in subdirs
-            if d not in cs.IGNORE_PATTERNS
-            and d not in cs.TS_ALIAS_SKIP_DIRS
-            and not d.startswith(cs.PATH_CURRENT_DIR)
-            and is_utf8_name(d)
+        subdirs[:] = sorted(d for d in subdirs if _keep_directory(d))
+        named = sorted(filter(is_utf8_name, names))
+        has_typescript = has_typescript or any(
+            name.endswith(_TS_SOURCES) and _is_own_file(Path(directory, name))
+            for name in named
         )
-        for name in sorted(names):
-            if not is_utf8_name(name):
-                continue
-            if (
-                not has_typescript
-                and name.endswith(_TS_SOURCES)
-                and not is_symlink_entry(Path(directory, name))
-            ):
-                has_typescript = is_regular_file(Path(directory, name))
-            if not name.endswith(cs.EXT_JSON):
-                continue
+        for name in named:
             path = Path(directory, name)
-            if is_symlink_entry(path) or not is_regular_file(path):
+            if not name.endswith(cs.EXT_JSON) or not _is_own_file(path):
                 continue
             if name.startswith(_CONFIG_PREFIXES):
                 configs.append(path)

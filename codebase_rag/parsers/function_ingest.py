@@ -1831,6 +1831,31 @@ class FunctionIngestMixin:
         )
         return nested_qn or f"{module_qn}.{func_name}"
 
+    def _add_language_props(
+        self,
+        func_node: Node,
+        resolution: FunctionResolution,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+        props: PropertyDict,
+    ) -> None:
+        if language in cs.JS_TS_LANGUAGES:
+            self._mark_js_ts_name_scope(func_node, resolution.qualified_name, props)
+        elif func_node.type == cs.TS_PHP_FUNCTION_DEFINITION:
+            namespace = php_namespace(func_node)
+            if namespace:
+                props[cs.KEY_NAMESPACE] = namespace
+            self.import_processor.php_functions.register(
+                module_qn, resolution.qualified_name, namespace, resolution.name
+            )
+        elif language == cs.SupportedLanguage.DART and (
+            generator := self.import_processor.dart_analyzer.generator(
+                module_qn, func_node
+            )
+        ):
+            props[cs.KEY_GENERATED] = True
+            props[cs.KEY_GENERATOR] = generator
+
     def _register_function(
         self,
         func_node: Node,
@@ -1852,20 +1877,7 @@ class FunctionIngestMixin:
         func_props = self._build_function_props(
             func_node, resolution, module_qn, lang_queries, language
         )
-        if (
-            language == cs.SupportedLanguage.PHP
-            and func_node.type == cs.TS_PHP_FUNCTION_DEFINITION
-        ):
-            namespace = php_namespace(func_node)
-            if namespace:
-                func_props[cs.KEY_NAMESPACE] = namespace
-            self.import_processor.php_functions.register(
-                module_qn, resolution.qualified_name, namespace, resolution.name
-            )
-        if language in cs.JS_TS_LANGUAGES:
-            self._mark_js_ts_name_scope(
-                func_node, resolution.qualified_name, func_props
-            )
+        self._add_language_props(func_node, resolution, module_qn, language, func_props)
         is_macro = func_node.type in (
             cs.TS_RS_MACRO_DEFINITION,
             cs.TS_JULIA_MACRO_DEFINITION,
@@ -1880,13 +1892,6 @@ class FunctionIngestMixin:
         logger.debug(
             f"  Found Function: {resolution.name} (qn: {resolution.qualified_name})"
         )
-        if language == cs.SupportedLanguage.DART and (
-            generator := self.import_processor.dart_analyzer.generator(
-                module_qn, func_node
-            )
-        ):
-            func_props[cs.KEY_GENERATED] = True
-            func_props[cs.KEY_GENERATOR] = generator
         self.ingestor.ensure_node_batch(cs.NodeLabel.FUNCTION, func_props)
         self._mark_c_internal_linkage(
             resolution.qualified_name, module_qn, language, func_props
