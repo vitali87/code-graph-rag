@@ -335,7 +335,7 @@ type RawGoCaller = tuple[
 # One Go file's stage 7 as `Engine.go_calls` hands it back: `GoFileCalls`'
 # fields in order, its callers raw, then the md5 of the bytes it read.
 type RawGoFileCalls = tuple[
-    str, str, list[GoCallRow], list[str], list[RawGoCaller], str | None
+    str, str, Sequence[GoCallRow], list[str], list[RawGoCaller], str | None
 ]
 # One thing the driver has to say: the `logs.py` template it names, the
 # level Python logs it at, and the template's fields.
@@ -362,7 +362,7 @@ type RawGoDefinitionLink = tuple[
 # A Go file's rows: its path from the root, its node rows, then its
 # relationship rows.
 type RawGoDefinitionRows = tuple[
-    str, list[RawGoDefinitionRow], list[RawGoDefinitionLink]
+    str, Sequence[RawGoDefinitionRow], Sequence[RawGoDefinitionLink]
 ]
 # An annotation's span as a `GoIndexHandle` hands it back: its masked text,
 # its row from 0 and its byte column (`AnnotationSpan`).
@@ -860,7 +860,7 @@ class Engine(Protocol):
         externals: Sequence[tuple[str, int, int, str]],
         checked: Sequence[str],
         io: bool = False,
-    ) -> tuple[list[RawGoFileCalls], list[GoCallRow], list[str], list[str]]: ...
+    ) -> tuple[list[RawGoFileCalls], Sequence[GoCallRow], list[str], list[str]]: ...
 
     # Go's same-folder rule (phase 3, step 8; go_engine.py): the walked
     # files a sync re-parses beside its changed Go files and the method

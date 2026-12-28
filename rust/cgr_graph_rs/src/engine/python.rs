@@ -34,7 +34,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
 
@@ -1486,27 +1486,8 @@ impl PyEngine {
             };
             self.engine.go_calls(&inputs, &paths)
         });
-        let rows_tuple = |rows: &[calls::Row]| -> PyResult<Vec<_>> {
-            rows.iter()
-                .map(|row| {
-                    let written = row
-                        .properties
-                        .iter()
-                        .map(|(key, value)| Ok((*key, call_property(py, value)?)))
-                        .collect::<PyResult<Vec<_>>>()?;
-                    Ok((
-                        row.start.0,
-                        row.start.1.clone(),
-                        row.rel_type,
-                        row.end.0,
-                        row.end.1.clone(),
-                        written,
-                    ))
-                })
-                .collect()
-        };
         let files = PyList::empty(py);
-        for file in &found.files {
+        for file in found.files {
             let unresolved: Vec<&String> = file.unresolved.iter().collect();
             let callers = file
                 .callers
@@ -1516,7 +1497,7 @@ impl PyEngine {
             files.append((
                 file.path.as_str(),
                 file.module_qn.as_str(),
-                rows_tuple(&file.rows)?,
+                PyGoRows(GoRows::Calls(file.rows)),
                 unresolved,
                 callers,
                 file.digest.as_deref(),
@@ -1524,7 +1505,7 @@ impl PyEngine {
         }
         (
             files,
-            rows_tuple(&found.flow_rows)?,
+            PyGoRows(GoRows::Calls(found.flow_rows)),
             found.unreadable,
             found.apart,
         )
@@ -1910,6 +1891,82 @@ pub struct PyGoIndex {
     linked: std::sync::Mutex<Option<std::sync::Arc<Linked>>>,
 }
 
+impl PyGoIndex {
+    /// The node rows of the file at `path`: its definitions', then its
+    /// members'.
+    fn node_rows(&self, path: &str) -> (&[NodeRow], &[go_facts::Member]) {
+        let go = &self.index.go;
+        (
+            go.definition_rows.get(path).map_or(&[], Vec::as_slice),
+            go.containment
+                .get(path)
+                .map_or(&[], |contained| contained.members.as_slice()),
+        )
+    }
+}
+
+/// Rows of one Go file, or the callable flow's, each made Python's when it is
+/// read and not before. As Python objects a row takes several times what it
+/// does here, and an answer holds a whole repository's.
+#[pyclass(frozen, sequence, name = "GoRows", module = "cgr_graph_rs")]
+pub struct PyGoRows(GoRows);
+
+enum GoRows {
+    Calls(Vec<calls::Row>),
+    Links(Vec<Relationship>),
+    /// The index's own, of the file at this path.
+    Nodes(Py<PyGoIndex>, String),
+}
+
+#[pymethods]
+impl PyGoRows {
+    fn __len__(&self) -> usize {
+        match &self.0 {
+            GoRows::Calls(rows) => rows.len(),
+            GoRows::Links(rows) => rows.len(),
+            GoRows::Nodes(index, path) => {
+                let (definitions, members) = index.get().node_rows(path);
+                definitions.len() + members.len()
+            }
+        }
+    }
+
+    fn __getitem__<'py>(&self, py: Python<'py>, at: isize) -> PyResult<Bound<'py, PyTuple>> {
+        let past_the_end = || PyIndexError::new_err(at);
+        let from_the_end = if at < 0 { self.__len__() } else { 0 };
+        let at = from_the_end
+            .checked_add_signed(at)
+            .ok_or_else(past_the_end)?;
+        match &self.0 {
+            GoRows::Calls(rows) => {
+                call_row(py, rows.get(at).ok_or_else(past_the_end)?)?.into_pyobject(py)
+            }
+            GoRows::Links(rows) => {
+                relationship_tuple(py, rows.get(at).ok_or_else(past_the_end)?)?.into_pyobject(py)
+            }
+            GoRows::Nodes(index, path) => {
+                let (definitions, members) = index.get().node_rows(path);
+                let row = definitions
+                    .get(at)
+                    .or_else(|| Some(&members.get(at - definitions.len())?.row))
+                    .ok_or_else(past_the_end)?;
+                node_row(py, row)?.into_pyobject(py)
+            }
+        }
+    }
+
+    fn __eq__(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (GoRows::Calls(own), GoRows::Calls(others)) => own == others,
+            (GoRows::Links(own), GoRows::Links(others)) => own == others,
+            (GoRows::Nodes(own, path), GoRows::Nodes(other, other_path)) => {
+                own.get().node_rows(path) == other.get().node_rows(other_path)
+            }
+            _ => false,
+        }
+    }
+}
+
 /// What stage 6 hands stage 7: the link, the run's Go import maps and what
 /// other languages hold under the Go modules' names.
 struct Linked {
@@ -1995,55 +2052,36 @@ impl PyGoIndex {
     /// index did not read. Raises `RuntimeError` on an index `go_index`
     /// read without the rules.
     #[pyo3(signature = (paths, elements, others, case_table = None))]
-    fn go_definition_rows<'py>(
-        &self,
-        py: Python<'py>,
+    fn go_definition_rows(
+        slf: &Bound<'_, Self>,
         paths: Vec<String>,
         elements: Vec<(String, Option<String>)>,
         others: Vec<(String, String)>,
         case_table: Option<Vec<(char, String)>>,
-    ) -> PyResult<Vec<DefinitionRows<'py>>> {
-        if !self.index.go.props_read {
+    ) -> PyResult<Vec<(String, PyGoRows, PyGoRows)>> {
+        let held = slf.get();
+        if !held.index.go.props_read {
             return Err(PyRuntimeError::new_err(GO_PROPS_NOT_READ));
         }
         let case = case_table.map(structure::CaseTable::new);
-        let relationships = py.detach(|| {
+        let relationships = slf.py().detach(|| {
             let inputs = RowInputs {
-                root: &self.root,
-                project_name: &self.project_name,
+                root: &held.root,
+                project_name: &held.project_name,
                 elements: &elements,
                 others: &others,
                 case: case.as_ref(),
             };
-            go_rows::relationships(&self.index, &inputs, &paths)
+            go_rows::relationships(&held.index, &inputs, &paths)
         });
-        paths
+        Ok(paths
             .into_iter()
             .zip(relationships)
-            .map(|(path, found)| {
-                let members = self
-                    .index
-                    .go
-                    .containment
-                    .get(&path)
-                    .map_or(&[][..], |contained| contained.members.as_slice());
-                let nodes = self
-                    .index
-                    .go
-                    .definition_rows
-                    .get(&path)
-                    .map_or(&[][..], Vec::as_slice)
-                    .iter()
-                    .chain(members.iter().map(|member| &member.row))
-                    .map(|row| node_row(py, row))
-                    .collect::<PyResult<Vec<_>>>()?;
-                let links = found
-                    .into_iter()
-                    .map(|row| relationship_tuple(py, row))
-                    .collect::<PyResult<Vec<_>>>()?;
-                Ok((path, nodes, links))
+            .map(|(path, links)| {
+                let nodes = GoRows::Nodes(slf.clone().unbind(), path.clone());
+                (path, PyGoRows(nodes), PyGoRows(GoRows::Links(links)))
             })
-            .collect()
+            .collect())
     }
 
     /// Each Go file of `paths` (from the root) with what its pass 2 queues
@@ -2223,14 +2261,6 @@ fn pending_types(found: &[PendingType]) -> Vec<(&str, &str, &str, &str)> {
         .collect()
 }
 
-/// A Go file's rows as `go_definition_rows` hands them over: its path, its
-/// node rows and its relationship rows.
-type DefinitionRows<'py> = (
-    String,
-    Vec<(&'static str, String, Vec<(&'static str, Bound<'py, PyAny>)>)>,
-    Vec<RelationshipTuple<'py>>,
-);
-
 /// A relationship row as it crosses to Python: `(start, rel_type, end,
 /// properties)`, each end a `(label, key, value)` node identifier and the
 /// properties None or `[(key, value), ...]`.
@@ -2241,10 +2271,14 @@ type RelationshipTuple<'py> = (
     Option<Vec<(&'static str, Bound<'py, PyAny>)>>,
 );
 
-fn relationship_tuple<'py>(py: Python<'py>, row: Relationship) -> PyResult<RelationshipTuple<'py>> {
-    let identifier = |end: Endpoint| (end.label, end.key, end.value);
+fn relationship_tuple<'py>(
+    py: Python<'py>,
+    row: &Relationship,
+) -> PyResult<RelationshipTuple<'py>> {
+    let identifier = |end: &Endpoint| (end.label.clone(), end.key, end.value.clone());
     let properties = row
         .properties
+        .as_ref()
         .map(|properties| {
             properties
                 .iter()
@@ -2253,9 +2287,9 @@ fn relationship_tuple<'py>(py: Python<'py>, row: Relationship) -> PyResult<Relat
         })
         .transpose()?;
     Ok((
-        identifier(row.start),
+        identifier(&row.start),
         row.rel_type,
-        identifier(row.end),
+        identifier(&row.end),
         properties,
     ))
 }
@@ -2293,6 +2327,35 @@ fn call_property<'py>(py: Python<'py>, value: &calls::Property) -> PyResult<Boun
         calls::Property::Bool(flag) => flag.into_pyobject(py)?.to_owned().into_any(),
         calls::Property::List(items) => PyList::new(py, items)?.into_any(),
     })
+}
+
+/// A relationship row of `go_calls`: its ends' labels and names around its
+/// type, then its properties in order.
+#[allow(clippy::type_complexity)]
+fn call_row<'py>(
+    py: Python<'py>,
+    row: &calls::Row,
+) -> PyResult<(
+    &'static str,
+    String,
+    &'static str,
+    &'static str,
+    String,
+    Vec<(&'static str, Bound<'py, PyAny>)>,
+)> {
+    let properties = row
+        .properties
+        .iter()
+        .map(|(key, value)| Ok((*key, call_property(py, value)?)))
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok((
+        row.start.0,
+        row.start.1.clone(),
+        row.rel_type,
+        row.end.0,
+        row.end.1.clone(),
+        properties,
+    ))
 }
 
 /// A Go caller as the I/O group's walks read it (`go_calls`).
@@ -2536,7 +2599,7 @@ fn js_ts_rows_tuple(py: Python<'_>, found: js_ts_rows::FileRows) -> PyResult<JsT
         found
             .relationships
             .into_iter()
-            .map(|row| relationship_tuple(py, row))
+            .map(|row| relationship_tuple(py, &row))
             .collect::<PyResult<Vec<_>>>()?,
         facts,
     ))
@@ -3139,5 +3202,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyChangeBaseline>()?;
     m.add_class::<PyModuleNaming>()?;
     m.add_class::<PyGoIndex>()?;
-    m.add_class::<PyGoRead>()
+    m.add_class::<PyGoRead>()?;
+    m.add_class::<PyGoRows>()
 }

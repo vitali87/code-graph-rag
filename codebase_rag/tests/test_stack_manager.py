@@ -244,6 +244,18 @@ class TestStopWithoutAComposeFile:
 
         assert docker == []
 
+    def test_a_restart_that_cannot_start_again_stops_nothing(
+        self, stack_home: Path, docker: list[list[str]]
+    ) -> None:
+        self.replies["info"] = _fake_subprocess_result()
+        self.replies["compose"] = _fake_subprocess_result(1, stderr="no such plugin")
+        manager = StackManager(home=stack_home)
+
+        with pytest.raises(StackError):
+            manager.restart()
+
+        assert "stop" not in [command[1] for command in docker]
+
     def test_nothing_running_is_nothing_to_stop(
         self, stack_home: Path, docker: list[list[str]]
     ) -> None:

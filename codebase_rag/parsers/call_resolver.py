@@ -4,7 +4,7 @@ import ast
 import bisect
 import re
 import sys
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, NamedTuple
@@ -557,6 +557,7 @@ class CallResolver:
         "_py_reexport_cache",
         "_py_may_bind_cache",
         "_py_module_cycle_cache",
+        "_py_module_direct_deps_cache",
         "_py_local_import_names_cache",
         "_py_possible_targets_cache",
     )
@@ -587,11 +588,16 @@ class CallResolver:
         self._cpp_macro_names: dict[str, MacroNames] = {}
         self._cpp_minimums: dict[str, dict[tuple[str, int | None], int]] = {}
         self._py_rel_to_module: dict[str, str] = {}
-        self._py_module_ast_cache: dict[str, ast.Module | None] = {}
+        # Least recently read first: a tree is some 34 times its source, so only
+        # the last `PY_MODULE_TREES_KEPT` stay, with their line starts.
+        self._py_module_ast_cache: OrderedDict[str, ast.Module | None] = OrderedDict()
         self._py_module_line_starts_cache: dict[str, tuple[int, ...] | None] = {}
         self._py_reexport_cache: dict[str, str | None] = {}
         self._py_may_bind_cache: dict[tuple[str, str], bool] = {}
         self._py_module_cycle_cache: dict[str, bool] = {}
+        # A cycle search walks every module it can reach, and one is made for
+        # each module asked about.
+        self._py_module_direct_deps_cache: dict[str, frozenset[str]] = {}
         self._py_local_import_names_cache: dict[str, frozenset[str]] = {}
         # {module qn: what its module-level names hold}
         self._py_module_names: dict[str, dict[str, ModuleName]] = {}
@@ -1373,6 +1379,7 @@ class CallResolver:
         self._py_reexport_cache.clear()
         self._py_may_bind_cache.clear()
         self._py_module_cycle_cache.clear()
+        self._py_module_direct_deps_cache.clear()
         self._py_local_import_names_cache.clear()
         self._py_module_names.clear()
         self._go_files_by_package = None
@@ -7533,7 +7540,8 @@ class CallResolver:
 
     def _python_module_ast(self, module_qn: str) -> ast.Module | None:
         cache = getattr(self, "_py_module_ast_cache", None)
-        if isinstance(cache, dict) and module_qn in cache:
+        if isinstance(cache, OrderedDict) and module_qn in cache:
+            cache.move_to_end(module_qn)
             return cache[module_qn]
         file_path = self._python_module_path(module_qn)
         if file_path is None:
@@ -7549,11 +7557,15 @@ class CallResolver:
             )
         except (OSError, SyntaxError, ValueError, RecursionError):
             parsed = None
-        if isinstance(cache, dict):
-            cache[module_qn] = parsed
         starts_cache = getattr(self, "_py_module_line_starts_cache", None)
         if isinstance(starts_cache, dict):
             starts_cache[module_qn] = line_starts
+        if isinstance(cache, OrderedDict):
+            cache[module_qn] = parsed
+            if len(cache) > cs.PY_MODULE_TREES_KEPT:
+                unread, _ = cache.popitem(last=False)
+                if isinstance(starts_cache, dict):
+                    starts_cache.pop(unread, None)
         return parsed
 
     def _py_call_pos(
@@ -8755,13 +8767,19 @@ class CallResolver:
             if not sep:
                 break
 
-    def _python_module_direct_deps(self, module_qn: str) -> set[str]:
+    def _python_module_direct_deps(self, module_qn: str) -> frozenset[str]:
+        cache = getattr(self, "_py_module_direct_deps_cache", None)
+        if isinstance(cache, dict) and module_qn in cache:
+            return cache[module_qn]
         module_paths = getattr(self.type_inference, "module_qn_to_file_path", None)
         if not isinstance(module_paths, Mapping) or not module_paths:
-            return set()
-        deps: set[str] = set()
+            return frozenset()
+        found: set[str] = set()
         for target in self._python_module_import_targets(module_qn):
-            self._add_python_import_deps(module_qn, target, module_paths, deps)
+            self._add_python_import_deps(module_qn, target, module_paths, found)
+        deps = frozenset(found)
+        if isinstance(cache, dict):
+            cache[module_qn] = deps
         return deps
 
     def _python_module_in_import_cycle(self, module_qn: str) -> bool:

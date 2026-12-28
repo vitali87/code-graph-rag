@@ -391,7 +391,7 @@ jobs:
 
       - name: Upload coverage to Codecov
         if: always() && matrix.os == 'macos-latest' && matrix.python-version == '3.12'
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           files: ./coverage.xml
           flags: unit-${{ matrix.os }}
@@ -584,7 +584,7 @@ jobs:
           pattern: integration-coverage-*
           path: ${{ runner.temp }}/reports
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           files: ${{ runner.temp }}/reports/integration-coverage-0/coverage.xml,${{ runner.temp }}/reports/integration-coverage-1/coverage.xml
           disable_search: true
@@ -868,7 +868,7 @@ jobs:
 
       - name: Set up Node.js and npm on disposable runners
         if: runner.environment == 'self-hosted'
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
