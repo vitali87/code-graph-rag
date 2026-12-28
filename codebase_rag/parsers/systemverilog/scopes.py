@@ -175,8 +175,8 @@ class Scopes:
             (
                 _Reached(sources[owner], qn)
                 for owner in owners
-                if owner in sources
-                and self.registry.get(qn := f"{owner}{cs.SEPARATOR_DOT}{name}") in kinds
+                for qn in (f"{owner}{cs.SEPARATOR_DOT}{name}",)
+                if owner in sources and self.registry.get(qn) in kinds
             ),
             key=lambda item: item.start,
         )

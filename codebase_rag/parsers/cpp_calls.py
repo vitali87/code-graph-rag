@@ -61,11 +61,11 @@ class _Spans:
     from there through the ones around it, instead of trying every span.
     """
 
-    __slots__ = ("_spans", "_starts", "_around", "_found")
+    __slots__ = ("_ordered", "_starts", "_around", "_found")
 
     def __init__(self, spans: Sequence[CppDefinitionSpan]) -> None:
-        self._spans = sorted(spans, key=lambda s: (s.start_line, s.start_col))
-        self._starts = [(s.start_line, s.start_col) for s in self._spans]
+        self._ordered = sorted(spans, key=lambda s: (s.start_line, s.start_col))
+        self._starts = [(s.start_line, s.start_col) for s in self._ordered]
         # The nearest span before each one that it begins inside of.
         self._around: list[int] = []
         for number, start in enumerate(self._starts):
@@ -73,7 +73,7 @@ class _Spans:
         self._found: dict[tuple[int, int], Target | None] = {}
 
     def _innermost(self, number: int, position: tuple[int, int]) -> int:
-        while number >= 0 and not self._spans[number].contains(*position):
+        while number >= 0 and not self._ordered[number].contains(*position):
             number = self._around[number]
         return number
 
@@ -94,7 +94,7 @@ class _Spans:
         latest = self._starts[number]
         matches: set[Target] = set()
         while number >= 0 and self._starts[number] == latest:
-            span = self._spans[number]
+            span = self._ordered[number]
             matches.add((span.label, span.qualified_name))
             number = self._innermost(self._around[number], position)
         return matches.pop() if len(matches) == 1 else None

@@ -54,6 +54,7 @@ def _options[F: Callable[..., None]](fn: F) -> F:
 
 @click.group(help=ch.CMD_CONFIG, no_args_is_help=True)
 def config() -> None:
+    # Only holds the commands below, which do the work.
     pass
 
 

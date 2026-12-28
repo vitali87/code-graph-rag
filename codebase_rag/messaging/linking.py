@@ -156,7 +156,7 @@ def save(graph: QueryProtocol, project: str, rules: set[Binding] | None) -> None
 
 
 _SQS_URL = re.compile(
-    r"https://sqs\.([a-z0-9-]+)\.amazonaws\.com(\.cn)?/([0-9]{12})/([\w-]+(?:\.fifo)?)",
+    r"https://sqs\.([a-z0-9-]+)\.amazonaws\.com(\.cn)?/(\d{12})/([\w-]+(?:\.fifo)?)",
     re.ASCII,
 )
 

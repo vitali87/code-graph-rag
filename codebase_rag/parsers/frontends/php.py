@@ -24,7 +24,8 @@ class PhpParserFrontend:
         files: Sequence[Path],
         rescued_files: frozenset[str] = frozenset(),
     ) -> SemanticFacts:
-        # The graph builder passes the exact files it admitted, including rescues.
+        # Handed the files the walk parsed, rescued ones included.
+        del rescued_files
         return run_php_frontend(repo_path, files)
 
 

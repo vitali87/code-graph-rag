@@ -1339,10 +1339,6 @@ class CallResolver:
     def last_resolution(self) -> str:
         return resolution_label(self.last_verdict)
 
-    @last_resolution.setter
-    def last_resolution(self, label: str) -> None:
-        self.last_verdict = label
-
     def reset_resolution_caches(self) -> None:
         # The watch pass deletes EVERY CALLS edge and recomputes them
         # against re-parsed state; answers cached from the previous pass
@@ -1456,7 +1452,7 @@ class CallResolver:
         Go call is answered from the Rust engine's callees while they are
         held (`go_engine_callees`). A Dart tear-off sets
         `require_bound_receiver` to stop before external or untyped guesses."""
-        self.last_resolution = cs.EdgeResolution.EXACT
+        self.last_verdict = cs.EdgeResolution.EXACT
         self.last_bound_member = None
         self.cpp_typed_member = None
         if (
@@ -1526,7 +1522,7 @@ class CallResolver:
         found = None if key is None else held.get(key)
         if found is None:
             return None
-        callee, self.last_resolution = found
+        callee, self.last_verdict = found
         return callee
 
     def _receiver_typed_by_name(self, call_name: str, caller_qn: str | None) -> bool:
@@ -1608,7 +1604,7 @@ class CallResolver:
             or self._instance_attribute_shadows(call.class_context, method_name)
         ):
             return None
-        self.last_resolution = cs.EdgeResolution.EXACT
+        self.last_verdict = cs.EdgeResolution.EXACT
         return target
 
     def python_class_mro(self, class_qn: str) -> list[str]:
@@ -4031,7 +4027,7 @@ class CallResolver:
             # `_judge_js_member_pick` (e.g. `math: Local`), while blocking
             # lookup through the shadowed namespace import (CodeRabbit, PR #4047).
             if cs.SEPARATOR_DOT in call.call_name:
-                self.last_resolution = cs.EdgeResolution.HEURISTIC
+                self.last_verdict = cs.EdgeResolution.HEURISTIC
             return True, None
         if self._is_js_shadowed_import_receiver(call):
             return True, None
@@ -4200,7 +4196,7 @@ class CallResolver:
         if len(targets) != 1:
             return None
         target = targets.pop()
-        self.last_resolution = cs.EdgeResolution.HEURISTIC
+        self.last_verdict = cs.EdgeResolution.HEURISTIC
         return self.function_registry[target], target
 
     def _resolve_js_bare_binding(

@@ -24,6 +24,8 @@ class ScalaSemanticdbFrontend:
         files: Sequence[Path],
         rescued_files: frozenset[str] = frozenset(),
     ) -> SemanticFacts:
+        # Handed the files the walk parsed, rescued ones included.
+        del rescued_files
         return frontend.analyze(repo_path, files)
 
 

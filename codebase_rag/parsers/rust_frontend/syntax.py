@@ -236,11 +236,13 @@ def _record_macro(file: str, item: Node, index: Symbols, syntax: _Syntax) -> Non
     anchor = _Anchor(site, name + "!", _modules(item), None)
     syntax.anchors[site] = anchor
     parent = container.parent
-    if parent and parent.type == cs.TS_RS_IMPL_ITEM:
-        if (ty := _ident(parent.child_by_field_name(cs.FIELD_TYPE))) and (
-            owner := index.unique(_point(file, ty))
-        ):
-            syntax.owners[site] = owner
+    if (
+        parent
+        and parent.type == cs.TS_RS_IMPL_ITEM
+        and (ty := _ident(parent.child_by_field_name(cs.FIELD_TYPE)))
+        and (owner := index.unique(_point(file, ty)))
+    ):
+        syntax.owners[site] = owner
     if symbol := index.unique(_point(file, name_node)):
         syntax.invocations.append((symbol, anchor))
     for token in (

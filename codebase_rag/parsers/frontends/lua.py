@@ -16,7 +16,7 @@ class LuaLSFrontend:
         return frontend.lua_frontend_available()
 
     def applies(self, repo_path: Path) -> bool:
-        return frontend.applies(repo_path)
+        return repo_path.is_dir() and frontend.applies()
 
     def run(
         self,
@@ -24,6 +24,8 @@ class LuaLSFrontend:
         files: Sequence[Path],
         rescued_files: frozenset[str] = frozenset(),
     ) -> SemanticFacts:
+        # Handed the files the walk parsed, rescued ones included.
+        del rescued_files
         return frontend.run_lua_frontend(repo_path, files)
 
 

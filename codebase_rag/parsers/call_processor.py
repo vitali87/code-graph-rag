@@ -8785,7 +8785,7 @@ class CallProcessor:
         # resolve_function_call, which is where the resolver resets its
         # verdict; without this reset such an edge would inherit the
         # label the previous call node left behind (issue #1526).
-        self._resolver.last_resolution = cs.EdgeResolution.EXACT
+        self._resolver.last_verdict = cs.EdgeResolution.EXACT
         self._resolver.last_bound_member = None
         if self._ingest_call_without_name(ctx, call_node):
             return
@@ -9455,7 +9455,7 @@ class CallProcessor:
             return False
         spelled, _, method = name.rpartition(cs.SEPARATOR_DOT)
         if owner and (target := self._resolver.python_instance_method(owner, method)):
-            self._resolver.last_resolution = cs.EdgeResolution.EXACT
+            self._resolver.last_verdict = cs.EdgeResolution.EXACT
             self._ingest_resolved_call(ctx, node, name, target)
             return True
         if owner:
@@ -9554,7 +9554,7 @@ class CallProcessor:
         if not ambiguous:
             return False
         for label, qn in ambiguous:
-            self._resolver.last_resolution = cs.EdgeResolution.HEURISTIC
+            self._resolver.last_verdict = cs.EdgeResolution.HEURISTIC
             self._ingest_resolved_call(ctx, call_node, call_name, (label, qn))
         return True
 
@@ -9767,7 +9767,7 @@ class CallProcessor:
             ctx, call_node, call_var_types, target, member
         )
         if callee_info:
-            self._resolver.last_resolution = cs.EdgeResolution.EXACT
+            self._resolver.last_verdict = cs.EdgeResolution.EXACT
         return callee_info
 
     def _ingest_call_with_types(
@@ -10249,7 +10249,7 @@ class CallProcessor:
         if ctx.is_java and (
             created := self._java_created_class(ctx, call_node, call_name)
         ):
-            self._resolver.last_resolution = cs.EdgeResolution.EXACT
+            self._resolver.last_verdict = cs.EdgeResolution.EXACT
             return True, created
         if ctx.language == cs.SupportedLanguage.SCALA:
             scala = self._resolve_scala_callee(ctx, call_node, call_name)
@@ -10445,7 +10445,7 @@ class CallProcessor:
             # plain `ns.Child.run()` still names the class.
             name, _, method = call_name.rpartition(cs.SEPARATOR_DOT)
             if owner := self._js_qualified_class(name, ctx.module_qn):
-                self._resolver.last_resolution = cs.EdgeResolution.EXACT
+                self._resolver.last_verdict = cs.EdgeResolution.EXACT
                 return self._resolver._js_instance_member(owner, method)
         if member is not None and (awaited := _js_awaited_receiver(member)):
             owner = self._js_awaited_class(ctx, awaited)
@@ -10474,7 +10474,7 @@ class CallProcessor:
             if self._lua_local_owner(ctx, callee) == parent:
                 # `function _M.get()` inside `new` calls a local of `new`,
                 # though its own name does not say where it is written.
-                self._resolver.last_resolution = cs.EdgeResolution.EXACT
+                self._resolver.last_verdict = cs.EdgeResolution.EXACT
                 return False
             if (
                 self._resolver.function_registry.get(parent) == cs.NodeLabel.FUNCTION
@@ -10574,14 +10574,14 @@ class CallProcessor:
         declared = self._js_receiver_declaration(ctx, receiver)
         if declared is None:
             if target := self._js_imported_static_target(ctx, receiver, func):
-                self._resolver.last_resolution = cs.EdgeResolution.EXACT
+                self._resolver.last_verdict = cs.EdgeResolution.EXACT
                 return target
             return callee_info
         if declared.foreign:
             return None
         class_qn = self._resolver._follow_reexports(declared.qn)
         if declared.from_chain and (target := self._js_chained_member(class_qn, func)):
-            self._resolver.last_resolution = cs.EdgeResolution.EXACT
+            self._resolver.last_verdict = cs.EdgeResolution.EXACT
             return target
         if callee_info is None or not self._js_class_owns(class_qn, callee_info):
             if target := self._js_declared_instance_member(class_qn, func):
@@ -10596,7 +10596,7 @@ class CallProcessor:
                 call_name, ctx.module_qn, class_qn
             )
         if callee_info is not None and self._js_class_owns(class_qn, callee_info):
-            self._resolver.last_resolution = cs.EdgeResolution.EXACT
+            self._resolver.last_verdict = cs.EdgeResolution.EXACT
         return callee_info
 
     def _is_js_global_member(
@@ -10723,7 +10723,7 @@ class CallProcessor:
                 target[1].rpartition(cs.SEPARATOR_DOT)[0], method
             )
         ):
-            self._resolver.last_resolution = cs.EdgeResolution.EXACT
+            self._resolver.last_verdict = cs.EdgeResolution.EXACT
             return target
         return None
 
@@ -11916,7 +11916,7 @@ class CallProcessor:
         )
         if not ties:
             return
-        self._resolver.last_resolution = cs.EdgeResolution.OVERLOAD
+        self._resolver.last_verdict = cs.EdgeResolution.OVERLOAD
         prev_resolution = self._resolution
         self._resolution = cs.EdgeResolution.OVERLOAD
         registry = self._resolver.function_registry
@@ -12105,7 +12105,7 @@ class CallProcessor:
         call_var_types: dict[str, str] | None,
     ) -> tuple[str, str] | None:
         if owner := self._python_class_receiver(ctx, call_node, call_name):
-            self._resolver.last_resolution = cs.EdgeResolution.EXACT
+            self._resolver.last_verdict = cs.EdgeResolution.EXACT
             return cs.NodeLabel.CLASS, owner
         # The Jedi frontend (issue #1183): a HIT is the exact callee
         # through re-exports/decorators the trie approximates; the
@@ -12126,7 +12126,7 @@ class CallProcessor:
             )
             and (target := self._recorded_caller(method_def, ctx.module_qn))
         ):
-            self._resolver.last_resolution = cs.EdgeResolution.EXACT
+            self._resolver.last_verdict = cs.EdgeResolution.EXACT
             return target.label, target.qualified_name
         if callee_info == PY_EXTERNAL_TARGET:
             callee_info = None
@@ -12246,7 +12246,7 @@ class CallProcessor:
         scopes = self._resolver.go_local_scopes.get(ctx.caller_qn, {})
         if go_utils.bound_at(scopes, head, call_node.start_byte):
             return None
-        self._resolver.last_resolution = cs.EdgeResolution.EXACT
+        self._resolver.last_verdict = cs.EdgeResolution.EXACT
         return self._resolver.go_package_var_call(call_name, ctx.module_qn)
 
     def _go_value_receiver_callee(
@@ -12683,7 +12683,7 @@ class CallProcessor:
         functor = self._cpp_functor_operator(arg_node, module_qn, local_var_types)
         if functor is None:
             return False
-        self._resolver.last_resolution = cs.EdgeResolution.EXACT
+        self._resolver.last_verdict = cs.EdgeResolution.EXACT
         self._emit_callback_targets(
             source_spec,
             functor[0],
@@ -13057,9 +13057,7 @@ class CallProcessor:
                 call_name, ctx.caller_qn, ctx.module_qn
             )
         ):
-            resolver.last_resolution = resolver.cpp_class_resolution(
-                named, ctx.module_qn
-            )
+            resolver.last_verdict = resolver.cpp_class_resolution(named, ctx.module_qn)
             return named
         return resolver.cpp_defined_class(callee_qn, ctx.module_qn)
 
@@ -18683,7 +18681,7 @@ class CallProcessor:
         target = resolver._method_by_mro(owner, property_name)
         if target is None or not self._python_property_runs(target[1], through_class):
             return None
-        resolver.last_resolution = cs.EdgeResolution.EXACT
+        resolver.last_verdict = cs.EdgeResolution.EXACT
         return target
 
     def _python_receiver_is_class(

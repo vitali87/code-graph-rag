@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Iterator
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 from ..parsers.io_access.brokers.base import Broker
 from .arguments import Value
@@ -30,7 +30,7 @@ class Meaning:
 
     def shared(self) -> Meaning:
         """The same for a constant of the module, which is read by name."""
-        return replace(self, value=None, items=(), fields={})
+        return Meaning(value=None, client=self.client, handle=self.handle)
 
     def joined(self, other: Meaning) -> Meaning:
         """What a variable stands for that was given either of the two.
@@ -159,9 +159,9 @@ class Scopes:
 
     def _settled(self, meaning: Meaning) -> Meaning:
         # `b = a` keeps what `a` means now, whatever `a` is given later.
-        return replace(
-            meaning,
+        return Meaning(
             value=self.topic(meaning.value) if meaning.value else None,
+            client=meaning.client,
             handle=self.topic(meaning.handle) if meaning.handle else None,
             items=tuple(self.topic(item) for item in meaning.items),
             fields={key: self.topic(name) for key, name in meaning.fields.items()},

@@ -100,7 +100,7 @@ def _sources(repo: Path, files: Sequence[Path]) -> dict[str, str]:
 
 def _names(php: str, scratch: Path, paths: dict[str, str]) -> list[_Source]:
     result = subprocess.run(
-        [php, str(_TOOL_SRC / _NAMES), str(_vendor() / cs.PHP_AUTOLOAD)],
+        [php, str(_TOOL_SRC / _NAMES), str(_vendor())],
         input=json.dumps(paths).encode(),
         capture_output=True,
         cwd=scratch,

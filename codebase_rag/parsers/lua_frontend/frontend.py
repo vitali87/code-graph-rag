@@ -50,7 +50,7 @@ def lua_fingerprint() -> Iterator[str]:
     yield (version.stdout or version.stderr).decode(errors="replace").strip()
 
 
-def applies(repo: Path) -> bool:
+def applies() -> bool:
     return settings.LUA_FRONTEND == cs.LuaFrontend.LUALS
 
 
@@ -107,7 +107,7 @@ def _analyze(
 def run_lua_frontend(repo_path: Path, files: Sequence[Path]) -> SemanticFacts:
     from ..frontends.protocol import SemanticFacts
 
-    if not applies(repo_path):
+    if not applies():
         return SemanticFacts()
     if not (binary := _binary()):
         logger.warning("lua-language-server is unavailable. Using Lua heuristics.")

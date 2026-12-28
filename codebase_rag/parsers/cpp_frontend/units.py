@@ -25,12 +25,13 @@ _SEARCH_OPTION = re.compile(r"(?:-I|-isystem|-iquote|-idirafter)=?(?P<folder>.*)
 # The header names a source looks up: `#include "a.h"`, `__has_include(<b.h>)`.
 # A `__has_include` of anything else asks for a name only the preprocessor
 # knows; `#define __has_include(x)` is the usual stand-in for an old compiler.
-_LOOKUP = re.compile(
-    rb"""\#[ \t]*define[ \t]+__has_\w+\(|
-    \#[ \t]*(?:include(?:_next)?|import)[ \t]*[<"](?P<included>[^>"\r\n]+)[>"]|
-    (?P<asked>__has_(?:include(?:_next)?|embed)\s*\()(?:\s*[<"](?P<name>[^>"\r\n]+)[>"])?""",
-    re.X,
+_INCLUDED = re.compile(
+    rb"""#[ \t]*(?:include(?:_next)?|import)[ \t]*[<"]([^>"\r\n]+)[>"]"""
 )
+_ASKED = re.compile(
+    rb"""(?P<call>__has_(?:include(?:_next)?|embed)\s*\()(?:\s*[<"](?P<name>[^>"\r\n]+)[>"])?"""
+)
+_STAND_IN = re.compile(rb"#[ \t]*define[ \t]+__has_\w+\(")
 type EdgeKey = tuple[str, str, str, str, str]
 type Span = tuple[int, int, int, int]
 
@@ -83,15 +84,17 @@ def _hash(text: str) -> str:
 
 
 def _read_input(content: bytes) -> _Input:
-    lookups = list(_LOOKUP.finditer(content))
+    stand_ins = {define.end() for define in _STAND_IN.finditer(content)}
+    asked = [
+        question["name"]
+        for question in _ASKED.finditer(content)
+        if question.end("call") not in stand_ins
+    ]
+    included = [include[1] for include in _INCLUDED.finditer(content)]
     return _Input(
         hashlib.sha256(content).hexdigest(),
-        frozenset(
-            os.fsdecode(name)
-            for lookup in lookups
-            if (name := lookup["included"] or lookup["name"])
-        ),
-        all(lookup["name"] for lookup in lookups if lookup["asked"]),
+        frozenset(os.fsdecode(name) for name in (*included, *asked) if name),
+        all(asked),
     )
 
 

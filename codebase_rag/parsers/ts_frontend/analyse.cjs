@@ -146,8 +146,8 @@ const rows = [];
 const columns = new WeakMap();
 function point(source, offset) {
   const { line, character } = source.getLineAndCharacterOfPosition(offset);
-  let table = columns.get(source);
-  if (!table) columns.set(source, table = new Map());
+  const table = columns.get(source) ?? new Map();
+  columns.set(source, table);
   const start = offset - character;
   if (!table.has(start)) {
     const end = source.getLineStarts()[line + 1] ?? source.text.length;
@@ -197,20 +197,24 @@ function declarationPoint(decl) {
   return [name, relative(absolute(sf.fileName)), ...point(sf, offset)];
 }
 
+// The modules that a module re-exports whole, with a gap for one not found.
+function starModules(checker, module) {
+  return (module.declarations || []).filter(ts.isSourceFile)
+    .flatMap(file => file.statements.filter(n =>
+      ts.isExportDeclaration(n) && !n.isTypeOnly && !n.exportClause && n.moduleSpecifier))
+    .map(star => checker.getSymbolAtLocation(star.moduleSpecifier));
+}
+
 // A checker can recover from conflicting star exports by selecting the first
 // candidate. Do not promote that recovery to a unique reference.
 function conflictingExports(checker, cache, module) {
   if (cache.has(module)) return cache.get(module);
   const result = new Set();
   cache.set(module, result);
-  const stars = (module.declarations || []).filter(ts.isSourceFile)
-    .flatMap(file => file.statements.filter(n =>
-      ts.isExportDeclaration(n) && !n.isTypeOnly && !n.exportClause && n.moduleSpecifier));
+  const stars = starModules(checker, module);
   if (stars.length < 2) return result;
   const names = new Map();
-  for (const star of stars) {
-    const from = checker.getSymbolAtLocation(star.moduleSpecifier);
-    if (!from) continue;
+  for (const from of stars.filter(Boolean)) {
     for (const entry of checker.getExportsOfModule(from)) {
       const key = entry.escapedName;
       if (key === "default" || module.exports?.has(key)) continue;
@@ -236,6 +240,14 @@ function inspect(program, source, ambiguous) {
   function local(node) {
     return selected.has(absolute(node.getSourceFile().fileName));
   }
+  // An absent build product is not evidence against a source-level workspace
+  // mapping, nor a failed lookup against an alias. Defer these and incomplete
+  // configs to the indexer.
+  function undecided(specifier) {
+    const pkg = specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
+    return aliased(specifier, source.fileName) || workspaces.has(pkg) ||
+      [...incomplete].some(dir => inside(dir, source.fileName));
+  }
   function moduleOf(literal, requireMode) {
     const specifier = literal.text;
     const mode = requireMode ? ts.ModuleKind.CommonJS : ts.getModeForUsageLocation(source, literal, program.getCompilerOptions());
@@ -247,14 +259,7 @@ function inspect(program, source, ambiguous) {
     if (!target && !hit && declarations.length === 1 && local(declarations[0])) {
       target = relative(declarations[0].getSourceFile().fileName);
     }
-    // An absent build product is not evidence against a source-level
-    // workspace mapping, nor a failed lookup against an alias. Defer these
-    // and incomplete configs to the indexer.
-    if (!target && !hit) {
-      if (aliased(specifier, source.fileName)) return;
-      const pkg = specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
-      if (workspaces.has(pkg) || [...incomplete].some(dir => inside(dir, source.fileName))) return;
-    }
+    if (!target && !hit && undecided(specifier)) return;
     if (!target && /\.(vue|astro|svelte)(\?|$)/.test(specifier)) return;
     imports.push([specifier, requireMode, target]);
     if (!target) externalImports.add(literal.parent);
@@ -349,6 +354,39 @@ function inspect(program, source, ambiguous) {
     })(maker.body);
     return results.length === 1 ? results[0] : null;
   }
+  // The declaration a call runs, null or undefined where the checker has none.
+  function calledBy(node, sym) {
+    const declared = sym?.valueDeclaration;
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node) ||
+        (ts.isNewExpression(node) && declared)) return declared;
+    const signature = checker.getResolvedSignature(node)?.getDeclaration();
+    const trusted = !signature?.body || !sym?.declarations?.length || holds(sym, signature);
+    return (trusted ? signature : constant(sym)) ?? declared;
+  }
+  // A union signature can synthesize one signature from unrelated methods.
+  // Only narrowing to a single symbol proves a unique runtime target.
+  function unrelatedMethods(expr, declarations) {
+    return ts.isPropertyAccessExpression(expr) && checker.getTypeAtLocation(expr.expression).isUnion() &&
+      new Set(declarations.map(d => d.parent)).size > 1;
+  }
+  // The function or class a declaration stands for, null where that can change.
+  function definitionOf(target) {
+    if (ts.isObjectLiteralExpression(target.parent)) {
+      const binding = target.parent.parent;
+      if (ts.isVariableDeclaration(binding) && !(binding.parent.flags & ts.NodeFlags.Const)) return null;
+    }
+    if (ts.isConstructorDeclaration(target)) return target.parent;
+    if (ts.isVariableDeclaration(target) || ts.isPropertyAssignment(target) || ts.isPropertyDeclaration(target)) {
+      target = target.initializer;
+    }
+    if (!target || ts.isClassLike(target)) return target;
+    if (!ts.isFunctionLike(target)) return null;
+    if (target.body) return target;
+    // The graph folds overload signatures onto the concrete body.
+    const group = target.name && symbol(target.name)?.declarations;
+    const implementation = group?.find(d => ts.isFunctionLike(d) && d.body);
+    return implementation && local(implementation) ? implementation : target;
+  }
   function recordCall(node, expr) {
     const id = token(expr);
     if (!id || !(ts.isIdentifier(id) || ts.isPrivateIdentifier(id) || ts.isStringLiteralLike(id) ||
@@ -365,46 +403,14 @@ function inspect(program, source, ambiguous) {
       return;
     }
     if (declarations.filter(d => ts.isFunctionLike(d) && d.body).length > 1) return;
-    let target;
-    if (ts.isNewExpression(node) || ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
-      target = sym?.valueDeclaration;
-    }
-    if (!target && !ts.isJsxOpeningElement(node) && !ts.isJsxSelfClosingElement(node)) {
-      const signature = checker.getResolvedSignature(node)?.getDeclaration();
-      target = !signature?.body || !declarations.length || holds(sym, signature) ? signature : constant(sym);
-    }
-    target ??= sym?.valueDeclaration;
+    const target = calledBy(node, sym);
     // Reading a getter gives what it returns, not the getter.
-    if (target && ts.isAccessor(target)) return;
-    if (!target) {
-      if (declarations.length && declarations.every(d => !local(d))) calls.push([...site, null]);
-      return;
-    }
-    // A union signature can synthesize one signature from unrelated methods.
-    // Only narrowing to a single symbol proves a unique runtime target.
-    if (ts.isPropertyAccessExpression(expr) && checker.getTypeAtLocation(expr.expression).isUnion() &&
-        declarations.length > 1 && new Set(declarations.map(d => d.parent)).size > 1) return;
-    if (!local(target)) {
-      if (!declarations.some(local)) calls.push([...site, null]);
-      return;
-    }
-    if (ts.isObjectLiteralExpression(target.parent)) {
-      const binding = target.parent.parent;
-      if (ts.isVariableDeclaration(binding) && !(binding.parent.flags & ts.NodeFlags.Const)) return;
-    }
-    if (ts.isConstructorDeclaration(target)) target = target.parent;
-    if (ts.isVariableDeclaration(target) || ts.isPropertyAssignment(target) || ts.isPropertyDeclaration(target)) {
-      target = target.initializer;
-    }
-    if (!target) return;
-    if (ts.isFunctionLike(target) && !target.body) {
-      // The graph folds overload signatures onto the concrete body.
-      const group = target.name && symbol(target.name)?.declarations;
-      const implementation = group?.find(d => ts.isFunctionLike(d) && d.body);
-      if (implementation && local(implementation)) target = implementation;
-    }
-    if (ts.isFunctionLike(target) || ts.isClassLike(target)) {
-      calls.push([...site, declarationPoint(target)]);
+    if (target && (ts.isAccessor(target) || unrelatedMethods(expr, declarations))) return;
+    if (target && local(target)) {
+      const definition = definitionOf(target);
+      if (definition) calls.push([...site, declarationPoint(definition)]);
+    } else if ((target || declarations.length) && !declarations.some(local)) {
+      calls.push([...site, null]);
     }
   }
   function recordType(expr) {

@@ -258,19 +258,21 @@ def _ordered_block(lines: Sequence[str]) -> _OrderedBlock:
     line_numbers: _ByFolder[list[int]] = {}
     for number, line in enumerate(lines):
         line_numbers.setdefault(_pattern_folder(line), []).append(number)
+    excludes = {
+        folder: [
+            compiled[number].pattern
+            for number in numbers
+            if not lines[number].startswith(cs.GITIGNORE_NEGATION)
+        ]
+        for folder, numbers in line_numbers.items()
+    }
     return _OrderedBlock(
         lines=compiled,
         line_numbers=line_numbers,
         excludes={
-            folder: GitIgnoreSpec(excludes)
-            for folder, numbers in line_numbers.items()
-            if (
-                excludes := [
-                    compiled[number].pattern
-                    for number in numbers
-                    if not lines[number].startswith(cs.GITIGNORE_NEGATION)
-                ]
-            )
+            folder: GitIgnoreSpec(patterns)
+            for folder, patterns in excludes.items()
+            if patterns
         },
     )
 

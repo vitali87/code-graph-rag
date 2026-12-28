@@ -25,7 +25,7 @@ from .facts import (
 from .trees import site, text, walk
 
 _MODEL = re.compile(r"^model\s+(\w+)\s*\{")
-_FIELD = re.compile(r"^(\w+)\s+(\w+)(\??)(?!\w|\[)")
+_FIELD = re.compile(r"^(\w+)\s+(\w+)(\??)(?![\w\[])")
 _MAP = re.compile(r'@map\(\s*"([^"]+)"')
 _SCALARS = frozenset(
     {
