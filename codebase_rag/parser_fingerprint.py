@@ -9,7 +9,6 @@ import errno
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 from collections.abc import Callable, Mapping
 from importlib import metadata
@@ -20,6 +19,7 @@ from loguru import logger
 
 from . import constants as cs
 from .utils.json_io import loads_json
+from .utils.path_utils import program_on_path
 
 if TYPE_CHECKING:
     from .capture import CaptureSelection
@@ -113,7 +113,7 @@ def _probe_version(
     answer stands; otherwise the tool is asked once more for longer, and
     failing that it is `unknown`.
     """
-    binary = shutil.which(executable)
+    binary = program_on_path(executable)
     if binary is None:
         return _TOOL_ABSENT
     key = _probe_key(binary, argument, cwd)

@@ -20,7 +20,6 @@ the patcher's promise is to touch only what it was asked to touch).
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 import tempfile
 from collections.abc import Iterable
@@ -34,6 +33,7 @@ from .. import constants as cs
 from ..language_spec import get_language_for_extension
 from ..parser_loader import load_parsers
 from ..utils.component_source import component_source
+from ..utils.path_utils import program_on_path
 from ..utils.source_encoding import (
     SourceEncodingError,
     encode_source,
@@ -367,7 +367,7 @@ def formatter_check(
     if language is None or language not in _FORMATTERS:
         return None, None
     tool, flags, probe_flag = _FORMATTERS[language]
-    executable = shutil.which(tool)
+    executable = program_on_path(tool)
     if executable is None or not _tool_runs(executable, probe_flag):
         return tool, None
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as handle:

@@ -29,6 +29,7 @@ from loguru import logger
 from ... import constants as cs
 from ... import logs as ls
 from ...config import operator_cgr_home, settings
+from ...utils.path_utils import program_on_path
 from ..build_lock import build_cached_artifact, toolchain_runs
 from ..frontend_mode import resolve_frontend_mode
 from ..frontends.protocol import CallSiteKey
@@ -215,8 +216,8 @@ def run_java_frontend(
     (review of PR 2490). A file rather than the environment carries the list,
     which a repo committing generated sources can make long.
     """
-    javac = shutil.which(cs.JAVAC_BIN)
-    java = shutil.which(cs.JAVA_BIN)
+    javac = program_on_path(cs.JAVAC_BIN)
+    java = program_on_path(cs.JAVA_BIN)
     if javac is None or java is None:
         return _empty_facts()
     out_dir = _build_tool(javac)

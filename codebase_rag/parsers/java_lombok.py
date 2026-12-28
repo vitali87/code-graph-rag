@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -25,7 +24,7 @@ from loguru import logger
 from .. import constants as cs
 from .. import logs as ls
 from ..config import settings
-from ..utils.path_utils import is_enterable_dir, is_utf8_name
+from ..utils.path_utils import is_enterable_dir, is_utf8_name, program_on_path
 from .java_generated import _build_dirs
 
 _LOMBOK_MARKER = "lombok"
@@ -142,7 +141,7 @@ def build_delombok_overlay(repo_path: Path) -> dict[str, bytes]:
     """Repo-relative path -> delomboked bytes for every Lombok-affected file;
     empty (raw parsing everywhere) unless Lombok, its jar, and java all line up."""
     repo_path = repo_path.resolve()
-    java = shutil.which("java")
+    java = program_on_path("java")
     if java is None:
         return {}
     jar = find_lombok_jar()

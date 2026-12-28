@@ -295,13 +295,15 @@ def test_native_frontends_receive_rescued_files_and_empty_javac_listing(
     rescued = frozenset({"out/Tracked.java", "out/tracked.go", "out/Tracked.cs"})
     (tmp_path / "go.mod").write_text(GO_MOD)
     (tmp_path / "App.csproj").write_text("<Project />\n")
-    monkeypatch.setattr(go_frontend.shutil, "which", lambda _n: "/usr/bin/go")
+    monkeypatch.setattr(go_frontend, "program_on_path", lambda _n: "/usr/bin/go")
     monkeypatch.setattr(
         go_frontend, "_build_tool", lambda _g: CachedArtifact(Path("/fake/gotypes"))
     )
-    monkeypatch.setattr(java_frontend.shutil, "which", lambda n: f"/usr/bin/{n}")
+    monkeypatch.setattr(java_frontend, "program_on_path", lambda n: f"/usr/bin/{n}")
     monkeypatch.setattr(java_frontend, "_build_tool", lambda _j: Path("/fake"))
-    monkeypatch.setattr(csharp_frontend.shutil, "which", lambda _n: "/usr/bin/dotnet")
+    monkeypatch.setattr(
+        csharp_frontend, "program_on_path", lambda _n: "/usr/bin/dotnet"
+    )
     monkeypatch.setattr(csharp_frontend, "_build_tool", lambda _d: Path("/f.dll"))
     monkeypatch.setattr(csharp_frontend, "_restore", lambda _d, _p: None)
 

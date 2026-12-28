@@ -208,8 +208,8 @@ async def test_cli_and_mcp_callers_callees_importers_and_reexports_char_columns(
 
 def _fake_delombok(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        java_lombok.shutil,
-        "which",
+        java_lombok,
+        "program_on_path",
         lambda command: "/fake/java" if command == "java" else None,
     )
     monkeypatch.setattr(

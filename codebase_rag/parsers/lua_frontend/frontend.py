@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 import tempfile
 from collections.abc import Iterator, Sequence
@@ -13,7 +12,7 @@ from loguru import logger
 
 from ... import constants as cs
 from ...config import settings
-from ...utils.path_utils import is_regular_file, walk_eligible_files
+from ...utils.path_utils import is_regular_file, program_on_path, walk_eligible_files
 from ..frontend_mode import resolve_frontend_mode
 
 if TYPE_CHECKING:
@@ -24,7 +23,7 @@ _CONFIG = ".luarc.lua"
 
 
 def _binary() -> str | None:
-    return shutil.which(_BINARY)
+    return program_on_path(_BINARY)
 
 
 def lua_frontend_available() -> bool:

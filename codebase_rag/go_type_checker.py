@@ -17,7 +17,6 @@ starts it from step 7, beside the extraction.
 
 from __future__ import annotations
 
-import shutil
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
@@ -30,6 +29,7 @@ from .config import operator_cgr_home
 from .engine_frame import RawGoTypeEvent, RawGoTypeFacts
 from .parsers.go.module_paths import discover_go_module_paths
 from .parsers.go_frontend import GoCallSite, GoImplements, GoSemanticFacts
+from .utils.path_utils import program_on_path
 
 # The helper's sources, which the engine copies into its cache and builds.
 HELPER_SOURCES = Path(__file__).resolve().parent.joinpath(*cs.GO_HELPER_SOURCE_PARTS)
@@ -89,7 +89,7 @@ def engine_go_run(
     facts, and the events it has Python log, not yet logged. Without `go`
     on `PATH` nothing runs, as in Python. `limits` overrides any of
     `Engine.GO_TYPES_LIMITS`, and `cgr_home` the cache's home."""
-    go = shutil.which(cs.GO_TOOLCHAIN_COMMAND)
+    go = program_on_path(cs.GO_TOOLCHAIN_COMMAND)
     if go is None:
         return GoSemanticFacts({}, set(), []), []
     home = cgr_home if cgr_home is not None else operator_cgr_home()

@@ -176,7 +176,7 @@ class Engine:
         homes.append(home)
         raise SystemExit
 with patch.object(go_type_checker, "_driver", lambda engine: Engine()), patch.object(
-    go_type_checker.shutil, "which", lambda name: "/usr/bin/go"
+    go_type_checker, "program_on_path", lambda name: "/usr/bin/go"
 ):
     try:
         go_type_checker.engine_go_run(Path.cwd())

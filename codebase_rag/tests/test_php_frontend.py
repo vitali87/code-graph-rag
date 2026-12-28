@@ -85,7 +85,7 @@ def test_missing_or_failed_tools_keep_tree_sitter_graph(
     assert php.resolve_php_frontend() == cs.PhpFrontend.TREESITTER
     assert _TOOLS.run(root, files).is_empty()
     monkeypatch.setattr(php, "php_frontend_available", lambda: True)
-    monkeypatch.setattr(php.shutil, "which", lambda executable: "/test/php")
+    monkeypatch.setattr(php, "program_on_path", lambda executable: "/test/php")
     monkeypatch.setattr(
         php, "_names", MagicMock(side_effect=subprocess.TimeoutExpired("php", 2))
     )
