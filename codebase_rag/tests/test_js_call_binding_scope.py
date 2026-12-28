@@ -359,7 +359,10 @@ def test_callback_edges_getter_access_and_mixed_fanout_preserved(
 
 
 def _call_sites(
-    root: Path, files: dict[str, str], suffix: str
+    root: Path,
+    files: dict[str, str],
+    suffix: str,
+    rel_type: cs.RelationshipType = cs.RelationshipType.CALLS,
 ) -> set[tuple[str, int, str, str]]:
     _write(root, files)
     ingestor = MagicMock()
@@ -367,7 +370,7 @@ def _call_sites(
         root, ingestor, skip_if_missing="typescript" if suffix == "ts" else "javascript"
     )
     sites: set[tuple[str, int, str, str]] = set()
-    for edge in get_relationships(ingestor, cs.RelationshipType.CALLS):
+    for edge in get_relationships(ingestor, rel_type):
         props = edge.kwargs.get("properties") or (
             edge.args[3] if len(edge.args) > 3 else {}
         )
@@ -651,4 +654,56 @@ export function Hidden({ named: t }) {
         ("main.Button", 3, "text.t", "exact"),
         ("main.Row", 5, "text.key", "exact"),
         ("main.Row", 6, "text.key", "exact"),
+    }
+
+
+def test_a_component_element_reads_its_name_where_it_stands(temp_repo: Path) -> None:
+    main = """import ViewComponent from './View';
+import { Card } from './Card';
+const View = ViewComponent as unknown as React.FC;
+test('renders', () => {
+  render(<View a={1} />);
+});
+function Shown() {
+  return <Card />;
+}
+function Hidden() {
+  const Card = pick();
+  return <Card />;
+}
+function Passed({ Card }) {
+  return <Card />;
+}
+"""
+    files = {
+        "main.tsx": main,
+        "View.tsx": "export default function View() { return null; }\n",
+        "Card.tsx": "export function Card() { return null; }\n",
+    }
+    sites = _call_sites(temp_repo, files, "ts", cs.RelationshipType.REFERENCES)
+    used = {(line, target, how) for _, line, target, how in sites if line > 3}
+    assert {site for site in used if not site[1].startswith("main.")} == {
+        (5, "View.View", "exact"),
+        (8, "Card.Card", "exact"),
+    }
+
+
+def test_a_constant_that_renames_an_import_is_that_import(temp_repo: Path) -> None:
+    main = """import { run as start } from './run';
+import * as tools from './run';
+const go = start;
+const stop = tools.stop;
+let maybe = start;
+function use(stop) {
+  go();
+  maybe();
+  stop();
+}
+stop();
+"""
+    run = "export function run() {}\nexport function stop() {}\n"
+    sites = _call_sites(temp_repo, {"main.js": main, "run.js": run}, "js")
+    assert {site[1:] for site in sites} == {
+        (7, "run.run", "exact"),
+        (11, "run.stop", "exact"),
     }

@@ -518,6 +518,14 @@ class _ReexportWalk:
             if not key.startswith(cs.IMPORTED_NAME_WILDCARD):
                 continue
             exported = f"{source}{cs.SEPARATOR_DOT}{name}"
+            if (
+                exported not in self._registry
+                and js_ts_module_qn(source, self._modules) is None
+            ):
+                # A file the project does not hold exports nothing. Its name
+                # looked up as a namespace asked this barrel's every star
+                # about it in turn: nine missing files took minutes.
+                continue
             target, resolved, branch = self.follow(exported)
             cut = cut or branch.cut
             met.update(branch.met)

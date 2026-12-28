@@ -870,11 +870,20 @@ impl<'a> Walk<'a> {
         if name == DEFAULT || name == ASSIGNED {
             return Next::Step(None);
         }
-        // `_star_source`: each `export *` source's `name`, walked in turn.
+        // `_star_source`: each `export *` source's `name`, walked in turn. A
+        // file the project does not hold exports nothing, and its name is no
+        // namespace this barrel exports.
         let sources: Vec<String> = self
             .tables
             .stars(&barrel)
             .iter()
+            .filter(|source| {
+                self.tables.js_ts_module(source).is_some()
+                    || self
+                        .tables
+                        .registry
+                        .contains(&format!("{source}{DOT}{name}"))
+            })
             .map(|source| (*source).clone())
             .collect();
         let Some(first) = sources.first() else {
