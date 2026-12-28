@@ -8427,6 +8427,16 @@
       "default": "treesitter"
     },
     {
+      "name": "DART_FRONTEND",
+      "env": [
+        "DART_FRONTEND"
+      ],
+      "env_only": false,
+      "type": "DartFrontend",
+      "constraints": {},
+      "default": "auto"
+    },
+    {
       "name": "EMBEDDING_DEVICE",
       "env": [
         "CGR_EMBEDDING_DEVICE"
@@ -8849,6 +8859,16 @@
       "default": 60.0
     },
     {
+      "name": "PHP_FRONTEND",
+      "env": [
+        "PHP_FRONTEND"
+      ],
+      "env_only": false,
+      "type": "PhpFrontend",
+      "constraints": {},
+      "default": "treesitter"
+    },
+    {
       "name": "PYTHON_FRONTEND",
       "env": [
         "PYTHON_FRONTEND"
@@ -8999,6 +9019,26 @@
       "default": false
     },
     {
+      "name": "RUST_FRONTEND",
+      "env": [
+        "RUST_FRONTEND"
+      ],
+      "env_only": true,
+      "type": "RustFrontend",
+      "constraints": {},
+      "default": "treesitter"
+    },
+    {
+      "name": "SCALA_SEMANTICDB_ROOT",
+      "env": [
+        "SCALA_SEMANTICDB_ROOT"
+      ],
+      "env_only": false,
+      "type": "Path | None",
+      "constraints": {},
+      "default": null
+    },
+    {
       "name": "SKIP_EMBEDDINGS",
       "env": [
         "CGR_SKIP_EMBEDDINGS"
@@ -9067,6 +9107,16 @@
       "type": "str",
       "constraints": {},
       "default": "."
+    },
+    {
+      "name": "TS_FRONTEND",
+      "env": [
+        "TS_FRONTEND"
+      ],
+      "env_only": false,
+      "type": "TsFrontend",
+      "constraints": {},
+      "default": "auto"
     },
     {
       "name": "VECTOR_STORE_BACKEND",
