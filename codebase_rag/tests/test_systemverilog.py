@@ -588,8 +588,9 @@ def test_a_note_on_a_design_unit_goes_stale_when_its_body_changes(
             if call.args[0] == cs.NodeLabel.METHOD
         )
 
-    assert anchor("one", 1) == anchor("same", 1)
-    assert anchor("one", 1) != anchor("two", 2)
+    first = anchor("one", 1)
+    assert anchor("same", 1) == first
+    assert anchor("two", 2) != first
 
 
 def test_many_imports_are_not_read_again_for_every_call(tmp_path: Path) -> None:
