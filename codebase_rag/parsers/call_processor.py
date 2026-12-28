@@ -5059,10 +5059,10 @@ class CallProcessor:
         namespace, stands for."""
         if value.type == cs.TS_IDENTIFIER:
             name = safe_decode_text(value)
-            result = (
-                self._resolver._try_resolve_via_imports(name, module_qn, None, language)
-                if name in imported
-                else None
+            if name is None or name not in imported:
+                return None
+            result = self._resolver._try_resolve_via_imports(
+                name, module_qn, None, language
             )
             return result[1] if result else None
         if value.type != cs.TS_MEMBER_EXPRESSION:
@@ -5070,7 +5070,8 @@ class CallProcessor:
         receiver = safe_decode_text(value.child_by_field_name(cs.FIELD_OBJECT))
         member = safe_decode_text(value.child_by_field_name(cs.FIELD_PROPERTY))
         if (
-            not member
+            member is None
+            or receiver is None
             or receiver not in imported
             or not self._resolver.import_processor.binds_js_whole_module(
                 module_qn, receiver
