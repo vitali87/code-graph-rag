@@ -8,7 +8,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::infer::{get, UNTYPED};
 use super::view::{
-    container_of_or_empty, file_stem, folder, is_identifier, last, natural, View, DOT, TEST_SUFFIX,
+    container_of_or_empty, file_stem, folder, is_identifier, last, natural, Named, View, DOT,
+    TEST_SUFFIX,
 };
 use crate::engine::go::builds::{all_of, holds_wherever, possible, Expr};
 use crate::engine::go::interfaces::compatible;
@@ -60,6 +61,12 @@ const JS_BUILTIN_TYPES: [&str; 12] = [
 ];
 const TYPE_LABELS: [Label; 3] = [Label::Class, Label::Type, Label::Interface];
 
+/// Each (module, name) a nearest definition was chosen for, once per choice:
+/// the test holding a file to one choice counts its own among the others'.
+#[cfg(test)]
+pub(super) static NAMES_CHOSEN: std::sync::Mutex<Vec<(String, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
 pub struct Resolver<'v, 'a> {
     pub view: &'v View<'a>,
     pub last_resolution: Resolution,
@@ -67,6 +74,10 @@ pub struct Resolver<'v, 'a> {
     cache: HashMap<String, (Option<Callee>, Resolution)>,
     /// The same memo for what the I/O group's flow walk asks (`for_flow`).
     flow_cache: HashMap<String, (Option<Callee>, Resolution)>,
+    /// The nearest definition of each name a call asked for by name alone,
+    /// selectors' apart from bare names' (`via_trie`): of the file's module,
+    /// whatever the caller and its locals.
+    nearest: [HashMap<String, Option<&'a str>>; 2],
     /// `go_local_scopes`: each caller's local names and their spans.
     pub local_scopes: HashMap<String, HashMap<String, Vec<(usize, usize)>>>,
 }
@@ -82,6 +93,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
             last_resolution: Resolution::Exact,
             cache: HashMap::new(),
             flow_cache: HashMap::new(),
+            nearest: Default::default(),
             local_scopes: HashMap::new(),
         }
     }
@@ -90,6 +102,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
     pub fn start_file(&mut self) {
         self.cache.clear();
         self.flow_cache.clear();
+        self.nearest.iter_mut().for_each(HashMap::clear);
     }
 
     /// `resolve` as the I/O group's flow walk asks it of a call
@@ -887,18 +900,11 @@ impl<'v, 'a> Resolver<'v, 'a> {
         if package_qn != project && !package_qn.starts_with(&format!("{project}{DOT}")) {
             return None;
         }
-        let depth = package_qn.matches(DOT).count() + 2;
-        let candidates: Vec<String> = self
-            .view
-            .with_prefix(package_qn)
-            .into_iter()
-            .filter(|qn| qn.matches(DOT).count() == depth && last(qn) == member_name)
-            .collect();
-        let member_qn = candidates.iter().min()?.clone();
-        if candidates.len() > 1 {
+        let (member_qn, holders) = self.view.package_member(package_qn, member_name)?;
+        if holders > 1 {
             self.last_resolution = Resolution::Heuristic;
         }
-        self.registered(&member_qn)
+        self.registered(member_qn)
     }
 
     /// `_resolve_multi_part_call`.
@@ -1108,35 +1114,6 @@ impl<'v, 'a> Resolver<'v, 'a> {
 
     // The trie.
 
-    /// `_nameable_candidates` over `find_ending_with(search_name)`.
-    fn trie_candidates(&self, call_name: &str, module_qn: &str) -> Vec<String> {
-        let caller_go = self.view.module_is_go(module_qn);
-        let reachable: Vec<String> = self
-            .view
-            .ending_with(trie_search_name(call_name))
-            .into_iter()
-            .filter(|qn| match (caller_go, self.view.module_is_go(qn)) {
-                (Some(caller), Some(candidate)) => caller == candidate,
-                _ => true,
-            })
-            .collect();
-        let unscoped: Vec<String> = reachable
-            .iter()
-            .filter(|qn| {
-                !matches!(
-                    self.view.label(container_of_or_empty(qn)),
-                    Some(Label::Function | Label::Method)
-                )
-            })
-            .cloned()
-            .collect();
-        if unscoped.is_empty() {
-            reachable
-        } else {
-            unscoped
-        }
-    }
-
     /// `_try_resolve_via_trie`.
     pub fn via_trie(
         &mut self,
@@ -1146,17 +1123,40 @@ impl<'v, 'a> Resolver<'v, 'a> {
         receiverless: bool,
     ) -> Option<Callee> {
         let search_name = trie_search_name(call_name);
-        let mut matches = self.trie_candidates(call_name, module_qn);
         // A bare Go name names no method (`BARE_CALL_NO_METHOD_LANGUAGES`).
-        if receiverless || search_name == call_name {
-            matches.retain(|qn| self.view.label(qn) != Some(Label::Method));
-        }
-        if matches.is_empty() {
-            return None;
-        }
-        let best = best_trie_candidate(&matches, module_qn);
+        let bare = receiverless || search_name == call_name;
+        let nearest = match self.nearest[usize::from(bare)].get(search_name) {
+            Some(nearest) => *nearest,
+            None => {
+                let nearest = self.nearest_named(search_name, module_qn, bare);
+                self.nearest[usize::from(bare)].insert(search_name.to_owned(), nearest);
+                nearest
+            }
+        }?;
         self.last_resolution = Resolution::Heuristic;
-        self.registered(&best)
+        self.registered(nearest)
+    }
+
+    fn nearest_named(&self, name: &str, module_qn: &str, bare: bool) -> Option<&'a str> {
+        #[cfg(test)]
+        NAMES_CHOSEN
+            .lock()
+            .unwrap()
+            .push((module_qn.to_owned(), name.to_owned()));
+        let caller_go = self.view.module_is_go(module_qn);
+        let listed = self.view.definitions_named(name);
+        // `_nameable_candidates`: of the caller's language, and none a
+        // function holds while there is another.
+        let same_language =
+            |named: &&Named<'a>| caller_go.is_none() || named.go.is_none() || caller_go == named.go;
+        let reachable = || listed.get().into_iter().flatten().filter(same_language);
+        let any_unscoped = reachable().any(|named| !named.nested);
+        nearest(
+            reachable()
+                .filter(|named| !(any_unscoped && named.nested) && !(bare && named.method))
+                .map(|named| named.qualified_name),
+            module_qn,
+        )
     }
 
     // Inherited methods (`_resolve_inherited_method` and Go's variants).
@@ -1437,13 +1437,12 @@ impl<'v, 'a> Resolver<'v, 'a> {
                 if let Some(found) = self
                     .view
                     .with_prefix(imported)
-                    .into_iter()
                     .filter(|qn| {
                         last(qn) == function
                             && file_package(self.view, container_of_or_empty(qn)) == *imported
                     })
                     .find_map(|qn| {
-                        self.registered(&qn)
+                        self.registered(qn)
                             .filter(|(label, _)| *label == Label::Function)
                     })
                 {
@@ -2142,35 +2141,20 @@ fn split_receiver_chain(expr: &str) -> Option<Vec<String>> {
 }
 
 /// `_best_trie_candidate`: the nearest by import distance, then by name.
-fn best_trie_candidate(matches: &[String], module_qn: &str) -> String {
-    if matches.len() == 1 {
-        return matches[0].clone();
-    }
+fn nearest<'n>(names: impl Iterator<Item = &'n str>, module_qn: &str) -> Option<&'n str> {
     let caller_parts: Vec<&str> = module_qn.split(DOT).collect();
-    let caller_parent_prefix = if caller_parts.len() > 1 {
-        format!("{}.", caller_parts[..caller_parts.len() - 1].join("."))
-    } else {
-        String::new()
-    };
-    matches
-        .iter()
-        .min_by(|a, b| {
-            let da = import_distance(a, &caller_parts, &caller_parent_prefix);
-            let db = import_distance(b, &caller_parts, &caller_parent_prefix);
-            da.cmp(&db).then_with(|| a.cmp(b))
-        })
-        .cloned()
-        .unwrap_or_default()
+    let caller_parent = &module_qn[..module_qn.rfind(DOT).map_or(0, |at| at + 1)];
+    names.min_by_key(|name| (import_distance(name, &caller_parts, caller_parent), *name))
 }
 
 fn import_distance(candidate: &str, caller_parts: &[&str], caller_parent_prefix: &str) -> i64 {
-    let parts: Vec<&str> = candidate.split(DOT).collect();
+    let parts = candidate.matches(DOT).count() + 1;
     let common = caller_parts
         .iter()
-        .zip(&parts)
-        .take_while(|(a, b)| a == b)
+        .zip(candidate.split(DOT))
+        .take_while(|(a, b)| *a == b)
         .count();
-    let mut distance = caller_parts.len().max(parts.len()) as i64 - common as i64;
+    let mut distance = caller_parts.len().max(parts) as i64 - common as i64;
     if !caller_parent_prefix.is_empty() && candidate.starts_with(caller_parent_prefix) {
         distance -= 1;
     }

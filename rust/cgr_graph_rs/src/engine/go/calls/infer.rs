@@ -277,7 +277,10 @@ fn binding_span(node: Node<'_>) -> Option<(usize, usize)> {
 
 /// `local_bindings`.
 pub fn local_bindings<'t>(func: Node<'t>, source: &[u8]) -> Bindings<'t> {
+    #[cfg(test)]
+    super::walk::count_work("bindings", source);
     let mut bindings = Bindings::default();
+    let mut cursor = func.walk();
     let mut stack = vec![func];
     while let Some(node) = stack.pop() {
         let names = bound_names(node, source);
@@ -292,7 +295,7 @@ pub fn local_bindings<'t>(func: Node<'t>, source: &[u8]) -> Bindings<'t> {
                 }
             }
         }
-        stack.extend(named_children(node));
+        stack.extend(node.named_children(&mut cursor));
     }
     bindings
 }

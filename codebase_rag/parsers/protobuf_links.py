@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import codec.schema_pb2 as pb
@@ -42,6 +43,41 @@ def _indexed_contract_operations(
     return operations, file_ids
 
 
+@dataclass(slots=True)
+class _LiveResources:
+    """What the index's client and handler edges reach.
+
+    Only live edges establish participation. They are collected before new
+    relationships are written to the same buffer.
+    """
+
+    project: str
+    requests: dict[str, tuple[str, set[str], set[str]]] = field(default_factory=dict)
+    endpoints: dict[str, tuple[str, str | None]] = field(default_factory=dict)
+    rpcs: dict[str, str] = field(default_factory=dict)
+
+    def add(self, edge: pb.Relationship, resource: pb.Resource) -> None:
+        rel = pb.Relationship.RelationshipType.Name(edge.type)
+        exposes = rel == cs.RelationshipType.EXPOSES
+        if rel not in _CLIENT_EDGES and not exposes:
+            return
+        owner = edge.source_id.partition(cs.SEPARATOR_DOT)[0]
+        qn = resource.qualified_name
+        if resource.kind == ResourceKind.NETWORK:
+            if exposes or resource.name == DYNAMIC_TARGET:
+                return
+            _, directions, callers = self.requests.setdefault(
+                qn, (resource.name, set(), set())
+            )
+            method = edge.properties.fields.get(cs.KEY_HTTP_METHOD)
+            directions.add(method.string_value if method else rel)
+            callers.add(owner)
+        elif resource.kind == ResourceKind.ENDPOINT and exposes:
+            self.endpoints[qn] = resource.name, resource.project
+        elif resource.kind == ResourceKind.RPC and owner == self.project:
+            self.rpcs[qn] = resource.name
+
+
 def link_index_resources(
     ingestor: ProtobufFileIngestor,
     repo_path: Path,
@@ -49,37 +85,15 @@ def link_index_resources(
     exclude_paths: frozenset[str] | None,
     unignore_paths: frozenset[str] | None,
 ) -> None:
-    # Only live client and handler edges establish participation. Collect
-    # them before writing new relationships to the same buffer.
-    requests: dict[str, tuple[str, set[str], set[str]]] = {}
-    endpoints: dict[str, tuple[str, str | None]] = {}
-    rpcs: dict[str, str] = {}
+    live = _LiveResources(project_name)
     for edge, resource in ingestor.resource_edges():
-        rel = pb.Relationship.RelationshipType.Name(edge.type)
-        if rel not in _CLIENT_EDGES and rel != cs.RelationshipType.EXPOSES:
-            continue
-        owner = edge.source_id.partition(cs.SEPARATOR_DOT)[0]
-        qn = resource.qualified_name
-        if resource.kind == ResourceKind.NETWORK:
-            if rel not in _CLIENT_EDGES or resource.name == DYNAMIC_TARGET:
-                continue
-            _, directions, callers = requests.setdefault(
-                qn, (resource.name, set(), set())
-            )
-            directions.add(rel)
-            callers.add(owner)
-        elif (
-            resource.kind == ResourceKind.ENDPOINT
-            and rel == cs.RelationshipType.EXPOSES
-        ):
-            endpoints[qn] = resource.name, resource.project
-        elif resource.kind == ResourceKind.RPC and owner == project_name:
-            rpcs[qn] = resource.name
+        live.add(edge, resource)
 
     networks = {
         qn: (name, frozenset(directions), frozenset(callers))
-        for qn, (name, directions, callers) in requests.items()
+        for qn, (name, directions, callers) in live.requests.items()
     }
+    endpoints = live.endpoints
     link_endpoint_resources(ingestor, networks, endpoints)
     operations, file_ids = _indexed_contract_operations(
         ingestor, repo_path, exclude_paths, unignore_paths
@@ -89,5 +103,5 @@ def link_index_resources(
             qn: name for qn, (name, owner) in endpoints.items() if owner == project_name
         }
         anchor_contracts(
-            ingestor, operations, project_name, rpcs, local, file_ids=file_ids
+            ingestor, operations, project_name, live.rpcs, local, file_ids=file_ids
         )

@@ -15,6 +15,13 @@ from tree_sitter import Node
 from ... import constants as cs
 from .constants import (
     DYNAMIC_TARGET,
+    HTTP_METHOD_OPTION_KEY,
+    HTTP_METHOD_OPTION_KEY_URL,
+    HTTP_REQUEST_METHOD,
+    HTTP_VERB_DIRECTIONS,
+    HTTPX_CLIENTS,
+    PY_BASE_URL,
+    PY_HTTP_BODY_KEYWORDS,
     PY_SCOPE_BOUNDARIES,
     SQL_READ_KEYWORDS,
     SQL_WRITE_KEYWORDS,
@@ -30,9 +37,12 @@ from .extract import (
     python_name_shadowed_at,
     registry_match,
     scope_seed_nodes,
+    target_arg_node,
 )
-from .models import HandleBinding, HandleConstructor, IOSink
+from .models import PYTHON_URL_GRAMMAR, HandleBinding, HandleConstructor, IOSink
 from .registry import IO_HANDLE_DERIVES, IO_HANDLE_METHODS, PY_STD_STREAMS
+from .url_folding import client_url
+from .url_resolution import RequestUrls
 
 # The branches of an if statement: its own block, each elif, the else.
 _PY_IF_BRANCHES = frozenset(
@@ -185,8 +195,48 @@ def _python_call_binding(
             return None
         derived = _derived_python_binding(raw, handles)
         return None if derived is None else (target_name, derived)
-    identity = literal_target(call, ctor.target_arg, ctor.target_kw)
-    return target_name, HandleBinding(kind=ctor.kind, identity=identity)
+    return target_name, _constructor_binding(call, ctor)
+
+
+def _constructor_binding(call: Node, ctor: HandleConstructor) -> HandleBinding:
+    if ctor.callee in HTTPX_CLIENTS:
+        return HandleBinding(
+            ctor.kind, DYNAMIC_TARGET, target_arg_node(call, None, PY_BASE_URL)
+        )
+    return HandleBinding(
+        ctor.kind, literal_target(call, ctor.target_arg, ctor.target_kw)
+    )
+
+
+def python_http_method(call: Node, kind: ResourceKind, callee: str) -> str | None:
+    """Recognised direct and bound HTTP calls use the same method syntax."""
+    if kind != ResourceKind.NETWORK:
+        return None
+    name = callee.rpartition(cs.SEPARATOR_DOT)[2]
+    if name == HTTP_REQUEST_METHOD:
+        name = literal_target(call, 0, HTTP_METHOD_OPTION_KEY)
+    verb = name.upper()
+    return verb if verb in HTTP_VERB_DIRECTIONS else None
+
+
+def python_sends_body(call: Node, method: str | None) -> bool:
+    if method not in cs.HTTP_WRITE_VERBS:
+        return False
+    args = call.child_by_field_name(cs.FIELD_ARGUMENTS)
+    return args is not None and any(
+        (value := keyword_value(args, key)) is not None and value.type != cs.TS_PY_NONE
+        for key in PY_HTTP_BODY_KEYWORDS
+    )
+
+
+def python_request_binding(
+    call: Node, method: str, binding: HandleBinding, constants: Mapping[str, str]
+) -> HandleBinding:
+    target = target_arg_node(
+        call, 1 if method == HTTP_REQUEST_METHOD else 0, HTTP_METHOD_OPTION_KEY_URL
+    )
+    identity = client_url(target, binding.base_url, PYTHON_URL_GRAMMAR, constants)
+    return HandleBinding(binding.kind, identity)
 
 
 def inline_python_handle(
@@ -206,8 +256,7 @@ def inline_python_handle(
     ctor = registry_match(ctor_by_name, call_name(receiver), import_map)
     if ctor is None:
         return None
-    identity = literal_target(receiver, ctor.target_arg, ctor.target_kw)
-    return HandleBinding(kind=ctor.kind, identity=identity)
+    return _constructor_binding(receiver, ctor)
 
 
 def _derived_python_binding(
@@ -1129,6 +1178,7 @@ def python_handle_access(
     import_map: dict[str, str],
     ctor_by_name: dict[str, HandleConstructor],
     handles: dict[str, HandleBinding],
+    urls: RequestUrls | None = None,
 ) -> tuple[HandleBinding, IODirection] | None:
     """The handle a method call acts on, and the direction of the call. The
     receiver is a bound handle (`f.read()`, `self.conn.execute(..)`), a
@@ -1150,6 +1200,13 @@ def python_handle_access(
         return None
     if binding.kind == ResourceKind.DATABASE and method.startswith("execute"):
         direction = sql_direction(call_node, direction)
+    if binding.kind == ResourceKind.NETWORK:
+        constants = (urls or RequestUrls({}, None)).constants(
+            call_node, PYTHON_URL_GRAMMAR, import_map
+        )
+        binding = python_request_binding(call_node, method, binding, constants)
+        if verb := python_http_method(call_node, binding.kind, method):
+            direction = HTTP_VERB_DIRECTIONS[verb]
     return binding, direction
 
 
@@ -1186,7 +1243,6 @@ def _receiver_binding(
         return None
     ctor = registry_match(ctor_by_name, call_name(receiver), import_map)
     if ctor is not None:
-        identity = literal_target(receiver, ctor.target_arg, ctor.target_kw)
-        return HandleBinding(kind=ctor.kind, identity=identity)
+        return _constructor_binding(receiver, ctor)
     inner = python_handle_access(receiver, import_map, ctor_by_name, handles)
     return inner[0] if inner is not None else None

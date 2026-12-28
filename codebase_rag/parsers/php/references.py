@@ -91,13 +91,16 @@ def ingest_php_callable_values(
     stack = list(caller_node.children)
     while stack:
         node = stack.pop()
-        if php_callables.value_walk_stop(node.type):
+        kind = node.type
+        if php_callables.value_walk_stop(kind):
             continue
-        if php_callables.in_value_position(node) and _emit_value(
-            host, caller_spec, class_context, node
+        if (
+            php_callables.may_be_callable(kind)
+            and php_callables.in_value_position(node)
+            and _emit_value(host, caller_spec, class_context, node)
         ):
             # The method-name literal is not a second callable.
-            if node.type == cs.TS_PHP_ARRAY_CREATION_EXPRESSION:
+            if kind == cs.TS_PHP_ARRAY_CREATION_EXPRESSION:
                 continue
         stack.extend(node.children)
 

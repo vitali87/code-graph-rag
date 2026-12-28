@@ -289,7 +289,9 @@ class LuaTypeInferenceEngine:
         if not (class_name and func_name):
             return None
         class_qn = self._resolve_lua_class_name(class_name, module_qn)
-        if class_qn is None or not self._has_colon_methods(class_qn):
+        if class_qn is None or not (
+            self._has_colon_methods(class_qn) or self._has_parent(class_qn)
+        ):
             return None
         if not any(
             qn in self.function_registry
@@ -328,6 +330,10 @@ class LuaTypeInferenceEngine:
         table_qn = f"{module_qn}{cs.SEPARATOR_DOT}{name}"
         return table_qn if self.function_registry.has_prefix(table_qn) else None
 
+    def _has_parent(self, owner: str) -> bool:
+        module, _, table = owner.rpartition(cs.SEPARATOR_DOT)
+        return table in self.import_processor.lua_table_parents.get(module, {})
+
     def _has_colon_methods(self, table_qn: str) -> bool:
         # `function T:m()` registers `T:m` as ONE qn segment, beside `T` in
         # the registry trie rather than under it, so a prefix search on `T`
@@ -350,7 +356,7 @@ class LuaTypeInferenceEngine:
                 return f"{imported_qn}{cs.SEPARATOR_DOT}{table}"
 
         local_class_qn = f"{module_qn}{cs.SEPARATOR_DOT}{class_name}"
-        if local_class_qn in self.function_registry:
+        if local_class_qn in self.function_registry or self._has_parent(local_class_qn):
             return local_class_qn
 
         return local_class_qn if self._has_colon_methods(local_class_qn) else None

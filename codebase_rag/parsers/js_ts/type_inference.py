@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from functools import cache, lru_cache, partial
@@ -18,6 +18,7 @@ from ...types_defs import (
     NodeType,
     SpanBinding,
 )
+from ..type_guards import guarded_regions
 from ..utils import (
     conflicting_declaration_spans,
     get_cached_query,
@@ -348,6 +349,23 @@ def _js_await_call(arguments: ASTNode) -> ASTNode | None:
     ):
         return call
     return None
+
+
+def _narrowed_bindings(
+    regions: list[SpanBinding], names: _ScopedNames
+) -> Iterator[SpanBinding]:
+    # The right operands of && and the body share one test. A
+    # write in an operand also invalidates the later regions.
+    for start, end, name, bound in regions:
+        writes = (write.start_byte for write, _ in names.assigned.get(name, ()))
+        stop = min((write for write in writes if start <= write < end), default=end)
+        yield start, stop, name, bound
+        # An untyped callback parameter can shadow the tested name.
+        for left, right, typed in names.spans.get(name, ()):
+            if start < left and right <= stop:
+                yield left, right, name, typed or cs.UNTYPED_SPAN_BINDING
+        if stop < end:
+            break
 
 
 class JsTypeInferenceEngine:
@@ -773,6 +791,7 @@ class JsTypeInferenceEngine:
         """
         found: dict[str, list[tuple[int, int, ASTNode]]] = {}
         assigned: dict[str, list[tuple[ASTNode, ASTNode]]] = {}
+        narrowed: list[list[SpanBinding]] = []
         self._scoped_parameters(caller_node, found)
         stack: list[tuple[ASTNode, ASTNode]] = [
             (child, caller_node)
@@ -790,6 +809,9 @@ class JsTypeInferenceEngine:
                 and (name := safe_decode_text(target))
             ):
                 assigned.setdefault(name, []).append((node, owner))
+            elif node.type == cs.TS_BINARY_EXPRESSION:
+                if regions := self._instanceof_bindings(node, module_qn, language):
+                    narrowed.append(regions)
             else:
                 self._scoped_binding(node, owner, found)
             stack.extend(
@@ -804,7 +826,39 @@ class JsTypeInferenceEngine:
             language or cs.SupportedLanguage.JS,
             local_var_types,
         )
-        return self._scoped_spans(names)
+        bindings = self._scoped_spans(names)
+        for regions in narrowed:
+            bindings.extend(_narrowed_bindings(regions, names))
+        return bindings
+
+    def _instanceof_bindings(
+        self,
+        node: ASTNode,
+        module_qn: str,
+        language: cs.SupportedLanguage | None,
+    ) -> list[SpanBinding]:
+        if (
+            safe_decode_text(node.child_by_field_name(cs.FIELD_OPERATOR))
+            != "instanceof"
+        ):
+            return []
+        left = node.child_by_field_name(cs.FIELD_LEFT)
+        right = node.child_by_field_name(cs.FIELD_RIGHT)
+        if left is None or left.type != cs.TS_IDENTIFIER or right is None:
+            return []
+        name = safe_decode_text(left)
+        written = safe_decode_text(right)
+        if not name or not written:
+            return []
+        # The right side is a value: a parameter of that name can hold any class.
+        bound = (
+            self._value_class(right, written, module_qn, language)
+            if right.type == cs.TS_IDENTIFIER
+            else self._scoped_class(node, written, module_qn)
+        )
+        if not bound:
+            return []
+        return [(start, end, name, bound) for start, end in guarded_regions(node)]
 
     def _scoped_spans(self, names: _ScopedNames) -> list[SpanBinding]:
         # Evaluate the declarations in scope-start order. A loop reads the
@@ -1404,7 +1458,8 @@ class JsTypeInferenceEngine:
     @staticmethod
     def static_member(class_body: ASTNode, member_name: str) -> tuple[bool, int | None]:
         """Whether the class declares a static `member_name` of its own, and
-        the line of its body when that member is a plain method.
+        the line of its body when that member is a plain method or a field
+        that holds a function.
 
         Any own static of the name (a field, a getter or setter too) hides
         a parent's, so a caller walking up `extends` stops at it; one with no
@@ -1421,11 +1476,33 @@ class JsTypeInferenceEngine:
                 child.type in cs.TS_ACCESSOR_KEYWORDS for child in member.children
             ):
                 return True, member.start_point[0] + 1
+            value = member.child_by_field_name(cs.FIELD_VALUE)
+            if value is not None and ut.arrow_binding_name(value) == member_name:
+                return True, value.start_point[0] + 1
             return True, None
         return declared, None
 
     @staticmethod
-    def member_sides(class_body: ASTNode, member_name: str) -> tuple[bool, bool]:
+    def keeps_static(class_body: ASTNode, member_name: str) -> bool:
+        """Whether the constructor runs `this.m = this.constructor.m`."""
+        stored = f"{cs.JS_THIS_CALL_PREFIX}{member_name}"
+        static = f"{cs.JS_THIS_CALL_PREFIX}{cs.KEYWORD_CONSTRUCTOR}.{member_name}"
+        return any(
+            safe_decode_text(write.child_by_field_name(cs.FIELD_LEFT)) == stored
+            and safe_decode_text(write.child_by_field_name(cs.FIELD_RIGHT)) == static
+            for member in class_body.named_children
+            if _member_name(member) == cs.KEYWORD_CONSTRUCTOR
+            and (block := member.child_by_field_name(cs.FIELD_BODY)) is not None
+            for statement in block.named_children
+            if statement.type == cs.TS_EXPRESSION_STATEMENT
+            for write in statement.named_children
+            if write.type == cs.TS_JS_ASSIGNMENT_EXPRESSION
+        )
+
+    @staticmethod
+    def member_sides(
+        class_body: ASTNode, member_name: str, *, runtime: bool = False
+    ) -> tuple[bool, bool]:
         """Whether the class body declares `member_name` for its instances,
         and whether it declares a static one: two namespaces, which may
         share the name.
@@ -1437,6 +1514,10 @@ class JsTypeInferenceEngine:
         instance = static = False
         for member in class_body.named_children:
             if _member_key(member) != member_name:
+                continue
+            # A TypeScript `declare` field adds type information but emits
+            # no property that could shadow a method on the prototype.
+            if runtime and any(c.type == cs.TS_DECLARE for c in member.children):
                 continue
             if ut.is_static_member(member):
                 static = True
@@ -1585,13 +1666,23 @@ class JsTypeInferenceEngine:
         )
         if constructor is None or not name:
             return self._infer_js_variable_type_from_value(value, module_qn, language)
+        return self._value_class(constructor, name, module_qn, language)
+
+    def _value_class(
+        self,
+        site: ASTNode,
+        name: str,
+        module_qn: str,
+        language: cs.SupportedLanguage | None,
+    ) -> str | None:
+        """The class that `name` holds where `site` reads it as a value."""
         # A value position: the nearest value binding of the name wins. The
         # block walk finds the nearest declaration; a parameter, hoisted
-        # `var`, catch or loop binding in a callable between the call and
+        # `var`, catch or loop binding in a callable between the read and
         # that declaration is nearer still, and is no class.
-        declaration = ut.enclosing_value_declaration(constructor, name)
+        declaration = ut.enclosing_value_declaration(site, name)
         limit = ut.declaring_block(declaration) if declaration is not None else None
-        if self._js_bound_by_enclosing_callable(value, name, language, limit):
+        if self._js_bound_by_enclosing_callable(site, name, language, limit):
             return None
         if declaration is None:
             return self._resolve_js_class_name(name, module_qn)

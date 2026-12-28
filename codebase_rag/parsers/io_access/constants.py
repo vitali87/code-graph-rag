@@ -74,13 +74,35 @@ DYNAMIC_TARGET = "<dynamic>"
 # The operator that joins a literal URL prefix to the rest of the URL
 # (`"/orders/" + id`, `BASE + "/users"`) in Python and JS/TS (issue #2521).
 URL_CONCAT_OPERATOR = "+"
+PY_BASE_URL = "base_url"
+HTTPX_CLIENTS = frozenset({"httpx.Client", "httpx.AsyncClient"})
+JS_BASE_URL = "baseURL"
+JS_DEFAULTS = "defaults"
+JS_AXIOS_DATA_VERBS = frozenset({"post", "put", "patch"})
+JS_CREATE = "create"
+JS_AXIOS_CREATE = "axios.create"
+JS_AXIOS_DEFAULT_CREATE = "axios.default.create"
+GO_HTTP_REQUESTS = {"net/http.NewRequest": 1, "net/http.NewRequestWithContext": 2}
+GO_HTTP_SEND = "Do"
+GO_HTTP_CLIENT = "net/http.Client"
+GO_HTTP_METHOD_PREFIX = "net/http.Method"
+CSHARP_REQUEST_URI = "requestUri"
+CSHARP_SEND_ASYNC = "SendAsync"
+URL_PLACEHOLDER_START = "{"
+GO_HTTP_DEFAULT_CLIENT = "net/http.DefaultClient"
+HTTP_REQUEST_METHOD = "request"
+PY_HTTP_BODY_KEYWORDS = ("json", "data", "content")
+URL_SCHEME_SEPARATOR = "://"
+URL_NETWORK_PATH = "//"
 
 
 class UrlSyntax(StrEnum):
-    # Which module-constant and binding shapes a URL grammar reads: a Python
-    # module assignment, or a JS/TS `const` declaration.
+    # The declarations and bindings a URL grammar reads in its language.
     PYTHON = "python"
     JS_TS = "js_ts"
+    GO = "go"
+    JAVA = "java"
+    CSHARP = "c_sharp"
 
 
 KEY_KIND = "kind"
@@ -92,10 +114,14 @@ MODE_UPDATE_CHAR = "+"
 
 # fetch-style options objects carry the HTTP verb under this key; the verb
 # refines the sink's declared direction (an unlisted verb is unknown).
-HTTP_METHOD_OPTION_KEY = "method"
+HTTP_METHOD_OPTION_KEY = cs.KEY_HTTP_METHOD
 HTTP_METHOD_OPTION_KEY_URL = "url"
 HTTP_READ_VERBS = frozenset({"GET", "HEAD", "OPTIONS"})
-HTTP_WRITE_VERBS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+HTTP_WRITE_VERBS = cs.HTTP_WRITE_VERBS
+HTTP_VERB_DIRECTIONS: dict[str, IODirection] = {
+    **dict.fromkeys(HTTP_READ_VERBS, IODirection.READ),
+    **dict.fromkeys(HTTP_WRITE_VERBS, IODirection.WRITE),
+}
 
 # SQL leading keywords used to refine a DB handle execute() into read vs write.
 # An unlisted first keyword falls back to the method's declared direction

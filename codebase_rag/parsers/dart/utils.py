@@ -468,6 +468,23 @@ def _construction_receiver_class(
     return _construction_class_name(node)
 
 
+def _typed_chain_base(node: Node, allow_ambiguous: bool) -> list[str]:
+    if class_name := _construction_receiver_class(node, allow_ambiguous):
+        # A construction receiver is its own base: the class name plus a
+        # call hop, with nothing further to walk behind it.
+        return [_CALL_HOP, class_name]
+    inner = node.named_children
+    if (
+        node.type == cs.TS_DART_PARENTHESIZED_EXPRESSION
+        and len(inner) == 1
+        and inner[0].type == "type_cast_expression"
+    ):
+        cast = inner[0].named_children[-1]
+        if cast.named_child_count >= 2 and (text := cast.named_children[1].text):
+            return [decode_node_text(text)]
+    return []
+
+
 def _walk_chain(
     node: Node | None, allow_calls: bool = False, allow_ambiguous: bool = False
 ) -> list[str] | None:
@@ -486,13 +503,8 @@ def _walk_chain(
             parts_rev.append(_CALL_HOP)
             node = _skip_transparent_selectors(node.prev_named_sibling)
             continue
-        if allow_calls and (
-            class_name := _construction_receiver_class(node, allow_ambiguous)
-        ):
-            # A construction receiver is its own base: the class name plus a
-            # call hop, with nothing further to walk behind it.
-            parts_rev.append(_CALL_HOP)
-            parts_rev.append(class_name)
+        if allow_calls and (base := _typed_chain_base(node, allow_ambiguous)):
+            parts_rev.extend(base)
             break
         part = _chain_part(node)
         if part is None:

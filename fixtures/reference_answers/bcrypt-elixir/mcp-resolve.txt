@@ -4,9 +4,9 @@ isError: false
 [
   {
     "label": "Function",
-    "qualified_name": "bcrypt-elixir.lib.bcrypt.base_ex.hash_nif",
+    "qualified_name": "bcrypt-elixir.lib.bcrypt.base_ex.Bcrypt.Base.hash_nif/2",
     "path": "lib/bcrypt/base.ex",
-    "start_line": 61,
+    "start_line": 60,
     "end_line": 61
   }
 ]

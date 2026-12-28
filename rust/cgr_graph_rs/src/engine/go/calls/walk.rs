@@ -18,7 +18,7 @@ use super::resolve::{Callee, Locals, Resolution, Resolver};
 use super::view::{container_of_or_empty, last, View, DOT};
 use super::{Property, Row};
 use crate::engine::go::syntax::{
-    ARGUMENT_LIST, ASSIGNMENT_STATEMENT, BINARY_EXPRESSION, BLOCK, CALL_EXPRESSION, COMMA, COMMENT,
+    ARGUMENT_LIST, ASSIGNMENT_STATEMENT, BLOCK, CALL_EXPRESSION, COMMA, COMMENT,
     COMMUNICATION_CASE, COMPOSITE_LITERAL, DEFAULT_CASE, EXPRESSION_CASE, EXPRESSION_LIST,
     FIELD_ARGUMENTS, FIELD_BODY, FIELD_FIELD, FIELD_FUNCTION, FIELD_NAME, FIELD_OPERAND,
     FIELD_PARAMETERS, FIELD_RECEIVER, FIELD_RIGHT, FIELD_TYPE, FIELD_VALUE, FUNCTION_DECLARATION,
@@ -53,6 +53,15 @@ const BOUNDARIES: [&str; 4] = [
     METHOD_DECLARATION,
     TYPE_SPEC,
     TYPE_ALIAS,
+];
+/// The nodes whose values the reference passes read (`reference_holders`).
+const REFERENCE_HOLDERS: [&str; 6] = [
+    VAR_SPEC,
+    SHORT_VAR_DECLARATION,
+    ASSIGNMENT_STATEMENT,
+    RETURN_STATEMENT,
+    LITERAL_VALUE,
+    COMPOSITE_LITERAL,
 ];
 /// The blocks a type declared in a function is scoped to (`_GO_BLOCK_TYPES`).
 const BLOCK_TYPES: [&str; 5] = [
@@ -367,8 +376,12 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
 
     // Edges.
 
-    fn set_site(&mut self, node: Option<Node<'_>>) {
-        self.site = node.map(site_properties);
+    /// The site of the edges written next. Reading it costs more than most
+    /// of the nodes around it, so it is set once there is an edge to write.
+    fn set_site(&mut self, node: Node<'_>) {
+        #[cfg(test)]
+        count_work("site", self.source);
+        self.site = Some(site_properties(node));
     }
 
     /// `_emit_rel`.
@@ -560,12 +573,13 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         let saved_site = self.site.take();
         let saved_resolution = self.resolution;
         let label = if is_module { None } else { Some(caller.label) };
-        self.caller_types(&mut caller, is_module);
+        let bindings = local_bindings(caller.node, self.source);
+        self.caller_types(&mut caller, &bindings);
         // `_record_go_local_names`.
         if is_module {
             self.resolver.local_scopes.remove(&caller.qn);
         } else {
-            let scopes = binding_scopes(&local_bindings(caller.node, self.source));
+            let scopes = binding_scopes(&bindings);
             if scopes.is_empty() {
                 self.resolver.local_scopes.remove(&caller.qn);
             } else {
@@ -625,7 +639,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
     }
 
     /// `_caller_local_types`: the flat map and the span bindings.
-    fn caller_types(&mut self, caller: &mut Caller<'_>, _is_module: bool) {
+    fn caller_types(&mut self, caller: &mut Caller<'_>, bindings: &Bindings<'_>) {
         let mut locals = local_variable_types(caller.node, self.source);
         // `_resolve_go_qualified_locals`.
         for (_, type_name) in locals.iter_mut() {
@@ -653,9 +667,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 continue;
             }
             if segments.len() == 2 && infer::get(&locals, &segments[0]).is_none_or(str::is_empty) {
-                let scopes = scopes.get_or_insert_with(|| {
-                    binding_scopes(&local_bindings(caller.node, self.source))
-                });
+                let scopes = scopes.get_or_insert_with(|| binding_scopes(bindings));
                 if infer::bound_at(scopes, &segments[0], call_point) {
                     continue;
                 }
@@ -668,18 +680,17 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             }
         }
         // `_span_bindings`.
-        let bindings = local_bindings(caller.node, self.source);
         let module_qn = self.module_qn.clone();
         let spans = {
             let typer = SpanTyper {
                 resolver: &*self.resolver,
                 module_qn: &module_qn,
                 var_types: &locals,
-                bindings: &bindings,
+                bindings,
                 source: self.source,
                 declared: DeclaredTypes::default(),
             };
-            span_bindings(caller.node, &bindings, &typer, self.source)
+            span_bindings(caller.node, bindings, &typer, self.source)
         };
         caller.locals = Some(locals);
         caller.spans = spans;
@@ -700,19 +711,43 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             params: Vec::new(),
             factory_aliases: None,
         };
-        self.composite_function_references(&caller, None);
-        self.composite_literal_instantiations(&caller, None);
-        self.assignment_references(&caller, None);
+        let holders = self.reference_holders(root);
+        self.composite_function_references(&caller, None, &holders);
+        self.composite_literal_instantiations(&caller, None, &holders);
+        self.assignment_references(&caller, None, &holders);
     }
 
     /// `_ingest_caller_references` for Go.
     fn caller_references(&mut self, caller: &Caller<'_>, label: Option<Label>) {
-        self.assignment_references(caller, label);
-        self.returned_references(caller, label);
+        let holders = self.reference_holders(caller.node);
+        self.assignment_references(caller, label, &holders);
+        self.returned_references(caller, label, &holders);
         if label.is_some() {
-            self.composite_function_references(caller, label);
-            self.composite_literal_instantiations(caller, label);
+            self.composite_function_references(caller, label, &holders);
+            self.composite_literal_instantiations(caller, label, &holders);
         }
+    }
+
+    /// The nodes the reference passes read, in a scope's own code: a nested
+    /// declaration's are its own. Each pass walks the scope in this order,
+    /// so the four of them share one walk.
+    fn reference_holders<'t>(&self, scope: Node<'t>) -> Vec<Node<'t>> {
+        #[cfg(test)]
+        count_work("scope", self.source);
+        let mut cursor = scope.walk();
+        let mut holders = Vec::new();
+        let mut stack: Vec<Node<'t>> = scope.children(&mut cursor).collect();
+        while let Some(node) = stack.pop() {
+            let kind = node.kind();
+            if BOUNDARIES.contains(&kind) {
+                continue;
+            }
+            if REFERENCE_HOLDERS.contains(&kind) {
+                holders.push(node);
+            }
+            stack.extend(node.children(&mut cursor));
+        }
+        holders
     }
 
     fn spec<'c>(&self, caller: &'c Caller<'_>, label: Option<Label>) -> (&'static str, &'c str) {
@@ -720,109 +755,89 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
     }
 
     /// `_ingest_assignment_function_references`.
-    fn assignment_references(&mut self, caller: &Caller<'_>, label: Option<Label>) {
-        let saved = (self.site.clone(), self.resolution);
-        let mut stack: Vec<Node<'_>> = children(caller.node);
-        while let Some(node) = stack.pop() {
-            self.set_site(Some(node));
-            if BOUNDARIES.contains(&node.kind()) {
-                continue;
-            }
+    fn assignment_references(
+        &mut self,
+        caller: &Caller<'_>,
+        label: Option<Label>,
+        holders: &[Node<'_>],
+    ) {
+        for node in holders {
             let rhs = match node.kind() {
-                VAR_SPEC => Some(FIELD_VALUE),
-                SHORT_VAR_DECLARATION | ASSIGNMENT_STATEMENT => Some(FIELD_RIGHT),
-                _ => None,
+                VAR_SPEC => FIELD_VALUE,
+                SHORT_VAR_DECLARATION | ASSIGNMENT_STATEMENT => FIELD_RIGHT,
+                _ => continue,
             };
-            if let Some(rhs) = rhs {
-                let right = field(node, rhs);
-                let values: Vec<Node<'_>> = match right {
-                    Some(right) if right.kind() == EXPRESSION_LIST => named_children(right),
-                    Some(right) => vec![right],
-                    None => Vec::new(),
-                };
-                for value in values {
-                    let value = peel_parens(value);
-                    if value.kind() == BINARY_EXPRESSION {
-                        continue;
-                    }
-                    if matches!(value.kind(), IDENTIFIER | SELECTOR_EXPRESSION) {
-                        self.callback_edge(caller, label, value, REFERENCES);
-                    }
-                }
+            let values: Vec<Node<'_>> = match field(*node, rhs) {
+                Some(right) if right.kind() == EXPRESSION_LIST => named_children(right),
+                Some(right) => vec![right],
+                None => Vec::new(),
+            };
+            for value in values {
+                self.callback_edge(caller, label, peel_parens(value), REFERENCES);
             }
-            stack.extend(children(node));
         }
-        (self.site, self.resolution) = saved;
     }
 
     /// `_ingest_returned_function_references`.
-    fn returned_references(&mut self, caller: &Caller<'_>, label: Option<Label>) {
-        let saved = (self.site.clone(), self.resolution);
-        let mut stack: Vec<Node<'_>> = children(caller.node);
-        while let Some(node) = stack.pop() {
-            self.set_site(Some(node));
-            if BOUNDARIES.contains(&node.kind()) {
+    fn returned_references(
+        &mut self,
+        caller: &Caller<'_>,
+        label: Option<Label>,
+        holders: &[Node<'_>],
+    ) {
+        for node in holders {
+            if node.kind() != RETURN_STATEMENT {
                 continue;
             }
-            if node.kind() == RETURN_STATEMENT {
-                for value in named_children(node) {
-                    for expanded in first_class_values(value) {
-                        self.callback_edge(caller, label, expanded, REFERENCES);
-                    }
+            for value in named_children(*node) {
+                for expanded in first_class_values(value) {
+                    self.callback_edge(caller, label, expanded, REFERENCES);
                 }
             }
-            stack.extend(children(node));
         }
-        (self.site, self.resolution) = saved;
     }
 
     /// `_ingest_go_composite_function_references`.
-    fn composite_function_references(&mut self, caller: &Caller<'_>, label: Option<Label>) {
-        let mut stack: Vec<Node<'_>> = children(caller.node);
-        while let Some(node) = stack.pop() {
-            self.set_site(Some(node));
-            if BOUNDARIES.contains(&node.kind()) {
+    fn composite_function_references(
+        &mut self,
+        caller: &Caller<'_>,
+        label: Option<Label>,
+        holders: &[Node<'_>],
+    ) {
+        for node in holders {
+            if node.kind() != LITERAL_VALUE {
                 continue;
             }
-            if node.kind() == LITERAL_VALUE {
-                for element in named_children(node) {
-                    self.set_site(Some(element));
-                    let Some(inner) = literal_element_inner(element) else {
-                        continue;
-                    };
-                    let saved = (self.site.clone(), self.resolution);
-                    self.set_site(Some(inner));
-                    // Resolved in its caller, whose local of the name makes
-                    // the package's function only a guess.
-                    if matches!(inner.kind(), IDENTIFIER | SELECTOR_EXPRESSION) {
-                        self.callback_edge_as(caller, label, inner, CALLS, Some(&caller.qn));
-                    }
-                    (self.site, self.resolution) = saved;
-                }
+            for inner in named_children(*node)
+                .into_iter()
+                .filter_map(literal_element_inner)
+            {
+                // Resolved in its caller, whose local of the name makes
+                // the package's function only a guess.
+                self.callback_edge_as(caller, label, inner, CALLS, Some(&caller.qn));
             }
-            stack.extend(children(node));
         }
     }
 
     /// `_ingest_go_composite_literal_instantiations`.
-    fn composite_literal_instantiations(&mut self, caller: &Caller<'_>, label: Option<Label>) {
-        let mut stack: Vec<Node<'_>> = children(caller.node);
-        while let Some(node) = stack.pop() {
-            if BOUNDARIES.contains(&node.kind()) {
-                continue;
-            }
-            stack.extend(children(node));
+    fn composite_literal_instantiations(
+        &mut self,
+        caller: &Caller<'_>,
+        label: Option<Label>,
+        holders: &[Node<'_>],
+    ) {
+        for node in holders {
             if node.kind() != COMPOSITE_LITERAL {
                 continue;
             }
-            let Some(type_name) = composite_type_name(field(node, FIELD_TYPE), self.source) else {
+            let Some(type_name) = composite_type_name(field(*node, FIELD_TYPE), self.source) else {
                 continue;
             };
             let Some(class_qn) = self.struct_class(&type_name) else {
                 continue;
             };
-            self.set_site(Some(node));
-            for variant in self.visible_class_variants(&class_qn, node) {
+            self.set_site(*node);
+            for variant in self.visible_class_variants(&class_qn, *node) {
                 if self.view().label(&variant) != Some(Label::Class) {
                     continue;
                 }
@@ -963,10 +978,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         rel_type: &'static str,
         caller_qn: Option<&str>,
     ) {
-        let saved = (self.site.clone(), self.resolution);
-        self.set_site(Some(arg));
         if !matches!(arg.kind(), IDENTIFIER | SELECTOR_EXPRESSION) || arg.byte_range().is_empty() {
-            (self.site, self.resolution) = saved;
             return;
         }
         let arg_text = self.text(arg);
@@ -982,6 +994,8 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             Some(arg.start_byte()),
         );
         if let Some((res_label, res_qn)) = resolved {
+            let saved = (self.site.take(), self.resolution);
+            self.set_site(arg);
             let target = if res_label == Label::Class {
                 let variants = self.view().variants(&res_qn);
                 if variants.iter().any(|variant| {
@@ -1003,8 +1017,8 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                     self.callback_targets(caller, label, res_label, &res_qn, rel_type);
                 }
             }
+            (self.site, self.resolution) = saved;
         }
-        (self.site, self.resolution) = saved;
     }
 
     /// `_emit_callback_targets`.
@@ -1210,8 +1224,6 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             let Some(arg) = positional.get(index).copied() else {
                 continue;
             };
-            let saved_site = (self.site.clone(), self.resolution);
-            self.set_site(Some(arg));
             if matches!(arg.kind(), IDENTIFIER | SELECTOR_EXPRESSION)
                 && !arg.byte_range().is_empty()
             {
@@ -1228,7 +1240,6 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                     self.record_passed(callee_label, callee_qn, &param_name, res_label, &res_qn);
                 }
             }
-            (self.site, self.resolution) = saved_site;
         }
         self.resolver.last_resolution = saved;
     }
@@ -1405,7 +1416,6 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         if exceeds_receiver_chain_cap(call) {
             return;
         }
-        self.set_site(Some(call));
         self.resolution = Resolution::Exact;
         self.resolver.last_resolution = Resolution::Exact;
         let Some(call_name) = self.call_target_name(call) else {
@@ -1424,7 +1434,10 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                     .insert(written_simple_name(&call_name).to_owned());
                 self.argument_references(caller, label, call, CALLS);
             }
-            Some(callee) => self.resolved_call(caller, label, call, &call_name, callee),
+            Some(callee) => {
+                self.set_site(call);
+                self.resolved_call(caller, label, call, &call_name, callee);
+            }
         }
     }
 
@@ -2325,6 +2338,16 @@ pub(super) fn source_key(source: &[u8]) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     source.hash(&mut hasher);
     hasher.finish()
+}
+
+/// Each piece of work a file's walk did, by its hash: the tests holding a
+/// file to one of each count its own among the other tests'.
+#[cfg(test)]
+pub(super) static WORK_DONE: std::sync::Mutex<Vec<(&str, u64)>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(super) fn count_work(work: &'static str, source: &[u8]) {
+    WORK_DONE.lock().unwrap().push((work, source_key(source)));
 }
 
 /// `_go_type_declarations_by_name`.

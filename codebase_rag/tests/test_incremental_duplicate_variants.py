@@ -257,6 +257,67 @@ def test_a_type_named_twice_stays_ambiguous_after_a_sync(temp_repo: Path) -> Non
     ]
 
 
+def _rust_impl(trait: str, helper: str) -> str:
+    # Every file's `run` stands at the same line and column.
+    return (
+        "use crate::model;\n"
+        f"impl crate::{trait} for model::Job {{\n"
+        f"    fn run(&self) {{ {helper}(); }}\n"
+        "}\n"
+        f"fn {helper}() {{}}\n"
+    )
+
+
+# One type's trait methods, each written in a file of its own (#3170).
+RUST_IMPLS: dict[str, str] = {
+    "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\n',
+    "src/lib.rs": (
+        "mod model;\nmod a;\nmod b;\nmod c;\n"
+        "pub trait A { fn run(&self); }\n"
+        "pub trait B { fn run(&self); }\n"
+        "pub trait C { fn run(&self); }\n"
+    ),
+    "src/model.rs": "pub struct Job;\n",
+    "src/a.rs": _rust_impl("A", "one"),
+    "src/b.rs": _rust_impl("B", "two"),
+    "src/c.rs": _rust_impl("C", "three"),
+}
+JOB_RUN_QN = f"{PROJECT}.src.model.Job.run"
+
+
+def test_a_rust_types_methods_from_different_files_stay_apart(
+    temp_repo: Path,
+) -> None:
+    root = temp_repo / PROJECT
+    _write(root, RUST_IMPLS)
+    store = _StatefulIngestor()
+    _index(store, root, force=True)
+
+    calls = [edge for edge in _calls(store) if edge[0].startswith(JOB_RUN_QN)]
+    assert {callee for _caller, callee, _resolution in calls} == {
+        f"{PROJECT}.src.a.one",
+        f"{PROJECT}.src.b.two",
+        f"{PROJECT}.src.c.three",
+    }
+    assert len({caller for caller, _callee, _resolution in calls}) == 3
+
+
+@pytest.mark.parametrize("added", ["0a.rs", "d.rs"])
+def test_an_added_rust_impl_names_its_methods_as_a_clean_index_does(
+    temp_repo: Path, added: str
+) -> None:
+    root = temp_repo / PROJECT
+    _write(root, RUST_IMPLS)
+    store = _StatefulIngestor()
+    _index(store, root, force=True)
+    _write(root, {f"src/{added}": _rust_impl("A", "four")})
+    _index(store, root, force=False)
+
+    clean = _StatefulIngestor()
+    _index(clean, root, force=True)
+    assert _snapshot(store) == _snapshot(clean)
+
+
 class TestIndexName:
     def test_a_variant_is_found_by_the_name_it_was_written_with(self) -> None:
         registry = FunctionRegistryTrie(simple_name_lookup=defaultdict(set))

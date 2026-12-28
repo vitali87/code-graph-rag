@@ -15,6 +15,7 @@ TS_JAVA_ANNOTATION_TYPE_DECLARATION = "annotation_type_declaration"
 TS_JAVA_EXTENDS_INTERFACES = "extends_interfaces"
 
 TS_JAVA_CAST_EXPRESSION = "cast_expression"
+TS_JAVA_INSTANCEOF = "instanceof_expression"
 
 # `Type::m`, `expr::m`, `this::m`, `super::m`, `Type::new` (issue #2546). The
 # grammar gives the node no fields: the receiver is its first child and the
@@ -145,6 +146,7 @@ TS_ANNOTATION = "annotation"
 TS_MARKER_ANNOTATION = "marker_annotation"
 TS_GENERIC_TYPE = "generic_type"
 TS_TYPE_PARAMETER = "type_parameter"
+TS_TYPE_BOUND = "type_bound"
 TS_MODIFIERS = "modifiers"
 TS_LINE_COMMENT = "line_comment"
 TS_BLOCK_COMMENT = "block_comment"

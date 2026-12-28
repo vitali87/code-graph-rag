@@ -204,6 +204,77 @@ def test_docker_checks_status_compose_cmd_and_ensure_running(
         mgr.up()
 
 
+class TestStopWithoutAComposeFile:
+    """The stack was started from another CGR_HOME, or its file is gone."""
+
+    @pytest.fixture
+    def docker(self, monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+        commands: list[list[str]] = []
+        self.replies = {
+            "ps": _fake_subprocess_result(stdout="aa\nbb\n"),
+            "stop": _fake_subprocess_result(),
+        }
+
+        def run(
+            command: list[str], **_options: object
+        ) -> subprocess.CompletedProcess[str]:
+            commands.append(command)
+            return self.replies[command[1]]
+
+        monkeypatch.setattr("codebase_rag.stack.manager.subprocess.run", run)
+        monkeypatch.setattr(
+            "codebase_rag.stack.manager.shutil.which", lambda _name: "docker"
+        )
+        return commands
+
+    def test_the_containers_docker_lists_for_the_project_are_stopped(
+        self, stack_home: Path, docker: list[list[str]]
+    ) -> None:
+        StackManager(home=stack_home).down()
+
+        listing, stopping = docker
+        assert "label=com.docker.compose.project=cgr" in listing
+        assert stopping == ["docker", "stop", "aa", "bb"]
+        assert not any("compose" in command for command in docker)
+
+    def test_the_cleanup_of_a_failed_start_stops_no_container_by_label(
+        self, stack_home: Path, docker: list[list[str]]
+    ) -> None:
+        StackManager(home=stack_home).stop("qdrant")
+
+        assert docker == []
+
+    def test_nothing_running_is_nothing_to_stop(
+        self, stack_home: Path, docker: list[list[str]]
+    ) -> None:
+        self.replies["ps"] = _fake_subprocess_result()
+
+        StackManager(home=stack_home).down()
+
+        assert [command[1] for command in docker] == ["ps"]
+
+    @pytest.mark.parametrize("failing", ["ps", "stop"])
+    def test_a_stack_docker_did_not_stop_is_not_reported_as_stopped(
+        self, stack_home: Path, docker: list[list[str]], failing: str
+    ) -> None:
+        self.replies[failing] = _fake_subprocess_result(1, stderr="no answer")
+        manager = StackManager(home=stack_home)
+
+        with pytest.raises(StackError, match="no answer"):
+            manager.down()
+
+    def test_without_docker_there_is_no_stack(
+        self, stack_home: Path, docker: list[list[str]], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "codebase_rag.stack.manager.shutil.which", lambda _name: None
+        )
+
+        StackManager(home=stack_home).down()
+
+        assert docker == []
+
+
 class TestPublicPortWarnings:
     @pytest.fixture
     def _disable_stack_autostart(self) -> None:

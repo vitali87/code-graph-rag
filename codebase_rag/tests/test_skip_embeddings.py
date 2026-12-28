@@ -56,6 +56,7 @@ class TestGraphUpdaterSkipEmbeddings:
         self, _deps: MagicMock, temp_repo: Path, query_ingestor: MagicMock
     ) -> None:
         updater = _make_updater(temp_repo, query_ingestor, skip_embeddings=True)
+        query_ingestor.fetch_all.reset_mock()  # Discard the project settings lookup.
         updater._generate_semantic_embeddings()
         query_ingestor.fetch_all.assert_not_called()
 
@@ -70,6 +71,7 @@ class TestGraphUpdaterSkipEmbeddings:
         monkeypatch.setattr(settings, "SKIP_EMBEDDINGS", True)
         updater = _make_updater(temp_repo, query_ingestor)
         assert updater.skip_embeddings is True
+        query_ingestor.fetch_all.reset_mock()  # Discard the project settings lookup.
         updater._generate_semantic_embeddings()
         query_ingestor.fetch_all.assert_not_called()
 

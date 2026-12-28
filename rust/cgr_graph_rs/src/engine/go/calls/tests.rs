@@ -1368,3 +1368,460 @@ fn only_a_single_unmodified_package_alias_resolves() {
         1
     );
 }
+
+fn lists_read(name: &str) -> usize {
+    super::view::LISTS_READ
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|read| *read == name)
+        .count()
+}
+
+/// `count` files of a package each, whose one function calls `call` twice on
+/// a receiver of no known type and once inside a block of its own.
+fn callers_of(count: usize, call: &str) -> Vec<(String, String)> {
+    (0..count)
+        .map(|at| {
+            (
+                format!("caller{at}/c.go"),
+                format!(
+                    "package caller{at}\nimport \"example.com/m/listed\"\n\
+                     func Run{at}() {{\n\tn := 1\n\tx := listed.Unknown[n]\n\
+                     \t{call}\n\t{call}\n\tif n > 0 {{\n\t\t{call}\n\t}}\n}}\n"
+                ),
+            )
+        })
+        .collect()
+}
+
+fn walked(name: &str, files: &[(String, String)], more: &[(&str, &str)]) -> Calls {
+    let mut all: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    all.extend(more);
+    calls_on(4, name, &all, &SiteFacts::default())
+}
+
+#[test]
+fn the_definitions_a_name_finds_are_listed_once_a_run() {
+    let found = walked(
+        "name_listed_once",
+        &callers_of(12, "x.ListedOnceByName()"),
+        &[(
+            "listed/l.go",
+            "package listed\ntype A struct{}\nfunc (a A) ListedOnceByName() {}\n",
+        )],
+    );
+    let calls = edges(&found)
+        .iter()
+        .filter(|edge| edge.ends_with("-CALLS-> proj.listed.l.A.ListedOnceByName [heuristic]"))
+        .count();
+    assert_eq!(calls, 36, "{:?}", edges(&found));
+    assert_eq!(lists_read("ListedOnceByName"), 1);
+}
+
+#[test]
+fn a_package_s_members_are_listed_once_a_run() {
+    let files: Vec<(String, String)> = callers_of(12, "listedonce.Help(x)")
+        .into_iter()
+        .map(|(path, text)| (path, text.replace("m/listed\"", "m/listedonce\"")))
+        .collect();
+    let found = walked(
+        "package_listed_once",
+        &files,
+        &[(
+            "listedonce/l.go",
+            "package listedonce\nfunc Help(n int) {}\nfunc Other() {}\n",
+        )],
+    );
+    let calls = edges(&found)
+        .iter()
+        .filter(|edge| edge.ends_with("-CALLS-> proj.listedonce.l.Help [exact]"))
+        .count();
+    assert_eq!(calls, 36, "{:?}", edges(&found));
+    assert_eq!(lists_read("proj.listedonce"), 1);
+}
+
+#[test]
+fn each_caller_of_a_listed_name_still_reaches_its_nearest() {
+    // The list is the run's, the choice each caller's: the first caller's
+    // choice is not the answer for a caller of another package.
+    let caller = |package: &str| {
+        format!(
+            "package {package}\nfunc Run() {{\n\tn := 1\n\tx := Unknown[n]\n\tx.NearestOf()\n}}\n"
+        )
+    };
+    let method = "type T struct{}\nfunc (t T) NearestOf() {}\n";
+    let (left, right) = (caller("left"), caller("right"));
+    let found = calls(
+        "nearest_per_caller",
+        &[
+            ("left/run.go", &left),
+            ("left/t.go", &format!("package left\n{method}")),
+            ("right/run.go", &right),
+            ("right/t.go", &format!("package right\n{method}")),
+        ],
+    );
+    for side in ["left", "right"] {
+        let own = format!("proj.{side}.run.Run -CALLS-> proj.{side}.t.T.NearestOf [heuristic]");
+        assert!(has(&found, &own), "{own}: {:?}", edges(&found));
+    }
+    assert_eq!(edges(&found).len(), 2, "{:?}", edges(&found));
+}
+
+#[test]
+fn a_bare_call_takes_no_method_from_a_name_listed_for_a_selector() {
+    // Both calls ask for the same name, the selector first: what it may name
+    // is not what the bare call may.
+    let found = calls(
+        "bare_beside_selector",
+        &[
+            (
+                "app/run.go",
+                "package app\nfunc Run() {\n\tn := 1\n\tx := Unknown[n]\n\tx.OnlyAMethod()\n\tOnlyAMethod()\n}\n",
+            ),
+            (
+                "lib/t.go",
+                "package lib\ntype T struct{}\nfunc (t T) OnlyAMethod() {}\n",
+            ),
+        ],
+    );
+    assert_eq!(
+        edges(&found),
+        ["proj.app.run.Run -CALLS-> proj.lib.t.T.OnlyAMethod [heuristic]"]
+    );
+}
+
+#[test]
+fn a_package_member_is_one_level_down_in_that_package_alone() {
+    let caller = |member: &str| {
+        format!("package app\nimport \"example.com/m/util\"\nfunc {member}Run() {{ util.{member}() }}\n")
+    };
+    let (own, deeper, beside, held, twice) = (
+        caller("Own"),
+        caller("Deeper"),
+        caller("Beside"),
+        caller("Held"),
+        caller("Twice"),
+    );
+    let found = calls(
+        "member_of_the_package",
+        &[
+            ("app/own.go", &own),
+            ("app/deeper.go", &deeper),
+            ("app/beside.go", &beside),
+            ("app/held.go", &held),
+            ("app/twice.go", &twice),
+            (
+                "util/u.go",
+                "package util\nfunc Own() {}\nfunc Twice() {}\ntype T struct{}\nfunc (t T) Held() {}\n",
+            ),
+            ("util/a.go", "package util\nfunc Twice() {}\n"),
+            ("util/deep/d.go", "package deep\nfunc Deeper() {}\n"),
+            ("utility/b.go", "package utility\nfunc Beside() {}\n"),
+        ],
+    );
+    let from = |start: &str| -> Vec<String> {
+        edges(&found)
+            .into_iter()
+            .filter(|edge| edge.starts_with(&format!("proj.app.{start}Run -CALLS->")))
+            .collect()
+    };
+    assert_eq!(
+        from("own.Own"),
+        ["proj.app.own.OwnRun -CALLS-> proj.util.u.Own [exact]"]
+    );
+    // Held by two files, so a guess, with an edge to each.
+    assert_eq!(
+        from("twice.Twice"),
+        [
+            "proj.app.twice.TwiceRun -CALLS-> proj.util.a.Twice [heuristic]",
+            "proj.app.twice.TwiceRun -CALLS-> proj.util.u.Twice [heuristic]"
+        ]
+    );
+    for not_a_member in ["deeper.Deeper", "beside.Beside", "held.Held"] {
+        let edge = from(not_a_member);
+        assert!(
+            edge.iter().all(|edge| edge.ends_with("[heuristic]")),
+            "{edge:?}"
+        );
+    }
+}
+
+/// How often the walk of `text` did `work` (`walk::count_work`).
+fn work_done(work: &str, text: &str) -> usize {
+    let key = super::walk::source_key(text.as_bytes());
+    super::walk::WORK_DONE
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|done| **done == (work, key))
+        .count()
+}
+
+/// Two functions of `count` statements each that name no function, one of
+/// which calls the other.
+fn long_functions(package: &str, count: usize) -> String {
+    let statements = |name: &str| -> String {
+        (0..count)
+            .map(|at| format!("\t{name}{at} := []int{{{at}, n}}\n\t_ = {name}{at}\n"))
+            .collect()
+    };
+    format!(
+        "package {package}\n\nfunc Help(n int) {{\n{}}}\n\nfunc Run(n int) {{\n{}\tHelp(n)\n}}\n",
+        statements("left"),
+        statements("right")
+    )
+}
+
+#[test]
+fn a_site_is_read_for_an_edge_not_for_every_node() {
+    let text = long_functions("sites", 40);
+    let found = calls("site_per_edge", &[("sites.go", &text)]);
+    assert_eq!(
+        edges(&found),
+        ["proj.sites.Run -CALLS-> proj.sites.Help [exact]"]
+    );
+    assert_eq!(work_done("site", &text), 1);
+}
+
+#[test]
+fn a_caller_s_own_scope_is_walked_once_for_its_references() {
+    // The module's references, then its two functions and the module as
+    // callers: one walk each.
+    let text = long_functions("scopes", 3);
+    calls("scope_walked_once", &[("scopes.go", &text)]);
+    assert_eq!(work_done("scope", &text), 4);
+}
+
+#[test]
+fn a_caller_s_local_names_are_collected_once() {
+    let text = long_functions("bindings", 3);
+    calls("bindings_once", &[("bindings.go", &text)]);
+    assert_eq!(work_done("bindings", &text), 3);
+}
+
+/// Each edge from `start` as `-rel-> end @line:col`, the site it stands at.
+fn sites(found: &Calls, start: &str) -> Vec<String> {
+    rows(found)
+        .iter()
+        .filter(|row| row.start.1 == start)
+        .map(|row| {
+            format!(
+                "-{}-> {} @{}:{}",
+                row.rel_type,
+                row.end.1,
+                text(row, "line").unwrap_or_default(),
+                text(row, "col").unwrap_or_default()
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn each_reference_stands_at_its_own_value_not_at_the_node_around_it() {
+    let found = calls(
+        "sites_of_references",
+        &[(
+            "m.go",
+            "package m\n\
+             type S struct{ f func() }\n\
+             func Help() {}\n\
+             func Run(n int) func() {\n\
+             \tg := Help\n\
+             \t_ = S{f: Help}\n\
+             \t_ = []func(){Help}\n\
+             \tHelp()\n\
+             \tn = n + 1\n\
+             \treturn Help\n\
+             }\n",
+        )],
+    );
+    assert_eq!(
+        sites(&found, "proj.m.Run"),
+        [
+            "-REFERENCES-> proj.m.Help @5:6",
+            "-REFERENCES-> proj.m.Help @10:8",
+            "-CALLS-> proj.m.Help @7:14",
+            "-CALLS-> proj.m.Help @6:10",
+            "-INSTANTIATES-> proj.m.S @6:5",
+            "-CALLS-> proj.m.Help @8:1",
+        ]
+    );
+}
+
+#[test]
+fn a_nested_declaration_s_references_are_not_its_holder_s() {
+    // `type`s and functions are scopes of their own; a function literal is not.
+    let found = calls(
+        "nested_scopes",
+        &[(
+            "m.go",
+            "package m\n\
+             func Help() {}\n\
+             var table = []func(){Help}\n\
+             func Run() {\n\
+             \tinner := func() { g := Help; _ = g }\n\
+             \tinner()\n\
+             }\n",
+        )],
+    );
+    assert_eq!(
+        sites(&found, "proj.m.Run"),
+        ["-REFERENCES-> proj.m.Help @5:24"]
+    );
+    assert_eq!(sites(&found, "proj.m"), ["-CALLS-> proj.m.Help @3:21"]);
+}
+
+#[test]
+fn a_file_chooses_a_name_s_nearest_definition_once() {
+    // Every call here has typed locals, which the resolver's memo of a whole
+    // answer leaves out; the choice by name alone reads none of them.
+    let bodies: String = (0..10)
+        .map(|at| {
+            format!(
+                "func Run{at}(n int, s string) {{\n\tx := Unknown[n]\n\tx.ChosenOnce()\n\tx.ChosenOnce()\n}}\n"
+            )
+        })
+        .collect();
+    let found = calls(
+        "chosen_once",
+        &[
+            ("chosen/run.go", &format!("package chosen\n{bodies}")),
+            (
+                "lib/t.go",
+                "package lib\ntype T struct{}\nfunc (t T) ChosenOnce() {}\n",
+            ),
+        ],
+    );
+    let expected = "-CALLS-> proj.lib.t.T.ChosenOnce [heuristic]";
+    assert_eq!(
+        edges(&found)
+            .iter()
+            .filter(|edge| edge.ends_with(expected))
+            .count(),
+        20,
+        "{:?}",
+        edges(&found)
+    );
+    let chosen = super::resolve::NAMES_CHOSEN
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(module, name)| module == "proj.chosen.run" && name == "ChosenOnce")
+        .count();
+    assert_eq!(chosen, 1);
+}
+
+#[test]
+fn a_repeated_choice_is_still_the_guess_it_was() {
+    // The second call takes the first's choice, and must not pass for exact;
+    // nor may a call that finds nothing leave its verdict on the next.
+    let found = calls(
+        "repeated_choice",
+        &[
+            (
+                "app/run.go",
+                "package app\nfunc Own() {}\nfunc Run(n int) {\n\tx := Unknown[n]\n\tx.Repeated()\n\tOwn()\n\tx.Repeated()\n\tx.Nowhere()\n\tOwn()\n}\n",
+            ),
+            (
+                "lib/t.go",
+                "package lib\ntype T struct{}\nfunc (t T) Repeated() {}\n",
+            ),
+        ],
+    );
+    let by_name = "proj.app.run.Run -CALLS-> proj.lib.t.T.Repeated [heuristic]";
+    let own = "proj.app.run.Run -CALLS-> proj.app.run.Own [exact]";
+    assert_eq!(edges(&found), [by_name, own, by_name, own]);
+}
+
+#[test]
+fn a_call_stands_at_itself_after_the_functions_it_passes() {
+    // `Help` is read, and its own edge written, before the call's.
+    let found = calls(
+        "site_after_arguments",
+        &[(
+            "m.go",
+            "package m\n\
+             func Help() {}\n\
+             func Take(f func()) {}\n\
+             func Run() {\n\
+             \tTake(Help)\n\
+             }\n",
+        )],
+    );
+    assert_eq!(
+        sites(&found, "proj.m.Run"),
+        [
+            "-REFERENCES-> proj.m.Help @5:6",
+            "-CALLS-> proj.m.Take @5:1",
+        ]
+    );
+}
+
+#[test]
+fn a_definition_a_function_holds_gives_way_to_one_no_function_does() {
+    // Another language's function `T` holds the methods of a Go receiver no
+    // file declares: nearer to `Use`, and named from there only where
+    // nothing else is.
+    let found = calls_holding(
+        2,
+        "held_by_a_function",
+        &[
+            (
+                "app/run.go",
+                "package app\nfunc (T) Inner() {}\nfunc (T) Only() {}\n",
+            ),
+            (
+                "app/use.go",
+                "package app\nfunc Use(n int) {\n\tx := Unknown[n]\n\tx.Inner()\n\tx.Only()\n}\n",
+            ),
+            (
+                "lib/far/t.go",
+                "package far\ntype T struct{}\nfunc (t T) Inner() {}\n",
+            ),
+        ],
+        &SiteFacts::default(),
+        &[("proj.app.run.T", "Function")],
+    );
+    assert_eq!(
+        edges(&found),
+        [
+            "proj.app.use.Use -CALLS-> proj.lib.far.t.T.Inner [heuristic]",
+            "proj.app.use.Use -CALLS-> proj.app.run.T.Only [heuristic]",
+        ]
+    );
+}
+
+#[test]
+fn definitions_as_far_from_a_call_go_by_name() {
+    // The two of `AsFar` stand four parts from the caller, one of them by its
+    // own depth. The two of `Beside` stand together, and the first by name is
+    // another language's, listed after Go's own.
+    let found = calls_holding(
+        2,
+        "as_far",
+        &[
+            ("m/p/q/r.go", "package q\nfunc AsFar() {}\n"),
+            (
+                "a/f.go",
+                "package a\nfunc AsFar() {}\ntype B struct{}\nfunc (b B) Beside() {}\n",
+            ),
+            (
+                "m/b/c/run.go",
+                "package c\nfunc Run(n int) {\n\tAsFar()\n\tx := Unknown[n]\n\tx.Beside()\n}\n",
+            ),
+        ],
+        &SiteFacts::default(),
+        &[("proj.a.f.A.Beside", "Method")],
+    );
+    assert_eq!(
+        edges(&found),
+        [
+            "proj.m.b.c.run.Run -CALLS-> proj.a.f.AsFar [heuristic]",
+            "proj.m.b.c.run.Run -CALLS-> proj.a.f.A.Beside [heuristic]",
+        ]
+    );
+}

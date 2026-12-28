@@ -1802,8 +1802,9 @@ class ClassIngestMixin:
         # A type written in a function body is that function's, not the
         # module's: two functions' local `Checker`s must not collide, and an
         # unnamed functor needs a name for its operator() to hang off
-        # (issue #2555).
-        if language != cs.SupportedLanguage.CPP:
+        # (issue #2555). A C function's local type is out of scope after it
+        # too, and must not take the name of the file's own type.
+        if language not in (cs.SupportedLanguage.C, cs.SupportedLanguage.CPP):
             return None
         return cpp_local_types.local_type_qn(
             class_node, module_qn, self.function_locations
@@ -1829,12 +1830,20 @@ class ClassIngestMixin:
         # type must bind to that overload, not a same-named twin.
         owner_qn = local_qn.rsplit(cs.SEPARATOR_DOT, 1)[0]
         parent = cpp_local_types.local_type_parent(class_node)
-        if parent is None or parent.type in cs.CPP_COMPOUND_TYPES:
+        if parent is None:
             return cs.NodeLabel.CLASS, owner_qn, None
+        if parent.type in cs.CPP_COMPOUND_TYPES:
+            outer_qn = cpp_local_types.local_type_qn(
+                parent, module_qn, self.function_locations
+            )
+            return cs.NodeLabel.CLASS, outer_qn or owner_qn, None
         span = function_span_key(module_qn, parent)
         recorded = self.function_locations.get(span)
         label = recorded.label if recorded is not None else cs.NodeLabel.METHOD
-        return label, owner_qn, span
+        anchor = cpp_local_types.callable_anchor_qn(
+            parent, module_qn, self.function_locations
+        )
+        return label, anchor or owner_qn, span
 
     def _defer_forward_declaration(
         self,
@@ -2254,6 +2263,35 @@ class ClassIngestMixin:
                 entry.module_qn, target_module
             )
 
+    def _rust_impl_owner(
+        self, node: Node, scope: str, name: str, path: str | None
+    ) -> str:
+        # The type owns the methods, but imports and super:: in their bodies
+        # still start at the module containing the block (#3170). Resolve
+        # from the module tree, which is available even when the file
+        # declaring the type has not yet been ingested.
+        if not path or cs.SEPARATOR_DOUBLE_COLON not in path:
+            return f"{scope}.{name}"
+        imports = self.import_processor
+        target = imports._rewrite_rust_local_use_path(
+            path, scope, rs_utils.enclosing_mod_names(node)
+        )
+        if target.startswith(f"{self.project_name}."):
+            return target
+        head, _, rest = path.partition(cs.SEPARATOR_DOUBLE_COLON)
+        mapped = imports.rust_self_module_imports.get(scope, {}).get(
+            head
+        ) or imports.import_mapping.get(scope, {}).get(head)
+        if mapped and mapped != cs.RUST_UNRESOLVABLE_QN:
+            if mapped.startswith(f"{self.project_name}."):
+                return imports._rust_resolve_relative(
+                    mapped, rest.split(cs.SEPARATOR_DOUBLE_COLON), scope
+                )
+            path = f"{mapped}{cs.SEPARATOR_DOUBLE_COLON}{rest}"
+        # Keep a foreign path under the impl's lexical module. A method
+        # on io::Error must never attach to the local struct Error.
+        return f"{scope}.{path.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)}"
+
     def _ingest_rust_impl_methods(
         self,
         class_node: Node,
@@ -2267,8 +2305,10 @@ class ClassIngestMixin:
             return
 
         owner_module_qn = _rust_impl_owner_module(class_node, module_qn)
-        class_qn = f"{owner_module_qn}.{impl_target}"
         written_path = rs_utils.extract_impl_target_path(class_node)
+        class_qn = self._rust_impl_owner(
+            class_node, owner_module_qn, impl_target, written_path
+        )
         if written_path:
             self.import_processor.record_rust_impl_self_path(
                 module_qn, class_qn, written_path
@@ -2389,7 +2429,9 @@ class ClassIngestMixin:
             ):
                 continue
             owner_module_qn = _rust_impl_owner_module(class_node, module_qn)
-            class_qn = f"{owner_module_qn}{cs.SEPARATOR_DOT}{impl_target}"
+            class_qn = self._rust_impl_owner(
+                class_node, owner_module_qn, impl_target, written_path
+            )
             record(module_qn, class_qn, written_path)
             for method_qn in self._read_back_impl_method_qns(
                 class_node, class_qn, lang_queries, lang_config

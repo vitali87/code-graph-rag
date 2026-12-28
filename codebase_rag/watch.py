@@ -48,7 +48,7 @@ from .constants import (
     WATCHER_SLEEP_INTERVAL,
     EventType,
 )
-from .graph_updater import GraphUpdater, ReingestAborted
+from .graph_updater import CaptureChangedError, GraphUpdater, ReingestAborted
 from .parser_loader import load_parsers
 from .services import IngestorProtocol, QueryProtocol
 from .services.graph_service import MemgraphIngestor
@@ -340,10 +340,18 @@ class CodeChangeEventHandler(FileSystemEventHandler):
         an owed rebuild would wait for some unrelated edit (review of PR
         2512). It waits instead, as the watcher's initial scan and its scoped
         reingests do; `run` then re-enters the lock this thread holds.
+
+        The run is a new updater's, built under that lock. A full run saves
+        the settings its updater holds, and those of the last one may be older
+        than the ones a sync saved since, whichever change or failure this run
+        is for. Building one reads them, which can fail: the last updater then
+        stays, and the callers note that a full run is still owed.
         """
-        updater = self.updater
-        with repo_sync_lock(updater.repo_path, updater.project_name, wait=True):
-            _marked_run(updater, self._marker, force=force)
+        last = self.updater
+        with repo_sync_lock(last.repo_path, last.project_name, wait=True):
+            if self._ignore_rules is not None:
+                self.updater = self._ignore_rules.build_updater()
+            _marked_run(self.updater, self._marker, force=force)
 
     def _is_relevant(self, path_str: str) -> bool:
         # The same predicate as the repository walk, not a restatement of it:
@@ -474,19 +482,33 @@ class CodeChangeEventHandler(FileSystemEventHandler):
             logger.info(
                 "Ignore rules changed (.cgrignore, .gitignore or the files git tracks); re-syncing the graph under the new rules."
             )
-            self.updater = rules.build_updater()
             if self._needs_full_rebuild:
                 self._rebuild_after_failure()
                 return
-            try:
-                self._full_run()
-            except Exception as exc:  # noqa: BLE001
-                # Must not escape the watchdog callback; the next change
-                # re-indexes everything first, as after a failed re-ingest.
-                logger.error(
-                    f"Re-sync under the new ignore rules FAILED: {exc}. The next change triggers a full re-index first."
-                )
-                self._needs_full_rebuild = True
+            self._resync("ignore rules")
+
+    def _sync_under_new_capture(self) -> None:
+        """Sync a change with an updater for the capture another sync saved.
+
+        That sync read every file under its selection, so an incremental run
+        by a new updater, which takes the saved one, has only this change left.
+        """
+        logger.info(
+            "Another sync changed which relationships the project captures; applying this change under the new selection."
+        )
+        self._resync("capture selection")
+
+    def _resync(self, changed: str) -> None:
+        """Run a new updater over the checkout after a setting changed."""
+        try:
+            self._full_run()
+        except Exception as exc:  # noqa: BLE001
+            # Must not escape the watchdog callback; the next change
+            # re-indexes everything first, as after a failed re-ingest.
+            logger.error(
+                f"Re-sync under the new {changed} FAILED: {exc}. The next change triggers a full re-index first."
+            )
+            self._needs_full_rebuild = True
 
     def _file_events(self, event: FileSystemEvent) -> list[FileSystemEvent]:
         """Restate an event as the per-file deletions and creations it implies.
@@ -706,6 +728,9 @@ class CodeChangeEventHandler(FileSystemEventHandler):
             # anything, so the updater is still valid and later events run.
             if isinstance(exc.__cause__, UnfinishedSyncError):
                 self._rebuild_unfinished_sync()
+                return
+            if isinstance(exc, CaptureChangedError) and self._ignore_rules is not None:
+                self._sync_under_new_capture()
                 return
             logger.warning(f"Re-ingest refused for {path}: {exc}")
             return
@@ -992,21 +1017,29 @@ def script_args(argv: Sequence[str]) -> list[str]:
 
 
 def _initial_scan(
-    updater: GraphUpdater,
+    build_updater: Callable[[], GraphUpdater],
+    repo_path: Path,
+    project_name: str,
     marker: WriteMarker | None = None,
     prepare_graph: Callable[[], None] | None = None,
-) -> None:
+) -> GraphUpdater:
     """Build the context for real-time updates with a full scan.
 
     A watcher started while a sync of the checkout is running waits for it
     and then scans the graph it finished, as its later reingests do, rather
     than refusing to start (issue #2441). `prepare_graph` runs under the
     scan's marker before it writes, as `cgr start` ensures its constraints.
+
+    The updater is built under the lock too: it reads the project's saved
+    settings and the scan writes them back, so one built before the wait
+    would undo what the running sync saves.
     """
     logger.info("Performing initial full codebase scan...")
-    with repo_sync_lock(updater.repo_path, updater.project_name, wait=True):
+    with repo_sync_lock(repo_path, project_name, wait=True):
+        updater = build_updater()
         _marked_run(updater, marker, before_run=prepare_graph)
     logger.success("Initial scan complete. Starting real-time watcher.")
+    return updater
 
 
 def _run_watcher_loop(
@@ -1033,8 +1066,9 @@ def _run_watcher_loop(
             project_named,
         ),
     )
-    updater = ignore_rules.build_updater()
-    _initial_scan(updater, marker, prepare_graph)
+    updater = _initial_scan(
+        ignore_rules.build_updater, repo_path_obj, project_name, marker, prepare_graph
+    )
 
     event_handler = CodeChangeEventHandler(
         updater,

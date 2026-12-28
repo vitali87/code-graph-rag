@@ -22,6 +22,7 @@ from ...utils.path_utils import cached_resolve_posix, is_regular_file
 from ..cpp.utils import cpp_include_local_name
 from ..definition_docstring import libclang_docstring
 from . import constants as fc
+from .compdb_args import parse_arguments
 from .qn import CppQnResolver
 
 if TYPE_CHECKING:
@@ -381,6 +382,19 @@ class _Collector:
         )
         return (fc.LABEL_METHOD, qn)
 
+    def _has_tag(self, qn: str) -> bool:
+        # In hybrid the definition pass has registered the tags. Standalone
+        # libclang buffers its classes here and emits no enum or union nodes.
+        if not self.hybrid:
+            return (fc.LABEL_CLASS, qn) in self.nodes
+        if self.function_registry is None:
+            return False
+        return self.function_registry.type_kind(qn) in (
+            NodeType.CLASS,
+            NodeType.ENUM,
+            NodeType.UNION,
+        )
+
     def _process_type(self, cursor: Cursor, rel: str, module_qn: str) -> None:
         # A `using`/`typedef` alias becomes a Type node, DEFINED by its
         # enclosing Class (member alias) or its Module (namespace/file scope),
@@ -388,6 +402,17 @@ class _Collector:
         qn = self.resolver.type_qn(cursor)
         if qn is None:
             return
+        if self._has_tag(qn):
+            # A second node for `typedef struct X {...} X` would overwrite
+            # the tag's registry entry and steal its members and returns.
+            if cursor.kind.name == fc.KIND_TYPEDEF:
+                tag = cursor.underlying_typedef_type.get_declaration()
+                if tag.kind.name in fc.TAG_KIND_NAMES and (
+                    not tag.spelling or tag.spelling == cursor.spelling
+                ):
+                    return
+            # `typedef struct X {...} *X` names a genuinely different type.
+            qn = f"{qn}{cs.DUP_QN_MARKER}{cursor.location.line}"
         self.covered.add(rel)
         self._add_module(module_qn, rel, cursor.location.file.name)
         self._add_node(
@@ -1028,7 +1053,10 @@ def _parse_and_collect(collector: _Collector, compdb_dir: Path) -> None:
     db = ci.CompilationDatabase.fromDirectory(str(compdb_root))
     index = ci.Index.create()
     for command in db.getAllCompileCommands():
-        args = list(command.arguments)[1:]
+        # Only the options that change how the source parses reach libclang,
+        # which would otherwise also write the build's dependency and output
+        # files named in the entry.
+        args = parse_arguments(list(command.arguments)[1:], command.filename)
         # An entry's relative paths (source, -I, -include) are relative to its
         # `directory`, per the JSON Compilation Database spec; libclang would
         # resolve them against cgr's cwd, failing every TU of a `bear -- make`

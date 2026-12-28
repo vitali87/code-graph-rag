@@ -134,13 +134,15 @@ class NamePartners:
     def to_probe(self, keys: Iterable[str], reparsed: Collection[str]) -> list[str]:
         """The files at `keys` with a stored name of a walked file outside
         `reparsed` under their module: only there can a name one of theirs
-        takes be held."""
+        takes be held. A Rust file is probed whatever its module holds: its
+        `impl other::Type` blocks name methods under that type's module."""
         by_natural = self._index()
         skip = frozenset(reparsed)
         return [
             key
             for key in keys
-            if any(
+            if key.endswith(cs.EXT_RS)
+            or any(
                 by_natural[natural] - skip
                 for natural in _under(
                     self._naturals,

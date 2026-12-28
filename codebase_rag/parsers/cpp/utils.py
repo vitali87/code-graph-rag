@@ -63,6 +63,25 @@ def build_qualified_name(node: Node, module_qn: str, name: str) -> str:
     return cs.SEPARATOR_DOT.join([module_qn, name])
 
 
+def anonymous_typedef_name(node: Node) -> str | None:
+    """The first direct alias for a tagless definition, as in
+    `typedef struct { ... } *pointer, value;`. A pointer, array or function
+    declarator names a different type.
+    """
+    if (
+        (parent := node.parent) is None
+        or parent.type != cs.CppNodeType.TYPE_DEFINITION
+        or node.child_by_field_name(cs.FIELD_BODY) is None
+        or node.child_by_field_name(cs.FIELD_NAME) is not None
+        or node != parent.child_by_field_name(cs.FIELD_TYPE)
+    ):
+        return None
+    for declarator in parent.children_by_field_name(cs.FIELD_DECLARATOR):
+        if declarator.type == cs.TS_TYPE_IDENTIFIER and declarator.text:
+            return safe_decode_text(declarator)
+    return None
+
+
 def type_name_text(name_node: Node) -> str | None:
     """The single-line name a class's `name` node spells (issue #2434).
 
@@ -1009,15 +1028,32 @@ def _collect_preceding_declaration_names(
             _record_local_declarator(declarator, names, functions)
 
 
+def lambda_this_owner(node: Node) -> Node | None:
+    """The method whose object reaches a lambda through its capture list."""
+    current: Node | None = node
+    while current is not None:
+        if current.type == cs.CppNodeType.FUNCTION_DEFINITION:
+            return current
+        if current.type == cs.TS_CPP_LAMBDA_EXPRESSION and not any(
+            item.type in (cs.CppNodeType.THIS, cs.TS_CPP_LAMBDA_DEFAULT_CAPTURE)
+            for captures in current.named_children
+            if captures.type == cs.TS_CPP_LAMBDA_CAPTURE_SPECIFIER
+            for item in captures.named_children
+        ):
+            return None
+        current = current.parent
+    return None
+
+
 def _lambda_captures_by_default(lambda_node: Node, names: set[str]) -> bool:
     # Collect explicit capture names; True when a default capture
     # (`[=]` / `[&]`) is present, meaning every enclosing local is visible.
     has_default = False
     for child in lambda_node.children:
-        if child.type != "lambda_capture_specifier":
+        if child.type != cs.TS_CPP_LAMBDA_CAPTURE_SPECIFIER:
             continue
         for cap in child.children:
-            if cap.type == "lambda_default_capture":
+            if cap.type == cs.TS_CPP_LAMBDA_DEFAULT_CAPTURE:
                 has_default = True
             elif name := _lambda_capture_name(cap):
                 names.add(name)

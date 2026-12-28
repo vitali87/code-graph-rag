@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
@@ -62,6 +62,7 @@ from ..io_access import (
     string_literal,
     unwrap_argument,
 )
+from ..io_access.constants import HTTP_VERB_DIRECTIONS
 from ..io_access.env_bindings import (
     EnvAliases,
     destructured_pattern,
@@ -76,6 +77,7 @@ from ..io_access.handles import (
     resolve_lean_handles,
     type_decl_handle_bindings,
 )
+from ..io_access.models import PYTHON_URL_GRAMMAR
 from ..io_access.py_handles import (
     PY_COMPREHENSIONS as _PY_COMPREHENSIONS,
 )
@@ -87,6 +89,7 @@ from ..io_access.py_handles import (
     python_binding_from_node,
     python_bound_target,
     python_handle_access,
+    python_http_method,
 )
 from ..io_access.py_handles import (
     python_in_lambda_body as _py_in_lambda_body,
@@ -107,6 +110,7 @@ from ..io_access.shared import (
     resolve_sink,
     stream_chain,
 )
+from ..io_access.url_resolution import RequestUrls
 from ..py.ast_analyzer import under_type_checking
 from ..py.patterns import case_always_matches
 from ..semantic_call_join import call_site_key
@@ -137,6 +141,7 @@ from .constants import (
     VIA_RETURN,
     FlowKind,
 )
+from .http_body import body_channel, request_body_parameter, sent_request
 
 _BUILTIN_QN_PREFIX = f"{cs.BUILTIN_PREFIX}{cs.SEPARATOR_DOT}"
 # The Dart `=` assignment token node type (no dedicated constant); the flow walk
@@ -319,6 +324,7 @@ class PriorResourceFlow(NamedTuple):
     dst_name: str
     dst_kind: str
     through: tuple[str, ...] = ()
+    via: str = ""
 
 
 @dataclass
@@ -330,6 +336,7 @@ class _ComposedFlow:
     dst: tuple[str, str, str]
     scope: str
     through: set[str]
+    via: str
 
 
 class Taint(NamedTuple):
@@ -356,6 +363,10 @@ def _merge_taint(a: Taint, b: Taint) -> Taint:
 
 # Live taint state threaded through the walk: variable -> its Taint.
 type _TaintMap = dict[str, Taint]
+# (function, parameter) -> what its value reaches: the sink's kind and
+# identity, the channel it enters by (`body:PUT`) and the verb of the request
+# that carries it, in its body or not. Either of the last two may be "".
+type _ParamSinks = dict[tuple[str, str], set[tuple[ResourceKind, str, str, str]]]
 # Python handle bindings ride the taint map under a non-identifier prefix so
 # branch copies and MAY joins preserve path-sensitive handles automatically.
 _PY_HANDLE_KEY = "<handle>"
@@ -407,11 +418,13 @@ type _PausedWalks[S] = list[tuple[list[Node], _IfSteps[S]]]
 class _UndecidedCall(NamedTuple):
     """A call this run cannot finish deriving flows for: the unwalked
     functions it goes through, and the known end of what it may carry
-    (None: any)."""
+    (None: any). `via` is how the value reaches the sink, None when only the
+    unwalked callee knows."""
 
     through: frozenset[str]
     sources: frozenset[str] | None
     sinks: frozenset[str] | None
+    via: str | None = None
 
     def may_carry(self, flow: PriorResourceFlow) -> bool:
         """Whether `flow` may still run through this call: it was composed
@@ -422,6 +435,10 @@ class _UndecidedCall(NamedTuple):
             and (self.sources is None or flow.src in self.sources)
             and (self.sinks is None or flow.dst in self.sinks)
         )
+
+    def via_of(self, flow: PriorResourceFlow) -> str:
+        """How the restored `flow` reaches its sink."""
+        return flow.via if self.via is None else self.via
 
 
 def _always_own_pass(_node: Node) -> bool:
@@ -1085,7 +1102,9 @@ class FlowProcessor:
         selection: CaptureSelection,
         function_locations: dict[FunctionSpanKey, FunctionLocation] | None = None,
         project_name: str | None = None,
+        urls: RequestUrls | None = None,
     ) -> None:
+        self._urls = urls or RequestUrls({}, None)
         self.ingestor = ingestor
         self._import_processor = import_processor
         # Scopes a same-origin URL's resource exactly as the I/O pass does, so
@@ -1133,10 +1152,10 @@ class FlowProcessor:
         # Loop walkers push None to shield the collector: a break in a
         # nested loop targets that loop, not the enclosing switch.
         self._break_exit_stack: list[list[_LeanState] | None] = []
-        # (pending callees, sink kind, sink identity, scope): the scope is the
+        # (pending callees, sink kind, sink identity, scope, via): the scope is the
         # function whose body wrote the sink, the flow's owner.
         self._deferred_resource_flows: list[
-            tuple[frozenset[str], ResourceKind, str, str]
+            tuple[frozenset[str], ResourceKind, str, str, str]
         ] = []
         self._deferred_arg_edges: list[
             tuple[frozenset[str], tuple[str, str, str], str, str, str]
@@ -1159,9 +1178,7 @@ class FlowProcessor:
         # connects ENV -> STDOUT even though the source and the sink live in
         # different bodies. Only resolved callees participate.
         # (function_qn, parameter_name) -> the write sinks that parameter reaches.
-        self._param_sinks: dict[tuple[str, str], set[tuple[ResourceKind, str]]] = (
-            defaultdict(set)
-        )
+        self._param_sinks: _ParamSinks = defaultdict(set)
         # Transitive hand-off: function F's parameter P is passed as argument
         # `via` into resolved callee C, so C's reached sinks flow back to (F, P)
         # while the closure is computed (wrapper-of-a-wrapper).
@@ -1179,9 +1196,10 @@ class FlowProcessor:
         self._param_call_sites: list[tuple[Taint, str, str, str, str]] = []
         # Callers walked this run and prior resource flows for re-parsed modules,
         # so finalize can restore flows through unchanged callees still called.
-        self._walked: set[str] = set()
+        self._walked: dict[str, str] = {}
+        self._request_bodies: dict[tuple[str, str], tuple[str, str, str]] = {}
         self._prior_flows: dict[str, set[PriorResourceFlow]] = defaultdict(set)
-        self._composed: dict[tuple[str, str, str], _ComposedFlow] = {}
+        self._composed: dict[tuple[str, str, str, str], _ComposedFlow] = {}
         # Per pass-through call token, the pending callees its argument
         # carries, for the run's finalize (issue #1168).
         self._token_pending: dict[str, set[str]] = {}
@@ -1216,7 +1234,7 @@ class FlowProcessor:
     ) -> None:
         if not self._enabled:
             return
-        self._walked.add(caller_qn)
+        self._walked[caller_qn] = module_qn
         sinks = IO_SINKS.get(language, ())
         if not sinks:
             return
@@ -1277,6 +1295,9 @@ class FlowProcessor:
         for node in scope_seed_nodes(caller_node):
             tainted = self._walk_stmt(node, tainted, ctx)
         self._flush_pending_captures()
+
+        if name := request_body_parameter(caller_node, ctx.import_map):
+            self._request_bodies[(ctx.caller_qn, name)] = ctx.caller_spec
 
         if self._acc_returns_taint:
             self._summaries[ctx.caller_qn] = self._acc_return_taint
@@ -2012,10 +2033,21 @@ class FlowProcessor:
         if not args:
             return
         self._apply_csharp_out_writes(node, args, tainted, jc)
+        if request := self._urls.client_request(
+            node, raw, jc.descriptor.url_grammar, jc.flow.import_map
+        ):
+            direction, identity, _ = request
+            sent = args if direction != IODirection.READ else []
+            for taint in filter(None, (taint for _, taint in sent)):
+                self._emit_taint_to_sink(
+                    taint, ResourceKind.NETWORK, identity, jc.flow.caller_qn
+                )
+            return
         if (sink := self._js_match_sink(raw, jc.flow.write_sinks, jc)) is not None:
             self._js_emit_sink_flows(node, sink, args, jc)
             return
-        if handles and self._emit_handle_write(raw, args, handles, jc):
+        # A tainted write through a bound resource handle (issue #1204).
+        if handles and self._emit_handle_write(node, raw, args, handles, jc):
             return
         callee = self._resolve(raw, jc.flow, call_node=node)
         if callee is None:
@@ -2026,6 +2058,9 @@ class FlowProcessor:
             return
         self._js_emit_arg_edges(node, callee, args, jc)
 
+    def _js_target(self, node: Node, sink: IOSink, jc: _JsCtx) -> str:
+        return self._urls.target_identity(node, sink, jc.descriptor, jc.flow.import_map)
+
     def _js_emit_sink_flows(
         self,
         node: Node,
@@ -2033,9 +2068,7 @@ class FlowProcessor:
         args: list[tuple[str, Taint | None]],
         jc: _JsCtx,
     ) -> None:
-        dst_identity = literal_target(
-            node, sink.target_arg, sink.target_kw, descriptor=jc.descriptor
-        )
+        dst_identity = self._js_target(node, sink, jc)
         for _via, taint in args:
             if taint is not None:
                 self._emit_taint_to_sink(
@@ -2057,6 +2090,7 @@ class FlowProcessor:
         self, rhs: Node | None, handles: _HandleMap, jc: _JsCtx
     ) -> frozenset[HandleBinding]:
         env = HandleResolveEnv(
+            urls=self._urls,
             descriptor=jc.descriptor,
             tables=jc.handles,
             import_map=jc.flow.import_map,
@@ -2069,6 +2103,7 @@ class FlowProcessor:
 
     def _emit_handle_write(
         self,
+        node: Node,
         raw: str,
         args: list[tuple[str, Taint | None]],
         handles: _HandleMap,
@@ -2089,7 +2124,12 @@ class FlowProcessor:
             for _via, taint in args:
                 if taint is not None:
                     self._emit_taint_to_sink(
-                        taint, binding.kind, binding.identity, jc.flow.caller_qn
+                        taint,
+                        binding.kind,
+                        self._urls.handle_identity(
+                            node, binding, jc.descriptor, method
+                        ),
+                        jc.flow.caller_qn,
                     )
         return emitted
 
@@ -2418,7 +2458,7 @@ class FlowProcessor:
         if (sink := self._js_match_sink(raw, jc.flow.write_sinks, jc)) is not None:
             self._emit_dart_sink_args(selector, sink, args, jc.flow.caller_qn)
             return
-        if handles and self._emit_handle_write(raw, args, handles, jc):
+        if handles and self._emit_handle_write(selector, raw, args, handles, jc):
             return
         self._dart_walk_read_callbacks(raw, selector, tainted, handles, jc)
         callee = self._resolve(raw, jc.flow)
@@ -2507,20 +2547,26 @@ class FlowProcessor:
                 )
 
     def _emit_taint_to_sink(
-        self, taint: Taint, kind: ResourceKind, identity: str, caller_qn: str
+        self,
+        taint: Taint,
+        kind: ResourceKind,
+        identity: str,
+        caller_qn: str,
+        via: str = "",
+        verb: str | None = None,
     ) -> None:
         # A tainted value reaching a write sink: emit resolved origins now, defer
-        # pending callee returns to the fixpoint (mirrors the _js_call write branch).
+        # pending callee returns to the fixpoint.
         for origin in taint.origins:
-            self._emit_resource_flow(origin, kind, identity, caller_qn)
+            self._emit_resource_flow(origin, kind, identity, caller_qn, via)
         if taint.pending:
             self._deferred_resource_flows.append(
-                (taint.pending, kind, identity, caller_qn)
+                (taint.pending, kind, identity, caller_qn, via)
             )
-        # A parameter reaching this macro/stream sink is a parameter-to-sink
+        # A parameter reaching the sink is a parameter-to-sink
         # summary (issue #1169), composed at finalize like the _js_call branch.
         for pname in taint.params:
-            self._param_sinks[(caller_qn, pname)].add((kind, identity))
+            self._param_sinks[(caller_qn, pname)].add((kind, identity, via, verb or ""))
 
     def _flow_macro(self, node: Node, tainted: _TaintMap, jc: _JsCtx) -> None:
         # A Rust macro sink (`println!(secret)`) writes STDOUT (identity <dynamic>,
@@ -2924,6 +2970,15 @@ class FlowProcessor:
         return HandleBinding(kind=hit[0], identity=hit[1]) if hit is not None else None
 
     def _js_read_source(self, node: Node, raw: str, jc: _JsCtx) -> HandleBinding | None:
+        if request := self._urls.client_request(
+            node, raw, jc.descriptor.url_grammar, jc.flow.import_map
+        ):
+            direction, identity, _ = request
+            return (
+                HandleBinding(ResourceKind.NETWORK, identity)
+                if direction != IODirection.WRITE
+                else None
+            )
         sink = self._js_match_sink(raw, jc.flow.read_sinks, jc)
         if sink is None:
             return None
@@ -2933,9 +2988,7 @@ class FlowProcessor:
             and mode_direction(node, sink, jc.descriptor) == IODirection.WRITE
         ):
             return None
-        identity = literal_target(
-            node, sink.target_arg, sink.target_kw, descriptor=jc.descriptor
-        )
+        identity = self._js_target(node, sink, jc)
         return HandleBinding(kind=sink.kind, identity=identity)
 
     @staticmethod
@@ -3790,7 +3843,10 @@ class FlowProcessor:
             return
         sink = registry_match(ctx.write_sinks, raw, ctx.import_map)
         if sink is not None:
-            self._emit_write_sink(node, sink, arg_taints, ctx)
+            verb = python_http_method(node, sink.kind, sink.callee)
+            if verb and HTTP_VERB_DIRECTIONS[verb] == IODirection.READ:
+                return
+            self._emit_write_sink(node, sink, arg_taints, ctx, verb)
             return
         if self._flow_into_py_handles(node, tainted, arg_taints, ctx):
             return
@@ -3813,9 +3869,15 @@ class FlowProcessor:
             if direction in (IODirection.WRITE, IODirection.READ_WRITE)
         ]
         for binding in writes:
-            for taint, _via in arg_taints:
+            verb = python_http_method(node, binding.kind, call_name(node) or "")
+            for taint, via in arg_taints:
                 self._emit_taint_to_sink(
-                    taint, binding.kind, binding.identity, ctx.caller_qn
+                    taint,
+                    binding.kind,
+                    binding.identity,
+                    ctx.caller_qn,
+                    body_channel(verb, via),
+                    verb,
                 )
         return bool(writes)
 
@@ -3871,7 +3933,7 @@ class FlowProcessor:
             for handles in self._py_handle_views(tainted)
             if (
                 access := python_handle_access(
-                    node, ctx.import_map, self._py_handle_ctors, handles
+                    node, ctx.import_map, self._py_handle_ctors, handles, self._urls
                 )
             )
             is not None
@@ -3899,6 +3961,7 @@ class FlowProcessor:
         sink: IOSink,
         arg_taints: list[tuple[Taint, str]],
         ctx: _FlowCtx,
+        verb: str | None,
     ) -> None:
         targets = self._write_sink_targets(node, sink, ctx)
         if not targets:
@@ -3909,17 +3972,27 @@ class FlowProcessor:
             if sink.stream_kw is None
             else VIA_KW_FORMAT.format(name=sink.stream_kw)
         )
-        data_taints = [taint for taint, via in arg_taints if via != stream_via]
+        data_taints = [
+            (taint, body_channel(verb, via))
+            for taint, via in arg_taints
+            if via != stream_via
+        ]
         for kind, dst_identity in targets:
-            for taint in data_taints:
-                self._emit_taint_to_sink(taint, kind, dst_identity, ctx.caller_qn)
+            for taint, channel in data_taints:
+                self._emit_taint_to_sink(
+                    taint, kind, dst_identity, ctx.caller_qn, channel, verb
+                )
 
-    @staticmethod
     def _write_sink_targets(
-        node: Node, sink: IOSink, ctx: _FlowCtx
+        self, node: Node, sink: IOSink, ctx: _FlowCtx
     ) -> tuple[tuple[ResourceKind, str], ...]:
         if sink.stream_kw is None:
-            return ((sink.kind, literal_target(node, sink.target_arg, sink.target_kw)),)
+            identity = self._urls.network_identity(
+                node, sink, PYTHON_URL_GRAMMAR, ctx.import_map
+            )
+            if identity is None:
+                identity = literal_target(node, sink.target_arg, sink.target_kw)
+            return ((sink.kind, identity),)
         # `print(x, file=...)` writes where `file=` says (issue #2776); a
         # named stream's binding is looked up in the enclosing scope.
         ctor_by_name = {
@@ -4170,11 +4243,13 @@ class FlowProcessor:
         # any pending callee's return origins) into every sink the matched
         # parameter reaches.
         handoffs = self._handoff_index()
+        self._emit_request_flows(handoffs)
         self._emit_param_call_site_flows(resolved, handoffs)
         self._restore_undecided_prior_flows(handoffs)
         self._flush_composed_flows()
         # One-shot per run: clear so a reused processor never re-emits.
         self._walked.clear()
+        self._request_bodies.clear()
         self._prior_flows.clear()
         self._composed.clear()
         self._token_pending = {}
@@ -4205,17 +4280,20 @@ class FlowProcessor:
         if not self._prior_flows:
             return
         patterns = self._undecided_calls(handoffs)
-        walked = self._walked
+        walked = self._walked.keys()
         for scope, flows in self._prior_flows.items():
             if scope not in walked or not (scope_patterns := patterns.get(scope)):
                 continue
             for flow in sorted(flows):
-                if any(call.may_carry(flow) for call in scope_patterns):
+                for call in scope_patterns:
+                    if not call.may_carry(flow):
+                        continue
                     self._add_composed(
                         (flow.src, flow.src_name, flow.src_kind),
                         (flow.dst, flow.dst_name, flow.dst_kind),
                         flow.scope,
                         set(flow.through),
+                        call.via_of(flow),
                     )
 
     def _undecided_calls(
@@ -4224,7 +4302,7 @@ class FlowProcessor:
         """Per scope, the calls this run made that go through a function it
         did not walk: a parameter hand-off or a pending return."""
         patterns: dict[str, list[_UndecidedCall]] = defaultdict(list)
-        walked = self._walked
+        walked = self._walked.keys()
         for taint, callee_qn, via, _token, scope in self._param_call_sites:
             returned = self._return_chain(taint.pending)
             chain = self._param_chain(callee_qn, via, handoffs) | returned
@@ -4236,11 +4314,11 @@ class FlowProcessor:
                 else frozenset(self._resource_qn(o) for o in taint.origins)
             )
             patterns[scope].append(_UndecidedCall(frozenset(unwalked), sources, None))
-        for pending, kind, identity, scope in self._deferred_resource_flows:
+        for pending, kind, identity, scope, via in self._deferred_resource_flows:
             if unwalked := self._return_chain(pending) - walked:
                 sink = resource_qn(kind, identity, self._project_name)
                 patterns[scope].append(
-                    _UndecidedCall(frozenset(unwalked), None, frozenset({sink}))
+                    _UndecidedCall(frozenset(unwalked), None, frozenset({sink}), via)
                 )
         return patterns
 
@@ -4257,18 +4335,61 @@ class FlowProcessor:
         self, callee_qn: str, via: str, handoffs: _HandoffIndex
     ) -> set[str]:
         """The callee and every function its parameter is handed on to."""
-        chain = {callee_qn}
-        pname = self._param_name_for_via(callee_qn, via)
-        stack = [(callee_qn, pname)] if pname is not None else []
+        name = self._param_name_for_via(callee_qn, via)
+        return {qn for qn, _ in self._param_walk(callee_qn, name, handoffs)}
+
+    def _param_walk(
+        self,
+        caller: str,
+        name: str | None,
+        handoffs: _HandoffIndex,
+        module: str | None = None,
+    ) -> Iterator[tuple[str, str | None]]:
+        yield caller, name
+        stack = [(caller, name)] if name is not None else []
         seen = set(stack)
         while stack:
-            for c_qn, c_via in handoffs.get(stack.pop(), ()):
-                chain.add(c_qn)
-                param = self._param_name_for_via(c_qn, c_via)
-                if param is not None and (c_qn, param) not in seen:
-                    seen.add((c_qn, param))
-                    stack.append((c_qn, param))
-        return chain
+            for callee, via in handoffs.get(stack.pop(), ()):
+                if module is not None and self._walked.get(callee) != module:
+                    continue
+                param = self._param_name_for_via(callee, via)
+                if param is None:
+                    yield callee, None
+                elif (callee, param) not in seen:
+                    seen.add((callee, param))
+                    stack.append((callee, param))
+                    yield callee, param
+
+    def _emit_request_flows(self, handoffs: _HandoffIndex) -> None:
+        # A request edge is owned by its handler. A helper in the same
+        # module is always refreshed with it, even in an incremental run.
+        for (handler, name), caller_spec in self._request_bodies.items():
+            sinks = {
+                sink
+                for qn, param in self._param_walk(
+                    handler, name, handoffs, self._walked[handler]
+                )
+                if param is not None
+                for sink in self._param_sinks.get((qn, param), ())
+            }
+            # One edge per request, whether the value is in its body, beside
+            # it or both.
+            in_body: dict[tuple[ResourceKind, str, str], bool] = {}
+            for kind, identity, channel, verb in sorted(sinks):
+                sent = (kind, identity, verb)
+                in_body[sent] = in_body.get(sent, False) or bool(channel)
+            for (kind, identity, verb), sends_body in in_body.items():
+                dst = self._ensure_resource(kind, identity)
+                self.ingestor.ensure_relationship_batch(
+                    caller_spec,
+                    cs.RelationshipType.FLOWS_TO,
+                    (cs.NodeLabel.RESOURCE, cs.KEY_QUALIFIED_NAME, dst),
+                    properties={
+                        KEY_KIND: FlowKind.REQUEST.value,
+                        KEY_VIA: name,
+                        **sent_request(verb, sends_body),
+                    },
+                )
 
     def _return_chain(self, pending: frozenset[str]) -> set[str]:
         """The pending callees and every callee whose return they forward.
@@ -4301,6 +4422,7 @@ class FlowProcessor:
         dst_identity: str,
         scope: str,
         through: set[str],
+        via: str = "",
     ) -> None:
         self._add_composed(
             (self._resource_qn(source), source.identity, source.kind.value),
@@ -4311,6 +4433,7 @@ class FlowProcessor:
             ),
             scope,
             through,
+            via,
         )
 
     def _add_composed(
@@ -4319,10 +4442,11 @@ class FlowProcessor:
         dst: tuple[str, str, str],
         scope: str,
         through: set[str],
+        via: str,
     ) -> None:
-        key = (src[0], dst[0], scope)
+        key = (src[0], dst[0], scope, via)
         if (flow := self._composed.get(key)) is None:
-            self._composed[key] = _ComposedFlow(src, dst, scope, set(through))
+            self._composed[key] = _ComposedFlow(src, dst, scope, set(through), via)
         else:
             flow.through |= through
 
@@ -4341,6 +4465,7 @@ class FlowProcessor:
                     KEY_KIND: FlowKind.RESOURCE.value,
                     KEY_SCOPE: flow.scope,
                     KEY_THROUGH: sorted(flow.through),
+                    **({KEY_VIA: flow.via} if flow.via else {}),
                 },
             )
 
@@ -4362,7 +4487,13 @@ class FlowProcessor:
     def _emit_deferred_resource_flows(
         self, resolved: dict[str, frozenset[HandleBinding]]
     ) -> None:
-        for pending, sink_kind, sink_identity, scope in self._deferred_resource_flows:
+        for (
+            pending,
+            sink_kind,
+            sink_identity,
+            scope,
+            via,
+        ) in self._deferred_resource_flows:
             # Union origins across pending callees first so a shared origin is
             # emitted once, not per callee.
             origins: set[HandleBinding] = set()
@@ -4370,7 +4501,9 @@ class FlowProcessor:
                 origins |= resolved.get(callee_qn, frozenset())
             through = self._return_chain(pending) if origins else set()
             for origin in origins:
-                self._compose_flow(origin, sink_kind, sink_identity, scope, through)
+                self._compose_flow(
+                    origin, sink_kind, sink_identity, scope, through, via
+                )
 
     def _emit_deferred_arg_edges(self, is_tainted: dict[str, bool]) -> None:
         for (
@@ -4405,9 +4538,14 @@ class FlowProcessor:
             through = self._param_chain(callee_qn, via, handoffs) | self._return_chain(
                 arg_taint.pending
             )
+            entered = {
+                (kind, identity, channel) for kind, identity, channel, _ in reached
+            }
             for origin in origins:
-                for sink_kind, sink_identity in reached:
-                    self._compose_flow(origin, sink_kind, sink_identity, scope, through)
+                for sink_kind, sink_identity, channel in entered:
+                    self._compose_flow(
+                        origin, sink_kind, sink_identity, scope, through, channel
+                    )
 
     def _resolve_summaries(
         self,
@@ -4458,12 +4596,12 @@ class FlowProcessor:
 
     def _resolve_param_sinks(
         self,
-    ) -> dict[tuple[str, str], set[tuple[ResourceKind, str]]]:
+    ) -> _ParamSinks:
         # Close the (function, parameter) -> sinks map over transitive hand-offs:
         # if F's parameter P is passed into callee C's parameter Q, every sink Q
         # reaches is also reached by P. Monotone growth, so the naive fixpoint
         # converges and recursion/cycles terminate (mirrors the return fixpoint).
-        closure: dict[tuple[str, str], set[tuple[ResourceKind, str]]] = {
+        closure: _ParamSinks = {
             key: set(sinks) for key, sinks in self._param_sinks.items()
         }
         changed = True
@@ -4652,8 +4790,8 @@ class FlowProcessor:
                 return names[index]
         return None
 
-    @staticmethod
     def _source_binding(
+        self,
         call_node: Node,
         raw_name: str,
         import_map: dict[str, str],
@@ -4662,7 +4800,14 @@ class FlowProcessor:
         sink = registry_match(read_sinks, raw_name, import_map)
         if sink is None:
             return None
-        identity = literal_target(call_node, sink.target_arg, sink.target_kw)
+        verb = python_http_method(call_node, sink.kind, sink.callee)
+        if verb and HTTP_VERB_DIRECTIONS[verb] == IODirection.WRITE:
+            return None
+        identity = self._urls.network_identity(
+            call_node, sink, PYTHON_URL_GRAMMAR, import_map
+        )
+        if identity is None:
+            identity = literal_target(call_node, sink.target_arg, sink.target_kw)
         return HandleBinding(kind=sink.kind, identity=identity)
 
     def _emit_resource_flow(
@@ -4671,6 +4816,7 @@ class FlowProcessor:
         dst_kind: ResourceKind,
         dst_identity: str,
         scope: str,
+        via: str,
     ) -> None:
         src_qn = self._ensure_resource(source.kind, source.identity)
         dst_qn = self._ensure_resource(dst_kind, dst_identity)
@@ -4678,7 +4824,11 @@ class FlowProcessor:
             (cs.NodeLabel.RESOURCE, cs.KEY_QUALIFIED_NAME, src_qn),
             cs.RelationshipType.FLOWS_TO,
             (cs.NodeLabel.RESOURCE, cs.KEY_QUALIFIED_NAME, dst_qn),
-            properties={KEY_KIND: FlowKind.RESOURCE.value, KEY_SCOPE: scope},
+            properties={
+                KEY_KIND: FlowKind.RESOURCE.value,
+                KEY_SCOPE: scope,
+                **({KEY_VIA: via} if via else {}),
+            },
         )
 
     def _ensure_resource(self, kind: ResourceKind, identity: str) -> str:
